@@ -53,5 +53,4 @@ mock:
     reply: { toolCall: { name: teams_probe_post, args: { method: POST, path: "/v1.0/chats/19:abc%2Fmembers/messages", body: { body: { content: Hello } } } } }
   - when: { step: slash, stepStart: true }
     reply: { toolCall: { name: load_skill, args: { skill: skill-m365-teams-probe-a-write-with-open-slots-reaches-one-chat-only } } }
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

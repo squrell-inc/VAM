@@ -1953,6 +1953,23 @@ enum Prepared {
     },
 }
 
+/// What a renewal at Microsoft asks for: the row's own list, so that a sign-in made with an earlier
+/// file keeps working, without any entry that the file no longer has. With nothing left (an empty or
+/// unreadable list reads as empty) it is the file's list (TM-R3). It is only sent: a renewal never
+/// stores a list.
+fn renewal_scope(signed_in_with: &[String], file: &[String]) -> String {
+    let kept: Vec<&str> = signed_in_with
+        .iter()
+        .filter(|s| file.contains(s))
+        .map(String::as_str)
+        .collect();
+    if kept.is_empty() {
+        file.join(" ")
+    } else {
+        kept.join(" ")
+    }
+}
+
 /// Whether `a` and `b` are the same grant: the member signed in once, and the row was not marked
 /// since. What a refresh read and what the database holds when its result is written.
 fn same_grant(a: &ConnectorConnection, b: &ConnectorConnection) -> bool {
@@ -2005,7 +2022,7 @@ fn refresh_connection(
         conn.last_check_at = Some(now);
         conn.last_error = Some(why.to_string());
         conn.updated_at = now;
-        store.put_connector_connection(conn)?;
+        store.put_renewal_result(conn)?;
         // Once per transition: a repeat failure while already needs-reconnect adds nothing.
         if was != ConnectionStatus::NeedsReconnect {
             store.raise_connection_needs_reauth(owner, id, &def.display_name);
@@ -2096,7 +2113,7 @@ fn refresh_connection(
             Prepared::Entra {
                 consent,
                 client_id,
-                scope: provider.scopes.join(" "),
+                scope: renewal_scope(&conn.scopes, &provider.scopes),
             },
             token_host,
             vec![access_host],
@@ -2569,7 +2586,31 @@ pub(crate) fn connector_connection_in(
     .optional()?)
 }
 
-/// Upserts a connection row on the caller's connection or transaction.
+/// What a renewal or a check of a connection writes: how it ended. It never writes the list the
+/// person signed in with (`scopes_json`) or anything else that only a sign-in sets, and it adds no
+/// row (TM-R3).
+fn put_renewal_result_in(
+    c: &Connection,
+    row: &ConnectorConnection,
+) -> Result<(), OrchestratorError> {
+    c.execute(
+        "UPDATE connector_connections
+         SET status = ?3, expires_at = ?4, updated_at = ?5, last_check_at = ?6, last_error = ?7
+         WHERE owner_user_id = ?1 AND connector_id = ?2",
+        params![
+            row.owner_user_id,
+            row.connector_id,
+            row.status.as_str(),
+            row.expires_at,
+            row.updated_at,
+            row.last_check_at,
+            row.last_error
+        ],
+    )?;
+    Ok(())
+}
+
+/// Upserts a connection row on the caller's connection or transaction: a sign-in's write.
 pub(crate) fn put_connector_connection_in(
     c: &Connection,
     row: &ConnectorConnection,
@@ -2657,6 +2698,15 @@ impl SqliteWorkflowStore {
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         put_connector_connection_in(&connection, row)
+    }
+
+    /// [`put_renewal_result_in`], outside a transaction.
+    fn put_renewal_result(&self, row: &ConnectorConnection) -> Result<(), OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        put_renewal_result_in(&connection, row)
     }
 
     /// Whether a row was there to delete.
@@ -2867,7 +2917,7 @@ impl SqliteWorkflowStore {
 }
 
 /// What one write at the end of a refresh stores: a rotated refresh token, the access token with
-/// the connection row, or the row alone (a refresh that failed).
+/// the connection row's result, or that result alone (a refresh that failed).
 pub(crate) struct RefreshCommit<'a> {
     pub(crate) owner: &'a str,
     pub(crate) connector_id: &'a str,
@@ -2931,7 +2981,7 @@ impl SqliteWorkflowStore {
             )?;
         }
         if let Some(row) = c.row {
-            put_connector_connection_in(&tx, row)?;
+            put_renewal_result_in(&tx, row)?;
         }
         tx.commit()?;
         Ok(())
@@ -3789,6 +3839,78 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    /// The permissions of the built-in file before it asked for Teams.
+    const EARLIER_SCOPES: [&str; 8] = [
+        "openid",
+        "profile",
+        "email",
+        "offline_access",
+        "User.Read",
+        "Mail.ReadWrite",
+        "Mail.Send",
+        "Calendars.ReadWrite",
+    ];
+
+    /// Every column of every row of `table`, as stored.
+    fn stored_rows(store: &SqliteWorkflowStore, table: &str) -> Vec<Vec<rusqlite::types::Value>> {
+        let connection = store.connection.lock().unwrap();
+        let mut statement = connection
+            .prepare(&format!("SELECT * FROM {table} ORDER BY 1, 2"))
+            .unwrap();
+        let columns = statement.column_count();
+        let rows = statement
+            .query_map([], |r| (0..columns).map(|i| r.get(i)).collect())
+            .unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    }
+
+    /// TM-R2.
+    #[test]
+    fn an_update_of_the_built_in_file_keeps_consent_and_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vamd.db");
+        let tables = ["node_enabled_connectors", "connector_connections"];
+        let before = {
+            let store = Arc::new(SqliteWorkflowStore::open(&path).unwrap());
+            let vault = SecretsVault::for_tests(store.clone());
+            let on = consented_node(Some(TENANT), true);
+            store.put_node_connector(&on).unwrap();
+            let req = conn_req(TENANT, "ada@contoso.com");
+            let mut plan = plan_connection(&m365(), Some(&on), &req, 100).unwrap();
+            plan.scopes = EARLIER_SCOPES.map(String::from).to_vec();
+            write_connection(
+                &store,
+                &vault,
+                "ada",
+                "microsoft-365",
+                &plan,
+                &req,
+                None,
+                100,
+            )
+            .unwrap();
+            tables.map(|t| stored_rows(&store, t))
+        };
+        // The file this node was built with asks for more than the stored sign-in holds.
+        let provider = entra_provider(&m365()).unwrap().clone();
+        assert!(provider.scopes.len() > EARLIER_SCOPES.len());
+
+        let store = SqliteWorkflowStore::open(&path).unwrap();
+        assert_eq!(tables.map(|t| stored_rows(&store, t)), before);
+        let node = store.node_connector("microsoft-365").unwrap().unwrap();
+        assert!(node.enabled);
+        assert_eq!(node.consent_tenant_id.as_deref(), Some(TENANT));
+        let row = store
+            .connector_connection("ada", "microsoft-365")
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.scopes, EARLIER_SCOPES);
+        assert_eq!(
+            state_for(&store, "ada", "microsoft-365").unwrap(),
+            Some(CallerState::Connected)
+        );
+    }
+
     #[test]
     fn tokens_are_connection_kind_rows_and_the_table_holds_none() {
         let (store, vault) = rest_world();
@@ -3886,6 +4008,211 @@ pub(crate) mod tests {
         _: &SecretString,
     ) -> Result<RefreshedToken, RefreshFailure> {
         panic!("a refresh was sent");
+    }
+
+    /// Writes `raw` as the row's stored list, byte for byte.
+    fn store_list(store: &SqliteWorkflowStore, raw: &str) {
+        let changed = store
+            .connection
+            .lock()
+            .unwrap()
+            .execute("UPDATE connector_connections SET scopes_json = ?1", [raw])
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+
+    fn stored_list(store: &SqliteWorkflowStore) -> String {
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row("SELECT scopes_json FROM connector_connections", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+
+    fn file_scope() -> String {
+        entra_provider(&m365()).unwrap().scopes.join(" ")
+    }
+
+    /// The `scope` that a check (`explicit`), or else the renewal before a call, sends now.
+    fn scope_sent(store: &SqliteWorkflowStore, vault: &SecretsVault, explicit: bool) -> String {
+        let sent = std::cell::RefCell::new(Vec::new());
+        let capture = |target: &RestRefreshTarget<'_>, _: &SecretString| {
+            let RestRefreshTarget::Entra { scope, .. } = *target else {
+                panic!("an Entra connection is refreshed with an Entra target");
+            };
+            sent.borrow_mut().push(scope.to_string());
+            Ok(RefreshedToken {
+                access_token: "NEW-ACCESS-cccccccccccccccc".into(),
+                expires_in: Some(1800),
+                refresh_token: None,
+            })
+        };
+        let cfg = cfg_with_client();
+        if explicit {
+            check_connection(store, vault, &cfg, "ada", "microsoft-365", 200, capture).unwrap();
+        } else {
+            // Far enough ahead that the stored token is due.
+            let fresh = refresh_if_due(
+                store,
+                vault,
+                &cfg,
+                "ada",
+                "microsoft-365",
+                200,
+                1_000_000,
+                false,
+                &capture,
+            );
+            assert_eq!(fresh, Freshness::Refreshed);
+        }
+        let mut sent = sent.into_inner();
+        assert_eq!(sent.len(), 1, "one renewal");
+        sent.remove(0)
+    }
+
+    /// TM-R3.
+    #[test]
+    fn a_renewal_asks_for_the_rows_list() {
+        let (store, vault) = rest_world();
+        connect(&store, &vault, "ada");
+        let earlier = json!(EARLIER_SCOPES[..7]).to_string();
+        let file = file_scope();
+        for (stored, want) in [
+            // A sign-in made with an earlier file.
+            (earlier.as_str(), EARLIER_SCOPES[..7].join(" ")),
+            // An entry that the file no longer has is left out; the others stay.
+            (
+                r#"["openid","Files.Read.All","offline_access","Mail.Send"]"#,
+                "openid offline_access Mail.Send".to_string(),
+            ),
+            // One stored entry is one permission: it brings in nothing beside itself.
+            (
+                r#"["openid","Mail.Send Files.ReadWrite.All"]"#,
+                "openid".to_string(),
+            ),
+            // Nothing left, empty, or unreadable: the file's list.
+            (r#"["Files.Read.All"]"#, file.clone()),
+            ("[]", file.clone()),
+            ("not json", file.clone()),
+            (r#"{"openid":true}"#, file.clone()),
+        ] {
+            store_list(&store, stored);
+            for explicit in [true, false] {
+                assert_eq!(
+                    scope_sent(&store, &vault, explicit),
+                    want,
+                    "{stored} {explicit}"
+                );
+            }
+        }
+    }
+
+    /// TM-R3: no end of a renewal or a check writes the list, whatever the row holds, also when
+    /// the person signs in again while it is under way.
+    #[test]
+    fn a_renewal_keeps_the_rows_list() {
+        let cfg = cfg_with_client();
+        let dropped = r#"["offline_access","Files.Read.All"]"#;
+        let spaced = r#"[ "openid", "offline_access" ]"#;
+        for stored in [spaced, dropped, "not json", "[]"] {
+            for end in ["renewed", "unreachable", "refused", "no refresh token"] {
+                let (store, vault) = rest_world();
+                connect(&store, &vault, "ada");
+                store_list(&store, stored);
+                if end == "no refresh token" {
+                    vault
+                        .delete_secret_at(
+                            SecretScope::User,
+                            "ada",
+                            &refresh_token_binding_id("microsoft-365"),
+                        )
+                        .unwrap();
+                }
+                let refresh = |t: &RestRefreshTarget<'_>, rt: &SecretString| match end {
+                    "renewed" => ok_refresh(t, rt),
+                    "unreachable" => unreachable_ms(t, rt),
+                    "refused" => revoked(t, rt),
+                    _ => must_not_be_called(t, rt),
+                };
+                check_connection(&store, &vault, &cfg, "ada", "microsoft-365", 300, refresh)
+                    .unwrap();
+                assert_eq!(stored_list(&store), stored, "{end}");
+                // The renewal's result was written all the same.
+                let row = store
+                    .connector_connection("ada", "microsoft-365")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(row.last_check_at, Some(300), "{stored} {end}");
+                let gone = end == "refused" || end == "no refresh token";
+                assert_eq!(row.status == ConnectionStatus::NeedsReconnect, gone);
+                assert_eq!(row.expires_at == Some(2100), end == "renewed");
+                assert_eq!(row.last_error.is_none(), end == "renewed");
+                assert_eq!(row.label.as_deref(), Some("ada@contoso.com"));
+            }
+        }
+        // A sign-in in the same second as the one that is being renewed: the two rows look alike,
+        // and the new list stays.
+        for end in ["renewed", "unreachable", "refused"] {
+            let (store, vault) = rest_world();
+            connect(&store, &vault, "ada");
+            store_list(&store, spaced);
+            check_connection(
+                &store,
+                &vault,
+                &cfg,
+                "ada",
+                "microsoft-365",
+                300,
+                |t, rt| {
+                    let on = consented_node(Some(TENANT), true);
+                    let req = conn_req(TENANT, "ada@contoso.com");
+                    let plan = plan_connection(&m365(), Some(&on), &req, 100).unwrap();
+                    write_connection(
+                        &store,
+                        &vault,
+                        "ada",
+                        "microsoft-365",
+                        &plan,
+                        &req,
+                        None,
+                        100,
+                    )
+                    .unwrap();
+                    match end {
+                        "renewed" => ok_refresh(t, rt),
+                        "unreachable" => unreachable_ms(t, rt),
+                        _ => revoked(t, rt),
+                    }
+                },
+            )
+            .unwrap();
+            let row = store
+                .connector_connection("ada", "microsoft-365")
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.scopes, entra_provider(&m365()).unwrap().scopes, "{end}");
+        }
+    }
+
+    /// TM-R4.
+    #[test]
+    fn signing_in_again_stores_the_new_list() {
+        let (store, vault) = rest_world();
+        connect(&store, &vault, "ada");
+        let earlier = json!(EARLIER_SCOPES).to_string();
+        store_list(&store, &earlier);
+        assert_eq!(scope_sent(&store, &vault, true), EARLIER_SCOPES.join(" "));
+        connect(&store, &vault, "ada");
+        let row = store
+            .connector_connection("ada", "microsoft-365")
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.scopes, entra_provider(&m365()).unwrap().scopes);
+        // `connect` puts the refresh token back to the one `ok_refresh` expects.
+        assert_eq!(scope_sent(&store, &vault, true), file_scope());
     }
 
     #[test]
@@ -4809,6 +5136,29 @@ mod oauth_rest_tests {
             dests(&vault, "ada", access_token_binding_id(ID)),
             acme_hosts()
         );
+    }
+
+    /// TM-R3 is Microsoft's: an `oauth` connector's renewal asks for its file's list, whatever the
+    /// row holds, and keeps the row's.
+    #[test]
+    fn an_oauth_connector_still_asks_for_the_files_list() {
+        let (store, vault) = world("acme");
+        commit(&store, &vault, "ada", "acme", &acme_hosts());
+        let sql = |q: &str| -> String {
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .query_row(q, [], |r| r.get(0))
+                .unwrap()
+        };
+        let stored = sql(
+            "UPDATE connector_connections SET scopes_json = '[\"read\"]' RETURNING scopes_json",
+        );
+        // `rotated` asserts the file's `read write`.
+        let out = check_connection(&store, &vault, &config(), "ada", ID, 20, rotated).unwrap();
+        assert!(matches!(out, CheckOutcome::Connected(_)), "{out:?}");
+        assert_eq!(sql("SELECT scopes_json FROM connector_connections"), stored);
     }
 
     #[test]

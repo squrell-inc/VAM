@@ -46,5 +46,4 @@ mock:
     reply: { toolCall: { name: teams_probe_mail, args: { method: GET, path: "/v1.0/me/messages" } } }
   - when: { step: mail, stepStart: true }
     reply: { toolCall: { name: load_skill, args: { skill: skill-m365-teams-probe-a-teams-request-without-permission-is-answered-and-mail-goes-on } } }
-status: pending
-expectFail: { step: when.0, class: product }
+status: active

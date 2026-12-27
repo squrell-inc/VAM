@@ -122,6 +122,7 @@ message ToolEgress {
   repeated string path_prefixes = 4;      // Each starts with "/" ("/" for the whole host); admits the prefix and everything beneath it
   // Exact paths (each starts with "/", no trailing "/"): the request path must equal one of these
   // after the usual decoding, so "/v1.0/me/events" does not admit "/v1.0/me/events/x/forward".
+  // One to three whole segments may be "{id}" (never the first or last): each takes any one segment.
   // Declare a write (POST, PUT, PATCH, DELETE) this way. At least one of path_prefixes or paths.
   repeated string paths = 5;
 }
