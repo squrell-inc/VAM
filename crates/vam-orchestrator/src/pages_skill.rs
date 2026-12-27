@@ -118,6 +118,39 @@ mod tests {
         }
     }
 
+    /// The guide shows a side column, and its app example uses one: with a stack as the only example,
+    /// agents wrote every app in one column.
+    #[test]
+    fn vam_pages_teaches_a_layout_that_uses_the_width() {
+        for part in [
+            "## Layout of an app",
+            "Choose a screen shape before you write.",
+            "At most three groups under one another",
+            "a form never stands above it",
+        ] {
+            assert!(SKILLS_MD.contains(part), "missing: {part}");
+        }
+        let program = fence_after(SKILLS_MD, "## Example: app");
+        assert!(program.contains("span: 2") && program.contains("cols: 3"));
+        let manifest = serde_json::json!({ "v": 1, "format": "blocks/1", "actions": {
+            "add_expense": { "input": {
+                "note": { "type": "string", "required": true },
+                "amount": { "type": "number", "required": true },
+                "category": { "type": "string", "required": true } } },
+            "approve": { "input": { "id": { "type": "integer", "required": true } } }
+        } });
+        let data = serde_json::json!({
+            "updated_at": "2026-12-27T09:00:00Z", "balance": 120.5, "pending_count": 1,
+            "categories": ["Travel"],
+            "expenses": [{ "id": 1, "date": "2026-12-21", "note": "Taxi", "amount": 45.0,
+                "status": "pending" }]
+        });
+        let opts = vam_spec::blocks::CheckOptions::new(vam_spec::blocks::Kind::App);
+        let checked = vam_spec::blocks::check(program, Some(&manifest), Some(&data), &opts)
+            .expect("the app example passes the Blocks check");
+        assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
+    }
+
     #[test]
     fn vam_pages_has_the_how_to_sections() {
         for part in [
