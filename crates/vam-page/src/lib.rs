@@ -88,7 +88,10 @@ impl Default for Limits {
 impl Limits {
     /// The caps in force: each one the smaller of the caller's and the default.
     pub fn effective(&self) -> Limits {
-        let d = Limits::default();
+        self.at_most(Limits::default())
+    }
+
+    fn at_most(&self, d: Limits) -> Limits {
         Limits {
             html_bytes: self.html_bytes.min(d.html_bytes),
             css_bytes: self.css_bytes.min(d.css_bytes),
@@ -109,12 +112,30 @@ impl Limits {
     }
 }
 
+/// The most elements of a page that VAM draws itself from Blocks (AL-R111). A page an agent wrote
+/// keeps the default.
+pub const MAX_DRAWN_ELEMENTS: usize = 15_000;
+
 /// Options for one [`clean`] call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CleanOptions {
     pub limits: Limits,
     /// Font families the page may name without a warning: the bundled and uploaded fonts.
     pub allowed_fonts: Vec<String>,
+    /// VAM drew this page from Blocks: `limits.elements` may go up to [`MAX_DRAWN_ELEMENTS`].
+    /// Never set it for HTML that an agent wrote.
+    pub drawn: bool,
+}
+
+impl CleanOptions {
+    /// The caps in force for this call.
+    fn effective_limits(&self) -> Limits {
+        let mut most = Limits::default();
+        if self.drawn {
+            most.elements = MAX_DRAWN_ELEMENTS;
+        }
+        self.limits.at_most(most)
+    }
 }
 
 /// One file the page uses, checked by its magic bytes. `path` is relative to the entry's folder

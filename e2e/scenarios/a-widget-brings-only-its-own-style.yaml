@@ -1,0 +1,42 @@
+# Proves: AL-R100
+id: a-widget-brings-only-its-own-style
+title: A small widget brings only the style it uses
+description: >
+  A run publishes a card with one number. The page answer has the shared style and the style of a number, and no style of a table, a form, tabs or a chart.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-card Write the card"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-card Publish the card", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=card", status: 200, fields: { pages.0.title: Open deals }, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.css: { contains: ".vam-b-stat-value" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.css: { contains: ".vam-b-page" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, lacks: ".vam-b-scroll" }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, lacks: ".vam-b-form" }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, lacks: ".vam-b-tabs" }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, lacks: ".vam-b-chart" }
+guards:
+  - vam:crates/vam-spec/src/blocks/style.rs
+  - vam:spec/page/blocks/blocks.css
+mock:
+  - when: { step: write-card, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: cards/deals/page.blocks
+          content: |
+            root = Page("Open deals", [Stat("Open", 12)])
+  - when: { step: publish-card, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: cards/deals/page.blocks, kind: card, title: Open deals, size: 1x1 } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

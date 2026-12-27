@@ -725,6 +725,37 @@ mod caps {
         assert_eq!(e[0].kind, IssueKind::TooLarge);
     }
 
+    /// AL-R111: a document or a deck, and a caller that asks for more, stay at 5,000.
+    #[test]
+    fn a_document_keeps_the_limit_of_5000() {
+        let page = |n: usize| {
+            let body = "<br>".repeat(n);
+            format!("<!doctype html><html lang=\"en\"><head><title>x</title></head><body>{body}</body></html>")
+        };
+        let refused = |n: usize, opts: &CleanOptions| {
+            let files = Files::default().with("p/index.html", page(n).as_bytes());
+            let out = clean("p/index.html", &files, opts);
+            out.is_err_and(|i| i[0].kind == IssueKind::TooManyElements)
+        };
+        let asks = CleanOptions {
+            limits: Limits {
+                elements: crate::MAX_DRAWN_ELEMENTS,
+                ..Limits::default()
+            },
+            ..CleanOptions::default()
+        };
+        for opts in [CleanOptions::default(), asks.clone()] {
+            assert!(!refused(4_900, &opts));
+            assert!(refused(5_001, &opts));
+        }
+        let drawn = CleanOptions {
+            drawn: true,
+            ..asks
+        };
+        assert!(!refused(14_900, &drawn));
+        assert!(refused(15_001, &drawn));
+    }
+
     #[test]
     fn too_many_elements() {
         let html = "<i></i>".repeat(5001);

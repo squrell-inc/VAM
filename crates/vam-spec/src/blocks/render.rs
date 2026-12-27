@@ -10,12 +10,16 @@ use super::format::{self, Locale, DASH};
 use super::issue::{Code, Issue, Severity};
 use super::model::{Call, Expr, ExprKind, PathRoot};
 use super::parse::parse_inner;
+use super::style::style_of;
 use super::svg;
 use super::template::{self as t, fill, h, Slot};
 use super::{Checked, TONES};
 use serde_json::Value;
 use std::collections::HashMap;
-use vam_page::{clean, CleanOptions, CleanPage, FileSource, IssueKind, ReadError};
+use vam_page::{
+    clean, CleanOptions, CleanPage, FileSource, IssueKind, Limits, PageIssue, ReadError,
+    MAX_DRAWN_ELEMENTS,
+};
 
 /// The host CSS, emitted as the page CSS.
 pub const HOST_CSS: &str = include_str!("../../../../spec/page/blocks/blocks.css");
@@ -86,6 +90,10 @@ struct R<'a> {
     inner: HashMap<String, Option<Expr>>,
     depth: usize,
     cur: String,
+    /// The most rows each `Table` and `List` shows, when the page is too big without it.
+    row_limit: usize,
+    /// The most rows a `Table` or `List` of the page shows.
+    longest: usize,
 }
 
 fn issue(code: Code, path: &str, e: &Expr, message: String, fix: &str) -> Issue {
@@ -161,6 +169,79 @@ pub fn render(
     render_with_print(checked, snapshot, theme, files, None)
 }
 
+/// The highest `limit` a program can set, so the most rows one list ever shows.
+const MAX_ROWS: usize = 200;
+
+/// A page as drawn.
+#[derive(Debug)]
+pub struct Drawn {
+    pub page: CleanPage,
+    /// The most rows each `Table` and `List` shows, when the page was too big with all of them
+    /// (AL-R110).
+    pub row_limit: Option<usize>,
+}
+
+/// Why one drawing gave no page.
+#[derive(Debug)]
+pub enum Refused {
+    /// Over the element or the size cap, which fewer rows can help. `longest` is the most rows a
+    /// list of the page showed.
+    TooBig {
+        issues: Vec<Issue>,
+        longest: usize,
+    },
+    Other(Vec<Issue>),
+}
+
+impl Refused {
+    pub fn into_issues(self) -> Vec<Issue> {
+        match self {
+            Refused::TooBig { issues, .. } | Refused::Other(issues) => issues,
+        }
+    }
+}
+
+/// Draws the page. One that is too big gets one shared limit for all its lists: the largest with
+/// which it fits, found in at most 8 more drawings (AL-R110). One that is too big with a single
+/// row in each list is refused with the first reason (AL-R112).
+pub fn draw(
+    checked: &Checked,
+    snapshot: &Value,
+    theme: &Theme,
+    files: &dyn FileSource,
+    print_css: Option<&str>,
+) -> Result<Drawn, Vec<Issue>> {
+    let once = |limit| draw_once(checked, snapshot, theme, files, print_css, limit);
+    let (first, longest) = match once(None) {
+        Ok(page) => {
+            return Ok(Drawn {
+                page,
+                row_limit: None,
+            })
+        }
+        Err(Refused::TooBig { issues, longest }) => (issues, longest),
+        Err(Refused::Other(issues)) => return Err(issues),
+    };
+    // Every limit below `low` fits, and none from `high` on.
+    let (mut low, mut high) = (1, longest);
+    let mut best = None;
+    while low < high {
+        let limit = low + (high - low) / 2;
+        match once(Some(limit)) {
+            Ok(page) => {
+                best = Some(Drawn {
+                    page,
+                    row_limit: Some(limit),
+                });
+                low = limit + 1;
+            }
+            Err(Refused::TooBig { .. }) => high = limit,
+            Err(Refused::Other(issues)) => return Err(issues),
+        }
+    }
+    best.ok_or(first)
+}
+
 /// A page with nothing but `head`: how a piece of CSS is put through the cleaner by itself.
 pub(super) fn mini_page(head: &str) -> String {
     format!("<!doctype html><html lang=\"en\"><head><title>x</title>{head}</head><body><p>x</p></body></html>")
@@ -175,8 +256,20 @@ pub fn render_with_print(
     files: &dyn FileSource,
     print_css: Option<&str>,
 ) -> Result<CleanPage, Vec<Issue>> {
+    draw(checked, snapshot, theme, files, print_css).map(|drawn| drawn.page)
+}
+
+/// Draws the page one time, with at most `row_limit` rows in each `Table` and `List`.
+pub fn draw_once(
+    checked: &Checked,
+    snapshot: &Value,
+    theme: &Theme,
+    files: &dyn FileSource,
+    print_css: Option<&str>,
+    row_limit: Option<usize>,
+) -> Result<CleanPage, Refused> {
     let cat = catalog().map_err(|e| {
-        vec![Issue::new(
+        Refused::Other(vec![Issue::new(
             Severity::Error,
             Code::Syntax,
             "/",
@@ -184,7 +277,7 @@ pub fn render_with_print(
             0,
             format!("the catalog file is not readable: {e}"),
             "",
-        )]
+        )])
     })?;
     let mut stmts: HashMap<&str, &Expr> = HashMap::new();
     for s in &checked.program.stmts {
@@ -209,9 +302,11 @@ pub fn render_with_print(
         inner: HashMap::new(),
         depth: 0,
         cur: "root".into(),
+        row_limit: row_limit.unwrap_or(MAX_ROWS),
+        longest: 0,
     };
     let Some(root) = r.stmts.get("root").copied() else {
-        return Err(vec![Issue::new(
+        return Err(Refused::Other(vec![Issue::new(
             Severity::Error,
             Code::NoRoot,
             "/",
@@ -219,51 +314,74 @@ pub fn render_with_print(
             0,
             "no root statement",
             "write root = Page(...)",
-        )]);
+        )]));
     };
     let (title, body) = r.page(root);
     if !r.issues.is_empty() {
-        return Err(r.issues);
+        return Err(Refused::Other(r.issues));
     }
     let lang = r.loc.lang;
     let print = print_css.map_or_else(String::new, |css| format!("<style>{css}</style>"));
     let doc = format!(
         "<!doctype html><html lang=\"{lang}\"><head><title>{}</title><style>{}</style></head><body>{body}{print}</body></html>",
         t::esc(&title),
-        HOST_CSS
+        style_of(&checked.program)
     );
     let mem = Mem {
         html: doc.into_bytes(),
         others: files,
     };
-    match clean(ENTRY, &mem, &CleanOptions::default()) {
-        Ok(p) => Ok(p),
-        Err(list) => Err(list
-            .into_iter()
-            .filter(|i| !i.kind.is_warning())
-            .map(|i| {
-                let code = match i.kind {
-                    IssueKind::AssetMissing
-                    | IssueKind::AssetType
-                    | IssueKind::AssetTooLarge
-                    | IssueKind::TooManyAssets => Code::BadAsset,
-                    IssueKind::TooLarge | IssueKind::TooManyElements | IssueKind::TooDeep => {
-                        Code::TooMany
-                    }
-                    _ => Code::HtmlInvalid,
-                };
-                Issue::new(
-                    Severity::Error,
-                    code,
-                    "/",
-                    0,
-                    0,
-                    format!("the cleaner refused the page ({}): {}", i.kind, i.message),
-                    i.fix,
-                )
-            })
-            .collect()),
-    }
+    let opts = CleanOptions {
+        limits: Limits {
+            elements: MAX_DRAWN_ELEMENTS,
+            ..Limits::default()
+        },
+        drawn: true,
+        ..CleanOptions::default()
+    };
+    let list: Vec<_> = match clean(ENTRY, &mem, &opts) {
+        Ok(page) => return Ok(page),
+        Err(list) => list.into_iter().filter(|i| !i.kind.is_warning()).collect(),
+    };
+    // The cap on CSS is a `TooLarge` too, and fewer rows don't help there.
+    let html_too_large =
+        |i: &PageIssue| i.kind == IssueKind::TooLarge && mem.html.len() > opts.limits.html_bytes;
+    let too_big = !list.is_empty()
+        && list
+            .iter()
+            .all(|i| i.kind == IssueKind::TooManyElements || html_too_large(i));
+    let issues = list
+        .into_iter()
+        .map(|i| {
+            let code = match i.kind {
+                IssueKind::AssetMissing
+                | IssueKind::AssetType
+                | IssueKind::AssetTooLarge
+                | IssueKind::TooManyAssets => Code::BadAsset,
+                IssueKind::TooLarge | IssueKind::TooManyElements | IssueKind::TooDeep => {
+                    Code::TooMany
+                }
+                _ => Code::HtmlInvalid,
+            };
+            Issue::new(
+                Severity::Error,
+                code,
+                "/",
+                0,
+                0,
+                format!("the cleaner refused the page ({}): {}", i.kind, i.message),
+                i.fix,
+            )
+        })
+        .collect();
+    Err(if too_big {
+        Refused::TooBig {
+            issues,
+            longest: r.longest,
+        }
+    } else {
+        Refused::Other(issues)
+    })
 }
 
 impl<'a> R<'a> {
@@ -1035,6 +1153,14 @@ impl<'a> R<'a> {
         }
     }
 
+    /// The rows a list of `total` shows: its own `limit`, or less when the page is too big.
+    fn row_limit(&mut self, a: &Args<'a>, total: usize) -> usize {
+        let own = self.int(a.get("limit"), 50, 1, MAX_ROWS as i64) as usize;
+        let limit = own.min(self.row_limit);
+        self.longest = self.longest.max(limit.min(total));
+        limit
+    }
+
     fn empty(&mut self, a: &Args<'a>, sc: Scope<'a>, block: &str, cls: &str) -> String {
         let text = self
             .opt_text(a.get("empty"), sc)
@@ -1054,7 +1180,7 @@ impl<'a> R<'a> {
         let Some(rows) = rows else {
             return self.empty(a, sc, "Table", cls);
         };
-        let limit = self.int(a.get("limit"), 50, 1, 200) as usize;
+        let limit = self.row_limit(a, rows.len());
         // Columns: (label, value expr, align).
         let mut cols: Vec<(String, Option<&'a Expr>, String)> = Vec::new();
         if let Some(list) = a.get("columns") {
@@ -1163,7 +1289,7 @@ impl<'a> R<'a> {
         let Some(rows) = rows else {
             return self.empty(a, sc, "List", cls);
         };
-        let limit = self.int(a.get("limit"), 50, 1, 200) as usize;
+        let limit = self.row_limit(a, rows.len());
         let Some(tpl) = a.get("template") else {
             return String::new();
         };
@@ -1793,7 +1919,7 @@ fn scope_css(css: &str, wrap: &str) -> String {
 }
 
 /// Top-level rules of a stylesheet: each up to its closing `}` or `;`, comments dropped.
-fn split_rules(css: &str) -> Vec<String> {
+pub(super) fn split_rules(css: &str) -> Vec<String> {
     let b: Vec<char> = css.chars().collect();
     let mut out = Vec::new();
     let mut cur = String::new();

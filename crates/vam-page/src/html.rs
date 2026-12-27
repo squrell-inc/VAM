@@ -24,7 +24,7 @@ pub(crate) fn clean_page(
     files: &dyn FileSource,
     opts: &CleanOptions,
 ) -> Result<CleanPage, Vec<PageIssue>> {
-    let limits = opts.limits.effective();
+    let limits = opts.effective_limits();
     let entry_path = match resolve("", entry) {
         Ok(p) => p,
         Err(_) => {
