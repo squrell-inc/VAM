@@ -46,12 +46,13 @@
   }
 }
 
-/* Locked items: only when the theme's `locked` list names them. */
+/* Locked items: only when the theme's `locked` list names them. The brand is forced on every button but the
+ * quiet and the red ones of Blocks (AL-R140). */
 @layer vam.locked {
   :root[data-vam-locked~="brand"] a,
   :root[data-vam-locked~="brand"] a[data-vam-href],
   :root[data-vam-locked~="brand"] .vam-accent { color: var(--vam-brand, #1f6feb) !important; }
-  :root[data-vam-locked~="brand"] button,
+  :root[data-vam-locked~="brand"] button:not(.vam-b-btn[data-tone="neutral"], .vam-b-btn[data-tone="danger"]),
   :root[data-vam-locked~="brand"] input[type="button"],
   :root[data-vam-locked~="brand"] input[type="submit"] {
     background: var(--vam-brand, #1f6feb) !important;
