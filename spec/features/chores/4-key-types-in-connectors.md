@@ -170,6 +170,11 @@ The run is the one that makes the call, not the latest of its session. Runs of o
 Why: today a member may put any released skill into their own draft agent. With their own account that is harmless. With a company key it would go around the access rules, and around the agent's "ask first".
 Proves: `a-draft-agent-does-not-get-the-company-key`; unit `who_may_use_a_company_key` (released, member's draft, publisher's draft, admin's draft, an admin who no longer is one, a started agent, a scheduled run, no agent, a missing run, shared App, App page). Status: pending
 
+**KT-R427** WHEN a run of a released agent wants to use a company key THE SYSTEM SHALL allow it only for a tool of a skill that this version of the agent was released with: one it names itself (`skill_refs`, `overlay.skills.add`), or one that its own default or allowed playbooks require. All else SHALL be refused as in KT-R421, with the reason in the table. An admin's own draft is not limited in this way.
+
+Why: a person who starts a run may name a playbook, and its skills join the run. Without this rule they could bring a skill with a company key into any agent that takes other playbooks.
+Proves: unit `a_company_key_works_only_through_the_agents_own_skills`. Status: pending
+
 **KT-R422** WHEN the request is let through THE SYSTEM SHALL use the company key as KT2 and KT3 use a company secret of that type: a token in `Authorization`, got and kept by KT-R210 to KT-R222, or a signature made by KT-R310 to KT-R318 as the last step, also after secrets that are placed after `attach` (`prepare_with_decision`, `vam-network/src/broker.rs`). One token serves everyone who works through that key.
 Proves: `everyone-with-the-agent-works-through-the-company-key`; `a-google-and-an-aws-connector-use-the-company-key`; unit (net) `a_connection_is_signed_last`. Status: pending
 
@@ -190,6 +195,7 @@ Proves: Unproven (documentation, as KT-R117). Status: pending
 | Case | Text |
 |---|---|
 | A draft, or a run without an agent | "`<name>` uses a company key, which works only in released agents" |
+| A skill that the agent was not released with | "`<name>` uses a company key, which works only in agents that were released with it" |
 | A shared App | "`<name>` uses a company key, which doesn't work in shared Apps yet" |
 | Switched off, or no usable key | Today's words: "`<name>` is not enabled for this organization; ask your admin to enable `<name>`." |
 
@@ -266,3 +272,4 @@ All nodes first, then the app, then a listing with a new kind. An older node ref
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-27 | KT-R427, added | B | the coordinator, for Roshan (told in the final report) | PR_LINK | Found while building R421: a run may bring skills of another playbook. It only makes R421 stricter |

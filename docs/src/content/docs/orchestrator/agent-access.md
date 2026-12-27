@@ -30,6 +30,7 @@ proves:
   - catalog-and-key-scopes-never-make-an-agent-admin
   - a-demoted-or-deactivated-admin-is-handled-by-the-rule
   - access-follows-the-agent-across-its-releases
+  - a-draft-agent-does-not-get-the-company-key
   - crates/vam-orchestrator/src/agent_access.rs::sql_predicate_matches_rule
   - crates/vam-orchestrator/src/agent_access.rs::a_request_reaches_the_agents_admins_only_with_a_fixed_text
   - crates/vam-orchestrator/src/agent_access.rs::with_no_active_admin_the_org_admins_and_the_operator_are_told
@@ -67,6 +68,12 @@ A caller is **usable** on an agent when any of these holds: the policy is `(org,
 A hidden agent answers with exactly the text of a missing URN, `agents '<urn>' not found in catalog`, on every access route, so a member cannot tell a hidden agent from one that does not exist (`hidden-agents-stay-hidden-on-every-new-access-route`, `a-member-cannot-see-or-run-a-restricted-agent`).
 
 Access is checked once, when an agent is admitted. A playbook, skill or policy the agent uses inherits it. Leaving or being revoked takes effect at the next admission: a session already admitted keeps running, and a scheduled or triggered run is checked each time it starts (`a-revoked-member-cannot-start-a-scheduled-run`).
+
+### Company keys
+
+Some connectors work through one key that an org admin entered for the whole company. The access policy of the agent then decides who works as the company's account, so an agent with no policy row opens that account to every member. Set `restricted` or `approval` before you release or install such an agent if that isn't wanted.
+
+The key works only where this rule was applied: in a released agent, through the skills it was released with. A skill that a member adds in a draft, or by naming another playbook at the start, doesn't get it (`a-draft-agent-does-not-get-the-company-key`). An org admin may try it in their own draft. Shared Apps don't get it. A person who loses access keeps it until the run they are in ends; switching the connector off stops every use at once.
 
 ### Who is an admin
 
