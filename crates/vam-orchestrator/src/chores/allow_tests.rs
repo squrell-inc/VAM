@@ -211,6 +211,16 @@ fn a_hidden_agent_is_like_a_missing_one() {
     fx.store.release_agent(hidden, &version).unwrap();
     assert_eq!(refusal(&fx, site(hidden)), NOT_THEIRS);
     assert_eq!(refusal(&fx, site("Secret plans")), NOT_FOUND);
+    // One that the person can see, and must ask for before they may use it.
+    sql(
+        &fx,
+        &format!("INSERT INTO agent_access_policy (urn, visibility, access_mode, updated_by, updated_at) VALUES ('{hidden}', 'org', 'approval', 'ben', 1)"),
+    );
+    assert!(matches!(
+        fx.store.get_agent_visible(hidden, "ada", false),
+        Err(OrchestratorError::AgentAccessRequired { .. })
+    ));
+    assert_eq!(refusal(&fx, site(hidden)), NOT_THEIRS);
     // One from the marketplace, also when the draft row is the person's.
     sql(
         &fx,
@@ -388,6 +398,49 @@ fn only_the_general_rule_can_be_overruled() {
         verdict(&fx, tool(INVOICES, "list_issues"), given),
         ANOTHER_RULE
     );
+}
+
+#[test]
+fn an_always_deny_of_the_person_is_not_undone() {
+    let fx = with_invoices();
+    let asks = permissions(ToolDefault::Ask, &[], HostDefault::Deny, &[]);
+    draft(&fx, "ada", INVOICES, "Invoices", asks.clone());
+    let id = park(&fx, tool(INVOICES, "run"));
+    for row in [
+        format!("INSERT INTO spaces (space_id, owner_user_id, agent_urn, label, is_default, created_via, created_at, last_active_at) VALUES ('sp_inv', 'ada', '{INVOICES}', 'Invoices', 0, 'run', 1, 1)"),
+        "INSERT INTO tool_choices (choice_id, space_id, run_id, target, decision, created_at, approval_id) VALUES ('chc_1', 'sp_inv', '', 'builtin:run', 'deny', 1, 'apr')".to_string(),
+    ] {
+        sql(&fx, &row);
+    }
+    // On a card that waits, in the write after a yes, and for a new request.
+    assert_eq!(check(&fx, &id), Err(CHANGED.to_string()));
+    assert_eq!(settle(&fx, &id, "approve")["outcome"], "failed");
+    assert_eq!(saved(&fx, INVOICES), asks);
+    assert_eq!(refusal(&fx, tool(INVOICES, "run")), ANOTHER_RULE);
+    // It is about this tool only, and an "Always allow" is no rule against anything.
+    assert!(ask(&fx, tool(INVOICES, "glob")).is_ok());
+    sql(&fx, "UPDATE tool_choices SET decision = 'allow'");
+    assert!(ask(&fx, tool(INVOICES, "run")).is_ok());
+}
+
+#[test]
+fn a_hand_written_policy_keeps_its_tools() {
+    let fx = with_invoices();
+    let mut given = closed();
+    given.advanced = vec![vam_spec::v1::ResourceRef {
+        resource_id: Some(vam_spec::v1::ResourceId {
+            urn: "urn:vam:policy:local.vam.dev/ada/no-shell".into(),
+        }),
+        version: Some(vam_spec::v1::Version {
+            major: 1,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }];
+    draft(&fx, "ada", INVOICES, "Invoices", given);
+    assert_eq!(refusal(&fx, tool(INVOICES, "run")), ANOTHER_RULE);
+    // Such a policy is about tools. A website is decided by the rules alone.
+    assert!(ask(&fx, site(INVOICES)).is_ok());
 }
 
 #[test]
@@ -628,7 +681,10 @@ fn confirm_checks_the_agent_again() {
     );
     assert_eq!(check(&fx, id), Ok(()));
     let before = saved(&fx, INVOICES);
-    assert_eq!(settle(&fx, id, "approve")["outcome"], "applied");
+    let told = settle(&fx, id, "approve");
+    assert_eq!(told["outcome"], "applied");
+    let note = told["note"].as_str().unwrap();
+    assert!(note.contains("allows this already"), "{note}");
     assert_eq!(saved(&fx, INVOICES), before);
 
     // The tool is gone, or asks now where it was refused.
@@ -778,7 +834,7 @@ fn a_rule_saved_in_between_wins() {
     assert_eq!(saved(&fx, INVOICES), against);
     // Another change of the draft is kept beside the new rule.
     draft(&fx, "ada", INVOICES, "Invoices", closed());
-    assert!(saves(other.clone()).is_ok());
+    assert!(matches!(saves(other.clone()), Ok(true)));
     let mut both = other;
     both.internet.as_mut().unwrap().rules.push(allow_rule(SITE));
     assert_eq!(saved(&fx, INVOICES), both);

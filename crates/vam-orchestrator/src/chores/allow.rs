@@ -128,7 +128,8 @@ fn find(
         return Err(NOT_YOURSELF.into());
     }
     match store.get_agent_visible(id, &asker.user, asker.users_admin) {
-        Ok(_) => Err(NOT_THEIRS.into()),
+        // Also one that they can see and may not use yet.
+        Ok(_) | Err(OrchestratorError::AgentAccessRequired { .. }) => Err(NOT_THEIRS.into()),
         Err(OrchestratorError::NotFound(_)) => Err(NOT_FOUND.into()),
         Err(_) => Err(unreadable("this agent")),
     }
@@ -230,6 +231,9 @@ fn judge_host(permissions: &AgentPermissions, host: &str) -> Result<Judged, Orch
 
 /// `None`: the agent has no such tool.
 fn judge_tool(
+    store: &SqliteWorkflowStore,
+    user: &str,
+    urn: &str,
     tools: &DraftTools,
     permissions: &AgentPermissions,
     full_name: &str,
@@ -240,9 +244,28 @@ fn judge_tool(
     ) else {
         return Ok(None);
     };
+    // Two things outside the draft's own rules. A hand-written policy may still refuse the tool, and
+    // it isn't read here. The person's "Always deny" counts only while the agent's rule asks, so an
+    // `allow` would undo it.
+    if !permissions.advanced.is_empty() || always_denied(store, user, urn, full_name)? {
+        return Ok(Some(Judged::AnotherRule));
+    }
     // `tools:*`, or a default (`tools:* default ask`).
     let general = now.agent_rule.starts_with("tools:*");
     Ok(Some(judge(now.effect.into(), general, then.effect.into())))
+}
+
+/// Whether the person chose "Always deny" for this tool in one of their workspaces of the agent.
+fn always_denied(
+    store: &SqliteWorkflowStore,
+    user: &str,
+    urn: &str,
+    full_name: &str,
+) -> Result<bool, OrchestratorError> {
+    let choices = store.list_saved_choices(crate::owner::resolved_owner(user), urn)?;
+    Ok(choices
+        .iter()
+        .any(|choice| choice.target == full_name && choice.decision == "deny"))
 }
 
 /// The judgement for a stored target, on this very draft. `None`: the tool is gone.
@@ -258,7 +281,8 @@ fn judge_stored(
     if change == "ALLOW_HOST" {
         return judge_host(&permissions, target).map(Some);
     }
-    judge_tool(&draft_tools(store, user, urn, spec)?, &permissions, target)
+    let tools = draft_tools(store, user, urn, spec)?;
+    judge_tool(store, user, urn, &tools, &permissions, target)
 }
 
 /// CH-R411: the full name of the one tool that `asked` names, by its short or full name.
@@ -378,9 +402,16 @@ pub(crate) fn plan(
     } else {
         let tools = draft_tools(store, &asker.user, &agent.urn, &agent.spec).map_err(unread)?;
         planned.target = find_tool(&tools, &planned.target)?;
-        judge_tool(&tools, &permissions, &planned.target)
-            .map_err(unread)?
-            .ok_or(NO_SUCH_TOOL)?
+        judge_tool(
+            store,
+            &asker.user,
+            &agent.urn,
+            &tools,
+            &permissions,
+            &planned.target,
+        )
+        .map_err(unread)?
+        .ok_or(NO_SUCH_TOOL)?
     };
     let (before, after) = match judged {
         Judged::Changes { before, after } => (before, after),
@@ -486,9 +517,19 @@ pub(super) fn check_confirm(
     }
 }
 
+/// What a yes has led to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Saved {
+    Written,
+    /// The draft allows it by now, so there was nothing to write.
+    AllowedAlready,
+    /// Nothing was written, and it isn't allowed.
+    Failed,
+}
+
 /// CH-R431: writes the one rule after a yes, or nothing when the draft allows it already. The draft
-/// is judged once more in one step with the write. False: nothing was written, and it isn't allowed.
-pub(crate) fn write(store: &SqliteWorkflowStore, row: &ChangeRow, user: &str) -> bool {
+/// is judged once more in one step with the write.
+pub(crate) fn write(store: &SqliteWorkflowStore, row: &ChangeRow, user: &str) -> Saved {
     let written = add_rule_if(store, &row.agent_urn, user, |spec| {
         match judge_stored(store, user, &row.agent_urn, spec, &row.change, &row.target)? {
             Some(Judged::Changes { .. }) => Ok(Some(allow_rule(&row.target))),
@@ -498,17 +539,21 @@ pub(crate) fn write(store: &SqliteWorkflowStore, row: &ChangeRow, user: &str) ->
             )),
         }
     });
-    if let Err(e) = &written {
-        eprintln!(
-            "[orchestrator] a rule for {} was not saved: {e}",
-            row.agent_urn
-        );
+    match written {
+        Ok(true) => Saved::Written,
+        Ok(false) => Saved::AllowedAlready,
+        Err(e) => {
+            eprintln!(
+                "[orchestrator] a rule for {} was not saved: {e}",
+                row.agent_urn
+            );
+            Saved::Failed
+        }
     }
-    written.is_ok()
 }
 
 /// What the assistant is told after a yes.
-pub(crate) fn answer(store: &SqliteWorkflowStore, row: &ChangeRow, saved: bool) -> Value {
+pub(crate) fn answer(store: &SqliteWorkflowStore, row: &ChangeRow, saved: Saved) -> Value {
     let name = own_agents(store, &row.requester_user_id)
         .ok()
         .and_then(|own| {
@@ -516,15 +561,21 @@ pub(crate) fn answer(store: &SqliteWorkflowStore, row: &ChangeRow, saved: bool) 
             Some(called(agent, &own))
         })
         .unwrap_or_else(|| id_part(&row.agent_urn));
-    let (outcome, note) = if saved {
-        (
-            "applied",
-            format!("The rule is in the draft of the person's agent {name}. Nothing works before that agent is released, and only a person can release it: tell them. Go on with your task without it."),
-        )
+    let there = match saved {
+        Saved::Written => format!("The rule is in the draft of the person's agent {name}."),
+        Saved::AllowedAlready => {
+            format!("The draft of the person's agent {name} allows this already.")
+        }
+        Saved::Failed => {
+            format!("The rule for the person's agent {name} could not be saved, so nothing was changed. Tell the person, and go on without it.")
+        }
+    };
+    let (outcome, note) = if saved == Saved::Failed {
+        ("failed", there)
     } else {
         (
-            "failed",
-            format!("The rule for the person's agent {name} could not be saved, so nothing was changed. Tell the person, and go on without it."),
+            "applied",
+            format!("{there} Nothing works before that agent is released, and only a person can release it: tell them. Go on with your task without it."),
         )
     };
     json!({

@@ -297,10 +297,19 @@ pub fn settle(
     };
     if row.is_allow_chore() {
         // Written with the person's own rights or not at all. It is never sent to anyone.
-        let saved = approver.can_write_drafts && crate::chores::allow::write(store, &row, &user);
-        let state = if saved { STATE_APPROVED } else { STATE_FAILED };
+        use crate::chores::allow::{self, Saved};
+        let saved = if approver.can_write_drafts {
+            allow::write(store, &row, &user)
+        } else {
+            Saved::Failed
+        };
+        let state = if saved == Saved::Failed {
+            STATE_FAILED
+        } else {
+            STATE_APPROVED
+        };
         let _ = store.settle_row(request_id, state, "self", &user, now);
-        return crate::chores::allow::answer(store, &row, saved);
+        return allow::answer(store, &row, saved);
     }
     if is_chore {
         let sent = crate::chores::needs_admin(&row, approver.users_admin);

@@ -265,6 +265,12 @@ CI: none on lanes; the thread runs the tests.
 
 - From CH4. A workspace keeps the version of the agent it began with, so a rule works there only after the release **and**
   after the workspace is moved to the new version. The card says only "after the agent is released" (approved text).
+- From the review of CH4. (1) An `allow` for a tool that asked before also ends other people's "Always deny" in their own
+  workspaces, because a saved choice counts only while the agent's rule asks. The agent's settings page has always done
+  this; the chat refuses it only for the person's own choice. (2) `PUT /v1/agents/{urn}/permissions` reads and saves the
+  draft without one lock, so it can lose a rule that is saved in the same moment. (3) An agent with a hand-written policy
+  gets no tool from the chat, also when the policy has nothing against it. (4) Two names that differ only in some rare
+  invisible letters look the same on a card, without the id.
 - From CH2. (1) `open-on-a-dashboard-app-shows-the-app-view` in Squrell-App's `app-home.spec.ts` fails on the lane, also
   without CH2: a widget's row of buttons lies over its own Open button. It is App home's to look at. (2) For up to about
   two seconds after a task goes on, its answer can stand above the finished card. (3) The fix card, as before, takes a

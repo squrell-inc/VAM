@@ -966,14 +966,14 @@ const ADD_RULE_TRIES: usize = 8;
 
 /// Saves one more rule in the owner's draft, in one step with the look that asks for it: `rule`
 /// gets the very draft that is then written. When the draft was saved in between, it is read and
-/// looked at again. `Ok(None)` from `rule` writes nothing. An `Err` of `rule` and of the store
-/// both write nothing.
+/// looked at again. `Ok(None)` from `rule` writes nothing, and the answer is then false. An `Err` of
+/// `rule` and of the store both write nothing.
 pub(crate) fn add_rule_if(
     store: &SqliteWorkflowStore,
     urn: &str,
     owner: &str,
     rule: impl Fn(&AgentSpec) -> Result<Option<PermissionRule>, OrchestratorError>,
-) -> Result<(), OrchestratorError> {
+) -> Result<bool, OrchestratorError> {
     let owner = crate::owner::resolved_owner(owner);
     let table = CatalogKind::Agent.table();
     let read = |connection: &rusqlite::Connection| {
@@ -989,7 +989,7 @@ pub(crate) fn add_rule_if(
             return Err(legacy_draft_conflict(urn));
         }
         let Some(rule) = rule(&spec)? else {
-            return Ok(());
+            return Ok(false);
         };
         upsert_permission_rule(spec.permissions.get_or_insert_with(Default::default), rule);
         spec.validate()
@@ -1011,7 +1011,7 @@ pub(crate) fn add_rule_if(
             CATALOG_DRAFT_SLOT_MINOR,
             CATALOG_DRAFT_SLOT_PATCH,
         )?;
-        return Ok(());
+        return Ok(true);
     }
     Err(OrchestratorError::Conflict(format!(
         "agent '{urn}' was saved too often at the same time"

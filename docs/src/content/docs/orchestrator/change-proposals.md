@@ -121,7 +121,7 @@ The rule alone opens `SET_SECRET`, `CONNECT_CONNECTOR` and `ALLOW_HOST`, and als
 | `ALLOW_HOST` | Exactly one public website. No skill needs to declare it. |
 | `ALLOW_TOOL` | One tool that the agent's page lists, by its short or full name (`create_issue`, `mcp:mcp.linear.app/create_issue`). Not a pattern, and not a tool of VAM that a rule switches on. |
 
-VAM compares what the draft decides now with what it would decide with the new rule. The change must allow more than now, and only the general rule may give way: the agent's default, `tools:*` or `internet:*`. A narrower rule that someone wrote, such as `*.bank.com` or `skill:invoices/*`, is never undone from the chat.
+VAM compares what the draft decides now with what it would decide with the new rule. The change must allow more than now, and only the general rule may give way: the agent's default, `tools:*` or `internet:*`. A narrower rule that someone wrote, such as `*.bank.com` or `skill:invoices/*`, is never undone from the chat. Neither is the person's own "Always deny" for that tool. For an agent with a hand-written policy (`permissions.advanced`) no tool can be asked for, because the policy may still refuse it.
 
 ### What is refused
 
@@ -129,7 +129,7 @@ Nothing is stored for a refused call, and no card is made. Each text begins with
 
 | Case | Text |
 |---|---|
-| No person started the run | "A person must be in the chat." |
+| No person started the run | "A person must be in the chat." With `agent`: "Only the person's own assistant can ask for this." |
 | A new input in a run that may not do chores, or an agent with the rule that isn't the person's assistant, with the switch off | "Only the person's own assistant can ask for this." |
 | An input of a secret with another change | "website, forWhom, auth are only for SET_SECRET." |
 | `agent` with another change | "agent is only for ALLOW_HOST and ALLOW_TOOL." |
@@ -191,7 +191,7 @@ The agent then gets `outcome`, `website`, `standIn` (`vamsec_bank_api`) and `hea
 
 VAM writes one `allow` rule for exactly this website or tool in the agent's draft, with the person's rights. No other rule, no released version and no open chat changes. The draft is checked once more in one step with the write, so a rule that was saved in between stays; the outcome is then `failed`. If the draft allows it by then, nothing is written. The request never goes to an admin or another owner.
 
-The assistant is told that the rule is in the draft, that nothing works before a release, and that only a person can release. A workspace of that agent keeps the version it began with, so after the release it works in a new workspace, or once the old one is [moved to the new version](/orchestrator/space-upgrade/). A website's rule also lets the agent use keys that are saved for that website.
+The assistant is told that the rule is in the draft, or that the draft allows it already, that nothing works before a release, and that only a person can release. A workspace of that agent keeps the version it began with, so after the release it works in a new workspace, or once the old one is [moved to the new version](/orchestrator/space-upgrade/). A website's rule also lets the agent use keys that are saved for that website.
 
 ### A secret for everyone
 
