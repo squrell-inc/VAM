@@ -615,12 +615,12 @@ fn display_name(name: &str) -> String {
 }
 
 /// CH-R111. Empty when the words in the chat are the person's.
-fn words_note(verdict: &Verdict) -> &'static str {
+pub(crate) fn words_note(verdict: &Verdict) -> &'static str {
     match verdict {
         Verdict::Clear(_) => "",
         Verdict::Paused(Cause::Colleague) => "A colleague's words are in this chat.",
         Verdict::Paused(Cause::SuspiciousText) => "Suspicious text is in this chat.",
-        Verdict::Paused(Cause::SharedApp | Cause::OutsideTrigger) => {
+        Verdict::Paused(Cause::SharedApp | Cause::OutsideTrigger | Cause::Others) => {
             "Someone else's words are in this chat."
         }
         Verdict::CouldNotCheck(_) | Verdict::NotCounted(_) => {

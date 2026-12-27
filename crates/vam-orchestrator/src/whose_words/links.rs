@@ -5,8 +5,13 @@
 //! A run that has a mark is read from it: the mark already stands for everything behind it. A run
 //! without one (from before marks were kept) is judged by what it left behind. Anything missing,
 //! unreadable or too far back is "could not check".
+//!
+//! A report does not carry the pause for other people's words: what is reached only by way of a
+//! report drops that cause and nothing else. A run or chat reached in another way too counts in
+//! full, whichever way comes first.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -83,14 +88,33 @@ pub(super) fn another_started(conn: &Connection, run_id: &str) -> bool {
     false
 }
 
-/// One screening's walk. No run's link is followed twice, so a cycle ends.
+/// Which runs or chats a walk has read, and whether it read each in full (not only by way of a
+/// report).
+type Read<K> = HashMap<K, bool>;
+
+/// Whether `key` was read in a way that covers reading it now.
+fn covered<K: Eq + Hash>(read: &Read<K>, key: &K, in_full: bool) -> bool {
+    read.get(key)
+        .is_some_and(|was_in_full| *was_in_full || !in_full)
+}
+
+/// Notes that `key` is read now; false when an earlier read covers this one.
+fn enter<K: Eq + Hash>(read: &mut Read<K>, key: K, in_full: bool) -> bool {
+    if covered(read, &key, in_full) {
+        return false;
+    }
+    read.insert(key, in_full);
+    true
+}
+
+/// One screening's walk. No run's link is followed twice the same way, so a cycle ends.
 pub(super) struct Walk<'a> {
     conn: &'a Connection,
     unsaved: &'a UnsavedMarks,
     pub(super) found: Findings,
-    followed: HashSet<String>,
-    seen: HashSet<String>,
-    chats_read: HashSet<(String, String)>,
+    followed: Read<String>,
+    seen: Read<String>,
+    chats_read: Read<(String, String)>,
 }
 
 impl<'a> Walk<'a> {
@@ -105,10 +129,14 @@ impl<'a> Walk<'a> {
             conn,
             unsaved,
             found,
-            followed: HashSet::from([run_id.to_string()]),
-            seen: HashSet::new(),
-            chats_read: HashSet::new(),
+            followed: HashMap::from([(run_id.to_string(), true)]),
+            seen: HashMap::new(),
+            chats_read: HashMap::new(),
         }
+    }
+
+    fn in_full(&self) -> bool {
+        !self.found.behind_report
     }
 
     /// Judges what `run_id`'s source leads to.
@@ -117,10 +145,12 @@ impl<'a> Walk<'a> {
             Link::Parent(parent) => self.linked(&parent, depth + 1),
             Link::Report(child) => match joined_children(self.conn, run_id) {
                 Ok(joined) if !joined.is_empty() => {
+                    let behind = std::mem::replace(&mut self.found.behind_report, true);
                     self.linked(&child, depth + 1);
                     for child in joined {
                         self.linked(&child, depth + 1);
                     }
+                    self.found.behind_report = behind;
                 }
                 _ => self.found.doubt(Unchecked::Run),
             },
@@ -163,12 +193,16 @@ impl<'a> Walk<'a> {
 
     /// A run that another comes from, with its own chat.
     fn linked(&mut self, run_id: &str, depth: usize) {
-        if !self.followed.insert(run_id.to_string()) {
+        let key = run_id.to_string();
+        let in_full = self.in_full();
+        // Judged already as an earlier run of a chat: its source was read and followed there.
+        let judged = covered(&self.seen, &key, in_full);
+        // A run read before is within the depth limit, also when it is read again in full.
+        let read_before = self.seen.contains_key(&key) || self.followed.contains_key(&key);
+        if !enter(&mut self.followed, key, in_full) {
             return;
         }
-        // Judged already as an earlier run of a chat: its source was read and followed there.
-        let judged = self.seen.contains(run_id);
-        if !judged && depth > MAX_LINK_DEPTH {
+        if !read_before && depth > MAX_LINK_DEPTH {
             self.found.doubt(Unchecked::Run);
             return;
         }
@@ -226,7 +260,8 @@ impl<'a> Walk<'a> {
     /// rows are deleted only for host sessions, which name no chat, and an erased Space loses
     /// its run specs in the transaction that deletes its threads.
     pub(super) fn whole_chat(&mut self, chat: &(String, String), depth: usize) {
-        if !self.chats_read.insert(chat.clone()) {
+        let in_full = self.in_full();
+        if !enter(&mut self.chats_read, chat.clone(), in_full) {
             return;
         }
         let (space, thread) = chat;
@@ -247,7 +282,9 @@ impl<'a> Walk<'a> {
             self.found.doubt(Unchecked::History);
             return;
         }
-        if self.followed.contains(run_id) || !self.seen.insert(run_id.to_string()) {
+        let key = run_id.to_string();
+        let in_full = self.in_full();
+        if covered(&self.followed, &key, in_full) || !enter(&mut self.seen, key, in_full) {
             return;
         }
         let session = self

@@ -2116,8 +2116,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_plain_answer_is_cleaned() {
-        let answer = ask_repeating_service(&[]).await;
+        let answer = ask_repeating_service(&[("Accept-Encoding", "identity")]).await;
         assert_eq!(answer.body, b"your key is vamsec_shop.");
+        // Built together with `vam-web`, the HTTP library asks for gzip by itself when the agent
+        // names no packing, and unpacks it. This service repeats its text in a packed answer.
+        let answer = ask_repeating_service(&[]).await;
+        let cleaned = b"your key is vamsec_shop.";
+        assert!(!answer.body.is_empty());
+        assert!(answer.body.chunks(cleaned.len()).all(|one| one == cleaned));
     }
 
     #[tokio::test]

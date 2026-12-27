@@ -4,7 +4,7 @@ code: TM (TM1 uses TM-R1 to TM-R99)
 lane: feat/assistant
 phase: TM1 (size M)
 title: Teams permissions, open slots and the "other people's words" pause
-status: approved
+status: verified
 approved_by: the owner, with all recommended answers, the points under "Beyond the design" included
 approved_at: 2026-12-27
 owner_page: https://claude.ai/artifact/DCyBL7gSvjMUwf3qMvE6Z5
@@ -110,33 +110,33 @@ Proves: units (spec) `a_slot_is_explained_in_the_reach`, `a_summary_without_slot
 ### The mark
 
 **TM-R20** WHEN a skill's tool has `bringsOutsideWords` THE SYSTEM SHALL accept only true or false, default false, for a tool with `localExec` or `hostExec`, and refuse the mark on a tool of an MCP server. It SHALL note the mark with the session's tool at start (`parse_skills_catalog`, a new column of `session_tool_catalog`, default no), read in both spellings a stored manifest can have (`bringsOutsideWords`, `brings_outside_words`). There, a value that is not true or false SHALL count as yes. The model SHALL not see the mark.
-Proves: units (spec) `brings_outside_words_reads_and_defaults_to_no`, `a_bad_mark_is_refused`; `the_session_knows_which_tools_bring_outside_words` (both spellings, a bad value), `the_model_is_not_told_the_mark`. Contract: `SkillManifest.tools[].bringsOutsideWords`. Status: pending
+Proves: units (spec) `brings_outside_words_reads_and_defaults_to_no`, `a_bad_mark_is_refused`; `the_session_knows_which_tools_bring_outside_words` (both spellings, a bad value), `the_model_is_not_told_the_mark`. Contract: `SkillManifest.tools[].bringsOutsideWords`. Status: met
 
 **TM-R21** WHEN a call of a marked tool is allowed THE SYSTEM SHALL write the pause `others` for the session's own run and its chat before it answers the machine, so before the tool can start and before its token can be used. The place is `handle_tool_intent_request_gated`, after the decision and before the journal. The call itself was decided without this pause. Every call decided after that is decided with it. A call the model asked for together with the marked one may be decided just before: it was written before the model could read the answer. A run with no chat gets only its own mark. A session with no run has no saved choices: its tools run and nothing is written.
-Proves: `a-tool-that-brings-outside-words-pauses-saved-choices` (a saved "Always" works, then a marked tool runs, then the same call asks, also in the next message, and not in a new chat); unit `the_pause_is_there_before_the_answer`. Status: pending
+Proves: `a-tool-that-brings-outside-words-pauses-saved-choices` (a saved "Always" works, then a marked tool runs, then the same call asks, also in the next message, and not in a new chat); unit `the_pause_is_there_before_the_answer`. Status: met
 
 **TM-R22** WHEN the pause can't be written, or VAM can't find out the run or its chat, THE SYSTEM SHALL refuse the call as a fault of VAM's own (`tool_failure::check_fault`), so the tool doesn't run. Both rows are written in one transaction, or none, and nothing is kept in memory for later. So `pause` and `UnsavedMarks` are not used here: they write one row at a time, and a mark left in memory reads as "could not check", which would travel with a report.
-Proves: units `a_marked_tool_does_not_run_without_its_pause`, `a_failed_pause_leaves_no_trace` (the second row fails: no row, nothing in memory). Status: pending
+Proves: units `a_marked_tool_does_not_run_without_its_pause`, `a_failed_pause_leaves_no_trace` (the second row fails: no row, nothing in memory). Status: met
 
 **TM-R23** WHEN a call of a marked tool is refused, waits for a card or for a sign-in, or gets its old answer again THE SYSTEM SHALL write nothing new: the pause comes with the call that is allowed. WHEN a run goes on after a stop, a restart or on a kept machine THE SYSTEM SHALL keep its pause, because it is stored with the run and the chat. A script run while no call with a connection is open gets no token (`record_intent`), so running a skill's script by hand can't read around the mark.
-Proves: units `only_an_allowed_call_pauses`, `the_pause_survives_a_restart_and_a_resume`, `a_script_run_by_hand_gets_no_token`. Status: pending
+Proves: units `only_an_allowed_call_pauses`, `the_pause_survives_a_restart_and_a_resume`, `a_script_run_by_hand_gets_no_token`. Status: met
 
 ### The new cause
 
 **TM-R30** WHILE a chat is paused for `others` and nothing stronger THE SYSTEM SHALL treat saved choices as for the other causes, and give a card the reason "other people's words are in this chat: asks every time, a new chat starts clean". A card for a change to settings SHALL say "Someone else's words are in this chat.", its text of today (`words_note`, `chores.rs`). The new cause SHALL not make a run count as started by somebody else (`another_started`), and SHALL not touch what suspicious text does to memory.
-Proves: the scenario of TM-R21 (the text); units `others_has_its_card_text`, `others_is_not_a_foreign_start`. Contract: `lockedReason`, a new text. Status: pending
+Proves: the scenario of TM-R21 (the text); units `others_has_its_card_text`, `others_is_not_a_foreign_start`. Contract: `lockedReason`, a new text. Status: met
 
 **TM-R31** WHEN a run or chat has more than one cause THE SYSTEM SHALL keep the strongest, in the order of "The settled shapes", in the row, in memory and in the answer of a check (`write_mark`, `Mark::stronger`, `Findings`, `check_session`). So `others` gives way to `unchecked` and to each of the four, and replaces none of them.
-Proves: unit `a_stronger_cause_replaces_others` (every pair, in both orders, saved and read again). Status: pending
+Proves: unit `a_stronger_cause_replaces_others` (every pair, in both orders, saved and read again). Status: met
 
 **TM-R32** WHEN VAM checks a run that carries a report THE SYSTEM SHALL leave out `others` wherever it finds it by way of the report: on the child's run, its chat, and all that lies behind them (`links.rs`, `Link::Report`). Every other cause found there, and "could not check", SHALL count as today. A run or chat that is reached both by way of a report and in another way SHALL count in full. If the chat that gets the report has `others` of its own, it stays.
-Proves: `a-report-leaves-the-outside-words-pause-behind` (the child reads with a marked tool and asks, its report arrives, and the first chat still uses its saved "Always"); units `others_stops_at_a_report` (also several joined reports, and a child's child), `suspicious_text_after_others_still_travels`, `unchecked_after_others_still_travels`, `reached_twice_counts_in_full`; `report_from_a_paused_run_pauses_the_reader` stays green. Status: pending
+Proves: `a-report-leaves-the-outside-words-pause-behind` (the child reads with a marked tool and asks, its report arrives, and the first chat still uses its saved "Always"); units `others_stops_at_a_report` (also several joined reports, and a child's child), `suspicious_text_after_others_still_travels`, `unchecked_after_others_still_travels`, `reached_twice_counts_in_full`; `report_from_a_paused_run_pauses_the_reader` stays green. Status: met
 
 **TM-R33** WHEN a run paused for `others` hands work down to another agent, starts a background job, or makes a schedule or a delayed message THE SYSTEM SHALL pass the pause on, as AA-R20 says for every cause. The same goes for a chat that continues in a new thread after an agent's update (`copy_chat_mark`).
-Proves: unit `others_travels_on_every_way_but_a_report`. Status: pending
+Proves: unit `others_travels_on_every_way_but_a_report`. Status: met
 
 **TM-R40** WHEN TM1 is built THE SYSTEM SHALL describe slots and the mark in `docs/src/content/docs/authoring/skill-manifest.md`, the new pause in `security/permissions.md`, and what a renewal asks for where the docs describe Microsoft 365.
-Proves: Unproven (read in review). Status: pending
+Proves: Unproven (read in review). Status: met
 
 ## Which ways a pause takes
 
@@ -195,3 +195,9 @@ All approved as recommended on 2026-12-27. No route, response field or denial co
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-27 | TM-R21 | A | the owner, with the build plan | #593 | In a run with no record of its own (never screened), the run gets `unchecked` and its chat `others`: the stronger cause stands (R31) |
+| 2026-12-27 | TM-R31 | A | the owner, with the build plan | #593 | The four named causes don't replace each other in a row, as today. Only `others` and `unchecked` give way |
+| 2026-12-27 | TM-R21, R23 | A | the owner, with the build plan | #593 | When the call's own record fails after the pause is saved, the call is refused and the pause stays |
+| 2026-12-27 | TM-R3 | A | default of the breakdown | #589 | A list of which nothing is left, once dropped permissions are out, counts as empty: the file's list |
+| 2026-12-27 | TM-R20 | A | default of the breakdown | #593 | The mark is refused with the validation code `outside_words_provider`, also on a `hostExec` tool that names an MCP server or a broker |
+| 2026-12-27 | TM-R22, R31 | A | found in review | #593 | When a second check of a run can't save `others`, the run counts as `unchecked`, so its tools ask |

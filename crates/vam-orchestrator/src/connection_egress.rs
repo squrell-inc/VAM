@@ -1726,6 +1726,39 @@ mod tests {
     }
 
     #[test]
+    fn a_script_run_by_hand_gets_no_token() {
+        let f = fx();
+        connect(&f);
+        // What a skill's script asks for, however it was started.
+        let asks = || {
+            let headers = HashMap::from([("Authorization".to_string(), PH.to_string())]);
+            f.source.authorize(&ConnectionRequest {
+                repeated: &[],
+                method: "GET",
+                url: "https://graph.microsoft.com/v1.0/me/messages",
+                headers: &headers,
+                body: b"",
+            })
+        };
+        assert!(asks().is_err(), "no call is open");
+        // A shell call that starts the script has no connection of its own.
+        record_intent(
+            &f.window,
+            &f.store,
+            SESSION,
+            "run",
+            "call-1",
+            1,
+            None,
+            &response(Disposition::Authorized, 10_000),
+        );
+        assert!(asks().is_err(), "the open call has no connection");
+        // The request itself is one that a call with the connection gets a token for.
+        open(&f, "m365_probe_search", vec![read_shape()]);
+        assert!(matches!(asks(), Ok(Some(_))));
+    }
+
+    #[test]
     fn the_window_closes_at_the_tool_timeout_plus_a_grace() {
         let f = fx();
         record_intent(
@@ -2394,6 +2427,7 @@ mod tests {
             side_effect: 3,
             skill_name: "m365-mail".into(),
             approval_required: false,
+            brings_outside_words: false,
         });
         f.store.record_tool_catalog(SESSION, &catalog).unwrap();
         f.store

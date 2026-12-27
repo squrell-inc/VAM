@@ -228,6 +228,7 @@ pub fn catalog_entry(tool: Tool) -> ToolCatalogEntry {
         side_effect: vam_spec::v1::SideEffectClass::MutableExternal as i32,
         skill_name: String::new(),
         approval_required: false,
+        brings_outside_words: false,
     }
 }
 

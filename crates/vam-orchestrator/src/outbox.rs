@@ -59,6 +59,7 @@ pub fn catalog_entries() -> Vec<ToolCatalogEntry> {
             side_effect: vam_spec::v1::SideEffectClass::ReadOnly as i32,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         })
         .collect()
 }

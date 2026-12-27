@@ -27,7 +27,7 @@ As in the designs. Phases and their order are in the designs too.
 |---|---|---|---|
 | ME2 | All eight marketplace agents may search and save memory | vam-marketplace | verified 2026-12-27 (#51), not tagged |
 | ME1 | Memory repairs: a correction replaces, a delete removes the words, a deleted Space takes its facts along | VAM | verified 2026-12-27 (#585, #586, #588), not released |
-| TM1 | Teams permissions, open slots in an allowed address, and the pause for other people's words | VAM | planned 2026-12-27, 4 waves, waits for the owner |
+| TM1 | Teams permissions, open slots in an allowed address, and the pause for other people's words | VAM | verified 2026-12-27 (#587, #589, #593), not released |
 
 ### Phase ME2: All eight listings may search and save memory
 
@@ -108,7 +108,7 @@ Setup: a node with the memory service (`vam node init --broker memory`), an agen
 
 **Spec (the authority):** `spec/features/assistant/1-teams-connector-and-rules.md`, TM-R1 to TM-R40, 18 requirements.
 **Breakdown:** 2026-12-27, read against `69733cbc`. Nothing was run. Paths are in `crates/vam-orchestrator/src/` unless
-they say otherwise. **Status:** approved by the owner 2026-12-27, with the default answers to all open questions.
+they say otherwise. **Status:** verified 2026-12-27, not released. Approved by the owner 2026-12-27, with the default answers to all open questions.
 
 #### Scenario delta
 
@@ -240,9 +240,9 @@ and the renewal in `runtime/tools.md` (question 7).
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
 | 0 | scenarios | none (S1 to S6 red, right reason) | vam | Sonnet low | 60 min | none | `CI: scenarios=S1..S6` (ids above) | [x] | #587 |
-| 1 | TM-1.1 to TM-1.4 | S1, S2, S3, S4 | vam | Sonnet high: which addresses get a person's token, and what a renewal asks for | 90 min | 0 | S1 to S4, `tool-declared-as-a-read-cannot-send-mail`, `revoked-microsoft-connection-parks-the-call-and-tells-the-member` | [x] | wave 1 PR |
-| 2 | TM-1.5, then 1.6, 1.7, 1.8 | S5, S6 | vam | Sonnet high: the policy check and the rule for saved choices, where a wrong "clear" runs a tool | 150 min | 1 | S5, S6, `a-saved-choice-pauses-after-the-chat-reads-flagged-text`, `a-delegated-agent-asks-the-member-in-its-own-thread` | [ ] | |
-| 3 | TM-1.9 | none | vam | Sonnet low | 30 min | 2 | none | [ ] | |
+| 1 | TM-1.1 to TM-1.4 | S1, S2, S3, S4 | vam | Sonnet high: which addresses get a person's token, and what a renewal asks for | 90 min | 0 | S1 to S4, `tool-declared-as-a-read-cannot-send-mail`, `revoked-microsoft-connection-parks-the-call-and-tells-the-member` | [x] | #589 |
+| 2 | TM-1.5, then 1.6, 1.7, 1.8 | S5, S6 | vam | Sonnet high: the policy check and the rule for saved choices, where a wrong "clear" runs a tool | 150 min | 1 | S5, S6, `a-saved-choice-pauses-after-the-chat-reads-flagged-text`, `a-delegated-agent-asks-the-member-in-its-own-thread` | [x] | #593 |
+| 3 | TM-1.9 | none | vam | Sonnet low | 30 min | 2 | none | [x] | #593 |
 
 - `lane=yes` in no wave: no VM path changes. (The release PR runs the lane anyway.)
 - Wave 2 fits one context by reading. One commit for each item, in that order. If the context gets tight after TM-1.6, open the PR
@@ -288,9 +288,36 @@ and the renewal in `runtime/tools.md` (question 7).
   connection at the end.
 - **ME1 edits this file too.** Each side adds its own section and row. Merge by keeping both.
 
+#### Phase close
+
+All 18 requirements are met, the six scenarios are active and pass, and each wave had a spec review. Not run: the smoke set, a microVM,
+a real Microsoft account. They come with the release and the test below.
+
+**For the next phases**
+
+- TM2: the query of a request is not judged. `GET /v1.0/chats?$expand=lastMessagePreview` passes the exact address `/v1.0/chats` and
+  returns message text, so a tool that lists chats needs the mark too.
+- TM3: check with Microsoft whether Graph acts on a method-override header, because VAM forwards such headers.
+- TM5: read the pause of the opening chat with `whose_words::check_session`; `others` comes back like the other causes.
+
+**Team checklist: TM1**
+
+Setup: a node with this version, a Microsoft 365 sign-in made **before** the update, a second Teams account, and a small test skill
+with the addresses for chats, channel messages and replies.
+
+1. Wait over an hour after the sign-in, then ask an agent to search your mail. **See:** it works, with no new sign-in.
+2. With the same old sign-in, let the test skill list your chats. **See:** note the exact answer. TM2 needs Microsoft's words.
+3. Disconnect Microsoft 365 and connect again. **See:** Microsoft asks nothing new or lists Teams, and mail works, also an hour later.
+4. Let the test skill write to the second account's chat, then to a channel, then reply to a post. **See:** all three arrive.
+5. Give the test skill's reading tool `bringsOutsideWords`. Choose "Always" for another tool, then let the agent read a message and use
+   that other tool. **See:** it asks, with "other people's words are in this chat". In a new chat it doesn't ask.
+
+**Report:** pass, or the step number with the text you saw.
+
 ## Progress log
 
 | Date | Phase | What landed |
 |---|---|---|
 | 2026-12-27 | ME2 | Chores merged into the lane in vam-marketplace (`20fe214`), then ME2 (#51) |
 | 2026-12-27 | ME1 | Real removal of words (#585), corrections and similar facts (#586), deleted Spaces and receipts (#588) |
+| 2026-12-27 | TM1 | Scenarios first (#587), permissions and open slots (#589), the pause and the docs (#593). Scenarios: 6 green, 0 red, 1 fix after review |

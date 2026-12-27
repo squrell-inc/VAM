@@ -772,6 +772,7 @@ fn the_catalog_entries_are_builtins_with_the_shared_digest() {
         side_effect: 1,
         skill_name: "demo".into(),
         approval_required: false,
+        brings_outside_words: false,
     };
     let mut builtins = builtin_tool_catalog();
     builtins.extend(entries);
@@ -2231,6 +2232,7 @@ mod data_cards {
             side_effect,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         }
     }
 
