@@ -79,33 +79,33 @@ Named units are in `vam-orchestrator` unless marked **spec** (`vam-spec`), **cli
 ### The connector
 
 **TM-R1** WHEN a node starts THE SYSTEM SHALL offer Microsoft 365 as the settled file says, with the same `urn`, client id, sign-in kind, binding and host. It SHALL ask for no permission to edit or delete messages, or to read files.
-Proves: unit (spec) `microsoft_365_asks_for_these_sixteen_permissions` (the whole list, compared). Contract: `GET /v1/connectors`, same fields, new values of `version` and `provider.scopes`. Status: pending
+Proves: unit (spec) `microsoft_365_asks_for_these_sixteen_permissions` (the whole list, compared). Contract: `GET /v1/connectors`, same fields, new values of `version` and `provider.scopes`. Status: met
 
 **TM-R2** WHEN a node is updated to this version THE SYSTEM SHALL keep the connector switched on, the admin's recorded consent, and each person's connection with its list.
-Proves: unit `an_update_of_the_built_in_file_keeps_consent_and_connections`. Status: pending
+Proves: unit `an_update_of_the_built_in_file_keeps_consent_and_connections`. Status: met
 
 **TM-R3** WHEN VAM renews a Microsoft sign-in, before a call (`refresh_if_due`) or for "check" (`check_connection`), THE SYSTEM SHALL ask for the row's list, without any entry that the file no longer has, and SHALL not change the stored list. A list that is empty or can't be read SHALL count as the file's list, as today.
-Proves: `an-older-microsoft-sign-in-is-renewed-with-its-own-permissions` (step `connector-connect` gets a way to store the old list in the test node's database); `expired-microsoft-token-is-refreshed-before-the-call` (changed: a new sign-in asks for all 16); units `a_renewal_asks_for_the_rows_list` (old, empty, unreadable, an entry the file dropped), `a_renewal_keeps_the_rows_list`, `an_oauth_connector_still_asks_for_the_files_list`. Status: pending
+Proves: `an-older-microsoft-sign-in-is-renewed-with-its-own-permissions` (step `connector-connect` gets a way to store the old list in the test node's database); `expired-microsoft-token-is-refreshed-before-the-call` (changed: a new sign-in asks for all 16); units `a_renewal_asks_for_the_rows_list` (old, empty, unreadable, an entry the file dropped), `a_renewal_keeps_the_rows_list`, `an_oauth_connector_still_asks_for_the_files_list`. Status: met
 
 **TM-R4** WHEN a person signs in again THE SYSTEM SHALL store the file's list of now, in place of the old one, and use it from the next renewal on.
-Proves: unit `signing_in_again_stores_the_new_list`. Status: pending
+Proves: unit `signing_in_again_stores_the_new_list`. Status: met
 
 **TM-R5** WHEN Microsoft answers a tool's request with 403 THE SYSTEM SHALL give the tool the status and the body, and leave the connection "connected", so mail goes on and nothing waits. So a Teams tool learns that the sign-in lacks a permission. Turning that into "Reconnect Microsoft 365 to use Teams" is TM2's work, in the skill.
-Proves: `a-teams-request-without-permission-is-answered-and-mail-goes-on`. Status: pending
+Proves: `a-teams-request-without-permission-is-answered-and-mail-goes-on`. Status: met
 
 ### Open slots
 
 **TM-R10** WHEN a skill is checked (`validate_tool_egress`: at publish, at the import of a listing and in `vam`) THE SYSTEM SHALL accept `{id}` as a whole part of an entry of `paths`, one to three times, when the first and the last part are fixed. It SHALL refuse any other brace, a fourth slot, and a first or last part that is a slot, with the existing code `egress_path` and words that name the rule. In `path_prefixes` there are no slots. An address without a slot SHALL be accepted or refused as today.
-Proves: units (spec) `slot_rules` (one case for each rule, and the four addresses of the design), `addresses_without_a_slot_are_judged_as_before`. Status: pending
+Proves: units (spec) `slot_rules` (one case for each rule, and the four addresses of the design), `addresses_without_a_slot_are_judged_as_before`. Status: met
 
 **TM-R11** WHEN a request carries the connection's placeholder THE SYSTEM SHALL let it out for an address with slots only if it has the same number of parts, each fixed part is equal, and each slot's part is what a slot takes. Every check of today stays (`Target::parse`, `normalize_path`, method, host, binding). Anything else is refused before the token is read and before anything is sent.
-Proves: `a-write-with-open-slots-reaches-one-chat-only` (one message goes out, then `/members` and a part with `%2F` are refused and the mock sees neither); unit (spec) `a_slot_takes_exactly_one_part` (every row of the table, for each slot). Status: pending
+Proves: `a-write-with-open-slots-reaches-one-chat-only` (one message goes out, then `/members` and a part with `%2F` are refused and the mock sees neither); unit (spec) `a_slot_takes_exactly_one_part` (every row of the table, for each slot). Status: met
 
 **TM-R12** WHEN an address with slots is stored or compared THE SYSTEM SHALL use it as it was written. There SHALL be one matching function, `exact_admits`, for the node and for `vam connector test`. A stored address whose slots break TM-R10 SHALL let nothing out.
-Proves: units (cli) `connector_test_uses_the_same_slots`, (spec) `a_bad_stored_slot_admits_nothing`, `a_session_keeps_its_slots`. Status: pending
+Proves: units (cli) `connector_test_uses_the_same_slots`, (spec) `a_bad_stored_slot_admits_nothing`, `a_session_keeps_its_slots`. Status: met
 
 **TM-R13** WHEN an admin reads what a skill may reach, THE SYSTEM SHALL show the address with its slots. In the listing's text it SHALL add "where {id} is any one part" (`describe_reach`). The fields stay: `path` as written, `exact` true. For a skill without slots the summary and its digest SHALL not change. "Always" is saved for a tool and never for an address, and events and receipts name no address, so neither changes. An agent's refusal text shows the slots as written too, and is cut at 190 bytes as today (`outside_text`), so a long list is not shown whole.
-Proves: units (spec) `a_slot_is_explained_in_the_reach`, `a_summary_without_slots_keeps_its_digest`. Contract: the listing's `egress[].text`, new words in an existing field. Status: pending
+Proves: units (spec) `a_slot_is_explained_in_the_reach`, `a_summary_without_slots_keeps_its_digest`. Contract: the listing's `egress[].text`, new words in an existing field. Status: met
 
 ### The mark
 
