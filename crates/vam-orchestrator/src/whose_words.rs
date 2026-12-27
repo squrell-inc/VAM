@@ -785,11 +785,15 @@ pub(crate) fn retry_unsaved(store: &SqliteWorkflowStore) {
     }
 }
 
-/// Marks a run and its chat as paused.
-fn pause(store: &SqliteWorkflowStore, run_id: &str, chat: Option<&(String, String)>, mark: Mark) {
+/// Marks a run and its chat as paused. False when a mark for other people's words was not written.
+fn pause(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    chat: Option<&(String, String)>,
+    mark: Mark,
+) -> bool {
     // Other people's words never wait in memory: a mark that waits reads as "could not check",
-    // which travels with a report. What is not written here is found again in the row it came
-    // from, and a run with no row of its own reads as not screened.
+    // which travels with a report. A check finds them again in the row they came from.
     if mark == Mark::Paused(Cause::Others) {
         let chat_written = chat
             .map(|(space, thread)| write_mark(store, "chat", space, thread, mark.text()))
@@ -797,8 +801,9 @@ fn pause(store: &SqliteWorkflowStore, run_id: &str, chat: Option<&(String, Strin
         let run_written = write_mark(store, "run", run_id, "", mark.text());
         if let Err(e) = chat_written.and(run_written) {
             tracing::error!("a paused mark was not saved for run {run_id}: {e}");
+            return false;
         }
-        return;
+        return true;
     }
     if let Some((space, thread)) = chat {
         store.unsaved_marks.put(
@@ -813,6 +818,7 @@ fn pause(store: &SqliteWorkflowStore, run_id: &str, chat: Option<&(String, Strin
         .unsaved_marks
         .put(MarkKey::Run(run_id.to_string()), mark);
     retry_unsaved(store);
+    true
 }
 
 /// Pauses saved choices for the words a marked tool is about to bring: the run bound to the
@@ -894,7 +900,14 @@ pub(crate) fn screen_run(
         found
     };
     match found.pause() {
-        Some(mark) => pause(store, run_id, found.chats.first(), mark),
+        Some(mark) => {
+            // A check doesn't walk the links again, and a run screened before may have a clear
+            // row: without the pause, the run "could not be checked".
+            if !pause(store, run_id, found.chats.first(), mark) {
+                let run = MarkKey::Run(run_id.to_string());
+                store.unsaved_marks.put(run, Mark::Unchecked);
+            }
+        }
         None => {
             // No retry for a clear record: without it the run reads as not screened.
             if let Err(e) = write_mark(store, "run", run_id, "", "") {
@@ -2382,6 +2395,23 @@ mod tests {
         assert_eq!(check_session(&chat.store, "sess-1"), paused);
         assert_eq!(row_cause(&chat, "run"), "others");
         assert_eq!(row_cause(&chat, "chat"), "others");
+    }
+
+    #[test]
+    fn a_second_screening_that_cannot_be_saved_still_asks() {
+        let parent = Chat::new();
+        parent.clear_run("run-1", "sess-1");
+        let child = parent.elsewhere();
+        let screen = || child.screened("run-c", "sess-c", Some("delegate:run-1"), &[]);
+        assert!(is_clear(&screen()));
+        // The words arrive after the hand-off, and the child is screened again on its way back.
+        save(&parent, "run", "others");
+        parent.sql(NO_MARKS, []);
+        screen_run(&child.store, "run-c", &[], true);
+        assert!(matches!(
+            check_session(&child.store, "sess-c"),
+            Verdict::CouldNotCheck(_)
+        ));
     }
 
     #[test]
