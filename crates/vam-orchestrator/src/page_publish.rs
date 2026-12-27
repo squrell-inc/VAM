@@ -3567,6 +3567,37 @@ mod tests {
         }
     }
 
+    /// AH-R312: `blocks.css` is in no stored file, so what was published before the small look has it.
+    #[tokio::test]
+    async fn an_existing_card_is_drawn_with_the_small_look() {
+        const SMALL_LOOK: &str = "@media (width <= 299.98px)";
+        let (app, app_hash) = published_app().await;
+        let mut card = fixture();
+        card.commit(&[("c/page.blocks", b"root = Page(\"T\", [Stat(\"A\", 1)])\n")]);
+        let out = card.publish("c1", card_args("c/page.blocks")).await;
+        let out: Value = serde_json::from_str(&out.unwrap()).unwrap();
+        let version = card
+            .store
+            .get_page_version(out["pageId"].as_str().unwrap(), 1)
+            .unwrap()
+            .unwrap();
+        for (f, hash) in [(&app, &app_hash), (&card, &version.manifest_hash)] {
+            let manifest = load_manifest(&f.layout, "sp_one", hash).unwrap();
+            let chunks = ChunkStore::new(f.layout.clone());
+            for file in &manifest.files {
+                let bytes = read_file(&chunks, &manifest, &file.path).unwrap().unwrap();
+                let text = String::from_utf8_lossy(&bytes);
+                assert!(!text.contains(".vam-b-page"), "{}", file.path);
+            }
+        }
+        let drawn_app = draw(&app, &app_hash, &AppData::Head).unwrap();
+        let drawn_card = read_version(&card.layout, "sp_one", &version.manifest_hash).unwrap();
+        for drawn in [drawn_app, drawn_card] {
+            assert!(drawn.html.contains(SMALL_LOOK), "{}", drawn.html);
+            assert!(drawn.clean["css"].as_str().unwrap().contains(SMALL_LOOK));
+        }
+    }
+
     #[tokio::test]
     async fn an_app_page_draws_the_snapshot_at_the_workspace_head() {
         let (f, hash) = published_app().await;

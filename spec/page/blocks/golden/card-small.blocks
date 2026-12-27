@@ -1,0 +1,9 @@
+# Golden card for the small look (a-small-widget-shows-its-number, AH-R311): a long title, a subtitle and
+# an "Updated" line above two Stats, then a Table and a chart that are wider than a small widget.
+root = Page("Support tickets this week", [kpis, teams, chart], subtitle: "North region, all teams", updated: "today")
+kpis = Grid([
+  Stat("Open tickets", data.open, delta: percent(data.change), hint: "vs last week"),
+  Stat("Late", data.late),
+], cols: 2)
+teams = Table(data.teams, [Col("Team", item.name), Col("Open", item.open), Col("Late", item.late)])
+chart = BarChart(data.teams, "name", "open")
