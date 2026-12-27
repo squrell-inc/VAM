@@ -395,8 +395,9 @@ summary.vam-b-section-title { cursor: pointer; }
   .vam-b-scroll tbody tr:hover, .vam-b-tablabel:hover { background: var(--b-hover); }
   .vam-b-btn[data-tone=neutral]:hover { background-color: color-mix(in srgb, var(--b-alt), var(--b-ink) 5%); }
   /* A ring, for anything over the button would take contrast from its text (AL-R633). */
-  .vam-b-btn:not([data-tone=neutral], .vam-b-quiet, :focus-visible):hover { outline: 3px solid color-mix(in srgb, var(--b-tone) 35%, transparent); }
+  .vam-b-btn:not([data-tone=neutral], :focus-visible):hover { outline: 3px solid color-mix(in srgb, var(--b-tone) 35%, transparent); }
   .vam-b-btn.vam-b-quiet:hover { background: var(--b-hover); }
+  .vam-b-btn.vam-b-quiet:not(:focus-visible):hover { outline: 0; }
   .vam-b-card:hover, .vam-b-stat:hover { box-shadow: var(--b-over); }
 }
 @media screen and (prefers-reduced-motion: no-preference) {
