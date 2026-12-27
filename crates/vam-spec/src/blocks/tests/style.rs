@@ -150,10 +150,13 @@ fn the_style_follows_the_pieces_of_the_program() {
     let css = |src: &str| drawn(src, &rows(2)).css;
     let stat = css(r#"root = Page("T", [Stat("a", 1)])"#);
     assert!(stat.contains(".vam-b-stat-value") && stat.contains(".vam-b-page"));
+    // What paper leaves out is one rule for every page.
+    let (screen, print) = stat.split_once("@media print").unwrap();
+    assert!(print.contains(".vam-b-tablist"));
     for other in [
         "form", "tabs", "chart", "scroll", "badge", "grid", "kv", "section",
     ] {
-        assert!(!stat.contains(&format!("vam-b-{other}")), "{other}");
+        assert!(!screen.contains(&format!("vam-b-{other}")), "{other}");
     }
     // A piece that is hidden, in a closed tab or section, or without data counts.
     for hidden in [

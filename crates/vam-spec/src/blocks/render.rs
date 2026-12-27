@@ -15,7 +15,7 @@ use super::svg;
 use super::template::{self as t, fill, h, Slot};
 use super::{Checked, TONES};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use vam_page::{
     clean, CleanOptions, CleanPage, FileSource, IssueKind, Limits, PageIssue, ReadError,
     MAX_DRAWN_ELEMENTS,
@@ -189,6 +189,8 @@ pub enum Refused {
     TooBig {
         issues: Vec<Issue>,
         longest: usize,
+        /// The tags of its images, as HTML, for [`checked_images`].
+        images: String,
     },
     Other(Vec<Issue>),
 }
@@ -219,7 +221,9 @@ pub fn draw(
                 row_limit: None,
             })
         }
-        Err(Refused::TooBig { issues, longest }) => (issues, longest),
+        Err(Refused::TooBig {
+            issues, longest, ..
+        }) => (issues, longest),
         Err(Refused::Other(issues)) => return Err(issues),
     };
     // Every limit below `low` fits, and none from `high` on.
@@ -350,8 +354,22 @@ pub fn draw_once(
         && list
             .iter()
             .all(|i| i.kind == IssueKind::TooManyElements || html_too_large(i));
-    let issues = list
-        .into_iter()
+    let issues = cleaner_issues(list);
+    Err(if too_big {
+        Refused::TooBig {
+            issues,
+            longest: r.longest,
+            images: image_tags(&body),
+        }
+    } else {
+        Refused::Other(issues)
+    })
+}
+
+/// What the cleaner refused, in the form Blocks reports.
+fn cleaner_issues(list: Vec<PageIssue>) -> Vec<Issue> {
+    list.into_iter()
+        .filter(|i| !i.kind.is_warning())
         .map(|i| {
             let code = match i.kind {
                 IssueKind::AssetMissing
@@ -373,15 +391,40 @@ pub fn draw_once(
                 i.fix,
             )
         })
-        .collect();
-    Err(if too_big {
-        Refused::TooBig {
-            issues,
-            longest: r.longest,
+        .collect()
+}
+
+/// The different `<img ...>` tags of a drawn body, one after the other.
+fn image_tags(body: &str) -> String {
+    let mut seen = HashSet::new();
+    let mut out = String::new();
+    for (at, _) in body.match_indices("<img ") {
+        let mut quoted = false;
+        let end = body[at..].find(|c| {
+            quoted ^= c == '"';
+            c == '>' && !quoted
+        });
+        let Some(end) = end else { break };
+        let tag = &body[at..=at + end];
+        if seen.insert(tag) {
+            out.push_str(tag);
         }
-    } else {
-        Refused::Other(issues)
-    })
+    }
+    out
+}
+
+/// The image files of a page that was too big to be cleaned (`images` of [`Refused::TooBig`]),
+/// checked as the cleaner checks those of any page. So an image that only a later row shows is
+/// refused, or stored, as it is on a page that fits.
+pub fn checked_images(images: &str, files: &dyn FileSource) -> Result<Vec<String>, Vec<Issue>> {
+    let mem = Mem {
+        html: mini_page("").replace("<p>x</p>", images).into_bytes(),
+        others: files,
+    };
+    match clean(ENTRY, &mem, &CleanOptions::default()) {
+        Ok(page) => Ok(page.assets.into_iter().map(|a| a.path).collect()),
+        Err(list) => Err(cleaner_issues(list)),
+    }
 }
 
 impl<'a> R<'a> {

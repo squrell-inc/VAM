@@ -159,20 +159,6 @@ impl<'a> Reached<'a> {
     }
 }
 
-/// The image files the program names, shown or not.
-pub fn image_files(program: &Program) -> Vec<String> {
-    let reached = Reached::of(program);
-    let mut out: Vec<String> = Vec::new();
-    for call in reached.calls.iter().filter(|c| c.name == "Image") {
-        if let Some(src) = reached.text(call, "src") {
-            if !out.iter().any(|x| x == src) {
-                out.push(src.to_string());
-            }
-        }
-    }
-    out
-}
-
 /// The part of [`HOST_CSS`] that `program` can use, in the file's order.
 pub(super) fn style_of(program: &Program) -> String {
     let reached = Reached::of(program);
@@ -210,6 +196,8 @@ enum Rule {
     Group { head: String, rules: Vec<Rule> },
 }
 
+const PRINT: &str = "@media print";
+
 fn write(rules: &[Rule], allowed: &HashSet<&str>, out: &mut String) {
     for rule in rules {
         match rule {
@@ -225,11 +213,25 @@ fn write(rules: &[Rule], allowed: &HashSet<&str>, out: &mut String) {
             }
             Rule::Group { head, rules } => {
                 let mut inner = String::new();
-                write(rules, allowed, &mut inner);
+                if head == PRINT {
+                    // What paper leaves out is one rule for every page, not the look of a piece.
+                    write_all(rules, &mut inner);
+                } else {
+                    write(rules, allowed, &mut inner);
+                }
                 if !inner.is_empty() {
                     out.push_str(&format!("{head} {{\n{inner}}}\n"));
                 }
             }
+        }
+    }
+}
+
+fn write_all(rules: &[Rule], out: &mut String) {
+    for rule in rules {
+        if let Rule::Style { selectors, body } = rule {
+            let texts: Vec<&str> = selectors.iter().map(|(text, _)| text.as_str()).collect();
+            out.push_str(&format!("{} {{{body}}}\n", texts.join(", ")));
         }
     }
 }

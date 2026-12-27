@@ -1710,7 +1710,7 @@ fn issues_text(issues: &[vam_spec::blocks::Issue]) -> String {
 /// the snapshot file `page.json` names (else `snapshot.json` beside `page.blocks` if present) and
 /// the assets the program names (PG-R44).
 fn blocks_job(entry: &str) -> Job<BlocksOut> {
-    use vam_spec::blocks::{check, draw_once, image_files, CheckOptions, Kind, Refused, Theme};
+    use vam_spec::blocks::{check, checked_images, draw_once, CheckOptions, Kind, Refused, Theme};
     let entry = entry.to_string();
     Job::new(move |files| {
         let root = root_of(&entry);
@@ -1775,27 +1775,25 @@ fn blocks_job(entry: &str) -> Job<BlocksOut> {
         let data = snapshot.as_ref().unwrap_or(&empty);
         let draw = |limit| draw_once(&checked, data, &Theme::default(), &scoped, None, limit);
         let refused = |r: Refused| refuse(issues_text(&r.into_issues()));
-        let (page, too_big) = match draw(None) {
-            Ok(page) => (page, false),
+        let paths = |page: vam_page::CleanPage| page.assets.into_iter().map(|a| a.path).collect();
+        let (assets, too_big): (Vec<String>, bool) = match draw(None) {
+            Ok(page) => (paths(page), false),
             // Too big with all its rows: it must open with one row in each list (AL-R112). The
             // limit it gets is looked for later, with a time of its own.
             Err(first @ Refused::TooBig { .. }) => match draw(Some(1)) {
-                Ok(page) => (page, true),
+                // Its images are those of all its rows, also of rows that are cut today.
+                Ok(_) => match first {
+                    Refused::TooBig { images, .. } => {
+                        let named = checked_images(&images, &scoped);
+                        (named.map_err(|i| refuse(issues_text(&i)))?, true)
+                    }
+                    other => return Err(refused(other)),
+                },
                 Err(Refused::TooBig { .. }) => return Err(refused(first)),
                 Err(other) => return Err(refused(other)),
             },
             Err(other) => return Err(refused(other)),
         };
-        let mut assets: Vec<String> = page.assets.iter().map(|a| a.path.clone()).collect();
-        if too_big {
-            // An image that only a later row shows is not on the page just drawn.
-            for name in image_files(&checked.program) {
-                let max = vam_page::Limits::default().image_bytes;
-                if !assets.contains(&name) && scoped.read(&name, max).is_ok() {
-                    assets.push(name);
-                }
-            }
-        }
         let mut sources = vec![(BLOCKS_FILE, entry.clone())];
         if manifest.is_some() {
             sources.push((
@@ -3619,6 +3617,24 @@ mod tests {
             .unwrap();
         let open = read_version(&f.layout, "sp_one", &version.manifest_hash).unwrap();
         assert!(open.html.contains("late.png"));
+    }
+
+    /// A picture that is missing is refused at publish, also when only a cut row shows it.
+    #[tokio::test]
+    async fn a_card_that_is_too_big_with_a_missing_picture_is_refused() {
+        let mut f = fixture();
+        let page = many_page(30, "").replacen(
+            "[Table",
+            "[List(data.rows, Column([Text(item.a), Image(\"gone.png\", \"x\", when: item.id == 40)]), limit: 200), Table",
+            1,
+        );
+        let data = many(200);
+        f.commit(&[
+            ("c/page.blocks", page.as_bytes()),
+            ("c/snapshot.json", data.as_bytes()),
+        ]);
+        let out = f.publish("c1", card_args("c/page.blocks")).await;
+        assert!(format!("{:?}", out.unwrap_err()).contains("gone.png"));
     }
 
     /// UA-R6: a version published before the settings existed opens, and a copy keeps its marks.
