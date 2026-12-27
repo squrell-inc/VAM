@@ -1353,10 +1353,20 @@ pub(crate) fn check_kept_skills(
     kept_run: &str,
     session_id: &str,
 ) -> Result<(), Refusal> {
+    // Every tool that a skill runs, and the skill of each one that reaches a service.
+    let skills_of = |session: &str| -> Result<_, OrchestratorError> {
+        let catalog = store.get_tool_catalog(session)?;
+        let code: std::collections::BTreeSet<_> = catalog
+            .into_iter()
+            .filter(|t| !matches!(t.command.as_str(), "builtin" | "host"))
+            .map(|t| (t.tool_name, t.command, t.entrypoint, t.digest))
+            .collect();
+        Ok((code, store.tool_skills(session)?))
+    };
     let kept = store
         .get_run_session_id(kept_run)
-        .and_then(|kept| store.tool_skills(kept.as_deref().unwrap_or_default()));
-    match (kept, store.tool_skills(session_id)) {
+        .and_then(|kept| skills_of(kept.as_deref().unwrap_or_default()));
+    match (kept, skills_of(session_id)) {
         (Ok(kept), Ok(new)) if kept == new => Ok(()),
         _ => Err(Refusal::DifferentSkills),
     }
@@ -3522,7 +3532,7 @@ mod tests {
             .create_session("s-prev", None, "vm", "ws", "storage-default")
             .unwrap();
         store
-            .persist_run_spec_with_owner("run-prev", "{}", Some("s-prev"), "a", None, "", "alice")
+            .persist_run_spec_with_owner("run-prev", "{}", Some("s-prev"), "a", None, "", "")
             .unwrap();
         let mount = |session: &str, skill: &str| {
             let tool = crate::connection_egress::ToolEgressRow {
@@ -3539,6 +3549,9 @@ mod tests {
                 .record_tool_skills(session, &[("notes".to_string(), tool)], &skills)
                 .unwrap();
         };
+        store
+            .create_session("s-same", None, "vm-2", "ws-2", "storage-default")
+            .unwrap();
         mount("s-prev", "notes@1.0.0");
         mount("s-same", "notes@1.0.0");
         mount("s-new", "notes@2.0.0");
@@ -3546,6 +3559,18 @@ mod tests {
         assert_eq!(check("s-same"), Ok(()));
         assert_eq!(check("s-new"), Err(Refusal::DifferentSkills));
         assert_eq!(check("s-none"), Err(Refusal::DifferentSkills));
+        // One more skill, whose tool reaches no service.
+        let more = crate::session::ToolCatalogEntry {
+            tool_name: "sort".into(),
+            command: "bun".into(),
+            entrypoint: "sort.js".into(),
+            digest: "d".into(),
+            side_effect: 1,
+            skill_name: "sorter".into(),
+            approval_required: false,
+        };
+        store.record_tool_catalog("s-same", &[more]).unwrap();
+        assert_eq!(check("s-same"), Err(Refusal::DifferentSkills));
         // Neither has a tool of a skill.
         assert_eq!(check_kept_skills(&store, "run-gone", "s-none"), Ok(()));
     }
