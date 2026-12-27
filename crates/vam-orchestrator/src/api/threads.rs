@@ -675,6 +675,15 @@ async fn get_thread(
             out.insert("request".into(), request);
         }
     }
+    // A thread an agent opened carries its question (TM-R507).
+    if let Some(prepared) = crate::open_thread::thread_json(
+        &state.store,
+        auth.owner_user_id(),
+        &guest_workspace_id,
+        &thread,
+    )? {
+        out.insert("prepared".into(), prepared);
+    }
     // The delegations this thread made, oldest first (PA-R221).
     out.insert(
         "children".into(),

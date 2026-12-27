@@ -799,6 +799,126 @@ fn a_prepared_thread_starts_with_the_pause_of_its_opener() {
     assert_eq!((threads(&w), records(&w)), (before, 0));
 }
 
+// ---- the reads -------------------------------------------------------------------------------
+
+/// A key of a member, and the node's HTTP API over the world's store.
+fn http(w: &World, user: &str) -> (axum::Router, String) {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    if std::env::var("VAM_DRIVE9_ROOT").is_err() {
+        std::env::set_var("VAM_DRIVE9_ROOT", "/tmp/vam-test-drive9");
+    }
+    let store = w.fx.store.clone();
+    let _ = store.create_user(user, user);
+    let secret = crate::keys::mint_api_key_secret();
+    let scopes: Vec<String> = crate::keys::MEMBER_SCOPES
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    store
+        .create_api_key_owned(
+            &format!("key-{user}"),
+            user,
+            &secret,
+            &format!("User::\"{user}\""),
+            &scopes,
+            user,
+        )
+        .unwrap();
+    let vmm: crate::VmmFactory = Arc::new(|_, _| Box::new(vam_core::MockVmm::new()));
+    let (manager, _commands) = crate::manager::SessionManager::new(
+        store.clone(),
+        Arc::new(vam_core::CidAllocator::default()),
+        vmm,
+    );
+    let state = crate::api::AppState {
+        store: store.clone(),
+        vault: crate::secrets::SecretsVault::for_tests(store),
+        manager,
+        pdp: Arc::new(crate::api::auth::ControlPlanePdp::new().unwrap()),
+        listen_addr: "127.0.0.1:0".to_string(),
+        draining: Arc::new(AtomicBool::new(false)),
+        ready: Arc::new(AtomicBool::new(true)),
+        e2e_mock_scripts: false,
+    };
+    (crate::api::router(state), secret)
+}
+
+async fn get((app, secret): &(axum::Router, String), uri: &str) -> (u16, String) {
+    use tower::ServiceExt;
+
+    let request = axum::http::Request::builder()
+        .uri(uri)
+        .header("authorization", format!("Bearer {secret}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn only_a_prepared_thread_has_the_field() {
+    let w = world();
+    let asked = call(&w, ask("Units", "How many?", "secret-key-1")).unwrap()["threadId"].clone();
+    let asked = asked.as_str().unwrap().to_string();
+    let ada = http(&w, "ada");
+    let read = |thread: &str| format!("/v1/workspaces/{}/threads/{thread}", w.space);
+    let json = |body: &str| serde_json::from_str::<Value>(body).unwrap();
+
+    // With no history yet, and again once it was answered.
+    for answered in [false, true] {
+        if answered {
+            run_in(&w, "run-answer", &w.space, &asked, None, None);
+        }
+        let (status, body) = get(&ada, &read(&asked)).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(!body.contains("secret-key-1"), "{body}");
+        let thread = json(&body);
+        assert_eq!(thread["origin"], json!({ "kind": "prepared" }), "{body}");
+        let prepared = &thread["prepared"];
+        assert_eq!(prepared["message"], "How many?");
+        assert_eq!(prepared["fromThreadId"], w.thread.as_str());
+        assert!(prepared["createdAt"].as_i64().unwrap() > 1_700_000_000);
+        assert_eq!(prepared.as_object().unwrap().len(), 3);
+    }
+
+    // The Space's read gives the kind, and never the key.
+    let (status, body) = get(&ada, &format!("/v1/spaces/{}", w.space)).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(!body.contains("secret-key-1"), "{body}");
+    let threads = json(&body)["threads"].clone();
+    let listed = threads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["threadId"] == asked.as_str())
+        .unwrap();
+    assert_eq!(listed["origin"], json!({ "kind": "prepared" }), "{body}");
+
+    // The opening chat has no record, and neither has the chat that continues a prepared one.
+    let next = w.fx.store.continue_thread_fresh("ada", &w.space, &asked);
+    let next = next.unwrap().thread_id;
+    for (thread, kind) in [(w.thread.as_str(), "person"), (next.as_str(), "prepared")] {
+        let (status, body) = get(&ada, &read(thread)).await;
+        assert_eq!(status, 200, "{body}");
+        let thread = json(&body);
+        assert_eq!(thread["origin"]["kind"], kind, "{body}");
+        assert!(thread.get("prepared").is_none(), "{body}");
+    }
+
+    // Another person gets what they get for any thread that isn't theirs.
+    let bob = http(&w, "bob");
+    let (status, body) = get(&bob, &read(&asked)).await;
+    assert_eq!(status, 404, "{body}");
+    assert!(!body.contains("How many?"), "{body}");
+    assert_eq!(get(&bob, &read(&w.thread)).await, (status, body));
+}
+
 // ---- removing --------------------------------------------------------------------------------
 
 #[test]

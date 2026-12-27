@@ -316,6 +316,36 @@ fn opened_by_chat(conn: &Connection, opener: &Opener, since: i64) -> Result<i64,
     }
 }
 
+// ---- the read --------------------------------------------------------------------------------
+
+/// The field `prepared` of a thread read, from the thread's record (TM-R507); `None` for a
+/// thread without one. The key is not part of it.
+pub(crate) fn thread_json(
+    store: &SqliteWorkflowStore,
+    owner: &str,
+    space_id: &str,
+    thread_id: &str,
+) -> Result<Option<Value>, OrchestratorError> {
+    let connection = store
+        .connection
+        .lock()
+        .map_err(|_| OrchestratorError::StorageUnavailable)?;
+    Ok(connection
+        .query_row(
+            "SELECT message, created_at, from_thread_id FROM prepared_threads \
+             WHERE space_id = ?1 AND thread_id = ?2 AND owner_user_id = ?3",
+            params![space_id, thread_id, crate::owner::resolved_owner(owner)],
+            |row| {
+                Ok(json!({
+                    "message": row.get::<_, String>(0)?,
+                    "createdAt": row.get::<_, i64>(1)?,
+                    "fromThreadId": row.get::<_, String>(2)?,
+                }))
+            },
+        )
+        .optional()?)
+}
+
 // ---- the call --------------------------------------------------------------------------------
 
 #[derive(Debug)]

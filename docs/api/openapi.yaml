@@ -6121,6 +6121,10 @@ paths:
                     description: Present on a request thread only.
                     allOf:
                       - $ref: "#/components/schemas/ThreadRequest"
+                  prepared:
+                    description: Present only on a thread an agent opened with `open_thread`, not on one that continues it.
+                    allOf:
+                      - $ref: "#/components/schemas/ThreadPrepared"
                   children:
                     type: array
                     description: "Delegations first, then background jobs this thread started, oldest first within each group. `label` is the child thread's label; `state` `waiting` means the child is paused on a person. A background job's entry carries `kind: background` and `jobId`; its `spaceId` is a hidden copy Space that no Space list shows."
@@ -8333,8 +8337,8 @@ components:
       properties:
         kind:
           type: string
-          enum: [person, sub_agent, schedule, request, background]
-          description: "`background` is the thread of a background job, in a hidden copy Space; `fromSpaceId`, `fromThreadId` and `fromRunId` name the main thread and the run that started the job."
+          enum: [person, sub_agent, schedule, request, background, prepared]
+          description: "`background` is the thread of a background job, in a hidden copy Space; `fromSpaceId`, `fromThreadId` and `fromRunId` name the main thread and the run that started the job. `prepared` is a thread an agent opened with `open_thread`; it has no other field here, and its thread read has `prepared`."
         fromUser:
           description: "A colleague's request (`kind: request`): who asked, read now. Never the asker's Space, thread or run ids."
           allOf:
@@ -8348,6 +8352,16 @@ components:
           properties:
             agentUrn: { type: string }
             label: { type: string }
+    ThreadPrepared:
+      type: object
+      description: |
+        The question of a thread an agent opened with `open_thread`, on its thread read, before and
+        after the person answers. The message is the agent's words and may repeat other people's.
+      required: [message, createdAt, fromThreadId]
+      properties:
+        message: { type: string }
+        createdAt: { type: integer, description: Unix seconds. }
+        fromThreadId: { type: string, description: "The chat that opened the thread, in the same workspace." }
     ThreadRequest:
       type: object
       description: |

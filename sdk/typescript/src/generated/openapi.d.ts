@@ -6304,8 +6304,9 @@ export interface paths {
          *     `marketplace`) and `trust` (`squrell` or `unverified`); a marketplace
          *     connector adds `origin` (marketplace, listing, tag, commit) and, for
          *     an admin always and for others once it is enabled, `capabilities`
-         *     (publisher, sign-in profile, client id, scopes, MCP server, hosts,
-         *     vetted tools). Requires `node:read`
+         *     (publisher, sign-in profile or key type (`provider`), client id, scopes, MCP server,
+         *     hosts, vetted tools; and where the file has them `holder: org`, `tokenUrl`,
+         *     `region`, `service` and `mcpAuth: { headerName, prefix }`). Requires `node:read`
          *     (members have it). A connector the org admin has not enabled lists name,
          *     publisher, description and icon only, with state `askAdmin`: no scopes,
          *     client id or endpoint. An enabled one adds the public definition (the
@@ -6313,6 +6314,11 @@ export interface paths {
          *     `askAdmin`, `waitingForConsent`, `connect`, `connected`,
          *     `needsReconnect`; `label` is the text for the tile. The answer never
          *     carries a vault id or a token.
+         *
+         *     A **company connector** (`capabilities.holder: org`: key type
+         *     `client_credentials`, `google_service_account` or `aws`) has two states. It is
+         *     `connected` for everyone while it is enabled and holds a usable company key, else
+         *     `askAdmin`. `node.configured` says that a key is stored; no answer gives any part of it.
          *
          */
         get: {
@@ -6431,6 +6437,17 @@ export interface paths {
          *     with `enabled: false`) removes the client and its secret. A disable
          *     keeps the client; `{ "enabled": true }` alone restores it.
          *
+         *     **A company key (`connection.holder: org`).** The admin enters one key, and everyone who
+         *     may use an agent with this connector works through it. `client: { clientId, clientSecret }`
+         *     is for `client_credentials`, `companyKey: { keyFile }` for `google_service_account` and
+         *     `companyKey: { accessKeyId, secretAccessKey }` for `aws`. A key of another kind or a wrong
+         *     value is 400: the text names the field and never repeats a value. The key isn't tried at
+         *     the service. Omitting it keeps the stored one. Enabling with none stored is 409, and so is
+         *     a new company address without the whole key. A new client id or access key id without its
+         *     secret is 400. `client: null` or `companyKey: null`, only with `enabled: false`, deletes
+         *     the key. A listing update that changes the key type, the token address, scopes, hosts,
+         *     region or service deletes it too and disables the connector.
+         *
          */
         put: {
             parameters: {
@@ -6469,7 +6486,7 @@ export interface paths {
                         "application/json": components["schemas"]["ConnectorEntry"];
                     };
                 };
-                /** @description Unknown body field, a tenant that is not a GUID, consent on a connector that takes none, a client on a connector that uses the publisher's own, a missing client secret, a malformed client, or a `client` or `consent` for an `api_key` connector (it takes neither: the member enters the key, and there is no OAuth client or admin consent; the text says "API key"). The answer never quotes the body. */
+                /** @description Unknown body field, a tenant that is not a GUID, consent on a connector that takes none, a client on a connector that uses the publisher's own, a missing client secret, a malformed client, or a `client` or `consent` for an `api_key` connector (it takes neither: the member enters the key, and there is no OAuth client or admin consent; the text says "API key"). Also a company key of another kind than the connector's, or a wrong part of it. The answer never quotes the body. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -6496,7 +6513,7 @@ export interface paths {
                         "application/json": components["schemas"]["ApiError"];
                     };
                 };
-                /** @description The connector is not configured on this node (its client id is the placeholder, or an admin-supplied client is not stored), or the provider's metadata cannot be used (no S256, an endpoint that is not public https, a moved token endpoint without a new secret). */
+                /** @description The connector is not configured on this node (its client id is the placeholder, or an admin-supplied client or a company key is not stored), or the provider's metadata cannot be used (no S256, an endpoint that is not public https, a moved token endpoint without a new secret). */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -6532,7 +6549,7 @@ export interface paths {
         };
         get?: never;
         /**
-         * Connect a REST connector (Microsoft 365, or an API key)
+         * Connect a connector with your own key, or Microsoft 365
          * @description **An API key** (a connector whose `provider.kind` is `api_key`). The member
          *     types the key and the app passes it here as `{ apiKey }` (`secrets:write`;
          *     Idempotency-Key required; the member's own connection only, never an admin's
@@ -6551,7 +6568,8 @@ export interface paths {
          *     the next call sends the new one. The key is attached by the node's egress gate
          *     only to a pinned host, inside the shape the calling tool declared, for an enabled
          *     connector, as `Authorization: Bearer <key>` (`inject: bearer`) or as the one
-         *     header the binding names (`inject: header`, `headerName`, optional `prefix`); a
+         *     header the binding names (`inject: header`, `headerName`, which may be `Authorization`,
+         *     and an optional `prefix`); a
          *     guest holds only the binding's placeholder. A connection whose key row is not
          *     pinned to the connector's current hosts (a listing update added a host) or whose
          *     address is not the node's reads `needsReconnect` until the key is entered
@@ -6560,13 +6578,23 @@ export interface paths {
          *
          *     **An API key for an MCP connector** (`provider.kind: api_key` with `mcp`) takes
          *     the same body, the same refusals and the same lock. The node writes the member's
-         *     static MCP row for the connector's id: the header is always
-         *     `Authorization: Bearer <key>`, sealed and pinned to the MCP host. The key is in
+         *     static MCP row for the connector's id: the header is `Authorization: Bearer <key>`, or
+         *     the one that the file names in `mcp.auth` (`headerName`, optional `prefix`), sealed and
+         *     pinned to the MCP host. After an update that names another header the connection reads
+         *     `needsReconnect`, and the key isn't sent. The key is in
          *     memory for the tool listing, only the connector's vetted tools are kept, its
          *     risk classes and ask rules are applied, and the header row and the MCP row are
          *     written in one transaction after the row is checked to be unchanged. A listing
          *     that fails writes no key and keeps any earlier row and key. `PUT
          *     /v1/mcp/connections` and `…/oauth/tokens` answer 400 for this connector's id.
+         *
+         *     **A user name and password** (`provider.kind: basic`) works in the same way, with the body
+         *     `{ username, password }`: a user name without a colon and a password of 1 to 4096 bytes
+         *     without control characters. The service gets `Authorization: Basic …`. `label` is the user
+         *     name, for the member only; with an MCP server it isn't shown.
+         *
+         *     **A company connector** has nothing to connect: 400, "Your company's account is used
+         *     here. There is nothing to connect".
          *
          *     **Microsoft 365.** The app signs the member in with Microsoft and passes the tokens here
          *     (`secrets:write`; Idempotency-Key required). Only for a REST connector
@@ -6605,7 +6633,7 @@ export interface paths {
             };
             requestBody: {
                 content: {
-                    "application/json": components["schemas"]["PutConnectorConnectionRequest"] | components["schemas"]["PutConnectorApiKeyRequest"];
+                    "application/json": components["schemas"]["PutConnectorConnectionRequest"] | components["schemas"]["PutConnectorApiKeyRequest"] | components["schemas"]["PutConnectorPasswordRequest"];
                 };
             };
             responses: {
@@ -6618,7 +6646,7 @@ export interface paths {
                         "application/json": components["schemas"]["ConnectorEntry"];
                     };
                 };
-                /** @description Unknown body field, an empty token, an id token that cannot be read, or an OAuth MCP connector (an MCP connector with an API key takes `{ apiKey }`); for an API key connector, a body that is not `{ apiKey }` or a key outside the limits (a fixed text, the key is never quoted). */
+                /** @description Unknown body field, an empty token, an id token that cannot be read, or an OAuth MCP connector (an MCP connector with an API key takes `{ apiKey }`); for an API key connector, a body that is not `{ apiKey }` or a key outside the limits (a fixed text, the key is never quoted); the same for a user name and password; or a company connector. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -11969,6 +11997,8 @@ export interface paths {
                             origin?: components["schemas"]["ThreadOrigin"];
                             /** @description Present on a request thread only. */
                             request?: components["schemas"]["ThreadRequest"];
+                            /** @description Present only on a thread an agent opened with `open_thread`, not on one that continues it. */
+                            prepared?: components["schemas"]["ThreadPrepared"];
                             /** @description Delegations first, then background jobs this thread started, oldest first within each group. `label` is the child thread's label; `state` `waiting` means the child is paused on a person. A background job's entry carries `kind: background` and `jobId`; its `spaceId` is a hidden copy Space that no Space list shows. */
                             children?: components["schemas"]["ThreadChild"][];
                             /** @description Timeline turns of a legacy thread; 0 otherwise. */
@@ -15226,10 +15256,10 @@ export interface components {
         };
         ThreadOrigin: {
             /**
-             * @description `background` is the thread of a background job, in a hidden copy Space; `fromSpaceId`, `fromThreadId` and `fromRunId` name the main thread and the run that started the job.
+             * @description `background` is the thread of a background job, in a hidden copy Space; `fromSpaceId`, `fromThreadId` and `fromRunId` name the main thread and the run that started the job. `prepared` is a thread an agent opened with `open_thread`; it has no other field here, and its thread read has `prepared`.
              * @enum {string}
              */
-            kind: "person" | "sub_agent" | "schedule" | "request" | "background";
+            kind: "person" | "sub_agent" | "schedule" | "request" | "background" | "prepared";
             /** @description A colleague's request (`kind: request`): who asked, read now. Never the asker's Space, thread or run ids. */
             fromUser?: components["schemas"]["Person"];
             fromSpaceId?: string;
@@ -15239,6 +15269,16 @@ export interface components {
                 agentUrn: string;
                 label: string;
             };
+        };
+        /** @description The question of a thread an agent opened with `open_thread`, on its thread read, before and
+         *     after the person answers. The message is the agent's words and may repeat other people's.
+         *      */
+        ThreadPrepared: {
+            message: string;
+            /** @description Unix seconds. */
+            createdAt: number;
+            /** @description The chat that opened the thread, in the same workspace. */
+            fromThreadId: string;
         };
         /** @description The request a request thread was opened for, on the recipient's thread read. The message
          *     is the asker's words, approved by them and not checked by VAM.
@@ -17651,6 +17691,18 @@ export interface components {
                 /** @description Required the first time for `clientSecret: org_vault`; omitted keeps the stored secret. Never returned. */
                 clientSecret?: string;
             } | null;
+            /** @description The company's key for a connector of kind `google_service_account` or `aws`
+             *     (`client_credentials` uses `client`). Omitted keeps the stored key; `null` removes it
+             *     (only with `enabled: false`). Never returned.
+             *      */
+            companyKey?: null | {
+                /** @description The whole text of the Google service account's JSON key file. */
+                keyFile: string;
+            } | {
+                accessKeyId: string;
+                /** @description Required the first time and with a new access key id. */
+                secretAccessKey?: string;
+            };
         };
         PutConnectorConnectionRequest: {
             accessToken: string;
@@ -17664,6 +17716,11 @@ export interface components {
             /** @description The member's API key, kept exactly as typed: 8 to 4096 bytes, no whitespace or control character. Never returned, never logged, never in an error. */
             apiKey: string;
         };
+        PutConnectorPasswordRequest: {
+            username: string;
+            /** @description Kept exactly as typed. Never returned, never logged, never in an error. */
+            password: string;
+        };
         ConnectorEntry: {
             id: string;
             displayName: string;
@@ -17672,13 +17729,13 @@ export interface components {
             icon: string;
             /** @enum {string} */
             state: "askAdmin" | "waitingForConsent" | "connect" | "connected" | "needsReconnect";
-            /** @description The tile text; for a connected REST connector, the account (`preferred_username`). */
+            /** @description The tile text; for a connected REST connector, the account (`preferred_username`, or the user name of a `basic` connector). */
             label: string;
             /** @description Only on the answer to a REST disconnect, and only when true (the rows were deleted but the provider's grant may still be active: it was not revoked). */
             providerGrantMayRemain?: boolean;
             node: {
                 enabled: boolean;
-                /** @description False while the client id is the shipped placeholder. */
+                /** @description False while the client id is the shipped placeholder. For a company connector, true while a company key is stored. */
                 configured: boolean;
                 consent?: {
                     tenantId?: string;
@@ -17728,7 +17785,24 @@ export interface components {
             /** @description Marketplace connectors only; for callers with `users:admin`, or for everyone once the connector is enabled. What the admin approves when enabling it; an update that changes it sets the connector back to not enabled. */
             capabilities?: {
                 publisher?: string;
+                /** @description The key type: `oauth2`, `api_key`, `basic`, `client_credentials`, `google_service_account` or `aws`. */
                 provider?: string;
+                /**
+                 * @description Present when an admin enters one key for the whole company.
+                 * @enum {string}
+                 */
+                holder?: "org";
+                /** @description Where VAM sends the company's key to get a short-lived token. */
+                tokenUrl?: string;
+                /** @description `aws` only. */
+                region?: string;
+                /** @description `aws` only. */
+                service?: string;
+                /** @description The header that carries the member's key to the MCP server, when it is not `Authorization`'s bearer. */
+                mcpAuth?: {
+                    headerName?: string;
+                    prefix?: string;
+                };
                 profile?: string;
                 clientId?: string;
                 /** @description `org` when the node's admin supplies the OAuth client (and, for `org_vault`, its secret) at Enable; absent for the file's own client. */
