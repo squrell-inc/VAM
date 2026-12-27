@@ -1627,6 +1627,19 @@ mod golden {
         }
     }
 
+    /// An agent's own HTML between VAM's pieces: a dark page puts it on a light panel (AL-R621).
+    #[test]
+    fn app_html_works_out_the_colours_again_in_the_agents_part() {
+        let p = check_golden("app-html");
+        assert!(p.body.contains("class=\"vam-b-html vam-b-html-1\""));
+        assert!(
+            p.css.contains(":root[data-vam-mode=dark] .vam-b-html{")
+                || p.css
+                    .contains(":root,:root[data-vam-mode=dark] .vam-b-html")
+        );
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    }
+
     #[test]
     fn app_actions_has_two_tabs_and_a_confirmed_button_that_sends_its_id() {
         let p = check_golden("app-actions");

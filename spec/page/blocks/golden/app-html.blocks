@@ -1,0 +1,1 @@
+root = Page("Trip plan", [Section("Budget", [Stat("Spent", data.spent), Button("Book it", "book")]), Html("<p>From the agent</p><p><a href=\"https://example.com\">A link</a> <span class=\"vam-b-badge\" data-block=\"Badge\" data-tone=\"danger\">Late</span></p><p><button type=\"button\">Plain</button></p>")])

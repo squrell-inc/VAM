@@ -26,7 +26,7 @@
   th, td { padding: var(--vam-space-s, 8px); border-bottom: 1px solid var(--vam-border, #e3e6ea); text-align: left; }
   [data-vam-sort] th:not(tbody th) { cursor: pointer; }
   [data-vam-message] { color: var(--vam-danger, #cf222e); }
-  a, a[data-vam-href] { color: var(--vam-brand, #1f6feb); cursor: pointer; text-decoration: underline; }
+  a, a[data-vam-href] { color: var(--vam-link, var(--vam-brand, #1f6feb)); cursor: pointer; text-decoration: underline; }
   button, input[type="button"], input[type="submit"] {
     padding: calc(var(--vam-space-s, 8px) / 2) var(--vam-space-m, 16px);
     border: 0;
@@ -37,7 +37,7 @@
     cursor: pointer;
   }
   button:disabled, input:disabled { opacity: 0.6; cursor: default; }
-  .vam-accent { color: var(--vam-brand, #1f6feb); }
+  .vam-accent { color: var(--vam-link, var(--vam-brand, #1f6feb)); }
   img[data-vam-logo] { display: block; max-height: 48px; width: auto; object-fit: contain; }
   :where(.vam-surface-alt) { background: var(--vam-surface-alt, #f6f7f9); }
   @media print {
@@ -51,7 +51,7 @@
 @layer vam.locked {
   :root[data-vam-locked~="brand"] a,
   :root[data-vam-locked~="brand"] a[data-vam-href],
-  :root[data-vam-locked~="brand"] .vam-accent { color: var(--vam-brand, #1f6feb) !important; }
+  :root[data-vam-locked~="brand"] .vam-accent { color: var(--vam-link, var(--vam-brand, #1f6feb)) !important; }
   :root[data-vam-locked~="brand"] button:not(.vam-b-btn[data-tone="neutral"], .vam-b-btn[data-tone="danger"]),
   :root[data-vam-locked~="brand"] input[type="button"],
   :root[data-vam-locked~="brand"] input[type="submit"] {

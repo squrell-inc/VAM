@@ -38,7 +38,7 @@ lists = Tabs([
 ])
 task = Row([Avatar(item.who), Text(item.what), Badge(item.when, tone: {Today: "danger", _: "muted"})])
 add = Section("New task", [
-  Form("add_task", [Input("what", "What needs doing", required: true)], submit: "Add task"),
+  Form("add_task", [Input("what", "What needs doing", required: true, placeholder: "Call the printer")], submit: "Add task"),
 ])
 quiet = Row([
   Button("Start the week", "start_week", icon: "send"),
