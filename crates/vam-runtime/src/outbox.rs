@@ -809,7 +809,7 @@ mod tests {
         assert!(check_args(PROPOSE_CHANGE_TOOL, &call, chores).is_ok());
         let refused = check_args(PROPOSE_CHANGE_TOOL, &call, Chores::default()).unwrap_err();
         assert!(format!("{refused:?}").contains(ONLY_OWN_ASSISTANT));
-        let odd = json!({"change": "SET_SECRET", "target": "bank/api", "agent": "x"});
+        let odd = json!({"change": "SET_SECRET", "target": "bank/api", "other": "x"});
         assert!(check_args(PROPOSE_CHANGE_TOOL, &odd, chores).is_err());
     }
 
