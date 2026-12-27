@@ -1,0 +1,52 @@
+# Proves: ME-R102
+id: the-similar-check-never-shows-another-members-fact
+title: The check for similar facts never looks at another member's facts
+description: >
+  One member saves a personal fact with an agent and is stopped when saving nearly the same again. Another member saves nearly the same with that agent: it is saved at once, and no answer holds the first member's words.
+tags: [chat, permissions]
+needs: process
+given:
+  - org-administrator
+  - org-member
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: { text: "e2e-step:first Please remember who gets the reports", as: org-administrator }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:control Please remember who gets the reports now", as: org-administrator }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "memory_similar:" } }
+  - chat: { text: "e2e-step:other Please remember who gets the reports", as: org-member }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - expect: { thread: { role: tool, contains: "memory_similar:", absent: true } }
+  - expect: { thread: { role: tool, contains: "Quarterly", absent: true } }
+guards:
+  - vam:brokers/vam-memory/src/remember.rs
+  - vam:brokers/vam-memory/src/gate.rs
+mock:
+  - when: { step: first, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Quarterly reports go to Arun", category: preference, scope: personal }
+  - when: { step: first }
+    reply: { text: Saved. }
+  - when: { step: control, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "The reports go to Arun", category: preference, scope: personal }
+  - when: { step: control }
+    reply: { text: Done. }
+  - when: { step: other, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "The reports go to Arun", category: preference, scope: personal }
+  - when: { step: other }
+    reply: { text: Done. }
+status: pending
+expectFail: { step: when.5, class: product }

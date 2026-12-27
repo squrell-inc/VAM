@@ -5,7 +5,7 @@
 //!
 //! Every read filters by the scope key, the record id and the dimensions in the WHERE clause,
 //! before any scoring, so a vector of another person, agent, Space or model is never a candidate.
-//! Retiring a fact deletes its vectors in the same transaction ([`delete_in_tx`]).
+//! Removing a fact deletes its vectors in the same transaction ([`super::removal`]).
 
 use std::collections::HashMap;
 
@@ -74,15 +74,6 @@ fn cosine(blob: &[u8], query: &[f32], query_norm: f32) -> Option<f32> {
     }
     let denom = sq.sqrt() * query_norm;
     (denom > 0.0 && denom.is_finite()).then(|| dot / denom)
-}
-
-/// Delete a fact's vectors inside a transaction the caller owns (retire).
-pub(super) fn delete_in_tx(
-    tx: &rusqlite::Transaction<'_>,
-    fact_id: &str,
-) -> Result<(), MemoryError> {
-    tx.execute("DELETE FROM fact_vectors WHERE fact_id = ?1", [fact_id])?;
-    Ok(())
 }
 
 impl VectorIndex for Store {

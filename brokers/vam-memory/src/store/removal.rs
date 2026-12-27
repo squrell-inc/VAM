@@ -1,0 +1,441 @@
+//! Removing a fact for good (ME-R107 to ME-R112).
+//!
+//! A removal has two steps. The first is one transaction with the call it belongs to: the `retired`
+//! event goes in, every row with the fact's words goes out, and a task in `upkeep` says that the
+//! file still has to be rewritten. The second is [`rewrite`]: SQLite leaves copies of moved rows in
+//! free and unused space, and the word index keeps deleted words until it is rebuilt, so the index
+//! is rebuilt and the file is written anew. Only then does the call answer.
+//!
+//! A second step that fails leaves its task, and [`Store::finish_removals`] does it at the next
+//! call for the tenant or at the next start. `unconfirmed` holds the ids whose removal nobody was
+//! told of, so that asking again gets the answer the first call should have had.
+
+use std::sync::Mutex;
+
+use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+
+use super::{fmt_ts, insert_event, new_ulid, record_idem, EventRow, Scope, Store, EPISODE};
+use crate::error::MemoryError;
+
+/// `upkeep`: the file was written by a version that kept the words of facts that are gone.
+const EARLIER_FILE: &str = "earlier-file";
+/// `upkeep`: rows with words were deleted and the file is not rewritten yet.
+const REWRITE: &str = "rewrite";
+/// A rewrite holds its copy of the file in memory up to this size, and in a temporary file that
+/// has no name beyond it.
+const REWRITE_IN_MEMORY_BYTES: i64 = 256 * 1024 * 1024;
+
+/// Migration 5. The trigger lets one change through: the hash and the category of a fact that is
+/// gone are cleared, because a hash of a short text can be guessed.
+pub(super) const MIGRATION: &str = r#"
+CREATE TABLE forgetting_runs (
+    run_id  TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    at      TEXT NOT NULL,
+    PRIMARY KEY (run_id, user_id)
+);
+CREATE TABLE unconfirmed (
+    fact_id   TEXT PRIMARY KEY,
+    scope_key TEXT NOT NULL
+);
+CREATE TABLE upkeep (task TEXT PRIMARY KEY);
+INSERT INTO upkeep (task) SELECT 'earlier-file' WHERE EXISTS (SELECT 1 FROM events);
+CREATE INDEX facts_run ON facts (run_id);
+DROP TRIGGER events_no_update;
+CREATE TRIGGER events_no_update BEFORE UPDATE ON events
+WHEN NOT (
+    NEW.text_sha256 IS NULL
+    AND NEW.detail IS json_remove(OLD.detail, '$.category', '$.lobe')
+    AND NEW.rowid = OLD.rowid AND NEW.id IS OLD.id AND NEW.tenant IS OLD.tenant
+    AND NEW.scope_key IS OLD.scope_key AND NEW.kind IS OLD.kind AND NEW.fact_id IS OLD.fact_id
+    AND NEW.why IS OLD.why AND NEW.valid_from IS OLD.valid_from AND NEW.recorded IS OLD.recorded
+    AND EXISTS (SELECT 1 FROM events r WHERE r.fact_id = OLD.fact_id AND r.kind = 'retired')
+)
+BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
+"#;
+
+/// A live fact that is about to go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Going {
+    pub fact_id: String,
+    pub scope_key: String,
+}
+
+/// The person who asks for a removal and the run they ask in. Empty strings when there is none.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Asker<'a> {
+    pub user: &'a str,
+    pub run: &'a str,
+}
+
+/// What one transaction writes with: the tenant, the time and the source of event ids.
+pub(super) struct Writer<'a> {
+    pub tenant: &'a str,
+    pub now: DateTime<Utc>,
+    pub ids: &'a Mutex<ulid::Generator>,
+}
+
+/// Append `retired` for every fact in `going` and delete all rows that hold their words. Returns
+/// the id of the first event. The caller commits, then calls [`Store::confirm`].
+pub(super) fn remove_in_tx(
+    tx: &Transaction<'_>,
+    w: &Writer<'_>,
+    going: &[Going],
+    why: &str,
+) -> Result<Option<String>, MemoryError> {
+    let ts = fmt_ts(w.now);
+    let mut first = None;
+    for g in going {
+        let event_id = new_ulid(w.ids, w.now)?;
+        insert_event(
+            tx,
+            &EventRow {
+                id: &event_id,
+                tenant: w.tenant,
+                scope_key: &g.scope_key,
+                kind: "retired",
+                fact_id: &g.fact_id,
+                text_sha256: None,
+                why: Some(why),
+                detail: None,
+                valid_from: &ts,
+                recorded: &ts,
+            },
+        )?;
+        first.get_or_insert(event_id);
+        delete_words(tx, "= ?1", params![g.fact_id])?;
+    }
+    if !going.is_empty() {
+        add_task(tx, REWRITE)?;
+    }
+    for g in going {
+        tx.execute(
+            "INSERT OR REPLACE INTO unconfirmed (fact_id, scope_key) VALUES (?1, ?2)",
+            params![g.fact_id, g.scope_key],
+        )?;
+    }
+    Ok(first)
+}
+
+/// Delete the rows of the facts that `which` picks and clear what their events say of the words.
+/// The events must hold their `retired` already.
+fn delete_words(
+    tx: &Transaction<'_>,
+    which: &str,
+    params: &[&dyn rusqlite::ToSql],
+) -> Result<(), MemoryError> {
+    for (table, id) in [
+        ("facts", "id"),
+        ("fact_texts", "fact_id"),
+        ("facts_fts", "fact_id"),
+        ("fact_vectors", "fact_id"),
+    ] {
+        tx.execute(&format!("DELETE FROM {table} WHERE {id} {which}"), params)?;
+    }
+    tx.execute(
+        &format!(
+            "UPDATE events SET text_sha256 = NULL, \
+             detail = json_remove(detail, '$.category', '$.lobe') \
+             WHERE kind = 'added' AND fact_id {which}"
+        ),
+        params,
+    )?;
+    Ok(())
+}
+
+fn add_task(tx: &Transaction<'_>, task: &str) -> Result<(), MemoryError> {
+    tx.execute("INSERT OR IGNORE INTO upkeep (task) VALUES (?1)", [task])?;
+    Ok(())
+}
+
+fn has_task(conn: &Connection, task: &str) -> Result<bool, MemoryError> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM upkeep WHERE task = ?1)";
+    Ok(conn.query_row(sql, [task], |r| r.get(0))?)
+}
+
+/// Keep none of this person's messages of the run: mark it for those that arrive later, and return
+/// those already kept.
+fn messages_of_run(
+    tx: &Transaction<'_>,
+    run: &str,
+    user: &str,
+    ts: &str,
+) -> Result<Vec<Going>, MemoryError> {
+    if run.is_empty() || user.is_empty() {
+        return Ok(vec![]);
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO forgetting_runs (run_id, user_id, at) VALUES (?1, ?2, ?3)",
+        params![run, user, ts],
+    )?;
+    let mut st = tx.prepare(
+        "SELECT id, scope_key FROM facts WHERE run_id = ?1 AND user_id = ?2 AND lobe = ?3 \
+         ORDER BY rowid",
+    )?;
+    let rows = st.query_map(params![run, user, EPISODE], |r| {
+        Ok(Going {
+            fact_id: r.get(0)?,
+            scope_key: r.get(1)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// What goes when `asker` removes a live fact: the fact, their messages of the run that saved it
+/// (ME-R109) and, for a forget, their messages of the run they ask in (ME-R110). `None` when no
+/// live fact has the id. A message takes no other message with it.
+pub(super) fn going_with(
+    tx: &Transaction<'_>,
+    fact_id: &str,
+    asker: Asker<'_>,
+    ts: &str,
+) -> Result<Option<Vec<Going>>, MemoryError> {
+    let row: Option<(String, String, Option<String>)> = tx
+        .query_row(
+            "SELECT scope_key, lobe, run_id FROM facts WHERE id = ?1 AND retired_at IS NULL",
+            [fact_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((scope_key, lobe, saved_in)) = row else {
+        return Ok(None);
+    };
+    let mut going = vec![Going {
+        fact_id: fact_id.to_string(),
+        scope_key,
+    }];
+    let saved_in = saved_in.filter(|_| lobe != EPISODE).unwrap_or_default();
+    for run in [saved_in.as_str(), asker.run] {
+        for message in messages_of_run(tx, run, asker.user, ts)? {
+            if !going.contains(&message) {
+                going.push(message);
+            }
+        }
+    }
+    Ok(Some(going))
+}
+
+/// The first transaction of a file from an earlier version (ME-R112): everything already gone
+/// loses its words, and a personal fact that was forgotten takes the messages of its run along.
+fn apply_to_earlier_file(conn: &mut Connection, w: &Writer<'_>) -> Result<(), MemoryError> {
+    if !has_task(conn, EARLIER_FILE)? {
+        return Ok(());
+    }
+    let ts = fmt_ts(w.now);
+    let tx = conn.transaction()?;
+    let runs: Vec<(String, String)> = {
+        let mut st = tx.prepare(
+            "SELECT DISTINCT a.detail ->> '$.run_id', a.detail ->> '$.user_id' \
+             FROM events r JOIN events a ON a.fact_id = r.fact_id AND a.kind = 'added' \
+             WHERE r.kind = 'retired' AND r.why = 'forgotten' \
+             AND a.detail ->> '$.scope' = 'personal' AND a.detail ->> '$.lobe' <> ?1 \
+             AND a.detail ->> '$.run_id' IS NOT NULL AND a.detail ->> '$.user_id' IS NOT NULL",
+        )?;
+        let rows = st.query_map([EPISODE], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    delete_words(
+        &tx,
+        "IN (SELECT fact_id FROM events WHERE kind = 'retired')",
+        params![],
+    )?;
+    let mut messages = 0;
+    for (run, user) in &runs {
+        let going = messages_of_run(&tx, run, user, &ts)?;
+        messages += going.len();
+        remove_in_tx(&tx, w, &going, "forgotten")?;
+    }
+    add_task(&tx, REWRITE)?;
+    tx.execute("DELETE FROM upkeep WHERE task = ?1", [EARLIER_FILE])?;
+    tx.commit()?;
+    tracing::info!(messages, "memory file of an earlier version cleaned");
+    Ok(())
+}
+
+/// The second step: rebuild the word index and write the file anew, so that no page holds a word of
+/// a row that is gone.
+fn rewrite(conn: &mut Connection) -> Result<(), MemoryError> {
+    if !has_task(conn, REWRITE)? {
+        return Ok(());
+    }
+    conn.execute("INSERT INTO facts_fts (facts_fts) VALUES ('rebuild')", [])?;
+    let bytes: i64 = conn.query_row(
+        "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size",
+        [],
+        |r| r.get(0),
+    )?;
+    let large = bytes > REWRITE_IN_MEMORY_BYTES;
+    if large {
+        conn.execute_batch("PRAGMA temp_store = FILE")?;
+    }
+    let done = conn.execute_batch("VACUUM");
+    if large {
+        conn.execute_batch("PRAGMA temp_store = MEMORY")?;
+    }
+    done?;
+    conn.execute("DELETE FROM upkeep WHERE task = ?1", [REWRITE])?;
+    Ok(())
+}
+
+/// Both steps for everything the file still owes, on a connection the caller owns.
+pub(crate) fn finish(
+    conn: &mut Connection,
+    tenant: &str,
+    now: DateTime<Utc>,
+    ids: &Mutex<ulid::Generator>,
+) -> Result<(), MemoryError> {
+    apply_to_earlier_file(conn, &Writer { tenant, now, ids })?;
+    rewrite(conn)
+}
+
+/// Ask for a rewrite, whatever is in the file (after a rebuild dropped rows).
+pub(crate) fn rewrite_all(conn: &mut Connection) -> Result<(), MemoryError> {
+    let tx = conn.transaction()?;
+    add_task(&tx, REWRITE)?;
+    tx.commit()?;
+    rewrite(conn)
+}
+
+/// Whether the file at `path` owes a removal or a migration, read without changing it.
+pub(crate) fn owes_work(path: &std::path::Path) -> Result<bool, MemoryError> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version < super::MIGRATIONS.len() as u32 {
+        return Ok(true);
+    }
+    Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM upkeep)", [], |r| r.get(0))?)
+}
+
+impl Store {
+    pub(super) fn writer<'a>(&'a self, tenant: &'a str, now: DateTime<Utc>) -> Writer<'a> {
+        Writer {
+            tenant,
+            now,
+            ids: &self.ids,
+        }
+    }
+
+    /// Finish what earlier calls left (ME-R108). `Ok(false)` when words of a gone fact are still on
+    /// the disk: other calls may go on, one that removes may not. An error when the file cannot be
+    /// used at all.
+    pub fn finish_removals(&self, tenant: &str) -> Result<bool, MemoryError> {
+        let now = self.clock.now();
+        self.with_conn(tenant, |conn| {
+            apply_to_earlier_file(conn, &self.writer(tenant, now))?;
+            Ok(match self.rewrite_file(conn) {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::error!(tenant, error = %e, "a memory removal is not finished");
+                    false
+                }
+            })
+        })
+    }
+
+    fn rewrite_file(&self, conn: &mut Connection) -> Result<(), MemoryError> {
+        #[cfg(test)]
+        if has_task(conn, REWRITE)? && self.fail_rewrite.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(MemoryError::Internal("injected failure".into()));
+        }
+        rewrite(conn)
+    }
+
+    /// The second step of a removal this call made. Its answer is the confirmation, so the ids need
+    /// not be remembered.
+    pub(super) fn confirm(&self, tenant: &str, gone: &[Going]) -> Result<(), MemoryError> {
+        if gone.is_empty() {
+            return Ok(());
+        }
+        self.with_conn(tenant, |conn| {
+            self.rewrite_file(conn)?;
+            let tx = conn.transaction()?;
+            for g in gone {
+                tx.execute("DELETE FROM unconfirmed WHERE fact_id = ?1", [&g.fact_id])?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    /// Make a live fact gone because `asker` said so, with their messages of the runs it touches
+    /// (ME-R107, ME-R109, ME-R110). `false` when no live fact has the id.
+    pub fn forget(
+        &self,
+        tenant: &str,
+        fact_id: &str,
+        asker: Asker<'_>,
+        idem: Option<super::Idem<'_>>,
+    ) -> Result<bool, MemoryError> {
+        let now = self.clock.now();
+        let ts = fmt_ts(now);
+        let going = self.with_conn(tenant, |conn| {
+            let tx = conn.transaction()?;
+            let Some(going) = going_with(&tx, fact_id, asker, &ts)? else {
+                return Ok(vec![]);
+            };
+            let event = remove_in_tx(&tx, &self.writer(tenant, now), &going, "forgotten")?;
+            if let (Some(i), Some(event)) = (&idem, &event) {
+                record_idem(&tx, &going[0].scope_key, i.key, i.result, event, &ts)?;
+            }
+            tx.commit()?;
+            Ok(going)
+        })?;
+        for g in &going {
+            tracing::info!(tenant, fact_id = %g.fact_id, why = "forgotten", "memory event appended: retired");
+        }
+        self.confirm(tenant, &going)?;
+        Ok(!going.is_empty())
+    }
+
+    /// A person asked to forget something in this run (ME-R110): none of their messages of it stay.
+    pub fn keep_no_message_of(&self, tenant: &str, asker: Asker<'_>) -> Result<(), MemoryError> {
+        let now = self.clock.now();
+        let going = self.with_conn(tenant, |conn| {
+            let tx = conn.transaction()?;
+            let going = messages_of_run(&tx, asker.run, asker.user, &fmt_ts(now))?;
+            remove_in_tx(&tx, &self.writer(tenant, now), &going, "forgotten")?;
+            tx.commit()?;
+            Ok(going)
+        })?;
+        self.confirm(tenant, &going)
+    }
+
+    /// Whether this person asked to forget something in this run, or had what it saved forgotten.
+    pub fn keeps_no_message(&self, tenant: &str, asker: Asker<'_>) -> Result<bool, MemoryError> {
+        self.with_conn(tenant, |conn| {
+            let sql = "SELECT EXISTS (SELECT 1 FROM forgetting_runs \
+                       WHERE run_id = ?1 AND user_id = ?2)";
+            Ok(conn.query_row(sql, params![asker.run, asker.user], |r| r.get(0))?)
+        })
+    }
+
+    /// The id was removed by a call that could not say so (ME-R108): forget that, record this
+    /// call's answer, and return whether it was the case.
+    pub fn confirm_earlier(
+        &self,
+        tenant: &str,
+        scope: &Scope,
+        fact_id: &str,
+        idem: Option<super::Idem<'_>>,
+    ) -> Result<bool, MemoryError> {
+        let ts = fmt_ts(self.clock.now());
+        self.with_conn(tenant, |conn| {
+            let tx = conn.transaction()?;
+            let found = tx.execute(
+                "DELETE FROM unconfirmed WHERE fact_id = ?1 AND scope_key = ?2",
+                params![fact_id, scope.key()],
+            )?;
+            if let (1, Some(i)) = (found, &idem) {
+                let event: String = tx.query_row(
+                    "SELECT id FROM events WHERE fact_id = ?1 AND kind = 'retired'",
+                    [fact_id],
+                    |r| r.get(0),
+                )?;
+                record_idem(&tx, &scope.key(), i.key, i.result, &event, &ts)?;
+            }
+            tx.commit()?;
+            Ok(found == 1)
+        })
+    }
+}

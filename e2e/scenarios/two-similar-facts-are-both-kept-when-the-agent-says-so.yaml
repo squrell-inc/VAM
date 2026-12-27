@@ -1,0 +1,54 @@
+# Proves: ME-R100, ME-R101
+id: two-similar-facts-are-both-kept-when-the-agent-says-so
+title: Two facts that look alike are both kept when the agent says that both are true
+description: >
+  "Sales reports go to Arun" is saved. Saving "Tax reports go to Arun" is stopped with `memory_similar:`. The agent calls again with `keep_both` and the fact is saved. In a new thread memory finds both.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: "e2e-step:save Please remember who gets the first ones"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: "e2e-step:second Please remember who gets the other ones too"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "memory_similar:" } }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - expect: { receipt: { fields: { receipt.memory.writes.0.action: saved, receipt.memory.writes.1: { absent: true } } } }
+  - chat: "e2e-step:recall Who gets what?"
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "Sales reports go to Arun" } }
+  - expect: { thread: { role: tool, contains: "Tax reports go to Arun" } }
+guards:
+  - vam:brokers/vam-memory/src/remember.rs
+  - vam:brokers/vam-memory/src/tools.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Sales reports go to Arun", category: preference, scope: personal }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when: { step: second, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Tax reports go to Arun", category: preference, scope: personal }
+  - when: { step: second, lastRole: tool, contains: "memory_similar:" }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Tax reports go to Arun", category: preference, scope: personal, keep_both: true }
+  - when: { step: second }
+    reply: { text: Saved. }
+  - when: { step: recall, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "reports go to Arun" }, unoffered: true } }
+  - when: { step: recall }
+    reply: { text: Recalled. }
+status: pending
+expectFail: { step: when.5, class: product }

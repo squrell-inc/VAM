@@ -9,10 +9,10 @@
 use serde_json::Value;
 
 use crate::embed::{self, Embedding};
-use crate::error::ToolError;
+use crate::error::{MemoryError, ToolError};
 use crate::gate::{self, Caller, ScopeKind};
 use crate::rules::Rules;
-use crate::store::{Fact, Idem, NewFact, PinOutcome, Scope, Store, EPISODE};
+use crate::store::{valid_tenant, Asker, Fact, Idem, NewFact, PinOutcome, Scope, Store, EPISODE};
 
 /// One `remember` Invoke: the host-stamped caller, the model's arguments, the request's run id
 /// and idempotency key (empty when none).
@@ -132,9 +132,39 @@ pub fn remember_with(
     call: &RememberCall<'_>,
     embedding: Option<&Embedding<'_>>,
 ) -> Result<String, ToolError> {
+    let answer = run_action(store, rules, call, embedding);
+    // ME-R110: whatever came of it, a person who asks to forget something wants none of what they
+    // said in this run kept. A forget that found its fact has done this in its own transaction.
+    if let Some(asker) = asks_to_forget(call) {
+        if !store.keeps_no_message(&call.caller.tenant, asker)? {
+            store.keep_no_message_of(&call.caller.tenant, asker)?;
+        }
+    }
+    answer
+}
+
+/// The person and the run of a call that names something to forget.
+pub(crate) fn asks_to_forget<'a>(call: &RememberCall<'a>) -> Option<Asker<'a>> {
+    let asks = call.args.get("forget").is_some_and(|id| !id.is_null());
+    let c = call.caller;
+    let person = c.run_source.is_empty() && !c.user.is_empty() && valid_tenant(&c.tenant);
+    (asks && person && !call.run_id.is_empty()).then_some(Asker {
+        user: &c.user,
+        run: call.run_id,
+    })
+}
+
+fn run_action(
+    store: &Store,
+    rules: &Rules,
+    call: &RememberCall<'_>,
+    embedding: Option<&Embedding<'_>>,
+) -> Result<String, ToolError> {
     let caller = call.caller;
     gate::locked_gate(caller, rules, true)?;
     let action = parse(call.args)?;
+    // ME-R108: what an earlier call left is finished first.
+    let finished = store.finish_removals(&caller.tenant)?;
     let key = (!call.idempotency_key.is_empty()).then_some(call.idempotency_key);
     match action {
         Action::Save {
@@ -145,9 +175,9 @@ pub fn remember_with(
         } => save(
             store, rules, call, &text, &category, scope, pin, key, embedding,
         ),
-        Action::Forget(id) => by_id(store, rules, caller, key, &id, Op::Forget),
-        Action::Pin(id) => by_id(store, rules, caller, key, &id, Op::Pin),
-        Action::Unpin(id) => by_id(store, rules, caller, key, &id, Op::Unpin),
+        Action::Forget(id) => by_id(store, rules, call, key, &id, Op::Forget, finished),
+        Action::Pin(id) => by_id(store, rules, call, key, &id, Op::Pin, finished),
+        Action::Unpin(id) => by_id(store, rules, call, key, &id, Op::Unpin, finished),
     }
 }
 
@@ -259,14 +289,19 @@ impl Op {
 
 /// MB-R11: forget, pin or unpin acts only on a live fact in the caller's scope key. Any other id
 /// (unknown, retired, another person's, agent's or Space's) answers the same `memory_not_found:`.
+///
+/// While words of an earlier removal are still on the disk (`finished` is false) a forget still
+/// makes its fact gone, but it does not say so before the disk is clean (ME-R108).
 fn by_id(
     store: &Store,
     rules: &Rules,
-    caller: &Caller,
+    call: &RememberCall<'_>,
     key: Option<&str>,
     id: &str,
     op: Op,
+    mut finished: bool,
 ) -> Result<String, ToolError> {
+    let caller = call.caller;
     let tenant = caller.tenant.as_str();
     let c = gate::candidates(caller)?;
     let in_app = !caller.app_id.is_empty();
@@ -276,9 +311,14 @@ fn by_id(
         .flatten()
         .collect();
     for scope in &reachable {
-        store.retire_unused(tenant, scope)?;
+        match store.retire_unused(tenant, scope) {
+            Err(e) if op != Op::Forget => return Err(e.into()),
+            Err(_) => finished = false,
+            Ok(_) => {}
+        }
     }
-    if let Some(k) = key {
+    let unfinished = op == Op::Forget && !finished;
+    if let Some(k) = key.filter(|_| !unfinished) {
         for scope in &reachable {
             if let Some(done) = store.idempotent_result(tenant, &scope.key(), k)? {
                 return Ok(done);
@@ -301,21 +341,40 @@ fn by_id(
             }
         }
     }
+    let answer = |id: &str, scope: &Scope| format!("{} {id} ({})", op.word(), scope.kind());
     let Some((fact, scope)) = found else {
+        if unfinished {
+            return Err(MemoryError::Unfinished.into());
+        }
+        // ME-R108: an earlier forget removed it and could not say so.
+        for scope in reachable.iter().filter(|_| op == Op::Forget) {
+            let answer = answer(id, scope);
+            let idem = key.map(|key| Idem {
+                key,
+                result: &answer,
+            });
+            if store.confirm_earlier(tenant, scope, id, idem)? {
+                return Ok(answer);
+            }
+        }
         return Err(ToolError::not_found());
     };
     // MEI-R14: an episode is forgotten like a fact but never pinned, so it never reaches the brief.
     if fact.lobe == EPISODE && op != Op::Forget {
         return Err(ToolError::refused("an episode cannot be pinned"));
     }
-    let answer = format!("{} {} ({})", op.word(), fact.id, scope.kind());
+    let answer = answer(&fact.id, scope);
     let idem = key.map(|k| Idem {
         key: k,
         result: &answer,
     });
     match op {
         Op::Forget => {
-            if !store.retire_keyed(tenant, &fact.id, "forgotten", idem)? {
+            let asker = Asker {
+                user: &caller.user,
+                run: call.run_id,
+            };
+            if !store.forget(tenant, &fact.id, asker, idem)? {
                 return Err(ToolError::not_found());
             }
         }
@@ -336,7 +395,7 @@ fn by_id(
 mod tests {
     use super::*;
     use crate::clock::TestClock;
-    use crate::store::tests_support::store as test_store;
+    use crate::store::tests_support::{gone_why, store as test_store};
     use crate::testkit::*;
     use chrono::Duration;
     use serde_json::json;
@@ -616,8 +675,10 @@ mod tests {
             e.run(&me(), json!({"forget": ep})).unwrap(),
             format!("Forgot {ep} (personal)")
         );
-        let f = e.store.get("acme", &ep).unwrap().unwrap();
-        assert_eq!(f.retired_why.as_deref(), Some("forgotten"));
+        assert_eq!(
+            gone_why(&e.store, "acme", &ep).as_deref(),
+            Some("forgotten")
+        );
         assert!(e
             .store
             .search(
@@ -812,8 +873,7 @@ mod tests {
             e.run(&me(), json!({"forget": a})).unwrap(),
             format!("Forgot {a} (personal)")
         );
-        let f = e.store.get("acme", &a).unwrap().unwrap();
-        assert_eq!(f.retired_why.as_deref(), Some("forgotten"));
+        assert_eq!(gone_why(&e.store, "acme", &a).as_deref(), Some("forgotten"));
         for args in [json!({"forget": a}), json!({"pin": a}), json!({"unpin": a})] {
             let err = e.run(&me(), args).unwrap_err();
             assert_eq!(err.message, "memory_not_found: no such fact");
@@ -1061,8 +1121,7 @@ mod tests {
         // answers not found, and a save of the same text makes a new fact.
         let err = e.run(&me(), json!({"forget": a})).unwrap_err();
         assert!(err.message.starts_with("memory_not_found:"));
-        let f = e.store.get("acme", &a).unwrap().unwrap();
-        assert_eq!(f.retired_why.as_deref(), Some("unused"));
+        assert_eq!(gone_why(&e.store, "acme", &a).as_deref(), Some("unused"));
         let b = e
             .run(&me(), save_args("old", "preference", "personal"))
             .unwrap();

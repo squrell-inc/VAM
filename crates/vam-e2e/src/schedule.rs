@@ -133,12 +133,13 @@ impl Engine {
         self.start_broker_proc(&id)
     }
 
+    /// The one that is registered: of two pieces with the same id, the later.
     fn broker_index(&self, id: &str) -> Result<usize, Fail> {
         self.ctx
             .trig
             .brokers
             .iter()
-            .position(|b| b.id == id)
+            .rposition(|b| b.id == id)
             .ok_or_else(|| {
                 Fail::new(
                     Class::Scenario,
@@ -146,6 +147,12 @@ impl Engine {
                     "none",
                 )
             })
+    }
+
+    /// The folder the pieces give a broker as `--state-dir {{dir}}/state`.
+    pub(super) fn broker_state(&self, id: &str) -> Result<std::path::PathBuf, Fail> {
+        let i = self.broker_index(id)?;
+        Ok(self.ctx.trig.brokers[i].dir.join("state"))
     }
 
     /// SIGTERM, then SIGKILL after 5 s.
