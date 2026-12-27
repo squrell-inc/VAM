@@ -60,6 +60,14 @@ pub(crate) const CHAT_WAS_ANSWERED: &str = concat!(
     spec_thread!(),
     " = ?2 AND NOT (state = 'CANCELLED' AND session_id IS NULL))"
 );
+/// The first run that names the thread.
+pub(crate) const FIRST_RUN_OF_CHAT: &str = concat!(
+    "SELECT run_id FROM runs WHERE ",
+    spec_space!(),
+    " = ?1 AND ",
+    spec_thread!(),
+    " = ?2 ORDER BY rowid LIMIT 1"
+);
 /// Whether a spec that cannot be read names the thread.
 pub(crate) const UNREADABLE_SPEC_OF_THREAD: &str = concat!(
     "SELECT EXISTS(SELECT 1 FROM runs WHERE ",

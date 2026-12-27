@@ -140,7 +140,7 @@ Proves: `an-answered-thread-gives-its-question-once`; unit `the_question_is_give
 Proves: `an-answered-thread-gives-its-question-once` (`runs.source` empty, author `you`); unit `read_threads_is_not_offered_in_a_prepared_thread`. Status: met
 
 **TM-R510** WHEN a run's message goes to memory (`memory_ingest.rs`) THE SYSTEM SHALL send it without the question of a prepared thread, and without the frame `<vam:request …>` that VAM put in front in a colleague's request thread. Words that VAM put in front are never the person's own. A frame is cut only from the run VAM put it in, so a person who types such a tag themselves keeps their text. If nothing is left, nothing is sent. One function cuts the frames, so that other readers of the person's own words can use it; if the lane already has one, this phase uses that.
-Proves: unit `memory_gets_no_words_put_in_front` (a prepared thread, a request thread, a typed tag in a plain thread). Status: pending
+Proves: unit `memory_gets_no_words_put_in_front` (a prepared thread, a request thread, a typed tag in a plain thread). Status: met
 
 ### Keeping and removing
 
