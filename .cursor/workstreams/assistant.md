@@ -29,7 +29,7 @@ As in the designs. Phases and their order are in the designs too.
 | ME1 | Memory repairs: a correction replaces, a delete removes the words, a deleted Space takes its facts along | VAM | verified 2026-12-27 (#585, #586, #588), not released |
 | TM1 | Teams permissions, open slots in an allowed address, and the pause for other people's words | VAM | verified 2026-12-27 (#587, #589, #593), not released |
 | TM2 | Read Teams: the skill `m365-teams`, the mark on mail reads, "Sign in again". Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has the connector's text (TM-R150) | vam-marketplace, VAM, Squrell-App | verified 2026-12-27 (vam-marketplace #55, #595, Squrell-App #169), not released |
-| TM5 | Prepared threads: an agent opens a thread with its question, and it waits for the person | VAM | building, plan approved 2026-12-27 |
+| TM5 | Prepared threads: an agent opens a thread with its question, and it waits for the person | VAM | verified 2026-12-28 (#594, #PRN), not released |
 
 ### Phase ME2: All eight listings may search and save memory
 
@@ -320,7 +320,7 @@ with the addresses for chats, channel messages and replies.
 
 **Spec (the authority):** `spec/features/assistant/5-prepared-threads.md`, TM-R500 to TM-R513, 14 requirements.
 **Breakdown:** 2026-12-27, read against `c3d38d62` (TM1, ME1 and Chores are in). Nothing was run. Paths are in
-`crates/vam-orchestrator/src/` unless they say otherwise. **Status:** building. Approved by the
+`crates/vam-orchestrator/src/` unless they say otherwise. **Status:** verified 2026-12-28, not released. Approved by the
 owner 2026-12-27 with the default answers to all open questions, question 1 by name.
 
 The pattern is `pin_app` (Chores): a host tool with no skill, offered only on its own exact rule, checked again at the call.
@@ -484,9 +484,9 @@ agent" (:360): who gets it, the three fields, the answer, the limit, the refusal
 
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
-| 0 | scenarios, two pieces | none (S1 to S6 red, right reason) | vam | Sonnet low | 60 min | none | `CI: scenarios=S1..S6` (ids above) | [x] | |
-| 1 | TM-5.1, then 5.2, 5.3, 5.4, 5.5 | S1, S3, S4, S5, S6 | vam | Sonnet high: who may use the tool, and a pause that must not get lost. Reviewer Sonnet high | 150 min | 0 | S1, S3 to S6, `only-the-chosen-assistant-with-the-rule-may-pin`, `a-colleagues-request-asks-despite-a-saved-choice`, `a-report-leaves-the-outside-words-pause-behind`, `a-scheduled-assistant-hands-work-off-and-reports-back` | [ ] | |
-| 2 | TM-5.6, then 5.7, 5.8, 5.9 | S2 | vam | Sonnet high: the start of every run, and what goes to memory. Reviewer Sonnet medium | 120 min | 1 | S2, S1, `a-continued-thread-keeps-its-origin`, `the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread`, `queued-message-runs-after-the-task` | [ ] | |
+| 0 | scenarios, two pieces | none (S1 to S6 red, right reason) | vam | Sonnet low | 60 min | none | `CI: scenarios=S1..S6` (ids above) | [x] | #594 |
+| 1 | TM-5.1, then 5.2, 5.3, 5.4, 5.5 | S1, S3, S4, S5, S6 | vam | Sonnet high: who may use the tool, and a pause that must not get lost. Reviewer Sonnet high | 150 min | 0 | S1, S3 to S6, `only-the-chosen-assistant-with-the-rule-may-pin`, `a-colleagues-request-asks-despite-a-saved-choice`, `a-report-leaves-the-outside-words-pause-behind`, `a-scheduled-assistant-hands-work-off-and-reports-back` | [x] | #PRN |
+| 2 | TM-5.6, then 5.7, 5.8, 5.9 | S2 | vam | Sonnet high: the start of every run, and what goes to memory. Reviewer Sonnet medium | 120 min | 1 | S2, S1, `a-continued-thread-keeps-its-origin`, `the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread`, `queued-message-runs-after-the-task` | [x] | #PRN |
 
 - CI doesn't run on lanes, so the scenarios of the CI column run locally before each merge. `lane=yes` in no wave: no VM path changes.
 - One commit for each item, in that order. If the context gets tight in wave 1, open the PR after TM-5.4 and give TM-5.5 with S1 to wave 2.
@@ -531,6 +531,27 @@ Only question 1 changes behaviour. None changes a route or a locked decision.
 - **An app from before TM6 shows the frame** as part of the person's message. So no listing gets the rule before TM6 (the spec's release notes).
 - **Other phases edit this file too.** Merge by keeping both sections and both rows.
 
+#### Phase close
+
+All 14 requirements are met and the six scenarios are active and green.
+
+- [ ] At the release: nodes first, then the app with TM6, then the listing that gets the rule.
+
+**Left for later:** `read_threads` doesn't show prepared threads. ME4 uses `own_words` when it searches with the person's words.
+
+**Team checklist: TM5**
+
+Setup: a node with this version, and a test agent with the rule `builtin:open_thread` set to `allow` and a schedule. The
+published listings don't have the rule before TM6.
+
+1. Let the schedule run with a job that lacks a number. **See:** a new thread with the agent's title, no card, and no run in it.
+2. Let the same schedule run again before you answer. **See:** still one thread.
+3. Answer in the thread. **See:** the agent knows what it asked. Until TM6 the app shows the question as part of your message.
+4. Send a second message there. **See:** the question isn't repeated.
+5. Upgrade the workspace while another such thread waits, then answer it. **See:** the answer runs in that same thread.
+
+**Report:** pass, or the step number with the text you saw.
+
 ## Progress log
 
 | Date | Phase | What landed |
@@ -539,3 +560,4 @@ Only question 1 changes behaviour. None changes a route or a locked decision.
 | 2026-12-27 | ME1 | Real removal of words (#585), corrections and similar facts (#586), deleted Spaces and receipts (#588) |
 | 2026-12-27 | TM1 | Scenarios first (#587), permissions and open slots (#589), the pause and the docs (#593). Scenarios: 6 green, 0 red, 1 fix after review |
 | 2026-12-27 | TM2 | The connector says "Mail, calendar and Teams" (#595). The rest is in vam-marketplace (#55) and Squrell-App (#169) |
+| 2026-12-28 | TM5 | Scenarios first (#594), opening a thread, answering it, memory, upgrades and the docs (#PRN). Scenarios: 6 green, 0 red, 0 fix cycles |

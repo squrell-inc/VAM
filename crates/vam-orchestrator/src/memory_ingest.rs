@@ -179,7 +179,7 @@ fn build_request(
     // whose default text is not something the person said.
     let inputs = crate::api::run_spec_inputs_from_store(store, run_id);
     let text = crate::api::extract_prompt_from_inputs(inputs.as_ref());
-    // Only the person's own words go to memory (TM-R510).
+    // Without a frame VAM put in front (TM-R510).
     let text = own_words(store, run_id, Text::Stored, &text)?;
     if text.trim().is_empty() {
         return None;

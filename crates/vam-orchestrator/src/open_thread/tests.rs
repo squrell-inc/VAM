@@ -256,7 +256,7 @@ fn kinds_of_run() -> Vec<(&'static str, bool, MakeKind)> {
         ("a hand-off's child", false, from("delegate:run-parent")),
         ("a background job", false, from("background:bg_1")),
         (
-            "a colleague's request or reply",
+            "a run a colleague's request started",
             false,
             from("request:rq_1"),
         ),

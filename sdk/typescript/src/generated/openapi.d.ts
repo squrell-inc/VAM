@@ -15256,7 +15256,7 @@ export interface components {
         };
         ThreadOrigin: {
             /**
-             * @description `background` is the thread of a background job, in a hidden copy Space; `fromSpaceId`, `fromThreadId` and `fromRunId` name the main thread and the run that started the job. `prepared` is a thread an agent opened with `open_thread`; it has no other field here, and its thread read has `prepared`.
+             * @description `background` is the thread of a background job, in a hidden copy Space; `fromSpaceId`, `fromThreadId` and `fromRunId` name the main thread and the run that started the job. `prepared` is a thread an agent opened with `open_thread`; it has no other field here, and its thread read has `prepared`, except in the thread that continues it after an upgrade.
              * @enum {string}
              */
             kind: "person" | "sub_agent" | "schedule" | "request" | "background" | "prepared";

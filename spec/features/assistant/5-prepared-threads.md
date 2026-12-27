@@ -4,7 +4,7 @@ code: TM (TM5 uses TM-R500 to TM-R599)
 lane: feat/assistant
 phase: TM5 (size M)
 title: Prepared threads
-status: approved
+status: verified
 approved_by: the owner, with the three points under "Beyond the design" that were the owner's choice
 approved_at: 2026-12-27
 design: design/teams-connector.md (approved by the owner, 2026-12-27), section 3 (`prepared_threads`, `threads`), section 4 (`open_thread`, the field `prepared`), sections 5 and 8, questions 3 and 4; https://claude.ai/artifact/SFDCgYcQPqHytRJScm5n6F
@@ -195,4 +195,4 @@ A button in the Today app that opens a chat for an item is proposed for rc.11 an
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
-| 2026-12-27 | TM-R511 | B | the owner, by name, with the build plan | wave 0 | A thread whose answer still waits to start stays in place too. For the key (TM-R503) it counts as answered, as before |
+| 2026-12-27 | TM-R511 | B | the owner, by name, with the build plan | #594 | A thread whose answer still waits to start stays in place too. For the key (TM-R503) it counts as answered, as before |

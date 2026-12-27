@@ -402,7 +402,7 @@ decision) and the scenarios of the delegation lane; the scheduled hand-off by
 An agent that is missing something from its person can open a thread that holds its question and stop. An agent whose
 rules name `builtin:open_thread` with `allow` gets the host tool `open_thread`; a default, a pattern or `ask` doesn't
 offer it, and a company rule can still ask or deny. The run must also be one the person started, one their schedule
-started, or the report of a hand-off. A hand-off's child, a background job, a colleague's request or reply, any other
+started, or the report of a hand-off. A hand-off's child, a background job, a colleague's reply, any other
 trigger, a page button's run, a shared App and an App key are not offered it, and the host checks all of this again at
 each call.
 
@@ -423,7 +423,8 @@ in 12 hours.
 | `open_thread_not_allowed:` | The run may not open a thread |
 | `open_thread_limit:` | The chat opened 5 in 12 hours |
 | `open_thread_too_long:` | A field is over its limit, which the text names |
-| `open_thread:` | A field is missing, empty, unknown or not a text, or the host could not save |
+| `open_thread:` | A field is empty or unknown, a title has more than one line, or the host could not save |
+| `invalid arguments for open_thread:` | A field is missing or not a text |
 
 The thread's origin is `prepared`, and its thread read carries the question
 ([API](/orchestrator/api/)). When the person answers, the run is one they started. Until the thread's history holds a
@@ -438,7 +439,7 @@ They ask how many units, and by when.
 400, by Friday.
 ```
 
-The run's stored text stays what the person typed, and only those words go to memory. A new thread starts with the
+The run's stored text stays what the person typed, and the question never goes to memory. A new thread starts with the
 pause of "Always allow" that the opening run had. An upgrade of the workspace leaves the thread where it is until a run
 in it has started, and erasing the workspace removes the question.
 

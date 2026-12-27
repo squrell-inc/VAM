@@ -1,6 +1,6 @@
 //! The person's own words of a run: its text without a frame VAM put in front of it
-//! (spec/features/assistant/5-prepared-threads.md, TM-R510). Every reader that wants what the
-//! person said, such as memory, asks here.
+//! (spec/features/assistant/5-prepared-threads.md, TM-R510). Memory asks here, and so
+//! should each new reader of what the person said.
 //!
 //! Two frames can stand there: the question of a prepared thread and the request in a
 //! colleague's request thread. A frame is cut only at the very start, and only from a run VAM
