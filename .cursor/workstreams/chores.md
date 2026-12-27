@@ -47,7 +47,7 @@ As in the design and each spec.
 | CH5 | Pin and unpin an app from the chat, with Undo. `feat/app-home` is merged in before its build | CH1, AH4 of App home | verified 2026-12-27, but the listing (CH-R530), after CH3 |
 | CH4 | A website or a tool for the person's own agents. Released together with CH2 | CH2 | verified 2026-12-27 |
 | CH3 | Squrell PA does chores (vam-marketplace) | CH2, CH4 | verified 2026-12-27, listing 1.9.0 not tagged |
-| KT4 | Key types in connector files, and a company key | KT2, KT3 | building since 2026-12-27 |
+| KT4 | Key types in connector files, and a company key | KT2, KT3 | verified 2026-12-27 |
 
 ### Phase KT1: Simple key types
 
@@ -198,24 +198,29 @@ instruction of 2026-12-26
 
 **Items**
 
-- [ ] `KT-4.1` read, check and summarise the new parts of a connector file, and test them in the kit (KT-R400 to R402, R408)
-- [ ] `KT-4.2` a person's user name and password, and the header of an MCP server (KT-R403 to R407)
-- [ ] `KT-4.3` save, keep, delete and hide the company key (KT-R410 to R415)
-- [ ] `KT-4.4` use the company key: who may, tokens, signatures, answers, texts, record (KT-R420 to R425)
-- [ ] `KT-4.5` `openapi.yaml` and three docs pages (KT-R426)
-- [ ] `KT-4.6` the app (KT-R430 to R435)
+- [x] `KT-4.1` read, check and summarise the new parts of a connector file, and test them in the kit (KT-R400 to R402, R408)
+- [x] `KT-4.2` a person's user name and password, and the header of an MCP server (KT-R403 to R407)
+- [x] `KT-4.3` save, keep, delete and hide the company key (KT-R410 to R415)
+- [x] `KT-4.4` use the company key: who may, tokens, signatures, answers, texts, record (KT-R420 to R425, R427)
+- [x] `KT-4.5` `openapi.yaml` and three docs pages (KT-R426)
+- [x] `KT-4.6` the app (KT-R430 to R435)
 
 **Waves**
 
 | Wave | Items | Model | Depends on | Repo | Status | PR |
 |---|---|---|---|---|---|---|
-| 1 | KT-4.1 | Opus | | VAM | [ ] | |
-| 2 | KT-4.2 | Opus | 1 | VAM | [ ] | |
-| 3 | KT-4.3 to KT-4.5 | Opus | 1 | VAM | [ ] | |
-| 4 | KT-4.6 | Opus | 3 | Squrell-App | [ ] | |
+| 1 | KT-4.1 | Opus | | VAM | [x] | #582 |
+| 2 | KT-4.2 | Opus | 1 | VAM | [x] | #582 |
+| 3 | KT-4.3 to KT-4.5 | Opus | 1 | VAM | [x] | #582 |
+| 4 | KT-4.6 | Opus | 3 | Squrell-App | [x] | Squrell-App #166 |
 
 CI: none on lanes; each wave runs its tests in the thread. Waves 1 to 3 change the same files, so they share one pull
 request. Open questions: none.
+
+Verified 2026-12-27: the unit tests of all crates that changed or use one, the nine new scenarios and 143 older ones
+around connectors and secrets, and in Squrell-App vitest and the browser tests of connectors, cards and the marketplace
+pass. The review marks every requirement met; KT-R427 was added on the way. Not run: CI, the microVM lane, a real
+Google or AWS account, a real node with the app, the desktop app.
 
 ### Phase CH1: Secrets and accounts in VAM
 
