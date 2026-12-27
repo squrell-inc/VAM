@@ -172,6 +172,10 @@ Proves: `an-agents-address-opens-that-agent`; `Marketplace.test.tsx` and `Market
 **CH-R443** WHILE the card is used at 390 pixels, with the keyboard or with a screen reader THE SYSTEM SHALL meet CH-R270.
 Proves: `the-chores-card-works-on-a-phone-and-with-the-keyboard` (CH2's, with this card added). Status: met
 
+**CH-R444** WHEN a chat is open in a workspace whose agent has a newer release (`updateAvailable` or `pinnedVersionYanked` in `GET /v1/spaces`) THE SYSTEM SHALL show above the chat "Agent updated, use {version}?" with one button, the banner the app already has (`AgentUpdateBanner`, with its own words for a withdrawn version). Pressing it SHALL call `POST /v1/spaces/{id}/agent-version` as it is, say "Updated." and read the workspace again. Nothing SHALL move without the press. WHEN a chat opens and the workspace was read over a minute ago, it SHALL be read again. WHILE a task runs or waits in any chat of the workspace the button SHALL be off and say "After the current task".
+Proves: `an-old-workspace-moves-to-the-released-agent`; unit (app) `ChatPage.agentUpdate.test.tsx`
+Contract: both routes as they are. Status: met
+
 ### Documentation
 
 **CH-R450** WHEN CH4 merges into the lane THE SYSTEM SHALL describe the input, the refusals, the 409s and the receipt's lines in `docs/src/content/docs/orchestrator/change-proposals.md`, `docs/src/content/docs/security/run-receipt.md` and `docs/api/openapi.yaml`.
@@ -194,6 +198,7 @@ Squrell-App, in CH2's `e2e/chores-card.spec.ts`:
 |---|---|
 | `a-website-for-an-agent-is-approved-on-the-card` | Exact decide body, no word about an admin, then the line and the link. A member who can't release reads whom to ask. A 409 keeps the card open |
 | `an-agents-address-opens-that-agent` | From the link, after a reload, and with an unknown id. Then Back, an agent from the list, Review and My requests |
+| `an-old-workspace-moves-to-the-released-agent` | The banner waits for the open card, then one press moves the workspace, and after a reload it is gone |
 
 **Not proven by these tests.** A mocked VAM can't show that both sides agree, so once against a real node before the phase closes: ask, approve,
 release from the link, and use the website.
@@ -223,7 +228,7 @@ the first scenario and CH-R450. Until then the line has the change and the targe
 ## Known limits
 
 - A release takes everything in the draft, also earlier changes that were never released. The release window shows the changes of rules.
-- Chats, schedules and Apps that are fixed to an older version of the agent don't change with a release.
+- Schedules and Apps that are fixed to an older version of the agent don't change with a release. A workspace doesn't either, until its owner presses the banner (CH-R444).
 - A chat with the draft itself has the new rule at its next start, before any release.
 - The website is allowed, but a secret for it is another chore.
 
@@ -246,7 +251,9 @@ With CH1 to CH3, in one release: the app, then the nodes, then the listing with 
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-27 | CH-R444, new | B | the coordinator, under Roshan's overnight instruction; Roshan has not read it yet | Squrell-App #164 | The try with a real node showed that the app had no way to move a workspace, so an allowed website stayed blocked there |
 
-No requirement was changed. Checked on 2026-12-27 on the lane with the pins (CH5): the four VAM scenarios, the three of the app, and
+Checked on 2026-12-27 on the lane with the pins (CH5): the four VAM scenarios, the three of the app, and
 once by hand with the app and a real node with a made-up website: asked, approved on the card, released from its link, and the website
 answered in a new workspace and in an old one moved to the new version. An old workspace that wasn't moved was still refused.
+Then once more for CH-R444: after the release the banner showed in the old workspace, one press moved it, and the website answered.

@@ -299,6 +299,7 @@ Roshan's instruction of 2026-12-26
 - [x] `CH-4.3` confirming, one rule in one step, and the receipt (CH-R430 to R433)
 - [x] `CH-4.4` the pages on proposals and receipts, and the API file (CH-R450)
 - [x] `CH-4.5` the card, its result and the agent's address (CH-R440 to R443)
+- [x] `CH-4.6` the banner that moves a workspace to the new version (CH-R444, added 2026-12-27)
 
 **Waves**
 
@@ -306,6 +307,7 @@ Roshan's instruction of 2026-12-26
 |---|---|---|---|---|
 | 1 | CH-4.1 to CH-4.4 and the scenarios | VAM | [x] | #576 |
 | 2 | CH-4.5 | Squrell-App | [x] | #163 |
+| 3 | CH-4.6 | Squrell-App | [x] | #164 |
 
 CI: none on lanes; the thread runs the tests.
 
@@ -340,10 +342,11 @@ Not run: a real model (the paid check is Roshan's to allow), a microVM, the Mac 
 - From CH3. The skill `squrell-pages` says to ask before any action that changes something, and the new paragraph says that
   for a chore the card is the question. The paragraph names the tool, so it should win; the paid check shows if it does.
 - From CH4. A workspace keeps the version of the agent it began with, so a rule works there only after the release **and**
-  after the workspace is moved to the new version. The card says only "after the agent is released" (approved text).
-- From the try of CH4 with the app and a real node: the app has no way to move a workspace to a newer version of its agent.
-  `AgentUpdateBanner` ("Agent updated, use 1.1.0?") is only in `VAMDashboard`, which nothing opens. VAM already gives
-  `updateAvailable`, so the chat screen needs only to show the banner. Best done before the chores release.
+  after the workspace is moved to the new version. The card says only "after the agent is released" (approved text). The chat
+  offers the move with one button (CH-R444).
+- From the review of CH-R444. (1) The banner's button knows only the tasks in the app's list, so a task started elsewhere
+  shows VAM's "busy" refusal, and one finished elsewhere can keep the button off for a while. (2) A withdrawn version without
+  a newer one the person may run shows no banner.
 - From the review of CH4. (1) An `allow` for a tool that asked before also ends other people's "Always deny" in their own
   workspaces, because a saved choice counts only while the agent's rule asks. The agent's settings page has always done
   this; the chat refuses it only for the person's own choice. (2) `PUT /v1/agents/{urn}/permissions` reads and saves the
