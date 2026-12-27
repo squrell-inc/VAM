@@ -206,7 +206,7 @@ Approved by Roshan with this spec, 2026-12-28 01:53 IST, all as recommended. No 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-28 | R633 | A | build | this wave | Under the pointer AL2 makes a button darker with a filter, which also takes contrast from its text (4.44 with the default colour). Now a soft ring in the button's colour shows instead, and the button and its text stay as they are, in every look. |
-| 2026-12-28 | R633 | A | build | this wave | The word in an empty search box has the quiet text colour, not the browser's grey. |
+| 2026-12-28 | R633 | A | build | this wave | The words in an empty search box or field have the quiet text colour, not the browser's grey. |
 | 2026-12-28 | R632 | A | build | this wave | `base.css` takes the size of a plain button from the spaces too, so in compact the app gives the buttons in an `Html` block their normal size back. |
 | 2026-12-28 | R603 | A | build | this wave | The empty part of a meter is 12% of the text colour, not the line colour. In high contrast the lines are strong, and the full part could hardly be told from the rest. In light it is the same grey to the eye. |
 | 2026-12-28 | R603, R620 | A | build | this wave | `base.css` reads `--vam-link` first, so in a page that isn't a Blocks page the lock sets that name too, to the saved company colour. Else such a page could take the lock off its links. |
