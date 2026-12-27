@@ -5203,10 +5203,9 @@ mod tests {
         };
         assert!(tool("pin_app").validate().is_ok());
         let err = tool("tidy_up").validate().unwrap_err();
-        assert!(err
-            .field_violations
-            .iter()
-            .any(|v| v.field_path == "host_exec.adapter_id" && v.rule == "reserved_adapter_id"));
+        assert!(err.field_violations.iter().any(
+            |v| v.field_path == "host_exec.adapter_id" && v.constraint == "reserved_adapter_id"
+        ));
     }
 
     #[test]

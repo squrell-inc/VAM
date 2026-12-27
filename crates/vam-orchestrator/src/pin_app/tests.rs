@@ -89,7 +89,7 @@ fn events(fx: &Fx) -> Vec<Value> {
     let rows = fx.store.read_outbox_for_run(&fx.run, 0).unwrap();
     rows.iter()
         .filter(|row| row.event_type == TYPE_OUTBOX_CARD)
-        .map(|row| card_of(&row.payload).unwrap())
+        .map(|row| serde_json::from_str::<Value>(&row.payload).unwrap()["data"].take())
         .filter(|card| card["source"] == SOURCE)
         .collect()
 }
@@ -497,6 +497,26 @@ fn a_repeated_call_changes_nothing() {
         call(&fx.store, "call_1", sales("pin", None)).unwrap(),
         first
     );
+
+    // Some models give the calls of each answer the same ids again.
+    let (fx, id) = with_sales();
+    let work = space(&fx, "ada", "Home");
+    let costs = page(&fx, "ada", &work, "app", "Costs");
+    let same_id = |args: Value| call(&fx.store, "call_0", args).unwrap()["outcome"].clone();
+    assert_eq!(same_id(sales("pin", None)), "changed");
+    assert_eq!(
+        same_id(json!({ "app": "Costs", "action": "pin" })),
+        "changed"
+    );
+    assert_eq!(at(&fx.store, &costs), Some((None, true)));
+    assert_eq!(same_id(sales("pin", Some("Main"))), "changed");
+    assert_eq!(same_id(sales("unpin", Some("sidebar"))), "changed");
+    let main = Some(pins::MAIN_DASHBOARD.to_string());
+    assert_eq!(at(&fx.store, &id), Some((main, false)));
+    assert_eq!(same_id(sales("unpin", None)), "changed");
+    assert_eq!(same_id(sales("pin", None)), "changed");
+    assert_eq!(at(&fx.store, &id), Some((None, true)));
+    assert_eq!(events(&fx).len(), 6);
 
     // A call that changed nothing is looked at anew.
     let (fx, id) = with_sales();

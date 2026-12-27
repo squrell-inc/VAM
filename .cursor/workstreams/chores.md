@@ -42,7 +42,7 @@ As in the design and each spec.
 | CH1 | An assistant proposes a secret or an account | KT1 | verified 2026-12-26 |
 | KT2 | Short-lived tokens | KT1 | verified 2026-12-26 |
 | KT3 | AWS signing | KT1 | verified 2026-12-26 |
-| CH2 | The card in Squrell App | CH1 | spec approved |
+| CH2 | The card in Squrell App | CH1 | verified 2026-12-27 |
 | CH5 | Pin and unpin an app from the chat, with Undo. `feat/app-home` is merged in before its build | CH1, AH4 of App home | building |
 | CH4 | A website or a tool for the person's own agents. Released together with CH2 | CH2 | spec approved |
 | KT4, CH3 | See `design/chores.md`, section 8 | | |
@@ -205,6 +205,32 @@ new scenarios and about 270 older ones pass, and after KT3 came in the unit test
 review found no unmet requirement after its fixes. Not run: the rest of the smoke set and of the integration tests, the
 microVM lane (so `CH-R142` with a saved snapshot too), a real node with a real service.
 
+### Phase CH2: The card in Squrell App
+
+**Plan:** inside the approved spec `3-the-chores-card.md` in Squrell-App; the coordinator approves wave plans under
+Roshan's instruction of 2026-12-26
+**Exit:** CH-R200 to CH-R270 `met`, the thirteen browser scenarios green.
+
+**Items**
+
+- [x] `CH-2.1` the card, with the key form, the sign-in and the plain answer (CH-R200 to R231)
+- [x] `CH-2.2` the admin's row and the two change notifications (CH-R240 to R243)
+- [x] `CH-2.3` links to Squrell screens, and the fix card (CH-R250 to R260)
+- [x] `CH-2.4` phone, keyboard and screen reader (CH-R270)
+
+**Waves**
+
+| Wave | Items | Repo | Status | PR |
+|---|---|---|---|---|
+| 1 | CH-2.1 to CH-2.4 and the scenarios | Squrell-App | [x] | Squrell-App #159 |
+
+CI: none on lanes; the thread runs the tests.
+
+Verified 2026-12-27, with App home merged in: the unit tests, the thirteen new browser scenarios and the older ones around
+chats, secrets, connections and the dashboard pass, but one of App home's (see the follow-ups). On a real node of this
+lane with a made-up service, a secret for oneself, a company secret through an admin and an account with a key work.
+Not run: the Mac app, a real browser sign-in. An independent review read the code twice, and its findings are fixed.
+
 ### Phase CH5: Pin and unpin an app from the chat
 
 **Plan:** inside the approved spec `5-pin-from-the-chat.md`; the coordinator approves wave plans under Roshan's
@@ -249,6 +275,17 @@ CI: none on lanes; the thread runs the tests.
 
 ## Follow-ups
 
+- From CH5. (1) A model whose provider gives the calls of each answer the same ids again: when the person undoes a pin
+  and asks for the same one once more while the same task runs, the second call is taken for a repeat and does nothing.
+  (2) Undo of several apps, one after the other: saving an order numbers the list anew, so an app that is put back later
+  can stand a place or two off (the method of CH-R523). (3) A pin made while no chat is on the screen shows in the
+  sidebar and on a dashboard with their own look every 30 seconds, not at once. (4) No test has a company's rule that
+  denies `builtin:pin_app`.
+- From CH2. (1) `open-on-a-dashboard-app-shows-the-app-view` in Squrell-App's `app-home.spec.ts` fails on the lane, also
+  without CH2: a widget's row of buttons lies over its own Open button. It is App home's to look at. (2) For up to about
+  two seconds after a task goes on, its answer can stand above the finished card. (3) The fix card, as before, takes a
+  save that got no answer as saved. (4) On the desktop, a sign-in whose first request never ends keeps the next one on
+  the same card waiting until the screen is left. (5) A person in an admin's row is shown by id when the app knows no name.
 - A key type in `vam secrets set`.
 - A form for a shared app's secrets, which Squrell App doesn't have.
 - "Verify Binding" on Marketplace, Secrets checks nothing.

@@ -23,7 +23,7 @@ const TARGET: &str = "builtin:pin_app";
 /// `source` of the `outbox.card` event of a change.
 const SOURCE: &str = "pin";
 /// Changes one run may make (CH-R506).
-const MAX_CHANGES: i64 = 10;
+const MAX_CHANGES: usize = 10;
 const MAX_NAME_CHARS: usize = 120;
 /// Apps of one name that a refusal lists.
 const MAX_LISTED: usize = 10;
@@ -127,8 +127,9 @@ fn answer(
         .lock()
         .map_err(|_| OrchestratorError::StorageUnavailable)?;
     let tx = conn.transaction()?;
-    if let Some(made) = change_of_call(&tx, &run_id, call_id)? {
-        return Ok(answer_from(&made));
+    let made = changes_of_run(&tx, &run_id)?;
+    if let Some(change) = change_of_call(&made, call_id, &request) {
+        return Ok(answer_from(change));
     }
     let app = find_app(&tx, user, &request.app)?;
     let all = dashboards::list_in(&tx, user)?;
@@ -138,7 +139,7 @@ fn answer(
         let card = json!({ "title": shown(&app.title), "before": at, "after": at });
         return Ok(answer_from(&card));
     };
-    if changes_made(&tx, &run_id)? >= MAX_CHANGES {
+    if made.len() >= MAX_CHANGES {
         return refuse(LIMIT);
     }
     let placed = pins::place_page_in(&tx, user, &app.page_id, &place, None)?;
@@ -154,8 +155,9 @@ fn answer(
         .map_err(Stop::Fault)?;
     let seq = crate::workflow::insert_outbox_row(&tx, &run_id, TYPE_OUTBOX_CARD, &event)?;
     tx.commit()?;
-    drop(conn);
+    // Still under the lock, so that the run's events are published in their order.
     store.publish_outbox_row(&run_id, seq, TYPE_OUTBOX_CARD, &event);
+    drop(conn);
     Ok(answer_from(&card))
 }
 
@@ -331,40 +333,55 @@ fn answer_from(card: &Value) -> Value {
     })
 }
 
-const CHANGES_OF_RUN: &str = "FROM workflow_outbox
-     WHERE run_id = ?1 AND event_type = ?2 AND json_extract(payload, '$.data.source') = ?3";
-
-/// How many changes the run made (CH-R506).
-fn changes_made(conn: &Connection, run_id: &str) -> Result<i64, Stop> {
-    Ok(conn.query_row(
-        &format!("SELECT COUNT(*) {CHANGES_OF_RUN}"),
-        params![run_id, TYPE_OUTBOX_CARD, SOURCE],
-        |r| r.get(0),
-    )?)
+/// The run's changes, oldest first: the `data` of its pin events.
+fn changes_of_run(conn: &Connection, run_id: &str) -> Result<Vec<Value>, OrchestratorError> {
+    let mut stmt = conn.prepare(
+        "SELECT json_extract(payload, '$.data') FROM workflow_outbox
+         WHERE run_id = ?1 AND event_type = ?2 AND json_extract(payload, '$.data.source') = ?3
+         ORDER BY sequence",
+    )?;
+    let cards = stmt
+        .query_map(params![run_id, TYPE_OUTBOX_CARD, SOURCE], |r| {
+            r.get::<_, String>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    cards
+        .iter()
+        .map(|card| {
+            serde_json::from_str(card)
+                .map_err(|e| OrchestratorError::InvalidContract(e.to_string()))
+        })
+        .collect()
 }
 
-/// The change that this very call made before, as after a restart (CH-R505).
-fn change_of_call(conn: &Connection, run_id: &str, call_id: &str) -> Result<Option<Value>, Stop> {
-    if call_id.is_empty() {
-        return Ok(None);
-    }
-    let payload: Option<String> = conn
-        .query_row(
-            &format!(
-                "SELECT payload {CHANGES_OF_RUN}
-                 AND json_extract(payload, '$.data.callId') = ?4 ORDER BY sequence LIMIT 1"
-            ),
-            params![run_id, TYPE_OUTBOX_CARD, SOURCE, call_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    payload.map(|payload| card_of(&payload)).transpose()
+/// The change that this very call made before, as when a run goes on after a restart (CH-R505).
+/// Some models give the calls of each answer the same ids again, so the id alone doesn't tell: it
+/// is the app's last change in the run, and does what the call asks.
+fn change_of_call<'a>(made: &'a [Value], call_id: &str, request: &Request) -> Option<&'a Value> {
+    let app = request.app.trim();
+    let change = made.iter().rev().find(|change| {
+        change["pageId"] == app
+            || change["title"]
+                .as_str()
+                .is_some_and(|title| dashboards::same_name(title, &shown(app)))
+    })?;
+    (!call_id.is_empty() && change["callId"] == call_id && does(change, request)).then_some(change)
 }
 
-fn card_of(payload: &str) -> Result<Value, Stop> {
-    let mut event: Value =
-        serde_json::from_str(payload).map_err(|e| Stop::Fault(format!("a pin event: {e}")))?;
-    Ok(event["data"].take())
+/// Whether a change is one that the request makes.
+fn does(change: &Value, request: &Request) -> bool {
+    let place = request.place.as_deref().map(str::trim);
+    let in_place = |pin: &Value| match place {
+        None if request.pin => pin["sidebar"] == true,
+        None => !pin.is_null(),
+        Some(name) if dashboards::same_name(name, dashboards::SIDEBAR_NAME) => {
+            pin["sidebar"] == true
+        }
+        Some(name) => pin["dashboardName"]
+            .as_str()
+            .is_some_and(|on| dashboards::same_name(on, name)),
+    };
+    in_place(&change["before"]) != request.pin && in_place(&change["after"]) == request.pin
 }
 
 // ---- the receipt -----------------------------------------------------------------------------
@@ -379,17 +396,8 @@ pub(crate) fn receipt_lines(
         .connection
         .lock()
         .map_err(|_| OrchestratorError::StorageUnavailable)?;
-    let mut stmt = conn.prepare(&format!(
-        "SELECT payload {CHANGES_OF_RUN} ORDER BY sequence"
-    ))?;
-    let payloads = stmt
-        .query_map(params![run_id, TYPE_OUTBOX_CARD, SOURCE], |r| {
-            r.get::<_, String>(0)
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(payloads
+    Ok(changes_of_run(&conn, run_id)?
         .iter()
-        .filter_map(|payload| card_of(payload).ok())
         .map(|card| {
             let change = if came_to_a_place(&card["before"], &card["after"]) {
                 "PIN_APP"
