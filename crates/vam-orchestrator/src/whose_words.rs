@@ -289,10 +289,16 @@ struct Findings {
     chats: Vec<(String, String)>,
     /// Whose saved choices the run would use.
     workspace: Option<String>,
+    /// What is being read now is reached by way of a report, so other people's words found
+    /// there do not count. Every other cause and every doubt does.
+    behind_report: bool,
 }
 
 impl Findings {
     fn cause(&mut self, cause: Cause) {
+        if self.behind_report && cause == Cause::Others {
+            return;
+        }
         self.cause = Some(self.cause.map_or(cause, |old| old.min(cause)));
     }
 
@@ -1938,6 +1944,202 @@ mod tests {
             parent.screened("run-r", "sess-r", Some("report:run-c1"), &[]),
             Verdict::Paused(Cause::SuspiciousText)
         );
+    }
+
+    /// A parent chat with `run-p`, and in another Space the child `run-c` it handed work to,
+    /// which then read other people's words. `run-r` in the parent's chat reports `run-c`.
+    fn child_that_read_outside_words() -> (Chat, Chat) {
+        let parent = Chat::new();
+        parent.clear_run("run-p", "sess-p");
+        let child = parent.elsewhere();
+        child.screened("run-c", "sess-c", Some("delegate:run-p"), &[]);
+        read_outside_words(&child, "run-c");
+        parent.reported("run-c", "run-p", "run-r");
+        (parent, child)
+    }
+
+    /// The rows a marked tool leaves behind.
+    fn read_outside_words(chat: &Chat, run_id: &str) {
+        write_mark(&chat.store, "run", run_id, "", "others").unwrap();
+        write_mark(&chat.store, "chat", &chat.space, &chat.thread, "others").unwrap();
+    }
+
+    fn report_of(parent: &Chat) -> Verdict {
+        parent.screened("run-r", "sess-r", Some("report:run-c"), &["run-p"])
+    }
+
+    const OTHERS: Verdict = Verdict::Paused(Cause::Others);
+
+    #[test]
+    fn others_stops_at_a_report() {
+        let (parent, child) = child_that_read_outside_words();
+        let report = report_of(&parent);
+        assert!(is_clear(&report), "{report:?}");
+        let next = parent.screened("run-n", "sess-n", None, &["run-p", "run-r"]);
+        assert!(is_clear(&next), "{next:?}");
+        // The child keeps its own.
+        assert_eq!(check_session(&child.store, "sess-c"), OTHERS);
+
+        // The chat that gets the report keeps one of its own.
+        let (parent, _) = child_that_read_outside_words();
+        read_outside_words(&parent, "run-p");
+        assert_eq!(report_of(&parent), OTHERS);
+
+        // Several reports joined into one.
+        let (parent, _) = child_that_read_outside_words();
+        let second = parent.elsewhere();
+        second.screened("run-c2", "sess-c2", Some("delegate:run-p"), &[]);
+        read_outside_words(&second, "run-c2");
+        parent.reported("run-c2", "run-p", "run-r");
+        let report = report_of(&parent);
+        assert!(is_clear(&report), "{report:?}");
+
+        // A child's child, behind a child and a grandchild from before marks were kept: all
+        // that lies behind the report drops it.
+        let parent = Chat::new();
+        parent.clear_run("run-p", "sess-p");
+        let grandchild = parent.elsewhere();
+        grandchild.clear_run("run-g", "sess-g");
+        read_outside_words(&grandchild, "run-g");
+        let child = parent.elsewhere();
+        child.run("run-c", "sess-c", Some("delegate:run-g"));
+        parent.reported("run-c", "run-p", "run-r");
+        let report = report_of(&parent);
+        assert!(is_clear(&report), "{report:?}");
+        // Handed on instead of reported, the same work carries it.
+        let other = parent.elsewhere();
+        assert_eq!(
+            other.screened("run-h", "sess-h", Some("delegate:run-c"), &[]),
+            OTHERS
+        );
+    }
+
+    #[test]
+    fn suspicious_text_after_others_still_travels() {
+        let flagged = Verdict::Paused(Cause::SuspiciousText);
+        let (parent, child) = child_that_read_outside_words();
+        note_flagged(&child.store, "sess-c", "run-c");
+        assert_eq!(report_of(&parent), flagged);
+
+        // Found by the child's own events, behind rows that still say "others".
+        let (parent, child) = child_that_read_outside_words();
+        flag_event(&child, "run-c");
+        assert_eq!(report_of(&parent), flagged);
+
+        // Any other named cause too: a request made the child's thread.
+        let (parent, child) = child_that_read_outside_words();
+        child.sql(
+            "UPDATE threads SET origin_request_id = 'rq_1' WHERE thread_id = ?1",
+            [&child.thread],
+        );
+        assert_eq!(report_of(&parent), Verdict::Paused(Cause::Colleague));
+    }
+
+    #[test]
+    fn unchecked_after_others_still_travels() {
+        let asks = |setup: &dyn Fn(&Chat)| {
+            let (parent, child) = child_that_read_outside_words();
+            setup(&child);
+            let report = report_of(&parent);
+            assert!(matches!(report, Verdict::CouldNotCheck(_)), "{report:?}");
+        };
+        // The child's run could not be checked.
+        asks(&|child| {
+            write_mark(&child.store, "run", "run-c", "", "unchecked").unwrap();
+        });
+        // Its thread can't be read.
+        asks(&|child| {
+            child.sql("DELETE FROM threads WHERE thread_id = ?1", [&child.thread]);
+        });
+        // A mark of the child is still waiting to be saved.
+        asks(&|child| {
+            child
+                .store
+                .unsaved_marks
+                .put(MarkKey::Run("run-c".into()), Mark::Unchecked);
+        });
+    }
+
+    #[test]
+    fn reached_twice_counts_in_full() {
+        // Reached by the report first, then as a run whose words are in the history.
+        let (parent, _) = child_that_read_outside_words();
+        assert_eq!(
+            parent.screened("run-r", "sess-r", Some("report:run-c"), &["run-p", "run-c"]),
+            OTHERS
+        );
+
+        // Runs from before marks were kept, in one chat: the report is read first, and the
+        // hand-off from the same child after it.
+        let (parent, _) = child_that_read_outside_words();
+        parent.run("run-r", "sess-r", Some("report:run-c"));
+        parent.run("run-d", "sess-d", Some("delegate:run-c"));
+        assert_eq!(parent.screened("run-n", "sess-n", None, &[]), OTHERS);
+
+        // And the hand-off before the report.
+        let (parent, _) = child_that_read_outside_words();
+        parent.run("run-d", "sess-d", Some("delegate:run-c"));
+        parent.run("run-r", "sess-r", Some("report:run-c"));
+        assert_eq!(parent.screened("run-n", "sess-n", None, &[]), OTHERS);
+
+        // A run of the child's chat read by way of the report, then by way of a hand-off from
+        // another run of that chat. Neither run has a mark, so both read the chat's runs.
+        let parent = Chat::new();
+        parent.clear_run("run-p", "sess-p");
+        let child = parent.elsewhere();
+        child.clear_run("run-old", "sess-old");
+        write_mark(&child.store, "run", "run-old", "", "others").unwrap();
+        child.run("run-c", "sess-c", None);
+        child.run("run-c2", "sess-c2", None);
+        parent.reported("run-c", "run-p", "run-r");
+        parent.run("run-r", "sess-r", Some("report:run-c"));
+        parent.run("run-d", "sess-d", Some("delegate:run-c2"));
+        assert_eq!(parent.screened("run-n", "sess-n", None, &[]), OTHERS);
+    }
+
+    #[test]
+    fn others_travels_on_every_way_but_a_report() {
+        let chat = Chat::new();
+        chat.clear_run("run-p", "sess-p");
+        read_outside_words(&chat, "run-p");
+        // The chat's next message, and the thread that continues it after an agent's update.
+        assert_eq!(chat.screened("run-n", "sess-n", None, &[]), OTHERS);
+        let next = chat.continued();
+        assert_eq!(next.screened("run-u", "sess-u", None, &[]), OTHERS);
+        // A hand-off to another agent.
+        let child = chat.elsewhere();
+        assert_eq!(
+            child.screened("run-c", "sess-c", Some("delegate:run-p"), &[]),
+            OTHERS
+        );
+        // A background job.
+        let copy = chat.elsewhere();
+        copy.copy_of(&chat, "bg_1", "run-p");
+        assert_eq!(
+            copy.screened("run-job", "sess-job", Some("background:bg_1"), &[]),
+            OTHERS
+        );
+        // A schedule or a delayed message runs on the grant the run made.
+        note_grant(&chat.store, "rg_1", "sess-p").unwrap();
+        let fired = chat.elsewhere();
+        fired.run(
+            "run-s",
+            "sess-s",
+            Some(crate::delegation::SCHEDULE_RUN_SOURCE),
+        );
+        fired.store.record_run_request("run-s", "u", "api").unwrap();
+        fired.sql(
+            "UPDATE run_requests SET grant_id = 'rg_1' WHERE run_id = 'run-s'",
+            [],
+        );
+        screen_run(&fired.store, "run-s", &[], true);
+        assert_eq!(check_session(&fired.store, "sess-s"), OTHERS);
+        // A report back up does not carry it.
+        let parent = chat.elsewhere();
+        parent.clear_run("run-q", "sess-q");
+        parent.reported("run-c", "run-q", "run-r");
+        let report = parent.screened("run-r", "sess-r", Some("report:run-c"), &["run-q"]);
+        assert!(is_clear(&report), "{report:?}");
     }
 
     #[test]
