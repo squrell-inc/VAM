@@ -20,20 +20,11 @@ pub(super) const SHARED: &[&str] = &["page", "head", "title", "sub", "updated"];
 const GAPS: &[&str] = &["gap-small", "gap-medium", "gap-large"];
 const EMPTY: &[&str] = &["empty"];
 const TABS: &[&str] = &["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
-const CHART: &[&str] = &[
-    "chart",
-    "legend",
-    "legend-item",
-    "key",
-    "note",
-    "empty",
-    "s0",
-    "s1",
-    "s2",
-    "s3",
-    "s4",
-    "s5",
-];
+const CHART: &[&str] = &["chart", "legend", "legend-item", "key", "note", "empty"];
+/// The six series colours, for charts and `Avatar`.
+const SERIES: &[&str] = &["s0", "s1", "s2", "s3", "s4", "s5"];
+const COLS: &[&str] = &["cols-1", "cols-2", "cols-3", "cols-4"];
+const ICON: &[&str] = &["icon"];
 const AXES: &[&str] = &["axis", "axisline", "grid-line"];
 const FIELD: &[&str] = &["field", "label"];
 /// A button, its question ("Are you sure?") and the line for an error.
@@ -59,14 +50,13 @@ pub(super) fn classes(piece: &str) -> Option<Vec<&'static [&'static str]>> {
                 "al-center",
                 "al-end",
                 "al-between",
+                "fix",
+                "beside",
             ],
             GAPS,
         ],
         "Column" => &[&["column"], GAPS],
-        "Grid" => &[
-            &["grid", "allstat", "cols-1", "cols-2", "cols-3", "cols-4"],
-            GAPS,
-        ],
+        "Grid" => &[&["grid", "allstat", "wide"], COLS, GAPS],
         "Tabs" | "Tab" => &[
             &["tabs", "tabradio", "tablist", "tablabel", "tabpanel"],
             TABS,
@@ -93,14 +83,18 @@ pub(super) fn classes(piece: &str) -> Option<Vec<&'static [&'static str]>> {
             EMPTY,
         ],
         "List" => &[&["listwrap", "list", "item", "more"], EMPTY],
-        "BarChart" => &[CHART, AXES, &["bar"]],
-        "LineChart" => &[CHART, AXES, &["line", "area", "dot"]],
-        "PieChart" => &[CHART, &["pie", "slice"]],
+        "BarChart" => &[CHART, SERIES, AXES, &["bar"]],
+        "LineChart" => &[CHART, SERIES, AXES, &["line", "area", "dot"]],
+        "PieChart" => &[CHART, SERIES, &["pie", "slice"]],
         "Form" => &[&["form", "formactions"], SUBMIT],
         "Button" => &[&["bform"], SUBMIT],
         "Input" | "Number" | "Date" | "Select" => &[FIELD],
         "Toggle" => &[FIELD, &["toggle"]],
         "Html" => &[&["html"]],
+        "Card" => &[&["card", "card-head", "card-body", "section-title"]],
+        "Icon" => &[ICON, &["size-small", "size-large"]],
+        "Avatar" => &[&["avatar", "initials"], SERIES],
+        "Banner" => &[ICON, &["banner", "banner-title", "banner-text"]],
         _ => return None,
     };
     Some(own.to_vec())
@@ -108,9 +102,17 @@ pub(super) fn classes(piece: &str) -> Option<Vec<&'static [&'static str]>> {
 
 /// The classes that only an option of a piece brings, so a page without the option leaves out
 /// their rules.
-pub(super) fn option_classes(_piece: &str, option: &str) -> &'static [&'static str] {
-    match option {
-        "span" => &["span-1", "span-2", "span-3", "span-4"],
+pub(super) fn option_classes(piece: &str, option: &str) -> &'static [&'static str] {
+    match (piece, option) {
+        (_, "span") => &["span-1", "span-2", "span-3", "span-4"],
+        (_, "icon") => ICON,
+        (_, "count") => &["count"],
+        // Those of a Table are buttons in its rows.
+        ("Table", "actions") => &[],
+        (_, "actions") => &["top", "acts"],
+        ("Stat", "trend") => &["trend"],
+        ("Button", "quiet") => &["quiet"],
+        ("List", "cols") => &["lgrid", "cols-1", "cols-2", "cols-3", "cols-4"],
         _ => &[],
     }
 }

@@ -8,6 +8,7 @@ mod caps;
 mod corpus;
 mod data;
 mod look;
+mod pieces;
 mod print;
 mod render;
 mod rows;

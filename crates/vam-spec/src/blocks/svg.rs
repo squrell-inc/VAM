@@ -15,7 +15,7 @@ pub(crate) const MAX_POINTS: usize = 200;
 
 const W: f64 = 480.0;
 
-fn n(x: f64) -> String {
+pub(super) fn n(x: f64) -> String {
     let s = format!("{x:.1}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }

@@ -725,7 +725,7 @@ mod host_css {
             "{rest}"
         );
         for want in [
-            ".vam-b-row:not(.vam-b-inline)>*",
+            ".vam-b-row:not(.vam-b-beside)>:not(.vam-b-fix)",
             ".vam-b-grid",
             ".vam-b-allstat",
             ".vam-b-scroll",

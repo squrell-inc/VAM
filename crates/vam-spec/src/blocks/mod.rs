@@ -1,6 +1,6 @@
 //! Blocks (`blocks/1`): the short program an agent writes for a card or app page, and its checker.
 //!
-//! [`check`] parses a program, checks it against the 29-component catalog, `page.json` and the
+//! [`check`] parses a program, checks it against the component catalog, `page.json` and the
 //! snapshot shape, and returns a [`Checked`] program or the [`Issue`]s found (made for one repair
 //! round). It does no I/O of its own and evaluates nothing as script: files come only through the
 //! caller's [`FileSource`]. Spec: `spec/features/page-protocol/3-blocks-compiler.md`; grammar:
@@ -13,6 +13,7 @@ mod check;
 pub mod fit;
 mod format;
 mod html;
+mod icons;
 mod issue;
 mod lex;
 mod model;

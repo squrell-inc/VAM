@@ -811,10 +811,10 @@ mod catalog_digest {
     }
 
     #[test]
-    fn the_catalog_file_reads_as_29_components() {
+    fn the_catalog_file_reads_as_33_components() {
         let c = crate::blocks::catalog().expect("catalog");
-        assert_eq!(c.components.len(), 29);
-        assert_eq!(c.components.iter().filter(|c| c.painted).count(), 27);
+        assert_eq!(c.components.len(), 33);
+        assert_eq!(c.components.iter().filter(|c| c.painted).count(), 31);
         assert_eq!(c.formats.len(), 6);
     }
 }
@@ -844,6 +844,9 @@ mod catalog_additive {
         }
         if !is_prefix(&old.gaps, &new.gaps) {
             return Some("gaps".into());
+        }
+        if !is_prefix(&old.icons, &new.icons) {
+            return Some("icons".into());
         }
         let old_names: Vec<&str> = old.components.iter().map(|c| c.name.as_str()).collect();
         let new_names: Vec<&str> = new.components.iter().map(|c| c.name.as_str()).collect();
@@ -902,6 +905,10 @@ mod catalog_additive {
         let mut c = old.clone();
         c.tones.remove(0);
         assert_eq!(broken(&old, &c).as_deref(), Some("tones"));
+        let with_icons = crate::blocks::catalog().unwrap();
+        let mut c = with_icons.clone();
+        c.icons.swap(0, 1);
+        assert_eq!(broken(with_icons, &c).as_deref(), Some("icons"));
         let mut c = old.clone();
         c.components.remove(3);
         assert_eq!(broken(&old, &c).as_deref(), Some("component list"));

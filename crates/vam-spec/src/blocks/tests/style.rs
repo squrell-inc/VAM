@@ -2,7 +2,7 @@
 
 use super::render::{go_with, theme, Files};
 use super::*;
-use crate::blocks::style::{classes, flat, SHARED};
+use crate::blocks::style::{classes, flat, option_classes, SHARED};
 use crate::blocks::{catalog, HOST_CSS};
 use std::collections::HashSet;
 use vam_page::CleanPage;
@@ -11,15 +11,15 @@ use vam_page::CleanPage;
 const PIECES: &[(&str, &str)] = &[
     (
         "Page",
-        r#"root = Page("T", [Text("a")], subtitle: "s", updated: data.due)"#,
+        r#"root = Page("T", [Text("a")], subtitle: "s", updated: data.due, actions: [Link("a", "https://example.com/")])"#,
     ),
     (
         "Section",
-        r#"root = Page("T", [Section("A", [Text("a")], subtitle: "s"), Section("B", [Text("a")], collapsed: true)])"#,
+        r#"root = Page("T", [Section("A", [Text("a")], subtitle: "s", actions: [Link("a", "https://example.com/")]), Section("B", [Text("a")], collapsed: true)])"#,
     ),
     (
         "Row",
-        r#"root = Page("T", [Row([Badge("a")], gap: "small", align: "between"), Row([Text("a")], gap: "large", align: "end"), Row([Text("b")], align: "center")])"#,
+        r#"root = Page("T", [Row([Badge("a")], gap: "small", align: "between"), Row([Text("a")], gap: "large", align: "end"), Row([Text("b"), Icon("home")], align: "center")])"#,
     ),
     (
         "Column",
@@ -27,11 +27,11 @@ const PIECES: &[(&str, &str)] = &[
     ),
     (
         "Grid",
-        r#"root = Page("T", [Grid([Stat("a", 1), Stat("b", 2, span: 2)], cols: 3), Grid([Text("a", span: 4)], cols: 4, gap: "large"), Grid([Text("a")], cols: 1)])"#,
+        r#"root = Page("T", [Grid([Stat("a", 1), Stat("b", 2, span: 2)], cols: 3), Grid([Text("a", span: 4), Stat("b", 2)], cols: 4, gap: "large"), Grid([Text("a")], cols: 1)])"#,
     ),
     (
         "Tabs",
-        r#"root = Page("T", [Tabs([Tab("a", [Text("a")]), Tab("b", [Text("a")]), Tab("c", [Text("a")]), Tab("d", [Text("a")]), Tab("e", [Text("a")]), Tab("f", [Text("a")]), Tab("g", [Text("a")]), Tab("h", [Text("a")])])])"#,
+        r#"root = Page("T", [Tabs([Tab("a", [Text("a")], count: 4), Tab("b", [Text("a")]), Tab("c", [Text("a")]), Tab("d", [Text("a")]), Tab("e", [Text("a")]), Tab("f", [Text("a")]), Tab("g", [Text("a")]), Tab("h", [Text("a")])])])"#,
     ),
     (
         "Heading",
@@ -43,7 +43,7 @@ const PIECES: &[(&str, &str)] = &[
     ),
     (
         "Stat",
-        r#"root = Page("T", [Stat("a", 1, delta: "+2%", hint: "h", tone: "success")])"#,
+        r#"root = Page("T", [Stat("a", 1, delta: "+2%", hint: "h", tone: "success", trend: data.rows, trendBy: "amount")])"#,
     ),
     (
         "Badge",
@@ -68,7 +68,7 @@ const PIECES: &[(&str, &str)] = &[
     ),
     (
         "List",
-        r#"root = Page("T", [List(data.rows, Text(item.note), limit: 1)])"#,
+        r#"root = Page("T", [List(data.rows, Text(item.note), limit: 1), List(data.rows, Text(item.note), cols: 3)])"#,
     ),
     (
         "BarChart",
@@ -88,11 +88,27 @@ const PIECES: &[(&str, &str)] = &[
     ),
     (
         "Button",
-        r#"root = Page("T", [Button("Go", "go"), Button("Drop", "go", tone: "danger", confirm: "Sure?")])"#,
+        r#"root = Page("T", [Button("Go", "go"), Button("Drop", "go", tone: "danger", confirm: "Sure?"), Button("No", "go", quiet: true, icon: "send")])"#,
     ),
     (
         "Html",
         r#"root = Page("T", [Html("""<p class="own">x</p>""")])"#,
+    ),
+    (
+        "Card",
+        r#"root = Page("T", [Card([Card([Text("a")])], title: "a", subtitle: "b", icon: "home", actions: [Button("Go", "go")])])"#,
+    ),
+    (
+        "Icon",
+        r#"root = Page("T", [Icon("home", tone: "danger", size: "small"), Icon("home", size: "large")])"#,
+    ),
+    (
+        "Avatar",
+        r#"root = Page("T", [Avatar("Asha Rao", label: "Asha"), Avatar("")])"#,
+    ),
+    (
+        "Banner",
+        r#"root = Page("T", [Banner("a", title: "b", tone: "warning")])"#,
     ),
 ];
 
@@ -161,7 +177,7 @@ fn the_style_follows_the_pieces_of_the_program() {
     // A piece that is hidden, in a closed tab or section, or without data counts.
     for hidden in [
         r#"root = Page("T", [Badge("x", when: data.nothere)])"#,
-        r#"root = Page("T", [Tabs([Tab("a", [Text("a")]), Tab("b", [b])])]) b = Badge("x")"#,
+        r#"root = Page("T", [Tabs([Tab("a", [Text("a")], count: 4), Tab("b", [b])])]) b = Badge("x")"#,
         r#"root = Page("T", [Section("a", [Badge("x")], collapsed: true)])"#,
         r#"root = Page("T", [List(data.rows, Badge(item.note))])"#,
     ] {
@@ -245,8 +261,11 @@ fn no_matching_rule_is_left_out() {
 #[test]
 fn the_table_knows_every_piece_and_every_class() {
     let mut known: HashSet<&str> = SHARED.iter().copied().collect();
-    known.extend(["span-1", "span-2", "span-3", "span-4"]);
-    for c in &catalog().unwrap().components {
+    let cat = catalog().unwrap();
+    for c in &cat.components {
+        for option in cat.common.iter().chain(&c.props) {
+            known.extend(option_classes(&c.name, &option.name));
+        }
         let own = classes(&c.name).unwrap_or_else(|| panic!("{} is not in the table", c.name));
         known.extend(own.into_iter().flatten());
     }
