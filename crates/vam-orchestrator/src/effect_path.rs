@@ -70,6 +70,7 @@ pub fn is_internal_adapter(name: &str) -> bool {
             | "memory"
             | "read_threads"
             | "use_app"
+            | "pin_app"
     )
 }
 

@@ -43,7 +43,7 @@ As in the design and each spec.
 | KT2 | Short-lived tokens | KT1 | verified 2026-12-26 |
 | KT3 | AWS signing | KT1 | verified 2026-12-26 |
 | CH2 | The card in Squrell App | CH1 | verified 2026-12-27 |
-| CH5 | Pin and unpin an app from the chat, with Undo. `feat/app-home` is merged in before its build | CH1, AH4 of App home | spec approved |
+| CH5 | Pin and unpin an app from the chat, with Undo. `feat/app-home` is merged in before its build | CH1, AH4 of App home | verified 2026-12-27, but the listing (CH-R530), after CH3 |
 | CH4 | A website or a tool for the person's own agents. Released together with CH2 | CH2 | in build |
 | KT4, CH3 | See `design/chores.md`, section 8 | | |
 
@@ -231,6 +231,53 @@ chats, secrets, connections and the dashboard pass, but one of App home's (see t
 lane with a made-up service, a secret for oneself, a company secret through an admin and an account with a key work.
 Not run: the Mac app, a real browser sign-in. An independent review read the code twice, and its findings are fixed.
 
+### Phase CH5: Pin and unpin an app from the chat
+
+**Plan:** inside the approved spec `5-pin-from-the-chat.md`; the coordinator approves wave plans under Roshan's
+instruction of 2026-12-26
+**Exit:** CH-R500 to CH-R508 and CH-R520 to CH-R525 `met`. CH-R530 (Squrell PA's listing) waits for CH3's listing.
+
+**Scenario delta** (all new; process lane, the last four in Squrell-App `e2e/pin-from-chat.spec.ts`)
+
+| Scenario | Why |
+|---|---|
+| `the-assistant-pins-an-app-without-asking` | CH-R503, R507 |
+| `the-assistant-moves-and-unpins-an-app` | CH-R503, R504 |
+| `an-app-of-another-workspace-is-pinned-by-its-title` | CH-R502 |
+| `an-unclear-pin-changes-nothing` | CH-R502 |
+| `only-the-chosen-assistant-with-the-rule-may-pin` | CH-R500 |
+| `a-pin-from-the-chat-shows-a-line-with-undo` | CH-R520, R521, R523, R525 |
+| `undo-is-only-offered-while-nothing-changed-since` | CH-R522 |
+| `undoing-an-unpin-puts-the-app-back-where-it-was` | CH-R523, R524 |
+| `undoing-a-move-puts-the-app-back-in-its-order` | CH-R523 |
+
+**Items**
+
+- [x] `CH-5.1` App home comes into the lane (VAM #575, Squrell-App #158)
+- [x] `CH-5.2` `pin_app.rs`: who may call, the app, the place, one transaction with its event (CH-R500 to R506)
+- [x] `CH-5.3` the receipt, `vam run`, the tool's words and the docs (CH-R507, R508)
+- [x] `CH-5.4` the line in the chat and its Undo (CH-R520 to R525)
+- [ ] `CH-5.5` Squrell PA's rule and sentence, version 1.10.0, after CH3 (CH-R530)
+
+**Waves**
+
+| Wave | Items | Repo | Status | PR |
+|---|---|---|---|---|
+| 1 | CH-5.2, CH-5.3 and the scenarios | VAM | [x] | #577 |
+| 2 | CH-5.4 | Squrell-App | [x] | Squrell-App #162 |
+| 3 | CH-5.5 | vam-marketplace | held | |
+
+CI: none on lanes; the thread runs the tests.
+
+Verified 2026-12-27, with CH2 merged in: all unit tests of the four changed crates and of Squrell-App, the five new
+scenarios and 63 older ones around pins, chores and receipts, the five browser scenarios on web and phone width and 159
+older ones pass. Two independent reviews; what they found is fixed or in the follow-ups. Not run: the rest of the smoke
+set, the other integration tests, microVMs, a real node with a real model, the Mac app, a real phone.
+
+**Open to change by Roshan:** pinning also when other people's words are in the chat (nothing in `chores::standing` or
+`pin_app.rs` asks about it, so a check would go in `pin_app::answer`), and the event's `source` (`SOURCE` in
+`pin_app.rs`, `utils/pinLine.ts` in the app).
+
 ### Phase CH4: A website or a tool for the person's own agents
 
 **Plan:** inside the approved spec `5-a-website-or-tool-for-your-agents.md`; the coordinator approves wave plans under
@@ -271,6 +318,13 @@ CI: none on lanes; the thread runs the tests.
   draft without one lock, so it can lose a rule that is saved in the same moment. (3) An agent with a hand-written policy
   gets no tool from the chat, also when the policy has nothing against it. (4) Two names that differ only in some rare
   invisible letters look the same on a card, without the id.
+- From CH5. (1) A model whose provider gives the calls of each answer the same ids again: when the person undoes a pin
+  and asks for the same one once more while the same task runs, the second call is taken for a repeat and does nothing.
+  (2) Undo of several apps, one after the other: saving an order numbers the list anew, so an app that is put back later
+  can stand a place or two off (the method of CH-R523). (3) A pin made while no chat is on the screen shows in the
+  sidebar and on a dashboard with their own look every 30 seconds, not at once. (4) No test has a company's rule that
+  denies `builtin:pin_app`. (5) `supports typing and keyboard enter submission` in Squrell-App's `chat-steer-stop.spec.ts`
+  fails, also on the lane before App home came in.
 - From CH2. (1) `open-on-a-dashboard-app-shows-the-app-view` in Squrell-App's `app-home.spec.ts` fails on the lane, also
   without CH2: a widget's row of buttons lies over its own Open button. It is App home's to look at. (2) For up to about
   two seconds after a task goes on, its answer can stand above the finished card. (3) The fix card, as before, takes a

@@ -1,0 +1,67 @@
+# Proves: CH-R502
+id: an-app-of-another-workspace-is-pinned-by-its-title
+title: An app of another agent's workspace is pinned by its title
+description: >
+  Another agent of the member published an app in its own workspace. The assistant pins it by its title, in other capitals.
+tags: [chat, apps, members, permissions]
+needs: process
+given:
+  - { piece: org-member, as: member }
+  - assistant-that-pins-apps
+  - agent-that-builds-apps
+when:
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:assistant-that-pins-apps}}" } }
+  - chat: { text: "e2e-step:write-sales Write the manifest", agent: agent-that-builds-apps, as: member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:draw-sales Write the page", agent: agent-that-builds-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-sales Publish the app", agent: agent-that-builds-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg } }
+  - chat: { text: "e2e-step:pin Pin sales", agent: assistant-that-pins-apps, as: member }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: member, credential: key, path: /v1/pins, status: 200, fields: { pins.0.page.pageId: "{{pg}}", pins.0.sidebar: true, pins.1: { absent: true } } }
+  - identity-request: { as: member, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pin_app.rs
+  - vam:crates/vam-orchestrator/src/chores.rs
+  - vam:crates/vam-orchestrator/src/pins.rs
+mock:
+  - when: { step: write-sales, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/sales/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": {"description": "Adds a row", "askFirst": false, "input": {"item": {"type": "string", "required": true}}}
+              },
+              "snapshot": "snapshot.json",
+              "schema": { "type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {"a": {"type": "string"}}}}} }
+            }
+  - when: { step: draw-sales, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/sales/page.blocks
+          content: |
+            root = Page("Sales", [Form("add", [Input("item", "Item", required: true)]), Table(data.items, [Col("A", item.a)])])
+  - when: { step: publish-sales, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/sales/page.json, kind: app, title: Sales } } }
+  - when: { step: pin, stepStart: true, offersTool: pin_app }
+    reply: { toolCall: { name: pin_app, args: { app: " SALES ", action: pin } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+  - when: { toolName: pin_app }
+    reply: { text: Done. }
+status: active

@@ -50,6 +50,8 @@ const PLAYBOOK_CONTROL_TOOLS: &[&str] = &[
     crate::background::TOOL,
     // A host tool with no skill, decided like any built-in: `builtin:use_app` (UA-R18).
     crate::use_app::TOOL,
+    // A host tool with no skill, offered only on its own rule: `builtin:pin_app` (CH-R500).
+    crate::pin_app::TOOL,
     // A host tool with no skill, classified as `builtin:ask_person` (offered on an exact `ask`).
     crate::ask_person::TOOL,
     // Host tools with no skill, classified as `builtin:request_reply` and

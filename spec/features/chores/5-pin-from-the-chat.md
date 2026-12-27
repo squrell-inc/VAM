@@ -4,7 +4,7 @@ code: CH (CH5 uses CH-R500 to CH-R599)
 lane: feat/chores
 phase: CH5 (size S)
 title: Pin and unpin an app from the chat
-status: approved
+status: approved   # CH-R500 to R525 verified 2026-12-27; CH-R530 waits for CH3's listing
 approved_by: the coordinator, under Roshan's overnight instruction of 2026-12-26 19:16Z and 19:20Z, with the sidebar when no place is named (CH-R503), Undo while nothing changed since (CH-R522), pinning also when other people's words are in the chat, and the merge of feat/app-home before the build. Roshan has not read it yet.
 approved_at: 2026-12-26T23:06:59Z
 open_to_change_by_roshan:
@@ -101,31 +101,31 @@ VAM units are in `vam-orchestrator` unless marked **run** (`vam-runtime`), **spe
 ### The tool in VAM
 
 **CH-R500** WHEN a run starts THE SYSTEM SHALL offer `pin_app` only if the check of CH-R100 holds with `builtin:pin_app` as the named tool: a rule for exactly this tool with `allow` in the released version, a run the person started themselves, not in an App or with an App key, and their chosen assistant. CH1's code does the check for both tools. As with `read_threads` (`session.rs`, `gate_read_threads`), a run that may not use it SHALL have no catalog row. A company's rule that asks or denies still counts. A skill SHALL not use the adapter `pin_app` under another name, nor give a tool of its own this name, also in a run that isn't offered it (as `use_app` in `merge_tool_catalog`).
-Proves: `only-the-chosen-assistant-with-the-rule-may-pin`; units `pin_app_needs_its_own_rule`, `a_skill_tool_named_pin_app_is_refused`, (spec) `the_pin_app_adapter_is_reserved`. Status: pending
+Proves: `only-the-chosen-assistant-with-the-rule-may-pin`; units `pin_app_needs_its_own_rule`, `a_skill_tool_named_pin_app_is_refused`, (spec) `the_pin_app_adapter_is_reserved`. Status: met
 
 **CH-R501** WHEN the tool is called THE SYSTEM SHALL check all of CH-R500 again from its own records, as CH-R101 does, and take the person from the run bound to the session, never from the call. If something can't be read it SHALL refuse.
-Proves: unit `a_pin_needs_a_person_and_their_assistant` (schedule, another agent, App, changed pick, unreadable run). Status: pending
+Proves: unit `a_pin_needs_a_person_and_their_assistant` (schedule, another agent, App, changed pick, unreadable run). Status: met
 
 **CH-R502** WHEN `app` is given THE SYSTEM SHALL look for it in every workspace of the person: first by page id among all their pages, then by the whole title among their apps, capital letters and spaces at the ends aside. Only when no app has the title does it look at their other pages, to say that only apps can be pinned. It SHALL never guess from a part of a title. When several have the title it SHALL change nothing and list them. An app of somebody else, also one shared with the person, SHALL get the same answer as one that does not exist. Titles and names in an answer are data: one line each, without control characters, cut at 120.
-Proves: `an-app-of-another-workspace-is-pinned-by-its-title`; `an-unclear-pin-changes-nothing`; units `someone_elses_app_is_not_found`, `each_refusal_has_its_text` (every row of the refusals, and an unknown field). Status: pending
+Proves: `an-app-of-another-workspace-is-pinned-by-its-title`; `an-unclear-pin-changes-nothing`; units `someone_elses_app_is_not_found`, `each_refusal_has_its_text` (every row of the refusals, and an unknown field). Status: met
 
 **CH-R503** WHEN the call is valid THE SYSTEM SHALL do what the table "What a call does" says, with the rules of `place_page` (`pins.rs`, AH-R408) and no approval card. A dashboard is found by `dashboard_by_name`, and `sidebar` in any capitals is the sidebar. A new pin has the app's own size, and stands at the end of its place.
-Proves: `the-assistant-pins-an-app-without-asking`; `the-assistant-moves-and-unpins-an-app`; unit `each_call_changes_only_its_place` (every row of the table). Status: pending
+Proves: `the-assistant-pins-an-app-without-asking`; `the-assistant-moves-and-unpins-an-app`; unit `each_call_changes_only_its_place` (every row of the table). Status: met
 
 **CH-R504** WHEN the app already is where the call wants it, or is not in the place it should leave, THE SYSTEM SHALL answer `unchanged` with where it is, write no event, and not count the call against the limit.
-Proves: `the-assistant-moves-and-unpins-an-app`; unit `nothing_to_change_writes_nothing`. Status: pending
+Proves: `the-assistant-moves-and-unpins-an-app`; unit `nothing_to_change_writes_nothing`. Status: met
 
 **CH-R505** WHEN a change is made THE SYSTEM SHALL save it and its event in one transaction, so there is no change without a line to undo it, and publish the event to open chats after that. `place_page` commits by itself today, so `pins.rs` gets a second entry that shares its inner part (`place_page_in`). WHEN a call that made a change comes again with the same call id in the same run THE SYSTEM SHALL give its first answer and change nothing, so a run that goes on after a restart can't take back a person's Undo. A call that was `unchanged` left nothing to repeat and is looked at anew.
-Proves: units `a_change_without_its_event_is_not_saved`, `a_repeated_call_changes_nothing`. Status: pending
+Proves: units `a_change_without_its_event_is_not_saved`, `a_repeated_call_changes_nothing`. Status: met
 
 **CH-R506** WHILE a run has made 10 changes THE SYSTEM SHALL refuse a further one. The count is of the run's own pin events, read in the transaction of CH-R505, so neither a restart nor two calls at once get past it. A person's Undo does not give one back.
-Proves: unit `the_eleventh_change_is_refused` (also two at once, and after a restart). Status: pending
+Proves: unit `the_eleventh_change_is_refused` (also two at once, and after a restart). Status: met
 
 **CH-R507** WHEN a run with pin changes gets its receipt THE SYSTEM SHALL list each under `changes`, beside the chores of CH-R150, with three fields: `change` is `PIN_APP` or `UNPIN_APP`, `target` is the page id, and `result` is `applied`. It SHALL give no dashboard name, because dashboards are private (AH-R409), and nobody as the one who decided. A run with none has no such line, so other receipts keep their digest.
-Proves: `the-assistant-pins-an-app-without-asking`; unit `a_receipt_names_a_pin_but_no_dashboard`. Status: pending
+Proves: `the-assistant-pins-an-app-without-asking`; unit `a_receipt_names_a_pin_but_no_dashboard`. Status: met
 
 **CH-R508** WHEN the tool is offered THE SYSTEM SHALL describe it in at most 600 characters: what it does, the places, that a place left out means the sidebar for `pin` and everywhere for `unpin`, and to call it only when the person asks for it. `vam run` SHALL print a line for a pin event. The docs SHALL name the tool (`docs/src/content/docs/orchestrator/change-proposals.md`) and the event's new `source` (`docs/src/content/docs/telemetry/event-catalog.md`).
-Proves: units (run) `pin_app_schema_and_description`, (cli) `a_pin_event_prints_a_line`. Docs: Unproven (read in review). Status: pending
+Proves: units (run) `pin_app_schema_and_description`, (cli) `a_pin_event_prints_a_line`. Docs: Unproven (read in review). Status: met
 
 ### The line in Squrell App
 
@@ -139,13 +139,13 @@ Proves: units (run) `pin_app_schema_and_description`, (cli) `a_pin_event_prints_
 | Out of one place, still in the other | "Removed Sales from the sidebar", or "from Finance" |
 | Out of its last place | "Unpinned Sales" |
 
-Proves: `a-pin-from-the-chat-shows-a-line-with-undo` (live, and again after a reload); units (app) `each change has its words`, `a malformed pin event shows nothing`. Status: pending
+Proves: `a-pin-from-the-chat-shows-a-line-with-undo` (live, and again after a reload); units (app) `each change has its words`, `a malformed pin event shows nothing`. Status: met
 
 **CH-R521** WHEN a pin event arrives live THE SYSTEM SHALL read the pins again at once, so the sidebar, an open dashboard and the Pin buttons show it, through the same listeners as a change in the window (`onPinsChanged`, `services/pins.ts`). Events read from a finished run SHALL not do that.
-Proves: `a-pin-from-the-chat-shows-a-line-with-undo` (the app is in the sidebar without a reload); unit (app) `an old pin event reads nothing`. Status: pending
+Proves: `a-pin-from-the-chat-shows-a-line-with-undo` (the app is in the sidebar without a reload); unit (app) `an old pin event reads nothing`. Status: met
 
 **CH-R522** WHILE an app stands as its line says THE SYSTEM SHALL offer "Undo" on the newest line for that app in the chat, with no time limit. It compares the dashboard and the sidebar with `after`, not the order. An older line for the same app, or one whose app has moved since, SHALL have no Undo. Before the pins are read there is none.
-Proves: `undo-is-only-offered-while-nothing-changed-since`; unit (app) `only the newest line of an app has undo`. Status: pending
+Proves: `undo-is-only-offered-while-nothing-changed-since`; unit (app) `only the newest line of an app has undo`. Status: met
 
 **CH-R523** WHEN "Undo" is pressed THE SYSTEM SHALL read the pins first. If the app no longer stands as in `after`, it SHALL change nothing and say "This was changed since, so nothing was undone." Else it SHALL put the app back as in `before`, with the routes of AH4 and no new one:
 
@@ -158,13 +158,13 @@ Proves: `undo-is-only-offered-while-nothing-changed-since`; unit (app) `only the
 `PATCH` takes no place number, and the numbers have gaps. So for the order the app reads the pins after the `PATCH`, takes all of them (for the sidebar, all in the sidebar, with `list: "sidebar"`), and puts this one before the first whose number is at least the old one, or last.
 
 Then the line says "Undone" in place of the button until the chat is closed. No second message with an Undo of its own appears. If only the order fails, the app stays at the end, with no error (AH-R421).
-Proves: `a-pin-from-the-chat-shows-a-line-with-undo`; `undoing-an-unpin-puts-the-app-back-where-it-was`; `undoing-a-move-puts-the-app-back-in-its-order`; unit (app) `a change since then is not undone`. Status: pending
+Proves: `a-pin-from-the-chat-shows-a-line-with-undo`; `undoing-an-unpin-puts-the-app-back-where-it-was`; `undoing-a-move-puts-the-app-back-in-its-order`; unit (app) `a change since then is not undone`. Status: met
 
 **CH-R524** WHEN Undo is refused THE SYSTEM SHALL say why under the line: for 404 "This can't be put back, because it or its dashboard is gone.", and else "This couldn't be put back:" and the reason, and then the button stays. A second press while one is under way SHALL do nothing.
-Proves: `undoing-an-unpin-puts-the-app-back-where-it-was` (also with the dashboard deleted); unit (app) `one press is one undo`. Status: pending
+Proves: `undoing-an-unpin-puts-the-app-back-where-it-was` (also with the dashboard deleted); unit (app) `one press is one undo`. Status: met
 
 **CH-R525** WHILE the line is shown THE SYSTEM SHALL let Undo be used with the keyboard and by touch, name the app in its label ("Undo: Pinned Sales to the sidebar"), read a new line and "Undone" out, and never cut the line on a narrow screen. It works the same in the desktop app, which already lets these routes through (AH-R423).
-Proves: `a-pin-from-the-chat-shows-a-line-with-undo` (keyboard, phone width, the label and the `status` role); the desktop app by hand. Status: pending
+Proves: `a-pin-from-the-chat-shows-a-line-with-undo` (keyboard, phone width, the label and the `status` role); the desktop app by hand. Status: met
 
 ### Squrell PA
 

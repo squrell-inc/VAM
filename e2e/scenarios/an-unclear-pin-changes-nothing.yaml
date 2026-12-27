@@ -1,0 +1,95 @@
+# Proves: CH-R502
+id: an-unclear-pin-changes-nothing
+title: When it is not clear which app is meant, nothing is pinned
+description: >
+  Two workspaces of the member have an app of the same name. The assistant's call changes nothing and lists both with their ids. A part of a title is no app, and an unknown dashboard is refused with the names there are. With the id the app is pinned.
+tags: [chat, apps, members, permissions]
+needs: process
+given:
+  - { piece: org-member, as: member }
+  - assistant-that-pins-apps
+  - agent-that-builds-apps
+when:
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:assistant-that-pins-apps}}" } }
+  - chat: { text: "e2e-step:write-sales Write the manifest", agent: agent-that-builds-apps, as: member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:draw-sales Write the page", agent: agent-that-builds-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-sales Publish the app", agent: agent-that-builds-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg } }
+  - chat: { text: "e2e-step:write-sales Write the manifest", agent: assistant-that-pins-apps, as: member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:draw-sales Write the page", agent: assistant-that-pins-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-sales Publish the app", agent: assistant-that-pins-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: two } }
+  - chat: { text: "e2e-step:both Pin Sales", agent: assistant-that-pins-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "More than one app has this name. Use the id:" } }
+  - expect: { thread: { role: tool, contains: "{{pg}}" } }
+  - expect: { thread: { role: tool, contains: "{{two}}" } }
+  - expect: { event: outbox.card, absent: true }
+  - chat: { text: "e2e-step:part Pin Sal", agent: assistant-that-pins-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "The person has no app with this name." } }
+  - chat: { text: "e2e-step:nowhere Pin it to Fin", agent: assistant-that-pins-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "There is no dashboard with this name. There are:" } }
+  - identity-request: { as: member, credential: key, path: /v1/pins, status: 200, fields: { pins.0: { absent: true } } }
+  - chat: { text: "e2e-step:id Pin the older one", agent: assistant-that-pins-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, path: /v1/pins, status: 200, fields: { pins.0.page.pageId: "{{pg}}", pins.1: { absent: true } } }
+  - identity-request: { as: member, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
+  - identity-request: { as: member, credential: key, method: delete, path: "/v1/pages/{{two}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pin_app.rs
+  - vam:crates/vam-orchestrator/src/chores.rs
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/dashboards.rs
+mock:
+  - when: { step: write-sales, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/sales/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": {"description": "Adds a row", "askFirst": false, "input": {"item": {"type": "string", "required": true}}}
+              },
+              "snapshot": "snapshot.json",
+              "schema": { "type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {"a": {"type": "string"}}}}} }
+            }
+  - when: { step: draw-sales, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/sales/page.blocks
+          content: |
+            root = Page("Sales", [Form("add", [Input("item", "Item", required: true)]), Table(data.items, [Col("A", item.a)])])
+  - when: { step: publish-sales, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/sales/page.json, kind: app, title: Sales } } }
+  - when: { step: both, stepStart: true, offersTool: pin_app }
+    reply: { toolCall: { name: pin_app, args: { app: Sales, action: pin } } }
+  - when: { step: part, stepStart: true, offersTool: pin_app }
+    reply: { toolCall: { name: pin_app, args: { app: Sal, action: pin } } }
+  - when: { step: nowhere, stepStart: true, offersTool: pin_app }
+    reply: { toolCall: { name: pin_app, args: { app: "{{last:pg_}}", action: pin, place: Fin } } }
+  - when: { step: id, stepStart: true, offersTool: pin_app }
+    reply: { toolCall: { name: pin_app, args: { app: "{{last:pg_}}", action: pin } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+  - when: { toolName: pin_app }
+    reply: { text: Done. }
+status: active

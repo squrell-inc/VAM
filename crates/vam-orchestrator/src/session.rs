@@ -1256,14 +1256,30 @@ pub fn gate_use_app(
     }
 }
 
+/// Adds `pin_app` to a session's catalog only when its run is one the person started with their own
+/// assistant, whose rules name the tool (CH-R500).
+pub fn gate_pin_app(
+    builtins: &mut Vec<ToolCatalogEntry>,
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) {
+    let run = store.find_run_id_for_session(session_id).ok().flatten();
+    if run.is_some_and(|run| crate::pin_app::may_use(store, session_id, &run)) {
+        builtins.push(crate::pin_app::catalog_entry());
+    }
+}
+
 /// Merge runtime builtins with skill and hosted tools; fail-closed on name collision.
 pub fn merge_tool_catalog(
     builtins: Vec<ToolCatalogEntry>,
     skills: Vec<ToolCatalogEntry>,
     hosted: Vec<ToolCatalogEntry>,
 ) -> Result<Vec<ToolCatalogEntry>, OrchestratorError> {
-    // The name stays VAM's own in a session that is not offered the tool, too (UA-R19).
-    let mut seen = std::collections::HashSet::from([crate::use_app::TOOL.to_string()]);
+    // These names stay VAM's own in a session that is not offered the tool, too (UA-R19, CH-R500).
+    let mut seen = std::collections::HashSet::from([
+        crate::use_app::TOOL.to_string(),
+        crate::pin_app::TOOL.to_string(),
+    ]);
     let mut merged = Vec::with_capacity(builtins.len() + skills.len() + hosted.len());
     for entry in builtins {
         seen.insert(entry.tool_name.clone());
@@ -1654,6 +1670,26 @@ mod tests {
             assert!(refused
                 .to_string()
                 .contains("name collision: 'read_threads'"));
+        }
+    }
+
+    #[test]
+    fn a_skill_tool_named_pin_app_is_refused() {
+        let clash = ToolCatalogEntry {
+            command: "bun".to_string(),
+            skill_name: "tidy".to_string(),
+            ..crate::pin_app::catalog_entry()
+        };
+        // Also in a session that isn't offered the tool.
+        let plain = builtin_tool_catalog();
+        let mut offered = plain.clone();
+        offered.push(crate::pin_app::catalog_entry());
+        assert!(merge_tool_catalog(offered.clone(), vec![], vec![]).is_ok());
+        for builtins in [plain, offered] {
+            for (skills, hosted) in [(vec![clash.clone()], vec![]), (vec![], vec![clash.clone()])] {
+                let refused = merge_tool_catalog(builtins.clone(), skills, hosted).unwrap_err();
+                assert!(refused.to_string().contains("name collision: 'pin_app'"));
+            }
         }
     }
 

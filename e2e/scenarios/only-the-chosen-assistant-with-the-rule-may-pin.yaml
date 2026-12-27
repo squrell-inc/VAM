@@ -1,0 +1,37 @@
+# Proves: CH-R500
+id: only-the-chosen-assistant-with-the-rule-may-pin
+title: Only the chosen assistant whose rules name the tool can pin apps
+description: >
+  An agent with the rule that the member hasn't chosen doesn't have the tool. A chosen agent without the rule doesn't have it either. The chosen assistant with the rule has it.
+tags: [chat, apps, members, permissions]
+needs: process
+given:
+  - { piece: org-member, as: member }
+  - assistant-that-pins-apps
+  - agent-that-builds-apps
+when:
+  - chat: { text: "e2e-step:look Which tools do you have", agent: assistant-that-pins-apps, as: member }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:agent-that-builds-apps}}" } }
+  - chat: { text: "e2e-step:look Which tools do you have", agent: agent-that-builds-apps, as: member }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:assistant-that-pins-apps}}" } }
+  - chat: { text: "e2e-step:look Which tools do you have", agent: assistant-that-pins-apps, as: member }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 0, thread: { role: assistant, contains: The tool is missing } }
+  - expect: { of: 1, thread: { role: assistant, contains: The tool is missing } }
+  - expect: { of: 2, thread: { role: assistant, contains: The tool is here } }
+guards:
+  - vam:crates/vam-orchestrator/src/pin_app.rs
+  - vam:crates/vam-orchestrator/src/chores.rs
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-orchestrator/src/manager.rs
+  - vam:crates/vam-orchestrator/src/primary_agent.rs
+mock:
+  - when: { step: look, stepStart: true, offersTool: pin_app }
+    reply: { text: The tool is here. }
+  - when: { step: look, stepStart: true }
+    reply: { text: The tool is missing. }
+status: active

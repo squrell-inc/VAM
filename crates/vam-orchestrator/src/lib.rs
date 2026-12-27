@@ -132,6 +132,7 @@ pub mod password;
 pub mod pep_capture;
 pub mod permissions_migrate;
 pub mod permissions_view;
+pub mod pin_app;
 pub mod pin_stored_calls;
 pub mod pins;
 pub mod playbook_activation;
