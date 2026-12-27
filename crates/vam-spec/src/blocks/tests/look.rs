@@ -34,8 +34,11 @@ fn outside_var(value: &str) -> String {
     out + rest
 }
 
+/// In a dark page the colours are worked out again on the light panel of an agent's HTML (AL-R621).
+const PANEL: &str = ":root[data-vam-mode=dark] .vam-b-html";
+
 fn is_top(rule: &FlatRule) -> bool {
-    rule.selector == ":root" && rule.head.is_empty()
+    [":root", PANEL].contains(&rule.selector.as_str()) && rule.head.is_empty()
 }
 
 pub(super) fn css_of(src: &str, kind: Kind) -> String {
@@ -62,14 +65,21 @@ fn whole(kind: Kind) -> String {
     )
 }
 
-/// AL-R201: colours, corners, shadows, tints and times stand in the first rule and nowhere else.
+/// AL-R201: colours, corners, shadows, tints and times stand in the first two rules and nowhere else.
 #[test]
 fn the_helpers_are_set_in_one_place() {
     let rules = flat(HOST_CSS);
-    let top: Vec<&FlatRule> = rules.iter().filter(|r| is_top(r)).collect();
-    assert_eq!(top.len(), 1);
-    let set: HashSet<&str> = top[0].body.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(set.len(), top[0].body.len(), "a helper is set twice");
+    let top: Vec<&FlatRule> = rules
+        .iter()
+        .filter(|r| r.selector == ":root" && r.head.is_empty())
+        .collect();
+    assert_eq!(top.len(), 2, "the colours, and the rest");
+    let all: Vec<&str> = top
+        .iter()
+        .flat_map(|r| r.body.iter().map(|(n, _)| n.as_str()))
+        .collect();
+    let set: HashSet<&str> = all.iter().copied().collect();
+    assert_eq!(set.len(), all.len(), "a helper is set twice");
     assert!(set.iter().all(|n| n.starts_with("--b-")), "{set:?}");
     let named = |value: &str| {
         value.contains('#')
@@ -135,7 +145,7 @@ fn the_helpers_are_set_in_one_place() {
 fn each_theme_name_has_a_fallback() {
     let sheet = sheet();
     for (name, fallback) in [
-        ("--vam-link", "var(--b-brand)"),
+        ("--vam-link", "var(--vam-brand, #1f6feb)"),
         ("--vam-raised", "var(--b-paper)"),
         ("--vam-chart-1", "var(--b-brand)"),
         ("--vam-chart-2", "var(--b-warn)"),
@@ -158,6 +168,122 @@ fn each_theme_name_has_a_fallback() {
     for read in sheet.split("var(--vam-").skip(1) {
         let name = read.split([',', ')']).next().unwrap();
         assert!(read[name.len()..].starts_with(", "), "--vam-{name}");
+    }
+}
+
+/// AL-R621: the panel works out every colour again, and nothing else: a size set by a box around it, by a widget
+/// or by the small look stays.
+#[test]
+fn the_light_panel_works_out_the_colours_again() {
+    let rules = flat(HOST_CSS);
+    let panel = rules.iter().find(|r| r.selector == PANEL).unwrap();
+    let again: HashSet<&str> = panel.body.iter().map(|(n, _)| n.as_str()).collect();
+    for rule in rules.iter().filter(|r| r.selector == ":root") {
+        for (name, value) in &rule.body {
+            let colour = [
+                "ink", "soft", "brand", "paper", "raised", "alt", "warn", "info", "danger",
+            ]
+            .iter()
+            .any(|c| value.contains(&format!("var(--b-{c})")))
+                || value.contains("(--vam-") && value.contains(", #");
+            // The canvas is behind the whole page, never in the panel.
+            if name != "--b-canvas" {
+                assert_eq!(again.contains(name.as_str()), colour, "{name}: {value}");
+            }
+        }
+    }
+    // It comes with an `Html` block alone.
+    assert!(
+        css_of("root = Page(\"T\", [Html(\"<p>x</p>\")])", Kind::App).contains("data-vam-mode")
+    );
+    assert!(!css_of("root = Page(\"T\", [Text(\"x\")])", Kind::App).contains("data-vam-mode"));
+}
+
+/// The lengths of a value in px, with the spaces of a theme, for what the style writes: `var(...)`,
+/// `calc(a * n)` and plain lengths.
+fn px(value: &str, helpers: &[(String, String)], spaces: [f64; 3]) -> Vec<f64> {
+    fn one(v: &str, helpers: &[(String, String)], spaces: [f64; 3]) -> f64 {
+        let v = v.trim();
+        if let Some(inner) = v.strip_prefix("calc(").and_then(|s| s.strip_suffix(')')) {
+            let (a, n) = inner.rsplit_once(" * ").expect("a * n");
+            return one(a, helpers, spaces) * n.parse::<f64>().unwrap();
+        }
+        if let Some(name) = v.strip_prefix("var(").and_then(|s| s.strip_suffix(')')) {
+            let name = name.split(',').next().unwrap();
+            if let Some(at) = ["--vam-space-s", "--vam-space-m", "--vam-space-l"]
+                .iter()
+                .position(|n| *n == name)
+            {
+                return spaces[at];
+            }
+            let (_, value) = helpers.iter().find(|(n, _)| n == name).expect(name);
+            return one(value, helpers, spaces);
+        }
+        let number = v.strip_suffix("px").unwrap_or(v);
+        number.parse().unwrap_or_else(|_| panic!("{v}"))
+    }
+    let mut parts = vec![String::new()];
+    let mut depth = 0;
+    for c in value.chars() {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        if c == ' ' && depth == 0 {
+            parts.push(String::new());
+        } else if let Some(last) = parts.last_mut() {
+            last.push(c);
+        }
+    }
+    parts.iter().map(|p| one(p, helpers, spaces)).collect()
+}
+
+/// AL-R632: the margin of a page, the space inside boxes, cells and items, and the gaps of pages, screens, cards
+/// and forms come from the theme. With VAM's own spaces they are what AL2 had, to the pixel.
+#[test]
+fn the_space_follows_the_theme() {
+    let rules = flat(HOST_CSS);
+    let helpers: Vec<(String, String)> = rules
+        .iter()
+        .filter(|r| r.selector == ":root" && r.head.is_empty())
+        .flat_map(|r| r.body.clone())
+        .collect();
+    let wide = "@container vam-app (min-width: 0px)";
+    let icons = "@container vam-app (max-width: 759.98px)";
+    for (head, selector, name, was) in [
+        ("@media screen", "body", "padding", &[24.0][..]),
+        ("", ".vam-b-section", "padding", &[16.0]),
+        ("", ".vam-b-stat", "padding", &[16.0]),
+        ("", ".vam-b-form", "padding", &[16.0]),
+        ("", ".vam-b-banner", "padding", &[12.0, 16.0]),
+        ("", ".vam-b-scroll td", "padding", &[10.0, 16.0]),
+        ("", ".vam-b-item", "padding", &[10.0, 0.0]),
+        ("", ".vam-b-page", "gap", &[20.0]),
+        ("", ".vam-b-screen", "gap", &[20.0]),
+        ("", ".vam-b-card", "gap", &[12.0]),
+        ("", ".vam-b-card-body", "gap", &[12.0]),
+        ("", ".vam-b-form", "gap", &[12.0]),
+        ("", ".vam-b-section-body", "gap", &[16.0]),
+        ("", ".vam-b-gap-large", "gap", &[32.0]),
+        ("", ".vam-b-shell > .vam-b-head", "margin-bottom", &[20.0]),
+        (wide, ".vam-b-screens", "padding", &[20.0, 24.0, 28.0]),
+        (icons, ".vam-b-screens", "padding", &[16.0]),
+    ] {
+        let value = rules
+            .iter()
+            .filter(|r| r.head == head && r.selector == selector)
+            .flat_map(|r| &r.body)
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v)
+            .unwrap_or_else(|| panic!("{head} {selector} {name}"));
+        assert_eq!(
+            px(value, &helpers, [8.0, 16.0, 32.0]),
+            was,
+            "{selector} {name}"
+        );
+        let compact: Vec<f64> = was.iter().map(|v| v * 5.0 / 8.0).collect();
+        assert_eq!(
+            px(value, &helpers, [5.0, 10.0, 20.0]),
+            compact,
+            "{selector} {name}"
+        );
     }
 }
 

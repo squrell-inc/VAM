@@ -14,7 +14,8 @@
     { "$ref": "#/$defs/print" },
     { "$ref": "#/$defs/result" },
     { "$ref": "#/$defs/slide" },
-    { "$ref": "#/$defs/render" }
+    { "$ref": "#/$defs/render" },
+    { "$ref": "#/$defs/look" }
   ],
   "$defs": {
     "name": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]{0,63}$" },
@@ -191,6 +192,22 @@
         "body": { "type": "string", "maxLength": 1048576, "description": "The new clean body HTML, at most 1 MiB of UTF-8 (the frame checks the byte length)." },
         "clickId": { "type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", "description": "The press this render answers; frees it as an ok result does." },
         "message": { "type": "string", "maxLength": 1024, "description": "Shown in the new body's message box of the pressed form, else the page's first one." }
+      }
+    },
+    "look": {
+      "x-direction": "app-to-frame",
+      "x-rate": 5,
+      "description": "The person's light or dark, contrast and spacing changed: the frame marks its document and changes nothing else (AL-R611). Only for a page drawn from Blocks. The frame ignores a bad one.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vam", "v", "type", "mode", "contrast", "spacing"],
+      "properties": {
+        "vam": { "const": "bridge" },
+        "v": { "const": 1 },
+        "type": { "const": "look" },
+        "mode": { "enum": ["light", "dark"] },
+        "contrast": { "enum": ["normal", "high"] },
+        "spacing": { "enum": ["normal", "compact"] }
       }
     }
   }

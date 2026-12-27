@@ -555,10 +555,18 @@
     const slides = screens();
     if (m.n <= slides.length) showScreen(attr(slides[m.n - 1], 'data-vam-screen'));
   }
+  /* Light or dark, contrast and spacing (AL-R611): the document holds every set of colours, so three marks on <html>
+     are all it takes. A word it does not know: nothing changes. */
+  const LOOK = { mode: ['light', 'dark'], contrast: ['normal', 'high'], spacing: ['normal', 'compact'] };
+  function look(m) {
+    const names = Object.keys(LOOK);
+    if (names.every((name) => LOOK[name].includes(m[name]))) names.forEach((name) => setAttr(root, 'data-vam-' + name, m[name]));
+  }
   function onMessage(e) {
     const m = e.data;
     if (e.source !== PARENT || !obj(m) || m.vam !== 'bridge' || m.v !== 1) return;
     if (m.type === 'init') init(m);
+    else if (m.type === 'look') look(m);
     else if (m.type === 'print') print();
     else if (m.type === 'slide') slide(m);
     else if (m.type === 'render') render(m);

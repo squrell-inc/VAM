@@ -5,12 +5,14 @@
  * queries put a side column under the main one below 760 px and draw the small look below 300 px (BK-R70,
  * AL-R245, AH-R311). */
 
-/* The look, set in one place (AL-R201): the only rule that reads --vam-* and the only one with a colour, as
- * a fallback. A box inside a box, a widget and the small look set some of these again. */
-:root {
+/* The look, set in one place (AL-R201): the only two rules that read --vam-* and the only ones with a colour, as
+ * a fallback. A box inside a box, a widget and the small look set some of these again. In a dark page an
+ * agent's own HTML stands on a light panel: the app sets the light values there, and the colours are worked out
+ * again (AL-R621). */
+:root, :root[data-vam-mode=dark] .vam-b-html {
   --b-ink: var(--vam-text, #1a1d21);
   --b-soft: var(--vam-muted, #5b6470);
-  --b-brand: var(--vam-brand, #1f6feb);
+  --b-brand: var(--vam-link, var(--vam-brand, #1f6feb));
   --b-link: var(--vam-link, var(--b-brand));
   --b-info: var(--vam-info, #0969da);
   --b-good: var(--vam-success, #1a7f37);
@@ -18,7 +20,6 @@
   --b-danger: var(--vam-danger, #cf222e);
   --b-paper: var(--vam-surface, #fff);
   --b-alt: var(--vam-surface-alt, #f6f7f9);
-  --b-canvas: var(--b-alt);
   --b-raised: var(--vam-raised, var(--b-paper));
   --b-menu: var(--vam-menu, var(--b-raised));
   --b-menu-ink: var(--vam-menu-text, var(--b-ink));
@@ -29,6 +30,14 @@
   --b-c4: var(--vam-chart-4, var(--b-danger));
   --b-c5: var(--vam-chart-5, var(--b-soft));
   --b-c6: var(--vam-chart-6, var(--b-ink));
+  --b-face: var(--b-raised);
+  --b-hover: color-mix(in srgb, var(--b-ink) 4%, transparent);
+  --b-dim: color-mix(in srgb, var(--b-ink) 38%, transparent);
+  --b-ring: color-mix(in srgb, var(--b-brand) 45%, transparent);
+  --b-s: var(--b-soft);
+}
+:root {
+  --b-canvas: var(--b-alt);
   --b-head-font: var(--vam-font-heading, "Hanken Grotesk"), system-ui, sans-serif;
   --b-round: var(--vam-radius, 8px);
   --b-ctl: calc(var(--b-round) * 0.75);
@@ -37,9 +46,11 @@
   --b-sp: var(--vam-space-s, 8px);
   --b-mid: var(--vam-space-m, 16px);
   --b-far: var(--vam-space-l, 32px);
-  --b-face: var(--b-raised);
+  --b-page: calc(var(--b-mid) * 1.25);
+  --b-few: calc(var(--b-mid) * 0.75);
+  --b-cell: calc(var(--b-sp) * 1.25);
   --b-line: 1px;
-  --b-pad: 16px;
+  --b-pad: var(--b-mid);
   --b-out: 0px;
   --b-shadow: var(--vam-shadow, 0 1px 2px #0000000d, 0 4px 16px -8px #0000001f);
   --b-lift: var(--vam-shadow, 0 10px 24px -12px #00000059);
@@ -48,9 +59,6 @@
   --b-tint: 12%;
   --b-rim: 26%;
   --b-deep: 80%;
-  --b-hover: color-mix(in srgb, var(--b-ink) 4%, transparent);
-  --b-dim: color-mix(in srgb, var(--b-ink) 38%, transparent);
-  --b-ring: color-mix(in srgb, var(--b-brand) 45%, transparent);
   --b-motion: var(--vam-motion, 1);
   --b-dip: calc(0.1s * var(--b-motion));
   --b-tone-time: calc(0.15s * var(--b-motion));
@@ -59,7 +67,6 @@
   --b-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --b-launch: 0.5s;
   --b-step: 0.06s;
-  --b-s: var(--b-soft);
 }
 /* A widget is white and flat. */
 :root[data-vam-widget] { --b-canvas: var(--b-paper); --b-shadow: none; --b-lift: none; --b-over: none; --b-up: 0px; }
@@ -67,9 +74,9 @@
 body { font-size: 0.875rem; }
 /* The weight of `body` and no more, so an app's own print style can set these again (CO-R208). */
 @media screen {
-  body { padding: 24px; background: var(--b-canvas); }
+  body { padding: calc(var(--b-mid) * 1.5); background: var(--b-canvas); }
 }
-.vam-b-page { container-type: inline-size; display: flex; flex-direction: column; gap: 20px; max-width: 1120px; margin: 0 auto; overflow-wrap: break-word; }
+.vam-b-page { container-type: inline-size; display: flex; flex-direction: column; gap: var(--b-page); max-width: 1120px; margin: 0 auto; overflow-wrap: break-word; }
 .vam-b-head { display: flex; flex-direction: column; gap: 4px; }
 .vam-b-title { margin: 0; font-size: 1.5rem; letter-spacing: -0.02em; }
 .vam-b-sub, .vam-b-updated { margin: 0; color: var(--b-soft); font-size: 0.8125rem; }
@@ -96,10 +103,10 @@ body { font-size: 0.875rem; }
 .vam-b-section { display: flex; flex-direction: column; gap: 4px; }
 .vam-b-section-title { margin: 0; font-size: 1rem; font-weight: 600; font-family: var(--b-head-font); }
 summary.vam-b-section-title { cursor: pointer; }
-.vam-b-card { display: flex; flex-direction: column; gap: 12px; }
+.vam-b-card { display: flex; flex-direction: column; gap: var(--b-few); }
 .vam-b-card-head { display: flex; gap: 10px; align-items: center; }
 .vam-b-card-head > div { flex: 1; min-width: 0; }
-.vam-b-card-body { display: flex; flex-direction: column; gap: 12px; }
+.vam-b-card-body { display: flex; flex-direction: column; gap: var(--b-few); }
 /* A title with its buttons at the right, or under it when there is no room. */
 .vam-b-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px var(--b-mid); }
 .vam-b-top > * { min-width: 0; }
@@ -166,8 +173,8 @@ summary.vam-b-section-title { cursor: pointer; }
 /* The name comes first in the text, because a table sorts and searches by it. */
 .vam-b-avatar { position: relative; display: inline-flex; align-items: center; gap: var(--b-sp); min-width: 0; }
 .vam-b-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.vam-b-initials { order: -1; flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--b-pill); background: color-mix(in srgb, var(--b-s) var(--b-tint), var(--b-raised)); color: color-mix(in srgb, var(--b-s) var(--b-deep), var(--b-ink)); font-size: 0.75rem; font-weight: 600; }
-.vam-b-banner { display: flex; gap: 12px; padding: 12px 16px; border: 1px solid color-mix(in srgb, var(--b-tone) var(--b-rim), transparent); border-radius: var(--b-round); background: color-mix(in srgb, var(--b-tone) var(--b-tint), var(--b-raised)); }
+.vam-b-initials { order: -1; flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--b-pill); background: color-mix(in srgb, var(--b-s) var(--b-tint), var(--b-raised)); color: color-mix(in srgb, var(--b-s) 45%, var(--b-ink)); font-size: 0.75rem; font-weight: 600; }
+.vam-b-banner { display: flex; gap: 12px; padding: var(--b-few) var(--b-mid); border: 1px solid color-mix(in srgb, var(--b-tone) var(--b-rim), transparent); border-radius: var(--b-round); background: color-mix(in srgb, var(--b-tone) var(--b-tint), var(--b-raised)); }
 .vam-b-banner > div { min-width: 0; }
 .vam-b-banner > .vam-b-icon { margin-top: 1px; color: var(--b-tone); }
 .vam-b-banner-title { margin: 0; font-weight: 600; }
@@ -178,7 +185,7 @@ summary.vam-b-section-title { cursor: pointer; }
 .vam-b-scroll:first-child { margin-top: calc(-1 * var(--b-pad)); border-top-left-radius: min(var(--b-round), var(--b-pad)); border-top-right-radius: min(var(--b-round), var(--b-pad)); }
 .vam-b-scroll:last-child { margin-bottom: calc(-1 * var(--b-pad)); border-bottom-left-radius: min(var(--b-round), var(--b-pad)); border-bottom-right-radius: min(var(--b-round), var(--b-pad)); }
 .vam-b-scroll table { width: 100%; }
-.vam-b-scroll th, .vam-b-scroll td { padding: 10px 16px; font-variant-numeric: tabular-nums; }
+.vam-b-scroll th, .vam-b-scroll td { padding: var(--b-cell) var(--b-mid); font-variant-numeric: tabular-nums; }
 .vam-b-scroll tbody tr:last-child td { border-bottom: 0; }
 .vam-b-scroll th { font-size: 0.75rem; font-weight: 600; color: var(--b-soft); background: var(--b-alt); }
 .vam-b-al-center { text-align: center; }
@@ -189,7 +196,7 @@ summary.vam-b-section-title { cursor: pointer; }
 .vam-b-more, .vam-b-empty, .vam-b-note { margin: 0; color: var(--b-soft); font-size: 0.8125rem; }
 .vam-b-empty svg { display: block; width: 40px; height: 40px; margin-bottom: var(--b-sp); }
 .vam-b-list { list-style: none; margin: 0; padding: 0; }
-.vam-b-item { padding: 10px 0; border-bottom: 1px solid var(--b-edge); }
+.vam-b-item { padding: var(--b-cell) 0; border-bottom: 1px solid var(--b-edge); }
 .vam-b-item:first-child { padding-top: 0; }
 .vam-b-item:last-child { padding-bottom: 0; border-bottom: 0; }
 .vam-b-lgrid { display: grid; gap: var(--b-mid); }
@@ -218,7 +225,7 @@ summary.vam-b-section-title { cursor: pointer; }
 .vam-b-tabradio.vam-b-t7:checked ~ .vam-b-tabpanel.vam-b-t7,
 .vam-b-tabradio.vam-b-t8:checked ~ .vam-b-tabpanel.vam-b-t8 { display: block; }
 
-.vam-b-form { display: flex; flex-direction: column; gap: 12px; }
+.vam-b-form { display: flex; flex-direction: column; gap: var(--b-few); }
 .vam-b-form > * { max-width: 32rem; }
 .vam-b-field { display: flex; flex-direction: column; gap: 4px; }
 .vam-b-toggle { flex-direction: row; align-items: center; gap: var(--b-sp); }
@@ -267,9 +274,9 @@ summary.vam-b-section-title { cursor: pointer; }
 /* The menu of an app and its screens. In a widget and on paper there is no menu: the screens stand under the
  * title, and on paper each one after the first starts on a new sheet (AL-R220, R223). */
 .vam-b-page:has(.vam-b-shell) { display: block; max-width: none; }
-.vam-b-shell > .vam-b-head { margin-bottom: 20px; }
+.vam-b-shell > .vam-b-head { margin-bottom: var(--b-page); }
 .vam-b-nav { display: none; }
-.vam-b-screen { display: flex; flex-direction: column; gap: 20px; }
+.vam-b-screen { display: flex; flex-direction: column; gap: var(--b-page); }
 .vam-b-screen + .vam-b-screen { break-before: page; }
 .vam-b-screen-title { margin: 0; font-size: 1.25rem; letter-spacing: -0.02em; }
 :root[data-vam-widget] .vam-b-screen-head { display: none; }
@@ -294,18 +301,18 @@ summary.vam-b-section-title { cursor: pointer; }
   .vam-b-navname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .vam-b-letter { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border: 1.5px solid; border-radius: var(--b-ctl); font-size: 0.6875rem; line-height: 1; }
   .vam-b-navlist > .vam-b-navmore, .vam-b-nav > .vam-b-morelist { display: none; }
-  .vam-b-screens { grid-area: 1 / 2 / 3; min-width: 0; padding: 20px 24px 28px; }
+  .vam-b-screens { grid-area: 1 / 2 / 3; min-width: 0; padding: var(--b-page) calc(var(--b-mid) * 1.5) calc(var(--b-mid) * 1.75); }
   .vam-b-screen { max-width: 1120px; margin: 0 auto; }
 }
 /* Only icons, beside the screen. The names are for screen readers and the tip under the pointer. */
 @container vam-app (max-width: 759.98px) {
   .vam-b-shell { grid-template-columns: 60px minmax(0, 1fr); }
-  .vam-b-shell > .vam-b-head { grid-area: 1 / 1 / 2 / 3; padding: 12px 16px; border-width: 0 0 1px; }
+  .vam-b-shell > .vam-b-head { grid-area: 1 / 1 / 2 / 3; padding: 12px var(--b-mid); border-width: 0 0 1px; }
   .vam-b-nav { padding: 12px 8px; }
   .vam-b-navlist > .vam-b-btn.vam-b-navitem { justify-content: center; min-height: 44px; padding: 0; }
   .vam-b-navlist .vam-b-navname { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
   .vam-b-navlist .vam-b-count { position: absolute; top: 2px; right: 0; padding: 0 5px; font-size: 0.6875rem; }
-  .vam-b-screens { grid-area: 2 / 2; padding: 16px; }
+  .vam-b-screens { grid-area: 2 / 2; padding: var(--b-mid); }
 }
 /* A bar at the bottom, which takes its own space. It stands over a table's first column, which is sticky too. */
 @container vam-app (max-width: 519.98px) {
@@ -387,6 +394,8 @@ summary.vam-b-section-title { cursor: pointer; }
   .vam-b-scroll tbody tr:hover, .vam-b-tablabel:hover { background: var(--b-hover); }
   .vam-b-btn[data-tone=neutral]:hover { background-color: color-mix(in srgb, var(--b-alt), var(--b-ink) 5%); }
   .vam-b-btn:not([data-tone=neutral]):hover { filter: brightness(0.92); }
+  /* The filter takes contrast away from the text too (AL-R633). */
+  :root[data-vam-contrast=high] .vam-b-btn:not([data-tone=neutral]):hover { filter: none; text-decoration: underline; }
   .vam-b-btn.vam-b-quiet:hover { background: var(--b-hover); filter: none; }
   .vam-b-card:hover, .vam-b-stat:hover { box-shadow: var(--b-over); }
 }
