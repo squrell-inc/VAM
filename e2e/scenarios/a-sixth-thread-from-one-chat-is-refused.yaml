@@ -46,5 +46,4 @@ mock:
       toolCall: { name: open_thread, args: { title: Job 1 again, message: "Question 1 again.", key: job-1 } }
   - when: { step: six }
     reply: { text: Asked. }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

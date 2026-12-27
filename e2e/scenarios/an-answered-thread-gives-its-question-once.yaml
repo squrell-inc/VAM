@@ -70,4 +70,4 @@ mock:
   - when: { step: again }
     reply: { text: Asked again. }
 status: pending
-expectFail: { step: when.5, class: product }
+expectFail: { step: then.4, class: product }

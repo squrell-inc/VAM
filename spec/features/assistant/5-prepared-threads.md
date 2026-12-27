@@ -101,7 +101,7 @@ Units are in `vam-orchestrator` unless marked **run** (`vam-runtime`) or **spec*
 ### Who may open one
 
 **TM-R500** WHEN a run starts THE SYSTEM SHALL offer `open_thread` only if TM-R501 holds, and otherwise give the run no catalog row for it, as `gate_pin_app` does (`session.rs`). A company's rule that asks or denies still counts, so with such a rule there can be a card. A skill SHALL not use the adapter `open_thread` under another name, nor give a tool of its own this name, also in a run that isn't offered it.
-Proves: `only-an-agent-with-the-rule-may-open-a-thread`; units `open_thread_needs_its_own_rule`, `a_company_rule_still_asks_or_denies`, `a_skill_tool_named_open_thread_is_refused`, (spec) `the_open_thread_adapter_is_reserved`. Status: pending
+Proves: `only-an-agent-with-the-rule-may-open-a-thread`; units `open_thread_needs_its_own_rule`, `a_company_rule_still_asks_or_denies`, `a_skill_tool_named_open_thread_is_refused`, (spec) `the_open_thread_adapter_is_reserved`. Status: met
 
 **TM-R501** WHEN the tool is offered or called THE SYSTEM SHALL check from its own records, never from the call, that all of these hold, and refuse with `open_thread_not_allowed` if one doesn't or can't be read:
 - The version of the agent that the run uses has a rule for exactly `builtin:open_thread` with `allow`. A default, a pattern or `ask` doesn't count.
@@ -109,29 +109,29 @@ Proves: `only-an-agent-with-the-rule-may-open-a-thread`; units `open_thread_need
 - It is no shared App's run or workspace, and no App key started it.
 - The person who started it may still start runs, as `delegate_run` checks (`delegation.rs`, `check_with_limit`).
 
-Proves: `only-an-agent-with-the-rule-may-open-a-thread`; unit `each_kind_of_run_may_or_may_not_open_a_thread` (one row for each source, a page button, an App's run, an App key, a deactivated person, an unreadable run). Status: pending
+Proves: `only-an-agent-with-the-rule-may-open-a-thread`; unit `each_kind_of_run_may_or_may_not_open_a_thread` (one row for each source, a page button, an App's run, an App key, a deactivated person, an unreadable run). Status: met
 
 ### Opening
 
 **TM-R502** WHEN a valid call comes THE SYSTEM SHALL open one thread in the run's own workspace, for the run's person, named by `title`, and answer with its id. It SHALL show no card, start no run, queue nothing and send no notification. The `threads` row, the `prepared_threads` row and the pause of TM-R506 are saved in one transaction, so none exists without the others.
-Proves: `a-scheduled-round-opens-a-thread-that-waits`; `a-report-opens-a-thread-for-what-is-missing`; unit `a_thread_without_its_question_is_not_saved`. Status: pending
+Proves: `a-scheduled-round-opens-a-thread-that-waits`; `a-report-opens-a-thread-for-what-is-missing`; unit `a_thread_without_its_question_is_not_saved`. Status: met
 
 **TM-R503** WHEN an unanswered prepared thread of the same workspace has the same `key` THE SYSTEM SHALL open nothing and answer with that thread and `opened: false`, also when the limit is reached. Two calls at once SHALL give one thread. WHEN the thread with this key was answered THE SYSTEM SHALL open a new one. A call that is repeated after a restart is covered by the same rule.
-Proves: `a-scheduled-round-opens-a-thread-that-waits` (the second call); `an-answered-thread-gives-its-question-once` (a new one after the answer); unit `one_unanswered_thread_for_each_key` (two at once, another workspace, an answer that waits, failed or was cancelled while it waited). Status: pending
+Proves: `a-scheduled-round-opens-a-thread-that-waits` (the second call); `an-answered-thread-gives-its-question-once` (a new one after the answer); unit `one_unanswered_thread_for_each_key` (two at once, another workspace, an answer that waits, failed or was cancelled while it waited). Status: met
 
 **TM-R504** WHILE the opening chat has opened five prepared threads in the last 12 hours THE SYSTEM SHALL refuse another with `open_thread_limit`. It counts the rows whose `from_thread_id` is the opening chat or a thread it continues (`parent_thread`), in the transaction of TM-R502, answered ones too, so neither a new round in the same chat, nor an upgrade, nor a restart gets past it.
-Proves: `a-sixth-thread-from-one-chat-is-refused`; unit `five_threads_in_twelve_hours` (at the edge of the 12 hours, two at once, after an upgrade, another chat). Status: pending
+Proves: `a-sixth-thread-from-one-chat-is-refused`; unit `five_threads_in_twelve_hours` (at the edge of the 12 hours, two at once, after an upgrade, another chat). Status: met
 
 **TM-R505** WHEN a field breaks its rule THE SYSTEM SHALL refuse with the text of the table before it looks at the key or the limit, and SHALL never shorten a title or a message by itself.
-Proves: unit `each_refusal_has_its_text` (each row, and text of more than one byte a letter at the limit). Status: pending
+Proves: unit `each_refusal_has_its_text` (each row, and text of more than one byte a letter at the limit). Status: met
 
 **TM-R506** WHEN a thread is opened THE SYSTEM SHALL give it the pause of "Always allow" that the opening run has at that moment (`whose_words.rs`, `check_session`), with the same cause, and `unchecked` when that can't be read. `check_session` takes the store's lock, so it runs just before the transaction, and its result is saved in it as the new thread's `chat` mark in `paused_marks`. A run whose saved choices are not paused gives none. So a round that only got a report opens threads that are not paused, and an agent that read colleagues' messages itself opens paused ones.
-Proves: `a-thread-opened-from-a-colleagues-request-asks-despite-a-saved-choice`; unit `a_prepared_thread_starts_with_the_pause_of_its_opener` (each cause, `others` in the run and `others` only in the child whose report it got, unreadable). Status: pending
+Proves: `a-thread-opened-from-a-colleagues-request-asks-despite-a-saved-choice`; unit `a_prepared_thread_starts_with_the_pause_of_its_opener` (each cause, `others` in the run and `others` only in the child whose report it got, unreadable). Status: met
 
 ### Reading and answering
 
 **TM-R507** WHEN a prepared thread is read THE SYSTEM SHALL give `origin.kind: prepared` on both reads and, from its record, the field `prepared` on the thread read, before and after the answer, and also while the thread has no history. Only the owner of the workspace can read it, as with any thread. The `key` SHALL not be shown. A thread without a record has no such field (TM-R511).
-Proves: `a-scheduled-round-opens-a-thread-that-waits`; `an-answered-thread-gives-its-question-once`; unit `only_a_prepared_thread_has_the_field`. Contract: `ThreadOrigin.kind`, the new schema `ThreadPrepared`, and `prepared` on the thread read. Status: pending
+Proves: `a-scheduled-round-opens-a-thread-that-waits`; `an-answered-thread-gives-its-question-once`; unit `only_a_prepared_thread_has_the_field`. Contract: `ThreadOrigin.kind`, the new schema `ThreadPrepared`, and `prepared` on the thread read. Status: met
 
 **TM-R508** WHEN a run starts in a thread with a record in `prepared_threads` whose history holds no message yet THE SYSTEM SHALL put the question in front of the person's words, in the shape above, both in what the agent gets and in what the history keeps, also when the message had to wait for a busy workspace. This is done once the history was read (`api/mod.rs`, after `prepare_thread_context`), and the run's stored text stays what the person typed. The question passes through `neutralise` (`delegation/report.rs`), so it can't close the frame or open another. A later run gets none, because the history holds it. If the first run ended before its message was saved, the next one gets it. If the history can't be read, the run fails as any run does today.
 Proves: `an-answered-thread-gives-its-question-once`; unit `the_question_is_given_until_it_is_in_the_history` (failed first run, a forged end of the frame, a queued answer, the stored text). Status: pending
@@ -148,7 +148,7 @@ Proves: unit `memory_gets_no_words_put_in_front` (a prepared thread, a request t
 Proves: units `an_upgrade_leaves_an_unanswered_thread_in_place` (both ways of marking, then an answer with its question), `a_continued_prepared_thread_does_not_ask_again`. Status: pending
 
 **TM-R512** WHEN a workspace is erased (`app_retention.rs`) THE SYSTEM SHALL delete its `prepared_threads` rows in the same transaction as its threads.
-Proves: unit `an_erased_workspace_keeps_no_questions`. Status: pending
+Proves: unit `an_erased_workspace_keeps_no_questions`. Status: met
 
 ### Words and docs
 

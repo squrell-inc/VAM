@@ -55,5 +55,4 @@ mock:
     reply: { text: Handed off. }
   - when: { step: child, stepStart: true }
     reply: { text: done }
-status: pending
-expectFail: { step: when.9, class: product }
+status: active
