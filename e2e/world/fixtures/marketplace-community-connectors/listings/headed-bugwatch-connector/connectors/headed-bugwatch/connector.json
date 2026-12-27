@@ -1,0 +1,38 @@
+{
+  "urn": "urn:vam:connector:connectors.community.example/community/headed-bugwatch",
+  "version": "1.0.0",
+  "displayName": "Bugwatch (own header)",
+  "publisher": "Community Tools Ltd",
+  "description": "Bugwatch issues through its remote MCP server, with an API key in the header `X-Api-Key`.",
+  "icon": "headed-bugwatch",
+  "provider": {
+    "kind": "api_key",
+    "fields": [
+      {
+        "name": "key",
+        "label": "API key"
+      }
+    ]
+  },
+  "connection": {
+    "holder": "user",
+    "multiAccount": false,
+    "label": "none"
+  },
+  "mcp": {
+    "url": "https://mcp.bugwatch.example/mcp",
+    "auth": {
+      "headerName": "X-Api-Key"
+    },
+    "tools": [
+      {
+        "remote": "list_issues",
+        "sideEffect": "READ_ONLY"
+      },
+      {
+        "remote": "get_issue",
+        "sideEffect": "READ_ONLY"
+      }
+    ]
+  }
+}

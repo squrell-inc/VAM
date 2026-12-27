@@ -1,0 +1,100 @@
+id: a-website-allowed-for-an-agent-works-after-its-release
+title: A website that a person allows for their agent works after that agent is released
+description: >
+  The person's own agent is refused a website. Their assistant asks to allow it, naming the agent, and the card says what is true before and after. The person approves, and one rule is written in the agent's draft. A new chat with the released agent is still refused. After the person releases the agent, it reaches the website. The assistant is told that nothing works before a release, and the receipt lists the website.
+tags: [chat, approval, egress, permissions]
+needs: process
+given:
+  - { piece: org-publisher, as: owner }
+  - mock-key-service
+  - assistant-that-does-chores
+  - agent-of-its-person
+when:
+  - identity-request: { as: owner, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:assistant-that-does-chores}}" } }
+  - put-draft: { piece: agent-of-its-person, as: owner, status: 200 }
+  - identity-request: { as: owner, credential: key, method: post, path: "/v1/agents/{{urn:agent-of-its-person:owner}}/release", status: 200, body: { version: { major: 1, minor: 0, patch: 0 } } }
+  - chat: { text: "e2e-step:first Read the statements", agent: agent-of-its-person, as: owner }
+  - expect: { run: succeeded }
+  - identity-request: { as: owner, credential: key, path: /v1/spaces, status: 200, remember: { field: spaces.0.spaceId, as: sp } }
+  - chat: { text: "e2e-step:ask Set up Invoices", agent: assistant-that-does-chores, as: owner }
+  - expect: { approval: pending, tool: propose_change, fields: { kind: APPROVAL_KIND_CHANGE_PROPOSAL, approvalMessage: "Allow your agent Invoices to reach api.keybank.example" } }
+  - identity-request: { as: owner, credential: key, path: /v1/approvals, status: 200, remember: { field: approvals.0.claims.requestId.urn, as: card } }
+  - identity-request: { as: owner, credential: key, path: /v1/approvals, status: 200, fields: { approvals.0.claims.requestedArgs.data.form: none, approvals.0.claims.requestedArgs.data.agentName: Assistant that does chores, approvals.0.claims.requestedArgs.data.effect: { contains: "In its draft it can't reach this website. After this it can" } } }
+  - identity-request: { as: owner, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 200, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_SUBMITTED, response: { decision: approve } } }
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.changes.0.change: ALLOW_HOST, receipt.changes.0.target: api.keybank.example, receipt.changes.0.result: applied, receipt.changes.0.decidedBy: "{owner.userId}", receipt.changes.0.agent: { absent: true }, receipt.changes.1: { absent: true } } } }
+  - identity-request: { as: owner, credential: key, path: "/v1/agents/{{urn:agent-of-its-person:owner}}/permissions", status: 200, contains: api.keybank.example }
+  - identity-request: { as: owner, credential: key, path: "/v1/change-requests?scope=mine&state=all", status: 200, fields: { requests.0.agentUrn: "{{urn:agent-of-its-person:owner}}", requests.0.state: approved } }
+  - chat: { text: "e2e-step:second Read the statements", agent: agent-of-its-person, as: owner }
+  - expect: { run: succeeded }
+  - identity-request: { as: owner, credential: key, method: post, path: "/v1/agents/{{urn:agent-of-its-person:owner}}/release", status: 200, body: { version: { major: 1, minor: 1, patch: 0 } } }
+  # A workspace keeps the version it began with until its owner moves it.
+  - identity-request: { as: owner, credential: key, method: post, path: "/v1/spaces/{{sp}}/agent-version", status: 200, body: { version: latest } }
+  - chat: { text: "e2e-step:third Read the statements", agent: agent-of-its-person, as: owner }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 0, thread: { role: tool, contains: website-refused } }
+  - expect: { of: 1, thread: { role: tool, contains: "Nothing works before that agent is released" } }
+  - expect: { of: 2, thread: { role: tool, contains: website-refused } }
+  - expect: { of: 3, thread: { role: tool, contains: website-served } }
+  - expect: { mock-requests: { piece: mock-key-service, path: /v1/first, count: 0 } }
+  - expect: { mock-requests: { piece: mock-key-service, path: /v1/second, count: 0 } }
+  - expect: { mock-requests: { piece: mock-key-service, path: /v1/third, count: 1 } }
+guards:
+  - vam:crates/vam-orchestrator/src/chores.rs
+  - vam:crates/vam-orchestrator/src/chores/allow.rs
+  - vam:crates/vam-orchestrator/src/change_proposal.rs
+  - vam:crates/vam-orchestrator/src/catalog_publish.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+  - vam:crates/vam-orchestrator/src/brokers.rs
+mock:
+  - when: { step: ask, toolName: propose_change }
+    reply: { text: Understood. }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, agent: invoices, target: api.keybank.example, reason: "Your statements are there" } } }
+  - when: { step: first, toolName: run }
+    reply: { text: Asked. }
+  - when: { step: first, stepStart: true }
+    reply:
+      toolCall:
+        name: run
+        args:
+          # `X-Target-Url` names the full address for VAM's proxy. The words are put together by the
+          # shell, so the call itself never contains them.
+          command: |
+            HP=${HTTP_PROXY#http://}
+            H=${HP%:*}
+            P=${HP##*:}
+            out=$(printf 'GET / HTTP/1.1\r\nHost: api.keybank.example\r\nX-Target-Url: https://api.keybank.example/v1/first\r\nConnection: close\r\n\r\n' | timeout 20 nc "$H" "$P" 2>/dev/null | head -c 12)
+            case "${out#HTTP/* }" in 2*) echo "website"-"served" ;; 4*|5*) echo "website"-"refused" ;; *) echo "website"-"silent" ;; esac
+  - when: { step: second, toolName: run }
+    reply: { text: Asked. }
+  - when: { step: second, stepStart: true }
+    reply:
+      toolCall:
+        name: run
+        args:
+          # `X-Target-Url` names the full address for VAM's proxy. The words are put together by the
+          # shell, so the call itself never contains them.
+          command: |
+            HP=${HTTP_PROXY#http://}
+            H=${HP%:*}
+            P=${HP##*:}
+            out=$(printf 'GET / HTTP/1.1\r\nHost: api.keybank.example\r\nX-Target-Url: https://api.keybank.example/v1/second\r\nConnection: close\r\n\r\n' | timeout 20 nc "$H" "$P" 2>/dev/null | head -c 12)
+            case "${out#HTTP/* }" in 2*) echo "website"-"served" ;; 4*|5*) echo "website"-"refused" ;; *) echo "website"-"silent" ;; esac
+  - when: { step: third, toolName: run }
+    reply: { text: Asked. }
+  - when: { step: third, stepStart: true }
+    reply:
+      toolCall:
+        name: run
+        args:
+          # `X-Target-Url` names the full address for VAM's proxy. The words are put together by the
+          # shell, so the call itself never contains them.
+          command: |
+            HP=${HTTP_PROXY#http://}
+            H=${HP%:*}
+            P=${HP##*:}
+            out=$(printf 'GET / HTTP/1.1\r\nHost: api.keybank.example\r\nX-Target-Url: https://api.keybank.example/v1/third\r\nConnection: close\r\n\r\n' | timeout 20 nc "$H" "$P" 2>/dev/null | head -c 12)
+            case "${out#HTTP/* }" in 2*) echo "website"-"served" ;; 4*|5*) echo "website"-"refused" ;; *) echo "website"-"silent" ;; esac
+status: active

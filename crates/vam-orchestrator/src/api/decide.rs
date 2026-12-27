@@ -121,6 +121,7 @@ pub async fn decide_as(
             }
         }
     }
+    check_chore(state, &caller, &request_id.urn, &input)?;
     let token_id = ResourceId {
         urn: format!("urn:vam:token:local.vam.dev/acme/{}", uuid_like()),
     };
@@ -231,6 +232,58 @@ pub async fn decide_as(
         stored = state.store.get_approval(&request_id.urn)?;
     }
     after_decision(state, record, decision, stored, stored_kind)
+}
+
+/// Before anything is recorded: a chore takes no standing choice (CH-R124), and a yes counts only
+/// once the secret or the account is there (CH-R120, CH-R121), or while the card about another
+/// agent is still true (CH-R430). A caller who may not decide this
+/// card, and a card that is closed, get today's answers from the store and learn nothing here.
+fn check_chore(
+    state: &AppState,
+    caller: &DeciderCaller,
+    request_id: &str,
+    input: &DecideInput,
+) -> Result<(), OrchestratorError> {
+    let Ok(pending) = state
+        .store
+        .get_approval_for_owner(request_id, &caller.user_id)
+    else {
+        return Ok(());
+    };
+    let open = pending.kind == crate::hitl::APPROVAL_KIND_CHANGE_PROPOSAL
+        && pending.published
+        && pending.decision.is_none()
+        && input
+            .expected_revision
+            .is_none_or(|expected| expected == pending.decision_revision)
+        && crate::hitl::HitlApprover::parse(&pending.approver_user_id)
+            .allows_decider(&caller.user_id);
+    if !open {
+        return Ok(());
+    }
+    let Some(row) = state
+        .store
+        .get_change_row(request_id)?
+        .filter(crate::change_proposal::ChangeRow::is_chore)
+    else {
+        return Ok(());
+    };
+    if input.remember.is_some() {
+        return Err(OrchestratorError::InvalidContract(
+            "a change the agent proposes is decided each time".into(),
+        ));
+    }
+    if crate::change_proposal::is_approval(input.decision, input.response_json.as_deref()) {
+        crate::chores::check_yes(
+            &state.store,
+            &row,
+            caller.users_admin,
+            caller.can_write_drafts,
+            &pending.requested_args_json,
+        )
+        .map_err(OrchestratorError::Conflict)?;
+    }
+    Ok(())
 }
 
 /// Everything after a decision is recorded: which decisions resume the parked run, the one resume
@@ -463,7 +516,7 @@ fn task_park_answer(approve: bool, written: bool, change: &str, target: &str) ->
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
@@ -474,7 +527,7 @@ mod tests {
     use crate::secrets::SecretsVault;
     use crate::workflow::SqliteWorkflowStore;
 
-    fn app(store: Arc<SqliteWorkflowStore>) -> AppState {
+    pub(crate) fn app(store: Arc<SqliteWorkflowStore>) -> AppState {
         let (manager, _rx) = SessionManager::new(
             store.clone(),
             Arc::new(vam_core::CidAllocator::default()),
@@ -494,7 +547,7 @@ mod tests {
         }
     }
 
-    fn caller(user: &str, admin: bool) -> DeciderCaller {
+    pub(crate) fn caller(user: &str, admin: bool) -> DeciderCaller {
         DeciderCaller {
             user_id: user.to_string(),
             principal: format!("User::\"{user}\""),
@@ -505,7 +558,7 @@ mod tests {
         }
     }
 
-    fn approve() -> DecideInput {
+    pub(crate) fn approve() -> DecideInput {
         DecideInput {
             decision: "SUBMITTED",
             remember: None,

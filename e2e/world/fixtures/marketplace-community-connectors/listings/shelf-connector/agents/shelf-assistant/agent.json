@@ -1,0 +1,39 @@
+{
+  "spec": {
+    "resourceId": {
+      "urn": "urn:vam:agent:connectors.community.example/community/shelf-assistant"
+    },
+    "displayName": "Shelf assistant",
+    "description": "Reads books in Shelf.",
+    "role": "Assistant",
+    "systemInstructions": "Load the shelf-books skill before using its tool. Be brief and finish with task_complete.",
+    "allowAnyPlaybook": true,
+    "skillRefs": [
+      {
+        "resourceId": {
+          "urn": "urn:vam:skill:connectors.community.example/community/shelf-books"
+        },
+        "version": {
+          "major": 1,
+          "minor": 0,
+          "patch": 0
+        }
+      }
+    ],
+    "permissions": {
+      "tools": {
+        "default": "deny",
+        "rules": [
+          {
+            "target": "builtin:load_skill",
+            "decision": "allow"
+          },
+          {
+            "target": "skill:shelf-books/book_list",
+            "decision": "allow"
+          }
+        ]
+      }
+    }
+  }
+}

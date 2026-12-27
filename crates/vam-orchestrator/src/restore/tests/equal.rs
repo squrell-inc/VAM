@@ -34,7 +34,8 @@ const BACK: [(&str, &str, &[&str]); 9] = [
         ],
     ),
     ("space_create_keys", "1", &[]),
-    ("pages", "1", &["seq"]),
+    // The copies hold the old name of an app's size only (AH-R306).
+    ("pages", "1", &["seq", "cols", "rows"]),
     (
         "page_versions",
         "version = (SELECT current_version FROM pages p WHERE p.page_id = page_versions.page_id)",

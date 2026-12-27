@@ -12,6 +12,7 @@ mod composition;
 pub mod connectors;
 pub mod contacts;
 pub(crate) mod copies_secrets;
+pub mod dashboards;
 pub mod decide;
 pub mod delegate_start;
 pub mod error;
@@ -93,7 +94,7 @@ use crate::manager::{SessionManager, SnapshotKind};
 use crate::saved_choices::{Button, Decision};
 use crate::secrets::{
     authorize_org_secret_write, resolve_secret_scope, vault_owner_user_id,
-    HostSecretMetadata as StoreSecretMetadata, SecretKind, SecretScope, SecretsVault,
+    HostSecretMetadata as StoreSecretMetadata, NewSecret, SecretKind, SecretScope, SecretsVault,
 };
 use crate::session::{DesiredState, ObservedState, SessionRecord};
 use crate::workflow::{PlaybookStepRecord, PlaybookStepState, SqliteWorkflowStore};
@@ -285,6 +286,7 @@ pub fn router(state: AppState) -> Router {
         .merge(page_actions::routes())
         .merge(page_templates::routes())
         .merge(pins::routes())
+        .merge(dashboards::routes())
         .merge(connectors::routes())
         .merge(marketplaces::routes())
         .merge(process_only_routes())
@@ -2420,6 +2422,7 @@ async fn put_secret(
         .authorize(&auth, "PutHostSecret", "secrets:write")?;
     let idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     copies_secrets::refuse_recovery_key(&body)?;
+    let auth_type = copies_secrets::key_type(&body)?;
     let req: PutHostSecretRequest = parse_json_body("vam.v1.PutHostSecretRequest", &body)?;
     if req.binding_id.is_empty() {
         return Err(OrchestratorError::InvalidContract("binding_id is required".into()).into());
@@ -2436,6 +2439,7 @@ async fn put_secret(
     };
     let meta = if for_copies {
         copies_secrets::org_scope_only(scope)?;
+        copies_secrets::no_key_type(&auth_type)?;
         let put = state.vault.put_copies_secret(
             &req.binding_id,
             &req.value,
@@ -2448,15 +2452,16 @@ async fn put_secret(
             Err(e) => return copies_secrets::refused(e),
         }
     } else {
-        state.vault.put_secret_at(
-            &req.binding_id,
-            &req.value,
-            kind,
-            &req.allowed_destinations,
-            idem,
+        state.vault.put(NewSecret {
+            binding_id: &req.binding_id,
+            value: &req.value,
+            kind: Some(kind),
+            auth: auth_type.as_ref(),
+            allowed_destinations: &req.allowed_destinations,
+            idempotency_key: idem,
             scope,
-            vault_owner_user_id(scope, auth.owner_user_id()),
-        )?
+            owner_user_id: vault_owner_user_id(scope, auth.owner_user_id()),
+        })?
     };
     let resp = PutHostSecretResponse {
         secret: Some(to_proto_secret(&meta)),
@@ -2702,6 +2707,13 @@ pub(crate) fn to_proto_secret(meta: &StoreSecretMetadata) -> HostSecretMetadata 
         }),
         scope: meta.scope.to_proto(),
         owner_user_id: meta.owner_user_id.clone(),
+        auth: meta.auth_or_name(
+            |auth| auth.to_proto(),
+            |name| vam_spec::v1::SecretAuth {
+                r#type: name.to_string(),
+                ..Default::default()
+            },
+        ),
     }
 }
 
@@ -5014,6 +5026,56 @@ fn session_is_terminal(session: &SessionRecord) -> bool {
     )
 }
 
+/// Takes the machine of a parked run down and drops its snapshot, so the run goes on in a fresh
+/// one. When the machine isn't confirmed down, the run fails: no second one boots beside it.
+async fn take_parked_vm_down(
+    manager: &SessionManager,
+    store: &SqliteWorkflowStore,
+    record: &crate::error::ApprovalRecord,
+) -> Result<(), OrchestratorError> {
+    // Bounded: the teardown queues behind the park on the session manager. A VM that is not
+    // confirmed down is never resumed into, and no fresh VM boots beside it: the run fails.
+    let torn_down = match tokio::time::timeout(
+        crate::suspend::PARK_WRITE_WAIT,
+        manager.terminate_session(record.session_id.clone()),
+    )
+    .await
+    {
+        Ok(Ok(())) => true,
+        Ok(Err(e)) => {
+            tracing::warn!(
+                "[suspend] run '{}': could not take the parked VM down: {e}",
+                record.run_id
+            );
+            false
+        }
+        Err(_) => {
+            tracing::warn!(
+                "[suspend] run '{}': taking the parked VM down did not finish in time",
+                record.run_id
+            );
+            false
+        }
+    };
+    // Not torn down unless terminated: a session left `TERMINATING` may still have its VM.
+    let still_warm = store
+        .load_session(&record.session_id)
+        .ok()
+        .is_none_or(|session| !session_is_terminal(&session));
+    if let Err(e) = crate::suspend::delete(store, &crate::suspend::node_root(), &record.run_id) {
+        tracing::warn!(
+            "[suspend] run '{}': could not drop the snapshot: {e}",
+            record.run_id
+        );
+    }
+    if !torn_down || still_warm {
+        let message = "the parked run's machine could not be taken down; the run was not resumed";
+        fail_parked_resume(manager, store, &record.run_id, None, message).await;
+        return Err(OrchestratorError::Core(message.to_string()));
+    }
+    Ok(())
+}
+
 async fn resume_run_after_hitl_decision(
     manager: SessionManager,
     store: Arc<SqliteWorkflowStore>,
@@ -5038,54 +5100,15 @@ async fn resume_run_after_hitl_decision(
             "[suspend] run '{}': {message}; taking the VM down and resuming the old way",
             record.run_id
         );
-        // Bounded: the teardown queues behind the park on the session manager. A VM that is not
-        // confirmed down is never resumed into, and no fresh VM boots beside it: the run fails.
-        let torn_down = match tokio::time::timeout(
-            crate::suspend::PARK_WRITE_WAIT,
-            manager.terminate_session(record.session_id.clone()),
-        )
-        .await
-        {
-            Ok(Ok(())) => true,
-            Ok(Err(e)) => {
-                tracing::warn!(
-                    "[suspend] run '{}': could not take the parked VM down: {e}",
-                    record.run_id
-                );
-                false
-            }
-            Err(_) => {
-                tracing::warn!(
-                    "[suspend] run '{}': taking the parked VM down did not finish in time",
-                    record.run_id
-                );
-                false
-            }
-        };
-        // Not torn down unless terminated: a session left `TERMINATING` may still have its VM.
-        let still_warm = store
-            .load_session(&record.session_id)
-            .ok()
-            .is_none_or(|session| !session_is_terminal(&session));
-        if let Err(e) =
-            crate::suspend::delete(store.as_ref(), &crate::suspend::node_root(), &record.run_id)
-        {
-            tracing::warn!(
-                "[suspend] run '{}': could not drop the snapshot: {e}",
-                record.run_id
-            );
-        }
         crate::suspend::add_note_logged(
             store.as_ref(),
             &record.run_id,
             &format!("suspend fell back: {message}"),
         );
-        if !torn_down || still_warm {
-            let message =
-                "the parked run's machine could not be taken down; the run was not resumed";
-            fail_parked_resume(&manager, store.as_ref(), &record.run_id, None, message).await;
-            return Err(OrchestratorError::Core(message.to_string()));
-        }
+        take_parked_vm_down(&manager, store.as_ref(), &record).await?;
+    } else if crate::chores::needs_fresh_machine(store.as_ref(), &record.request_id) {
+        // CH-R142: a machine lists the tools of an MCP server only when it starts.
+        take_parked_vm_down(&manager, store.as_ref(), &record).await?;
     }
 
     let prior = store.load_session(&record.session_id)?;

@@ -11,7 +11,8 @@ use std::collections::BTreeSet;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use vam_spec::outbox::{
-    MAX_PROPOSALS_PER_RUN, MAX_PROPOSAL_REASON_CHARS, PROPOSAL_COOLDOWN_SECS, PROPOSE_CHANGES,
+    AGENT_CHANGES, AGENT_INPUT, MAX_PROPOSALS_PER_RUN, MAX_PROPOSAL_REASON_CHARS,
+    PROPOSAL_COOLDOWN_SECS, PROPOSE_CHANGES,
 };
 
 use crate::error::OrchestratorError;
@@ -60,6 +61,13 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         "ALTER TABLE change_proposals ADD COLUMN scope TEXT NOT NULL DEFAULT 'lasting'",
         [],
     );
+    // What only a chore has (`chores.rs`). Empty in every other row.
+    for column in ["website", "for_whom", "proposed_by", "auth"] {
+        let _ = connection.execute(
+            &format!("ALTER TABLE change_proposals ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"),
+            [],
+        );
+    }
     // The hosts an org admin allowed one session to reach (GN-R60). Read by the egress gate.
     connection.execute_batch(
         "
@@ -247,7 +255,7 @@ pub fn settle(
     decision: &str,
 ) -> Value {
     let now = crate::catalog::unix_timestamp();
-    let Ok(Some((agent_urn, change, target))) = store.proposal_row(request_id) else {
+    let Ok(Some(row)) = store.get_change_row(request_id) else {
         return outcome(
             "failed",
             "",
@@ -255,16 +263,14 @@ pub fn settle(
             "The proposal could not be found, so nothing was changed.",
         );
     };
-    let approved = decision == "SUBMITTED"
-        && answer_json
-            .and_then(|j| serde_json::from_str::<Value>(j).ok())
-            .and_then(|v| {
-                v.get("decision")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .as_deref()
-            == Some("approve");
+    let is_chore = row.is_chore();
+    let ChangeRow {
+        agent_urn,
+        change,
+        target,
+        ..
+    } = row.clone();
+    let approved = is_approval(decision, answer_json);
     let user = crate::owner::resolved_owner(approver.user_id).to_string();
     if !approved {
         let _ = store.settle_row(request_id, STATE_REFUSED, "self", &user, now);
@@ -289,6 +295,33 @@ pub fn settle(
             &format!("The person approved it, but only {who} can apply it, so it was sent to them. Nothing has changed yet; carry on without it or tell the user."),
         )
     };
+    if row.is_allow_chore() {
+        // Written with the person's own rights or not at all. It is never sent to anyone.
+        use crate::chores::allow::{self, Saved};
+        let saved = if approver.can_write_drafts {
+            allow::write(store, &row, &user)
+        } else {
+            Saved::Failed
+        };
+        let state = if saved == Saved::Failed {
+            STATE_FAILED
+        } else {
+            STATE_APPROVED
+        };
+        let _ = store.settle_row(request_id, state, "self", &user, now);
+        return allow::answer(store, &row, saved);
+    }
+    if is_chore {
+        let sent = crate::chores::needs_admin(&row, approver.users_admin);
+        let answer = crate::chores::answer(store, &row, session_id, sent);
+        if sent {
+            let _ = store.settle_row(request_id, STATE_PENDING, "org_admin", &user, now);
+            store.raise_change_requested(request_id);
+        } else {
+            let _ = store.settle_row(request_id, STATE_APPROVED, "self", &user, now);
+        }
+        return answer;
+    }
     match change.as_str() {
         "ALLOW_TOOL" | "ALLOW_HOST" if !approver.can_write_drafts => {
             send("agent_owner", "someone who may write the agent's draft")
@@ -335,6 +368,14 @@ pub fn settle(
             }
         }
     }
+}
+
+/// Whether a decision on a proposal's card is a yes.
+pub(crate) fn is_approval(decision: &str, answer_json: Option<&str>) -> bool {
+    decision == "SUBMITTED"
+        && answer_json
+            .and_then(|j| serde_json::from_str::<Value>(j).ok())
+            .is_some_and(|v| v.get("decision").and_then(Value::as_str) == Some("approve"))
 }
 
 /// How writing an ALLOW_* proposal into the approver's draft went.
@@ -386,6 +427,11 @@ pub(crate) fn apply_permission(
     }
 }
 
+/// The other agent that a row `p` would change, or empty for every row that isn't such a chore.
+const FOR_AGENT_SQL: &str =
+    "CASE WHEN p.proposed_by != '' AND p.change IN ('ALLOW_HOST', 'ALLOW_TOOL')
+     THEN p.agent_urn ELSE '' END";
+
 /// Who and where a proposal belongs, read from the run on the host.
 #[derive(Debug, Clone, Default)]
 pub struct RunFacts {
@@ -421,13 +467,15 @@ impl SqliteWorkflowStore {
 
     /// The limits, read before a proposal is parked: at most [`MAX_PROPOSALS_PER_RUN`] per run,
     /// none while the same target waits, and none for a target a person refused in this thread
-    /// in the last [`PROPOSAL_COOLDOWN_SECS`].
+    /// in the last [`PROPOSAL_COOLDOWN_SECS`]. `for_agent` is the other agent whose rule would
+    /// change, or empty: a target counts for that agent alone (CH-R413).
     pub fn check_proposal_limits(
         &self,
         run_id: &str,
         facts: &RunFacts,
         change: &str,
         target: &str,
+        for_agent: &str,
         now: i64,
     ) -> Result<(), ToolFailure> {
         let conn = self
@@ -451,19 +499,22 @@ impl SqliteWorkflowStore {
             .query_row(
                 // A row whose approval was closed (decided or expired) is stale and does not block a
                 // new proposal. A parked approval may not have its row yet, so absence counts as open.
-                "SELECT COUNT(*) FROM change_proposals p
-                 WHERE p.change = ?2 AND p.target = ?3 AND p.state = ?4
+                &format!(
+                    "SELECT COUNT(*) FROM change_proposals p
+                 WHERE p.change = ?2 AND p.target = ?3 AND p.state = ?4 AND {FOR_AGENT_SQL} = ?7
                    AND NOT EXISTS (SELECT 1 FROM approvals a
                                    WHERE a.request_id = p.proposal_id AND a.decision IS NOT NULL)
                    AND (p.run_id = ?1
-                        OR (?5 != '' AND p.thread_id = ?5 AND p.requester_user_id = ?6))",
+                        OR (?5 != '' AND p.thread_id = ?5 AND p.requester_user_id = ?6))"
+                ),
                 params![
                     run_id,
                     change,
                     target,
                     STATE_PENDING,
                     facts.thread_id,
-                    facts.requester
+                    facts.requester,
+                    for_agent
                 ],
                 |r| r.get(0),
             )
@@ -473,16 +524,19 @@ impl SqliteWorkflowStore {
         }
         let refused: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM change_proposals
+                &format!(
+                    "SELECT COUNT(*) FROM change_proposals p
                  WHERE requester_user_id = ?1 AND thread_id = ?2 AND change = ?3
-                   AND target = ?4 AND state = ?5 AND decided_at >= ?6",
+                   AND target = ?4 AND state = ?5 AND decided_at >= ?6 AND {FOR_AGENT_SQL} = ?7"
+                ),
                 params![
                     facts.requester,
                     facts.thread_id,
                     change,
                     target,
                     STATE_REFUSED,
-                    now - PROPOSAL_COOLDOWN_SECS
+                    now - PROPOSAL_COOLDOWN_SECS,
+                    for_agent
                 ],
                 |r| r.get(0),
             )
@@ -532,12 +586,16 @@ impl SqliteWorkflowStore {
         session_id: &str,
     ) -> Result<(), OrchestratorError> {
         let conn = self.proposals_conn()?;
+        let chore = planned.chore.as_ref();
+        let of_chore = |field: fn(&crate::chores::Chore) -> &str| chore.map_or("", field);
         conn.execute(
             "INSERT OR IGNORE INTO change_proposals
                (proposal_id, run_id, thread_id, agent_urn, change, target, reason, state,
-                requester_user_id, routed_to, created_at, scope, session_id)
+                requester_user_id, routed_to, created_at, scope, session_id,
+                website, for_whom, proposed_by, auth)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
-                     CASE WHEN ?11 = 'task' THEN 'org_admin' ELSE 'self' END, ?10, ?11, ?12)",
+                     CASE WHEN ?11 = 'task' THEN 'org_admin' ELSE 'self' END, ?10, ?11, ?12,
+                     ?13, ?14, ?15, ?16)",
             params![
                 proposal_id,
                 run_id,
@@ -550,7 +608,11 @@ impl SqliteWorkflowStore {
                 facts.requester,
                 now,
                 planned.scope,
-                session_id
+                session_id,
+                of_chore(|c| &c.website),
+                of_chore(|c| &c.for_whom),
+                of_chore(|c| &c.proposed_by),
+                of_chore(|c| &c.auth)
             ],
         )?;
         Ok(())
@@ -592,21 +654,6 @@ impl SqliteWorkflowStore {
             params![proposal_id, state, routed_to, decided_by, now, decided],
         )?;
         Ok(())
-    }
-
-    /// The agent and change a stored proposal names, if the row was written.
-    fn proposal_row(
-        &self,
-        proposal_id: &str,
-    ) -> Result<Option<(String, String, String)>, OrchestratorError> {
-        let conn = self.proposals_conn()?;
-        Ok(conn
-            .query_row(
-                "SELECT agent_urn, change, target FROM change_proposals WHERE proposal_id = ?1",
-                params![proposal_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?)
     }
 
     /// The permission target the session names a tool by, read from the session's own rows.
@@ -663,11 +710,40 @@ pub struct ChangeRow {
     pub run_id: String,
     /// [`SCOPE_LASTING`] or [`SCOPE_TASK`]. Never served; it words the card.
     pub scope: String,
+    /// The one website of a secret that an assistant asked for ([`Self::is_chore`]).
+    pub website: String,
+    /// `me` or `everyone`, for such a secret.
+    pub for_whom: String,
+    /// The assistant that asked. Empty for every row that isn't a chore.
+    pub proposed_by: String,
+    /// The key type that the assistant proposed, as JSON. Never a value.
+    pub auth: String,
+}
+
+impl ChangeRow {
+    /// Something that a person's own assistant asked for (`chores.rs`).
+    pub fn is_chore(&self) -> bool {
+        !self.proposed_by.is_empty()
+    }
+
+    /// A chore that adds a rule to another agent of the person (`chores/allow.rs`).
+    pub fn is_allow_chore(&self) -> bool {
+        self.is_chore() && AGENT_CHANGES.contains(&self.change.as_str())
+    }
+
+    /// The host-written lines of the row's card.
+    pub(crate) fn card(&self) -> Value {
+        if self.is_chore() {
+            crate::chores::row_card(self)
+        } else {
+            card_for_scope(&self.change, &self.target, &self.scope)
+        }
+    }
 }
 
 const ROW_COLS: &str = "proposal_id, thread_id, agent_urn, change, target, reason, state, \
     requester_user_id, routed_to, session_id, decided_by, decision_reason, created_at, decided_at, \
-    source, run_id, scope";
+    source, run_id, scope, website, for_whom, proposed_by, auth";
 
 fn map_change_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChangeRow> {
     Ok(ChangeRow {
@@ -688,12 +764,18 @@ fn map_change_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChangeRow> {
         source: r.get(14)?,
         run_id: r.get(15)?,
         scope: r.get(16)?,
+        website: r.get(17)?,
+        for_whom: r.get(18)?,
+        proposed_by: r.get(19)?,
+        auth: r.get(20)?,
     })
 }
 
 /// Why a queued proposal could not be decided.
 #[derive(Debug, PartialEq, Eq)]
 pub enum QueueError {
+    /// The secret isn't saved as the request says. The row stays open.
+    NotReady(String),
     /// No such row, or not the caller's to see.
     NotFound,
     /// Already decided, or not routed to a person (the requester decided it themselves).
@@ -808,6 +890,9 @@ impl SqliteWorkflowStore {
         }
         if row.state != STATE_PENDING || row.routed_to == "self" {
             return Err(QueueError::Closed);
+        }
+        if approve && row.is_chore() {
+            crate::chores::check_admin(self, &row).map_err(QueueError::NotReady)?;
         }
         let now = crate::catalog::unix_timestamp();
         let user = crate::owner::resolved_owner(approver.user_id).to_string();
@@ -1040,6 +1125,17 @@ impl SqliteWorkflowStore {
         }
     }
 
+    /// Every chore of the run, oldest first.
+    pub(crate) fn chores_of_run(&self, run_id: &str) -> Result<Vec<ChangeRow>, OrchestratorError> {
+        let conn = self.proposals_conn()?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {ROW_COLS} FROM change_proposals
+             WHERE run_id = ?1 AND proposed_by != '' ORDER BY created_at, rowid"
+        ))?;
+        let rows = stmt.query_map(params![run_id], map_change_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// GN-R68: the hosts an org admin approved for the run, `(host, decided_by)`, sorted by host.
     pub fn task_hosts_for_run(
         &self,
@@ -1214,6 +1310,8 @@ pub struct Planned {
     pub scope: String,
     /// The `vam.change_proposal` card data.
     pub card: Value,
+    /// Set only for what a person's own assistant asks for (`chores.rs`).
+    pub chore: Option<crate::chores::Chore>,
 }
 
 /// Plain text: no control characters, and none that reorder, hide or break up what a person
@@ -1318,22 +1416,28 @@ fn task_session_ok(store: &SqliteWorkflowStore, session_id: &str, permissions_mo
     permissions_mode && store.session_origin(session_id).is_ok_and(|o| o != "app")
 }
 
-/// GN-R57: a host the session can already reach, or one a rule refuses, is not asked.
-fn check_reachability(
+/// Whether a session can reach a host now.
+pub(crate) enum Reach {
+    Yes,
+    /// Only the agent's own default refusal: one a task-only allow may widen.
+    MayAsk,
+    /// A rule refuses it, or an App's limit.
+    Refused,
+    Unknown,
+}
+
+pub(crate) fn reach(
     store: &SqliteWorkflowStore,
     session_id: &str,
     agent_urn: &str,
     host: &str,
-) -> Result<(), ToolFailure> {
+) -> Reach {
     use vam_network::EgressAuthorizer;
-    let unavailable = || ToolFailure::fault("propose_change is unavailable right now.");
-    let refused = || {
-        format!("propose_change: a rule refuses '{host}' for this agent, and a task-only allow cannot override it.")
+    let Ok(app_limit) = crate::brokers::app_limit_for_session(store, session_id) else {
+        return Reach::Unknown;
     };
-    let app_limit =
-        crate::brokers::app_limit_for_session(store, session_id).map_err(|_| unavailable())?;
     if app_limit.as_ref().is_some_and(|g| g.forbids_egress(host)) {
-        return Err(refused().into());
+        return Reach::Refused;
     }
     let authorizer = crate::brokers::SessionEgressAuthorizer::build(
         store,
@@ -1344,17 +1448,44 @@ fn check_reachability(
     )
     .with_app_limit(app_limit);
     match authorizer.authorize(host) {
-        vam_network::EgressAuthorization::Allow { .. } => Err(format!(
+        vam_network::EgressAuthorization::Allow { .. } => Reach::Yes,
+        vam_network::EgressAuthorization::Deny { rule, .. } => match rule.as_str() {
+            "agent rule internet:*" | "no egress rule matched" => Reach::MayAsk,
+            "egress policy unavailable" | "egress policy error" => Reach::Unknown,
+            _ => Reach::Refused,
+        },
+    }
+}
+
+/// GN-R57: a host the session can already reach, or one a rule refuses, is not asked.
+fn check_reachability(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    agent_urn: &str,
+    host: &str,
+) -> Result<(), ToolFailure> {
+    match reach(store, session_id, agent_urn, host) {
+        Reach::MayAsk => Ok(()),
+        Reach::Yes => Err(format!(
             "propose_change: this agent can already reach '{host}'; nothing to ask."
         )
         .into()),
-        vam_network::EgressAuthorization::Deny { rule, .. } => match rule.as_str() {
-            // Only the agent's own default refusal is one a task allow may widen.
-            "agent rule internet:*" | "no egress rule matched" => Ok(()),
-            "egress policy unavailable" | "egress policy error" => Err(unavailable()),
-            _ => Err(refused().into()),
-        },
+        Reach::Refused => Err(format!(
+            "propose_change: a rule refuses '{host}' for this agent, and a task-only allow cannot override it."
+        )
+        .into()),
+        Reach::Unknown => Err(ToolFailure::fault(
+            "propose_change is unavailable right now.",
+        )),
     }
+}
+
+/// The refusal of a run whose switch is off and whose agent has no rule for the tool.
+pub(crate) fn switch_is_off() -> String {
+    format!(
+        "propose_change is not enabled for this run (the harness switch {} is off).",
+        vam_spec::outbox::PROPOSE_CHANGE_SWITCH
+    )
 }
 
 /// Check one `propose_change` call. `Err` is the message the model sees; nothing is written.
@@ -1367,16 +1498,35 @@ pub fn plan(
     now: i64,
     permissions_mode: bool,
 ) -> Result<Checked, ToolFailure> {
-    if !run_has_propose_change(store, run_id)? {
-        return Err(format!(
-            "propose_change is not enabled for this run (the harness switch {} is off).",
-            vam_spec::outbox::PROPOSE_CHANGE_SWITCH
-        )
-        .into());
-    }
-    let mut planned = plan_args(&crate::playbook_activation::struct_to_json(args))?;
+    use crate::chores::Way;
+    let args = crate::playbook_activation::struct_to_json(args);
+    let switch_on = run_has_propose_change(store, run_id)?;
+    let way = crate::chores::way(store, session_id, run_id, &args, switch_on)?;
+    let mut planned = plan_args(&args)?;
     let (declared, agent_urn) = declared(store, session_id)?;
-    let task_host = planned.change == "ALLOW_HOST" && !declared.hosts.contains(&planned.target);
+    if let Way::Chore(asker) = &way {
+        let facts = run_facts(store, run_id);
+        let (planned, agent_urn, for_agent) = if args.get(AGENT_INPUT).is_some() {
+            let (planned, urn) =
+                crate::chores::allow::plan(store, session_id, asker, planned, &args)?;
+            (planned, urn.clone(), urn)
+        } else {
+            let planned =
+                crate::chores::plan(store, session_id, asker, planned, &args, &declared.bindings)?;
+            (planned, asker.agent_urn.clone(), String::new())
+        };
+        let (change, target) = (&planned.change, &planned.target);
+        store.check_proposal_limits(run_id, &facts, change, target, &for_agent, now)?;
+        return Ok(Checked {
+            planned,
+            facts,
+            agent_urn,
+        });
+    }
+    // With only the rule, a site is always for this task, also one that a skill declares.
+    let rule_only = matches!(way, Way::Today { rule_only: true });
+    let task_host =
+        planned.change == "ALLOW_HOST" && (rule_only || !declared.hosts.contains(&planned.target));
     if task_host {
         // An undeclared host: this task only (GN-R55..R57).
         check_task_host(&planned.target)?;
@@ -1396,7 +1546,7 @@ pub fn plan(
         check_declared(&planned.change, &planned.target, &declared)?;
     }
     let facts = run_facts(store, run_id);
-    store.check_proposal_limits(run_id, &facts, &planned.change, &planned.target, now)?;
+    store.check_proposal_limits(run_id, &facts, &planned.change, &planned.target, "", now)?;
     if task_host {
         store.check_host_ask_cap(&facts.requester, &agent_urn, now)?;
     }
@@ -1463,6 +1613,7 @@ pub(crate) fn plan_args(args: &Value) -> Result<Planned, String> {
         reason: reason.to_string(),
         scope: SCOPE_LASTING.to_string(),
         card,
+        chore: None,
     })
 }
 
@@ -1615,7 +1766,7 @@ mod tests {
             .unwrap();
         // The row's approval is still open (or not yet written): it blocks.
         assert!(store
-            .check_proposal_limits("run-2", &facts, &planned.change, &planned.target, 2)
+            .check_proposal_limits("run-2", &facts, &planned.change, &planned.target, "", 2)
             .is_err());
         // Its approval expired: the row is stale.
         store
@@ -1629,7 +1780,7 @@ mod tests {
             )
             .unwrap();
         store
-            .check_proposal_limits("run-2", &facts, &planned.change, &planned.target, 2)
+            .check_proposal_limits("run-2", &facts, &planned.change, &planned.target, "", 2)
             .expect("a stale row must not block");
     }
 
@@ -1654,6 +1805,10 @@ mod tests {
             source: "proposal".into(),
             run_id: String::new(),
             scope: SCOPE_LASTING.into(),
+            website: String::new(),
+            for_whom: String::new(),
+            proposed_by: String::new(),
+            auth: String::new(),
         };
         assert!(
             !may_decide(&store, &row, "u2", true),
@@ -1832,7 +1987,7 @@ mod tests {
         assert!(!store.session_has_task_allow("sess-1", "portal.vendor.com"));
         assert!(store.task_hosts_for_run("run-1").unwrap().is_empty());
         let err = store
-            .check_proposal_limits("run-2", &facts, "ALLOW_HOST", "portal.vendor.com", 10)
+            .check_proposal_limits("run-2", &facts, "ALLOW_HOST", "portal.vendor.com", "", 10)
             .unwrap_err();
         assert!(err.contains("refused"), "{err}");
     }

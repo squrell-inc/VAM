@@ -16,7 +16,7 @@ use crate::api::auth::AuthContext;
 use crate::api::error::ApiError;
 use crate::api::{ensure_ready, json_http_response, AppState};
 use crate::error::OrchestratorError;
-use crate::pins::{CreatePin, NewPin, PinRow, DEFAULT_SIZE, INBOX_SIZE, SIZES};
+use crate::pins::{CreatePin, NewPin, PinRow, Place, DEFAULT_SIZE, INBOX_SIZE};
 
 const SCOPE: &str = "runs:write";
 
@@ -44,7 +44,7 @@ pub(crate) fn missing() -> ApiError {
     OrchestratorError::NotFound("pin not found".into()).into()
 }
 
-fn bad(msg: &str) -> ApiError {
+pub(super) fn bad(msg: &str) -> ApiError {
     OrchestratorError::InvalidContract(msg.to_string()).into()
 }
 
@@ -57,7 +57,7 @@ pub(crate) fn typed(status: StatusCode, code: &str, message: &str) -> Response {
     )
 }
 
-fn parse_body(raw: &Bytes) -> Result<Value, ApiError> {
+pub(super) fn parse_body(raw: &Bytes) -> Result<Value, ApiError> {
     serde_json::from_slice(raw).map_err(|_| bad("the body must be JSON"))
 }
 
@@ -110,8 +110,13 @@ fn pin_json(state: &AppState, row: &PinRow) -> Value {
     let mut out = json!({
         "pinId": row.pin_id,
         "kind": row.kind,
-        "size": row.size,
+        "cols": row.size.cols(),
+        "rows": row.size.rows(),
+        "size": row.size.old_name(),
         "position": row.position,
+        "dashboardId": row.dashboard_id,
+        "sidebar": row.sidebar_position.is_some(),
+        "sidebarPosition": row.sidebar_position,
         "pinnedAt": row.pinned_at,
         "refresh": {
             "state": row.refresh_state,
@@ -198,26 +203,12 @@ async fn create_pin(
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, true)?;
     state.pdp.authorize(&auth, "CreatePin", SCOPE)?;
-    let req = crate::pins::parse_create(&parse_body(&raw)?).map_err(|m| bad(&m))?;
+    let body = parse_body(&raw)?;
+    let req = crate::pins::parse_create(&body).map_err(|m| bad(&m))?;
+    let place = crate::pins::parse_new_place(&body).map_err(|m| bad(&m))?;
     let user = auth.owner_user_id();
     let inserted = match &req {
-        CreatePin::Page { page_id, size } => {
-            let page = state
-                .store
-                .get_page(user, page_id)?
-                .ok_or_else(|| OrchestratorError::NotFound("page not found".into()))?;
-            let size = size
-                .as_deref()
-                .or(page.size.as_deref())
-                .unwrap_or(DEFAULT_SIZE);
-            state.store.insert_pin(&NewPin {
-                user_id: user,
-                kind: "page",
-                size,
-                page_id: Some(&page.page_id),
-                ..Default::default()
-            })
-        }
+        CreatePin::Page { page_id, size } => state.store.pin_page(user, page_id, &place, *size),
         CreatePin::ToolCard {
             run_id,
             call_id,
@@ -232,20 +223,22 @@ async fn create_pin(
             state.store.insert_pin(&NewPin {
                 user_id: user,
                 kind: "tool_card",
-                size: size.as_deref().unwrap_or(DEFAULT_SIZE),
+                size: size.unwrap_or(DEFAULT_SIZE),
                 run_id: Some(run_id),
                 call_id: Some(call_id),
                 tool: Some(&event.tool),
                 skill: Some(&event.skill),
                 args_json: args.as_deref(),
                 space_id: Some(&space).filter(|s| !s.is_empty()).map(|s| s.as_str()),
+                place,
                 ..Default::default()
             })
         }
         CreatePin::Inbox { size } => state.store.insert_pin(&NewPin {
             user_id: user,
             kind: "inbox",
-            size: size.as_deref().unwrap_or(INBOX_SIZE),
+            size: size.unwrap_or(INBOX_SIZE),
+            place,
             ..Default::default()
         }),
     };
@@ -272,14 +265,16 @@ async fn patch_pin(
     ensure_ready(&state, true)?;
     state.pdp.authorize(&auth, "UpdatePin", SCOPE)?;
     let body = parse_body(&raw)?;
-    let size = body
-        .get("size")
-        .and_then(Value::as_str)
-        .filter(|s| SIZES.contains(s))
-        .ok_or_else(|| bad("size must be s, m or l"))?;
+    let size = crate::pins::parse_size(&body).map_err(|m| bad(&m))?;
+    let place = crate::pins::parse_place(&body).map_err(|m| bad(&m))?;
+    if size.is_none() && place == Place::default() {
+        return Err(bad(
+            "cols and rows, size, dashboardId or sidebar is required",
+        ));
+    }
     let row = state
         .store
-        .set_pin_size(auth.owner_user_id(), &id, size)?
+        .change_pin(auth.owner_user_id(), &id, &place, size)?
         .ok_or_else(missing)?;
     Ok(json_http_response(
         StatusCode::OK,
@@ -295,23 +290,40 @@ async fn set_order(
     ensure_ready(&state, true)?;
     state.pdp.authorize(&auth, "OrderPins", SCOPE)?;
     let body = parse_body(&raw)?;
-    let ids: Vec<String> = body
-        .get("pinIds")
+    let ids = ids_of(&body, "pinIds")?;
+    let user = auth.owner_user_id();
+    let (saved, which) = match body.get("list") {
+        None => (
+            state.store.set_pin_order(user, &ids)?,
+            "every one of your pins",
+        ),
+        Some(list) if list == "sidebar" => (
+            state.store.set_sidebar_order(user, &ids)?,
+            "every pin in the sidebar",
+        ),
+        Some(_) => return Err(bad("list must be sidebar")),
+    };
+    Ok(order_answer(saved, "pinIds", which))
+}
+
+/// The list of ids that an order body holds under `key`.
+pub(super) fn ids_of(body: &Value, key: &str) -> Result<Vec<String>, ApiError> {
+    body.get(key)
         .and_then(Value::as_array)
-        .ok_or_else(|| bad("pinIds must be a list"))?
-        .iter()
-        .map(|v| v.as_str().map(str::to_string))
-        .collect::<Option<_>>()
-        .ok_or_else(|| bad("pinIds must be a list of strings"))?;
-    if state.store.set_pin_order(auth.owner_user_id(), &ids)? {
-        Ok(StatusCode::NO_CONTENT.into_response())
-    } else {
-        Ok(typed(
-            StatusCode::BAD_REQUEST,
-            "order_mismatch",
-            "pinIds must name every one of your pins exactly once",
-        ))
+        .and_then(|ids| ids.iter().map(|v| v.as_str().map(str::to_string)).collect())
+        .ok_or_else(|| bad(&format!("{key} must be a list of strings")))
+}
+
+/// 204, or 400 `order_mismatch` when the ids were not exactly those to order.
+pub(super) fn order_answer(saved: bool, key: &str, which: &str) -> Response {
+    if saved {
+        return StatusCode::NO_CONTENT.into_response();
     }
+    typed(
+        StatusCode::BAD_REQUEST,
+        "order_mismatch",
+        &format!("{key} must name {which} exactly once"),
+    )
 }
 
 async fn delete_pin(

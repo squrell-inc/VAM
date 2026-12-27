@@ -1,0 +1,44 @@
+id: a-tool-allowed-for-an-agent-is-saved-in-its-draft
+title: A tool that a person allows for their agent is saved in that agent's draft
+description: >
+  The assistant asks to allow a tool for the person's own agent. First the person refuses, and the draft is the same as before. In another chat the assistant asks again and the person approves. The draft then has one more rule, and its other rules are unchanged.
+tags: [chat, approval, permissions]
+needs: process
+given:
+  - { piece: org-publisher, as: owner }
+  - assistant-that-does-chores
+  - agent-of-its-person
+when:
+  - identity-request: { as: owner, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:assistant-that-does-chores}}" } }
+  - put-draft: { piece: agent-of-its-person, as: owner, status: 200 }
+  - chat: { text: "e2e-step:no Set up Invoices", agent: assistant-that-does-chores, as: owner }
+  - expect: { approval: pending, tool: propose_change }
+  - identity-request: { as: owner, credential: key, path: /v1/approvals, status: 200, remember: { field: approvals.0.claims.requestId.urn, as: card } }
+  - identity-request: { as: owner, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 200, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_SUBMITTED, response: { decision: deny } } }
+  - expect: { run: succeeded }
+  - identity-request: { as: owner, credential: key, path: "/v1/agents/{{urn:agent-of-its-person:owner}}/permissions", status: 200, contains: "builtin:run", lacks: "builtin:glob", fields: { tools.rules.1: { absent: true } } }
+  - chat: { text: "e2e-step:yes Set up Invoices", agent: assistant-that-does-chores, as: owner }
+  - expect: { approval: pending, tool: propose_change, fields: { approvalMessage: "Allow your agent Invoices to use the tool glob" } }
+  - identity-request: { as: owner, credential: key, path: /v1/approvals, status: 200, remember: { field: approvals.0.claims.requestId.urn, as: card } }
+  - identity-request: { as: owner, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 200, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_SUBMITTED, response: { decision: approve } } }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 0, thread: { role: tool, contains: "A person refused this change" } }
+  - expect: { of: 1, thread: { role: tool, contains: "Nothing works before that agent is released" } }
+  - identity-request: { as: owner, credential: key, path: "/v1/agents/{{urn:agent-of-its-person:owner}}/permissions", status: 200, fields: { tools.rules.0.target: "builtin:run", tools.rules.1.target: "builtin:glob", tools.rules.2: { absent: true }, internet.rules.0.target: "*.bank.example", internet.rules.1: { absent: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/chores.rs
+  - vam:crates/vam-orchestrator/src/chores/allow.rs
+  - vam:crates/vam-orchestrator/src/change_proposal.rs
+  - vam:crates/vam-orchestrator/src/catalog_publish.rs
+  - vam:crates/vam-orchestrator/src/permissions_view.rs
+mock:
+  - when: { step: no, toolName: propose_change }
+    reply: { text: Understood. }
+  - when: { step: no, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_TOOL, agent: Invoices, target: glob, reason: "To find your files" } } }
+  - when: { step: yes, toolName: propose_change }
+    reply: { text: Understood. }
+  - when: { step: yes, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_TOOL, agent: Invoices, target: "builtin:glob", reason: "To find your files" } } }
+status: active

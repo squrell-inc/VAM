@@ -1,0 +1,31 @@
+id: a-connector-file-with-a-wrong-key-type-is-refused-by-name
+title: A connector file with a wrong key type is refused, and the refusal names the part
+description: >
+  Six listings each have one mistake in how their connector gets its key: a key type that VAM does not know, a company that holds an API key, a person who holds an AWS key, a token address that is not public, a key type that also says where the key goes, and a company key for an MCP server. Each install is refused with the name of the wrong part, and nothing of it is installed. A listing without a mistake shows what it needs before the install.
+tags: [connectors, permissions]
+needs: process
+given:
+  - org-admin
+  - org-member
+  - marketplace-community-connectors
+when:
+  - marketplace-add: { piece: marketplace-community-connectors, as: org-admin }
+  - marketplace-refresh: { marketplace: marketplace-community-connectors, as: org-admin }
+  - marketplace-install: { marketplace: marketplace-community-connectors, listing: unknown-key-type, as: org-admin, refused: true, contains: "handshake" }
+  - marketplace-install: { marketplace: marketplace-community-connectors, listing: company-held-api-key, as: org-admin, refused: true, contains: "connection.holder" }
+  - marketplace-install: { marketplace: marketplace-community-connectors, listing: person-held-aws-key, as: org-admin, refused: true, contains: "connection.holder" }
+  - marketplace-install: { marketplace: marketplace-community-connectors, listing: private-token-address, as: org-admin, refused: true, contains: "provider.tokenUrl" }
+  - marketplace-install: { marketplace: marketplace-community-connectors, listing: key-type-with-inject, as: org-admin, refused: true, contains: "inject" }
+  - marketplace-install: { marketplace: marketplace-community-connectors, listing: company-key-for-an-mcp-server, as: org-admin, refused: true, contains: "`mcp`" }
+  - expect: { listings: { marketplace: marketplace-community-connectors, listing: bank-connector, as: org-admin, fields: { installed: null, summary.connectors.0.provider: client_credentials, summary.connectors.0.holder: org, summary.connectors.0.tokenUrl: "https://login.keybank.example/oauth/token" } } }
+then:
+  - expect: { listings: { marketplace: marketplace-community-connectors, listing: unknown-key-type, as: org-admin, fields: { installed: null } } }
+  - expect: { listings: { marketplace: marketplace-community-connectors, listing: company-held-api-key, as: org-admin, fields: { installed: null } } }
+  - expect: { listings: { marketplace: marketplace-community-connectors, listing: person-held-aws-key, as: org-admin, fields: { installed: null } } }
+  - expect: { listings: { marketplace: marketplace-community-connectors, listing: private-token-address, as: org-admin, fields: { installed: null } } }
+  - expect: { listings: { marketplace: marketplace-community-connectors, listing: key-type-with-inject, as: org-admin, fields: { installed: null } } }
+  - expect: { listings: { marketplace: marketplace-community-connectors, listing: company-key-for-an-mcp-server, as: org-admin, fields: { installed: null } } }
+guards:
+  - vam:crates/vam-spec/src/connector.rs
+  - vam:crates/vam-spec/src/connector_listing.rs
+status: active

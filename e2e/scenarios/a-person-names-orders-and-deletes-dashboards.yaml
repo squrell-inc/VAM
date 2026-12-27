@@ -1,0 +1,40 @@
+# Proves: AH-R405, AH-R407
+id: a-person-names-orders-and-deletes-dashboards
+title: A person names, orders and deletes dashboards
+description: >
+  The owner adds two dashboards, renames one, puts them in another order and deletes one. The list follows each step and never holds the main one. An order that misses one, a rename without a name and main in place of an id are refused.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-that-publishes-pages
+when:
+  - identity-request: { as: org-admin, credential: key, path: /v1/dashboards, status: 200, fields: { dashboards: [] } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/dashboards, status: 201, body: { name: Finance }, fields: { dashboardId: { matches: "^db_" }, name: Finance }, remember: { field: dashboardId, as: fin } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/dashboards, status: 201, body: { name: Sales }, fields: { dashboardId: { matches: "^db_" }, name: Sales }, remember: { field: dashboardId, as: sal } }
+then:
+  - identity-request: { as: org-admin, credential: key, path: /v1/dashboards, status: 200, fields: { dashboards.0.dashboardId: "{{fin}}", dashboards.0.name: Finance, dashboards.0.position: 0, dashboards.1.dashboardId: "{{sal}}", dashboards.2: { absent: true } } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/dashboards/{{fin}}", status: 200, body: { name: "  Money   in " }, fields: { dashboardId: "{{fin}}", name: "Money in" } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/dashboards/{{fin}}", status: 400, body: { title: Money } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/dashboards/order, status: 204, body: { dashboardIds: [ "{{sal}}", "{{fin}}" ] } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/dashboards/order, status: 400, contains: order_mismatch, body: { dashboardIds: [ "{{fin}}" ] } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/dashboards/order, status: 400, contains: order_mismatch, body: { dashboardIds: [ "{{fin}}", "{{sal}}", main ] } }
+  - identity-request: { as: org-admin, credential: key, path: /v1/dashboards, status: 200, fields: { dashboards.0.dashboardId: "{{sal}}", dashboards.1.dashboardId: "{{fin}}", dashboards.1.name: "Money in" } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: /v1/dashboards/main, status: 404, body: { name: Mine } }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: /v1/dashboards/main, status: 404 }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/dashboards/{{sal}}", status: 204 }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/dashboards/{{sal}}", status: 404 }
+  - identity-request: { as: org-admin, credential: key, path: /v1/dashboards, status: 200, fields: { dashboards.0.dashboardId: "{{fin}}", dashboards.1: { absent: true } } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run.
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/dashboards/{{fin}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/api/pins.rs
+  - vam:crates/vam-orchestrator/src/dashboards.rs
+  - vam:crates/vam-orchestrator/src/api/dashboards.rs
+mock:
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

@@ -242,12 +242,33 @@ The tool sends the connector's **placeholder** (`vamsec_<connector id>_<binding>
 | `value: access_token`, `inject: bearer` | the member's OAuth access token | as the whole `Authorization` value, bare or after `Bearer ` |
 | `value: api_key`, `inject: bearer` | the API key the member entered | as the whole `Authorization` value, bare or after `Bearer ` |
 | `value: api_key`, `inject: header` | the API key the member entered | as the whole value of the header the binding names (`headerName`), after the binding's `prefix` if it has one |
+| none (`provider.kind: basic`) | the user name and password the member entered | as the whole `Authorization` value, bare or after `Basic ` |
+| none (`client_credentials`, `google_service_account`) | a short-lived token that the node gets with the company's key | as the whole `Authorization` value, bare or after `Bearer ` |
+| none (`aws`) | a signature made with the company's key | alone as the whole `Authorization` value |
 
-With `inject: header` the connector file names the header (`headerName`, for example `X-Api-Key`) and may give a fixed `prefix` (`Token `). The tool writes `<prefix><placeholder>` (or just the placeholder) in that header, and the node sends `<prefix><key>`. The placeholder is refused anywhere else: in the URL, in the body, in any other header (`Authorization` included), or next to other text in the named header, with the words "only valid as the `<header>` value". The guest never picks the header: a request cannot move the key to another one.
+With `inject: header` the connector file names the header (`headerName`, for example `X-Api-Key`) and may give a fixed `prefix` (`Token `). The tool writes `<prefix><placeholder>` (or just the placeholder) in that header, and the node sends `<prefix><key>`. The placeholder is refused anywhere else: in the URL, in the body, in any other header, or next to other text in the named header, with the words "only valid as the `<header>` value". The guest never picks the header: a request cannot move the key to another one.
 
-A connector refuses these `headerName` values when it is checked (`vam connector validate`) and again at import: the headers the node's egress filter strips before a request leaves (`Host`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Trailers`, `Transfer-Encoding`, `Upgrade`, `Content-Length`, `X-Target-Url`, `Proxy-Authenticate`, `Proxy-Authorization`, `Proxy-Connection`, and every other `Proxy-*` name), `Cookie`, and `Authorization` (a key there is `inject: bearer`). Names are compared without regard to letter case. A key is never sent as a query parameter (`inject: query` is refused in a listing).
+A connector refuses these `headerName` values when it is checked (`vam connector validate`) and again at import: the headers the node's egress filter strips before a request leaves (`Host`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Trailers`, `Transfer-Encoding`, `Upgrade`, `Content-Length`, `X-Target-Url`, `Proxy-Authenticate`, `Proxy-Authorization`, `Proxy-Connection`, and every other `Proxy-*` name), and `Cookie`. `Authorization` is allowed, for a service that wants its own word there (`Token `) or none. Names are compared without regard to letter case. A key is never sent as a query parameter (`inject: query` is refused in a listing).
 
 An API key is entered by the member at Connect, stored on the node pinned to the connector's hosts, and used only for that member's own calls. Where the key goes is part of the connector's capability summary: an update that moves it (for example from `Authorization` to a named header) resets the admin's Enable, as a changed host does.
+
+**The key types of a connector.** `provider.kind` in the connector file says which key the service wants. A file never holds a key, a client id or an access key id.
+
+```json
+"provider": { "kind": "basic", "fields": [ { "name": "username", "label": "Email" }, { "name": "password", "label": "API token" } ] }
+"provider": { "kind": "client_credentials", "tokenUrl": "https://{subdomain}.bank.com/oauth/token", "scopes": ["read"] }
+"provider": { "kind": "google_service_account", "scopes": ["https://www.googleapis.com/auth/devstorage.read_only"] }
+"provider": { "kind": "aws", "region": "eu-west-1", "service": "dynamodb" }
+```
+
+| Kind | Who enters the key | `connection.holder` |
+|---|---|---|
+| `api_key`, `basic` | each member, their own | `user` |
+| `client_credentials`, `google_service_account`, `aws` | an org admin, one **company key** for everyone who may use the agent | `org` |
+
+A binding of the four kinds shown has only `name`, `placeholder` and `hosts`, because the kind decides where the key goes. The three company kinds work with `bindings`, not with `mcp`. `basic` works with both. For an `api_key` connector with an MCP server, `mcp.auth` names the header: `{ "headerName": "X-Api-Key", "prefix": "Token " }`, `prefix` optional; without it the key is a bearer. A listing with one of these parts needs `requiresNode` with a release that knows them.
+
+**Where a company key works.** Only in a released agent, or in an org admin's own draft, and not in shared Apps. The skill must be one that the agent was released with. A member who puts the skill in a draft agent of their own gets "uses a company key, which works only in released agents". So whoever releases an agent with such a skill decides who works through the company's account: see [Agent access](/orchestrator/agent-access/#company-keys).
 
 **A company host.** For a connector that asks the admin for a company address, the host in `egress[].host` may be written `{subdomain}.<suffix>`, where `<suffix>` is the connector's own. The node fills it with the address the admin entered when the session boots. A templated host with another suffix, or on a tool that names no connector, is dropped.
 

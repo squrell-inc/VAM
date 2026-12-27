@@ -3711,20 +3711,24 @@ impl SqliteWorkflowStore {
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
-        // `at` (unix seconds) is what the status route's `lastTool.at` reads (TB-R33); only these
-        // trajectory rows carry it, an older or other row reads null.
-        connection.execute(
-            "INSERT INTO workflow_outbox (run_id, event_type, payload, at) VALUES (?1, ?2, ?3, ?4)",
-            params![run_id, event_type, payload, unix_timestamp()],
-        )?;
-        let seq = connection.last_insert_rowid();
+        let seq = insert_outbox_row(&connection, run_id, event_type, payload)?;
+        self.publish_outbox_row(run_id, seq, event_type, payload);
+        Ok(())
+    }
 
+    /// Shows a stored outbox row to the open event streams. After a transaction: once it is
+    /// committed.
+    pub(crate) fn publish_outbox_row(
+        &self,
+        run_id: &str,
+        seq: i64,
+        event_type: &str,
+        payload: &str,
+    ) {
         if let Some(bus) = self.event_bus() {
             let cloud_event = crate::events::cloud_event_from_raw(run_id, seq, event_type, payload);
             bus.publish(cloud_event);
         }
-
-        Ok(())
     }
 
     pub fn read_outbox(&self, after_sequence: i64) -> Result<Vec<OutboxEvent>, OrchestratorError> {
@@ -5449,6 +5453,23 @@ pub(crate) fn increment_revision(
         [run_id],
     )?;
     Ok(())
+}
+
+/// Stores one trajectory row and gives its sequence number, for
+/// [`SqliteWorkflowStore::publish_outbox_row`].
+pub(crate) fn insert_outbox_row(
+    connection: &Connection,
+    run_id: &str,
+    event_type: &str,
+    payload: &str,
+) -> Result<i64, rusqlite::Error> {
+    // `at` (unix seconds) is what the status route's `lastTool.at` reads (TB-R33); only these
+    // trajectory rows carry it, an older or other row reads null.
+    connection.execute(
+        "INSERT INTO workflow_outbox (run_id, event_type, payload, at) VALUES (?1, ?2, ?3, ?4)",
+        params![run_id, event_type, payload, unix_timestamp()],
+    )?;
+    Ok(connection.last_insert_rowid())
 }
 
 pub(crate) fn append_outbox(

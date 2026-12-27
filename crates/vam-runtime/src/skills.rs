@@ -52,6 +52,8 @@ pub const ASK_PERSON_TOOL_NAME: &str = "ask_person";
 pub const BACKGROUND_START_TOOL_NAME: &str = "background_start";
 /// Name of the host tool that lists, reads and presses the apps of the workspace (UA-R18).
 pub const USE_APP_TOOL_NAME: &str = "use_app";
+/// Name of the host tool that pins and unpins the person's apps (CH-R500).
+pub const PIN_APP_TOOL_NAME: &str = "pin_app";
 /// Refusal of a press that does not fit in one message to the host (UA-R37).
 pub(crate) const USE_APP_TOO_LARGE: &str =
     "input_too_large: the values are too big for one call, send fewer rows; nothing was pressed";
@@ -640,7 +642,7 @@ pub fn page_publish_tool_spec() -> ToolSpec {
     ToolSpec {
         name: PAGE_PUBLISH_TOOL_NAME.to_string(),
         description: crate::tool_words::full(PAGE_PUBLISH_TOOL_NAME, &[], &[]),
-        input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"kind":{"type":"string","enum":["card","document","deck","app"]},"title":{"type":"string","minLength":1,"maxLength":120},"size":{"type":"string","enum":["s","m","l"]},"refresh":{"type":"string","maxLength":1000},"show":{"type":"boolean"}},"required":["path","kind","title"]}"#
+        input_schema_json: r#"{"type":"object","properties":{"path":{"type":"string"},"kind":{"type":"string","enum":["card","document","deck","app"]},"title":{"type":"string","minLength":1,"maxLength":120},"size":{"type":"string","enum":["1x1","2x1","2x2","4x2","4x3","s","m","l"]},"refresh":{"type":"string","maxLength":1000},"show":{"type":"boolean"}},"required":["path","kind","title"]}"#
             .to_string(),
         execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
             HostExecSpec {
@@ -819,6 +821,38 @@ pub fn use_app_tool_spec() -> ToolSpec {
         execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
             HostExecSpec {
                 adapter_id: USE_APP_TOOL_NAME.to_string(),
+                config: Default::default(),
+            },
+        )),
+        required_secrets: vec![],
+        side_effect: SideEffectClass::MutableLocal as i32,
+        output_schema_json: String::new(),
+        timeout: None,
+        ..Default::default()
+    }
+}
+
+/// Host-exec tool that changes where one of the person's apps is pinned (CH-R508). The host
+/// decides whether it is offered and checks every call.
+pub fn pin_app_tool_spec() -> ToolSpec {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "app": {"type": "string", "description": "The app's title, or its id."},
+            "action": {"type": "string", "enum": ["pin", "unpin"]},
+            "place": {"type": "string",
+                      "description": "`sidebar`, or a dashboard's name. The first dashboard is Main."}
+        },
+        "required": ["app", "action"],
+        "additionalProperties": false
+    });
+    ToolSpec {
+        name: PIN_APP_TOOL_NAME.to_string(),
+        description: "Pin one of the person's apps to their sidebar or to a dashboard, move it to another dashboard, or unpin it. Call it only when the person asks for it. It works at once and the person can undo it in the chat. `app` is the title or the id of an app in any of their workspaces. An app is on one dashboard at most, so another dashboard's name moves it. Without `place`, `pin` means the sidebar and `unpin` means everywhere. If more than one app has the name, ask the person which one.".to_string(),
+        input_schema_json: schema.to_string(),
+        execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
+            HostExecSpec {
+                adapter_id: PIN_APP_TOOL_NAME.to_string(),
                 config: Default::default(),
             },
         )),
@@ -1093,6 +1127,9 @@ pub fn boot_candidate_tools(
     tools.push(background_start_tool_spec());
     // Offered only when the host advertises it (a run in its owner's own workspace).
     tools.push(use_app_tool_spec());
+    // Offered only when the host advertises it (the person's own assistant, with a rule on
+    // `builtin:pin_app`).
+    tools.push(pin_app_tool_spec());
     // Offered only when the host advertises it (a rule of exactly `ask` on `builtin:ask_person`).
     tools.push(ask_person_tool_spec(&current_mentioned_people()));
     // Offered only when the host advertises them (a rule of exactly `ask` on
@@ -1786,6 +1823,33 @@ mod tests {
     }
 
     #[test]
+    fn pin_app_schema_and_description() {
+        use vam_spec::validation::Validate;
+        let spec = pin_app_tool_spec();
+        assert_eq!(spec.name, PIN_APP_TOOL_NAME);
+        assert!(spec.validate().is_ok());
+        assert!(spec.description.chars().count() <= 600);
+        for says in [
+            "to their sidebar or to a dashboard",
+            "only when the person asks for it",
+            "`pin` means the sidebar",
+            "`unpin` means everywhere",
+        ] {
+            assert!(spec.description.contains(says), "{says}");
+        }
+        let check = |args: serde_json::Value| {
+            vam_spec::call_check::check_args(&spec.name, &args, &spec.input_schema_json, false)
+        };
+        let ok = serde_json::json!({"app": "Sales", "action": "pin", "place": "sidebar"});
+        assert!(check(ok).is_ok());
+        assert!(check(serde_json::json!({"app": "Sales", "action": "unpin"})).is_ok());
+        assert!(check(serde_json::json!({"app": "Sales"})).is_err());
+        assert!(check(serde_json::json!({"app": "Sales", "action": "move"})).is_err());
+        let boot = boot_candidate_tools(&[], "", false);
+        assert!(boot.iter().any(|t| t.name == PIN_APP_TOOL_NAME));
+    }
+
+    #[test]
     fn use_app_schema_and_description() {
         use vam_spec::validation::Validate;
         // UA-R40, UA-R98: what the description says, within 1,000 characters. UA-R19, UA-R80: four
@@ -1983,7 +2047,7 @@ mod tests {
             "Save the file in one step and publish in the next.",
             "`path` is the HTML file of a document or deck (the images and fonts it names go along), a card's `page.blocks`, or an app's `page.json` (its page, handler and files go along).",
             "`title` is 1 to 120 characters",
-            "`size` (`s`, `m`, `l`) is for cards",
+            "`size` is columns by rows on the dashboard, for a card or an app",
             "`refresh` is a note, up to 1000 characters",
             "`show` (default true)",
             "The same path again adds a new version",
@@ -1992,7 +2056,7 @@ mod tests {
         }
         assert_eq!(
             spec.input_schema_json,
-            r#"{"type":"object","properties":{"path":{"type":"string"},"kind":{"type":"string","enum":["card","document","deck","app"]},"title":{"type":"string","minLength":1,"maxLength":120},"size":{"type":"string","enum":["s","m","l"]},"refresh":{"type":"string","maxLength":1000},"show":{"type":"boolean"}},"required":["path","kind","title"]}"#
+            r#"{"type":"object","properties":{"path":{"type":"string"},"kind":{"type":"string","enum":["card","document","deck","app"]},"title":{"type":"string","minLength":1,"maxLength":120},"size":{"type":"string","enum":["1x1","2x1","2x2","4x2","4x3","s","m","l"]},"refresh":{"type":"string","maxLength":1000},"show":{"type":"boolean"}},"required":["path","kind","title"]}"#
         );
     }
 

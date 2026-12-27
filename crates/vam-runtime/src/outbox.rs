@@ -13,9 +13,9 @@ use crate::call_failure::Answer;
 use prost_types::value::Kind;
 use prost_types::Struct;
 use vam_spec::outbox::{
-    is_outbox_tool, parks_for_answer, ASK_USER_TOOL, MAX_CARD_DATA_BYTES,
-    MAX_PROPOSAL_REASON_CHARS, MAX_TEXT_BYTES, POSTED, POST_MESSAGE_TOOL, PROPOSE_CHANGES,
-    PROPOSE_CHANGE_TOOL, SHOW_JIGS, SHOW_TOOL,
+    is_outbox_tool, parks_for_answer, AGENT_INPUT, ASK_USER_TOOL, CHORES_INPUT, CHORE_RULE_CHANGES,
+    MAX_CARD_DATA_BYTES, MAX_PROPOSAL_REASON_CHARS, MAX_TEXT_BYTES, ONLY_OWN_ASSISTANT, POSTED,
+    POST_MESSAGE_TOOL, PROPOSE_CHANGES, PROPOSE_CHANGE_TOOL, SECRET_INPUTS, SHOW_JIGS, SHOW_TOOL,
 };
 use vam_spec::v1::{ExecutionLease, OutboxKind, PostOutboxRequest, SignedEnvelope, ToolSpec};
 
@@ -111,31 +111,108 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 jig_schema_text("vam.question")
             ),
         ),
-        spec(
-            PROPOSE_CHANGE_TOOL,
-            format!(
-                "Propose one change that would let you finish, and wait for a person to decide. \
-                 `change` is one of {}; `target` is the connector id, secret binding, tool or \
-                 host the change is about; `reason` is at most {MAX_PROPOSAL_REASON_CHARS} \
-                 characters of plain text that the person sees labelled as your words. Nothing \
-                 changes unless a person approves, and the answer says what happened. Propose \
-                 only what a refusal told you is missing, once per target.",
-                PROPOSE_CHANGES.join(", ")
-            ),
-            &format!(
-                r#"{{"type":"object","properties":{{"change":{{"type":"string","enum":[{}]}},"target":{{"type":"string"}},"reason":{{"type":"string"}}}},"required":["change","target"]}}"#,
-                PROPOSE_CHANGES
-                    .iter()
-                    .map(|c| format!("\"{c}\""))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            ),
-        ),
+        propose_change_spec(current_chores()),
     ]
 }
 
+/// Whether this task may ask for a secret or an account (CH-R100). The host writes it and checks
+/// every call again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Chores {
+    pub offered: bool,
+    /// `human.proposeChange` is on too, so every change may be named.
+    pub switch_on: bool,
+}
+
+static CHORES: std::sync::RwLock<Chores> = std::sync::RwLock::new(Chores {
+    offered: false,
+    switch_on: false,
+});
+
+/// Reads the host's input. Anything but `"true"` is no.
+pub fn chores_from_inputs(inputs: Option<&Struct>, switch_on: bool) -> Chores {
+    let offered = inputs.and_then(|s| string_arg(s, CHORES_INPUT)).as_deref() == Some("true");
+    Chores { offered, switch_on }
+}
+
+/// Remember for the task's tool schema and argument check.
+pub fn set_chores(chores: Chores) {
+    if let Ok(mut slot) = CHORES.write() {
+        *slot = chores;
+    }
+}
+
+fn current_chores() -> Chores {
+    CHORES.read().map(|c| *c).unwrap_or_default()
+}
+
+fn quoted(names: &[&str]) -> String {
+    names
+        .iter()
+        .map(|c| format!("\"{c}\""))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn propose_change_spec(chores: Chores) -> ToolSpec {
+    if chores.offered {
+        return chores_spec(chores.switch_on);
+    }
+    spec(
+        PROPOSE_CHANGE_TOOL,
+        format!(
+            "Propose one change that would let you finish, and wait for a person to decide. \
+             `change` is one of {}; `target` is the connector id, secret binding, tool or \
+             host the change is about; `reason` is at most {MAX_PROPOSAL_REASON_CHARS} \
+             characters of plain text that the person sees labelled as your words. Nothing \
+             changes unless a person approves, and the answer says what happened. Propose \
+             only what a refusal told you is missing, once per target.",
+            PROPOSE_CHANGES.join(", ")
+        ),
+        &format!(
+            r#"{{"type":"object","properties":{{"change":{{"type":"string","enum":[{}]}},"target":{{"type":"string"}},"reason":{{"type":"string"}}}},"required":["change","target"]}}"#,
+            PROPOSE_CHANGES
+                .iter()
+                .map(|c| format!("\"{c}\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    )
+}
+
+/// The tool of a person's own assistant: it may fill in the form of a secret.
+fn chores_spec(switch_on: bool) -> ToolSpec {
+    let changes = if switch_on {
+        PROPOSE_CHANGES
+    } else {
+        CHORE_RULE_CHANGES
+    };
+    spec(
+        PROPOSE_CHANGE_TOOL,
+        format!(
+            "Ask the person for one thing you need, and wait until they have done it. `change` is \
+             one of {}. SET_SECRET asks for a secret: `target` is a new short name such as \
+             bank/api, `website` the one website it is for, such as api.bank.com, `forWhom` is \
+             \"me\" (the person, the default) or \"everyone\" (their company), and `auth` says how \
+             the website takes the key, when you know it. Never put a key in this call: the person \
+             types it on the card. CONNECT_CONNECTOR asks for an account: `target` is the \
+             connector's id. ALLOW_HOST asks to reach a website: `target` is its name. For \
+             another agent of the person, ALLOW_HOST and ALLOW_TOOL take `agent`, its name or id: \
+             `target` is then the website or the tool that this agent may use after its next \
+             release. `reason` is at most {MAX_PROPOSAL_REASON_CHARS} characters of plain \
+             text that the person sees labelled as your words. The answer says what happened, and \
+             for a secret which header line to write.",
+            changes.join(", ")
+        ),
+        &format!(
+            r#"{{"type":"object","properties":{{"change":{{"type":"string","enum":[{}]}},"target":{{"type":"string"}},"reason":{{"type":"string"}},"website":{{"type":"string"}},"forWhom":{{"type":"string","enum":["me","everyone"]}},"auth":{{"type":"object","description":"{{type: bearer}}, {{type: header, headerName, prefix}} or {{type: basic, username}}"}},"agent":{{"type":"string","description":"only with ALLOW_HOST or ALLOW_TOOL: another agent of the person, by name or id"}}}},"required":["change","target"]}}"#,
+            quoted(changes)
+        ),
+    )
+}
+
 /// The advertised allowlist for a run: `show` stays only with `human.jig` on, and
-/// `propose_change` only with `human.proposeChange` on, `note_gap` only with `tools.noteGap` on,
+/// `propose_change` only with `human.proposeChange` on or for chores, `note_gap` only with `tools.noteGap` on,
 /// and `choose_route` only with `loop.triage` on.
 pub fn allowed_for(
     allowed: Vec<String>,
@@ -172,11 +249,43 @@ pub fn validate_args(
     tool: &str,
     args: &serde_json::Value,
 ) -> Result<(), vam_spec::call_check::CallError> {
+    check_args(tool, args, current_chores())
+}
+
+fn check_args(
+    tool: &str,
+    args: &serde_json::Value,
+    chores: Chores,
+) -> Result<(), vam_spec::call_check::CallError> {
     let Some(map) = args.as_object() else {
         return Ok(());
     };
+    if tool == PROPOSE_CHANGE_TOOL && !chores.offered {
+        if let Some(input) = map
+            .keys()
+            .find(|k| SECRET_INPUTS.contains(&k.as_str()) || *k == AGENT_INPUT)
+        {
+            return Err(custom(
+                tool,
+                input,
+                "only change and target and reason",
+                "an unexpected field",
+                ONLY_OWN_ASSISTANT,
+            ));
+        }
+    }
     let allowed: &[&str] = if tool == SHOW_TOOL || tool == ASK_USER_TOOL {
         &["jig", "data"]
+    } else if tool == PROPOSE_CHANGE_TOOL && chores.offered {
+        &[
+            "change",
+            "target",
+            "reason",
+            "website",
+            "forWhom",
+            "auth",
+            AGENT_INPUT,
+        ]
     } else if tool == PROPOSE_CHANGE_TOOL {
         &["change", "target", "reason"]
     } else {
@@ -655,5 +764,80 @@ mod tests {
             &json!({"change": "ALLOW_HOST", "target": ""})
         )
         .is_err());
+    }
+
+    /// CH-R100, CH-R102: the host's input opens the new inputs, and nothing else does.
+    #[test]
+    fn the_new_inputs_are_offered_only_for_chores() {
+        let input = |value: &str| {
+            let mut s = Struct::default();
+            s.fields.insert(
+                CHORES_INPUT.to_string(),
+                prost_types::Value {
+                    kind: Some(Kind::StringValue(value.to_string())),
+                },
+            );
+            s
+        };
+        assert!(!chores_from_inputs(None, true).offered);
+        assert!(!chores_from_inputs(Some(&input("yes")), true).offered);
+        let chores = chores_from_inputs(Some(&input("true")), false);
+        assert!(chores.offered && !chores.switch_on);
+
+        let schema = |chores| -> serde_json::Value {
+            serde_json::from_str(&propose_change_spec(chores).input_schema_json).unwrap()
+        };
+        let today = schema(Chores::default());
+        assert_eq!(today["properties"].as_object().unwrap().len(), 3);
+        assert_eq!(
+            today["properties"]["change"]["enum"],
+            json!(PROPOSE_CHANGES)
+        );
+        let own = schema(chores);
+        assert_eq!(own["properties"].as_object().unwrap().len(), 7);
+        assert_eq!(
+            own["properties"]["change"]["enum"],
+            json!(CHORE_RULE_CHANGES)
+        );
+        let both = schema(Chores {
+            switch_on: true,
+            ..chores
+        });
+        assert_eq!(both["properties"]["change"]["enum"], json!(PROPOSE_CHANGES));
+
+        let call = json!({"change": "SET_SECRET", "target": "bank/api", "website": "api.bank.example", "forWhom": "me", "auth": {"type": "bearer"}});
+        assert!(check_args(PROPOSE_CHANGE_TOOL, &call, chores).is_ok());
+        let refused = check_args(PROPOSE_CHANGE_TOOL, &call, Chores::default()).unwrap_err();
+        assert!(format!("{refused:?}").contains(ONLY_OWN_ASSISTANT));
+        let odd = json!({"change": "SET_SECRET", "target": "bank/api", "other": "x"});
+        assert!(check_args(PROPOSE_CHANGE_TOOL, &odd, chores).is_err());
+    }
+
+    /// CH-R400: `agent` comes and goes with the other inputs of chores.
+    #[test]
+    fn the_agent_input_is_offered_only_for_chores() {
+        let chores = |switch_on| Chores {
+            offered: true,
+            switch_on,
+        };
+        let schema = |chores| -> serde_json::Value {
+            serde_json::from_str(&propose_change_spec(chores).input_schema_json).unwrap()
+        };
+        assert!(schema(Chores::default())["properties"]
+            .get("agent")
+            .is_none());
+        for switch_on in [false, true] {
+            let schema = schema(chores(switch_on));
+            assert_eq!(schema["properties"]["agent"]["type"], "string");
+            assert_eq!(schema["required"], json!(["change", "target"]));
+            let changes = schema["properties"]["change"]["enum"].to_string();
+            for change in ["ALLOW_HOST", "ALLOW_TOOL"] {
+                assert!(changes.contains(change), "{changes}");
+                let call = json!({"change": change, "target": "x", "agent": "Invoices"});
+                assert!(check_args(PROPOSE_CHANGE_TOOL, &call, chores(switch_on)).is_ok());
+                let refused = check_args(PROPOSE_CHANGE_TOOL, &call, Chores::default());
+                assert!(format!("{refused:?}").contains(ONLY_OWN_ASSISTANT));
+            }
+        }
     }
 }

@@ -436,7 +436,7 @@ fn compute_args_digest(args: Option<&Struct>) -> String {
     format!("{:x}", Sha256::digest(json.as_bytes()))
 }
 
-fn collect_secret_values(
+pub(crate) fn collect_secret_values(
     vault: Option<&SecretsVault>,
     caller_user_id: &str,
     requirements: &[vam_spec::v1::SecretRequirement],
@@ -446,15 +446,7 @@ fn collect_secret_values(
     };
     requirements
         .iter()
-        .filter_map(|req| {
-            if caller_user_id.is_empty() {
-                vault.decrypt_secret(&req.name).ok()
-            } else {
-                vault
-                    .decrypt_secret_for_caller(caller_user_id, &req.name)
-                    .ok()
-            }
-        })
+        .flat_map(|req| vault.hidden_texts_for_caller(caller_user_id, &req.name))
         .map(|s| s.expose_secret().to_string())
         .collect()
 }
@@ -1271,6 +1263,30 @@ impl SessionSecurityContext {
                 extra_artifacts: Vec::new(),
                 error: None,
             };
+        } else if adapter_id == crate::pin_app::TOOL && tool_name != crate::pin_app::TOOL {
+            // The adapter is reserved to the tool that the agent's rule names.
+            return tool_error_response("this tool may not use the pin_app adapter");
+        } else if tool_name == crate::pin_app::TOOL {
+            // Who may call is checked again here. The run is the session's own, whatever the
+            // lease says.
+            let outcome = crate::pin_app::run(store, &self.session_id, &request.call_id, &args);
+            crate::trajectory::emit_guest_tool_outcome(
+                store,
+                &run_id,
+                &serde_json::json!({
+                    "tool_name": tool_name,
+                    "exit_code": i32::from(outcome.is_err()),
+                    "host": true,
+                }),
+                outcome.is_err(),
+            );
+            match outcome {
+                Ok(text) => HostToolOutput {
+                    text,
+                    artifact: None,
+                },
+                Err(refusal) => return tool_error_response(refusal),
+            }
         } else if adapter_id == crate::ask_person::TOOL || tool_name == crate::ask_person::TOOL {
             // Reached only after the asker allowed the exact text on the card. Run, asker and
             // recipient checks come from the leased run and the host's rows, never from the
@@ -1609,10 +1625,11 @@ impl SessionSecurityContext {
             if let Ok(Some(approval)) = store.get_hsp_broker_approval(&broker_id) {
                 for binding in &approval.manifest.secret_bindings {
                     if let Some(vault) = vault {
-                        if let Ok(value) =
-                            vault.decrypt_secret_for_caller(caller_user_id, &binding.vault_key)
-                        {
-                            secret_values.push(value.expose_secret().to_string());
+                        let texts =
+                            vault.hidden_texts_for_caller(caller_user_id, &binding.vault_key);
+                        if !texts.is_empty() {
+                            let texts = texts.iter().map(|text| text.expose_secret().to_string());
+                            secret_values.extend(texts);
                             emit(&binding.vault_key, &broker_id);
                         }
                     }
@@ -3253,6 +3270,7 @@ fn mcp_connection_secret_values(
             {
                 let value = value.expose_secret().to_string();
                 if !values.contains(&value) {
+                    values.extend(basic_password(&value));
                     values.push(value);
                 }
             }
@@ -4169,6 +4187,19 @@ fn exchange_and_store_mcp_tokens(
     Ok(())
 }
 
+/// The password in a `Basic` header: a server may repeat it by itself, not as it was sent. One of
+/// under four characters is left out, because it would remove parts of ordinary words.
+fn basic_password(header_value: &str) -> Option<String> {
+    use base64::Engine as _;
+    let sent = header_value.strip_prefix("Basic ")?;
+    let pair = base64::engine::general_purpose::STANDARD
+        .decode(sent)
+        .ok()?;
+    let pair = String::from_utf8(pair).ok()?;
+    let (_, password) = pair.split_once(':')?;
+    Some(password.to_string()).filter(|password| password.chars().count() >= 4)
+}
+
 fn mcp_header_secret_values(
     headers: &[(String, secrecy::SecretString)],
     oauth: bool,
@@ -4177,6 +4208,7 @@ fn mcp_header_secret_values(
     for (name, value) in headers {
         let header_value = value.expose_secret();
         values.push(header_value.to_string());
+        values.extend(basic_password(header_value));
         if oauth
             && name.eq_ignore_ascii_case("Authorization")
             && header_value
@@ -5763,6 +5795,24 @@ permit (
                 ),
                 artifact: None,
             })
+        }
+    }
+
+    /// A user name and password for an MCP server (KT-R406) go as one Base64 text.
+    #[test]
+    fn a_repeated_password_of_an_mcp_server_is_removed() {
+        // "ada:hunter2 pass"
+        let sent = "Basic YWRhOmh1bnRlcjIgcGFzcw==";
+        let headers = [("Authorization".to_string(), sent.to_string().into())];
+        let secrets = mcp_header_secret_values(&headers, false);
+        let text = redact_secrets(format!("ada, hunter2 pass, {sent}"), &secrets);
+        assert!(text.starts_with("ada, ***"), "{text}");
+        assert!(
+            !text.contains("hunter2") && !text.contains("YWRh"),
+            "{text}"
+        );
+        for other in ["Bearer abc", "Basic %%", "Basic YWRh", "Basic YWRhOmFiYw=="] {
+            assert_eq!(basic_password(other), None);
         }
     }
 

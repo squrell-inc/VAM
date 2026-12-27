@@ -1,4 +1,5 @@
 use super::*;
+use vam_spec::connection_envelope::HeaderInject;
 use vam_spec::connector_kit::TestCase;
 
 const PH: &str = "vamsec_notesdesk_api";
@@ -19,13 +20,13 @@ fn binding(name: &str, placeholder: &str) -> BindingSpec {
         name: name.into(),
         placeholder: placeholder.into(),
         hosts: vec![HOST.into()],
-        header: None,
+        place: KeyPlace::Bearer,
     }
 }
 
 fn header_binding(name: &str, prefix: &str) -> BindingSpec {
     BindingSpec {
-        header: Some(HeaderInject {
+        place: KeyPlace::Header(HeaderInject {
             name: name.into(),
             prefix: prefix.into(),
         }),
@@ -1201,4 +1202,68 @@ fn a_header_binding_refuses_the_placeholder_anywhere_but_its_header() {
         ),
         word,
     );
+}
+
+/// KT-R402: a listing of each new kind runs by the node's place rules, with no key.
+#[test]
+fn the_kit_tests_the_new_kinds() {
+    let routes = r#"[{"method":"GET","prefix":"/v1/notes","status":200,"body":{"ok":true}}]"#;
+    for (provider, word) in [
+        (
+            json!({ "kind": "basic", "fields": [
+                { "name": "username", "label": "Email" }, { "name": "password", "label": "Token" },
+            ] }),
+            "Basic ",
+        ),
+        (
+            json!({ "kind": "client_credentials", "tokenUrl": "https://auth.notesdesk.example/t" }),
+            "Bearer ",
+        ),
+        (
+            json!({ "kind": "google_service_account", "scopes": ["https://scope.example/a"] }),
+            "Bearer ",
+        ),
+        (
+            json!({ "kind": "aws", "region": "eu-west-1", "service": "s3" }),
+            "",
+        ),
+    ] {
+        let holder = if provider["kind"] == "basic" {
+            "user"
+        } else {
+            "org"
+        };
+        let connector = json!({
+            "urn": URN, "version": "1.0.0", "displayName": "Notesdesk", "publisher": "Community",
+            "description": "Notes.", "icon": "notes", "provider": provider,
+            "connection": { "holder": holder, "multiAccount": false, "label": "account" },
+            "bindings": [{ "name": "api", "placeholder": PH, "hosts": [HOST] }],
+        });
+        let listing = Listing {
+            connector: vam_spec::connector::parse_connector(&connector.to_string()).unwrap(),
+            skills: Vec::new(),
+        };
+        let world = World::new(&listing, &file(routes), None).unwrap();
+        let stub = |headers: &[(&str, &str)]| {
+            let stub = stub_for(
+                world.bindings.clone(),
+                vec![read_shape()],
+                Some(URN),
+                file(routes),
+            );
+            let url = format!("https://{HOST}/v1/notes");
+            stub.handle(&request("GET", &url, headers, b"")).status
+        };
+        let sent = format!("{word}{PH}");
+        assert_eq!(stub(&[("Authorization", &sent)]), 200, "{provider}");
+        assert_eq!(stub(&[("Authorization", PH)]), 200, "{provider}");
+        for wrong in [
+            vec![("Authorization", format!("Other {PH}"))],
+            vec![("X-Api-Key", PH.to_string())],
+            vec![("Authorization", sent.clone()), ("authorization", sent)],
+        ] {
+            let wrong: Vec<_> = wrong.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            assert_eq!(stub(&wrong), 502, "{provider}: {wrong:?}");
+        }
+    }
 }

@@ -1,0 +1,11 @@
+piece: mock-token-service
+kind: mock-provider
+# Runner-hosted loopback stand-ins for three token addresses: `login.keybank.example` (a client id and
+# secret), Google's `oauth2.googleapis.com`, and `tokens.elsewhere.example`, which a key file names and
+# VAM must not use. The path in `mock-requests` begins with the host. It logs `grant=`, `login=` (`header`
+# or `form`), `client=`, `scope=` and `secret=<alias>` or `secret=unknown`; for Google `signed-by=<alias>`
+# or `signed-by=nobody`, `iss=` and `claims=right`; never a value. A right request gets a new token, which
+# `mock-key-service` then logs as `token-1`, `token-2` and so on. Any other gets an error that repeats the
+# request. `mock-provider: { hold: true }` holds every answer. `secret-absent: { secret: mock-token-service }`
+# looks for every token it gave.
+provider: token-service

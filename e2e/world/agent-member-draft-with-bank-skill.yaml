@@ -1,0 +1,22 @@
+piece: agent-member-draft-with-bank-skill
+kind: agent
+# Not written at `given` and never released: a `put-draft` step saves it as an identity's draft. It pins
+# the skill of the installed listing `bank-connector`, whose connector uses a company key.
+deferred: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/{{ns}}/{{name}}" }
+    displayName: Member draft agent with the bank skill
+    description: Member draft agent that would read the balance with the company's key
+    role: Tester
+    systemInstructions: Use the balance tool when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    skillRefs:
+      - resourceId: { urn: "urn:vam:skill:connectors.community.example/community/bank-balance" }
+        version: { major: 1, minor: 0, patch: 0 }
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:load_skill", decision: allow }
+          - { target: "skill:bank-balance/*", decision: allow }

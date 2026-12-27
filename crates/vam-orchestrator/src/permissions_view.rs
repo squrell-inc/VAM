@@ -679,24 +679,107 @@ fn load_agent(
         }
         None => {
             let spec = load_agent_draft(store, urn, caller, include_foreign)?;
-            let draft = Version {
-                major: 1,
-                minor: 0,
-                patch: 0,
-                prerelease: "draft".to_string(),
-                build: String::new(),
-            };
-            let (resolve_owner, mode) =
-                run_resolve_context(store, &run_spec_for(urn, &draft), caller);
-            Ok(LoadedAgent {
-                spec,
-                version_label: "draft".into(),
-                origin: "agent draft".into(),
-                resolve_owner,
-                mode,
-                is_draft: true,
-            })
+            Ok(draft_of(store, caller, urn, spec))
         }
+    }
+}
+
+fn draft_of(store: &SqliteWorkflowStore, caller: &str, urn: &str, spec: AgentSpec) -> LoadedAgent {
+    let draft = Version {
+        major: 1,
+        minor: 0,
+        patch: 0,
+        prerelease: "draft".to_string(),
+        build: String::new(),
+    };
+    let (resolve_owner, mode) = run_resolve_context(store, &run_spec_for(urn, &draft), caller);
+    LoadedAgent {
+        spec,
+        version_label: "draft".into(),
+        origin: "agent draft".into(),
+        resolve_owner,
+        mode,
+        is_draft: true,
+    }
+}
+
+/// The tools of an agent's draft as its owner sees them, to ask what a rule would change.
+pub(crate) struct DraftTools {
+    loaded: LoadedAgent,
+    prepared: Vec<PreparedTool>,
+}
+
+/// What decides one tool.
+pub(crate) struct ToolStand {
+    pub effect: ToolEffect,
+    /// The rule of the agent itself that matches the tool, also when another scope decides.
+    pub agent_rule: String,
+}
+
+/// The tools of `spec`, a draft of `owner` with permissions.
+pub(crate) fn draft_tools(
+    store: &SqliteWorkflowStore,
+    owner: &str,
+    urn: &str,
+    spec: &AgentSpec,
+) -> Result<DraftTools, OrchestratorError> {
+    let loaded = draft_of(store, owner, urn, spec.clone());
+    let prepared = visible_tools(store, &loaded, owner, false)?;
+    Ok(DraftTools { loaded, prepared })
+}
+
+impl DraftTools {
+    fn rows(
+        &self,
+        permissions: &AgentPermissions,
+    ) -> Vec<crate::session_targets::SessionToolTarget> {
+        let provenance = provenance_for(&self.loaded, &self.loaded.resolve_owner);
+        targets_for_agent(
+            Some(permissions),
+            &provenance,
+            &catalog_of(&self.prepared),
+            &prepared_mcp(&self.prepared),
+        )
+        .0
+    }
+
+    /// Each tool's name and its full name (`builtin:run`).
+    pub(crate) fn names(&self) -> Vec<(String, String)> {
+        self.rows(&permissions_of(&self.loaded.spec))
+            .into_iter()
+            .map(|row| (row.tool_name, row.target))
+            .collect()
+    }
+
+    /// What decides the tool with this full name under `permissions`. `None`: no such tool.
+    pub(crate) fn stand(
+        &self,
+        permissions: &AgentPermissions,
+        full_name: &str,
+    ) -> Result<Option<ToolStand>, OrchestratorError> {
+        let rows = self.rows(permissions);
+        let Some(row) = rows.iter().find(|row| row.target == full_name) else {
+            return Ok(None);
+        };
+        let invalid = |err: String| OrchestratorError::InvalidContract(err);
+        let target = Target::parse(&row.target).map_err(|err| invalid(err.to_string()))?;
+        let source_rule = source_rule_for(row, &source_of(&self.prepared, &row.tool_name));
+        let query = ToolQuery {
+            name: &row.tool_name,
+            target: &target,
+            side_effect: side_effect_class(row.side_effect),
+            source: source_rule.as_ref(),
+            org: None,
+        };
+        let origin = &self.loaded.origin;
+        let scoped =
+            resolve_tool(permissions, origin, query).map_err(|err| invalid(err.to_string()))?;
+        let explained =
+            explain_tool(permissions, origin, query).map_err(|err| invalid(err.to_string()))?;
+        Ok(Some(ToolStand {
+            effect: explained.effect,
+            agent_rule: scoped.agent.rule,
+        }))
     }
 }
 

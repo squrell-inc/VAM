@@ -1881,6 +1881,17 @@ impl SqliteWorkflowStore {
             .map(|(bytes, pin, _, _)| (bytes, pin))
     }
 
+    /// The stored spec of one agent version, its owner and its channel, without any rule about who
+    /// may see it.
+    pub(crate) fn agent_row_at_version(
+        &self,
+        urn: &str,
+        version: &vam_spec::v1::Version,
+    ) -> Result<(Vec<u8>, String, String), OrchestratorError> {
+        self.query_spec_at_version_with_owner("agents", urn, version)
+            .map(|(bytes, _, owner, channel)| (bytes, owner, channel))
+    }
+
     fn query_spec_at_version_with_owner(
         &self,
         table: &str,

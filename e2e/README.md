@@ -748,6 +748,23 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
 - A `secret` piece with an `egress:` block (`egress-token`) is an egress secret instead: it takes
   `bindingId` (fixed, not run-unique, because the guest's placeholder is `vamsec_` plus the id
   with `/` and `-` as `_` and a mock script must write it) and `allowedDestinations`.
+- A `secret` piece may carry `auth` (`{ type: bearer }`, `{ type: header, headerName, prefix }` or
+  `{ type: basic, username }`), its key type; the pieces `typed-key-*` do. For `basic`, `secret-absent` also looks for the
+  base64 text of `username:value`. With `deferred: true` the piece only makes a value, and an `identity-request`
+  body writes it as `{{value:<alias>}}` (another save of the same secret).
+- `mock-provider` with `provider: key-service` (`mock-key-service`) stands in for `api.keybank.example`: it takes a key
+  in any header, logs only the header and the form it saw (`authorization=bearer:<alias>`), never a value, and
+  repeats the request's headers in its answer, compressed for `Accept-Encoding: deflate` and in part for
+  `Range: bytes=a-b`. The tool `keybank_call` unpacks an answer, and joins the parts with `parts: 8`.
+- `mock-provider` with `provider: aws-service` (`mock-aws-service`) stands in for AWS at `shelf.objects.example`: it works
+  each signature out again with its own code (`src/aws_service.rs`), logs `signed-by=<alias>` or `signed-by=nobody`, and
+  answers a wrong one with a 403 that repeats it. `secret-absent` with the piece's name looks for every signature it got.
+- `mock-provider` with `provider: token-service` (`mock-token-service`) stands in for three token addresses:
+  `login.keybank.example`, `oauth2.googleapis.com` and `tokens.elsewhere.example` (the `token_uri` of a key file, which
+  VAM must not use). It checks the client secret, or the signature and claims, with its own code (`src/token_service.rs`),
+  logs at `/<host>/token` how VAM signed in and with which piece, never a value, and gives a new token that
+  `mock-key-service` logs as `token-1`, `token-2` and so on. `hold` holds its answers. A `secret` piece with
+  `auth: { type: google_service_account }` (`google-key-file`) gets a key file with a new RSA key at each run.
 - The fake origin `oversize.e2e.test` and the `egress_probe` adapter exist only in a `process-guest`
   `vamd` started with `VAMD_E2E_MOCK_SCRIPTS`: a default `vamd` does not compile them in
   (`scripts/e2e/check-vamd-build.sh` checks for `oversize.e2e.test`). The origin echoes the
@@ -1268,7 +1285,16 @@ host; the listener names the host in the log. One declared piece per scenario.
   the provider replace its key (the old one is `bearer=stale` from then on) and types the new one. The connection is removed
   at cleanup with `DELETE /v1/connectors/{id}/connection`. A key is entered by the member only; no scenario types one as an admin.
 - `api-call.absent` takes the alias of any piece that holds a secret under its alias (filebox, ticketdesk, declared,
-  linear-server): no form of it is in the answer body.
+  linear-server, and `secret` pieces): no form of it is in the answer body. Not for a Google key file, whose `type` is also
+  a word of the listings: check `lacks: PRIVATE KEY` with an `identity-request`.
+- The other key types of connectors: `ledger-connector` (`basic`), `bank-connector` (`client_credentials`, token address
+  `login.keybank.example`), `cloudstore-connector` (`google_service_account`) and `shelf-connector` (`aws`), each with a skill
+  of one reading tool that takes a `path`, and an assistant. The first three reach `mock-key-service`, the last
+  `mock-aws-service`; both repeat what they got. `headed-bugwatch-connector` and `paired-bugwatch-connector` reach
+  `mock-linear-server` with the key in `X-Api-Key` and as a password (`x-api-key`, `basic=<user name>` in its log). Six listings
+  with one mistake each are refused. A scenario enters these keys with an `identity-request` and a deferred `secret` piece
+  (`{{value:new-client-secret}}`, `{{value:company-google-key}}`). The marketplace cleanup removes them. Overlay
+  `marketplace-community-connectors-bank-update/` is the tag `bank-connector-v1.1.0`: its token address moved.
 - Fixture `marketplace-community-connectors` also lists `notesdesk-connector` (connector `notesdesk`: `provider: { kind:
   api_key, fields: [{ name: key, label: "Notesdesk API key" }] }`, binding `api` / `vamsec_notesdesk_api`, `value:
   api_key`, `inject: bearer`, host `api.notesdesk.example`; skill `notesdesk-notes` in python3 with `note_search` (GET, prefix

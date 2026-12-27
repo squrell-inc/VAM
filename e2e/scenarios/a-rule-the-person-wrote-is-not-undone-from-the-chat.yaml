@@ -1,0 +1,42 @@
+id: a-rule-the-person-wrote-is-not-undone-from-the-chat
+title: A rule that a person wrote against a website is not undone from the chat
+description: >
+  The draft of the person's agent refuses a group of websites, and the assistant's request for one of them is refused. For another website the card is made. Then the person writes a rule against that one, and approving the card is answered 409. The draft keeps the person's rule, and the card can still be refused.
+tags: [chat, approval, permissions]
+needs: process
+given:
+  - { piece: org-publisher, as: owner }
+  - assistant-that-does-chores
+  - agent-of-its-person
+when:
+  - identity-request: { as: owner, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:assistant-that-does-chores}}" } }
+  - put-draft: { piece: agent-of-its-person, as: owner, status: 200 }
+  - chat: { text: "e2e-step:group Set up Invoices", agent: assistant-that-does-chores, as: owner }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:one Set up Invoices", agent: assistant-that-does-chores, as: owner }
+  - expect: { approval: pending, tool: propose_change }
+  - identity-request: { as: owner, credential: key, path: /v1/approvals, status: 200, remember: { field: approvals.0.claims.requestId.urn, as: card } }
+  - identity-request: { as: owner, credential: key, method: put, path: "/v1/agents/{{urn:agent-of-its-person:owner}}/permissions", status: 200, body: { tools: { default: deny, rules: [{ target: "builtin:run", decision: allow }] }, internet: { default: deny, rules: [{ target: api.keybank.example, decision: deny }] } } }
+  - identity-request: { as: owner, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 409, contains: "This agent has changed. Refuse this card and ask again.", body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_SUBMITTED, response: { decision: approve } } }
+  - expect: { approval: pending, tool: propose_change }
+  - identity-request: { as: owner, credential: key, path: "/v1/agents/{{urn:agent-of-its-person:owner}}/permissions", status: 200, fields: { internet.rules.0.target: api.keybank.example, internet.rules.0.decision: deny, internet.rules.1: { absent: true } } }
+  - identity-request: { as: owner, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 200, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_SUBMITTED, response: { decision: deny } } }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 0, thread: { role: tool, contains: "Another rule decides this." } }
+  - expect: { of: 1, thread: { role: tool, contains: "A person refused this change" } }
+guards:
+  - vam:crates/vam-orchestrator/src/chores.rs
+  - vam:crates/vam-orchestrator/src/chores/allow.rs
+  - vam:crates/vam-orchestrator/src/change_proposal.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+mock:
+  - when: { step: group, toolName: propose_change }
+    reply: { text: Understood. }
+  - when: { step: group, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, agent: Invoices, target: api.bank.example, reason: "Your statements are there" } } }
+  - when: { step: one, toolName: propose_change }
+    reply: { text: Understood. }
+  - when: { step: one, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: ALLOW_HOST, agent: Invoices, target: api.keybank.example, reason: "Your statements are there" } } }
+status: active

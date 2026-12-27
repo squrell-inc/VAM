@@ -10,6 +10,7 @@
 mod app;
 mod catalog;
 mod check;
+pub mod fit;
 mod format;
 mod html;
 mod issue;

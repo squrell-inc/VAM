@@ -1,0 +1,41 @@
+id: an-aws-key-signs-the-request-and-is-never-sent
+title: An AWS key signs the request and is never sent
+description: >
+  An AWS key is saved for one service. The agent's skill writes only the stand-in in Authorization, once to read with a query in the address and once to save a text. The service works each signature out again and finds both right, for the key, the region and the service that were saved. It repeats every header it got, and no form of the key or of a signature is in the chat, the events, the receipt or the workspace.
+tags: [egress]
+needs: process
+given:
+  - mock-aws-service
+  - aws-key
+  - agent-with-key-sender
+when:
+  - chat: { text: "e2e-step:read List the shelf", agent: agent-with-key-sender }
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-aws-service, path: /books, count: 1, has: ["signed-by=aws-key", "for=AKIAMADEUPFORTESTS01/eu-west-1/s3"] } }
+  - expect: { thread: { role: tool, contains: "Signature=vamsec_shelf_aws" } }
+  - expect: { secret-absent: { secret: aws-key } }
+  - expect: { secret-absent: { secret: mock-aws-service } }
+  - chat: { text: "e2e-step:save Put a book on the shelf", agent: agent-with-key-sender }
+then:
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-aws-service, path: "/books/new%20book%2Bnotes.txt", count: 1, has: ["signed-by=aws-key", "for=AKIAMADEUPFORTESTS01/eu-west-1/s3"] } }
+  - expect: { thread: { role: tool, contains: "Signature=vamsec_shelf_aws" } }
+  - expect: { secret-absent: { secret: aws-key } }
+  - expect: { secret-absent: { secret: mock-aws-service } }
+guards:
+  - vam:crates/vam-network/src/aws_signing.rs
+  - vam:crates/vam-network/src/typed_secrets.rs
+mock:
+  - when: { step: read, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: read, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { host: shelf.objects.example, path: "/books?prefix=a+b/c&list-type=2&acl", headers: [[Authorization, vamsec_shelf_aws]] } } }
+  - when: { step: read, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-an-aws-key-signs-the-request-and-is-never-sent } } }
+  - when: { step: save, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: save, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { host: shelf.objects.example, method: POST, path: "/books/new%20book+notes.txt", body: "Chapter 1: héllo", headers: [[authorization, vamsec_shelf_aws], [Content-Type, "text/plain; charset=utf-8"], [X-Amz-Meta-Owner, ada]] } } }
+  - when: { step: save, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-an-aws-key-signs-the-request-and-is-never-sent } } }
+status: active

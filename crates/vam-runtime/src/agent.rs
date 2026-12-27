@@ -102,6 +102,9 @@ async fn run_react_loop(
     let review_brief = crate::review::brief_from_inputs(inputs);
     // The agents `delegate_run` offers this task (a hint in its schema; the host decides).
     crate::skills::set_delegate_agents(crate::skills::delegate_agents_from_inputs(inputs));
+    // Whether this task may ask its person for a secret or an account (CH-R100).
+    let chores = crate::outbox::chores_from_inputs(inputs, harness.human.propose_change);
+    crate::outbox::set_chores(chores);
     // The people tagged in the first message (a hint in `ask_person`'s schema; the host decides).
     crate::skills::set_mentioned_people(crate::skills::mentioned_people_from_inputs(inputs));
     // The memory kinds the host offers this task (`memory_kinds`; absent means `run`).
@@ -156,7 +159,7 @@ async fn run_react_loop(
         Ok(names) => crate::outbox::allowed_for(
             names,
             harness.human.jig,
-            harness.human.propose_change,
+            harness.human.propose_change || chores.offered,
             harness.loop_.triage,
             harness.tools.note_gap,
         ),
@@ -4819,7 +4822,7 @@ grep 1 builtin:v1 b6e76969d805fb86 efec99acd684f63a
 run 2 builtin:v1 7a5c034314c65841 d15d73e2986a24ba
 load_skill 1 builtin:v1 a819e7ecf6a6a48c 63c69456193ca300
 post_message 1 builtin:v1 b1efcf328169cea1 f3a1e2d34406faeb
-page_publish 2 host:page_publish f8ff89f6faf33cbc ca27503159612cc9
+page_publish 2 host:page_publish f8ff89f6faf33cbc ff55fe773556e3f4
 delegate_run 3 host:delegate_run 681f67d81137dda0 7730738fc1be3672
 background_start 3 host:background_start 14d4f39364c706c6 7cd66cdbc16f69ee
 ask_person 3 host:ask_person ea291b741909ea5d 90a85cec740a06f7

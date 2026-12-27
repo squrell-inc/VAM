@@ -754,6 +754,25 @@ impl Engine {
         })
     }
 
+    /// `{{value:<alias>}}` in a request body: the value the runner made for a `secret` piece. Only
+    /// here, so that no message or path can carry one.
+    fn expand_secret_values(&self, body: &mut serde_json::Value) {
+        match body {
+            serde_json::Value::String(text) => {
+                for (alias, value) in &self.ctx.secrets {
+                    *text = text.replace(&format!("{{{{value:{alias}}}}}"), &value.0);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                items.iter_mut().for_each(|v| self.expand_secret_values(v))
+            }
+            serde_json::Value::Object(fields) => fields
+                .values_mut()
+                .for_each(|v| self.expand_secret_values(v)),
+            _ => {}
+        }
+    }
+
     /// An `app` piece: the App as the first `requires` org identity, then one App key. A refusal
     /// of either call is the product's answer (class `product`, at `given`); the key is never
     /// printed.
@@ -940,10 +959,12 @@ impl Engine {
         };
         let write = method != reqwest::Method::GET;
         let body = match &x.body {
-            Some(b) => Some(
-                serde_json::to_value(self.expand_value(b)?)
-                    .map_err(|e| scenario("a body that maps to JSON", e.to_string()))?,
-            ),
+            Some(b) => {
+                let mut body = serde_json::to_value(self.expand_value(b)?)
+                    .map_err(|e| scenario("a body that maps to JSON", e.to_string()))?;
+                self.expand_secret_values(&mut body);
+                Some(body)
+            }
             None => (method == reqwest::Method::POST).then(|| json!({})),
         };
         // `{<alias>.userId}` placeholders first, then `{{urn:<piece>:<as>}}`.

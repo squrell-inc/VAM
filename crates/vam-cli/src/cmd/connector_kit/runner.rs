@@ -34,10 +34,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use serde_json::{json, Value};
-use vam_security::secret_forms::SecretRedactor;
+use vam_security::secret_forms::{basic_pair, SecretRedactor};
 use vam_spec::connection_envelope::{
     inject_header, may_carry_placeholder, ActiveCall, BindingSpec, CallWindow, ConnectionRequest,
-    Envelope, HeaderInject, Shape,
+    Envelope, KeyPlace, Shape,
 };
 use vam_spec::connector::{
     check_subdomain, fill_subdomain, templated_suffix, BindingValue, Connector,
@@ -394,7 +394,7 @@ impl World {
                 name: b.name.clone(),
                 placeholder: b.placeholder.clone(),
                 hosts: b.hosts.clone(),
-                header: HeaderInject::of(b),
+                place: KeyPlace::of(&filled.provider, b),
             })
             .collect();
         if bindings.is_empty() {
@@ -886,18 +886,24 @@ impl Stub {
                 None => return self.bad_gateway("Missing Host header or absolute URI"),
             },
         };
-        let mut headers: HashMap<String, String> = req
-            .headers
-            .iter()
-            .filter(|(k, _)| {
-                !k.eq_ignore_ascii_case("x-target-url") && !k.eq_ignore_ascii_case("host")
-            })
-            .cloned()
-            .collect();
+        // As at the gate: the first line of each name, and the lines beyond it.
+        let mut headers: HashMap<String, String> = HashMap::new();
+        let mut repeated: Vec<(String, String)> = Vec::new();
+        for (name, value) in &req.headers {
+            if name.eq_ignore_ascii_case("x-target-url") || name.eq_ignore_ascii_case("host") {
+                continue;
+            }
+            if headers.keys().any(|k| k.eq_ignore_ascii_case(name)) {
+                repeated.push((name.clone(), value.clone()));
+            } else {
+                headers.insert(name.clone(), value.clone());
+            }
+        }
         let request = ConnectionRequest {
             method: &req.method,
             url: &url,
             headers: &headers,
+            repeated: &repeated,
             body: &req.body,
         };
         match self.envelope.screen(&request) {
@@ -906,28 +912,15 @@ impl Stub {
                 self.bad_gateway(&refusal.text)
             }
             Ok(Some(grant)) => {
-                // Only an admitted request gets the credential, put where the gate puts it: the
-                // one header the binding names, or `Authorization: Bearer`.
-                let header = self
-                    .envelope
-                    .binding(&grant.connector, &grant.binding)
-                    .and_then(|b| b.header.clone());
-                match &header {
-                    None => {
-                        headers.retain(|k, _| !k.eq_ignore_ascii_case("authorization"));
-                        headers.insert(
-                            "Authorization".into(),
-                            format!("Bearer {}", self.credential),
-                        );
-                    }
-                    Some(h) => {
-                        if let Err(refusal) =
-                            inject_header(&mut headers, &h.name, &h.prefix, &self.credential)
-                        {
-                            self.log(Event::Refused(refusal.text.clone()));
-                            return self.bad_gateway(&refusal.text);
-                        }
-                    }
+                // Only an admitted request gets the credential, put where the gate puts it.
+                let Some(binding) = self.envelope.binding(&grant.connector, &grant.binding) else {
+                    return self.bad_gateway("unknown binding");
+                };
+                let name = binding.place.header_name();
+                let injected = header_value(&binding.place, &self.credential);
+                if let Err(refusal) = inject_header(&mut headers, name, "", &injected) {
+                    self.log(Event::Refused(refusal.text.clone()));
+                    return self.bad_gateway(&refusal.text);
                 }
                 let Some((host, target)) = split_url(&url) else {
                     return self.bad_gateway("unreadable URL");
@@ -935,27 +928,19 @@ impl Stub {
                 if !self.file.serves(&host) {
                     return self.unanswerable(&host);
                 }
-                let injected = match &header {
-                    None => format!("Bearer {}", self.credential),
-                    Some(h) => format!("{}{}", h.prefix, self.credential),
-                };
                 let answer = upstream(
                     &self.file,
                     &host,
                     &grant.method,
                     &target,
                     &headers,
-                    header.as_ref().map_or("authorization", |h| h.name.as_str()),
+                    name,
                     &injected,
                 );
-                let placeholder = self
-                    .envelope
-                    .binding(&grant.connector, &grant.binding)
-                    .map_or("", |b| b.placeholder.as_str());
                 // The key, and the whole header value a provider may echo as it is.
                 let redactor = SecretRedactor::with_replacement(
                     &[injected.as_bytes(), self.credential.as_bytes()],
-                    placeholder,
+                    &binding.placeholder,
                 );
                 let body = redactor.redact_bytes(answer.body.as_bytes()).into_owned();
                 self.log(Event::Answered(answer.status));
@@ -999,8 +984,19 @@ impl Stub {
     }
 }
 
-/// The declared mock: every route needs the credential where the binding puts it, `Authorization:
-/// Bearer <credential>` or the named header with its prefix (`expected`; 401 otherwise); a request
+/// The header value that carries `credential` at `place`. A real signature covers the request, but
+/// the mock only wants to see that the gate wrote one.
+fn header_value(place: &KeyPlace, credential: &str) -> String {
+    match place {
+        KeyPlace::Bearer => format!("Bearer {credential}"),
+        KeyPlace::Header(h) => format!("{}{credential}", h.prefix),
+        KeyPlace::Basic => format!("Basic {}", basic_pair("kit-user", credential)),
+        KeyPlace::Signature => format!("AWS4-HMAC-SHA256 Signature={credential}"),
+    }
+}
+
+/// The declared mock: every route needs the credential where the binding puts it (`expected`, the
+/// whole value of that header; 401 otherwise); a request
 /// no route matches is 404 (behind the key), as the e2e runner's declared mock answers.
 fn upstream(
     file: &ConnectorTestFile,

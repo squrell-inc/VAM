@@ -479,7 +479,7 @@ fn a_listing_with_a_connector_and_no_test_file_warns() {
 /// installs refuse. Node policy (a marketplace's domain, trust) is not offline and is not here.
 #[test]
 fn every_refused_fixture_listing_is_refused_offline_with_the_imports_words() {
-    const REFUSED: [(&str, &str, &str); 8] = [
+    const REFUSED: [(&str, &str, &str); 14] = [
         (
             "marketplace-community-connectors",
             "reserved-connector-id",
@@ -514,6 +514,36 @@ fn every_refused_fixture_listing_is_refused_offline_with_the_imports_words() {
             "marketplace-community-connectors",
             "rest-connector-with-a-foreign-placeholder",
             "placeholder",
+        ),
+        (
+            "marketplace-community-connectors",
+            "unknown-key-type",
+            "unknown provider kind",
+        ),
+        (
+            "marketplace-community-connectors",
+            "company-held-api-key",
+            "connection.holder",
+        ),
+        (
+            "marketplace-community-connectors",
+            "person-held-aws-key",
+            "connection.holder",
+        ),
+        (
+            "marketplace-community-connectors",
+            "private-token-address",
+            "provider.tokenUrl",
+        ),
+        (
+            "marketplace-community-connectors",
+            "key-type-with-inject",
+            "inject",
+        ),
+        (
+            "marketplace-community-connectors",
+            "company-key-for-an-mcp-server",
+            "mcp",
         ),
         (
             "connector-kit/broken-file",

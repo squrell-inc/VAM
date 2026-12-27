@@ -6,8 +6,11 @@
 use async_trait::async_trait;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::Arc;
 use thiserror::Error;
 use vam_spec::v1::{EgressRequest, EgressResponse};
+
+use crate::answer_cleaning::AskedAnswer;
 
 /// How the proxy handles traffic to an allowed destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +55,44 @@ pub struct PreparedEgress {
     /// caller that sends nothing itself uses [`EgressGate::prepare`], which refuses a request
     /// that comes with a ticket.
     pub ticket: Option<Box<dyn crate::connection::WriteTicket>>,
+    /// The headers VAM wrote a secret with a key type into. Each leaves exactly once, as it is in
+    /// `request`, in place of every line of that name the guest sent (KT-R110).
+    pub single_headers: Vec<String>,
+    /// The short-lived token in the request. The caller tells it the status of the answer.
+    pub token: Option<SentToken>,
+    /// How the answer was asked for. Give it to [`EgressGate::finish_asked`].
+    pub asked: AskedAnswer,
+    /// Keep them until [`EgressGate::finish_asked`] has cleaned the answer.
+    pub signatures: Vec<crate::SignatureInUse>,
+}
+
+/// A short-lived token on its way to a service.
+#[derive(Clone)]
+pub struct SentToken {
+    refused: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl std::fmt::Debug for SentToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SentToken").finish_non_exhaustive()
+    }
+}
+
+impl SentToken {
+    /// `refused` tells where the token came from that the service didn't take it.
+    pub fn new(refused: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            refused: Arc::new(refused),
+        }
+    }
+
+    /// The service's answer. After a 401 the next call may get a new token; this one isn't sent
+    /// again (KT-R222).
+    pub fn answered(&self, status: u16) {
+        if status == 401 {
+            (self.refused)();
+        }
+    }
 }
 
 impl std::fmt::Debug for PreparedEgress {
@@ -60,6 +101,8 @@ impl std::fmt::Debug for PreparedEgress {
             .field("request", &self.request)
             .field("secret_bound", &self.secret_bound)
             .field("ticket", &self.ticket.is_some())
+            .field("single_headers", &self.single_headers)
+            .field("token", &self.token.is_some())
             .finish()
     }
 }
@@ -81,24 +124,51 @@ pub trait EgressGate: Send + Sync {
     /// Quota, secret placeholder substitution and injection for one HTTP request,
     /// and whether the destination holds a session secret. Required, so a gate
     /// cannot leave the answer out and be treated as having no secret.
-    async fn prepare_request(&self, req: EgressRequest) -> Result<PreparedEgress, GateError>;
+    ///
+    /// `repeated` holds the header lines beyond the first of their name, for which the request's
+    /// map has no room. A gate must look for stand-ins there too.
+    async fn prepare_lines(
+        &self,
+        req: EgressRequest,
+        repeated: &[(String, String)],
+    ) -> Result<PreparedEgress, GateError>;
 
-    /// [`Self::prepare_request`] without the secret flag, for callers that buffer
+    /// [`Self::prepare_lines`] for a request whose map holds every header line.
+    async fn prepare_request(&self, req: EgressRequest) -> Result<PreparedEgress, GateError> {
+        self.prepare_lines(req, &[]).await
+    }
+
+    /// [`Self::prepare_request`] for callers that buffer
     /// the whole response (plain HTTP and the port-54 broker) and cannot commit a journal
     /// ticket: a journaled write is refused here (nothing was sent, the ticket is dropped
     /// uncommitted), never handed to a caller that would send it unjournaled.
-    async fn prepare(&self, req: EgressRequest) -> Result<EgressRequest, GateError> {
+    async fn prepare_unjournaled(&self, req: EgressRequest) -> Result<PreparedEgress, GateError> {
         let prepared = self.prepare_request(req).await?;
         if prepared.ticket.is_some() {
             return Err(GateError::Internal(
                 "a journaled write needs a caller that commits it before sending".to_string(),
             ));
         }
-        Ok(prepared.request)
+        Ok(prepared)
     }
 
-    /// Response scrubbing and byte accounting.
+    /// The request of [`Self::prepare_unjournaled`] alone.
+    async fn prepare(&self, req: EgressRequest) -> Result<EgressRequest, GateError> {
+        Ok(self.prepare_unjournaled(req).await?.request)
+    }
+
+    /// Response scrubbing and byte accounting. Every value of `resp.headers` must be scrubbed: the
+    /// TLS proxy gives each further line of a repeated header a key of its own, `<name> <number>`.
     async fn finish(&self, resp: EgressResponse) -> Result<EgressResponse, GateError>;
+
+    /// [`Self::finish`] for an answer that may be packed, or a part of one.
+    async fn finish_asked(
+        &self,
+        resp: EgressResponse,
+        _asked: &AskedAnswer,
+    ) -> Result<EgressResponse, GateError> {
+        self.finish(resp).await
+    }
 
     /// Count tunnel bytes against the session quota (`CONNECT` passthrough).
     fn record_bytes(&self, n: u64) -> Result<(), GateError>;
