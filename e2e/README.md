@@ -943,6 +943,9 @@ count. Duplicates are counted here, never by the journal under test.
 - `node-files-lack: { text }` fails as `product` if VAM's database or any file below the node's
   drive9 and snapshot folders holds the text. Records of runs (`<state>/spool`) don't count. With
   `present: true` one file must hold it: use that before a delete, to show that the search works.
+- `broker-files-lack: { broker, text, present, within }` does the same for a service's state folder
+  (`{{dir}}/state` of its piece), whatever its files are called, also while the service is stopped.
+  `within: 120s` waits for it; without it the files are read once.
 - `mock-object-storage` (kind `mock-provider`, `provider: object-storage`) is a pretend S3 storage at
   `https://storage.example`, empty at the start of each scenario. It checks signatures and conditions.
   Set `nodeEnv: { VAMD_PROCESS_COPIES_EVERY_SECS: "1" }` so that a round starts every second.

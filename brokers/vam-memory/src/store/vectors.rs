@@ -5,7 +5,7 @@
 //!
 //! Every read filters by the scope key, the record id and the dimensions in the WHERE clause,
 //! before any scoring, so a vector of another person, agent, Space or model is never a candidate.
-//! Retiring a fact deletes its vectors in the same transaction ([`delete_in_tx`]).
+//! Removing a fact deletes its vectors in the same transaction ([`super::removal`]).
 
 use std::collections::HashMap;
 
@@ -13,6 +13,7 @@ use rusqlite::params;
 
 use super::{Fact, Store, FACT_COLS};
 use crate::error::MemoryError;
+use crate::similar::Candidate;
 
 /// One stored vector with what it was made from.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,15 +75,6 @@ fn cosine(blob: &[u8], query: &[f32], query_norm: f32) -> Option<f32> {
     }
     let denom = sq.sqrt() * query_norm;
     (denom > 0.0 && denom.is_finite()).then(|| dot / denom)
-}
-
-/// Delete a fact's vectors inside a transaction the caller owns (retire).
-pub(super) fn delete_in_tx(
-    tx: &rusqlite::Transaction<'_>,
-    fact_id: &str,
-) -> Result<(), MemoryError> {
-    tx.execute("DELETE FROM fact_vectors WHERE fact_id = ?1", [fact_id])?;
-    Ok(())
 }
 
 impl VectorIndex for Store {
@@ -192,6 +184,41 @@ impl Store {
                     })
                 },
             )?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+    }
+
+    /// The scope's live facts, never messages, for the check for similar ones (ME-R102), each with
+    /// its vector of this record and dimensions if it has one. The caps keep the list short.
+    pub fn facts_to_compare(
+        &self,
+        tenant: &str,
+        scope: &super::Scope,
+        model: Option<(&str, usize)>,
+    ) -> Result<Vec<Candidate>, MemoryError> {
+        let (record_id, dims) = model.unwrap_or_default();
+        self.with_conn(tenant, |conn| {
+            let mut st = conn.prepare(
+                "SELECT f.id, f.text, v.vector, v.text_sha256 FROM facts f \
+                 LEFT JOIN fact_vectors v \
+                    ON v.fact_id = f.id AND v.record_id = ?2 AND v.dims = ?3 \
+                 WHERE f.scope_key = ?1 AND f.lobe != 'episode' AND f.retired_at IS NULL \
+                 ORDER BY f.rowid",
+            )?;
+            let rows = st.query_map(params![scope.key(), record_id, dims as i64], |r| {
+                let text: String = r.get(1)?;
+                let blob: Option<Vec<u8>> = r.get(2)?;
+                let of_text = r.get::<_, Option<String>>(3)? == Some(super::sha256_hex(&text));
+                let vector = blob.filter(|b| of_text && b.len() == dims * 4).map(|b| {
+                    let float = |c: &[u8]| f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                    b.chunks(4).map(float).collect()
+                });
+                Ok(Candidate {
+                    id: r.get(0)?,
+                    text,
+                    vector,
+                })
+            })?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
     }

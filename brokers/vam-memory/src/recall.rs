@@ -110,6 +110,7 @@ pub fn recall_with(
     let p = parse(call.args)?;
     let tenant = caller.tenant.as_str();
     let scope = gate::scope_for(caller, p.scope)?;
+    store.finish_removals(tenant)?;
     store.retire_unused(tenant, &scope)?;
     let mut ranked = match hybrid(store, tenant, &scope, &p, embedding)? {
         Some(fused) => fused,
@@ -166,11 +167,18 @@ pub fn recall_with(
         }
         ids.push(f.id.clone());
     }
-    // MB-R24: only a person's run refreshes `last_used`.
-    if caller.run_source.is_empty() && !ids.is_empty() {
+    if counts_as_use(caller) && !ids.is_empty() {
         store.mark_used(tenant, &ids)?;
     }
     Ok(json!({ "facts": facts, "more": more }))
+}
+
+/// Whether what this run reads was used (MB-R24, ME-R116): a person's run, and outside an App also
+/// what runs on their behalf, a schedule of theirs and the turn that reports a hand-off back.
+fn counts_as_use(caller: &Caller) -> bool {
+    let source = caller.run_source.as_str();
+    let on_behalf = source == "broker:vam.schedule" || source.starts_with("report:");
+    source.is_empty() || (caller.app_id.is_empty() && on_behalf)
 }
 
 /// The word logged when a recall answers by keyword alone (MEB-R14). Never the query.
@@ -290,7 +298,7 @@ mod tests {
     use super::*;
     use crate::clock::TestClock;
     use crate::remember::remember;
-    use crate::store::tests_support::store as test_store;
+    use crate::store::tests_support::{gone_why, store as test_store};
     use crate::testkit::*;
     use chrono::Duration;
 
@@ -314,7 +322,8 @@ mod tests {
 
     impl Env {
         fn save(&self, caller: &Caller, text: &str, scope: &str) -> String {
-            let args = json!({"text": text, "category": "preference", "scope": scope});
+            let args =
+                json!({"text": text, "category": "preference", "scope": scope, "keep_both": true});
             let a = remember(&self.store, &self.rules, &call(caller, &args, "r", "")).unwrap();
             a.split_whitespace().nth(1).unwrap().to_string()
         }
@@ -573,15 +582,7 @@ mod tests {
             .recall(&me(), json!({"scope": "personal", "query": "German"}))
             .unwrap();
         assert!(ids(&r).is_empty());
-        assert_eq!(
-            e.store
-                .get("acme", &b)
-                .unwrap()
-                .unwrap()
-                .retired_why
-                .as_deref(),
-            Some("unused")
-        );
+        assert_eq!(gone_why(&e.store, "acme", &b).as_deref(), Some("unused"));
     }
 
     #[test]
@@ -720,7 +721,7 @@ mod tests {
         // A run with a run_source reads but changes nothing.
         e.clock.advance(Duration::days(1));
         let mut trig = me();
-        trig.run_source = "broker:vam.schedule".into();
+        trig.run_source = "trigger:webhook".into();
         assert_eq!(ids(&e.recall(&trig, q.clone()).unwrap()), vec![a.clone()]);
         assert_eq!(last(&e), None);
         // A person's run sets last_used to now, for the facts it returned.
@@ -825,7 +826,8 @@ mod tests {
             text: &str,
             scope: &str,
         ) -> String {
-            let args = json!({"text": text, "category": "preference", "scope": scope});
+            let args =
+                json!({"text": text, "category": "preference", "scope": scope, "keep_both": true});
             let a = crate::remember::remember_with(
                 &self.store,
                 &self.rules,
@@ -847,6 +849,68 @@ mod tests {
             )
             .unwrap()
         }
+    }
+
+    /// `last_used` of a fact after one run with this source and App read it.
+    fn used_by(source: &str, app: &str) -> Option<String> {
+        let rules = Rules {
+            shared_app_memory: true,
+            ..Rules::default()
+        };
+        let e = Env { rules, ..env() };
+        let id = e.save(&me(), "Reply in German", "space");
+        let caller = Caller {
+            run_source: source.into(),
+            app_id: app.into(),
+            ..me()
+        };
+        let query = json!({"scope": "space", "query": "German"});
+        assert_eq!(ids(&e.recall(&caller, query).unwrap()), vec![id.clone()]);
+        e.store.get("acme", &id).unwrap().unwrap().last_used
+    }
+
+    #[test]
+    fn a_schedule_and_a_report_turn_count_as_use() {
+        for source in ["", "broker:vam.schedule", "report:th_1"] {
+            assert!(used_by(source, "").is_some(), "{source}");
+        }
+    }
+
+    #[test]
+    fn no_other_source_counts_as_use() {
+        for source in [
+            "broker:vam.webhook",
+            "broker:vam.schedule2",
+            "x-broker:vam.schedule",
+            "report",
+            "reports:1",
+            "delegate:th_1",
+            "background",
+            "card",
+            "colleague:u2",
+        ] {
+            assert_eq!(used_by(source, ""), None, "{source}");
+        }
+        for source in ["broker:vam.schedule", "report:th_1"] {
+            assert_eq!(used_by(source, "app_1"), None, "{source} in an App");
+        }
+    }
+
+    #[test]
+    fn a_fact_a_schedule_reads_does_not_expire() {
+        let e = env();
+        let read = e.save(&me(), "Reply in German", "personal");
+        let unread = e.save(&me(), "Coffee", "personal");
+        let schedule = Caller {
+            run_source: "broker:vam.schedule".into(),
+            ..me()
+        };
+        for _ in 0..4 {
+            e.clock.advance(Duration::days(30));
+            let r = e.recall(&schedule, q("German")).unwrap();
+            assert_eq!(ids(&r), vec![read.clone()]);
+        }
+        assert!(e.store.get("acme", &unread).unwrap().is_none());
     }
 
     fn q(query: &str) -> Value {

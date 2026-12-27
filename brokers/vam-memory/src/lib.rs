@@ -8,6 +8,7 @@
 pub mod bench;
 pub mod brief;
 pub mod broker;
+pub mod cleanup;
 pub mod cli;
 pub mod clock;
 pub mod embed;
@@ -22,6 +23,7 @@ pub mod recall;
 pub mod remember;
 pub mod rules;
 pub mod serve;
+pub mod similar;
 pub mod state;
 pub mod store;
 #[cfg(test)]

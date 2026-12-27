@@ -1057,6 +1057,23 @@ fn check_scenario(
                     ));
                 }
             }
+            Step::BrokerFilesLack(n) => {
+                if n.text.len() < 8 {
+                    errors.push(CheckError::new(
+                        p,
+                        "broker-files-lack",
+                        format!("{pos}: `text` has at least 8 bytes, or other data may hold it"),
+                    ));
+                }
+                let within = n.within.as_deref().map(crate::engine::parse_duration);
+                if within == Some(None) {
+                    errors.push(CheckError::new(
+                        p,
+                        "broker-files-lack",
+                        format!("{pos}: `within` is a time such as `120s`"),
+                    ));
+                }
+            }
             Step::NotificationMark(m) => {
                 for msg in crate::engine::notifications::check_mark(m, &org_aliases) {
                     errors.push(CheckError::new(
