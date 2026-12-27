@@ -144,7 +144,7 @@ Proves: unit `memory_gets_no_words_put_in_front` (a prepared thread, a request t
 
 ### Keeping and removing
 
-**TM-R511** WHEN a workspace is upgraded THE SYSTEM SHALL keep an unanswered prepared thread where it is, and its answer runs there on the new version. Today an upgrade marks every live thread, or those with no tool call on record, to go on in a new one (`spaces.rs`, `mark_threads_fresh_start` and `mark_threads_fresh_start_using`), and the question would be left behind. WHEN an answered one goes on in a new thread (`continue_thread_fresh`) THE SYSTEM SHALL keep the kind `prepared` on the new thread and the record on the old one, so the question is shown and given only there.
+**TM-R511** WHEN a workspace is upgraded THE SYSTEM SHALL keep an unanswered prepared thread where it is, and its answer runs there on the new version. The same holds while an answer waits and no run in the thread has started (`session_id` is NULL in each), so that answer still gets its question. Today an upgrade marks every live thread, or those with no tool call on record, to go on in a new one (`spaces.rs`, `mark_threads_fresh_start` and `mark_threads_fresh_start_using`), and the question would be left behind. WHEN an answered one goes on in a new thread (`continue_thread_fresh`) THE SYSTEM SHALL keep the kind `prepared` on the new thread and the record on the old one, so the question is shown and given only there.
 Proves: units `an_upgrade_leaves_an_unanswered_thread_in_place` (both ways of marking, then an answer with its question), `a_continued_prepared_thread_does_not_ask_again`. Status: pending
 
 **TM-R512** WHEN a workspace is erased (`app_retention.rs`) THE SYSTEM SHALL delete its `prepared_threads` rows in the same transaction as its threads.
@@ -195,3 +195,4 @@ A button in the Today app that opens a chat for an item is proposed for rc.11 an
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-27 | TM-R511 | B | the owner, by name, with the build plan | wave 0 | A thread whose answer still waits to start stays in place too. For the key (TM-R503) it counts as answered, as before |

@@ -28,7 +28,7 @@ As in the designs. Phases and their order are in the designs too.
 | ME2 | All eight marketplace agents may search and save memory | vam-marketplace | verified 2026-12-27 (#51), not tagged |
 | ME1 | Memory repairs: a correction replaces, a delete removes the words, a deleted Space takes its facts along | VAM | verified 2026-12-27 (#585, #586, #588), not released |
 | TM1 | Teams permissions, open slots in an allowed address, and the pause for other people's words | VAM | verified 2026-12-27 (#587, #589, #593), not released |
-| TM5 | Prepared threads: an agent opens a thread with its question, and it waits for the person | VAM | planned, awaiting the owner's OK |
+| TM5 | Prepared threads: an agent opens a thread with its question, and it waits for the person | VAM | building, plan approved 2026-12-27 |
 
 ### Phase ME2: All eight listings may search and save memory
 
@@ -319,7 +319,8 @@ with the addresses for chats, channel messages and replies.
 
 **Spec (the authority):** `spec/features/assistant/5-prepared-threads.md`, TM-R500 to TM-R513, 14 requirements.
 **Breakdown:** 2026-12-27, read against `c3d38d62` (TM1, ME1 and Chores are in). Nothing was run. Paths are in
-`crates/vam-orchestrator/src/` unless they say otherwise. **Status:** planned, awaiting the owner's OK.
+`crates/vam-orchestrator/src/` unless they say otherwise. **Status:** building. Approved by the
+owner 2026-12-27 with the default answers to all open questions, question 1 by name.
 
 The pattern is `pin_app` (Chores): a host tool with no skill, offered only on its own exact rule, checked again at the call.
 
@@ -469,7 +470,7 @@ person's words at the start of a run.
 - `cargo test -p vam-orchestrator --lib -- memory_gets_no_words_put_in_front`, and the tests of `memory_ingest`
 
 **TM-5.8 An upgrade waits for the answer (TM-R511).** `spaces.rs`: the two `SELECT`s of `mark_threads_fresh_start` :661 and
-`mark_threads_fresh_start_using` :700 leave out prepared threads that wait (question 1 says which). `continue_thread_fresh` :761 copies the origin
+`mark_threads_fresh_start_using` :700 leave out prepared threads in which no run has started (question 1). `continue_thread_fresh` :761 copies the origin
 already, so the kind stays. The record stays on the old thread, so the new one has no field and no question: a test only.
 - Accept: both ways of marking. After the upgrade the answer runs in the same thread, on the new version, with its question.
 - `cargo test -p vam-orchestrator --lib -- an_upgrade_leaves_an_unanswered_thread_in_place a_continued_prepared_thread_does_not_ask_again`
@@ -495,7 +496,7 @@ agent" (:360): who gets it, the three fields, the answer, the limit, the refusal
 
 | # | Question | Default |
 |---|---|---|
-| 1 **owner: behaviour** | TM-R511 keeps only an unanswered thread in place, and "answered" includes an answer that still waits to start. If an upgrade comes while it waits, the thread is marked, the answer starts in a new thread, and the agent never gets its question. TM-R508 wants it to get the question "also when the message had to wait" | An upgrade also leaves a prepared thread alone while no run in it has started. For the key (TM-R503) "answered" stays as the spec says |
+| 1 **decided by the owner: the default** | TM-R511 keeps only an unanswered thread in place, and "answered" includes an answer that still waits to start. If an upgrade comes while it waits, the thread is marked, the answer starts in a new thread, and the agent never gets its question. TM-R508 wants it to get the question "also when the message had to wait" | An upgrade also leaves a prepared thread alone while no run in it has started. For the key (TM-R503) "answered" stays as the spec says |
 | 2 | The first run started and failed before its message was saved, then an upgrade comes. The next answer goes on in a new thread, without the question | Follow TM-R511 as written. It is rare, and the person still sees the question in the old thread |
 | 3 | A field that is missing or not a text is stopped in the guest, by the check every tool has (`invalid arguments for open_thread: ..`), before VAM's own text | Keep it. VAM has the spec's texts too, and the unit tests them there |
 | 4 | The chain of continued chats is longer than the cap, or a stored run that may name the thread can't be read, so the key or the limit can't be judged | Refuse with "VAM could not save this. No thread was opened" |
