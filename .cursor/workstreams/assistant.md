@@ -68,7 +68,7 @@ Setup: a node with the memory service (`vam node init --broker memory`), the lis
 
 **Spec (the authority):** `spec/features/assistant/1-teams-connector-and-rules.md`, TM-R1 to TM-R40, 18 requirements.
 **Breakdown:** 2026-12-27, read against `69733cbc`. Nothing was run. Paths are in `crates/vam-orchestrator/src/` unless
-they say otherwise. **Status:** planned, waits for the owner's approval.
+they say otherwise. **Status:** approved by the owner 2026-12-27, with the default answers to all open questions.
 
 #### Scenario delta
 
