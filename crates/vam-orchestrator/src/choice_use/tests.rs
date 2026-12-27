@@ -1388,6 +1388,7 @@ fn each_condition_of_the_offer_refuses_on_its_own() {
         Verdict::Paused(crate::whose_words::Cause::Colleague),
         Verdict::Paused(crate::whose_words::Cause::OutsideTrigger),
         Verdict::Paused(crate::whose_words::Cause::SuspiciousText),
+        Verdict::Paused(crate::whose_words::Cause::Others),
         Verdict::CouldNotCheck(Unchecked::Run),
         Verdict::NotCounted(NotCounted::CardRefresh),
         Verdict::NotCounted(NotCounted::StoredCall),

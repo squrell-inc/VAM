@@ -684,6 +684,7 @@ fn each_cause_alone_asks_and_none_asks_nothing() {
         Cause::Colleague,
         Cause::OutsideTrigger,
         Cause::SuspiciousText,
+        Cause::Others,
     ] {
         let words = Verdict::Paused(cause);
         let reason = words.card_reason().unwrap();

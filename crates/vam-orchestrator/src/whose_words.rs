@@ -5,9 +5,10 @@
 //! unknown is "could not check".
 //!
 //! A pause is lasting. It is written for the chat and the run, moves only from clear to a pause
-//! (and from "unchecked" to a named cause), and nothing takes it back. A missing row never means
-//! clear: a run is clear only when it was screened before it was dispatched. Screening also
-//! follows the run back to the runs it comes from (`links`), so a run's own mark stands for them.
+//! (then from "other people's words" to anything stronger, and from "unchecked" to a named
+//! cause), and nothing takes it back. A missing row never means clear: a run is clear only when it
+//! was screened before it was dispatched. Screening also follows the run back to the runs it comes
+//! from (`links`), so a run's own mark stands for them.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
@@ -60,13 +61,17 @@ const UNREADABLE_SPEC_OF_THREAD: &str = concat!(
 /// repeated thread ends the walk before it.
 const MAX_CHAT_CHAIN: usize = 64;
 
-/// Why the words may not be the owner's. The order is the order of precedence.
+/// Why the words may not be the owner's. The order is the order of precedence, and
+/// [`Unchecked`] stands between `Others` and the causes above it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cause {
     SharedApp,
     Colleague,
     OutsideTrigger,
     SuspiciousText,
+    /// Other people's words that a tool brought. The weakest cause: it gives way to "could not
+    /// check" too, and it does not travel with a report.
+    Others,
 }
 
 /// What could not be checked.
@@ -147,6 +152,9 @@ impl Verdict {
             Verdict::Paused(Cause::SuspiciousText) => {
                 "suspicious text in this chat: asks every time, a new chat starts clean"
             }
+            Verdict::Paused(Cause::Others) => {
+                "other people's words are in this chat: asks every time, a new chat starts clean"
+            }
             Verdict::CouldNotCheck(_) => {
                 "could not check whose words are in this chat: asks every time"
             }
@@ -154,7 +162,7 @@ impl Verdict {
     }
 }
 
-/// A stored pause. A known cause is stronger than "unchecked".
+/// A stored pause. From weak to strong: other people's words, "unchecked", a named cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
     Unchecked,
@@ -169,11 +177,14 @@ impl Mark {
             Mark::Paused(Cause::Colleague) => "colleague",
             Mark::Paused(Cause::OutsideTrigger) => "trigger",
             Mark::Paused(Cause::SuspiciousText) => "suspicious",
+            Mark::Paused(Cause::Others) => "others",
         }
     }
 
     fn stronger(self, other: Mark) -> Mark {
         match (self, other) {
+            (Mark::Paused(Cause::Others), other) => other,
+            (this, Mark::Paused(Cause::Others)) => this,
             (Mark::Paused(a), Mark::Paused(b)) => Mark::Paused(a.min(b)),
             (Mark::Paused(a), Mark::Unchecked) => Mark::Paused(a),
             (Mark::Unchecked, other) => other,
@@ -297,14 +308,21 @@ impl Findings {
             "colleague" => self.cause(Cause::Colleague),
             "trigger" => self.cause(Cause::OutsideTrigger),
             "suspicious" => self.cause(Cause::SuspiciousText),
+            "others" => self.cause(Cause::Others),
             "unchecked" => self.doubt(unchecked),
             _ => self.doubt(Unchecked::History),
         }
     }
 
+    /// The cause that stands. Other people's words give way to a doubt.
+    fn standing_cause(&self) -> Option<Cause> {
+        self.cause
+            .filter(|cause| *cause != Cause::Others || self.doubt.is_none())
+    }
+
     /// What to write down, `None` when nothing is against the run.
     fn pause(&self) -> Option<Mark> {
-        match (self.cause, self.doubt) {
+        match (self.standing_cause(), self.doubt) {
             (Some(cause), _) => Some(Mark::Paused(cause)),
             (None, Some(_)) => Some(Mark::Unchecked),
             (None, None) => None,
@@ -654,14 +672,17 @@ fn write_mark(
         .connection
         .lock()
         .map_err(|_| OrchestratorError::StorageUnavailable)?;
-    // Only from clear to a pause, and from "unchecked" to a named cause. A pause is never lifted,
-    // and a named cause is never replaced.
+    // Only from clear to a pause, and from a weaker pause to a stronger one: other people's words
+    // give way to anything else, "unchecked" to a named cause. A pause is never lifted, and a
+    // named cause is never replaced.
     connection.execute(
         "INSERT INTO paused_marks (kind, key1, key2, cause, marked_at) \
          VALUES (?1, ?2, ?3, ?4, ?5) \
          ON CONFLICT (kind, key1, key2) DO UPDATE SET cause = excluded.cause \
          WHERE excluded.cause <> '' AND (paused_marks.cause = '' \
-            OR (paused_marks.cause = 'unchecked' AND excluded.cause <> 'unchecked'))",
+            OR (paused_marks.cause = 'others' AND excluded.cause <> 'others') \
+            OR (paused_marks.cause = 'unchecked' \
+                AND excluded.cause NOT IN ('unchecked', 'others')))",
         params![kind, key1, key2, cause, crate::spaces::now()],
     )?;
     Ok(())
@@ -748,6 +769,19 @@ pub(crate) fn retry_unsaved(store: &SqliteWorkflowStore) {
 
 /// Marks a run and its chat as paused.
 fn pause(store: &SqliteWorkflowStore, run_id: &str, chat: Option<&(String, String)>, mark: Mark) {
+    // Other people's words never wait in memory: a mark that waits reads as "could not check",
+    // which travels with a report. What is not written here is found again in the row it came
+    // from, and a run with no row of its own reads as not screened.
+    if mark == Mark::Paused(Cause::Others) {
+        let chat_written = chat
+            .map(|(space, thread)| write_mark(store, "chat", space, thread, mark.text()))
+            .transpose();
+        let run_written = write_mark(store, "run", run_id, "", mark.text());
+        if let Err(e) = chat_written.and(run_written) {
+            tracing::error!("a paused mark was not saved for run {run_id}: {e}");
+        }
+        return;
+    }
     if let Some((space, thread)) = chat {
         store.unsaved_marks.put(
             MarkKey::Chat {
@@ -890,7 +924,7 @@ pub(crate) fn check_session(store: &SqliteWorkflowStore, session_id: &str) -> Ve
     if let Some(mark) = found.pause() {
         pause(store, &run_id, found.chats.first(), mark);
     }
-    match (found.cause, found.doubt, found.workspace) {
+    match (found.standing_cause(), found.doubt, found.workspace) {
         (Some(cause), _, _) => Verdict::Paused(cause),
         (None, Some(doubt), _) => Verdict::CouldNotCheck(doubt),
         (None, None, Some(workspace)) => Verdict::Clear(Clear { run_id, workspace }),
@@ -1988,6 +2022,152 @@ mod tests {
             write_mark(&chat.store, "chat", &chat.space, &chat.thread, other).unwrap();
             assert_eq!(cause(&chat, "chat"), "suspicious", "{other}");
         }
+    }
+
+    fn row_cause(chat: &Chat, kind: &str) -> String {
+        let (key1, key2) = match kind {
+            "chat" => (chat.space.as_str(), chat.thread.as_str()),
+            _ => ("run-1", ""),
+        };
+        let conn = chat.store.connection.lock().unwrap();
+        stored_mark(&conn, kind, key1, key2)
+            .unwrap()
+            .unwrap_or_default()
+    }
+
+    fn save(chat: &Chat, kind: &str, cause: &str) {
+        let (key1, key2) = match kind {
+            "chat" => (chat.space.as_str(), chat.thread.as_str()),
+            _ => ("run-1", ""),
+        };
+        write_mark(&chat.store, kind, key1, key2, cause).unwrap();
+    }
+
+    #[test]
+    fn a_stronger_cause_replaces_others() {
+        // From weak to strong. The four named causes are the last ones.
+        const MARKS: [(&str, Mark); 6] = [
+            ("others", Mark::Paused(Cause::Others)),
+            ("unchecked", Mark::Unchecked),
+            ("suspicious", Mark::Paused(Cause::SuspiciousText)),
+            ("trigger", Mark::Paused(Cause::OutsideTrigger)),
+            ("colleague", Mark::Paused(Cause::Colleague)),
+            ("shared_app", Mark::Paused(Cause::SharedApp)),
+        ];
+        let named = |text: &str| !matches!(text, "others" | "unchecked");
+        let verdict = |mark: Mark, doubt: Unchecked| match mark {
+            Mark::Paused(cause) => Verdict::Paused(cause),
+            Mark::Unchecked => Verdict::CouldNotCheck(doubt),
+        };
+        for (i, (first, first_mark)) in MARKS.into_iter().enumerate() {
+            for (j, (second, second_mark)) in MARKS.into_iter().enumerate() {
+                // In memory, in either order, the stronger one is kept.
+                let strongest = if i >= j { first_mark } else { second_mark };
+                assert_eq!(
+                    first_mark.stronger(second_mark),
+                    strongest,
+                    "{first} then {second}"
+                );
+                let unsaved = UnsavedMarks::default();
+                let key = MarkKey::Run("run-1".into());
+                unsaved.put(key.clone(), first_mark);
+                unsaved.put(key.clone(), second_mark);
+                assert_eq!(unsaved.lock()[&key], strongest, "{first} then {second}");
+
+                // In a row, a named cause is never renamed.
+                let kept = if named(first) || j <= i {
+                    (first, first_mark)
+                } else {
+                    (second, second_mark)
+                };
+                for (kind, doubt) in [("chat", Unchecked::History), ("run", Unchecked::Run)] {
+                    let chat = Chat::new();
+                    chat.clear_run("run-1", "sess-1");
+                    save(&chat, kind, first);
+                    save(&chat, kind, second);
+                    assert_eq!(row_cause(&chat, kind), kept.0, "{kind}: {first}, {second}");
+                    assert_eq!(
+                        check_session(&chat.store, "sess-1"),
+                        verdict(kept.1, doubt),
+                        "{kind}: {first}, {second}"
+                    );
+                }
+
+                // The answer of a check, with one cause in each row.
+                let chat = Chat::new();
+                chat.clear_run("run-1", "sess-1");
+                save(&chat, "chat", first);
+                save(&chat, "run", second);
+                let doubt = if first_mark == Mark::Unchecked {
+                    Unchecked::History
+                } else {
+                    Unchecked::Run
+                };
+                assert_eq!(
+                    check_session(&chat.store, "sess-1"),
+                    verdict(strongest, doubt),
+                    "chat {first}, run {second}"
+                );
+            }
+        }
+        // Clear gives way to it, and clear never lifts it.
+        for order in [["", "others"], ["others", ""]] {
+            let chat = Chat::new();
+            chat.clear_run("run-1", "sess-1");
+            for cause in order {
+                save(&chat, "run", cause);
+            }
+            assert_eq!(row_cause(&chat, "run"), "others", "{order:?}");
+        }
+    }
+
+    #[test]
+    fn others_never_waits_in_memory() {
+        let chat = Chat::new();
+        chat.clear_run("run-1", "sess-1");
+        save(&chat, "chat", "others");
+        chat.sql(NO_MARKS, []);
+        let paused = Verdict::Paused(Cause::Others);
+        // The run's row can't be written: nothing waits, and nothing becomes "could not check".
+        assert_eq!(check_session(&chat.store, "sess-1"), paused);
+        assert!(chat.store.unsaved_marks.lock().is_empty());
+        assert_eq!(check_session(&chat.store, "sess-1"), paused);
+        chat.sql("DROP TRIGGER no_marks", []);
+        assert_eq!(check_session(&chat.store, "sess-1"), paused);
+        assert_eq!(row_cause(&chat, "run"), "others");
+        assert_eq!(row_cause(&chat, "chat"), "others");
+    }
+
+    #[test]
+    fn others_has_its_card_text() {
+        let chat = Chat::new();
+        chat.clear_run("run-1", "sess-1");
+        save(&chat, "chat", "others");
+        let verdict = check_session(&chat.store, "sess-1");
+        assert_eq!(verdict, Verdict::Paused(Cause::Others));
+        assert_eq!(
+            verdict.card_reason(),
+            Some("other people's words are in this chat: asks every time, a new chat starts clean")
+        );
+        assert_eq!(
+            crate::chores::words_note(&verdict),
+            "Someone else's words are in this chat."
+        );
+    }
+
+    #[test]
+    fn others_is_not_a_foreign_start() {
+        let parent = Chat::new();
+        parent.clear_run("run-1", "sess-1");
+        save(&parent, "chat", "others");
+        save(&parent, "run", "others");
+        let child = parent.elsewhere();
+        assert_eq!(
+            child.screened("run-c", "sess-c", Some("delegate:run-1"), &[]),
+            Verdict::Paused(Cause::Others)
+        );
+        assert!(!started_by_another(&parent.store, "run-1"));
+        assert!(!started_by_another(&parent.store, "run-c"));
     }
 
     #[test]
