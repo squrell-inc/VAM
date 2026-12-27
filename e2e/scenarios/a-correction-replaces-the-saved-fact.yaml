@@ -63,4 +63,4 @@ mock:
   - when: { step: recall }
     reply: { text: Recalled. }
 status: pending
-expectFail: { step: when.5, class: product }
+expectFail: { step: when.8, class: product }

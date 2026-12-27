@@ -64,7 +64,10 @@ pub fn remember_description(rules: &Rules) -> String {
     }
     d.push_str(
         "\nForms, exactly one per call:\n\
-         - Save: {text, category, scope, pin?: true}. Answers `Remembered f_<id> (<scope>)`; `(<scope>, already saved)` when the same text was already saved.\n\
+         - Save: {text, category, scope, pin?: true}. Answers `Remembered f_<id> (<scope>)`; `(<scope>, already saved)` when the same text was already saved. \
+         `memory_similar:` means it was not saved, because facts like it exist: read them and call again with one of the next two forms.\n\
+         - Correct a fact: {text, category, scope, replaces: id}. Use it when the user changes or corrects something you kept. The old fact is deleted. Answers `Remembered f_<id> (<scope>), replaced f_<id> (<scope>)`.\n\
+         - Keep both: {text, category, scope, keep_both: true}, when the new fact and the similar one are both true.\n\
          - Forget: {forget: id}. Answers `Forgot f_<id> (<scope>)`.\n\
          - Pin: {pin: id}. Answers `Pinned f_<id> (<scope>)`.\n\
          - Unpin: {unpin: id}. Answers `Unpinned f_<id> (<scope>)`.\n\
@@ -95,6 +98,8 @@ pub fn remember_schema(rules: &Rules) -> serde_json::Value {
             "category": category,
             "scope": {"type": "string", "enum": scopes, "description": "Who the fact is for. Required with text."},
             "pin": {"type": ["boolean", "string"], "description": "With text: true keeps the new fact always in view. Alone: the id of a fact to pin."},
+            "replaces": {"type": "string", "description": "With text: the id of the fact that the new one corrects. That fact is deleted."},
+            "keep_both": {"type": "boolean", "description": "With text: true saves the fact beside a similar one."},
             "forget": {"type": "string", "description": "The id of a fact to forget."},
             "unpin": {"type": "string", "description": "The id of a fact to unpin."}
         },
@@ -163,6 +168,22 @@ mod tests {
             .into_iter()
             .find(|t| t.name == REMEMBER)
             .unwrap()
+    }
+
+    #[test]
+    fn the_description_names_replaces_and_keep_both() {
+        let spec = remember_spec(&Rules::default());
+        for form in [
+            "replaces: id",
+            "keep_both: true",
+            "`memory_similar:`",
+            ", replaced f_",
+        ] {
+            assert!(spec.description.contains(form), "{form}");
+        }
+        let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+        assert_eq!(schema["properties"]["replaces"]["type"], "string");
+        assert_eq!(schema["properties"]["keep_both"]["type"], "boolean");
     }
 
     #[test]

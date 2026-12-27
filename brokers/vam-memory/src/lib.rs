@@ -23,6 +23,7 @@ pub mod recall;
 pub mod remember;
 pub mod rules;
 pub mod serve;
+pub mod similar;
 pub mod state;
 pub mod store;
 #[cfg(test)]

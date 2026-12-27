@@ -37,7 +37,8 @@ CREATE TABLE forgetting_runs (
 );
 CREATE TABLE unconfirmed (
     fact_id   TEXT PRIMARY KEY,
-    scope_key TEXT NOT NULL
+    scope_key TEXT NOT NULL,
+    message   INTEGER NOT NULL
 );
 CREATE TABLE upkeep (task TEXT PRIMARY KEY);
 INSERT INTO upkeep (task) SELECT 'earlier-file' WHERE EXISTS (SELECT 1 FROM events);
@@ -104,16 +105,15 @@ pub(super) fn remove_in_tx(
             },
         )?;
         first.get_or_insert(event_id);
+        tx.execute(
+            "INSERT OR REPLACE INTO unconfirmed (fact_id, scope_key, message) \
+             SELECT ?1, ?2, EXISTS (SELECT 1 FROM facts WHERE id = ?1 AND lobe = 'episode')",
+            params![g.fact_id, g.scope_key],
+        )?;
         delete_words(tx, "= ?1", params![g.fact_id])?;
     }
     if !going.is_empty() {
         add_task(tx, REWRITE)?;
-    }
-    for g in going {
-        tx.execute(
-            "INSERT OR REPLACE INTO unconfirmed (fact_id, scope_key) VALUES (?1, ?2)",
-            params![g.fact_id, g.scope_key],
-        )?;
     }
     Ok(first)
 }
@@ -307,6 +307,19 @@ pub(crate) fn owes_work(path: &std::path::Path) -> Result<bool, MemoryError> {
     Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM upkeep)", [], |r| r.get(0))?)
 }
 
+/// What takes the place of a fact (ME-R104, ME-R106).
+#[derive(Debug, Clone, Copy)]
+pub enum Correction<'a> {
+    /// A new fact.
+    New(&'a super::NewFact),
+    /// The live fact that holds the new text already. `pin` pins it, as a save of its text would.
+    Kept {
+        id: &'a str,
+        scope: &'a Scope,
+        pin: bool,
+    },
+}
+
 impl Store {
     pub(super) fn writer<'a>(&'a self, tenant: &'a str, now: DateTime<Utc>) -> Writer<'a> {
         Writer {
@@ -388,6 +401,74 @@ impl Store {
         Ok(!going.is_empty())
     }
 
+    /// Make `old` gone because `asker` said that `correction` is right, in one transaction with the
+    /// new fact and the key (ME-R104, ME-R106). `old` is a live fact of the same scope, or one that
+    /// an earlier call removed without an answer (ME-R108). Returns the id that stands and the
+    /// answer; `None`, and nothing changes, when `old` is neither.
+    pub fn replace(
+        &self,
+        tenant: &str,
+        old: &str,
+        correction: Correction<'_>,
+        asker: Asker<'_>,
+        idem_key: Option<&str>,
+    ) -> Result<Option<(String, String)>, MemoryError> {
+        let now = self.clock.now();
+        let ts = fmt_ts(now);
+        let scope = match correction {
+            Correction::New(new) => &new.scope,
+            Correction::Kept { scope, .. } => scope,
+        };
+        let done = self.with_conn(tenant, |conn| {
+            let tx = conn.transaction()?;
+            let going = match going_with(&tx, old, asker, &ts)? {
+                Some(going) => going,
+                None if is_unconfirmed(&tx, scope, old)? => vec![],
+                None => return Ok(None),
+            };
+            remove_in_tx(&tx, &self.writer(tenant, now), &going, "replaced")?;
+            let (id, note) = match correction {
+                Correction::New(new) => (self.add_in_tx(&tx, tenant, new, now)?.0, ""),
+                Correction::Kept { id, pin, .. } => {
+                    if pin {
+                        super::pin_in_tx(&tx, tenant, id, true, &self.next_ulid(now)?, &ts)?;
+                    }
+                    (id.to_string(), ", already saved")
+                }
+            };
+            let kind = scope.kind();
+            let answer = format!("Remembered {id} ({kind}{note}), replaced {old} ({kind})");
+            if let Some(key) = idem_key {
+                let event = removal_event(&tx, old)?;
+                record_idem(&tx, &scope.key(), key, &answer, &event, &ts)?;
+            }
+            tx.commit()?;
+            Ok(Some((going, id, answer)))
+        })?;
+        let Some((mut going, id, answer)) = done else {
+            return Ok(None);
+        };
+        tracing::info!(tenant, fact_id = %id, replaced = old, "memory event appended: replaced");
+        if going.is_empty() {
+            going.push(Going {
+                fact_id: old.to_string(),
+                scope_key: scope.key(),
+            });
+        }
+        self.confirm(tenant, &going)?;
+        Ok(Some((id, answer)))
+    }
+
+    /// Whether an earlier call removed the fact and could not say so. Not for a message.
+    pub fn is_unconfirmed(
+        &self,
+        tenant: &str,
+        scope: &Scope,
+        fact_id: &str,
+    ) -> Result<bool, MemoryError> {
+        self.with_conn(tenant, |conn| is_unconfirmed(conn, scope, fact_id))
+    }
+
     /// A person asked to forget something in this run (ME-R110): none of their messages of it stay.
     pub fn keep_no_message_of(&self, tenant: &str, asker: Asker<'_>) -> Result<(), MemoryError> {
         let now = self.clock.now();
@@ -427,15 +508,23 @@ impl Store {
                 params![fact_id, scope.key()],
             )?;
             if let (1, Some(i)) = (found, &idem) {
-                let event: String = tx.query_row(
-                    "SELECT id FROM events WHERE fact_id = ?1 AND kind = 'retired'",
-                    [fact_id],
-                    |r| r.get(0),
-                )?;
+                let event = removal_event(&tx, fact_id)?;
                 record_idem(&tx, &scope.key(), i.key, i.result, &event, &ts)?;
             }
             tx.commit()?;
             Ok(found == 1)
         })
     }
+}
+
+fn is_unconfirmed(conn: &Connection, scope: &Scope, fact_id: &str) -> Result<bool, MemoryError> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM unconfirmed \
+               WHERE fact_id = ?1 AND scope_key = ?2 AND message = 0)";
+    Ok(conn.query_row(sql, params![fact_id, scope.key()], |r| r.get(0))?)
+}
+
+/// The id of the event that says the fact is gone.
+fn removal_event(tx: &Transaction<'_>, fact_id: &str) -> Result<String, MemoryError> {
+    let sql = "SELECT id FROM events WHERE fact_id = ?1 AND kind = 'retired'";
+    Ok(tx.query_row(sql, [fact_id], |r| r.get(0))?)
 }
