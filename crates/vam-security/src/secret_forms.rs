@@ -28,7 +28,7 @@
 //! byte) only when the text holds whitespace.
 //!
 //! Not covered: an encoded form's partial runs, reversed, XOR-ed or multiply-encoded
-//! values, and compressed text. Nothing here ever prints a secret.
+//! values, and compressed text (`vam-network` unpacks an answer first). Nothing here ever prints a secret.
 //!
 //! [`RedactStream`] gives the same result for a text that arrives in pieces.
 
@@ -391,6 +391,13 @@ impl SecretRedactor {
         }
         out.extend_from_slice(&input[at..]);
         Cow::Owned(out)
+    }
+
+    /// Covers every redacted run with `*`, so that all positions stay.
+    pub fn cover_bytes(&self, bytes: &mut [u8]) {
+        for (start, end) in self.ranges(bytes) {
+            bytes[start..end].fill(b'*');
+        }
     }
 
     /// [`Self::redact_bytes`] for text. A run that starts or ends inside a multi-byte

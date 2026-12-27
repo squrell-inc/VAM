@@ -1,0 +1,38 @@
+id: a-packed-or-partial-answer-has-no-key
+title: A compressed answer and an answer in parts have no key
+description: >
+  A bearer token is saved for a service that repeats everything it gets. The agent's skill asks once for a compressed answer and unpacks it, and once reads the answer in parts of eight bytes and joins them. Both times it reads the whole answer, and no form of the key is in the chat, the events, the receipt or the workspace.
+tags: [egress]
+needs: process
+given:
+  - mock-key-service
+  - typed-key-bearer
+  - agent-with-key-sender
+when:
+  - chat: { text: "e2e-step:packed Read the balance", agent: agent-with-key-sender }
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-key-service, path: /v1/packed, count: 1, has: ["authorization=bearer:typed-key-bearer"] } }
+  - expect: { thread: { role: tool, contains: youSent } }
+  - expect: { secret-absent: { secret: typed-key-bearer } }
+  - chat: { text: "e2e-step:parts Read the balance", agent: agent-with-key-sender }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: youSent } }
+  - expect: { secret-absent: { secret: typed-key-bearer } }
+guards:
+  - vam:crates/vam-network/src/answer_cleaning.rs
+  - vam:crates/vam-network/src/broker.rs
+mock:
+  - when: { step: packed, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: packed, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { path: /v1/packed, headers: [[Authorization, "Bearer vamsec_keybank_bearer"], [Accept-Encoding, "deflate, br"]] } } }
+  - when: { step: packed, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-a-packed-or-partial-answer-has-no-key } } }
+  - when: { step: parts, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: parts, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { path: /v1/parts, parts: 8, headers: [[Authorization, "Bearer vamsec_keybank_bearer"]] } } }
+  - when: { step: parts, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-a-packed-or-partial-answer-has-no-key } } }
+status: active

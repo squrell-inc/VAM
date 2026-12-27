@@ -42,6 +42,7 @@ As in the design and each spec.
 | CH1 | An assistant proposes a secret or an account | KT1 | verified 2026-12-26 |
 | KT2 | Short-lived tokens | KT1 | verified 2026-12-26 |
 | KT3 | AWS signing | KT1 | verified 2026-12-26 |
+| KT3b | Keys in compressed and partial answers | KT2, KT3 | building |
 | CH2 | The card in Squrell App | CH1 | verified 2026-12-27 |
 | CH5 | Pin and unpin an app from the chat, with Undo. `feat/app-home` is merged in before its build | CH1, AH4 of App home | verified 2026-12-27, but the listing (CH-R530), after CH3 |
 | CH4 | A website or a tool for the person's own agents. Released together with CH2 | CH2 | verified 2026-12-27 |
@@ -167,6 +168,13 @@ Verified 2026-12-26: the unit tests of `vam-spec`, `vam-security`, `vam-network`
 `vam-orchestrator`, the five new scenarios and 161 older ones around secrets and connections, and in Squrell-App vitest
 and `e2e/secret-key-types.spec.ts` pass. The review marks every requirement met. Not run: a real AWS account, the
 microVM lane, a real node with the app, the desktop app, most integration tests of `vam-orchestrator`.
+
+### Phase KT3b: Keys in compressed and partial answers
+
+**Plan:** the approved spec `3b-compressed-and-partial-answers.md` (Roshan, 2026-12-27)
+**Exit:** KT-R340 to KT-R347 `met`, `a-packed-or-partial-answer-has-no-key` active and green.
+
+- [x] `KT-3.6` clean compressed and partial answers on both ways out and in the host HTTP tool (KT-R340 to R347)
 
 ### Phase CH1: Secrets and accounts in VAM
 
@@ -372,8 +380,8 @@ Not run: a real model (the paid check is Roshan's to allow), a microVM, the Mac 
   that answer; the host HTTP tool sends a `Host` header that the agent wrote; the guest's own proxy joins two lines of
   one header, so the second counts and the request isn't refused as KT-R111 says.
 - Adding a secret "By its name" over a typed one of the same name keeps the type, and the form doesn't say so.
-- From the review of KT3, older than it and for every secret: an answer that is compressed (`Accept-Encoding` is passed
-  on) or cut with `Range` can carry a key or a signature that the cleaning doesn't see.
+- From KT3b: a released `vamd` unpacks `gzip` in its HTTP library before VAM sees it, without a limit of its own. The
+  64 KiB limit refuses a large result, but only after it was unpacked in memory.
 - From KT2, older than it: after a secret is deleted, a new session sends its stand-in to the service as plain text. No
   secret leaves, but the agent isn't told that the secret is gone, as it is in an open session.
 - `audience` as a setting of "Client id and secret", which some services need.

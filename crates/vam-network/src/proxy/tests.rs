@@ -113,6 +113,7 @@ impl EgressGate for FakeGate {
             ticket: None,
             single_headers: Vec::new(),
             token: None,
+            asked: Default::default(),
             signatures: Vec::new(),
         })
     }

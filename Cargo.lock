@@ -5706,6 +5706,7 @@ dependencies = [
  "arc-swap",
  "async-trait",
  "bytes",
+ "flate2",
  "http-body-util",
  "hyper",
  "hyper-util",
