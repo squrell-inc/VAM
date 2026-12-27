@@ -1294,6 +1294,13 @@ fn check_scenario(
                 refer_org(errors, p, &pos, &org_aliases, x.as_.as_deref());
                 check_connector_id(errors, p, &pos, &x.id);
                 refer_mock(errors, p, &pos, &mock_aliases, x.piece.as_deref());
+                if x.stored_scopes.is_some() && (x.id != "microsoft-365" || x.refused) {
+                    errors.push(CheckError::new(
+                        p,
+                        "connector-connect",
+                        format!("{pos}: `storedScopes` is for an accepted `microsoft-365` sign-in"),
+                    ));
+                }
                 if let Some(k) = &x.api_key {
                     if !key_aliases.contains(&k.piece) {
                         errors.push(CheckError::new(

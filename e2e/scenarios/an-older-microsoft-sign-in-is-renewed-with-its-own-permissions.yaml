@@ -1,0 +1,35 @@
+id: an-older-microsoft-sign-in-is-renewed-with-its-own-permissions
+title: A sign-in made with an older permission list is renewed with that list
+description: >
+  The member's stored sign-in holds fewer permissions than the connector asks for today, and its
+  token has expired. The renewal asks for exactly the stored list, so the member's mail goes on
+  after a node update without a new sign-in.
+tags: [connectors, egress]
+needs: process
+given:
+  - org-member
+  - org-administrator
+  - mock-microsoft-login
+  - mock-microsoft-graph
+  - agent-with-m365-probe
+when:
+  - connector-node: { id: microsoft-365, enabled: true, consent: { tenant: 11111111-1111-4111-8111-111111111111 }, as: org-administrator }
+  - connector-connect: { id: microsoft-365, piece: mock-microsoft-login, tenant: 11111111-1111-4111-8111-111111111111, upn: member@e2e.example, expiresIn: 0, storedScopes: [openid, profile, email, offline_access, User.Read, Mail.ReadWrite, Mail.Send], as: org-member }
+  - chat: { text: "e2e-step:ask Search my mail", as: org-member }
+  - expect: { run: succeeded }
+then:
+  - expect: { mock-requests: { piece: mock-microsoft-login, path: /11111111-1111-4111-8111-111111111111/oauth2/v2.0/token, count: 1, has: [grant_type=refresh_token, "scope=openid profile email offline_access User.Read Mail.ReadWrite Mail.Send"] } }
+  - expect: { mock-requests: { piece: mock-microsoft-graph, path: /v1.0/me/messages, method: GET, count: 1, has: [bearer=current], lacks: [bearer=stale] } }
+  - expect: { connectors: { id: microsoft-365, as: org-member, fields: { state: connected } } }
+guards:
+  - vam:crates/vam-orchestrator/src/connectors.rs
+  - vam:spec/connectors/microsoft-365.json
+mock:
+  - when: { step: ask, toolName: m365_probe_search }
+    reply: { text: Found two messages. }
+  - when: { step: ask, toolName: load_skill }
+    reply: { toolCall: { name: m365_probe_search, args: { method: GET, path: /v1.0/me/messages } } }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-m365-probe-an-older-microsoft-sign-in-is-renewed-with-its-own-permissions } } }
+status: pending
+expectFail: { step: then.0, class: product }

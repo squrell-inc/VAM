@@ -1,0 +1,17 @@
+piece: agent-that-delegates-and-asks-before-writing
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Assistant that hands work over and asks before it writes
+    description: Assistant offered delegate_run (allowed) and write_file (asked first)
+    role: Tester
+    systemInstructions: Hand a job to another agent with delegate_run when asked, and write files when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:delegate_run", decision: allow }
+          - { target: "builtin:write_file", decision: ask }
