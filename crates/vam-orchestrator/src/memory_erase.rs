@@ -36,8 +36,21 @@ static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Erasure {
     space_id: String,
-    /// When its rows went, in Unix milliseconds. Facts saved later stay.
+    /// When its rows went, in Unix milliseconds.
     created_at: i64,
+    /// Whether the Space is there again or still, with its apps.
+    in_use: bool,
+}
+
+impl Erasure {
+    /// Facts saved later stay. A Space that is gone has no later facts, only a save that was still
+    /// on its way when the rows went.
+    fn before(&self) -> i64 {
+        match self.in_use {
+            true => self.created_at,
+            false => self.created_at.max(crate::data_sets::now_ms()),
+        }
+    }
 }
 
 pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), OrchestratorError> {
@@ -144,7 +157,7 @@ async fn erase_one(
 
 fn erase_request(row: &Erasure) -> vam_spec::v1::InvokeRequest {
     let before = prost_types::Value {
-        kind: Some(Kind::NumberValue(row.created_at as f64)),
+        kind: Some(Kind::NumberValue(row.before() as f64)),
     };
     vam_spec::v1::InvokeRequest {
         tool_name: ERASE_TOOL.to_string(),
@@ -192,12 +205,15 @@ impl SqliteWorkflowStore {
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let mut stmt = conn.prepare(
-            "SELECT space_id, created_at FROM memory_erasures ORDER BY created_at, space_id",
+            "SELECT space_id, created_at,
+                    EXISTS (SELECT 1 FROM spaces s WHERE s.space_id = e.space_id)
+             FROM memory_erasures e ORDER BY created_at, space_id",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(Erasure {
                 space_id: r.get(0)?,
                 created_at: r.get(1)?,
+                in_use: r.get(2)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

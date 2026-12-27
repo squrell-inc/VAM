@@ -112,6 +112,7 @@ fn the_row_is_written_with_the_delete() {
             panic!("{kind:?}: {rows:?}")
         };
         assert_eq!(row.space_id, SPACE);
+        assert_eq!(row.in_use, kind == SpaceRemovalKind::Emptied);
         assert!((before..=crate::data_sets::now_ms()).contains(&row.created_at));
     }
 }
@@ -122,6 +123,18 @@ fn a_rolled_back_delete_writes_no_row() {
     world.sql("CREATE TRIGGER stop BEFORE DELETE ON spaces BEGIN SELECT RAISE(ABORT, 'no'); END;");
     assert!(world.remove(SpaceRemovalKind::Workspace).is_err());
     assert_eq!(world.count("SELECT COUNT(*) FROM memory_erasures"), 0);
+    // Nor do the rows go when the Space can't be written down.
+    for kind in [SpaceRemovalKind::Emptied, SpaceRemovalKind::Workspace] {
+        let world = World::new();
+        world.sql(
+            "CREATE TRIGGER stop BEFORE INSERT ON memory_erasures \
+             BEGIN SELECT RAISE(ABORT, 'no'); END;",
+        );
+        let jobs = "SELECT COUNT(*) FROM background_jobs";
+        assert_eq!(world.count(jobs), 1);
+        assert!(world.remove(kind).is_err());
+        assert_eq!(world.count(jobs), 1, "{kind:?}");
+    }
     world.sql("DROP TRIGGER stop");
     world.remove(SpaceRemovalKind::Workspace).unwrap();
     assert_eq!(world.count("SELECT COUNT(*) FROM memory_erasures"), 1);
@@ -129,7 +142,7 @@ fn a_rolled_back_delete_writes_no_row() {
 
 #[tokio::test]
 async fn the_call_names_the_space_and_the_time_only() {
-    let store = store_with(&[("sp_1", 1_800_000_000_123)]);
+    let store = store_with(&[("sp_1", 4_000_000_000_123)]);
     approve(&store, &["remember", ERASE_TOOL]);
     let dir = tempfile::tempdir().unwrap();
     let seen = serve(&store, dir.path(), |_| answer("Erased 3"));
@@ -145,7 +158,7 @@ async fn the_call_names_the_space_and_the_time_only() {
     assert_eq!(args.len(), 1);
     assert_eq!(
         args["before"].kind,
-        Some(Kind::NumberValue(1_800_000_000_123.0))
+        Some(Kind::NumberValue(4_000_000_000_123.0))
     );
     let caller = req.caller_context.as_ref().unwrap();
     assert_eq!(caller.space_id, "sp_1");
@@ -156,6 +169,18 @@ async fn the_call_names_the_space_and_the_time_only() {
     assert_eq!(caller.user_id, HOST_IDENTITY);
     assert_eq!(caller.agent_urn, HOST_IDENTITY);
     assert!(caller.app_id.is_empty() && caller.run_source.is_empty());
+}
+
+#[test]
+fn a_space_in_use_keeps_what_was_saved_later() {
+    let row = |in_use| Erasure {
+        space_id: "sp_1".into(),
+        created_at: 8,
+        in_use,
+    };
+    assert_eq!(row(true).before(), 8);
+    // A gone Space: also what was saved until now.
+    assert!(row(false).before() > 1_000_000_000_000);
 }
 
 #[tokio::test]
@@ -185,6 +210,7 @@ async fn a_failed_call_is_tried_again() {
     let old = Erasure {
         space_id: "sp_1".into(),
         created_at: 8,
+        in_use: false,
     };
     store.finish_memory_erasure(&old).unwrap();
     assert_eq!(spaces(&store), ["sp_1"]);

@@ -116,7 +116,7 @@ A fact is gone when it is forgotten, replaced, [unused for too long](#unused-fac
 
 ### When a Space is deleted
 
-When a Space is deleted, or emptied with only its apps kept, `vamd` calls `erase` and the broker removes every Space fact saved up to then. Messages people sent in that Space are in their own memory and stay. The delete never waits for the broker: `vamd` writes the Space down in the same transaction (table `memory_erasures`) and tries at once, every minute and at each start until the broker answers `Erased`.
+When a Space is deleted, or emptied with only its apps kept, `vamd` calls `erase` and the broker removes the Space's facts. An emptied Space keeps what was saved after it was emptied. Messages people sent in that Space are in their own memory and stay. The delete never waits for the broker: `vamd` writes the Space down in the same transaction (table `memory_erasures`) and tries at once, every minute and at each start until the broker answers `Erased`.
 
 ## The rules file
 
@@ -254,6 +254,7 @@ A fact nobody reads goes away. Episodes never retire this way. Every `remember` 
 * **Order.** Upgrade `vamd` first, or both together as `vam upgrade` does. With a broker that has no `erase` yet, `vamd` keeps its list of deleted Spaces and tries again.
 * **One approval.** The tool `erase` changes the manifest, so the operator registers it once: `vam upgrade` runs `node init`, or use `PUT /v1/hosted/brokers`. Until then everything but `erase` works.
 * **The first start** cleans the file of each tenant once: the words of facts that are gone already, and the messages of personal facts that were forgotten. It needs free disk space of about the largest file. Calls of a tenant answer `memory_unavailable:` while its file is cleaned.
+* **Spaces deleted before the upgrade** are not on `vamd`'s list, so their facts are not erased. Nobody can read them any more, and unpinned ones go when they expire.
 * **Going back** to an earlier version needs a copy of the state directory from before the upgrade.
 
 ## Logs

@@ -3401,15 +3401,17 @@ mod tests {
         };
         let unfinished = "memory_unavailable: try again";
         for (name, error, gone) in [
-            ("forget", unfinished, true),
-            ("replaces", unfinished, true),
-            ("text", unfinished, false),
-            ("forget", "memory_not_found: no such fact", false),
+            ("forget", Some(unfinished), true),
+            ("replaces", Some(unfinished), true),
+            ("text", Some(unfinished), false),
+            ("forget", Some("memory_not_found: no such fact"), false),
+            ("forget", None, true),
+            ("text", None, false),
         ] {
             let root = tempfile::tempdir().unwrap();
             let (store, dirs) = waiting_runs(root.path());
             let went = crate::memory_tool::forget_unfinished(&store, "alice", &text(name), error);
-            assert_eq!(went, usize::from(gone), "{name} {error}");
+            assert_eq!(went, usize::from(gone), "{name} {error:?}");
             assert_eq!(dirs[0].exists(), !gone);
             assert!(dirs[1].exists());
         }

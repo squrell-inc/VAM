@@ -341,18 +341,19 @@ pub fn forget_answered(store: &crate::SqliteWorkflowStore, person: &str, answer:
     drop_snapshots(store, person)
 }
 
-/// ME-R108: the service took the fact out of its answers but could not finish removing its words.
-/// The saved machines go now: the call that finishes it may never come. Returns how many went.
+/// ME-R108: the service took the fact out of its answers but could not finish removing its words,
+/// or no answer came back (`None`) and it may have. The saved machines go now: the call that
+/// finishes it may never come. Returns how many went.
 pub fn forget_unfinished(
     store: &crate::SqliteWorkflowStore,
     person: &str,
     args: &prost_types::Struct,
-    error: &str,
+    error: Option<&str>,
 ) -> usize {
     let removes = ["forget", "replaces"]
         .iter()
         .any(|name| args.fields.contains_key(*name));
-    if !removes || !error.starts_with("memory_unavailable:") {
+    if !removes || error.is_some_and(|e| !e.starts_with("memory_unavailable:")) {
         return 0;
     }
     drop_snapshots(store, person)
