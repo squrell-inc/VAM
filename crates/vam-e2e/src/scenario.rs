@@ -235,6 +235,9 @@ pub enum Step {
     /// `node-files-lack: { text }`: no file of the node holds the text: not its database, and
     /// none below its drive9 and snapshot folders. With `present: true` one must.
     NodeFilesLack(crate::engine::cleanup::NodeFilesLack),
+    /// `broker-files-lack: { broker, text }`: no file in the state folder of that broker holds the
+    /// text; `within` waits for it, `present: true` turns it round.
+    BrokerFilesLack(crate::engine::cleanup::BrokerFilesLack),
     /// `space-of-app: { space, app, ref }`: stops vamd, makes a personal Space the shared App's
     /// Space of that ref, starts vamd.
     SpaceOfApp(crate::engine::cleanup::SpaceOfApp),
@@ -650,6 +653,7 @@ impl<'de> Deserialize<'de> for Step {
             "damage-app-data" => Step::DamageAppData(val(v)?),
             "clean-up-after" => Step::CleanUpAfter(val(v)?),
             "node-files-lack" => Step::NodeFilesLack(val(v)?),
+            "broker-files-lack" => Step::BrokerFilesLack(val(v)?),
             "space-of-app" => Step::SpaceOfApp(val(v)?),
             "copies-key" => Step::CopiesKey(val(v)?),
             "copies-settings" => Step::CopiesSettings(val(v)?),

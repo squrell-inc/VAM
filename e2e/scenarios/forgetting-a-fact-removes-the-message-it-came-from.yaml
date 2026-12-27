@@ -1,0 +1,51 @@
+# Proves: ME-R107, ME-R109
+id: forgetting-a-fact-removes-the-message-it-came-from
+title: Forgetting a fact also removes the message it came from, and no file keeps the words
+description: >
+  A message with a marker word gives a fact with another marker word, and the message is kept as an episode. Both words stand in the memory service's files. In a later run the person has the fact forgotten. A new thread finds neither the fact nor the message, and no file of the service holds either word.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: "e2e-step:save Please remember my boat, the one called Heronmarkerlake"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - expect: { event: memory.ingested, fields: { broker_id: vam.memory, outcome: ingested } }
+  - broker-files-lack: { broker: vam.memory, text: Heronmarkerlake, present: true }
+  - broker-files-lack: { broker: vam.memory, text: Otterfactriver, present: true }
+  - chat: { text: "e2e-step:forget Please forget that again", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Forgot f_" } }
+  - chat: "e2e-step:recall What do you know about my boat?"
+  - expect: { run: succeeded }
+  - expect: { event: tool.completed, tool: memory }
+then:
+  - expect: { thread: { role: tool, contains: "Otterfactriver", absent: true } }
+  - expect: { thread: { role: tool, contains: "Heronmarkerlake", absent: true } }
+  - broker-files-lack: { broker: vam.memory, text: Heronmarkerlake }
+  - broker-files-lack: { broker: vam.memory, text: Otterfactriver }
+guards:
+  - vam:brokers/vam-memory/src/remember.rs
+  - vam:brokers/vam-memory/src/store.rs
+  - vam:brokers/vam-memory/src/store/episode.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "My boat is berthed at Otterfactriver", category: preference, scope: personal }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when: { step: forget, stepStart: true }
+    reply: { toolCall: { name: remember, args: { forget: "{{last:f_}}" } } }
+  - when: { step: forget }
+    reply: { text: Forgotten. }
+  - when: { step: recall, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "remember my boat" }, unoffered: true } }
+  - when: { step: recall }
+    reply: { text: Recalled. }
+status: pending
+expectFail: { step: then.1, class: product }

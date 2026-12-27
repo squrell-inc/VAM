@@ -3371,6 +3371,7 @@ impl Engine {
             Step::DamageAppData(d) => self.damage_app_data(d),
             Step::CleanUpAfter(c) => self.clean_up_after(c),
             Step::NodeFilesLack(n) => self.node_files_lack(n),
+            Step::BrokerFilesLack(n) => self.broker_files_lack(n),
             Step::SpaceOfApp(a) => self.space_of_app(a),
             Step::CopiesKey(k) => self.copies_key(k),
             Step::CopiesSettings(c) => self.copies_settings(c),

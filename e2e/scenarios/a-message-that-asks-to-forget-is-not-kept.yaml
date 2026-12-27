@@ -1,0 +1,49 @@
+# Proves: ME-R110
+id: a-message-that-asks-to-forget-is-not-kept
+title: A message of a run that forgets a fact is not kept, also when the service restarts in between
+description: >
+  A fact is saved. In a later run the person repeats the matter in the message that asks to forget it. The agent forgets the fact and goes on; the memory service restarts before the run ends. The run's ingest event says `refused`, and a new thread finds none of the message's words.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: "e2e-step:save Please remember where I bank"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:forget Please forget that I bank at Pelicanwordbank", thread: continue, wait: false }
+  - expect: { event: host_tool.completed, tool: remember }
+  - stop-broker: { broker: vam.memory }
+  - start-broker: { broker: vam.memory }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Forgot f_" } }
+  - expect: { event: memory.ingested, fields: { broker_id: vam.memory, outcome: refused } }
+  - chat: "e2e-step:recall Where do I bank?"
+  - expect: { run: succeeded }
+  - expect: { event: tool.completed, tool: memory }
+then:
+  - expect: { thread: { role: tool, contains: "Pelicanwordbank", absent: true } }
+guards:
+  - vam:brokers/vam-memory/src/ingest.rs
+  - vam:brokers/vam-memory/src/store.rs
+  - vam:crates/vam-orchestrator/src/memory_ingest.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "The bank is on the main street", category: preference, scope: personal }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when: { step: forget, stepStart: true }
+    reply: { toolCall: { name: remember, args: { forget: "{{last:f_}}" } } }
+  - when: { step: forget }
+    reply: { pieces: ["It is ", "forgotten."], delayMs: 10000 }
+  - when: { step: recall, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "forget bank Pelicanwordbank" }, unoffered: true } }
+  - when: { step: recall }
+    reply: { text: Recalled. }
+status: pending
+expectFail: { step: when.9, class: product }
