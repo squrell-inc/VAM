@@ -10,6 +10,9 @@ use url::{Host, Url};
 use crate::connector::{check_header_name, HEADER_NAME_MAX, HEADER_PREFIX_MAX};
 use crate::v1::SecretAuth as ProtoSecretAuth;
 
+/// Where VAM exchanges a Google key file for a token, whatever the file itself says.
+pub const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+
 /// The longest user name, in characters.
 pub const USERNAME_MAX: usize = 256;
 
@@ -615,9 +618,8 @@ fn is_name(text: &str) -> bool {
     (1..=NAME_MAX).contains(&text.len()) && text.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
-/// The rules of a connector's header name, except that `Authorization` is allowed.
 fn check_auth_header_name(name: &str) -> Result<(), String> {
-    if name.eq_ignore_ascii_case("authorization") || check_header_name(name).is_ok() {
+    if check_header_name(name).is_ok() {
         return Ok(());
     }
     Err(format!(

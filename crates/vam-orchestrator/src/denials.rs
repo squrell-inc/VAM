@@ -638,7 +638,7 @@ fn binding(store: &SqliteWorkflowStore, session_id: &str) -> (Option<String>, Op
     (caller, run)
 }
 
-fn caller_is_org_admin(store: &SqliteWorkflowStore, caller: &str) -> bool {
+pub(crate) fn caller_is_org_admin(store: &SqliteWorkflowStore, caller: &str) -> bool {
     store
         .get_user(caller)
         .map(|u| u.deactivated_at.is_none() && u.role.can_write_org_secrets())
@@ -875,6 +875,18 @@ pub fn connector_unknown_denial() -> Denial {
         subject: String::new(),
         fix: None,
         text: host_text(Text::ConnectorUnknown, "", ""),
+        decision_ref: String::new(),
+    }
+}
+
+/// The denial for a connector whose company key can't be used by this run (KT-R421). `text` is the
+/// whole reason, and there is no fix to offer.
+pub fn company_key_denial(connector_id: &str, text: &str) -> Denial {
+    Denial {
+        reason: DenialReason::ConnectorDisabled as i32,
+        subject: sanitize_subject(connector_id),
+        fix: None,
+        text: text.to_string(),
         decision_ref: String::new(),
     }
 }

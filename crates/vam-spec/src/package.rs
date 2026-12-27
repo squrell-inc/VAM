@@ -572,8 +572,24 @@ pub struct CapabilitySummary {
 #[serde(rename_all = "camelCase")]
 pub struct ConnectorSummary {
     pub publisher: String,
-    /// `oauth2` (the only kind a marketplace connector can be today).
+    /// The provider's kind.
     pub provider: String,
+    /// `org` when an admin enters one key for the whole company. Absent for a person's own
+    /// connection, so an existing summary, and the digest of an installed release, is unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
+    /// Where VAM exchanges the company's key for a short-lived token (`client_credentials`,
+    /// `google_service_account`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_url: Option<String>,
+    /// The AWS region and service that requests are signed for (`aws`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    /// The header that carries a member's key to the MCP server, when the file names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_auth: Option<McpAuthSummary>,
     pub profile: String,
     /// The public client id the publisher declares, when it declares one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -614,6 +630,15 @@ pub struct ConnectorSummary {
     /// is unchanged.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<FieldSummary>,
+}
+
+/// The header of an MCP server's key, and the text before the key.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpAuthSummary {
+    pub header_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
 }
 
 /// One field a member enters to connect (the label only: the name is internal).
@@ -826,14 +851,18 @@ pub fn summarize_connector(c: &Connector) -> CapabilitySummary {
                 },
                 p.scopes.clone(),
             ),
-            crate::connector::Provider::ApiKey(_) => (
-                "api_key",
+            other => (
+                other.kind(),
                 "",
                 None,
                 crate::connector::ClientKind::Publisher,
                 "none",
                 "none",
-                Vec::new(),
+                match other {
+                    crate::connector::Provider::ClientCredentials(p) => p.scopes.clone(),
+                    crate::connector::Provider::GoogleServiceAccount(p) => p.scopes.clone(),
+                    _ => Vec::new(),
+                },
             ),
         };
     let client_text = match (client, client_secret) {
@@ -881,7 +910,7 @@ pub fn summarize_connector(c: &Connector) -> CapabilitySummary {
             name: b.name.clone(),
             hosts: b.hosts.clone(),
             inject: match b.inject {
-                crate::connector::Inject::Bearer => None,
+                crate::connector::Inject::Bearer | crate::connector::Inject::ByKind => None,
                 crate::connector::Inject::Header => Some("header".to_string()),
                 crate::connector::Inject::Query => Some("query".to_string()),
             },
@@ -903,7 +932,7 @@ pub fn summarize_connector(c: &Connector) -> CapabilitySummary {
         _ => None,
     };
     let fields: Vec<FieldSummary> = match &c.provider {
-        crate::connector::Provider::ApiKey(p) => p
+        crate::connector::Provider::ApiKey(p) | crate::connector::Provider::Basic(p) => p
             .fields
             .iter()
             .map(|f| FieldSummary {
@@ -912,6 +941,18 @@ pub fn summarize_connector(c: &Connector) -> CapabilitySummary {
             .collect(),
         _ => Vec::new(),
     };
+    let token_url = match &c.provider {
+        crate::connector::Provider::ClientCredentials(p) => Some(p.token_url.clone()),
+        crate::connector::Provider::GoogleServiceAccount(_) => {
+            Some(crate::secret_auth::GOOGLE_TOKEN_URL.to_string())
+        }
+        _ => None,
+    };
+    let aws = match &c.provider {
+        crate::connector::Provider::Aws(p) => Some(p),
+        _ => None,
+    };
+    let mcp_auth = c.mcp.as_ref().and_then(|m| m.auth.as_ref());
     let tenant = c.tenant.as_ref().map(|t| TenantSummary {
         label: t.label.clone(),
         suffix: t.suffix.clone(),
@@ -925,6 +966,15 @@ pub fn summarize_connector(c: &Connector) -> CapabilitySummary {
         connector: Some(ConnectorSummary {
             publisher: c.publisher.clone(),
             provider: provider.into(),
+            holder: (c.connection.holder == crate::connector::Holder::Org)
+                .then(|| c.connection.holder.as_str().to_string()),
+            token_url,
+            region: aws.map(|p| p.region.clone()),
+            service: aws.map(|p| p.service.clone()),
+            mcp_auth: mcp_auth.map(|a| McpAuthSummary {
+                header_name: a.header_name.clone(),
+                prefix: a.prefix.clone(),
+            }),
             profile: profile.into(),
             client_id,
             client: (!client.is_publisher()).then(|| client.as_str().to_string()),

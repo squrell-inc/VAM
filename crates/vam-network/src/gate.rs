@@ -10,8 +10,6 @@ use std::sync::Arc;
 use thiserror::Error;
 use vam_spec::v1::{EgressRequest, EgressResponse};
 
-use crate::secrets::{SecretProvider, SecretToken};
-
 /// How the proxy handles traffic to an allowed destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateMode {
@@ -65,18 +63,30 @@ pub struct PreparedEgress {
 }
 
 /// A short-lived token on its way to a service.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SentToken {
-    pub(crate) provider: Arc<dyn SecretProvider>,
-    pub(crate) token: SecretToken,
+    refused: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl std::fmt::Debug for SentToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SentToken").finish_non_exhaustive()
+    }
 }
 
 impl SentToken {
+    /// `refused` tells where the token came from that the service didn't take it.
+    pub fn new(refused: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            refused: Arc::new(refused),
+        }
+    }
+
     /// The service's answer. After a 401 the next call may get a new token; this one isn't sent
     /// again (KT-R222).
     pub fn answered(&self, status: u16) {
         if status == 401 {
-            self.provider.token_refused(&self.token);
+            (self.refused)();
         }
     }
 }

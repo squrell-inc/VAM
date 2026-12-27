@@ -17,6 +17,7 @@ use vam_spec::v1::{InjectionSite, InjectionSiteType, SecretBinding};
 use crate::error::OrchestratorError;
 use crate::workflow::SqliteWorkflowStore;
 
+pub(crate) mod company;
 pub(crate) mod copies;
 #[cfg(test)]
 mod key_type_tests;
@@ -381,8 +382,8 @@ pub struct HostSecretMetadata {
     /// Empty for org-scope. User-scope is the owning `users.user_id`.
     pub owner_user_id: String,
     pub scope: SecretScope,
-    /// The key type of an egress secret. `None`: its name decides where it goes, unless
-    /// `unknown_auth` is set.
+    /// The key type of an egress secret, or of a connector's credential whose file gives one.
+    /// `None`: for an egress secret its name decides where it goes, unless `unknown_auth` is set.
     pub auth: Option<SecretAuth>,
     /// The name of a key type that a newer version saved. Such a secret is never sent.
     pub unknown_auth: Option<String>,
@@ -652,12 +653,7 @@ impl SecretsVault {
                 _ => None,
             };
             if let Some(auth) = auth.or(kept) {
-                auth.check_value(value)
-                    .and_then(|()| match auth {
-                        SecretAuth::GoogleServiceAccount { .. } => tokens::check_key_file(value),
-                        _ => Ok(()),
-                    })
-                    .map_err(OrchestratorError::InvalidContract)?;
+                check_key_value(auth, value).map_err(OrchestratorError::InvalidContract)?;
             }
         } else if auth.is_some() {
             return Err(OrchestratorError::InvalidContract(
@@ -679,6 +675,11 @@ impl SecretsVault {
         )?;
         self.tokens.forget(scope, owner, binding_id);
         Ok(saved)
+    }
+
+    /// Drops the tokens of a row that another writer stored or deleted.
+    pub(crate) fn forget_tokens(&self, scope: SecretScope, owner: &str, binding_id: &str) {
+        self.tokens.forget(scope, owner, binding_id);
     }
 
     /// Encrypts `value` for a row another writer stores itself (inside its own transaction).
@@ -2144,8 +2145,47 @@ pub(crate) fn put_host_secret_in(
     )
 }
 
-/// The write itself. Only [`SecretsVault::put`], [`put_host_secret_in`] and `copies_secrets` call
-/// it. Without `auth` an egress row keeps its key type; a row of another kind has none.
+/// Refuses a value that doesn't fit its key type. The message begins with `value: ` and never repeats
+/// any of the value.
+pub(crate) fn check_key_value(auth: &SecretAuth, value: &str) -> Result<(), String> {
+    auth.check_value(value)?;
+    match auth {
+        SecretAuth::GoogleServiceAccount { .. } => tokens::check_key_file(value),
+        _ => Ok(()),
+    }
+}
+
+/// Puts a connector's credential in its `connection` row, with the key type that its connector's file
+/// gives it (none for a token or a plain API key).
+#[allow(clippy::too_many_arguments)] // mirrors `put_host_secret_in`
+pub(crate) fn put_connection_row_in(
+    connection: &rusqlite::Connection,
+    binding_id: &str,
+    sealed: &SealedSecret,
+    auth: Option<&SecretAuth>,
+    hosts: &[String],
+    idempotency_key: Option<&str>,
+    scope: SecretScope,
+    owner_user_id: &str,
+) -> Result<HostSecretMetadata, OrchestratorError> {
+    write_host_secret_in(
+        connection,
+        binding_id,
+        SecretKind::Connection,
+        &sealed.nonce,
+        &sealed.ciphertext,
+        &sealed.fingerprint,
+        hosts,
+        idempotency_key,
+        scope,
+        owner_user_id,
+        auth,
+    )
+}
+
+/// The write itself. Only [`SecretsVault::put`], [`put_host_secret_in`], [`put_connection_row_in`]
+/// and `copies_secrets` call it. Without `auth` an egress row keeps its key type; a connection row
+/// then has none, and a row of another kind never has one.
 #[allow(clippy::too_many_arguments)] // mirrors `put_host_secret`
 fn write_host_secret_in(
     connection: &rusqlite::Connection,
@@ -2177,8 +2217,9 @@ fn write_host_secret_in(
             allowed_destinations_json = excluded.allowed_destinations_json,
             updated_at = excluded.updated_at,
             idempotency_key = COALESCE(excluded.idempotency_key, host_secrets.idempotency_key),
-            auth = CASE WHEN excluded.kind = 'egress'
-                        THEN COALESCE(excluded.auth, host_secrets.auth) END",
+            auth = CASE excluded.kind
+                        WHEN 'egress' THEN COALESCE(excluded.auth, host_secrets.auth)
+                        WHEN 'connection' THEN excluded.auth END",
         params![
             scope.as_str(),
             owner,

@@ -604,7 +604,8 @@ pub fn scrub_response(
     }
 }
 
-fn redact_answer(response: &mut EgressResponse, redactor: &SecretRedactor) {
+/// Applies `redactor` to the headers and the body of an answer.
+pub fn redact_answer(response: &mut EgressResponse, redactor: &SecretRedactor) {
     for val in response.headers.values_mut() {
         if let std::borrow::Cow::Owned(scrubbed) = redactor.redact_str(val) {
             *val = scrubbed;

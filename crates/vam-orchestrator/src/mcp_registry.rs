@@ -345,6 +345,9 @@ pub(crate) struct StagedHeader {
     pub(crate) host: String,
     /// The vault idempotency key (`{http key}:{binding id}`), when the request carried one.
     pub(crate) idempotency_key: Option<String>,
+    /// The form of the header, when a connector's file names it
+    /// ([`crate::connectors::mcp_header_type`]). `sealed` holds the whole header value all the same.
+    pub(crate) auth: Option<vam_spec::secret_auth::SecretAuth>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1228,6 +1231,7 @@ pub(crate) fn stage_mcp_header_credential(
         host: allowed_host.to_string(),
         binding_id,
         idempotency_key,
+        auth: None,
     })
 }
 
@@ -1601,6 +1605,12 @@ pub fn resolve_mcp_connection_headers(
 ) -> Result<Vec<(String, SecretString)>, OrchestratorError> {
     ensure_caller_may_use(caller_user_id, conn)?;
     let target = conn.credential_target();
+    if crate::connectors::sends_another_header(&vault.workflow_store(), conn)? {
+        return Err(OrchestratorError::PermissionDenied(format!(
+            "the key of `{}` was entered for another header than its connector names now: connect it again",
+            conn.connection_id
+        )));
+    }
     match conn.auth_mode {
         McpAuthMode::Static => resolve_mcp_headers(vault, target, &conn.header_bindings),
         McpAuthMode::Oauth => {
@@ -3196,13 +3206,11 @@ impl SqliteWorkflowStore {
             // mode-change deletes above, in the transaction that writes the row, so a refused
             // write stores none of them and an accepted one stores all of them with the row.
             for header in staged {
-                crate::secrets::put_host_secret_in(
+                crate::secrets::put_connection_row_in(
                     &tx,
                     &header.binding_id,
-                    SecretKind::Connection,
-                    &header.sealed.nonce,
-                    &header.sealed.ciphertext,
-                    &header.sealed.fingerprint,
+                    &header.sealed,
+                    header.auth.as_ref(),
                     std::slice::from_ref(&header.host),
                     header.idempotency_key.as_deref(),
                     scope,

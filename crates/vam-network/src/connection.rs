@@ -7,9 +7,19 @@
 
 use async_trait::async_trait;
 use std::collections::HashMap;
-use vam_spec::v1::EgressResponse;
+use vam_spec::v1::{EgressRequest, EgressResponse};
+
+use crate::aws_signing::SignatureInUse;
+use crate::gate::SentToken;
 
 pub use vam_spec::connection_envelope::*;
+
+/// What [`ConnectionTokenSource::complete`] put in a request, held until its answer is cleaned.
+#[derive(Debug, Default)]
+pub struct ConnectionSent {
+    pub token: Option<SentToken>,
+    pub signature: Option<SignatureInUse>,
+}
 
 /// Where a connection token is attached. Implemented by the orchestrator.
 #[async_trait]
@@ -28,6 +38,19 @@ pub trait ConnectionTokenSource: Send + Sync {
         grant: &ConnectionGrant,
         headers: &mut HashMap<String, String>,
     ) -> Result<(), ConnectionRefusal>;
+
+    /// The last change to a request, after every other secret is in its place and nothing else can
+    /// refuse it: a short-lived token, or a signature over the finished request. A source whose
+    /// credential went in at [`Self::attach`] does nothing here. `repeated` holds the header lines
+    /// beyond the first of their name.
+    async fn complete(
+        &self,
+        _grant: &ConnectionGrant,
+        _request: &mut EgressRequest,
+        _repeated: &[(String, String)],
+    ) -> Result<ConnectionSent, ConnectionRefusal> {
+        Ok(ConnectionSent::default())
+    }
 
     /// Removes the tokens this source attached from a response.
     fn scrub(&self, response: &mut EgressResponse);
@@ -162,11 +185,18 @@ mod tests {
         assert_eq!(h["ocp-apim-subscription-key"], "KEY");
     }
 
+    /// KT-R408.
+    #[test]
+    fn authorization_carries_the_prefix_and_key() {
+        let mut h = map(&[("authorization", PH), ("X-Keep", "1")]);
+        set_header(&mut h, "Authorization", "Token ", "KEY").unwrap();
+        assert_eq!(h, map(&[("Authorization", "Token KEY"), ("X-Keep", "1")]));
+    }
+
     #[test]
     fn set_header_refuses_a_name_a_key_must_never_be_put_in_and_changes_nothing() {
         for name in [
             "Host",
-            "authorization",
             "Cookie",
             "Proxy-Authorization",
             "proxy-x",

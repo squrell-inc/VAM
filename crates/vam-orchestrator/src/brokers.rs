@@ -596,10 +596,18 @@ impl Port52Dispatch for Port52Session {
                 // An earlier mark for this call id (an approval wait, then the intent again) no
                 // longer stands; the check below marks it again if it refreshes.
                 self.intent_refreshes.clear(&call_id);
+                // The run that makes the call: checked above to be this session's own.
+                let run_id = req
+                    .lease
+                    .as_ref()
+                    .and_then(|l| l.run_id.as_ref())
+                    .map(|r| r.urn.clone())
+                    .filter(|urn| !urn.is_empty());
                 let (gate, refreshed) = crate::connector_park::precheck(
                     &self.store,
                     &self.vault,
                     &self.checkpoint_session,
+                    run_id.as_deref(),
                     &tool_name,
                 )
                 .await;
@@ -614,6 +622,7 @@ impl Port52Dispatch for Port52Session {
                     &tool_name,
                     &call_id,
                     generation,
+                    run_id,
                     &resp,
                 );
                 port52_typed_reply(&env, "RequestToolAuthorizationResponse", &resp)

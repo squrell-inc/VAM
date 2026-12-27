@@ -1005,6 +1005,8 @@ fn admit_connector_id(
 /// fixed endpoints (CN-6.2), and approved with it: when the URL or the fixed endpoints (filled
 /// with the node's company address) moved, or the connector no longer uses the org's client, the
 /// stored client and its secret are removed and the admin enters them again with the next Enable.
+/// A company's key (D33) goes in the same way when its kind, token address, scopes, region, service,
+/// websites or holder changed.
 #[allow(clippy::too_many_arguments)] // one call site; the flat list mirrors what it compares
 fn reset_connector(
     tx: &Connection,
@@ -1039,18 +1041,27 @@ fn reset_connector(
         // The fixed endpoints as the client was pinned to them: filled with this node's address.
         let address =
             crate::connectors::node_connector_in(tx, id)?.and_then(|n| n.tenant_subdomain);
-        let fixed = |d: &vam_spec::connector::Connector| match crate::connectors::resolve(
-            d,
-            address.as_deref(),
-        )
-        .provider
-        {
-            vam_spec::connector::Provider::Oauth2(o) => o.endpoints,
-            vam_spec::connector::Provider::ApiKey(_) => None,
+        let filled =
+            |d: &vam_spec::connector::Connector| crate::connectors::resolve(d, address.as_deref());
+        let fixed = |d: &vam_spec::connector::Connector| {
+            filled(d)
+                .provider
+                .oauth2()
+                .and_then(|o| o.endpoints.clone())
         };
         let endpoints_moved = old_def.as_ref().and_then(fixed) != new_def.and_then(fixed);
         if old_url != new_url || endpoints_moved || !new_org_client {
             crate::connector_client::clear_client_in(tx, id)?;
+        }
+        // The company's key goes when anything moved that says where or how it is used (KT-R413).
+        let use_of = |d: &vam_spec::connector::Connector| {
+            let d = filled(d);
+            let hosts: std::collections::BTreeSet<String> =
+                crate::connectors::binding_hosts(&d).into_iter().collect();
+            crate::connectors::is_company(&d).then_some((d.provider, hosts))
+        };
+        if old_def.as_ref().and_then(use_of) != new_def.and_then(use_of) {
+            crate::secrets::company::clear_company_key_in(tx, id)?;
         }
     }
     Ok(())

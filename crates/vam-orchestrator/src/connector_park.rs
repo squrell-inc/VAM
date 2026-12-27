@@ -49,6 +49,8 @@ pub enum RefuseKind {
     Unknown,
     /// The node has it and the organization has not enabled it (`id`: the connector id).
     NotEnabled { id: String },
+    /// The connector works through a company key, and this run may not use it (KT-R421).
+    CompanyKey { id: String },
 }
 
 /// What a parked call tells the member: "Connect <name> to continue", or "Reconnect <name> to
@@ -111,13 +113,17 @@ enum Lookup {
     Needed(Needed),
 }
 
-fn lookup(store: &SqliteWorkflowStore, session_id: &str, owner: &str, tool: &str) -> Lookup {
-    let Some(urn) = store
-        .tool_egress(session_id, tool)
-        .ok()
-        .flatten()
-        .and_then(|r| r.requires_connector)
-    else {
+fn lookup(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    run_id: Option<&str>,
+    owner: &str,
+    tool: &str,
+) -> Lookup {
+    let Some(row) = store.tool_egress(session_id, tool).ok().flatten() else {
+        return Lookup::None;
+    };
+    let Some(urn) = row.requires_connector.clone() else {
         return Lookup::None;
     };
     let entries = match store.connector_entries() {
@@ -149,13 +155,29 @@ fn lookup(store: &SqliteWorkflowStore, session_id: &str, owner: &str, tool: &str
     };
     let enabled =
         node.is_some_and(|n| n.enabled && (!needs_consent || n.consent_tenant_id.is_some()));
-    if !enabled {
-        return Lookup::Refuse(
+    let not_enabled = |id: String| {
+        Lookup::Refuse(
             format!(
                 "{name} is not enabled for this organization; ask your admin to enable {name}."
             ),
             RefuseKind::NotEnabled { id },
-        );
+        )
+    };
+    if !enabled {
+        return not_enabled(id);
+    }
+    // The company's key: only the switch, the key and the run decide, never a connection of the
+    // person. They can't fix any of it, so the call never waits (KT-R420, KT-R424).
+    if connectors::is_company(&def) {
+        match store.company_key(&def) {
+            Ok(Some(_)) => {}
+            Ok(None) => return not_enabled(id),
+            Err(e) => return Lookup::Fault(e.to_string(), RefuseKind::NotEnabled { id }),
+        }
+        return match crate::company_use::check(store, run_id, &row) {
+            Ok(()) => Lookup::None,
+            Err(why) => Lookup::Refuse(why.text(&name), RefuseKind::CompanyKey { id }),
+        };
     }
     Lookup::Needed(Needed {
         owner: owner.to_string(),
@@ -166,7 +188,7 @@ fn lookup(store: &SqliteWorkflowStore, session_id: &str, owner: &str, tool: &str
 }
 
 /// Whether the member's connection row lets the call through. An OAuth connection: its status (the
-/// refresh and the swap decide the rest). An API key connection (CN-7.6): its status, its key row
+/// refresh and the swap decide the rest). A typed credential (CN-7.6, KT-R404): its status, its key row
 /// pinned to exactly the connector's filled hosts, and the node's address, the same state the tile
 /// shows. Nothing is refreshed and no provider is asked either way.
 fn is_connected(
@@ -177,7 +199,7 @@ fn is_connected(
     if c.status != ConnectionStatus::Connected {
         return false;
     }
-    if !connectors::is_api_key(&n.def) {
+    if !connectors::is_typed(&n.def) {
         return true;
     }
     let node = store.node_connector(&n.id).ok().flatten();
@@ -204,20 +226,36 @@ fn state_of(store: &SqliteWorkflowStore, n: &Needed) -> ConnectorGate {
 }
 
 /// The gate for one intent, without the token look: refusals and parks from stored state.
-pub fn gate(store: &SqliteWorkflowStore, session_id: &str, tool: &str) -> ConnectorGate {
+pub fn gate(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    run_id: Option<&str>,
+    tool: &str,
+) -> ConnectorGate {
     let Ok(owner) = store.session_secret_principal(session_id) else {
         return ConnectorGate::Clear;
     };
-    gate_for(store, session_id, &owner, tool)
+    gate_in_run(store, session_id, run_id, &owner, tool)
 }
 
+#[cfg(test)]
 fn gate_for(
     store: &SqliteWorkflowStore,
     session_id: &str,
     owner: &str,
     tool: &str,
 ) -> ConnectorGate {
-    match lookup(store, session_id, owner, tool) {
+    gate_in_run(store, session_id, None, owner, tool)
+}
+
+fn gate_in_run(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    run_id: Option<&str>,
+    owner: &str,
+    tool: &str,
+) -> ConnectorGate {
+    match lookup(store, session_id, run_id, owner, tool) {
         Lookup::None => ConnectorGate::Clear,
         Lookup::Refuse(t, k) => ConnectorGate::Refuse(t, k),
         Lookup::Fault(t, k) => ConnectorGate::Fault(t, k),
@@ -234,6 +272,7 @@ pub async fn precheck(
     store: &Arc<SqliteWorkflowStore>,
     vault: &Arc<SecretsVault>,
     session_id: &str,
+    run_id: Option<&str>,
     tool: &str,
 ) -> (ConnectorGate, bool) {
     let Ok(owner) = store.session_secret_principal(session_id) else {
@@ -245,6 +284,7 @@ pub async fn precheck(
         &connectors::config(),
         &connectors::live_refresher(),
         session_id,
+        run_id,
         &owner,
         tool,
     )
@@ -261,22 +301,24 @@ pub(crate) async fn precheck_with(
     owner: &str,
     tool: &str,
 ) -> ConnectorGate {
-    precheck_with_outcome(store, vault, cfg, refresher, session_id, owner, tool)
+    precheck_with_outcome(store, vault, cfg, refresher, session_id, None, owner, tool)
         .await
         .0
 }
 
 /// [`precheck_with`], and whether this intent refreshed the member's token.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn precheck_with_outcome(
     store: &Arc<SqliteWorkflowStore>,
     vault: &Arc<SecretsVault>,
     cfg: &connectors::ConnectorConfig,
     refresher: &RestRefresher,
     session_id: &str,
+    run_id: Option<&str>,
     owner: &str,
     tool: &str,
 ) -> (ConnectorGate, bool) {
-    let n = match lookup(store, session_id, owner, tool) {
+    let n = match lookup(store, session_id, run_id, owner, tool) {
         Lookup::None => return (ConnectorGate::Clear, false),
         Lookup::Refuse(t, k) => return (ConnectorGate::Refuse(t, k), false),
         Lookup::Fault(t, k) => return (ConnectorGate::Fault(t, k), false),
@@ -336,6 +378,7 @@ impl crate::security::SessionSecurityContext {
                         &self.agent_urn,
                         id,
                     ),
+                    RefuseKind::CompanyKey { id } => crate::denials::company_key_denial(id, &text),
                 };
                 // The refusal is a decision the run shows, as a policy refusal is.
                 let on_event =
@@ -1053,7 +1096,8 @@ mod tests {
                     connector_id: "notesdesk",
                     address: "",
                     hosts: &hosts,
-                    api_key: NKEY,
+                    secret: NKEY,
+                    auth: None,
                     now: 1,
                 },
                 &|_| Ok(()),
@@ -1156,12 +1200,13 @@ mod tests {
         store.put_connector_connection(&row).unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let r = refresher(&calls, ok);
-        let (g, refreshed) = precheck_with_outcome(&store, &vault, &cfg(), &r, S, ME, NT).await;
+        let (g, refreshed) =
+            precheck_with_outcome(&store, &vault, &cfg(), &r, S, None, ME, NT).await;
         assert_eq!(g, ConnectorGate::Clear);
         assert!(!refreshed);
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         // Not connected: parked, with no refresher call either.
-        let (g, _) = precheck_with_outcome(&store, &vault, &cfg(), &r, S, OTHER, NT).await;
+        let (g, _) = precheck_with_outcome(&store, &vault, &cfg(), &r, S, None, OTHER, NT).await;
         assert!(matches!(
             g,
             ConnectorGate::Park {

@@ -456,12 +456,12 @@ fn connect_rest_locked(
             crate::connectors::address_key(node_now.and_then(|n| n.tenant_subdomain).as_deref())
                 == address;
         let same_file = crate::connectors::entry_in(tx, id)?.is_some_and(|e| {
-            let endpoint = match &e.def.provider {
-                vam_spec::connector::Provider::Oauth2(o) => {
-                    o.endpoints.as_ref().map(|x| x.token.clone())
-                }
-                vam_spec::connector::Provider::ApiKey(_) => None,
-            };
+            let endpoint = e
+                .def
+                .provider
+                .oauth2()
+                .and_then(|o| o.endpoints.as_ref())
+                .map(|x| x.token.clone());
             endpoint.as_deref() == Some(c.client.token_endpoint.as_str())
                 && binding_hosts(&e.def) == access_hosts
         });

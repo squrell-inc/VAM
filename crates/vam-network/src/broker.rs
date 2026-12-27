@@ -537,10 +537,8 @@ impl BrokerGate {
         })?;
         let sent = sent.map(|(secret_ref, token)| {
             self.sent_tokens.remember(&secret_ref, &token);
-            SentToken {
-                provider: Arc::clone(&self.secret_provider),
-                token,
-            }
+            let provider = Arc::clone(&self.secret_provider);
+            SentToken::new(move || provider.token_refused(&token))
         });
         Ok((sent, signatures))
     }
@@ -832,6 +830,7 @@ impl BrokerGate {
                 method: &req.method,
                 url: &req.url,
                 headers: &req.headers,
+                repeated,
                 body: &req.body,
             })?,
             None => None,
@@ -858,9 +857,16 @@ impl BrokerGate {
             ticket = source.reserve_write(grant).await?;
             source.attach(grant, &mut req.headers).await?;
         }
-        let (token, signatures) = self
+        let (mut token, mut signatures) = self
             .phase2(&mut req, repeated, &host, &shown_host, &secrets, &plan)
             .await?;
+        let mut single_headers = secrets.header_names();
+        if let (Some(grant), Some(source)) = (&grant, &self.connection_tokens) {
+            let sent = source.complete(grant, &mut req, repeated).await?;
+            token = token.or(sent.token);
+            signatures.extend(sent.signature);
+            single_headers.push(grant.header.clone());
+        }
         // Bound by destination, not by this request: see `PreparedEgress::secret_bound`.
         // A connection token counts the same way: this request carries one (`grant`), or the
         // destination is one a connection binding is pinned to (an upstream can echo a token it
@@ -881,7 +887,7 @@ impl BrokerGate {
             secret_bound,
             ticket,
             shown_host,
-            single_headers: secrets.header_names(),
+            single_headers,
             token,
             signatures,
         })
@@ -2760,8 +2766,8 @@ mod tests {
     mod connection_gate {
         use super::*;
         use crate::connection::{
-            set_bearer, ActiveCall, BindingSpec, CallWindow, ConnectionRefusal, Envelope, Shape,
-            WriteTicket,
+            set_bearer, ActiveCall, BindingSpec, CallWindow, ConnectionRefusal, ConnectionSent,
+            Envelope, KeyPlace, Shape, WriteTicket,
         };
         use std::sync::atomic::{AtomicBool, AtomicUsize};
         use std::time::Duration;
@@ -2898,7 +2904,7 @@ mod tests {
                         name: "graph".into(),
                         placeholder: PH.into(),
                         hosts: vec!["graph.microsoft.com".into()],
-                        header: None,
+                        place: KeyPlace::Bearer,
                     }],
                     window,
                 ),
@@ -2957,6 +2963,146 @@ mod tests {
                 }],
                 Duration::from_secs(60),
             )
+        }
+
+        /// KT-R420.
+        #[tokio::test]
+        async fn a_repeated_stand_in_of_a_connector_is_refused() {
+            let line = |name: &str, value: &str| (name.to_string(), value.to_string());
+            for repeated in [
+                line("authorization", PH),
+                line("x-note", &format!("a {PH}")),
+                // A second line of the credential's header, whatever it holds.
+                line("authorization", "Bearer guest"),
+            ] {
+                let r = rig(Some(read_call()), &[], false);
+                r.gate
+                    .prepare_lines(request("GET", MSGS, PH, b""), &[repeated])
+                    .await
+                    .expect_err("refused");
+                assert_eq!(r.source.attached.load(Ordering::SeqCst), 0);
+            }
+        }
+
+        /// A company's AWS key: the request is signed in `complete`.
+        struct SigningSource {
+            envelope: Envelope,
+            signatures: crate::SignatureMemory,
+        }
+
+        const AWS_SECRET: &str = "aws-secret-access-key-0123456789";
+
+        fn aws_type() -> vam_spec::secret_auth::SecretAuth {
+            vam_spec::secret_auth::SecretAuth::Aws {
+                access_key_id: "AKIAEXAMPLE".into(),
+                region: "eu-west-1".into(),
+                service: "s3".into(),
+            }
+        }
+
+        #[async_trait]
+        impl ConnectionTokenSource for SigningSource {
+            fn authorize(
+                &self,
+                request: &ConnectionRequest<'_>,
+            ) -> Result<Option<ConnectionGrant>, ConnectionRefusal> {
+                self.envelope.screen(request)
+            }
+
+            async fn attach(
+                &self,
+                _: &ConnectionGrant,
+                _: &mut HashMap<String, String>,
+            ) -> Result<(), ConnectionRefusal> {
+                Ok(())
+            }
+
+            async fn complete(
+                &self,
+                _: &ConnectionGrant,
+                request: &mut EgressRequest,
+                repeated: &[(String, String)],
+            ) -> Result<ConnectionSent, ConnectionRefusal> {
+                let now = std::time::SystemTime::now();
+                let signature =
+                    crate::sign_aws(request, repeated, &aws_type(), AWS_SECRET, now).unwrap();
+                Ok(ConnectionSent {
+                    token: None,
+                    signature: Some(self.signatures.remember("aws", signature)),
+                })
+            }
+
+            fn scrub(&self, _: &mut EgressResponse) {}
+
+            fn binds_host(&self, host: &str) -> bool {
+                self.envelope.binds_host(host)
+            }
+        }
+
+        /// KT-R422: a header that carries another secret is in the request before it is signed.
+        #[tokio::test]
+        async fn a_connection_is_signed_last() {
+            const NOTE: &str = "vamsec_note_key";
+            let window = Arc::new(CallWindow::new());
+            window.open(read_call());
+            let binding = BindingSpec {
+                connector: URN.into(),
+                name: "graph".into(),
+                placeholder: PH.into(),
+                hosts: vec!["graph.microsoft.com".into()],
+                place: KeyPlace::Signature,
+            };
+            let secrets = crate::secrets::InMemorySecretProvider::new();
+            let header = vam_spec::secret_auth::SecretAuth::Header {
+                name: "x-amz-meta-note".into(),
+                prefix: String::new(),
+            };
+            let hosts = vec!["graph.microsoft.com".to_string()];
+            let row = crate::secrets::SecretRow {
+                auth: Some(header),
+                allowed_destinations: hosts.clone(),
+            };
+            secrets.insert_row("note", "note-VALUE", row);
+            let note = SecretBinding {
+                binding_id: "note".into(),
+                placeholder: NOTE.into(),
+                secret_ref: "note".into(),
+                allowed_destinations: hosts,
+                inject_at: None,
+            };
+            let container = Arc::new(ActivePolicyContainer::new(direct_snapshot(vec![], vec![])));
+            let gate = BrokerGate::new(
+                container,
+                Arc::new(secrets),
+                Arc::new(Mutex::new(vec![note])),
+            )
+            .with_resolver(Arc::new(CountingResolver(AtomicUsize::new(0))))
+            .with_authorizer(FakeAuthorizer::new(&[]))
+            .with_connection_tokens(Arc::new(SigningSource {
+                envelope: Envelope::new(vec![binding], window),
+                signatures: crate::SignatureMemory::default(),
+            }));
+            let mut sent = request("GET", MSGS, PH, b"");
+            sent.headers.insert("x-amz-meta-note".into(), NOTE.into());
+            let out = gate.prepare_request(sent).await.unwrap();
+            assert_eq!(out.request.headers["x-amz-meta-note"], "note-VALUE");
+            let line = &out.request.headers["Authorization"];
+            assert!(line.starts_with("AWS4-HMAC-SHA256 "), "{line}");
+            assert!(line.contains(";x-amz-meta-note,"), "{line}");
+            assert_eq!(out.signatures.len(), 1);
+            assert_eq!(out.single_headers, ["x-amz-meta-note", "Authorization"]);
+            // The same request signed again has the same signature, so nothing changed after it.
+            let mut again = out.request.clone();
+            let date = again.headers["x-amz-date"].clone();
+            let mut now = std::time::SystemTime::now();
+            for _ in 0..3 {
+                crate::sign_aws(&mut again, &[], &aws_type(), AWS_SECRET, now).unwrap();
+                if again.headers["x-amz-date"] == date {
+                    break;
+                }
+                now -= Duration::from_secs(1);
+            }
+            assert_eq!(&again.headers["Authorization"], line);
         }
 
         const SEND: &str = "https://graph.microsoft.com/v1.0/me/sendMail";

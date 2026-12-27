@@ -19,7 +19,7 @@ use crate::connectors::{self, PutNodeRequest};
 use crate::error::OrchestratorError;
 use crate::keys::USERS_ADMIN_SCOPE;
 use crate::secrets::{vault_owner_user_id, SecretScope};
-use crate::{connector_client, connector_discovery, connector_exchange};
+use crate::{company_key, connector_client, connector_discovery, connector_exchange};
 use vam_spec::v1::VamErrorCode;
 
 /// The scope of the connection routes: a member manages their own connection like a secret.
@@ -73,9 +73,10 @@ async fn list_connectors(
             );
             connectors::annotate_source(&mut entry, e, admin);
             connector_client::annotate_client(&mut entry, def, client, admin);
-            entry
+            company_key::annotate_company_key(&mut entry, def, &state.store)?;
+            Ok(entry)
         })
-        .collect();
+        .collect::<Result<_, OrchestratorError>>()?;
     Ok(json_http_response(
         StatusCode::OK,
         json!({ "connectors": list }).to_string(),
@@ -115,6 +116,7 @@ fn entry_for(
     );
     connectors::annotate_source(&mut entry, e, auth.has_users_admin());
     connector_client::annotate_client(&mut entry, def, client.as_ref(), auth.has_users_admin());
+    company_key::annotate_company_key(&mut entry, def, &state.store)?;
     Ok(entry)
 }
 
@@ -135,6 +137,10 @@ async fn put_node(
     // The file as published: the plan fills it with the address of this body.
     let template = found.template.clone();
     let req = parse_put_node(&body)?;
+    company_key::refuse_company_key(&template, &req)?;
+    if connectors::is_company(&template) {
+        return put_company_node(&state, &auth, &found, &req);
+    }
     let cfg = connectors::config();
     let existing = state.store.node_connector(&id)?;
     let existing_client = state.store.node_client(&id)?;
@@ -246,6 +252,46 @@ async fn put_node(
     Ok(json_http_response(StatusCode::OK, entry.to_string()))
 }
 
+/// `PUT /v1/connectors/{id}/node` of a connector whose one key the company holds (D33): switch,
+/// company address and key, all of it or nothing.
+fn put_company_node(
+    state: &AppState,
+    auth: &AuthContext,
+    found: &connectors::ConnectorEntry,
+    req: &PutNodeRequest,
+) -> Result<Response, ApiError> {
+    let id = found.id();
+    let template = &found.template;
+    let (existing, save) = state.store.node_connector_and_key(&id)?;
+    let row = connectors::plan_put(
+        template,
+        &connectors::config(),
+        existing.as_ref(),
+        req,
+        connectors::now_secs(),
+        auth.owner_user_id(),
+    )?;
+    let address = existing
+        .as_ref()
+        .and_then(|n| n.tenant_subdomain.as_deref());
+    let moved = row.tenant_subdomain.is_some() && row.tenant_subdomain.as_deref() != address;
+    let def = connectors::resolve(template, row.tenant_subdomain.as_deref());
+    let usable = state.store.company_key(&def)?;
+    let write = company_key::plan(&def, save.is_some(), usable.as_ref(), moved, req)?;
+    let basis = company_key::Basis {
+        template,
+        address,
+        save,
+    };
+    state
+        .store
+        .put_node_with_company_key(&state.vault, &row, &def, &write, &basis)?;
+    Ok(json_http_response(
+        StatusCode::OK,
+        entry_for(state, auth, found)?.to_string(),
+    ))
+}
+
 /// Runs a test's step right after a node save committed, as another admin's save landing then.
 #[cfg(test)]
 pub(crate) mod test_seam {
@@ -280,7 +326,7 @@ pub(crate) mod test_seam {
 fn parse_put_node(body: &str) -> Result<PutNodeRequest, OrchestratorError> {
     serde_json::from_str(body).map_err(|_| {
         OrchestratorError::InvalidContract(
-            "connector node body must be { enabled[, consent][, tenant: { subdomain } | null][, client: { clientId[, clientSecret] } | null] }"
+            "connector node body must be { enabled[, consent][, tenant: { subdomain } | null][, client: { clientId[, clientSecret] } | null][, companyKey: { keyFile } | { accessKeyId[, secretAccessKey] } | null] }"
                 .into(),
         )
     })
@@ -315,9 +361,10 @@ async fn put_connection(
     let idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     crate::api::copies_secrets::refuse_recovery_key(&body)?;
     let def = entry_or_404(&state, &id)?;
-    // A connector that signs in with an API key takes the member's key and nothing else (CN-7.6).
-    if connectors::is_api_key(&def.template) {
-        return put_api_key_connection(&state, &auth, &def, &body, &idempotency).await;
+    connectors::refuse_company_connection(&def.template)?;
+    // A connector whose credential each member types takes that and nothing else (CN-7.6, KT-R403).
+    if connectors::is_typed(&def.template) {
+        return put_typed_connection(&state, &auth, &def, &body, &idempotency).await;
     }
     // A connector with fixed endpoints and the admin's client connects only through the node's code
     // exchange (CN-6.3): tokens the app holds cannot be tied to the company address, so they are
@@ -358,16 +405,17 @@ async fn put_connection(
     ))
 }
 
-/// `PUT /v1/connectors/{id}/connection` for an `api_key` connector: the member's own key (CN-7.6).
+/// `PUT /v1/connectors/{id}/connection` for a connector whose credential each member types: an API
+/// key (CN-7.6), or a user name and password (KT-R403).
 ///
-/// The body is `{ apiKey }` and nothing else. Every refusal is decided before anything is written
+/// The body is `{ apiKey }` or `{ username, password }`, by the connector's kind, and nothing else. Every refusal is decided before anything is written
 /// and is a fixed text that never quotes the key: not enabled (403), no company address (409), a
 /// body or key that does not fit (400). Under the member's connection lock, ONE transaction writes
-/// the `connector_connections` row and the `connector/<id>/api-key` vault row (`connection` kind,
+/// the `connector_connections` row and the `connector/<id>/api-key` or `…/password` vault row (`connection` kind,
 /// sealed before the transaction, pinned to the filled binding hosts); the enable, the address and
 /// the hosts are checked again inside it. Then this member's parks on the connector continue. No
 /// request is made to the provider. The answer is the member's list entry: no key is in it.
-async fn put_api_key_connection(
+async fn put_typed_connection(
     state: &AppState,
     auth: &AuthContext,
     found: &connectors::ConnectorEntry,
@@ -376,7 +424,7 @@ async fn put_api_key_connection(
 ) -> Result<Response, ApiError> {
     let id = found.id();
     // A fixed message: a serde error can quote the value it rejected, and this body holds a key.
-    let req = connectors::parse_api_key_body(body)?;
+    let req = connectors::parse_typed_body(&found.template, body)?;
     let owner = vault_owner_user_id(SecretScope::User, auth.owner_user_id()).to_string();
     {
         let _gate = connectors::lock_connection(&owner, &id).await;
@@ -387,15 +435,8 @@ async fn put_api_key_connection(
         if let Some(url) = &plan.mcp_url {
             // An MCP connector: the node writes the member's static MCP row (CN-7.7). The key is
             // staged and listed from memory, then written with the row in one transaction.
-            super::mcp_connections::connect_api_key_mcp(
-                state,
-                auth,
-                &id,
-                url,
-                &req.api_key,
-                idempotency,
-            )
-            .await?;
+            super::mcp_connections::connect_api_key_mcp(state, auth, &id, url, &req, idempotency)
+                .await?;
             state
                 .store
                 .resolve_connection_needs_reauth(&owner, &id, "acted");
@@ -404,6 +445,7 @@ async fn put_api_key_connection(
             // names the hosts the key is about to be pinned to (an admin's save or a listing update
             // that landed meanwhile stores nothing).
             let (check_id, address, hosts) = (id.clone(), plan.address.clone(), plan.hosts.clone());
+            let kind = found.template.provider.kind();
             let still_current = move |tx: &rusqlite::Connection| -> Result<(), OrchestratorError> {
                 let node_now = connectors::node_connector_in(tx, &check_id)?;
                 let enabled = node_now.as_ref().is_some_and(|n| n.enabled);
@@ -411,7 +453,7 @@ async fn put_api_key_connection(
                     connectors::address_key(node_now.and_then(|n| n.tenant_subdomain).as_deref())
                         == address;
                 let same_file = connectors::entry_in(tx, &check_id)?.is_some_and(|e| {
-                    connectors::is_api_key(&e.def) && connectors::binding_hosts(&e.def) == hosts
+                    e.def.provider.kind() == kind && connectors::binding_hosts(&e.def) == hosts
                 });
                 if enabled && same_address && same_file {
                     Ok(())
@@ -428,7 +470,8 @@ async fn put_api_key_connection(
                     connector_id: &id,
                     address: &plan.address,
                     hosts: &plan.hosts,
-                    api_key: &req.api_key,
+                    secret: req.secret(),
+                    auth: plan.auth.as_ref(),
                     now,
                 },
                 &still_current,
@@ -464,9 +507,9 @@ async fn delete_connection(
     let def = entry_or_404(&state, &id)?;
     let owner = vault_owner_user_id(SecretScope::User, auth.owner_user_id()).to_string();
     if state.store.mcp_policy(&id)?.is_some() {
-        // An MCP connector with an API key: its static row and its header row go, and nothing is
+        // An MCP connector with a typed key: its static row and its header row go, and nothing is
         // asked of the provider (CN-7.7). An OAuth MCP connector disconnects at the generic route.
-        if connectors::is_api_key(&def.template) {
+        if connectors::is_typed(&def.template) {
             let _gate = connectors::lock_connection(&owner, &id).await;
             connectors::disconnect_mcp_api_key(&state.store, &state.vault, &owner, &id)?;
             return Ok(json_http_response(
@@ -527,9 +570,10 @@ async fn check_connection(
         .authorize(&auth, "CheckConnectorConnection", CONNECTION_SCOPE)?;
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     let def = entry_or_404(&state, &id)?;
-    // An API key has nothing to refresh and nothing at the provider to ask: the answer is the
+    connectors::refuse_company_connection(&def.template)?;
+    // A typed key has nothing to refresh and nothing at the provider to ask: the answer is the
     // stored state (the row, the key's pin and the address), with no request made.
-    if connectors::is_api_key(&def.template) {
+    if connectors::is_typed(&def.template) {
         return Ok(json_http_response(
             StatusCode::OK,
             entry_for(&state, &auth, &def)?.to_string(),
@@ -598,9 +642,12 @@ async fn exchange_code(
     let idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     crate::api::copies_secrets::refuse_recovery_key(&body)?;
     let found = entry_or_404(&state, &id)?;
-    // An API key has no code to exchange: the member enters the key itself (CN-7.6).
-    if connectors::is_api_key(&found.template) {
-        return Err(OrchestratorError::InvalidContract(connectors::api_key_only(&id)).into());
+    connectors::refuse_company_connection(&found.template)?;
+    // A typed key has no code to exchange: the member enters the key itself (CN-7.6).
+    if connectors::is_typed(&found.template) {
+        return Err(
+            OrchestratorError::InvalidContract(connectors::typed_only(&found.template)).into(),
+        );
     }
     // A fixed message: a serde error can quote the value it rejected, and this body holds a code.
     let req: connector_client::CodeExchangeRequest = serde_json::from_str(&body).map_err(|_| {
@@ -6320,7 +6367,8 @@ mod tests {
             connector_id: "notesdesk",
             address: "",
             hosts: &hosts,
-            api_key: KEY,
+            secret: KEY,
+            auth: None,
             now: 1,
         };
         assert!(state
@@ -6926,7 +6974,7 @@ mod tests {
         let key_b = "bwk_live_BBBBBBBBBBBBBBBB";
         // A has read "no row", listed the tools and stops just before its write.
         let (arrived_a, release_a) =
-            crate::connectors::test_signal::arm_pause("mcp-connect-write:keyed-bugwatch");
+            crate::connectors::test_signal::arm_pause(&format!("mcp-connect-write:{host}"));
         let a = send(app.clone(), key_a, "race-a");
         wait(arrived_a, 10)
             .await
@@ -6934,7 +6982,7 @@ mod tests {
             .expect("A reached its write");
         // B is sent while A holds the member's connection lock: it cannot reach its own write.
         let (arrived_b, release_b) =
-            crate::connectors::test_signal::arm_pause("mcp-connect-write:keyed-bugwatch");
+            crate::connectors::test_signal::arm_pause(&format!("mcp-connect-write:{host}"));
         let b = send(app.clone(), key_b, "race-b");
         assert!(
             wait(arrived_b, 1).await.unwrap().is_err(),
@@ -6959,7 +7007,7 @@ mod tests {
         let host = "mcp.bugwatch-guard.example";
         let (app, state, _seen) = mcp_world(host, Arc::new(AtomicBool::new(true))).await;
         let (arrived, release) =
-            crate::connectors::test_signal::arm_pause("mcp-connect-write:keyed-bugwatch");
+            crate::connectors::test_signal::arm_pause(&format!("mcp-connect-write:{host}"));
         let a = {
             let app = app.clone();
             tokio::spawn(async move {
@@ -7154,4 +7202,6 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::NOT_FOUND);
     }
+
+    mod key_types;
 }

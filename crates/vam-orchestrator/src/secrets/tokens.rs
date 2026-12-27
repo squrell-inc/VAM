@@ -19,15 +19,13 @@ use vam_network::{SecretToken, TokenWait, VamNetworkError};
 use vam_security::ssrf_guard::{
     is_restricted_ip_strict, HostResolver, PinError, PinnedUrl, SystemResolver,
 };
-use vam_spec::secret_auth::{GoogleKeyFile, SecretAuth};
+use vam_spec::secret_auth::{GoogleKeyFile, SecretAuth, GOOGLE_TOKEN_URL};
 
 use super::{note_secret_use, SecretKind, SecretScope, SecretsVault, StoredRow};
 use crate::mcp_oauth_refresh::{
     client_builder, mapped_loopback, with_basic_client_auth, KNOWN_OAUTH_ERRORS,
 };
 
-/// Where every Google token comes from, whatever a key file says.
-const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const GOOGLE_GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
 const MAX_ANSWER: u64 = 64 * 1024;
@@ -46,7 +44,7 @@ const MAX_KEPT: usize = 1000;
 /// An error code of the token address from the fixed list, or its status. Nothing else of its
 /// answer is ever repeated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Refusal {
+pub(super) struct Refusal {
     status: u16,
     code: Option<&'static str>,
 }
@@ -62,7 +60,7 @@ impl std::fmt::Display for Refusal {
 
 /// Why there is no token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NoToken {
+pub(super) enum NoToken {
     Client(Refusal),
     Google(Refusal),
     Scopes,
@@ -103,6 +101,26 @@ impl NoToken {
         }
     }
 
+    /// [`Self::text`] for the company's key of the connector `name`: only an admin can do
+    /// something about it.
+    pub(super) fn company_text(self, name: &str) -> String {
+        let what = match self {
+            Self::Client(refusal) => {
+                format!("The service refused the client id and secret ({refusal}).")
+            }
+            Self::Google(refusal) => format!("Google refused the key file ({refusal})."),
+            Self::Scopes => "The token address refused the scopes (invalid_scope).".into(),
+            Self::Address(refusal) => format!("The token address answered {refusal}."),
+            Self::Busy | Self::NoAnswer => {
+                "The token address doesn't answer now. Try again later.".into()
+            }
+            Self::NotPublic => "The token address isn't a public address.".into(),
+            Self::Unusable => "The token address gave no usable token.".into(),
+            Self::Changed => "The secret was changed. Send the request again.".into(),
+        };
+        format!("{what} Ask an admin to check `{name}` in Connectors")
+    }
+
     /// How long the same reason is given without a new token request.
     fn pause(self) -> Option<Duration> {
         match self {
@@ -117,7 +135,7 @@ impl NoToken {
 
 /// One save of one row.
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct TokenKey {
+pub(super) struct TokenKey {
     scope: &'static str,
     owner: String,
     name: String,
@@ -125,7 +143,7 @@ struct TokenKey {
 }
 
 impl TokenKey {
-    fn of(row: &StoredRow) -> Self {
+    pub(super) fn of(row: &StoredRow) -> Self {
         Self {
             scope: row.meta.scope.as_str(),
             owner: row.meta.owner_user_id.clone(),
@@ -135,8 +153,8 @@ impl TokenKey {
     }
 }
 
-type Outcome = Result<SecretToken, NoToken>;
-type Waiting = watch::Receiver<Option<Outcome>>;
+pub(super) type Outcome = Result<SecretToken, NoToken>;
+pub(super) type Waiting = watch::Receiver<Option<Outcome>>;
 
 enum State {
     /// Nothing to use now. The next call asks.
@@ -332,7 +350,7 @@ impl Drop for Request {
     }
 }
 
-async fn outcome(mut waiting: Waiting) -> Outcome {
+pub(super) async fn outcome(mut waiting: Waiting) -> Outcome {
     match waiting.wait_for(Option::is_some).await {
         Ok(outcome) => outcome.clone().unwrap_or(Err(NoToken::NoAnswer)),
         Err(_) => Err(NoToken::NoAnswer),
@@ -365,7 +383,11 @@ impl SecretsVault {
 
     /// The token of `row`. `asked` runs when this call causes a token request, which is a use of
     /// the secret. The request goes on in a thread of its own, also when nobody waits any more.
-    fn token_of(&self, row: &StoredRow, asked: impl FnOnce()) -> Result<Waiting, Outcome> {
+    pub(super) fn token_of(
+        &self,
+        row: &StoredRow,
+        asked: impl FnOnce(),
+    ) -> Result<Waiting, Outcome> {
         let key = TokenKey::of(row);
         let (answer, waiting, form_first) = match self.tokens.claim(&key, Instant::now()) {
             Claim::Ready(outcome) => return Err(outcome),
