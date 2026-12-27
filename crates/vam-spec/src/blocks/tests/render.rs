@@ -1614,7 +1614,7 @@ mod golden {
     fn the_recipes_have_a_wide_part_with_a_side_column() {
         for (name, block, numbers) in [
             ("numbers", "LineChart", 4),
-            ("records", "Table", 3),
+            ("records", "Table", 4),
             ("form", "Form", 1),
         ] {
             let p = check_recipe(name);

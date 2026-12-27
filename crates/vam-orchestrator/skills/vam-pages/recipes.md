@@ -26,7 +26,7 @@ numbers = Grid([
 ], cols: 4)
 main = Grid([chart, side], cols: 3, gap: "large")
 chart = Section("Revenue and target", [
-  LineChart(data.months, "month", ["revenue", "target"], names: ["Revenue", "Target"], height: "large"),
+  LineChart(data.months, "month", ["revenue", "target"], names: ["Revenue", "Target"]),
 ], span: 2)
 side = Section("To check", [List(data.checks, check, empty: "All checked", limit: 6)])
 check = Row([Text(item.title), Button("Done", "check_done", values: {id: item.id}, tone: "neutral")])
@@ -52,9 +52,10 @@ check = Row([Text(item.title), Button("Done", "check_done", values: {id: item.id
 root = Page("Customers", [numbers, main], updated: data.updated_at)
 numbers = Grid([
   Stat("Customers", data.total),
+  Stat("Active", data.active),
   Stat("Renew this month", data.soon),
   Stat("Late", data.late),
-], cols: 3)
+], cols: 4)
 main = Grid([table, new], cols: 3, gap: "large")
 table = Table(data.customers, [
   Col("Customer", item.name),
@@ -78,7 +79,7 @@ new = Section("New customer", [Form("add_customer", [
     "input": {"id": {"type": "integer", "required": true}}}}
 ```
 ```json
-{"updated_at": "2026-12-08T09:00:00Z", "total": 2, "soon": 0, "late": 1, "owners": ["Asha Rao", "Ben Okoye"],
+{"updated_at": "2026-12-08T09:00:00Z", "total": 2, "active": 1, "soon": 1, "late": 1, "owners": ["Asha Rao", "Ben Okoye"],
   "customers": [
     {"id": 1, "name": "Elm Bakery", "owner": "Asha Rao", "renews": "2027-03-01", "state": "Active"},
     {"id": 2, "name": "Harbour Books", "owner": "Ben Okoye", "renews": "2026-12-01", "state": "Late"}]}
