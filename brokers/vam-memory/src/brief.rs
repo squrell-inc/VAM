@@ -492,7 +492,7 @@ mod tests {
         assert_eq!(build(&f.store, &Rules::default(), &me), Brief::Empty);
         // A forgotten pin is gone too.
         let p = f.save(personal(), "Pinned then forgotten", true);
-        f.store.retire("acme", &p.id, "forgotten").unwrap();
+        f.store.retire("acme", &p.id).unwrap();
         assert_eq!(build(&f.store, &Rules::default(), &me), Brief::Empty);
         let r = Brief::Empty.into_response();
         assert_eq!(r.disposition, HookDisposition::Ok as i32);

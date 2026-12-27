@@ -116,19 +116,19 @@ Status: pending
 keep none of that run's messages: those already kept go, and later ones answer `memory_refused:`, unsent to the embedding model.
 The mark (run id, person, date) is stored in the same transaction, so a restart changes nothing. (Amends MEI-R11.)
 Proves: a-message-that-asks-to-forget-is-not-kept; Unit: vam-memory::ingest::{a_run_that_forgot_keeps_no_message, the_mark_survives_a_restart, a_refused_message_is_not_embedded, a_forget_that_finds_nothing_still_counts}
-Status: pending
+Status: met
 
 **ME-R111** WHEN `vam-memory-broker rebuild` runs THE SYSTEM SHALL give the same live facts and messages as before, bring
 nothing back that is gone, and keep the marks of ME-R109 and ME-R110 (extends MB-R5, MEI-R17).
 Proves: Unit: vam-memory::rebuild::{replay_equals_the_live_tables, a_rebuild_brings_nothing_back, a_rebuild_keeps_the_marks}
-Status: pending
+Status: met
 
 **ME-R112** WHEN the service starts and a tenant's file is from an earlier version THE SYSTEM SHALL once apply ME-R107 to
 everything in it that is already gone, and ME-R109 to personal facts whose cause is `forgotten`. The service listens at
 once; a tenant's calls answer `memory_unavailable:` while its file is worked on. A crash or a failure is finished as in
 ME-R108 and never stops another tenant. The log gives counts only. A file restored from a backup is treated the same way.
 Proves: Unit: vam-memory::cleanup::{an_earlier_file_is_cleaned_once, a_crash_midway_is_finished_at_the_next_start, one_broken_file_does_not_stop_the_others, live_facts_are_unchanged}
-Status: pending
+Status: met
 
 **ME-R113** WHEN `remember` answers that a fact was replaced THE SYSTEM SHALL drop the saved machines of that person's
 waiting runs as after a forget (SU-R11), and list `{id: <old>, action: "replaced", scope}` in the receipt's `writes` beside

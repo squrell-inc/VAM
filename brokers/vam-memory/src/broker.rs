@@ -1,7 +1,8 @@
-//! The `HostedBroker`: accepts `Register`, lists both tools from the rules in force and runs
+//! The `HostedBroker`: accepts `Register`, lists the tools from the rules in force and runs
 //! `remember` and `recall`. Scope ids come from the host-stamped `CallerContext` only.
 
-use std::sync::{Arc, Mutex};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Value};
 use vam_spec::v1::hosted_broker_server::HostedBroker;
@@ -29,6 +30,8 @@ struct Inner {
     rules: Rules,
     /// The org's embedding model and how to call it; `None` is a keyword-only broker (MEB-R14).
     embedding: Option<(EmbeddingConfig, Arc<dyn Embedder>)>,
+    /// Tenants whose file is being cleaned (ME-R112): their calls are turned away meanwhile.
+    at_work: Mutex<HashSet<String>>,
     /// One call at a time: a check (duplicate, cap, idempotency key) and the write after it must
     /// not interleave with another call. Each call is a few SQLite statements.
     serial: Mutex<()>,
@@ -55,6 +58,7 @@ impl MemoryBroker {
                 store,
                 rules,
                 embedding,
+                at_work: Mutex::new(HashSet::new()),
                 serial: Mutex::new(()),
             }),
         }
@@ -62,6 +66,20 @@ impl MemoryBroker {
 
     pub fn rules(&self) -> &Rules {
         &self.inner.rules
+    }
+
+    pub(crate) fn store(&self) -> &Store {
+        &self.inner.store
+    }
+
+    /// The tenants whose file is being cleaned.
+    pub(crate) fn at_work(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.inner.at_work.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Wait for the call that runs and hold back the next.
+    pub(crate) fn one_at_a_time(&self) -> MutexGuard<'_, ()> {
+        self.inner.serial.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Run one Invoke to its answer JSON. Blocking (SQLite): call from a blocking thread.
@@ -73,7 +91,10 @@ impl MemoryBroker {
             .as_ref()
             .map(struct_to_json)
             .unwrap_or_else(|| json!({}));
-        let _one_at_a_time = inner.serial.lock().unwrap_or_else(|p| p.into_inner());
+        if self.at_work().contains(&caller.tenant) {
+            return Err(ToolError::at_work());
+        }
+        let _one_at_a_time = self.one_at_a_time();
         // The call's key (MEB-R6): borrowed from the request for this call only, held by nothing
         // that outlives this frame, never logged, stored or returned.
         let key = req
@@ -259,7 +280,10 @@ impl HostedBroker for MemoryBroker {
         let brief = tokio::task::spawn_blocking(move || {
             let inner = &broker.inner;
             let caller = Caller::from_context(req.caller_context.as_ref());
-            let _one_at_a_time = inner.serial.lock().unwrap_or_else(|p| p.into_inner());
+            if broker.at_work().contains(&caller.tenant) {
+                return Brief::Degraded;
+            }
+            let _one_at_a_time = broker.one_at_a_time();
             brief::build(&inner.store, &inner.rules, &caller)
         })
         .await

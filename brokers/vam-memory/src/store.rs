@@ -1,9 +1,9 @@
 //! The event log and the tables derived from it (MB-R4, MB-R20, MB-R28), one SQLite file per
 //! tenant under `<state-dir>/tenants/<tenant_id>.db`.
 //!
-//! Events are append-only (triggers refuse UPDATE and DELETE) and never hold fact text, only the
-//! fact id and a SHA-256 of the text. The text lives in `fact_texts`, one row per fact, so a later
-//! purge can delete every copy of the words. `facts` and `facts_fts` are derived and rebuilt from
+//! Events are append-only and never hold fact text, only the fact id and a SHA-256 of the text. The
+//! text lives in `fact_texts`, one row per fact. When a fact is gone [`removal`] deletes every copy
+//! of its words and clears the hash; that is the one change an event allows. `facts` and `facts_fts` are derived and rebuilt from
 //! the log by [`crate::rebuild`]. Every write is one transaction.
 
 use std::collections::HashMap;
@@ -17,9 +17,13 @@ use sha2::{Digest, Sha256};
 
 use crate::clock::Clock;
 use crate::error::MemoryError;
+use removal::{remove_in_tx, Going};
 
 mod episode;
 pub use episode::{EPISODE_CAP, SNIPPET_CHARS};
+mod removal;
+pub use removal::Asker;
+pub(crate) use removal::{finish, owes_work, rewrite_all};
 mod vectors;
 pub use vectors::{PendingText, VectorIndex, VectorRow};
 
@@ -103,6 +107,8 @@ CREATE TABLE fact_vectors (
 );
 CREATE INDEX fact_vectors_scope ON fact_vectors (scope_key, record_id, dims);
 "#,
+    // 5 (ME1): what removing a fact for good needs. Not derived: a rebuild leaves it alone.
+    removal::MIGRATION,
 ];
 
 /// The caller's memory scope: (user, agent) for personal, the Space for space. The tenant is
@@ -265,6 +271,9 @@ pub struct Store {
     ids: Mutex<ulid::Generator>,
     #[cfg(test)]
     fail_after_event: std::sync::atomic::AtomicBool,
+    /// The rewrite after a removal fails, as on a full disk.
+    #[cfg(test)]
+    pub(crate) fail_rewrite: std::sync::atomic::AtomicBool,
 }
 
 impl Store {
@@ -285,6 +294,8 @@ impl Store {
             ids: Mutex::new(ulid::Generator::new()),
             #[cfg(test)]
             fail_after_event: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_rewrite: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -292,13 +303,12 @@ impl Store {
         &self.clock
     }
 
+    pub fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
+
     fn next_ulid(&self, now: DateTime<Utc>) -> Result<String, MemoryError> {
-        let at = SystemTime::UNIX_EPOCH
-            + std::time::Duration::from_millis(now.timestamp_millis().max(0) as u64);
-        let mut g = self.ids.lock().unwrap_or_else(|p| p.into_inner());
-        g.generate_from_datetime(at)
-            .map(|u| u.to_string())
-            .map_err(|e| MemoryError::Internal(e.to_string()))
+        new_ulid(&self.ids, now)
     }
 
     /// Run `f` on the tenant's connection, opening and migrating the database on first use.
@@ -467,43 +477,10 @@ impl Store {
         })
     }
 
-    /// Retire a live fact (events `retired` with `why`). `false` when no live fact has the id.
-    pub fn retire(&self, tenant: &str, fact_id: &str, why: &str) -> Result<bool, MemoryError> {
-        self.retire_keyed(tenant, fact_id, why, None)
-    }
-
-    /// [`Store::retire`] that also records an idempotency key with its answer (MB-R13).
-    pub fn retire_keyed(
-        &self,
-        tenant: &str,
-        fact_id: &str,
-        why: &str,
-        idem: Option<Idem<'_>>,
-    ) -> Result<bool, MemoryError> {
-        let now = self.clock.now();
-        let ts = fmt_ts(now);
-        let event_id = self.next_ulid(now)?;
-        let done = self.with_conn(tenant, |conn| {
-            let tx = conn.transaction()?;
-            let key: Option<String> = tx
-                .query_row(
-                    "SELECT scope_key FROM facts WHERE id = ?1 AND retired_at IS NULL",
-                    [fact_id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let Some(key) = key else { return Ok(false) };
-            retire_row(&tx, tenant, &key, fact_id, why, &event_id, &ts)?;
-            if let Some(i) = &idem {
-                record_idem(&tx, &key, i.key, i.result, &event_id, &ts)?;
-            }
-            tx.commit()?;
-            Ok(true)
-        })?;
-        if done {
-            tracing::info!(tenant, fact_id, why, "memory event appended: retired");
-        }
-        Ok(done)
+    /// Make one live fact gone, for no person. `false` when no live fact has the id.
+    #[cfg(test)]
+    pub(crate) fn retire(&self, tenant: &str, fact_id: &str) -> Result<bool, MemoryError> {
+        self.forget(tenant, fact_id, Asker::default(), None)
     }
 
     /// Pin or unpin a live fact (events `pinned`, `unpinned`). Caps are the caller's check.
@@ -574,36 +551,56 @@ impl Store {
         Ok(outcome)
     }
 
-    /// MB-R16: retire (why `unused`) the scope's unpinned live facts whose `last_used`, or recorded
-    /// time when never used, is older than the retention days. Pinned facts never retire this way.
-    /// MB-4.3 calls this first on every remember and recall. Returns the retired ids.
+    /// MB-R16: remove (why `unused`) the scope's unpinned live facts whose `last_used`, or recorded
+    /// time when never used, is older than the retention days. Pinned facts never go this way, nor
+    /// do messages. MB-4.3 calls this first on every remember and recall. Returns the ids.
     pub fn retire_unused(&self, tenant: &str, scope: &Scope) -> Result<Vec<String>, MemoryError> {
+        self.remove_unused(tenant, Some(&scope.key()))
+    }
+
+    /// [`Store::retire_unused`] for every scope of the tenant (ME-R107): the pass at start and once
+    /// a day, so a list nobody opens loses its expired facts too.
+    pub fn retire_unused_everywhere(&self, tenant: &str) -> Result<Vec<String>, MemoryError> {
+        self.remove_unused(tenant, None)
+    }
+
+    fn remove_unused(
+        &self,
+        tenant: &str,
+        scope_key: Option<&str>,
+    ) -> Result<Vec<String>, MemoryError> {
         let now = self.clock.now();
-        let ts = fmt_ts(now);
         let cutoff = fmt_ts(now - Duration::days(self.retention_days));
-        let key = scope.key();
-        let ids = self.with_conn(tenant, |conn| {
+        let going = self.with_conn(tenant, |conn| {
             let tx = conn.transaction()?;
-            let ids: Vec<String> = {
-                let mut st = tx.prepare(
-                    "SELECT id FROM facts WHERE scope_key = ?1 AND retired_at IS NULL \
-                     AND pinned = 0 AND lobe != 'episode' AND COALESCE(last_used, recorded) < ?2 \
+            let going: Vec<Going> = {
+                let mut st = tx.prepare(&format!(
+                    "SELECT id, scope_key FROM facts WHERE {} retired_at IS NULL \
+                     AND pinned = 0 AND lobe != 'episode' AND COALESCE(last_used, recorded) < ?1 \
                      ORDER BY rowid",
-                )?;
-                let rows = st.query_map(params![key, cutoff], |r| r.get(0))?;
+                    if scope_key.is_some() {
+                        "scope_key = ?2 AND"
+                    } else {
+                        "?2 IS NULL AND"
+                    }
+                ))?;
+                let rows = st.query_map(params![cutoff, scope_key], |r| {
+                    Ok(Going {
+                        fact_id: r.get(0)?,
+                        scope_key: r.get(1)?,
+                    })
+                })?;
                 rows.collect::<Result<_, _>>()?
             };
-            for id in &ids {
-                let event_id = self.next_ulid(now)?;
-                retire_row(&tx, tenant, &key, id, "unused", &event_id, &ts)?;
-            }
+            remove_in_tx(&tx, &self.writer(tenant, now), &going, "unused")?;
             tx.commit()?;
-            Ok(ids)
+            Ok(going)
         })?;
-        for id in &ids {
-            tracing::info!(tenant, fact_id = %id, why = "unused", "memory event appended: retired");
+        for g in &going {
+            tracing::info!(tenant, fact_id = %g.fact_id, why = "unused", "memory event appended: retired");
         }
-        Ok(ids)
+        self.confirm(tenant, &going)?;
+        Ok(going.into_iter().map(|g| g.fact_id).collect())
     }
 
     /// The answer stored for an idempotency key in a scope key, if the call succeeded before.
@@ -899,38 +896,29 @@ fn record_idem(
     Ok(())
 }
 
-fn retire_row(
-    tx: &rusqlite::Transaction<'_>,
-    tenant: &str,
-    scope_key: &str,
-    fact_id: &str,
-    why: &str,
-    event_id: &str,
-    ts: &str,
-) -> Result<(), MemoryError> {
-    insert_event(
-        tx,
-        &EventRow {
-            id: event_id,
-            tenant,
-            scope_key,
-            kind: "retired",
-            fact_id,
-            text_sha256: None,
-            why: Some(why),
-            detail: None,
-            valid_from: ts,
-            recorded: ts,
-        },
-    )?;
-    tx.execute(
-        "UPDATE facts SET retired_at = ?1, retired_why = ?2 WHERE id = ?3",
-        params![ts, why, fact_id],
-    )?;
-    tx.execute("DELETE FROM facts_fts WHERE fact_id = ?1", [fact_id])?;
-    // MEB-R11: the vectors go in the same transaction as the retire.
-    vectors::delete_in_tx(tx, fact_id)?;
-    Ok(())
+fn new_ulid(ids: &Mutex<ulid::Generator>, now: DateTime<Utc>) -> Result<String, MemoryError> {
+    let at = SystemTime::UNIX_EPOCH
+        + std::time::Duration::from_millis(now.timestamp_millis().max(0) as u64);
+    let mut g = ids.lock().unwrap_or_else(|p| p.into_inner());
+    g.generate_from_datetime(at)
+        .map(|u| u.to_string())
+        .map_err(|e| MemoryError::Internal(e.to_string()))
+}
+
+/// The tenants that have a file under the state dir, in name order.
+pub(crate) fn tenants(state_dir: &Path) -> Result<Vec<String>, MemoryError> {
+    let dir = state_dir.join("tenants");
+    if !dir.exists() {
+        return Ok(vec![]);
+    }
+    let entries = std::fs::read_dir(&dir).map_err(|e| MemoryError::io(&dir, e))?;
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".db")?.to_string()))
+        .filter(|name| valid_tenant(name))
+        .collect();
+    names.sort();
+    Ok(names)
 }
 
 /// Open (creating 0600) and migrate a tenant database file.
@@ -947,6 +935,8 @@ pub(crate) fn open_tenant_db(path: &Path) -> Result<Connection, MemoryError> {
     }
     set_mode(path, 0o600)?;
     let conn = Connection::open(path)?;
+    // ME-R107: deleted rows are overwritten, and nothing with words goes to a file elsewhere.
+    conn.execute_batch("PRAGMA secure_delete = ON; PRAGMA temp_store = MEMORY;")?;
     migrate(&conn)?;
     Ok(conn)
 }
@@ -1055,11 +1045,9 @@ pub(crate) fn replay(conn: &mut Connection, now: DateTime<Utc>) -> Result<(), Me
                     params![i64::from(e.kind == "pinned"), e.fact_id],
                 )?;
             }
-            "retired" if live.contains_key(&e.fact_id) => {
-                tx.execute(
-                    "UPDATE facts SET retired_at = ?1, retired_why = ?2 WHERE id = ?3",
-                    params![e.recorded, e.why, e.fact_id],
-                )?;
+            "retired" if live.remove(&e.fact_id).is_some() => {
+                tx.execute("DELETE FROM facts WHERE id = ?1", [&e.fact_id])?;
+                tx.execute("DELETE FROM fact_texts WHERE fact_id = ?1", [&e.fact_id])?;
             }
             _ => {}
         }
@@ -1139,9 +1127,29 @@ fn set_mode(_path: &Path, _mode: u32) -> Result<(), MemoryError> {
 }
 
 #[cfg(test)]
+pub(crate) mod removal_tests;
+
+#[cfg(test)]
 pub(crate) mod tests_support {
     use super::*;
     use crate::clock::TestClock;
+
+    /// Why a fact is gone, as its last event says; `None` while it is live.
+    pub(crate) fn gone_why(s: &Store, tenant: &str, fact_id: &str) -> Option<String> {
+        assert_eq!(
+            s.get(tenant, fact_id).unwrap().is_none(),
+            s.events(tenant)
+                .unwrap()
+                .iter()
+                .any(|e| e.fact_id == fact_id && e.kind == "retired"),
+            "a fact has a row or a `retired` event, never both"
+        );
+        s.events(tenant)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.fact_id == fact_id && e.kind == "retired")
+            .and_then(|e| e.why)
+    }
 
     pub(crate) fn t0() -> DateTime<Utc> {
         "2026-01-01T00:00:00Z".parse().unwrap()
@@ -1218,15 +1226,15 @@ mod tests {
         assert_eq!(count(&s, "acme", "fact_texts"), 1);
         assert_eq!(count(&s, "acme", "facts_fts"), 1);
         assert!(f.pinned);
-        // Retire: event, fact flag and FTS removal together.
-        assert!(s.retire("acme", &f.id, "forgotten").unwrap());
+        // Gone: the event goes in, and the fact, its text and its FTS row go out, together.
+        assert!(s.retire("acme", &f.id).unwrap());
         assert_eq!(count(&s, "acme", "events"), 3);
-        assert_eq!(count(&s, "acme", "facts_fts"), 0);
-        let got = s.get("acme", &f.id).unwrap().unwrap();
-        assert_eq!(got.retired_why.as_deref(), Some("forgotten"));
-        assert!(got.retired_at.is_some());
+        for table in ["facts", "fact_texts", "facts_fts"] {
+            assert_eq!(count(&s, "acme", table), 0, "{table}");
+        }
+        assert_eq!(gone_why(&s, "acme", &f.id).as_deref(), Some("forgotten"));
         // A retired fact is not found again.
-        assert!(!s.retire("acme", &f.id, "forgotten").unwrap());
+        assert!(!s.retire("acme", &f.id).unwrap());
     }
 
     #[test]
@@ -1251,7 +1259,7 @@ mod tests {
         let (s, _) = store(d.path());
         let f = s.save_fact("acme", &new_fact("a fact", false)).unwrap();
         s.set_pinned("acme", &f.id, true).unwrap();
-        s.retire("acme", &f.id, "forgotten").unwrap();
+        s.retire("acme", &f.id).unwrap();
         s.with_conn("acme", |c| {
             let u = c.execute("UPDATE events SET why = 'x'", []).unwrap_err();
             assert!(u.to_string().contains("append-only"), "{u}");
@@ -1305,7 +1313,6 @@ mod tests {
         let (s, _) = store(d.path());
         let text = "zebra-unique-phrase about tea";
         let f = s.save_fact("acme", &new_fact(text, true)).unwrap();
-        s.retire("acme", &f.id, "forgotten").unwrap();
         let dump = format!("{:?}", s.events("acme").unwrap());
         assert!(!dump.contains("zebra"), "{dump}");
         let added = &s.events("acme").unwrap()[0];
@@ -1383,8 +1390,7 @@ mod tests {
             s.retire_unused("acme", &personal()).unwrap(),
             vec![never.id.clone()]
         );
-        let r = s.get("acme", &never.id).unwrap().unwrap();
-        assert_eq!(r.retired_why.as_deref(), Some("unused"));
+        assert_eq!(gone_why(&s, "acme", &never.id).as_deref(), Some("unused"));
         assert!(s
             .get("acme", &used.id)
             .unwrap()
@@ -1518,7 +1524,7 @@ mod tests {
             clock.advance(Duration::days(100));
             s.retire_unused("acme", &personal()).unwrap();
             let g = s.save_fact("acme", &new_fact("wombat jam", false)).unwrap();
-            s.retire("acme", &g.id, "forgotten").unwrap();
+            s.retire("acme", &g.id).unwrap();
         });
         let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
         assert!(log.contains("memory event appended"), "nothing was logged");
@@ -1605,7 +1611,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(v as usize, MIGRATIONS.len());
-        assert_eq!(MIGRATIONS.len(), 4);
+        assert_eq!(MIGRATIONS.len(), 5);
         let n: i64 = s
             .with_conn("acme", |c| {
                 Ok(c.query_row(
@@ -1838,7 +1844,7 @@ mod tests {
             .unwrap();
         }
         // Forget: both records' vectors go with the retire.
-        assert!(s.retire("acme", &a.id, "forgotten").unwrap());
+        assert!(s.retire("acme", &a.id).unwrap());
         assert_eq!(s.vector_count("acme", &a.id), 0);
         assert_eq!(s.vector_count("acme", &b.id), 2);
         // Unused: the same transaction.
@@ -1878,7 +1884,7 @@ mod tests {
                 Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)
             })
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v as usize, MIGRATIONS.len());
         assert!(
             s.pending("acme", &personal().key(), "m1", 3, 32)
                 .unwrap()

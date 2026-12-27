@@ -104,10 +104,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Some(config) => Some((config.clone(), embedder_for(config)?)),
         None => None,
     };
-    serve_unix(
-        started.listener,
-        MemoryBroker::with_embedding(store, started.rules.clone(), embedding),
-    )
-    .await?;
+    let broker = MemoryBroker::with_embedding(store, started.rules.clone(), embedding);
+    vam_memory::cleanup::start(&broker)?;
+    serve_unix(started.listener, broker).await?;
     Ok(())
 }

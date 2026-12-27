@@ -8,6 +8,7 @@
 pub mod bench;
 pub mod brief;
 pub mod broker;
+pub mod cleanup;
 pub mod cli;
 pub mod clock;
 pub mod embed;

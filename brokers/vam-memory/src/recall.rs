@@ -110,6 +110,7 @@ pub fn recall_with(
     let p = parse(call.args)?;
     let tenant = caller.tenant.as_str();
     let scope = gate::scope_for(caller, p.scope)?;
+    store.finish_removals(tenant)?;
     store.retire_unused(tenant, &scope)?;
     let mut ranked = match hybrid(store, tenant, &scope, &p, embedding)? {
         Some(fused) => fused,
@@ -290,7 +291,7 @@ mod tests {
     use super::*;
     use crate::clock::TestClock;
     use crate::remember::remember;
-    use crate::store::tests_support::store as test_store;
+    use crate::store::tests_support::{gone_why, store as test_store};
     use crate::testkit::*;
     use chrono::Duration;
 
@@ -573,15 +574,7 @@ mod tests {
             .recall(&me(), json!({"scope": "personal", "query": "German"}))
             .unwrap();
         assert!(ids(&r).is_empty());
-        assert_eq!(
-            e.store
-                .get("acme", &b)
-                .unwrap()
-                .unwrap()
-                .retired_why
-                .as_deref(),
-            Some("unused")
-        );
+        assert_eq!(gone_why(&e.store, "acme", &b).as_deref(), Some("unused"));
     }
 
     #[test]

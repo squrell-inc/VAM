@@ -45,5 +45,4 @@ mock:
     reply: { toolCall: { name: memory, args: { kind: personal, query: "forget bank Pelicanwordbank" }, unoffered: true } }
   - when: { step: recall }
     reply: { text: Recalled. }
-status: pending
-expectFail: { step: when.9, class: product }
+status: active
