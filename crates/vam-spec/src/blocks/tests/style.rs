@@ -91,6 +91,10 @@ const PIECES: &[(&str, &str)] = &[
         r#"root = Page("T", [Button("Go", "go"), Button("Drop", "go", tone: "danger", confirm: "Sure?"), Button("No", "go", quiet: true, icon: "send")])"#,
     ),
     (
+        "Ask",
+        r#"root = Page("T", [Ask("Start", "start 3", name: "3. Call"), Ask("Hand over", "hand over 3", tone: "neutral")])"#,
+    ),
+    (
         "Html",
         r#"root = Page("T", [Html("""<p class="own">x</p>""")])"#,
     ),

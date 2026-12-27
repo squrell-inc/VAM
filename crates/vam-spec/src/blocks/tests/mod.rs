@@ -4,6 +4,7 @@ use super::{check_with_schema, CheckOptions, Checked, Failed, Kind};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
+mod ask;
 mod caps;
 mod corpus;
 mod data;

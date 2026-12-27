@@ -9,7 +9,7 @@ use super::lex::MAX_STRING_CHARS;
 use super::model::{Call, Expr, ExprKind, PathRoot, Stmt};
 use super::parse::{parse_inner, valid_name};
 use super::schema::{nearest, num_type, stype};
-use super::Kind;
+use super::{ask, Kind};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -568,7 +568,7 @@ impl<'a> Checker<'a> {
                 e,
                 path,
                 &ctx.parent("TableActions"),
-                &["Button"],
+                &["Button", "Ask"],
                 MAX_ROW_ACTIONS,
                 "row actions",
             ),
@@ -576,7 +576,7 @@ impl<'a> Checker<'a> {
                 e,
                 path,
                 &ctx.parent("Actions"),
-                &["Button", "Link"],
+                &["Button", "Link", "Ask"],
                 MAX_ACTIONS,
                 "actions",
             ),
@@ -1951,9 +1951,46 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        if name == "Ask" {
+            self.ask_words(&given, path);
+        }
         if matches!(name, "Form" | "Button") && given.iter().any(|(g, _, _)| g == "action") {
             self.note_action(&given, path);
             self.check_action(name, &given, path, ctx);
+        }
+    }
+
+    /// The written part of the text and the name of an `Ask` (TD-R51). What the data adds is
+    /// checked when the page is drawn, and the button is switched off then.
+    fn ask_words(&mut self, given: &[(String, &Expr, (u32, u32))], path: &str) {
+        for (prop, max) in [("text", ask::MAX_TEXT), ("name", ask::MAX_NAME)] {
+            let Some((_, v, _)) = given.iter().find(|(g, _, _)| g == prop) else {
+                continue;
+            };
+            let Some(v) = self.deref_quiet(v) else {
+                continue;
+            };
+            let (at, words, filled) = match &v.kind {
+                ExprKind::Str(s) => {
+                    let (words, filled) = ask::written(s);
+                    ((v.line, v.col), words, filled)
+                }
+                ExprKind::Raw(s) => ((v.line, v.col), s.clone(), false),
+                _ => continue,
+            };
+            let fault = match ask::fault(&words, max) {
+                // A value may still fill it.
+                Some(ask::Fault::Empty) if filled => continue,
+                Some(fault) => fault,
+                None => continue,
+            };
+            self.err(
+                Code::BadString,
+                &format!("{path}/{prop}"),
+                at,
+                format!("the {prop} of an Ask {}", fault.text(max)),
+                "write one short line, such as \"start {item.id}\"",
+            );
         }
     }
 
@@ -2122,6 +2159,15 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
+            Some(Placement::App) if self.kind == Kind::Card => {
+                self.err(
+                    Code::NotAllowedHere,
+                    path,
+                    at,
+                    format!("{name} is only allowed in an app: a card opens no chat"),
+                    "remove it, or publish the page as an app",
+                );
+            }
             _ => {}
         }
     }
@@ -2193,7 +2239,7 @@ impl<'a> Checker<'a> {
                     v,
                     &p,
                     &rctx.parent("TableActions"),
-                    &["Button"],
+                    &["Button", "Ask"],
                     MAX_ROW_ACTIONS,
                     "row actions",
                 ),

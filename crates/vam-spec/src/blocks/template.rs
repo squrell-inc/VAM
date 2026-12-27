@@ -29,7 +29,7 @@ templates! {
     SEARCH => "search", MORE => "more", EMPTY => "empty",
     EMPTY_BOX => "empty_box", EMPTY_DRAWING => "empty_drawing", LIST => "list", LIST_ITEM => "list_item",
     CHART => "chart", CHART_LEGEND => "chart_legend", CHART_KEY => "chart_key",
-    CHART_NOTE => "chart_note", FORM => "form", BUTTON_FORM => "button_form", HIDDEN => "hidden",
+    CHART_NOTE => "chart_note", FORM => "form", BUTTON_FORM => "button_form", ASK => "ask", HIDDEN => "hidden",
     SUBMIT => "submit", CONFIRM => "confirm", FIELD_INPUT => "field_input",
     FIELD_TEXTAREA => "field_textarea", FIELD_NUMBER => "field_number", FIELD_DATE => "field_date",
     FIELD_SELECT => "field_select", OPTION => "option", FIELD_TOGGLE => "field_toggle",

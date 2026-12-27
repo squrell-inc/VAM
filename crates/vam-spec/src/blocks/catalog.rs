@@ -122,6 +122,8 @@ pub enum Placement {
     FormField,
     NotInForm,
     NotInRow,
+    /// Anywhere in an app, never in a card.
+    App,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -277,6 +279,7 @@ pub fn parse_catalog(json: &str) -> Result<Catalog, String> {
             Some("form_field") => Some(Placement::FormField),
             Some("not_in_form") => Some(Placement::NotInForm),
             Some("not_in_row") => Some(Placement::NotInRow),
+            Some("app") => Some(Placement::App),
             Some(o) => return Err(format!("{name}: unknown placement '{o}'")),
         };
         let props = c

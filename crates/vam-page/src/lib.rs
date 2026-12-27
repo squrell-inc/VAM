@@ -199,8 +199,8 @@ pub fn clean(
 pub(crate) struct Cx<'a> {
     pub(crate) files: &'a dyn FileSource,
     pub(crate) limits: Limits,
-    /// Print the page CSS without line breaks and extra spaces.
-    pub(crate) tight_css: bool,
+    /// The page comes from Blocks: its CSS is printed tight, and it may have `DRAWN_DATA_ATTRS`.
+    pub(crate) drawn: bool,
     /// The entry's workspace folder, empty or ending in `/`.
     pub(crate) root: String,
     pub(crate) issues: Vec<PageIssue>,

@@ -811,10 +811,10 @@ mod catalog_digest {
     }
 
     #[test]
-    fn the_catalog_file_reads_as_35_components() {
+    fn the_catalog_file_reads_as_36_components() {
         let c = crate::blocks::catalog().expect("catalog");
-        assert_eq!(c.components.len(), 35);
-        assert_eq!(c.components.iter().filter(|c| c.painted).count(), 31);
+        assert_eq!(c.components.len(), 36);
+        assert_eq!(c.components.iter().filter(|c| c.painted).count(), 32);
         assert_eq!(c.formats.len(), 6);
     }
 }

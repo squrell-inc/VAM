@@ -67,6 +67,10 @@ pub(crate) const RESERVED_DATA_ATTRS: &[&str] = &[
     "data-vam-message",
 ];
 
+/// `data-vam-*` that only a page drawn from Blocks may have (`CleanOptions::drawn`): the button that
+/// opens a chat with a message typed in (TD-R52).
+pub(crate) const DRAWN_DATA_ATTRS: &[&str] = &["data-vam-ask", "data-vam-ask-name"];
+
 /// HTML elements kept, each with its own attributes on top of [`GLOBAL_ATTRS`]. `href` on `a` and
 /// `src` on `img` are listed so the table is complete; their values go through the link and asset
 /// rules. `html`, `head`, `body`, `title`, `style` and `link` are handled in `html.rs`.

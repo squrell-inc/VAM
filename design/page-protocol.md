@@ -201,6 +201,7 @@ One plain JS file, ES2020, no build step, about 400 lines: `VAM/spec/page/runtim
 | `data-vam-toggle="id"` | button | Toggles `hidden` on the element; sets `aria-expanded` |
 | `data-vam-sort` | table | Header click sorts rows (number or text) |
 | `data-vam-filter="id"` | input | Hides rows or children of `#id` whose text does not match |
+| `data-vam-ask="text"`, `data-vam-ask-name="name"` | button | Only from the Blocks piece `Ask` in an app (TD-R52); a real press sends `ask` |
 | `data-vam-href="url"` | a | Written by the cleaner; click sends `open` |
 | `data-vam-action="name"` | form, button | Sends `action`; form sends its named fields, button its `name`/`value`. Disables while pending; on error restores field values and writes the message as text into `[data-vam-message]` |
 | `data-vam-logo` | img | Filled by the app |
@@ -218,12 +219,13 @@ Every message: `{"vam": "bridge", "v": 1, "type": "...", ...}`. Names `[a-z][a-z
 | frame to app | `scroll` | `y` (px from frame top) | 10/s |
 | frame to app | `open` | `url` (http, https, mailto; at most 2 048 chars) | 1/s |
 | frame to app | `action` | `name`, `values` (flat object, JSON at most 16 KiB), `clickId` (uuid), `state {screen, scrollY}` | 5/s |
+| frame to app | `ask` | `text` (at most 200 chars), `name` (at most 100) optional; one line, no control characters. Added 2026-12-27 within v1, on Roshan's word (TD-R53) | 1/s |
 | app to frame | `init` | `mode` (`auto` or `fixed`), `readOnly` (bool), `restore {screen, scrollY}` optional | once per load |
 | app to frame | `print` | none | 1/s |
 | app to frame | `result` | `clickId`, `ok` (bool), `message` (text, at most 1 KiB) optional | per action |
 | app to frame | `slide` | `n` (1-based slide number; decks only, ignored by other kinds) | 10/s |
 
-App accepts only when `event.source === frame.contentWindow`, `event.origin === "null"`, envelope, type and fields match, and the rate holds. The runtime accepts only from `window.parent`. `action` with `readOnly` or no `onAction` gets `result {ok: false, message: "Actions are not available here"}`. A reload after an action is the app rebuilding the document with `restore`; no message. A theme change is not a message: the app rebuilds the document (state diagram). **Tile mode** (display-only cards in chat and on the dashboard, that is cards with no actions): the app mounts the cleaned page with no runtime, so no `ready` is expected, the frame never enters `Static` and shows no reload banner; it has a fixed size. Cards with actions mount with the runtime as usual. Added 8 Dec with Roshan's approval of "go to slide" and the Blocks research. Any later message is bridge v2; the app then speaks both.
+App accepts only when `event.source === frame.contentWindow`, `event.origin === "null"`, envelope, type and fields match, and the rate holds. The runtime accepts only from `window.parent`. `action` with `readOnly` or no `onAction` gets `result {ok: false, message: "Actions are not available here"}`. A reload after an action is the app rebuilding the document with `restore`; no message. A theme change is not a message: the app rebuilds the document (state diagram). **Tile mode** (display-only cards in chat and on the dashboard, that is cards with no actions): the app mounts the cleaned page with no runtime, so no `ready` is expected, the frame never enters `Static` and shows no reload banner; it has a fixed size. Cards with actions mount with the runtime as usual. Added 8 Dec with Roshan's approval of "go to slide" and the Blocks research. Any later message is bridge v2, except `ask`; the app then speaks both.
 
 ### 4.5 Frame, theme delivery and app hardening
 
