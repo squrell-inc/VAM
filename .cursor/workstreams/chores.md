@@ -270,7 +270,7 @@ instruction of 2026-12-26
 CI: none on lanes; the thread runs the tests.
 
 Verified 2026-12-27, with CH2 merged in: all unit tests of the four changed crates and of Squrell-App, the five new
-scenarios and 63 older ones around pins, chores and receipts, the five browser scenarios on web and phone width and 160
+scenarios and 63 older ones around pins, chores and receipts, the five browser scenarios on web and phone width and 159
 older ones pass. Two independent reviews; what they found is fixed or in the follow-ups. Not run: the rest of the smoke
 set, the other integration tests, microVMs, a real node with a real model, the Mac app, a real phone.
 
