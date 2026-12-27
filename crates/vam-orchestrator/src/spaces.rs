@@ -661,7 +661,8 @@ impl SqliteWorkflowStore {
     }
 
     /// After an upgrade that changed the tool surface: marks every live thread of the Space
-    /// that has history to continue in a new thread. Returns the marked ids.
+    /// that has history to continue in a new thread. A prepared thread that waits for its
+    /// answer stays where it is (TM-R511). Returns the marked ids.
     pub fn mark_threads_fresh_start(
         &self,
         owner: &str,
@@ -676,13 +677,18 @@ impl SqliteWorkflowStore {
         let ids = stmt
             .query_map(params![space_id], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
-        for id in &ids {
+        let mut marked = Vec::new();
+        for id in ids {
+            if crate::open_thread::waits_for_answer(&conn, space_id, &id)? {
+                continue;
+            }
             conn.execute(
                 "UPDATE threads SET fresh_start = 1 WHERE space_id = ?1 AND thread_id = ?2",
                 params![space_id, id],
             )?;
+            marked.push(id);
         }
-        Ok(ids)
+        Ok(marked)
     }
 
     /// Notes that a thread's run called `target`. Best effort: a failure is ignored.
@@ -700,7 +706,8 @@ impl SqliteWorkflowStore {
 
     /// After an upgrade that changed only skill tools: marks the live threads of the Space that
     /// called a target in `changed`, and the threads with no record of any call (the host cannot
-    /// say what they used, so replay is the unsafe choice). Returns the marked ids.
+    /// say what they used, so replay is the unsafe choice). A prepared thread that waits for its
+    /// answer stays where it is (TM-R511). Returns the marked ids.
     pub fn mark_threads_fresh_start_using(
         &self,
         owner: &str,
@@ -729,6 +736,9 @@ impl SqliteWorkflowStore {
             .unwrap_or(0);
         let mut marked = Vec::new();
         for (id, created_at) in candidates {
+            if crate::open_thread::waits_for_answer(&conn, space_id, &id)? {
+                continue;
+            }
             let mut used_stmt =
                 conn.prepare("SELECT target FROM thread_tool_use WHERE thread_id = ?1")?;
             let used = used_stmt

@@ -60,6 +60,14 @@ pub(crate) const CHAT_WAS_ANSWERED: &str = concat!(
     spec_thread!(),
     " = ?2 AND NOT (state = 'CANCELLED' AND session_id IS NULL))"
 );
+/// Whether a run in the thread has started: a waiting one has no session yet.
+pub(crate) const CHAT_HAS_STARTED: &str = concat!(
+    "SELECT EXISTS(SELECT 1 FROM runs WHERE ",
+    spec_space!(),
+    " = ?1 AND ",
+    spec_thread!(),
+    " = ?2 AND session_id IS NOT NULL)"
+);
 /// The first run that names the thread.
 pub(crate) const FIRST_RUN_OF_CHAT: &str = concat!(
     "SELECT run_id FROM runs WHERE ",

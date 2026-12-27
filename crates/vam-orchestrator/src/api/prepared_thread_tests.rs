@@ -1,6 +1,7 @@
-//! A prepared thread at the start of a run (TM-R508): its question goes in front of the
+//! A prepared thread at the start of a run (TM-R508, TM-R511): its question goes in front of the
 //! person's words until the history holds a message.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -404,4 +405,82 @@ async fn the_question_is_given_until_it_is_in_the_history() {
     assert_eq!(plain.unwrap(), WORDS);
     record_run(&w, "run-asked", &w.asked, None, WORDS);
     assert!(first_answer(&w, "run-asked").is_err());
+}
+
+// ---- upgrades --------------------------------------------------------------------------------
+
+type Mark = fn(&World) -> Vec<String>;
+
+/// The two ways an upgrade marks threads to go on in a new one.
+const MARKS: [Mark; 2] = [
+    |w| w.store.mark_threads_fresh_start(OWNER, &w.space).unwrap(),
+    |w| {
+        w.store
+            .mark_threads_fresh_start_using(OWNER, &w.space, &BTreeSet::new())
+            .unwrap()
+    },
+];
+
+fn fresh_start(w: &World, thread: &str) -> bool {
+    let row = w.store.get_thread(OWNER, &w.space, thread).unwrap();
+    row.fresh_start
+}
+
+#[test]
+fn an_upgrade_leaves_an_unanswered_thread_in_place() {
+    for mark in MARKS {
+        // Nobody answered yet. Every other thread is marked as before.
+        let w = world();
+        assert_eq!(mark(&w), [w.opening.as_str()]);
+        assert!(!fresh_start(&w, &w.asked));
+
+        // An answer that waits to start, or was cancelled while it waited.
+        record_run(&w, "run-gone", &w.asked, None, "no");
+        w.store.update_run_state("run-gone", "CANCELLED").unwrap();
+        record_run(&w, "run-answer", &w.asked, None, WORDS);
+        assert_eq!(mark(&w), Vec::<String>::new());
+        assert!(!fresh_start(&w, &w.asked));
+
+        // So the answer runs in this thread, with its question.
+        assert_eq!(
+            first_answer(&w, "run-answer").unwrap(),
+            format!("{FRAMED}\n\n{WORDS}")
+        );
+
+        // Once the waiting run started, an upgrade treats the thread like any other.
+        let _starting = w.store.begin_queue_start("run-answer");
+        record_run(&w, "run-answer", &w.asked, Some("sess-answer"), WORDS);
+        assert_eq!(mark(&w), [w.asked.as_str()]);
+        assert!(fresh_start(&w, &w.asked));
+    }
+}
+
+#[test]
+fn a_continued_prepared_thread_does_not_ask_again() {
+    let w = world();
+    record_run(&w, "run-answer", &w.asked, Some("sess-answer"), WORDS);
+    for mark in MARKS {
+        mark(&w);
+    }
+    let next = w
+        .store
+        .continue_thread_fresh(OWNER, &w.space, &w.asked)
+        .unwrap();
+    assert_eq!(next.origin_kind(), crate::spaces::OriginKind::Prepared);
+
+    // The question is shown and given on the old thread only.
+    let shown =
+        |thread: &str| crate::open_thread::thread_json(&w.store, OWNER, &w.space, thread).unwrap();
+    assert!(shown(&next.thread_id).is_none());
+    assert!(shown(&w.asked).is_some());
+    record_run(&w, "run-next", &next.thread_id, None, WORDS);
+    let tree = tempfile::tempdir().unwrap();
+    let given = start(&w, tree.path(), "run-next", &next.thread_id, WORDS);
+    assert_eq!(given.unwrap(), WORDS);
+
+    // The continuation holds no question, so the next upgrade moves it on as usual.
+    for mark in MARKS {
+        w.store.clear_threads_fresh_start(OWNER, &w.space).unwrap();
+        assert!(mark(&w).contains(&next.thread_id));
+    }
 }
