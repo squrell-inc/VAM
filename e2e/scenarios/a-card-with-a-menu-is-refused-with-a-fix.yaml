@@ -23,7 +23,7 @@ then:
   - expect: { thread: { role: tool, contains: "a card has no menu" } }
   - expect: { thread: { role: tool, contains: "use Tabs, or publish it as an app" } }
   - expect: { thread: { role: tool, contains: "bad_token" } }
-  - expect: { thread: { role: tool, contains: "use \\\"users\\\"" } }
+  - expect: { thread: { role: tool, contains: "Fix: use \"users\"" } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=card", status: 200, fields: { pages: [] } }
 guards:
   - vam:crates/vam-spec/src/blocks/check.rs
@@ -54,5 +54,4 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Done. }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

@@ -1,5 +1,6 @@
 # Golden app page for the scenarios of the menu (AL-R210 to R223), the look, the widgets and the movement of
-# AL2 in Squrell-App: seven screens, one without an icon, two with a count.
+# AL2 in Squrell-App: seven screens, one without an icon, two with a count. The first button of "Tasks" acts at
+# once, because a scenario presses it.
 root = Page("Studio Nord", [menu], subtitle: "Week 50", updated: data.updated)
 menu = Nav([overview, projects, tasks, expenses, people, calendar, reports])
 
@@ -30,7 +31,7 @@ projects = Screen("Projects", [
   ], title: item.name, subtitle: "Due {date(item.due)}", icon: item.icon), cols: 2),
 ], icon: "briefcase")
 
-tasks = Screen("Tasks", [lists, add, quiet, notes], icon: "list-todo", count: data.open)
+tasks = Screen("Tasks", [lists, quiet, add, notes], icon: "list-todo", count: data.open)
 lists = Tabs([
   Tab("Open", [List(data.tasks, task, empty: "Nothing to do")], count: data.open),
   Tab("Done", [Text("Send the invoice for the bakery"), Text("Book the photographer"), Text("Order new business cards")], count: 3),
