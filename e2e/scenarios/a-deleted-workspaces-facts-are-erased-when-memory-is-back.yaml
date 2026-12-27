@@ -37,5 +37,4 @@ mock:
     reply: { text: Saved. }
   - when: { step: save }
     reply: { text: Not saved. }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

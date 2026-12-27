@@ -401,6 +401,38 @@ impl Store {
         Ok(!going.is_empty())
     }
 
+    /// Make every fact of the scope saved up to `before` gone (ME-R115). Returns how many.
+    pub fn erase(
+        &self,
+        tenant: &str,
+        scope: &Scope,
+        before: DateTime<Utc>,
+    ) -> Result<usize, MemoryError> {
+        let now = self.clock.now();
+        let going = self.with_conn(tenant, |conn| {
+            let tx = conn.transaction()?;
+            let going: Vec<Going> = {
+                let mut st = tx.prepare(
+                    "SELECT id FROM facts WHERE scope_key = ?1 AND recorded <= ?2 \
+                     AND retired_at IS NULL ORDER BY rowid",
+                )?;
+                let rows = st.query_map(params![scope.key(), fmt_ts(before)], |r| {
+                    Ok(Going {
+                        fact_id: r.get(0)?,
+                        scope_key: scope.key(),
+                    })
+                })?;
+                rows.collect::<Result<_, _>>()?
+            };
+            remove_in_tx(&tx, &self.writer(tenant, now), &going, "erased")?;
+            tx.commit()?;
+            Ok(going)
+        })?;
+        tracing::info!(tenant, scope = %scope.key(), count = going.len(), "memory of a Space erased");
+        self.confirm(tenant, &going)?;
+        Ok(going.len())
+    }
+
     /// Make `old` gone because `asker` said that `correction` is right, in one transaction with the
     /// new fact and the key (ME-R104, ME-R106). `old` is a live fact of the same scope, or one that
     /// an earlier call removed without an answer (ME-R108). Returns the id that stands and the

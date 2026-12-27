@@ -4507,6 +4507,16 @@ async fn invoke_hosted_tool(
         }
     }
 
+    // ME-R108: for a failed `remember` that removes something. `None` is a lost answer.
+    let drop_after_unfinished_forget = |error: Option<&str>| {
+        if broker_id == crate::memory_tool::MEMORY_BROKER
+            && call.export_tool_name == crate::memory_tool::REMEMBER_TOOL
+        {
+            let person = &call.caller.user_id;
+            crate::memory_tool::forget_unfinished(store, person, call.args, error);
+        }
+    };
+
     // A non-read call is sent once: no reconnect-and-resend (a lost answer is `unknown`).
     let once = call
         .journal
@@ -4528,6 +4538,9 @@ async fn invoke_hosted_tool(
             res
         }
         Err((err, fate)) => {
+            if fate == crate::hsp::InvokeFate::Lost {
+                drop_after_unfinished_forget(None);
+            }
             let category = if err.to_string().contains("timed out") {
                 "timeout"
             } else {
@@ -4568,6 +4581,7 @@ async fn invoke_hosted_tool(
             if let Some(journal) = call.journal {
                 journal.settle_failed(&error.message);
             }
+            drop_after_unfinished_forget(Some(&error.message));
             return Err(HspFailure::Broker {
                 text: error.message.clone(),
                 lost: false,
@@ -4583,7 +4597,7 @@ async fn invoke_hosted_tool(
         // MEB-R17: the broker's `usage` never reaches the model; it is recorded against the
         // run, priced from the record the approved label names.
         crate::memory_embedding::absorb_usage(store, &approval.manifest, call.run_id, &mut output);
-        // SU-R11: an answered forget drops the saved machines of the person's parked runs.
+        // SU-R11, ME-R113: an answered forget or replace drops the saved machines of the person's parked runs.
         if call.export_tool_name == crate::memory_tool::REMEMBER_TOOL {
             if let Some(answer) = &output {
                 crate::memory_tool::forget_answered(
@@ -9757,12 +9771,23 @@ mod effect_journal_tests {
         adapter_id: &str,
         call_id: &str,
     ) -> vam_spec::v1::ToolIntentResponse {
+        intent_with(ctx, store, tool, adapter_id, call_id, args("Q4 plan"))
+    }
+
+    fn intent_with(
+        ctx: &SessionSecurityContext,
+        store: &SqliteWorkflowStore,
+        tool: &str,
+        adapter_id: &str,
+        call_id: &str,
+        args: Struct,
+    ) -> vam_spec::v1::ToolIntentResponse {
         ctx.handle_tool_intent_request(
             store,
             ToolIntentRequest {
                 lease: Some(lease()),
                 tool_name: tool.to_string(),
-                arguments: Some(args("Q4 plan")),
+                arguments: Some(args),
                 arguments_digest: None,
                 script_digest: Some(vam_spec::v1::Digest {
                     algorithm: 1,
@@ -9781,6 +9806,18 @@ mod effect_journal_tests {
         call_id: &str,
         token: SignedEnvelope,
     ) -> ExecuteHostToolResponse {
+        execute_with(ctx, store, registry, tool, call_id, token, args("Q4 plan")).await
+    }
+
+    async fn execute_with(
+        ctx: &SessionSecurityContext,
+        store: &SqliteWorkflowStore,
+        registry: &HostToolRegistry,
+        tool: &str,
+        call_id: &str,
+        token: SignedEnvelope,
+        args: Struct,
+    ) -> ExecuteHostToolResponse {
         ctx.handle_execute_host_tool(
             store,
             None,
@@ -9789,7 +9826,7 @@ mod effect_journal_tests {
             ExecuteHostToolRequest {
                 lease: Some(lease()),
                 tool_name: tool.to_string(),
-                arguments: Some(args("Q4 plan")),
+                arguments: Some(args),
                 capability_token: Some(token),
                 call_id: call_id.to_string(),
             },
@@ -10017,6 +10054,97 @@ mod effect_journal_tests {
         )
         .await;
         (store, out)
+    }
+
+    /// ME-R108, ME-R113: the call that removes a fact drops the person's saved machines, also when
+    /// the service could not finish and when its answer is lost.
+    #[tokio::test]
+    async fn a_removing_call_drops_the_snapshots_whatever_comes_back() {
+        let text = |key: &str, value: &str| Struct {
+            fields: [(
+                key.to_string(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue(value.into())),
+                },
+            )]
+            .into(),
+        };
+        let done = |output: Option<Struct>, error: Option<&str>| {
+            Ok(InvokeResponse {
+                result: Some(vam_spec::v1::ToolResult {
+                    output,
+                    error: error.map(|message| vam_spec::v1::ErrorStatus {
+                        message: message.into(),
+                        ..Default::default()
+                    }),
+                }),
+                ..Default::default()
+            })
+        };
+        let forgot = "Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)";
+        for (arg, reply, dropped) in [
+            ("forget", done(Some(text("result", forgot)), None), true),
+            (
+                "replaces",
+                done(None, Some("memory_unavailable: try again")),
+                true,
+            ),
+            ("forget", Err(tonic::Status::unavailable("gone")), true),
+            ("text", Err(tonic::Status::unavailable("gone")), false),
+            (
+                "forget",
+                done(None, Some("memory_not_found: no such fact")),
+                false,
+            ),
+        ] {
+            let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+            let adapter = vam_spec::validation::hosted_adapter_id("vam.memory", "remember");
+            seed(&store, "remember", &adapter);
+            let manifest = vam_spec::v1::CapabilityManifest {
+                broker_id: "vam.memory".into(),
+                trust_tier: 2,
+                tools: vec![vam_spec::v1::ToolExport {
+                    tool_name: "remember".into(),
+                    side_effect: 2,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            store.upsert_hsp_broker_approval(&manifest).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let answer = reply.clone();
+            let broker = crate::hsp_echo::ScriptedInvokeBroker::new(move |_| answer.clone());
+            let (sock, _task) =
+                crate::hsp_echo::spawn_scripted_invoke_unix(dir.path().join("b.sock"), broker)
+                    .unwrap();
+            store
+                .set_hsp_broker_endpoint("vam.memory", &crate::hsp::HspEndpoint::Unix(sock))
+                .unwrap();
+            bound_chat(&store);
+            {
+                let conn = store.connection.lock().unwrap();
+                conn.execute_batch(
+                    "PRAGMA foreign_keys = OFF;
+                     UPDATE runs SET owner_user_id = 'alice';
+                     UPDATE sessions SET owner_user_id = 'alice';
+                     INSERT INTO run_suspend (run_id, state, golden_key, workspace_head, vm_size,
+                         dir, expires_at, created_at)
+                     SELECT run_id, 'SUSPENDED', '', '', '', '', 9999999999, 1 FROM runs;",
+                )
+                .unwrap();
+            }
+            let ctx = ctx("remember");
+            let args = text(arg, "f_1");
+            let resp = intent_with(&ctx, &store, "remember", &adapter, "c", args.clone());
+            let token = resp.capability_token.unwrap();
+            let registry = HostToolRegistry::with_test_adapters();
+            let out = execute_with(&ctx, &store, &registry, "remember", "c", token, args).await;
+            let conn = store.connection.lock().unwrap();
+            let left: i64 = conn
+                .query_row("SELECT COUNT(*) FROM run_suspend", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(left == 0, dropped, "{arg} {reply:?}: {out:?}");
+        }
     }
 
     #[tokio::test]

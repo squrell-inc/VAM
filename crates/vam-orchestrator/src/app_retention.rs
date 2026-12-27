@@ -7,7 +7,7 @@ pub mod asking;
 pub mod reaping;
 pub mod removing;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 

@@ -4,7 +4,7 @@ code: ME
 lane: assistant
 phase: ME1
 title: Memory repairs
-status: approved
+status: verified
 approved_by: Roshan, 2026-12-27 12:50Z, with the five points under "Beyond the design" that were the owner's choice
 depends_on: [M4, M5, M6, M8, M9]
 design: design/memory-every-agent.md (approved by Roshan 2026-12-27; sections 2, 3, 4, 6, 7 and row ME1 of section 8) and design/memory-broker.md (section 3.5, section 4 "Text is kept apart from the log" and "Erase", rows M11 and M12); memory-every-agent.md wins where they differ
@@ -55,7 +55,7 @@ SYSTEM SHALL save nothing and answer `memory_similar:` with up to three of them,
 and say how to go on. It runs after the secret and rules checks and before the caps, and records no key. (Amends MB-R9,
 MB-R10, MEB-R8 and MEB-R15: the text is embedded before it is saved.)
 Proves: a-correction-replaces-the-saved-fact, two-similar-facts-are-both-kept-when-the-agent-says-so; Unit: vam-memory::remember::{a_similar_fact_stops_the_save, a_full_list_still_names_the_similar_fact, a_similar_answer_records_no_key}
-Status: pending
+Status: met
 
 **ME-R102** WHEN the service looks for similar facts THE SYSTEM SHALL read only live facts of the scope the save goes
 to, pinned ones included, and never a message. A fact outside that scope never changes the answer.
@@ -66,14 +66,14 @@ Status: met
 Without them, for a fact with no vector, or when the model fails, it SHALL judge by words: the two texts share at least
 half of the shorter one's words, common words not counted. A failing model never stops a save.
 Proves: a-similar-fact-is-found-by-meaning, a-correction-replaces-the-saved-fact; Unit: vam-memory::similar::{the_word_rule, the_meaning_rule, a_failed_embedding_falls_back_to_words}
-Status: pending
+Status: met
 
 **ME-R104** WHEN `remember` names a live fact of the same scope in `replaces` THE SYSTEM SHALL in one transaction make
 that fact gone and save the new one, whoever saved it (as forget, MB-R11), and answer `Remembered f_<new> (<scope>),
 replaced f_<old> (<scope>)`. The new fact keeps the old one's pin unless the call says `pin: false`, and passes the same
 checks as any save. A replace works when the list is full. A crash leaves the old fact or the new one.
 Proves: a-correction-replaces-the-saved-fact; Unit: vam-memory::store::{replace_is_one_transaction, a_failure_mid_replace_keeps_the_old_fact}, vam-memory::remember::{a_replace_keeps_the_pin, a_replace_works_at_the_cap, anyone_in_the_space_may_replace_a_space_fact}
-Status: pending
+Status: met
 
 **ME-R105** WHEN `replaces` names anything else THE SYSTEM SHALL save nothing and remove nothing. An id that is unknown,
 gone or out of the caller's reach answers the one `memory_not_found:` text. A message, or a fact in the caller's other
@@ -96,21 +96,21 @@ files, or free and unused space in the database. The event keeps its ids (fact, 
 dates; the hash of the text and the category are cleared. (Amends MB-R4, MB-R20 and MB-R28: clearing these is the one change an event allows.) The service retires expired facts of all scopes at start and
 once a day, not only when a scope is used.
 Proves: forgetting-a-fact-removes-the-message-it-came-from; Unit: vam-memory::store::{no_file_holds_the_words_after_a_forget, no_file_holds_the_words_after_a_replace, no_file_holds_the_words_of_an_expired_fact, an_idle_scope_is_retired_daily, the_word_index_holds_no_word_of_a_gone_fact, a_gone_fact_leaves_ids_and_dates_only, events_change_in_no_other_way}
-Status: pending
+Status: met
 
 **ME-R108** WHEN the words cannot all be removed (a full disk, a crash) THE SYSTEM SHALL answer `memory_unavailable:`,
 keep the fact out of every answer, and finish at the next call for that tenant or the next start. The unfinished removal
 is on record: a new call that forgets or replaces that id finishes it and answers `Forgot` or `Remembered` once the words
 are off the disk, not `memory_not_found:`. vamd drops the saved machines (ME-R113) on the unfinished answer too.
 Proves: Unit: vam-memory::store::{an_unfinished_removal_is_finished_at_the_next_call, an_unfinished_removal_is_finished_at_start, a_second_forget_finishes_the_first}, vam-orchestrator::suspend::an_unfinished_forget_drops_the_persons_snapshots
-Status: pending
+Status: met
 
 **ME-R109** WHEN a person forgets or replaces a fact THE SYSTEM SHALL in the same transaction also remove the messages
 that this person sent in the run that saved it (the run id on both is the link), and refuse any that arrive later,
 by the stored mark of ME-R110. Other facts from that run stay. A fact with no run id, or a Space fact somebody else saved, removes no message. Forgetting a
 message removes only that message. (Amends MB-R11, MEI-R14.)
 Proves: forgetting-a-fact-removes-the-message-it-came-from; Unit: vam-memory::store::{forget_removes_the_runs_messages, the_other_facts_of_the_run_stay, a_message_that_arrives_after_the_forget_is_refused, another_persons_message_stays, forgetting_a_message_keeps_its_facts}
-Status: pending
+Status: met
 
 **ME-R110** WHEN the service receives `remember {forget}` with a person present, whatever it answers, THE SYSTEM SHALL
 keep none of that run's messages: those already kept go, and later ones answer `memory_refused:`, unsent to the embedding model.
@@ -134,7 +134,7 @@ Status: met
 waiting runs as after a forget (SU-R11), and list `{id: <old>, action: "replaced", scope}` in the receipt's `writes` beside
 the new fact's `saved`. An answer that starts `memory_similar:` lists nothing, whatever the facts in it say. (Amends MS-R13.)
 Proves: a-correction-replaces-the-saved-fact; Unit: vam-orchestrator::memory_tool::{a_replace_lists_both_ids, a_similar_answer_is_never_a_write}, vam-orchestrator::suspend::a_replace_drops_the_persons_snapshots
-Status: pending
+Status: met
 
 ### A deleted Space, use and logs
 
@@ -143,14 +143,14 @@ Status: pending
 at once, and again every minute and at start until the service answers `Erased`; only then the row leaves. The delete
 itself never waits for this or fails because of it. With no approved memory service the row waits and nothing is dialed.
 Proves: a-deleted-workspaces-facts-are-erased-when-memory-is-back; Unit: vam-orchestrator::memory_erase::{the_row_is_written_with_the_delete, a_rolled_back_delete_writes_no_row, a_failed_call_is_tried_again, a_row_survives_a_restart, an_unknown_tool_keeps_the_row, no_service_means_no_call}
-Status: pending
+Status: met
 
 **ME-R115** WHEN the service receives `erase {before}` THE SYSTEM SHALL remove, as ME-R107 does, every fact of the
 stamped Space saved up to that time, with cause `erased`, and answer `Erased <n>`; again, it answers `Erased 0`. Messages
 people sent there stay in their own memory. The Space comes from vamd's stamp only. `erase` is the fourth tool in the
 manifest and in `vam.host_only`, so no model is offered it or can call it. (Amends MB-R1, MEI-R1.)
 Proves: a-deleted-workspaces-facts-are-erased-when-memory-is-back, erase-is-never-offered-to-the-model; Unit: vam-memory::erase::{only_the_stamped_space_is_erased, a_later_fact_stays, twice_is_the_same_as_once}, vam-memory::manifest::{equals_the_e2e_piece_manifest, erase_is_host_only}
-Status: pending
+Status: met
 
 **ME-R116** WHEN `recall` returns facts in a run outside an App whose source is exactly `broker:vam.schedule`, or starts
 with `report:`, THE SYSTEM SHALL set their `last_used` to now, as for a person's run. Every other source changes nothing:
@@ -161,7 +161,7 @@ Status: met
 **ME-R117** WHEN either process logs or records an event about a similar, replaced, removed or erased fact THE SYSTEM SHALL
 write ids, counts and causes only, never its words (extends MB-R21, MEI-R18).
 Proves: Unit: vam-memory::store::fact_text_is_never_logged, vam-orchestrator::memory_erase::the_log_names_ids_only
-Status: pending
+Status: met
 
 ## Scenarios
 
@@ -225,3 +225,5 @@ Unit only: use by schedules (e2e has no clock for the service), files of an earl
 | 2026-12-27 | ME-R106 | A | the build | wave 2 | The fact that already has the new text takes over the old one's pin, as ME-R104 says of a new one. |
 | 2026-12-27 | ME-R103 | A | the build | wave 2 | Facts found by meaning come before facts found by words: the two scores have no common scale. |
 | 2026-12-27 | Scenarios | A | the build | wave 2 | A world piece with a model record of its own, so counts another scenario reads stay right. |
+| 2026-12-27 | ME-R108 | A | the build | wave 3 | vamd drops the saved machines also when the answer to a forget or replace is lost: the removal may have begun. |
+| 2026-12-27 | ME-R114, ME-R115 | A | the build | wave 3 | For a Space that is gone, `before` is the time of the call, so a save that was still on its way goes too. An emptied Space keeps `created_at`. |

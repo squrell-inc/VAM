@@ -1,5 +1,5 @@
-//! The three tools, with the side effects the manifest declares. The `remember` description and
-//! input schema are built from the rules in force (MB-R14); `recall` and `ingest` are fixed.
+//! The four tools, with the side effects the manifest declares. The `remember` description and
+//! input schema are built from the rules in force (MB-R14); the others are fixed.
 
 use serde_json::json;
 use vam_spec::v1::tool_spec::ExecutionProvider;
@@ -10,6 +10,7 @@ use crate::rules::{Rules, MAX_TEXT_CHARS};
 pub const REMEMBER: &str = "remember";
 pub const RECALL: &str = "recall";
 pub const INGEST: &str = "ingest";
+pub const ERASE: &str = "erase";
 
 const ADAPTER_ID: &str = "broker-memory";
 
@@ -132,7 +133,18 @@ fn ingest_schema() -> serde_json::Value {
     })
 }
 
-/// The three tool specs, in manifest order.
+fn erase_schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "before": {"type": "integer", "description": "Facts saved up to this time go, in Unix milliseconds."}
+        },
+        "required": ["before"],
+        "additionalProperties": false
+    })
+}
+
+/// The four tool specs, in manifest order.
 pub fn tool_specs(rules: &Rules) -> Vec<ToolSpec> {
     vec![
         spec(
@@ -151,6 +163,12 @@ pub fn tool_specs(rules: &Rules) -> Vec<ToolSpec> {
             INGEST,
             "Keep the person's message. Only the host calls this.",
             &ingest_schema().to_string(),
+            SideEffectClass::MutableLocal,
+        ),
+        spec(
+            ERASE,
+            "Erase the facts of a deleted Space. Only the host calls this.",
+            &erase_schema().to_string(),
             SideEffectClass::MutableLocal,
         ),
     ]
