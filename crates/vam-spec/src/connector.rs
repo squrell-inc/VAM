@@ -1091,6 +1091,16 @@ mod tests {
     }
 
     #[test]
+    fn microsoft_365_names_teams() {
+        let c = parse_connector(builtin_file("microsoft-365.json")).unwrap();
+        assert_eq!(
+            c.description,
+            "Mail, calendar and Teams in the member's own Microsoft 365 account, through Microsoft Graph."
+        );
+        assert_eq!(c.version, "1.1.0");
+    }
+
+    #[test]
     fn microsoft_365_asks_for_these_sixteen_permissions() {
         let c = parse_connector(builtin_file("microsoft-365.json")).unwrap();
         assert_eq!(
