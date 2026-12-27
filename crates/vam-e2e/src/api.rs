@@ -2,6 +2,7 @@
 
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
+use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -46,7 +47,11 @@ pub struct Api {
 }
 
 fn base_builder() -> reqwest::blocking::ClientBuilder {
-    reqwest::blocking::Client::builder().timeout(Duration::from_secs(10))
+    // A workspace build turns on reqwest's `gzip`, which would ask for it by itself and hide the
+    // header of a packed answer. `call_raw` unpacks one that a step asked for.
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .no_gzip()
 }
 
 impl Api {
@@ -241,7 +246,7 @@ impl Api {
         }
         let resp = rb.send().map_err(|e| ConnError(e.to_string()))?;
         let status = resp.status().as_u16();
-        let headers = resp
+        let headers: Vec<(String, String)> = resp
             .headers()
             .iter()
             .map(|(k, v)| {
@@ -251,7 +256,16 @@ impl Api {
                 )
             })
             .collect();
-        let bytes = resp.bytes().map_err(|e| ConnError(e.to_string()))?.to_vec();
+        let mut bytes = resp.bytes().map_err(|e| ConnError(e.to_string()))?.to_vec();
+        // Only a step's own `Accept-Encoding` gets a packed answer.
+        let packed = |(k, v): &(String, String)| k == "content-encoding" && v == "gzip";
+        if headers.iter().any(packed) {
+            let mut plain = Vec::new();
+            flate2::read::GzDecoder::new(bytes.as_slice())
+                .read_to_end(&mut plain)
+                .map_err(|e| ConnError(format!("the answer says gzip and is not: {e}")))?;
+            bytes = plain;
+        }
         Ok(RawReply {
             status,
             headers,

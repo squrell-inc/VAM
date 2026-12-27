@@ -92,6 +92,9 @@
   const CLICK_ID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
   const SIZE_INTERVAL = 34; // 30 per second
   const SCROLL_INTERVAL = 100; // 10 per second
+  // In fixed mode the person scrolls for minutes. The app drops what is over 10 per second as it reads it, and stops
+  // a page after 100 drops, so a slower rate leaves room for an app that is busy for a second (AL-R125).
+  const SCROLLED_INTERVAL = 250;
   const OPEN_DEDUPE = 400; // a double click on the same url sends one open
   const ACTION_TIMEOUT = 30000;
   const HASH = /^[0-9a-f]{64}$/;
@@ -202,7 +205,7 @@
     sendSize();
   }
 
-  /* scroll is 10/s: the latest y wins and goes out when the interval has passed */
+  /* scroll is at most 10/s: the latest y wins and goes out when the interval has passed */
   let lastScroll = 0;
   let scrollTimer = 0;
   let scrollNext = 0;
@@ -211,12 +214,17 @@
     lastScroll = Date.now();
     send('scroll', { y: scrollNext });
   }
-  function sendScroll(y) {
+  function sendScroll(y, interval = SCROLL_INTERVAL) {
     scrollNext = y;
     if (scrollTimer) return;
-    const wait = lastScroll + SCROLL_INTERVAL - Date.now();
+    const wait = lastScroll + interval - Date.now();
     if (wait > 0) scrollTimer = setTimer(flushScroll, wait);
     else flushScroll();
+  }
+  /* fixed mode: the frame itself scrolls, and the app keeps the place for the next build of the page (AL-R125) */
+  function onScroll() {
+    const y = scrollY();
+    if (y !== scrollNext) sendScroll(y, SCROLLED_INTERVAL);
   }
   const opened = new Map();
 
@@ -502,6 +510,7 @@
       if (typeof r.scrollY === 'number' && r.scrollY >= 0) W.scrollTo(0, r.scrollY);
     }
     if (view.mode === 'auto') watchSize();
+    else listen(W, 'scroll', onScroll, false);
   }
   function slide(m) {
     // Whether to send `slide` is the app's call by page kind; the runtime just applies it.

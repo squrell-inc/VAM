@@ -1,8 +1,9 @@
-/* Blocks host CSS (blocks/1). The renderer emits it as the page CSS, before any Html block CSS.
+/* Blocks host CSS (blocks/1). The renderer emits the rules of the pieces a program uses, in this order,
+ * as the page CSS, before any Html block CSS (AL-R100). A new class goes in `blocks/style.rs` too.
  * It uses only --vam-* theme variables (read with var(), never set) and its own --b-* helpers.
  * Narrow frames (under 520 px) are done with container queries on the page wrapper; one media query draws
  * the small look below 300 px (BK-R70, AH-R311). */
-.vam-b-page { container-type: inline-size; display: flex; flex-direction: column; gap: var(--vam-space-m, 16px); }
+.vam-b-page { container-type: inline-size; display: flex; flex-direction: column; gap: var(--vam-space-m, 16px); overflow-wrap: break-word; }
 .vam-b-head { display: flex; flex-direction: column; gap: 4px; }
 .vam-b-title { margin: 0; font-size: 1.5rem; }
 .vam-b-sub, .vam-b-updated { margin: 0; color: var(--vam-muted, #5b6470); font-size: 0.875rem; }
@@ -25,8 +26,8 @@
 
 .vam-b-row { display: flex; flex-wrap: wrap; align-items: flex-start; }
 .vam-b-row > * { flex: 1 1 0; min-width: 0; }
-.vam-b-row > .vam-b-badge { flex: 0 0 auto; }
-.vam-b-row.vam-b-inline > * { flex: 0 0 auto; }
+.vam-b-row > .vam-b-badge { flex: 0 0 auto; max-width: 100%; }
+.vam-b-row.vam-b-inline > * { flex: 0 0 auto; max-width: 100%; }
 .vam-b-al-start { justify-content: flex-start; }
 .vam-b-al-center { justify-content: center; align-items: center; }
 .vam-b-al-end { justify-content: flex-end; align-items: flex-end; }
@@ -53,20 +54,21 @@
 .vam-b-delta[data-delta=good] { color: var(--vam-success, #1a7f37); }
 .vam-b-delta[data-delta=bad] { color: var(--vam-danger, #cf222e); }
 .vam-b-hint { color: var(--vam-muted, #5b6470); font-size: 0.8125rem; }
-.vam-b-badge { display: inline-block; padding: 0 var(--vam-space-s, 8px); border: 1px solid currentColor; border-radius: 999px; color: var(--b-tone); font-size: 0.8125rem; line-height: 1.6; white-space: nowrap; }
+.vam-b-badge { display: inline-block; padding: 0 var(--vam-space-s, 8px); border: 1px solid currentColor; border-radius: 999px; color: var(--b-tone); font-size: 0.8125rem; line-height: 1.6; }
 .vam-b-progress { display: flex; flex-direction: column; gap: 4px; }
 .vam-b-plabel { display: flex; justify-content: space-between; font-size: 0.875rem; }
+.vam-b-plabel > :first-child { min-width: 0; }
 .vam-b-meter { appearance: none; width: 100%; height: 8px; border: 0; border-radius: 4px; background: var(--vam-border, #e3e6ea); color: var(--b-tone); overflow: hidden; }
 .vam-b-meter::-webkit-progress-bar { background: var(--vam-border, #e3e6ea); }
 .vam-b-meter::-webkit-progress-value { background: var(--b-tone); }
 .vam-b-meter::-moz-progress-bar { background: var(--b-tone); }
 .vam-b-kv { display: flex; gap: var(--vam-space-s, 8px); justify-content: space-between; border-bottom: 1px solid var(--vam-border, #e3e6ea); padding: 4px 0; }
-.vam-b-k { color: var(--vam-muted, #5b6470); }
-.vam-b-v { font-weight: 600; text-align: right; }
+.vam-b-k { flex-shrink: 0; max-width: 60%; color: var(--vam-muted, #5b6470); }
+.vam-b-v { font-weight: 600; text-align: right; overflow-wrap: anywhere; }
 .vam-b-image { margin: 0; }
 .vam-b-image img { display: block; max-width: 240px; width: 100%; height: auto; }
-.vam-b-size-small img { max-width: 120px; }
-.vam-b-size-large img { max-width: 480px; }
+.vam-b-image.vam-b-size-small img { max-width: 120px; }
+.vam-b-image.vam-b-size-large img { max-width: 480px; }
 .vam-b-link { overflow-wrap: anywhere; }
 .vam-b-link-off { color: var(--vam-muted, #5b6470); }
 
@@ -76,6 +78,7 @@
 .vam-b-scroll th { font-weight: 600; background: var(--vam-surface-alt, #f6f7f9); }
 .vam-b-al-center { text-align: center; }
 .vam-b-al-end { text-align: right; }
+.vam-b-scroll .vam-b-badge { white-space: nowrap; }
 .vam-b-actions { white-space: nowrap; }
 .vam-b-actions form { display: inline-block; margin-right: 4px; }
 .vam-b-search { font: inherit; padding: 4px 8px; border: 1px solid var(--vam-border, #e3e6ea); border-radius: var(--vam-radius, 8px); max-width: 20rem; }
@@ -111,11 +114,12 @@
 .vam-b-form { display: flex; flex-direction: column; gap: var(--vam-space-s, 8px); max-width: 32rem; }
 .vam-b-field { display: flex; flex-direction: column; gap: 2px; }
 .vam-b-toggle { flex-direction: row; align-items: center; gap: var(--vam-space-s, 8px); }
-.vam-b-label { font-size: 0.875rem; color: var(--vam-muted, #5b6470); }
+.vam-b-label { min-width: 0; font-size: 0.875rem; color: var(--vam-muted, #5b6470); }
 .vam-b-field input, .vam-b-field select, .vam-b-field textarea { font: inherit; padding: 6px 8px; border: 1px solid var(--vam-border, #e3e6ea); border-radius: var(--vam-radius, 8px); background: var(--vam-surface, #fff); color: var(--vam-text, #1a1d21); }
 .vam-b-field input[type=checkbox] { width: auto; }
 .vam-b-message { margin: 0; min-height: 0; }
-.vam-b-bform { display: inline-flex; align-items: center; gap: 4px; }
+.vam-b-bform { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.vam-b-btn { min-width: 0; }
 .vam-b-btn[data-tone=neutral] { background: var(--vam-surface-alt, #f6f7f9); color: var(--vam-text, #1a1d21); border: 1px solid var(--vam-border, #e3e6ea); }
 .vam-b-btn[data-tone=danger] { background: var(--vam-danger, #cf222e); color: var(--vam-surface, #fff); }
 .vam-b-confirm { padding: var(--vam-space-m, 16px); border: 1px solid var(--vam-border, #e3e6ea); border-radius: var(--vam-radius, 8px); background: var(--vam-surface, #fff); color: var(--vam-text, #1a1d21); max-width: min(24rem, 90vw); }
@@ -139,6 +143,7 @@
 .vam-b-dot { fill: var(--b-s); }
 .vam-b-slice { fill: none; stroke: var(--b-s); }
 .vam-b-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px var(--vam-space-m, 16px); font-size: 0.875rem; }
+.vam-b-legend li { min-width: 0; }
 .vam-b-key { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; background: var(--b-s); }
 
 .vam-b-html { display: block; }

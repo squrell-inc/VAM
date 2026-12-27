@@ -196,6 +196,7 @@ VAM `e2e/scenarios/` (process):
 | 2026-12-24 | AP-R11 (page-apps) | A | build thread (wording) | #523 | The date check lost `chrono`: only a real day written as YYYY-MM-DD passes. Forms such as `+2026-1-01`, which the parser let through, are refused. When two values are bad, the first by name is named on every machine. |
 | 2026-12-24 | HP-R6 (harness-pages) | A | coordinator 2026-12-24 19:42Z | #526 | The guide teaches the marks, `by` and one list (UA-R14, UA-R15). |
 | 2026-12-26 | UA-R5 | B | coordinator for Roshan, 2026-12-26 19:43Z (AH3 spec, `spec/features/app-home/3-widget-sizes.md` in Squrell-App) | AH3 | In `warnings`, a line about the size can follow the settings warnings, and a card can have that line too (AH-R310). |
+| 2026-12-27 | UA-R5 | B | Roshan, 2026-12-27 (AL1 spec, `spec/features/app-look/1-light-and-steady-base.md`) | AL1 | In `warnings`, one line about the rows shown can stand before the notes from Blocks (AL-R113). |
 
 ## Questions to the owner
 

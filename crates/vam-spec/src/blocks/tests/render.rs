@@ -1276,16 +1276,9 @@ mod output_cleaned {
 
     #[test]
     fn a_page_the_cleaner_refuses_is_returned_as_issues_not_a_page() {
-        // 60 rows of 12 columns is over the cleaner's element cap.
-        let col = |c: &str| format!("Col(\"{c}\", item.{c})");
-        let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
-        let cols: Vec<String> = names.iter().map(|c| col(c)).collect();
-        let rows: Vec<Value> = (0..200)
-            .map(|i| Value::Object(names.iter().map(|n| (n.to_string(), json!(i))).collect()))
-            .collect();
-        let d = json!({"rows": rows});
-        let src = format!("root = Page(\"T\", [Table(data.rows, [{c}], limit: 200), Table(data.rows, [{c}], limit: 200)])\n", c = cols.join(", "));
-        let e = go(&src, &d).unwrap_err();
+        // One text over the size cap: there are no rows to leave out (AL-R112).
+        let d = json!({"note": "a".repeat(513 * 1024)});
+        let e = go("root = Page(\"T\", [Text(data.note)])\n", &d).unwrap_err();
         assert_eq!(e[0].code.as_str(), "too_many", "{e:?}");
     }
 }

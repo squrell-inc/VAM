@@ -123,6 +123,10 @@ async fn send(
 }
 
 fn publish(w: &World, owner: &str, png: &[u8]) -> String {
+    publish_at(w, owner, png, "report.html")
+}
+
+fn publish_at(w: &World, owner: &str, png: &[u8], path: &str) -> String {
     let page = vam_page::CleanPage {
         format: 1,
         title: "Report".into(),
@@ -159,7 +163,7 @@ fn publish(w: &World, owner: &str, png: &[u8]) -> String {
         .publish_page_version(&NewVersion {
             owner_user_id: owner,
             space_id: &w.space,
-            path: "report.html",
+            path,
             kind: "document",
             title: "Report",
             size: None,
@@ -1060,4 +1064,44 @@ async fn template_delete_is_owner_or_admin_and_put_is_owner_only() {
     );
     let (_, v, _) = send_json(&w, "GET", &format!("/v1/pages/{app}"), &alice, "").await;
     assert!(v["page"]["templateScope"].is_null());
+}
+
+/// AL-R105: only a page read and a press are packed.
+#[tokio::test]
+async fn other_routes_and_streams_are_not_packed() {
+    let w = world();
+    let alice = key(&w, "alice", &["runs:write", "runs:read", "sessions:write"]);
+    let id = publish_app(&w, "alice");
+    // A page list and a version list of over 1 KB.
+    for n in 0..12 {
+        publish_at(&w, "alice", b"png", &format!("report-{n}.html"));
+    }
+    for _ in 0..12 {
+        publish_app(&w, "alice");
+    }
+    let ask = |uri: String| {
+        let req = Request::builder()
+            .uri(uri)
+            .header("authorization", format!("Bearer {alice}"))
+            .header("accept-encoding", "gzip")
+            .body(Body::empty());
+        let app = w.app.clone();
+        async move { app.oneshot(req.unwrap()).await.unwrap() }
+    };
+    let page = ask(format!("/v1/pages/{id}")).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(page.headers()["content-encoding"], "gzip");
+    for uri in [
+        "/v1/pages".to_string(),
+        format!("/v1/pages/{id}/versions"),
+        "/v1/stream".to_string(),
+    ] {
+        let resp = ask(uri.clone()).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        assert!(resp.headers().get("content-encoding").is_none(), "{uri}");
+        if uri != "/v1/stream" {
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await;
+            assert!(bytes.unwrap().len() > 1024, "{uri}");
+        }
+    }
 }

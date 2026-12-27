@@ -9,6 +9,8 @@ mod corpus;
 mod data;
 mod print;
 mod render;
+mod rows;
+mod style;
 mod syntax;
 mod usage;
 

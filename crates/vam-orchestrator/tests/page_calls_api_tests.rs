@@ -661,3 +661,85 @@ async fn the_eleventh_quick_call_on_a_page_is_429_rate_limited_with_retry_after(
         (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
     );
 }
+
+/// AL-R105: the answer to a press, packed for a caller that accepts gzip and plain for any other.
+#[tokio::test]
+async fn a_call_answer_is_packed_when_asked() {
+    use std::io::Read;
+    let w = world();
+    release_agent(&w);
+    let page = seed_app(&w, Some(AGENT));
+    let alice = key(&w, "alice", UserRole::Member, MEMBER_SCOPES);
+    // Two answered calls: one of over 1 KB, one small.
+    let space = w.store.get_page_any_owner(&page).unwrap().unwrap().space_id;
+    for (idem, note) in [("big", "row ".repeat(2000)), ("small", "ok".into())] {
+        let (hash, bytes) = input_hash("add", &json!({"by": "2"}));
+        let begun = w
+            .store
+            .begin_app_call(&vam_orchestrator::page_calls::NewCall {
+                page_id: &page,
+                version: 1,
+                space_id: &space,
+                user_id: "alice",
+                action: "add",
+                key: Some(idem),
+                input_sha256: &hash,
+                input_bytes: bytes,
+                agent_run: None,
+            });
+        let vam_orchestrator::page_calls::Begun::New { call_id } = begun.unwrap() else {
+            panic!("a fresh row");
+        };
+        let reply = Reply::ok(json!({"callId": call_id, "status": "ok", "state": {"note": note}}));
+        let finish = Finish {
+            status: "ok",
+            error_code: None,
+            exit_code: Some(0),
+            stderr_tail: None,
+            session_id: None,
+            cold_start: true,
+            release_key: false,
+        };
+        w.store.finish_app_call(&call_id, &finish, &reply).unwrap();
+    }
+    let ask = |idem: &'static str, accept: Option<&'static str>| {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(format!("/v1/pages/{page}/calls"))
+            .header("authorization", format!("Bearer {alice}"))
+            .header("content-type", "application/json")
+            .header("Idempotency-Key", idem);
+        if let Some(accept) = accept {
+            req = req.header("accept-encoding", accept);
+        }
+        let body = json!({"action": "add", "input": {"by": "2"}}).to_string();
+        let app = w.app.clone();
+        async move {
+            let resp = app.oneshot(req.body(Body::from(body)).unwrap()).await;
+            let resp = resp.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let headers = resp.headers().clone();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await;
+            (headers, bytes.unwrap())
+        }
+    };
+    let (headers, plain) = ask("big", None).await;
+    assert!(headers.get("content-encoding").is_none());
+    assert!(plain.len() > 8000);
+    let (headers, packed) = ask("big", Some("gzip, deflate, br")).await;
+    assert_eq!(headers["content-encoding"], "gzip");
+    let vary = headers["vary"].to_str().unwrap().to_lowercase();
+    assert!(vary.contains("accept-encoding"), "{vary}");
+    assert_eq!(headers["content-type"], "application/json");
+    assert!(packed.len() < 1000, "{} bytes", packed.len());
+    let mut unpacked = Vec::new();
+    flate2::read::GzDecoder::new(&packed[..])
+        .read_to_end(&mut unpacked)
+        .unwrap();
+    assert_eq!(unpacked, plain);
+    // Under 1 KB, or for a caller that takes only another packing: plain.
+    for (idem, accept) in [("small", "gzip"), ("big", "br"), ("big", "gzip;q=0")] {
+        let (headers, _) = ask(idem, Some(accept)).await;
+        assert!(headers.get("content-encoding").is_none(), "{idem} {accept}");
+    }
+}

@@ -522,6 +522,7 @@ struct AppOut {
     blocks_warnings: Vec<(String, String)>,
     contents: Contents,
     data: Option<DataFolder>,
+    trial: Option<Trial>,
 }
 
 /// The data folder of a version that is about to be published.
@@ -682,16 +683,17 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
         .map(|w| (w.path.clone(), w.message.clone()))
         .collect();
 
-    // The print style is checked here, because publishing does not draw the page (CO-R206).
-    match print_check {
+    // The print style is checked here, because a trial drawing never refuses an app (CO-R206).
+    let print = match print_check {
         Some((name, Err(e @ PrintCssError::Missing))) => {
             return Err(invalid_at("/printCss", format!("{name}: {e}")))
         }
         Some((_, Err(PrintCssError::Refused(why)))) => {
             return Err(typed(format!("page_refused: {why}")))
         }
-        None | Some((_, Ok(_))) => {}
-    }
+        Some((_, Ok(css))) => Some(css),
+        None => None,
+    };
 
     let mut out = Vec::with_capacity(pinned.len());
     for (rel, read) in pinned {
@@ -707,7 +709,75 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
         blocks_warnings,
         contents: fit::contents(&checked.program),
         data,
+        // With no data there are no rows to be too many.
+        trial: snapshot.map(|data| Trial {
+            checked,
+            data,
+            print,
+            root,
+        }),
     })
+}
+
+/// Where the rows warning stands in the stored report (AL-R113).
+const ROWS_PATH: &str = "/rows";
+
+/// A page to draw once more before it is published, to see whether today's data fits.
+struct Trial {
+    checked: vam_spec::blocks::Checked,
+    data: Value,
+    print: Option<String>,
+    root: String,
+}
+
+/// The files a job was handed, by workspace-relative path.
+struct GivenFiles(HashMap<String, Vec<u8>>);
+
+impl FileSource for GivenFiles {
+    fn read(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
+        match self.0.get(path) {
+            None => Err(ReadError::Missing),
+            Some(b) if b.len() > max_bytes => Err(ReadError::TooLarge {
+                bytes: b.len() as u64,
+            }),
+            Some(b) => Ok(b.clone()),
+        }
+    }
+}
+
+impl Trial {
+    /// The shared limit the page gets with this data, if it needs one. A page that can't be drawn
+    /// gives none: that is not the publish's to say.
+    fn row_limit(&self, files: &dyn FileSource) -> Option<usize> {
+        let scoped = Scoped {
+            inner: files,
+            root: self.root.clone(),
+        };
+        let theme = vam_spec::blocks::Theme::default();
+        let draw =
+            |print| vam_spec::blocks::draw(&self.checked, &self.data, &theme, &scoped, print);
+        let drawn = match self.print.as_deref() {
+            Some(css) => draw(Some(css)).or_else(|_| draw(None)),
+            None => draw(None),
+        };
+        drawn.ok()?.row_limit
+    }
+}
+
+/// The warning for a page whose lists are cut with today's data (AL-R113). The drawing and the
+/// search have `budget`; when they fail or run out of it, there is no warning.
+async fn rows_warning(
+    trial: Trial,
+    files: HashMap<String, Vec<u8>>,
+    budget: Duration,
+) -> Option<String> {
+    let files = GivenFiles(files);
+    let limit = guarded(budget, move || Ok::<_, ()>(trial.row_limit(&files))).await;
+    let most = limit.ok()?.ok()??;
+    Some(format!(
+        "With today's data this page is too big. Each table and list shows at most {most} rows. \
+         Set a lower limit, or show totals."
+    ))
 }
 
 /// Where a fit warning stands in the stored report (AH-R310).
@@ -715,16 +785,22 @@ const FIT_PATH: &str = "/size";
 
 /// An app version stores its pinned files as they are (no `index.html`); each counts as an asset
 /// against lane 2's caps (PG-R12).
-fn prepare_app(read: Read<AppOut>, judged_at: Option<WidgetSize>) -> Prepared {
+fn prepare_app(
+    read: Read<AppOut>,
+    judged_at: Option<WidgetSize>,
+    rows: Option<String>,
+) -> Prepared {
     let AppOut {
         pinned,
         settings_warnings: mut warnings,
         blocks_warnings,
         contents,
         data,
+        trial: _,
     } = read.value;
     let fit = judged_at.and_then(|size| fit::warning(&contents, size));
     warnings.extend(fit.map(|text| (FIT_PATH.to_string(), text)));
+    warnings.extend(rows.map(|text| (ROWS_PATH.to_string(), text)));
     warnings.extend(blocks_warnings);
     let report: Vec<Value> = warnings
         .iter()
@@ -1043,11 +1119,20 @@ pub async fn run(
     let judged_at =
         (!is_card_refresh(store, run_id)).then(|| size.unwrap_or(crate::pins::DEFAULT_SIZE));
     let prepared = if args.kind == "card" {
-        let read = read_with(&layout, source, &args.path, blocks_job(&args.path)).await?;
-        prepare_blocks(read, judged_at)?
+        let mut read = read_with(&layout, source, &args.path, blocks_job(&args.path)).await?;
+        let rows = match (read.value.trial.take(), judged_at) {
+            (Some(trial), Some(_)) => rows_warning(trial, read.files.clone(), CHECK_BUDGET).await,
+            _ => None,
+        };
+        prepare_blocks(read, judged_at, rows)?
     } else if args.kind == "app" {
-        let read = read_with(&layout, source, &args.path, app_job(&args.path)).await?;
-        prepare_app(read, judged_at)
+        let mut read = read_with(&layout, source, &args.path, app_job(&args.path)).await?;
+        // A refresh of a pinned card hears nothing about its rows, so nothing is drawn for it.
+        let rows = match (read.value.trial.take(), judged_at) {
+            (Some(trial), Some(_)) => rows_warning(trial, read.files.clone(), CHECK_BUDGET).await,
+            _ => None,
+        };
+        prepare_app(read, judged_at, rows)
     } else {
         let read = read_with(&layout, source, &args.path, clean_job(&args.path)).await?;
         prepare_document(read, &args.path)?
@@ -1609,6 +1694,8 @@ struct BlocksOut {
     report: Value,
     contents: Contents,
     root: String,
+    /// Set when the card is too big with all its rows.
+    trial: Option<Trial>,
 }
 
 fn issues_text(issues: &[vam_spec::blocks::Issue]) -> String {
@@ -1623,7 +1710,9 @@ fn issues_text(issues: &[vam_spec::blocks::Issue]) -> String {
 /// the snapshot file `page.json` names (else `snapshot.json` beside `page.blocks` if present) and
 /// the assets the program names (PG-R44).
 fn blocks_job(entry: &str) -> Job<BlocksOut> {
-    use vam_spec::blocks::{check, render, CheckOptions, Kind, Theme};
+    use vam_spec::blocks::{
+        check, draw_once, files_of_all_rows, CheckOptions, Kind, Refused, Theme,
+    };
     let entry = entry.to_string();
     Job::new(move |files| {
         let root = root_of(&entry);
@@ -1685,13 +1774,29 @@ fn blocks_job(entry: &str) -> Job<BlocksOut> {
         // A trial render finds what the page names (the assets) and refuses what could not be
         // drawn; nothing of it is stored.
         let empty = Value::Object(Default::default());
-        let page = render(
-            &checked,
-            snapshot.as_ref().unwrap_or(&empty),
-            &Theme::default(),
-            &scoped,
-        )
-        .map_err(|issues| refuse(issues_text(&issues)))?;
+        let data = snapshot.as_ref().unwrap_or(&empty);
+        let draw = |limit| draw_once(&checked, data, &Theme::default(), &scoped, None, limit);
+        let refused = |r: Refused| refuse(issues_text(&r.into_issues()));
+        let paths = |page: vam_page::CleanPage| page.assets.into_iter().map(|a| a.path).collect();
+        let (assets, too_big): (Vec<String>, bool) = match draw(None) {
+            Ok(page) => (paths(page), false),
+            // Too big with all its rows: it must open with one row in each list (AL-R112). The
+            // limit it gets is looked for later, with a time of its own.
+            Err(first @ Refused::TooBig { .. }) => match draw(Some(1)) {
+                Ok(page) => {
+                    let all = files_of_all_rows(&checked, data, &Theme::default(), &scoped);
+                    match all {
+                        Ok(names) => (names, true),
+                        // Too big even for that: the files of what is shown at least.
+                        Err(Refused::TooBig { .. }) => (paths(page), true),
+                        Err(other) => return Err(refused(other)),
+                    }
+                }
+                Err(Refused::TooBig { .. }) => return Err(refused(first)),
+                Err(other) => return Err(refused(other)),
+            },
+            Err(other) => return Err(refused(other)),
+        };
         let mut sources = vec![(BLOCKS_FILE, entry.clone())];
         if manifest.is_some() {
             sources.push((
@@ -1707,13 +1812,19 @@ fn blocks_job(entry: &str) -> Job<BlocksOut> {
         }
         Ok(BlocksOut {
             sources,
-            assets: page.assets.iter().map(|a| a.path.clone()).collect(),
+            assets,
             report: json!({
                 "catalogDigest": checked.catalog_digest,
                 "warnings": checked.warnings,
             }),
             contents: fit::contents(&checked.program),
             root: root.clone(),
+            trial: too_big.then(|| Trial {
+                checked: checked.clone(),
+                data: data.clone(),
+                print: None,
+                root: root.clone(),
+            }),
         })
     })
 }
@@ -1725,7 +1836,7 @@ struct Prepared {
     asset_bytes: usize,
     clean_report: String,
     /// The warnings the tool answer carries: all of an app's (UA-R5), and of a card only that its
-    /// size does not fit (AH-R310).
+    /// size does not fit (AH-R310) and that it shows fewer rows (AL-R113).
     answer_warnings: Vec<String>,
     /// Only for an app that names one.
     data: Option<DataFolder>,
@@ -1740,14 +1851,21 @@ fn file_of(read: &HashMap<String, Vec<u8>>, path: &str) -> Result<Vec<u8>, Publi
 fn prepare_blocks(
     read: Read<BlocksOut>,
     judged_at: Option<WidgetSize>,
+    rows: Option<String>,
 ) -> Result<Prepared, PublishError> {
     let Read {
         value: mut out,
         files,
     } = read;
     let fit = judged_at.and_then(|size| fit::warning(&out.contents, size));
-    if let (Some(text), Some(notes)) = (&fit, out.report["warnings"].as_array_mut()) {
-        notes.insert(0, json!({ "path": FIT_PATH, "message": text }));
+    let said: Vec<(&str, String)> = (fit.map(|text| (FIT_PATH, text)).into_iter())
+        .chain(rows.map(|text| (ROWS_PATH, text)))
+        .collect();
+    if let Some(notes) = out.report["warnings"].as_array_mut() {
+        let own = said
+            .iter()
+            .map(|(path, text)| json!({ "path": path, "message": text }));
+        notes.splice(0..0, own);
     }
     let mut stored = Vec::new();
     for (name, path) in &out.sources {
@@ -1766,7 +1884,7 @@ fn prepare_blocks(
         asset_count: out.assets.len(),
         asset_bytes,
         clean_report: out.report.to_string(),
-        answer_warnings: fit.into_iter().collect(),
+        answer_warnings: said.into_iter().map(|(_, text)| text).collect(),
         data: None,
     })
 }
@@ -2282,8 +2400,8 @@ pub fn read_app_rendered(
             draw_app_page(&checked, snapshot.as_ref(), theme, source, print)
                 .map_err(DrawError::Page)
         };
-        // A print style that no longer fits (with this data the page is over a cap, say) never
-        // stops the page from opening (CO-R210).
+        // A page that is too big keeps its print style and shows fewer rows (AL-R114). A print
+        // style that breaks another cap never stops the page from opening (CO-R210).
         if let Some(css) = app_print_css(&app, &print_files) {
             match print_files.0.settle(render(&print_files, Some(&css))) {
                 Ok(page) => return Ok(page),
@@ -3324,6 +3442,219 @@ mod tests {
             .unwrap();
         let report: Value = serde_json::from_str(&v.clean_report).unwrap();
         assert_eq!(report[1], json!({ "path": "/size", "message": fit }));
+    }
+
+    /// `n` rows, and a page that shows `tables` of them with a question on each row.
+    fn many(n: usize) -> String {
+        let row = |i| json!({"id": i, "a": format!("Client {i}"), "b": "Waiting"});
+        json!({ "rows": (0..n).map(row).collect::<Vec<_>>() }).to_string()
+    }
+
+    /// 60 rows of long text: 9 tables of them are over 512 KB with few elements, so quick to draw.
+    fn long_rows() -> String {
+        many(60).replace("Waiting", &"word ".repeat(200))
+    }
+
+    fn many_page(tables: usize, action: &str) -> String {
+        let table = format!(
+            "Table(data.rows, [Col(\"A\", item.a), Col(\"B\", item.b)], limit: 200{action})"
+        );
+        format!("root = Page(\"T\", [{}])\n", vec![table; tables].join(", "))
+    }
+
+    const ASKING: &str =
+        r#", actions: [Button("Done", "add", values: {by: item.id}, confirm: "Are you sure?")]"#;
+
+    fn many_manifest() -> Value {
+        let mut m = app_manifest();
+        m["actions"].as_object_mut().unwrap().remove("fail");
+        m["actions"]["add"]["askFirst"] = json!(true);
+        m["schema"] = json!({ "type": "object", "properties": { "rows": { "type": "array",
+            "items": { "type": "object", "properties": { "id": { "type": "integer" },
+                "a": { "type": "string" }, "b": { "type": "string" } } } } } });
+        m
+    }
+
+    /// The number in the rows warning, checked against its whole text.
+    fn rows_said(warning: &Value) -> usize {
+        let text = warning.as_str().unwrap();
+        let n = text.split("at most ").nth(1).unwrap();
+        let n: usize = n.split(' ').next().unwrap().parse().unwrap();
+        assert_eq!(text, format!("With today's data this page is too big. Each table and list shows at most {n} rows. Set a lower limit, or show totals."));
+        n
+    }
+
+    /// AL-R113: after the size warning, before the Blocks check's, and in the report as `/rows`.
+    #[tokio::test]
+    async fn an_app_hears_how_many_rows_it_shows_with_todays_data() {
+        let mut m = many_manifest();
+        m["actions"]["spare"] = json!({ "askFirst": false });
+        let data = many(200);
+        let snapshot: &[(&str, &[u8])] = &[("apps/c/data/snapshot.json", data.as_bytes())];
+        let mut page = many_page(5, ASKING);
+        page = page.replacen(
+            "[Table",
+            "[Html(\"\"\"<table><tr><td>1</td><td>2</td><td>3</td><td>4</td></tr></table>\"\"\"), Table",
+            1,
+        );
+        let (f, out) = publish_app(&m, &page, snapshot).await;
+        let answer: Value = serde_json::from_str(&out.unwrap()).unwrap();
+        let shown = answer["warnings"].as_array().unwrap();
+        assert!(
+            shown[0].as_str().unwrap().contains("does not fit"),
+            "{answer}"
+        );
+        let n = rows_said(&shown[1]);
+        assert!((1..200).contains(&n));
+        assert!(shown[2].as_str().unwrap().contains("is not used by any"));
+        let v = f
+            .store
+            .page_versions_for_run(&f.run)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let report: Value = serde_json::from_str(&v.clean_report).unwrap();
+        assert_eq!(report[1], json!({ "path": "/rows", "message": shown[1] }));
+        // It opens with that many.
+        let drawn = AppData::Call(serde_json::from_str(&data).unwrap());
+        let open = read_app_rendered(
+            &f.layout,
+            "sp_one",
+            &v.manifest_hash,
+            "apps/c/page.json",
+            &drawn,
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(open.html.contains(&format!("and {} more", 200 - n)));
+        // With little data it hears nothing.
+        let few = many(20);
+        let (_, out) =
+            publish_app(&m, &page, &[("apps/c/data/snapshot.json", few.as_bytes())]).await;
+        assert!(!out.unwrap().contains("too big"));
+    }
+
+    /// AL-R113: neither a trial that fails nor one that is slow stops the publish.
+    #[tokio::test]
+    async fn a_failed_or_slow_trial_drawing_publishes_the_app() {
+        let data = long_rows();
+        let snapshot: &[(&str, &[u8])] = &[("apps/c/data/snapshot.json", data.as_bytes())];
+        // The picture is no picture, so the page can't be drawn. Publishing an app never said so.
+        let page = many_page(5, ASKING).replacen("[Table", "[Image(\"a.png\", \"x\"), Table", 1);
+        let files = [snapshot[0], ("apps/c/a.png", b"not a picture".as_slice())];
+        let (_, out) = publish_app(&many_manifest(), &page, &files).await;
+        let answer: Value = serde_json::from_str(&out.unwrap()).unwrap();
+        assert_eq!(answer["version"], 1);
+        assert!(!answer.to_string().contains("too big"), "{answer}");
+
+        let trial = || {
+            let data: Value = serde_json::from_str(&data).unwrap();
+            let opts = vam_spec::blocks::CheckOptions::new(vam_spec::blocks::Kind::App);
+            let page = many_page(9, "");
+            let checked =
+                vam_spec::blocks::check(&page, Some(&many_manifest()), Some(&data), &opts);
+            Trial {
+                checked: checked.unwrap(),
+                data,
+                print: None,
+                root: "apps/c/".into(),
+            }
+        };
+        let said = rows_warning(trial(), HashMap::new(), CHECK_BUDGET).await;
+        assert!(said.is_some());
+        let said = rows_warning(trial(), HashMap::new(), Duration::ZERO).await;
+        assert_eq!(said, None);
+    }
+
+    /// AL-R113, AH-R308.
+    #[tokio::test]
+    async fn a_refresh_brings_no_rows_warning() {
+        let mut f = fixture();
+        let (page, data) = (many_page(9, ""), long_rows());
+        f.commit(&[
+            ("c/page.blocks", page.as_bytes()),
+            ("c/snapshot.json", data.as_bytes()),
+        ]);
+        let answer = f.publish("c1", card_args("c/page.blocks")).await.unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        let said = answer["warnings"].as_array().unwrap();
+        rows_said(said.last().unwrap());
+        let version = |n| {
+            let id = answer["pageId"].as_str().unwrap();
+            f.store.get_page_version(id, n).unwrap().unwrap()
+        };
+        let report: Value = serde_json::from_str(&version(1).clean_report).unwrap();
+        let rows = said.len() - 1;
+        assert_eq!(report["warnings"][rows]["path"], "/rows");
+        assert_eq!(report["warnings"][rows]["message"], said[rows]);
+
+        let source = format!("{}pin_1:k", crate::card_refresh::SOURCE_PREFIX);
+        let changed = f.store.connection.lock().unwrap().execute(
+            "UPDATE runs SET source = ?1 WHERE run_id = ?2",
+            [&source, &f.run],
+        );
+        assert_eq!(changed.unwrap(), 1);
+        let again = f.publish("c2", card_args("c/page.blocks")).await.unwrap();
+        let again: Value = serde_json::from_str(&again).unwrap();
+        assert_eq!(again["version"], 2);
+        assert!(again.get("warnings").is_none(), "{again}");
+        assert!(!version(2).clean_report.contains("/rows"));
+    }
+
+    /// A picture that only a cut row shows is stored with the card all the same.
+    #[tokio::test]
+    async fn a_card_that_is_too_big_keeps_every_picture_it_names() {
+        let mut f = fixture();
+        let page = many_page(9, "").replacen(
+            "[Table",
+            "[Html(\"\"\"<style>.a { background: url(back.png) }</style><IMG src=\"html.png\" alt=\"x\"><div class=\"a\">x</div>\"\"\"), List(data.rows, Column([Text(item.a), Image(\"late.png\", \"x\", when: item.id == 40)]), limit: 200), Table",
+            1,
+        );
+        let data = long_rows();
+        f.commit(&[
+            ("c/page.blocks", page.as_bytes()),
+            ("c/snapshot.json", data.as_bytes()),
+            ("c/late.png", PNG),
+            ("c/back.png", PNG),
+            ("c/html.png", PNG),
+        ]);
+        let out = f.publish("c1", card_args("c/page.blocks")).await.unwrap();
+        assert!(out.contains("this page is too big"), "{out}");
+        let version = f
+            .store
+            .get_page_version(&page_id(&out), 1)
+            .unwrap()
+            .unwrap();
+        let open = read_version(&f.layout, "sp_one", &version.manifest_hash).unwrap();
+        for name in ["late.png", "back.png", "html.png"] {
+            assert!(open.html.contains(name), "{name}");
+        }
+    }
+
+    /// A picture that is missing is refused at publish, also when only a cut row shows it.
+    #[tokio::test]
+    async fn a_card_that_is_too_big_with_a_missing_picture_is_refused() {
+        let mut f = fixture();
+        let page = many_page(9, "").replacen(
+            "[Table",
+            "[List(data.rows, Column([Text(item.a), Image(\"gone.png\", \"x\", when: item.id == 40)]), limit: 200), Table",
+            1,
+        );
+        let data = long_rows();
+        f.commit(&[
+            ("c/page.blocks", page.as_bytes()),
+            ("c/snapshot.json", data.as_bytes()),
+        ]);
+        let out = f.publish("c1", card_args("c/page.blocks")).await;
+        assert!(format!("{:?}", out.unwrap_err()).contains("gone.png"));
+        // Nor one that is no picture.
+        f.commit(&[
+            ("c/page.blocks", page.as_bytes()),
+            ("c/snapshot.json", data.as_bytes()),
+            ("c/gone.png", b"not a picture".as_slice()),
+        ]);
+        let out = f.publish("c2", card_args("c/page.blocks")).await;
+        assert!(format!("{:?}", out.unwrap_err()).contains("gone.png"));
     }
 
     /// UA-R6: a version published before the settings existed opens, and a copy keeps its marks.
