@@ -3,7 +3,7 @@
   "version": "1.1.0",
   "displayName": "Microsoft 365",
   "publisher": "Squrell",
-  "description": "Mail and calendar in the member's own Microsoft 365 account, through Microsoft Graph.",
+  "description": "Mail, calendar and Teams in the member's own Microsoft 365 account, through Microsoft Graph.",
   "icon": "microsoft-365",
   "provider": {
     "kind": "oauth2",
