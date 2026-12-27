@@ -11,8 +11,10 @@
 //! Path rules (open question 3): one percent-decode per segment, dot segments and `//` refused,
 //! query and fragment ignored, case-sensitive, host exact (no port other than 443, no
 //! subdomain, no trailing dot), https only, no userinfo. Both kinds of path go through the same
-//! [`normalize_path`]; an exact path also refuses a trailing slash on the request.
+//! [`normalize_path`]; an exact path also refuses a trailing slash on the request. An exact path
+//! may leave whole segments open (`{id}`, [`exact_admits`]).
 
+use crate::skill_egress::{slot_takes, valid_exact_path, SLOT};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -25,7 +27,7 @@ pub struct Shape {
     pub methods: Vec<String>,
     pub path_prefixes: Vec<String>,
     /// Exact paths: the request path must equal one of these (no trailing slash, nothing
-    /// beneath). Rows stored before this field existed read as empty.
+    /// beneath), where an open slot `{id}` stands for one segment. Rows stored before this field existed read as empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
 }
@@ -633,7 +635,14 @@ pub fn prefix_admits(prefix: &str, segments: &[String]) -> bool {
 /// `segments` are the once-decoded segments from [`normalize_path`], so the dot-segment,
 /// encoded-slash and double-encoding refusals have already applied. A declared path that is not in
 /// the form publish accepts (root, trailing slash, empty or dot segment) admits nothing.
+///
+/// A declared `{id}` segment takes any one segment that [`slot_takes`]; every other segment must
+/// be equal, and so must the number of segments. A declared path with a brace is held to the whole
+/// publish rule first, so a stored path whose slots break it admits nothing.
 pub fn exact_admits(exact: &str, raw_path: &str, segments: &[String]) -> bool {
+    if exact.contains(['{', '}']) && !valid_exact_path(exact) {
+        return false;
+    }
     if !exact.starts_with('/') || exact.len() < 2 || exact.ends_with('/') || raw_path.ends_with('/')
     {
         return false;
@@ -642,7 +651,14 @@ pub fn exact_admits(exact: &str, raw_path: &str, segments: &[String]) -> bool {
     if want.iter().any(|s| s.is_empty() || *s == "." || *s == "..") {
         return false;
     }
-    want.len() == segments.len() && want.iter().zip(segments).all(|(a, b)| *a == b.as_str())
+    want.len() == segments.len()
+        && want.iter().zip(segments).all(|(a, b)| {
+            if *a == SLOT {
+                slot_takes(b)
+            } else {
+                *a == b.as_str()
+            }
+        })
 }
 
 #[cfg(test)]
@@ -1032,6 +1048,188 @@ mod tests {
         assert!(!exact_admits("/a//b", "/a/b", &segs("/a/b")));
         assert!(!exact_admits("/a/../b", "/b", &segs("/b")));
         assert!(!exact_admits("a/b", "/a/b", &segs("/a/b")));
+    }
+
+    const SLOTTED: [&str; 3] = [
+        "/v1.0/chats/{id}/messages",
+        "/v1.0/teams/{id}/channels/{id}/messages",
+        "/v1.0/teams/{id}/channels/{id}/messages/{id}/replies",
+    ];
+
+    /// Whether a tool that declared `paths` may POST to `request` (path and query).
+    fn admits(paths: &[&str], request: &str) -> bool {
+        let mut shape = exact_shape(&["POST"], "/");
+        shape.paths = paths.iter().map(|p| p.to_string()).collect();
+        let e = envelope(Some(ActiveCall::new(
+            "c9",
+            "t",
+            Some(URN.into()),
+            vec![shape],
+            Duration::from_secs(60),
+        )));
+        let url = format!("https://graph.microsoft.com{request}");
+        match screen(&e, "POST", &url, &headers(PH), b"") {
+            Ok(grant) => {
+                assert!(grant.is_some(), "{request}");
+                // What is sent upstream is what was judged.
+                let sent = url::Url::parse(&url).unwrap();
+                assert!(request.starts_with(sent.path()), "{request}: {sent}");
+                true
+            }
+            Err(refusal) => {
+                assert!(refusal.text.contains("declared shape"), "{}", refusal.text);
+                false
+            }
+        }
+    }
+
+    /// The address `declared` with `ids` in its slots, in order.
+    fn filled(declared: &str, ids: &[&str]) -> String {
+        let mut ids = ids.iter();
+        let parts: Vec<&str> = declared
+            .split('/')
+            .map(|p| if p == SLOT { ids.next().unwrap() } else { p })
+            .collect();
+        parts.join("/")
+    }
+
+    /// TM-R11: every row of the spec's table, for each slot.
+    #[test]
+    fn a_slot_takes_exactly_one_part() {
+        const REAL: &str = "19:abc@thread.v2";
+        let longest = "a".repeat(512);
+        let longest_encoded = "%61".repeat(512);
+        let good = [
+            REAL,
+            "19%3Aabc%40thread.v2",
+            "a",
+            "7",
+            "AbZ09-_.~:@=",
+            "a%2eb",
+            longest.as_str(),
+            longest_encoded.as_str(),
+        ];
+        let too_long = "a".repeat(513);
+        let bad = [
+            "",
+            "a%2Fb",
+            "a%2fmembers",
+            "a%5Cb",
+            "a\\b",
+            "a%252Fb",
+            "a%2541",
+            "a%3Fb",
+            "a%23b",
+            "a%00",
+            "a$b",
+            "a%24b",
+            ".",
+            "..",
+            "%2e",
+            "%2E%2e",
+            ".%2e",
+            ".a",
+            "-a",
+            ":a",
+            "%3Aabc",
+            "=",
+            "a%20b",
+            "a b",
+            "a+b",
+            "a;b",
+            "a,b",
+            "a'b",
+            "a(1)",
+            "a*",
+            "a!",
+            "a&b",
+            "a|b",
+            "a{b",
+            "%7Bid%7D",
+            "{id}",
+            "caf%C3%A9",
+            "a%ff",
+            "a%4",
+            too_long.as_str(),
+        ];
+        for declared in SLOTTED {
+            let slots = declared.split('/').filter(|p| *p == SLOT).count();
+            for slot in 0..slots {
+                let with = |part: &str| {
+                    let mut ids = vec![REAL; slots];
+                    ids[slot] = part;
+                    filled(declared, &ids)
+                };
+                for part in good {
+                    assert!(admits(&[declared], &with(part)), "{declared} {slot} {part}");
+                }
+                for part in bad {
+                    assert!(
+                        !admits(&[declared], &with(part)),
+                        "{declared} {slot} {part:?}"
+                    );
+                }
+            }
+
+            let whole = filled(declared, &vec![REAL; slots]);
+            assert!(admits(&[declared], &format!("{whole}?$top=5")), "{whole}");
+            assert!(admits(&[declared], &format!("{whole}#x")), "{whole}");
+            // Nothing beside it: one part more, one fewer, another fixed part, a trailing slash.
+            let (above, last) = whole.rsplit_once('/').unwrap();
+            for other in [
+                format!("{whole}/"),
+                format!("{whole}/1"),
+                above.to_string(),
+                format!("{above}/members"),
+                format!("{above}/{REAL}/{last}"),
+                format!("{above}//{last}"),
+                format!("/{whole}"),
+                whole.replace("/v1.0/", "/beta/"),
+                whole.replace("/messages", "/Messages"),
+            ] {
+                assert!(!admits(&[declared], &other), "{declared} {other}");
+            }
+        }
+        for other in [
+            "/v1.0/chats/19:abc/members",
+            "/v1.0/chats/a/b/messages",
+            "/v1.0/chats/19:abc/messages/1",
+            "/v1.0/chats/messages",
+            "/v1.0/chats//messages",
+            "/v1.0/chats/19:abc/messages/",
+        ] {
+            assert!(!admits(&SLOTTED, other), "{other}");
+        }
+    }
+
+    /// TM-R12: whatever a stored row holds.
+    #[test]
+    fn a_bad_stored_slot_admits_nothing() {
+        for (stored, request) in [
+            ("/{id}/messages", "/me/messages"),
+            ("/v1.0/me/{id}", "/v1.0/me/sendMail"),
+            ("/v1.0/me/{id}", "/v1.0/me/%7Bid%7D"),
+            ("/a/{id}/{id}/{id}/{id}/b", "/a/1/2/3/4/b"),
+            (
+                "/v1.0/chats/a{id}/messages",
+                "/v1.0/chats/a%7Bid%7D/messages",
+            ),
+            (
+                "/v1.0/chats/{chat}/messages",
+                "/v1.0/chats/%7Bchat%7D/messages",
+            ),
+            ("/v1.0/chats/{id}/{x}", "/v1.0/chats/1/%7Bx%7D"),
+            ("/v1.0/chats/{id}/messages?x", "/v1.0/chats/1/messages"),
+        ] {
+            let segments = normalize_path(request).unwrap();
+            assert!(!exact_admits(stored, request, &segments), "{stored}");
+            assert!(!admits(&[stored], request), "{stored} {request}");
+        }
+        // A bad entry takes nothing from the good one beside it.
+        assert!(admits(
+            &["/v1.0/me/{id}", SLOTTED[0]],
+            "/v1.0/chats/1/messages"
+        ));
     }
 
     #[test]

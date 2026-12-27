@@ -222,6 +222,54 @@ fn outside_the_declared_shape_is_refused() {
     );
 }
 
+/// TM-R12: the test run judges an address with open slots as the node does.
+#[test]
+fn connector_test_uses_the_same_slots() {
+    let slotted = |path: &str| {
+        stub_for(
+            vec![binding("api", PH)],
+            vec![Shape {
+                methods: vec!["POST".into()],
+                path_prefixes: vec![],
+                paths: vec![path.into()],
+                ..read_shape()
+            }],
+            Some(URN),
+            file(r#"[{"method":"POST","prefix":"/v1","status":201,"body":{}}]"#),
+        )
+    };
+    let post = |path: &str| {
+        request(
+            "POST",
+            &format!("https://{HOST}{path}"),
+            &[("Authorization", PH)],
+            b"{}",
+        )
+    };
+    let rooms = "/v1/rooms/{id}/posts";
+    for good in [
+        "/v1/rooms/19:abc@thread.v2/posts",
+        "/v1/rooms/19%3Aabc%40thread.v2/posts?top=5",
+    ] {
+        assert_eq!(slotted(rooms).handle(&post(good)).status, 201, "{good}");
+    }
+    for bad in [
+        "/v1/rooms/19:abc/members",
+        "/v1/rooms/19:abc%2Fmembers/posts",
+        "/v1/rooms/a/b/posts",
+        "/v1/rooms//posts",
+        "/v1/rooms/19:abc/posts/",
+    ] {
+        refused_with(&slotted(rooms), post(bad), "declared shape");
+    }
+    // Slots that break the rules let nothing out.
+    refused_with(
+        &slotted("/v1/rooms/{id}"),
+        post("/v1/rooms/7"),
+        "declared shape",
+    );
+}
+
 #[test]
 fn another_host_is_outside_the_shape() {
     refused_with(

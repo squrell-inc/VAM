@@ -1784,6 +1784,79 @@ mod tests {
         );
     }
 
+    /// TM-R12: from the manifest to the window of a call, an address keeps its slots as they were
+    /// written, and they work there.
+    #[test]
+    fn a_session_keeps_its_slots() {
+        let paths = [
+            "/v1.0/chats/{id}/messages",
+            "/v1.0/teams/{id}/channels/{id}/messages/{id}/replies",
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join("teams-probe");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("manifest.json"),
+            serde_json::json!({
+                "requiresConnector": URN,
+                "tools": [ { "name": "teams_probe_post", "egress": [
+                    { "binding": "graph", "host": "graph.microsoft.com",
+                      "methods": ["POST"], "paths": paths } ] } ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let f = fx();
+        f.store
+            .record_tool_egress(SESSION, &parse_skill_shapes(dir.path()))
+            .unwrap();
+        let row = f
+            .store
+            .tool_egress(SESSION, "teams_probe_post")
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.shapes[0].paths, paths);
+
+        record_intent(
+            &f.window,
+            &f.store,
+            SESSION,
+            "teams_probe_post",
+            "call-1",
+            1,
+            None,
+            &response(Disposition::Authorized, 10_000),
+        );
+        assert_eq!(f.window.current().unwrap().shapes[0].paths, paths);
+
+        let envelope = Envelope::new(builtin_bindings(), f.window.clone());
+        let headers =
+            HashMap::from([("Authorization".to_string(), "vamsec_m365_graph".to_string())]);
+        let post = |path: &str| {
+            envelope.screen(&ConnectionRequest {
+                method: "POST",
+                url: &format!("https://graph.microsoft.com{path}"),
+                headers: &headers,
+                repeated: &[],
+                body: b"",
+            })
+        };
+        for good in [
+            "/v1.0/chats/19:abc@thread.v2/messages",
+            "/v1.0/teams/t1/channels/19%3Aabc%40thread.tacv2/messages/1712/replies",
+        ] {
+            assert!(post(good).unwrap().is_some(), "{good}");
+        }
+        let refused = post("/v1.0/chats/19:abc@thread.v2/members").unwrap_err();
+        // The refusal names the address as declared, cut short like every refusal.
+        assert!(
+            refused.text.contains("exactly /v1.0/chats/{id}/messages"),
+            "{}",
+            refused.text
+        );
+        assert!(refused.text.len() <= 200, "{}", refused.text.len());
+    }
+
     #[test]
     fn manifests_declare_shapes_and_a_broken_manifest_declares_none() {
         let dir = tempfile::tempdir().unwrap();

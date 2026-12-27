@@ -27,19 +27,49 @@ pub fn writes_by_prefix(e: &ToolEgress) -> bool {
     writes(&e.methods) && !e.path_prefixes.is_empty()
 }
 
-/// An exact path names one resource: it starts with '/', has at least one segment, no trailing
-/// '/', no empty segment, no '.' or '..' segment, no '%' (an exact path is written decoded), no
-/// query or fragment, and only bytes the envelope can match (printable ASCII that a URL path does
-/// not re-encode: no space, '"', '<', '>', '`', '{', '}', '\\').
+/// An open slot: a whole segment of an exact path that stands for any one segment of a request
+/// path, as [`slot_takes`] allows.
+pub const SLOT: &str = "{id}";
+const MAX_SLOTS: usize = 3;
+const MAX_SLOT_PART: usize = 512;
+
+/// An exact path names one resource, or with open slots the resources of one form: it starts with
+/// '/', has at least one segment, no trailing '/', no empty segment, no '.' or '..' segment, no
+/// '%' (an exact path is written decoded), no query or fragment, and only bytes the envelope can
+/// match (printable ASCII that a URL path does not re-encode: no space, '"', '<', '>', '`',
+/// '\\'). The one use of '{' and '}' is [`SLOT`], at most three times, and never as the first or
+/// the last segment.
+///
+/// This judges a declared path when a skill is checked, and again, for a path with a brace, before
+/// it admits a request (`connection_envelope::exact_admits`).
 pub fn valid_exact_path(p: &str) -> bool {
-    p.len() > 1
+    if !(p.len() > 1
         && p.starts_with('/')
         && !p.ends_with('/')
-        && !p.contains(['?', '#', '%', '"', '<', '>', '`', '{', '}', '\\'])
-        && p.bytes().all(|b| b > 0x20 && b < 0x7f)
-        && p[1..]
-            .split('/')
-            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+        && !p.contains(['?', '#', '%', '"', '<', '>', '`', '\\'])
+        && p.bytes().all(|b| b > 0x20 && b < 0x7f))
+    {
+        return false;
+    }
+    let segments: Vec<&str> = p[1..].split('/').collect();
+    segments.iter().filter(|s| **s == SLOT).count() <= MAX_SLOTS
+        && segments.first() != Some(&SLOT)
+        && segments.last() != Some(&SLOT)
+        && segments.iter().all(|seg| {
+            *seg == SLOT
+                || (!seg.is_empty() && *seg != "." && *seg != ".." && !seg.contains(['{', '}']))
+        })
+}
+
+/// What a slot takes: a request segment, percent-decoded once, of 1 to 512 ASCII letters, digits
+/// and `- _ . ~ : @ =`, starting with a letter or a digit. So it is never '.' or '..', holds no
+/// separator, and holds no '%' that another decoding could turn into one.
+pub(crate) fn slot_takes(part: &str) -> bool {
+    part.len() <= MAX_SLOT_PART
+        && part.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.~:@=".contains(&b))
 }
 
 fn valid_dns_host(h: &str) -> bool {
@@ -128,7 +158,7 @@ pub fn validate_tool_egress(tool: &ToolSpec, errors: &mut ValidationError) {
                 errors.push(
                     format!("egress[{j}].paths[{k}]"),
                     format!(
-                        "Egress exact path must start with '/', name at least one segment, end with no '/', and hold no '.' or '..' segment, '//', '?', '#', '%', space, '{{' or '}}', got '{p}'"
+                        "Egress exact path must start with '/', name at least one segment, end with no '/', and hold no '.' or '..' segment, '//', '?', '#', '%' or space. The only braces are an open slot '{{id}}': a whole segment, at most {MAX_SLOTS} of them, never the first or the last segment, got '{p}'"
                     ),
                     "egress_path",
                 );
@@ -395,7 +425,6 @@ mod tests {
             "/a%2fb",
             "/a%25",
             "/a b",
-            "/messages/{id}/send",
             "/a\\b",
             "/caf\u{e9}",
             "/a\nb",
@@ -405,6 +434,87 @@ mod tests {
         }
         let c = codes(&with(|e| e.paths = vec!["/a".into(), "/a".into()]));
         assert!(c.contains(&"unique".to_string()));
+    }
+
+    /// TM-R10, one case for each rule.
+    #[test]
+    fn slot_rules() {
+        let declared = |p: &str| codes(&with(|e| e.paths = vec![p.into()]));
+        for good in [
+            // The four addresses of the design.
+            "/v1.0/chats",
+            "/v1.0/chats/{id}/messages",
+            "/v1.0/teams/{id}/channels/{id}/messages",
+            "/v1.0/teams/{id}/channels/{id}/messages/{id}/replies",
+            "/messages/{id}/send",
+            "/a/{id}/{id}/b",
+        ] {
+            assert!(declared(good).is_empty(), "{good}");
+        }
+        for (rule, bad) in [
+            ("a slot is a whole part", "/v1.0/chats/a{id}/messages"),
+            ("a slot is a whole part", "/v1.0/chats/{id}.json/messages"),
+            ("no other brace", "/v1.0/chats/{chat}/messages"),
+            ("no other brace", "/v1.0/chats/{ID}/messages"),
+            ("no other brace", "/v1.0/chats/{}/messages"),
+            ("no other brace", "/v1.0/chats/{{id}}/messages"),
+            ("no other brace", "/v1.0/chats/{id/messages"),
+            ("no other brace", "/v1.0/chats/id}/messages"),
+            ("no other brace", "/v1.0/chats/{id}{id}/messages"),
+            ("no fourth slot", "/a/{id}/{id}/{id}/{id}/b"),
+            ("the first part is fixed", "/{id}/messages"),
+            ("the last part is fixed", "/v1.0/chats/{id}"),
+            ("the last part is fixed", "/v1.0/me/{id}"),
+            ("a slot alone", "/{id}"),
+            ("the other rules stay", "/v1.0/chats/{id}/messages/"),
+            ("the other rules stay", "/v1.0//{id}/messages"),
+            ("the other rules stay", "/v1.0/../{id}/messages"),
+            ("the other rules stay", "/v1.0/{id}/a%2f"),
+            ("the other rules stay", "/v1.0/{id}/a?x=1"),
+        ] {
+            let found = codes(&with(|e| e.paths = vec![bad.into()]));
+            assert_eq!(found, ["egress_path"], "{rule}: {bad}");
+        }
+        // The words name the rule.
+        let e = with(|e| e.paths = vec!["/v1.0/me/{id}".into()])
+            .validate()
+            .unwrap_err();
+        for word in ["'{id}'", "at most 3", "never the first or the last"] {
+            assert!(e.field_violations[0].description.contains(word), "{word}");
+        }
+        // A prefix has no slots: what is written there is plain text, so no id matches it.
+        let prefix = ["v1.0", "chats", "{id}"].join("/");
+        assert!(!crate::connection_envelope::prefix_admits(
+            &format!("/{prefix}"),
+            &["v1.0".into(), "chats".into(), "19:abc".into()]
+        ));
+    }
+
+    /// TM-R10: what is said about an address without a brace is what was said before slots.
+    #[test]
+    fn addresses_without_a_slot_are_judged_as_before() {
+        for good in [
+            "/a",
+            "/v1.0/me/events",
+            "/v1.0/me/sendMail",
+            "/v1.0/me/messages/$count",
+            "/v1.0/users/a@b.com/sendMail",
+            "/a/.b/..c",
+            "/a/'x'(1)=2;v+w,*!&|^[]",
+        ] {
+            assert!(valid_exact_path(good), "{good}");
+        }
+        for bad in [
+            "", "/", "a", "/a/", "//a", "/a//b", "/a/.", "/a/..", "/a?b", "/a#b", "/a%20b",
+            "/a\"b", "/a<b", "/a>b", "/a`b", "/a\\b", "/a b", "/a\u{7f}", "/a\u{e9}",
+        ] {
+            assert!(!valid_exact_path(bad), "{bad:?}");
+        }
+        for p in ["/a", "/v1.0/me/messages/", "/"] {
+            assert!(with(|e| e.path_prefixes = vec![p.into()])
+                .validate()
+                .is_ok());
+        }
     }
 
     #[test]
