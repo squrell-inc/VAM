@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use vam_page::{CleanOptions, CleanPage, FileSource, IssueKind, PageIssue, ReadError};
 use vam_spec::blocks::fit::{self, Contents};
+use vam_spec::blocks::layout;
 use vam_spec::widget_size::WidgetSize;
 use vam_storage::app_data_state::LastSave;
 use vam_storage::{
@@ -520,6 +521,8 @@ struct AppOut {
     settings_warnings: Vec<(String, String)>,
     /// `(path, message)` from the Blocks check (UA-R5).
     blocks_warnings: Vec<(String, String)>,
+    /// What wastes the width of the screen (AL-R262).
+    layout_warnings: Vec<String>,
     contents: Contents,
     data: Option<DataFolder>,
     trial: Option<Trial>,
@@ -707,6 +710,7 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
         pinned: out,
         settings_warnings: am::risky_name_warnings(&manifest),
         blocks_warnings,
+        layout_warnings: layout::warnings(&checked.program),
         contents: fit::contents(&checked.program),
         data,
         // With no data there are no rows to be too many.
@@ -782,6 +786,8 @@ async fn rows_warning(
 
 /// Where a fit warning stands in the stored report (AH-R310).
 const FIT_PATH: &str = "/size";
+/// Where a layout warning stands there (AL-R262).
+const LAYOUT_PATH: &str = "/layout";
 
 /// An app version stores its pinned files as they are (no `index.html`); each counts as an asset
 /// against lane 2's caps (PG-R12).
@@ -792,12 +798,18 @@ fn prepare_app(
 ) -> Prepared {
     let AppOut {
         pinned,
-        settings_warnings: mut warnings,
+        settings_warnings,
         blocks_warnings,
+        layout_warnings,
         contents,
         data,
         trial: _,
     } = read.value;
+    let mut warnings: Vec<(String, String)> = layout_warnings
+        .into_iter()
+        .map(|text| (LAYOUT_PATH.to_string(), text))
+        .collect();
+    warnings.extend(settings_warnings);
     let fit = judged_at.and_then(|size| fit::warning(&contents, size));
     warnings.extend(fit.map(|text| (FIT_PATH.to_string(), text)));
     warnings.extend(rows.map(|text| (ROWS_PATH.to_string(), text)));
@@ -3417,6 +3429,42 @@ mod tests {
         assert_eq!(report[12].as_object().unwrap().len(), 2);
     }
 
+    /// AL-R262: what wastes the width comes first, and the app is published all the same.
+    #[tokio::test]
+    async fn an_apps_layout_warnings_come_first() {
+        let mut m = app_manifest();
+        m["actions"]["pay"] = json!({ "askFirst": false });
+        let page = r#"root = Page("Counter", [add, all, notes, more, Button("Fail", "fail")])
+add = Form("add", [Number("by", "By", required: true)])
+all = Section("All", [List(data.rows, Text(item.a))])
+notes = Section("Notes", [Text(data.headline)])
+more = Card([Text("More")])
+"#;
+        m["schema"]["properties"]["rows"] = json!({ "type": "array", "items": {
+            "type": "object", "properties": { "a": { "type": "string" } } } });
+        let (f, out) = publish_app(&m, page, &[]).await;
+        let answer: Value = serde_json::from_str(&out.unwrap()).unwrap();
+        let shown = answer["warnings"].as_array().unwrap();
+        let starts = |at: usize, with: &str| shown[at].as_str().unwrap().starts_with(with);
+        assert!(
+            starts(0, "The Page at page.blocks:1:8 has 4 boxes"),
+            "{answer}"
+        );
+        assert!(
+            starts(1, "The Form at page.blocks:2:7 stands before"),
+            "{answer}"
+        );
+        assert!(starts(2, "action pay"), "{answer}");
+        let v = f
+            .store
+            .page_versions_for_run(&f.run)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let report: Value = serde_json::from_str(&v.clean_report).unwrap();
+        assert_eq!(report[0], json!({ "path": "/layout", "message": shown[0] }));
+    }
+
     /// AH-R310: the fit warning stands between the settings' and the Blocks check's.
     #[tokio::test]
     async fn an_apps_fit_warning_follows_its_settings_warnings() {
@@ -3484,7 +3532,8 @@ mod tests {
         n
     }
 
-    /// AL-R113: after the size warning, before the Blocks check's, and in the report as `/rows`.
+    /// AL-R113: after the layout (AL-R262) and size warnings, before the Blocks check's, and in the
+    /// report as `/rows`.
     #[tokio::test]
     async fn an_app_hears_how_many_rows_it_shows_with_todays_data() {
         let mut m = many_manifest();
@@ -3500,13 +3549,15 @@ mod tests {
         let (f, out) = publish_app(&m, &page, snapshot).await;
         let answer: Value = serde_json::from_str(&out.unwrap()).unwrap();
         let shown = answer["warnings"].as_array().unwrap();
+        let stack = "The Page at page.blocks:1:8 has 5 boxes under one another";
+        assert!(shown[0].as_str().unwrap().starts_with(stack), "{answer}");
         assert!(
-            shown[0].as_str().unwrap().contains("does not fit"),
+            shown[1].as_str().unwrap().contains("does not fit"),
             "{answer}"
         );
-        let n = rows_said(&shown[1]);
+        let n = rows_said(&shown[2]);
         assert!((1..200).contains(&n));
-        assert!(shown[2].as_str().unwrap().contains("is not used by any"));
+        assert!(shown[3].as_str().unwrap().contains("is not used by any"));
         let v = f
             .store
             .page_versions_for_run(&f.run)
@@ -3514,7 +3565,7 @@ mod tests {
             .pop()
             .unwrap();
         let report: Value = serde_json::from_str(&v.clean_report).unwrap();
-        assert_eq!(report[1], json!({ "path": "/rows", "message": shown[1] }));
+        assert_eq!(report[2], json!({ "path": "/rows", "message": shown[2] }));
         // It opens with that many.
         let drawn = AppData::Call(serde_json::from_str(&data).unwrap());
         let open = read_app_rendered(

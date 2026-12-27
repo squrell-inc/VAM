@@ -15,6 +15,7 @@ mod format;
 mod html;
 mod icons;
 mod issue;
+pub mod layout;
 mod lex;
 mod model;
 mod parse;
