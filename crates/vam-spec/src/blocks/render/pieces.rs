@@ -257,8 +257,11 @@ impl<'a> R<'a> {
             cls.push_str(&format!(" vam-b-s{}", series_of(&words)));
         }
         let label = self.opt_text(a.get("label"), sc).unwrap_or_default();
-        let attrs = if label.is_empty() && !words.is_empty() {
-            format!(" role=\"img\" aria-label=\"{}\"", t::esc(name.trim()))
+        // Without a label the name is for screen readers, and for a table that sorts or searches by it.
+        let name = if !label.is_empty() {
+            t::esc(&label)
+        } else if !name.trim().is_empty() {
+            format!("<span class=\"vam-b-said\">{}</span>", t::esc(name.trim()))
         } else {
             String::new()
         };
@@ -266,9 +269,8 @@ impl<'a> R<'a> {
             t::AVATAR,
             &[
                 ("cls", t::t(&cls)),
-                ("attrs", h(&attrs)),
+                ("name", h(&name)),
                 ("initials", t::t(&initials)),
-                ("label", t::t(&label)),
             ],
         )
     }

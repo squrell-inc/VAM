@@ -40,7 +40,7 @@ Use these with the pieces of `SKILLS.md`. The syntax and the rules are the same.
 
 - Put the main number first: a widget on the dashboard shows only the first screen.
 - Never start the first screen with a `Banner`: a small widget would show it in place of the number.
-- Give each `Screen` an `icon`. On a phone the first four screens show, and the others are in "More".
+- Give each `Screen` an `icon`. With six screens or more, a phone shows the first four, and "More" has the others.
 - Each `Screen` follows "Layout of an app" in `SKILLS.md`.
 
 ## Icons

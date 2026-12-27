@@ -112,7 +112,7 @@ pub(super) fn classes(piece: &str) -> Option<Vec<&'static [&'static str]>> {
         "Html" => &[&["html"]],
         "Card" => &[&["card", "card-head", "card-body", "section-title"]],
         "Icon" => &[ICON, &["size-small", "size-large"]],
-        "Avatar" => &[&["avatar", "initials"], SERIES],
+        "Avatar" => &[&["avatar", "initials", "said"], SERIES],
         "Banner" => &[ICON, &["banner", "banner-title", "banner-text"]],
         _ => return None,
     };

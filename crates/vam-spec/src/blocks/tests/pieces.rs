@@ -331,13 +331,20 @@ fn initials_and_colour_follow_the_name() {
     let used: std::collections::HashSet<_> = people.iter().map(|p| series(p)).collect();
     assert!(used.len() >= 3 && !used.contains(&None), "{used:?}");
     assert_eq!(series(""), None, "an empty name is grey");
-    // Without a label the name is for screen readers.
-    assert!(avatar("Asha Rao")
-        .1
-        .contains("role=\"img\" aria-label=\"Asha Rao\""));
+    // Without a label the name is for screen readers. It stands before the initials, because a table
+    // sorts and searches by the text of a cell.
+    for name in ["Asha Rao", "\u{1f98a}"] {
+        let body = drawn_with("Avatar(data.name)", &json!({"name": name}));
+        assert!(
+            body.contains(&format!(
+                "<span class=\"vam-b-said\">{name}</span><span class=\"vam-b-initials\""
+            )),
+            "{body}"
+        );
+    }
     let body = drawn("Avatar(data.name, label: \"Owner {data.name}\")");
     assert!(
-        body.contains("</span>Owner Ada</span>") && !body.contains("aria-label"),
+        body.contains(">Owner Ada<span class=\"vam-b-initials\"") && !body.contains("vam-b-said"),
         "{body}"
     );
     let none = drawn_with("Avatar(data.name)", &json!({"name": null}));
@@ -572,6 +579,16 @@ fn a_list_has_columns() {
     for one in ["", ", cols: 1"] {
         assert!(!list(one).contains("cols"), "one column is a plain list");
     }
+    // By the width of the app, not of the page inside its margins.
+    let css = super::render::ok(
+        "root = Page(\"T\", [List(data.rows, Text(item.note), cols: 2)])\n",
+        &data(),
+    )
+    .css;
+    assert!(
+        css.contains("@media (width<=519.98px){.vam-b-list.vam-b-lgrid{"),
+        "{css}"
+    );
     refused("List(data.rows, Text(\"x\"), cols: 5)", "out_of_range");
     refused("List(data.rows, Text(\"x\"), cols: 0)", "out_of_range");
 }

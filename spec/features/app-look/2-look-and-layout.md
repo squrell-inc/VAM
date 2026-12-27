@@ -78,7 +78,7 @@ Scenario: `text-in-the-new-look-is-easy-to-read`. Status: met
 Scenario: unit `the_style_uses_only_known_features`. An older Mac is a hand check. Status: met
 
 **AL-R204** WHEN VAM sends the style of a Blocks page THE SYSTEM SHALL send it without line breaks and extra spaces, and send a `@keyframes` rule only with a rule that uses it, a helper only when a sent rule reads it, and the rules of the launch only with an app, because a card never plays it. AL-R101 (the same style for any data), AL-R102 and AL-R104 (8 KB for a small widget, 24 KB for every piece) keep holding. The build writes the measured size of the whole style into this file, for AL3.
-**Measured after the build (2026-12-27): the whole style is 22,075 bytes of 24,576, so about 2.4 KB are left for AL3 and AL4. `card-small` is 7,933 of 8,192 bytes, so 0.25 KB are left there.**
+**Measured after the build (2026-12-27): the whole style is 22,508 bytes of 24,576, so about 2 KB are left for AL3 and AL4. `card-small` is 7,933 of 8,192 bytes, so 0.25 KB are left there.**
 Scenario: `a-widget-brings-only-its-own-style` (its checks change to the new spacing); unit `the_style_stays_small`, `the_style_is_the_same_for_any_data`, `movement_comes_only_with_its_piece`, `a_card_brings_no_launch_rules`. Status: met
 
 ### The menu

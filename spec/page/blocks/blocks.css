@@ -91,6 +91,7 @@ body { font-size: 0.875rem; }
 .vam-b-section, .vam-b-card, .vam-b-stat, .vam-b-tablewrap, .vam-b-listwrap, .vam-b-chart, .vam-b-form { padding: var(--b-pad); border: var(--b-line) solid var(--b-edge); border-radius: var(--b-round); background: var(--b-face); box-shadow: var(--b-shadow); }
 .vam-b-row, .vam-b-grid { --b-out: 0px; }
 .vam-b-section, .vam-b-card { --b-out: calc(-1 * var(--b-pad)); }
+.vam-b-section-body .vam-b-card, .vam-b-card-body .vam-b-card { --b-out: inherit; }
 .vam-b-section-body, .vam-b-card-body { --b-face: none; --b-line: 0px; --b-pad: 0px; --b-shadow: none; --b-over: none; --b-up: 0px; }
 .vam-b-section { display: flex; flex-direction: column; gap: 4px; }
 .vam-b-section-title { margin: 0; font-size: 1rem; font-weight: 600; font-family: var(--b-head-font); }
@@ -126,6 +127,8 @@ summary.vam-b-section-title { cursor: pointer; }
 
 .vam-b-heading { margin: 0; }
 .vam-b-text { margin: 0; color: var(--b-tone); }
+/* The company colour alone is too weak on the grey background (AL-R202). */
+.vam-b-text[data-tone=accent] { color: color-mix(in srgb, var(--b-tone) var(--b-deep), var(--b-ink)); }
 .vam-b-size-small { font-size: 0.8125rem; }
 .vam-b-size-large { font-size: 1.25rem; }
 .vam-b-stat { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; align-content: start; justify-items: start; }
@@ -139,7 +142,7 @@ summary.vam-b-section-title { cursor: pointer; }
 .vam-b-hint { color: var(--b-soft); font-size: 0.75rem; }
 /* A small line under the number. */
 .vam-b-trend { width: 100%; height: 30px; margin-top: 4px; overflow: visible; fill: none; stroke: var(--b-tone); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.vam-b-badge { display: inline-block; line-height: 1.6; }
+.vam-b-badge { display: inline-block; width: fit-content; line-height: 1.6; }
 .vam-b-progress { display: flex; flex-direction: column; gap: 4px; }
 .vam-b-plabel { display: flex; justify-content: space-between; }
 .vam-b-plabel > :first-child { min-width: 0; }
@@ -160,8 +163,10 @@ summary.vam-b-section-title { cursor: pointer; }
 .vam-b-icon[data-tone] { color: var(--b-tone); }
 .vam-b-icon.vam-b-size-small { width: 1em; height: 1em; }
 .vam-b-icon.vam-b-size-large { width: 2em; height: 2em; }
-.vam-b-avatar { display: inline-flex; align-items: center; gap: var(--b-sp); min-width: 0; }
-.vam-b-initials { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--b-pill); background: color-mix(in srgb, var(--b-s) var(--b-tint), var(--b-raised)); color: color-mix(in srgb, var(--b-s) var(--b-deep), var(--b-ink)); font-size: 0.75rem; font-weight: 600; }
+/* The name comes first in the text, because a table sorts and searches by it. */
+.vam-b-avatar { position: relative; display: inline-flex; align-items: center; gap: var(--b-sp); min-width: 0; }
+.vam-b-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.vam-b-initials { order: -1; flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--b-pill); background: color-mix(in srgb, var(--b-s) var(--b-tint), var(--b-raised)); color: color-mix(in srgb, var(--b-s) var(--b-deep), var(--b-ink)); font-size: 0.75rem; font-weight: 600; }
 .vam-b-banner { display: flex; gap: 12px; padding: 12px 16px; border: 1px solid color-mix(in srgb, var(--b-tone) var(--b-rim), transparent); border-radius: var(--b-round); background: color-mix(in srgb, var(--b-tone) var(--b-tint), var(--b-raised)); }
 .vam-b-banner > div { min-width: 0; }
 .vam-b-banner > .vam-b-icon { margin-top: 1px; color: var(--b-tone); }
@@ -282,7 +287,7 @@ summary.vam-b-section-title { cursor: pointer; }
   .vam-b-nav { display: block; grid-area: 2 / 1; padding: 0 10px 12px; }
   .vam-b-navlist { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 2px; }
   .vam-b-btn.vam-b-navitem { position: relative; justify-content: flex-start; gap: 10px; min-height: 38px; padding: 0 10px; border: 0; background: none; color: var(--b-soft); text-align: left; }
-  .vam-b-btn.vam-b-navitem:hover { background: var(--b-hover); }
+  .vam-b-nav .vam-b-btn.vam-b-navitem:hover { background: var(--b-hover); }
   .vam-b-nav .vam-b-btn.vam-b-navitem[aria-current], .vam-b-navlist:has(> .vam-b-navrest[aria-current]) > .vam-b-btn.vam-b-navmore { background: color-mix(in srgb, var(--b-brand) var(--b-tint), transparent); color: color-mix(in srgb, var(--b-brand) var(--b-deep), var(--b-menu-ink)); }
   .vam-b-navitem .vam-b-count { margin-left: auto; }
   .vam-b-navitem[aria-current] .vam-b-count { background: var(--b-menu); }
@@ -318,15 +323,22 @@ summary.vam-b-section-title { cursor: pointer; }
   .vam-b-screens { flex: 1; }
 }
 
+/* A menu that is higher than its frame, as on a phone on its side, scrolls by itself. */
+@media (max-height: 479.98px) {
+  .vam-b-navlist { max-height: calc(100vh - 24px); overflow-y: auto; }
+}
+
 /* A side column gets too narrow beside a wide part. This asks for the width of the frame, as the menu does: the
  * page is less wide than its app when it has a margin (AL-R245). */
 @media (max-width: 759.98px) {
   .vam-b-grid.vam-b-wide { grid-template-columns: minmax(0, 1fr); }
   .vam-b-grid.vam-b-wide > * { grid-column: auto; }
 }
+@media (max-width: 519.98px) {
+  .vam-b-list.vam-b-lgrid { grid-template-columns: minmax(0, 1fr); }
+}
 @container (max-width: 519.98px) {
   .vam-b-row:not(.vam-b-beside) > :not(.vam-b-fix) { flex: 1 1 100%; }
-  .vam-b-list.vam-b-lgrid { grid-template-columns: minmax(0, 1fr); }
   .vam-b-grid { grid-template-columns: minmax(0, 1fr); }
   .vam-b-grid.vam-b-allstat { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   /* Two side by side on a phone: a sum of money still fits on its line. */
