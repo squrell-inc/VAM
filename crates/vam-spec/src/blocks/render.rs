@@ -757,8 +757,10 @@ impl<'a> R<'a> {
         let body = joined(&kids);
         let head = self.titled(t::PAGE_TITLE, &title, &a, sc);
         let icons = self.icon_shapes();
+        // A menu is the only child, and it stands beside the title in a wide app.
+        let has_menu = kids.iter().any(|k| k.name == "Nav");
         let html = fill(
-            t::PAGE,
+            if has_menu { t::PAGE_NAV } else { t::PAGE },
             &[
                 ("title", h(&head)),
                 ("sub", h(&sub)),
@@ -962,6 +964,7 @@ impl<'a> R<'a> {
                 fill(t::GRID, &[("cls", t::t(&c)), ("body", h(&body))])
             }
             "Tabs" => self.tabs(a, sc, &cls),
+            "Nav" => self.nav(a, sc),
             "Heading" => {
                 let level = self.int(a.get("level"), 2, 1, 3);
                 let text = a.get("text").map(|x| self.text(x, sc)).unwrap_or_default();

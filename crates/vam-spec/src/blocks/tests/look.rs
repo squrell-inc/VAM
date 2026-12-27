@@ -182,6 +182,8 @@ fn the_style_uses_only_known_features() {
     const PSEUDO: &[&str] = &[
         ":root",
         ":not",
+        // Safari 15.4 and Chrome 105.
+        ":has",
         ":first-child",
         ":last-child",
         ":nth-child",

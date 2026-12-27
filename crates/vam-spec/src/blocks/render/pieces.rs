@@ -1,10 +1,14 @@
 //! The pieces of AL2 and what their options draw: icons, counts and the buttons beside a title.
 
+use super::super::check::MAX_SCREENS;
 use super::super::icons;
 use super::*;
 
 /// The last numbers a trend shows (AL-R240).
 const TREND_POINTS: usize = 60;
+
+/// How many screens a phone shows beside "More", when there is more than one other (AL-R214).
+const IN_THE_BAR: usize = 4;
 
 impl<'a> R<'a> {
     // ---- shared by several pieces
@@ -28,6 +32,10 @@ impl<'a> R<'a> {
         if let Some((name, shape)) = icons::shape(name) {
             self.icons.insert(name, shape);
         }
+        self.icon_use(name, cls, attrs)
+    }
+
+    fn icon_use(&self, name: &str, cls: &str, attrs: &str) -> String {
         fill(
             t::ICON,
             &[
@@ -77,6 +85,103 @@ impl<'a> R<'a> {
         fill(
             t::TOP,
             &[("title", h(&title)), ("actions", h(&joined(&kids)))],
+        )
+    }
+
+    // ---- the menu
+
+    /// The menu of an app and its screens (AL-R210, R211). Only the first screen shows, and the
+    /// page's script opens the others. From the sixth screen on, those after the fourth stand in
+    /// the list of "More" too, which only a phone shows (AL-R214).
+    pub(super) fn nav(&mut self, a: &Args<'a>, sc: Scope<'a>) -> String {
+        let Some(list) = a.get("screens") else {
+            return String::new();
+        };
+        let list = self.deref(list);
+        let ExprKind::List(items) = &list.kind else {
+            return String::new();
+        };
+        let has_more = items.len() > IN_THE_BAR + 1;
+        let (mut bar, mut rest, mut screens) = (String::new(), String::new(), String::new());
+        for (i, it) in items.iter().take(MAX_SCREENS).enumerate() {
+            let it = self.deref(it);
+            let ExprKind::Comp(call) = &it.kind else {
+                continue;
+            };
+            let Some(spec) = self.cat.component(&call.name) else {
+                continue;
+            };
+            let sa = Args {
+                call,
+                pos: &spec.positional,
+            };
+            let name = sa.get("name").map(|x| self.text(x, sc)).unwrap_or_default();
+            let id = format!("s{}", i + 1);
+            let icon = self.icon(&sa, sc);
+            let mark = if icon.is_empty() {
+                let letter = Some(initial(&name)).filter(|l| !l.is_empty());
+                let letter = letter.unwrap_or_else(|| DASH.to_string());
+                fill(t::NAV_LETTER, &[("letter", t::t(&letter))])
+            } else {
+                icon
+            };
+            let count = self.count(&sa, sc);
+            let current = if i == 0 { " aria-current=\"page\"" } else { "" };
+            let item = |cls: &str| {
+                fill(
+                    t::NAV_ITEM,
+                    &[
+                        ("cls", t::t(cls)),
+                        ("id", t::t(&id)),
+                        ("name", t::t(&name)),
+                        ("current", h(current)),
+                        ("mark", h(&mark)),
+                        ("count", h(&count)),
+                    ],
+                )
+            };
+            if has_more && i >= IN_THE_BAR {
+                bar.push_str(&item(" vam-b-navrest"));
+                rest.push_str(&item(""));
+            } else {
+                bar.push_str(&item(""));
+            }
+            self.listed = false;
+            let kids = sa
+                .get("children")
+                .map(|c| self.kids(c, sc))
+                .unwrap_or_default();
+            let head = self.titled(t::SCREEN_TITLE, &name, &sa, sc);
+            let hidden = if i == 0 { "" } else { " hidden" };
+            screens.push_str(&fill(
+                t::SCREEN,
+                &[
+                    ("id", t::t(&id)),
+                    ("hidden", h(hidden)),
+                    ("name", t::t(&name)),
+                    ("head", h(&head)),
+                    ("body", h(&joined(&kids))),
+                ],
+            ));
+        }
+        if has_more {
+            let (name, shape) = icons::ELLIPSIS;
+            self.icons.insert(name, shape);
+            let icon = self.icon_use(name, "", "");
+            bar.push_str(&fill(
+                t::NAV_MORE,
+                &[("icon", h(&icon)), ("label", t::t(self.loc.others()))],
+            ));
+            rest = fill(t::NAV_REST, &[("items", h(&rest))]);
+        }
+        fill(
+            t::NAV,
+            &[
+                ("label", t::t(self.loc.menu())),
+                ("items", h(&bar)),
+                ("rest", h(&rest)),
+                ("screens", h(&screens)),
+            ],
         )
     }
 

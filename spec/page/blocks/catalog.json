@@ -1243,6 +1243,56 @@
    ]
   },
   {
+   "name": "Nav",
+   "group": "Layout",
+   "painted": false,
+   "positional": [
+    "screens"
+   ],
+   "props": [
+    {
+     "name": "screens",
+     "type": "screens",
+     "required": true
+    }
+   ],
+   "placement": "menu"
+  },
+  {
+   "name": "Screen",
+   "group": "Layout",
+   "painted": false,
+   "positional": [
+    "name",
+    "children"
+   ],
+   "props": [
+    {
+     "name": "name",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "children",
+     "type": "children",
+     "required": true
+    },
+    {
+     "name": "icon",
+     "type": "icon"
+    },
+    {
+     "name": "count",
+     "type": "num"
+    },
+    {
+     "name": "actions",
+     "type": "actions"
+    }
+   ],
+   "placement": "screens"
+  },
+  {
    "name": "Card",
    "group": "Layout",
    "painted": true,

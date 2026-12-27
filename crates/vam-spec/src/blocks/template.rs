@@ -36,6 +36,9 @@ templates! {
     HTML => "html", CARD => "card", CARD_HEAD => "card_head", CARD_TITLE => "card_title",
     ICON => "icon", ICON_SHAPE => "icon_shape", ICONS => "icons", AVATAR => "avatar",
     BANNER => "banner", BANNER_TITLE => "banner_title", COUNT => "count",
+    PAGE_NAV => "page_nav", NAV => "nav", NAV_ITEM => "nav_item", NAV_LETTER => "nav_letter",
+    NAV_MORE => "nav_more", NAV_REST => "nav_rest", SCREEN => "screen",
+    SCREEN_TITLE => "screen_title",
 }
 
 /// Escapes text for HTML text and double-quoted attribute values.

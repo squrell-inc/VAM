@@ -31,6 +31,8 @@ pub enum PropType {
     Source,
     Cols,
     Tabs,
+    /// The 2 to 8 screens of a menu (AL-R210).
+    Screens,
     Fields,
     Buttons,
     /// The 1 to 3 buttons and links beside a title (AL-R246).
@@ -78,6 +80,7 @@ impl PropType {
             "source" => PropType::Source,
             "cols" => PropType::Cols,
             "tabs" => PropType::Tabs,
+            "screens" => PropType::Screens,
             "fields" => PropType::Fields,
             "buttons" => PropType::Buttons,
             "actions" => PropType::Actions,
@@ -111,6 +114,10 @@ pub struct PropSpec {
 pub enum Placement {
     Root,
     Tabs,
+    /// The only child of the `Page` of an app.
+    Menu,
+    /// In a `Nav`.
+    Screens,
     Columns,
     FormField,
     NotInForm,
@@ -264,6 +271,8 @@ pub fn parse_catalog(json: &str) -> Result<Catalog, String> {
             None => None,
             Some("root") => Some(Placement::Root),
             Some("tabs") => Some(Placement::Tabs),
+            Some("menu") => Some(Placement::Menu),
+            Some("screens") => Some(Placement::Screens),
             Some("columns") => Some(Placement::Columns),
             Some("form_field") => Some(Placement::FormField),
             Some("not_in_form") => Some(Placement::NotInForm),

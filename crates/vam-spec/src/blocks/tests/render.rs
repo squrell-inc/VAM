@@ -734,9 +734,14 @@ mod host_css {
             assert!(rest.contains(want), "narrow rules lack {want}: {rest}");
         }
         assert!(css.contains("overflow-x:auto"));
-        // One media query and no more: the small look, which also reaches the page's own margin.
-        // The cleaner writes `max-width` as a range.
-        assert_eq!(count(css, "@media (width"), 1);
+        // Two media queries and no more: the small look, which also reaches the page's own margin,
+        // and the side column, which asks for the width of the whole app (AL-R245). The cleaner
+        // writes `max-width` as a range.
+        assert_eq!(count(css, "@media (width"), 2);
+        assert!(
+            css.contains("@media (width<=759.98px){.vam-b-grid.vam-b-wide{"),
+            "{css}"
+        );
         assert!(rest.contains("@media (width<=299.98px)"), "{css}");
         assert!(!css.contains("@media (max-width"), "{css}");
         // The page wrapper is the container, the rows sit inside it.
@@ -1453,7 +1458,7 @@ mod generated {
     }
 }
 
-/// The golden CleanPage fixtures for the three app scenarios (Squrell-App `e2e/fixtures/blocks/`
+/// The golden CleanPage fixtures for the app scenarios (Squrell-App `e2e/fixtures/blocks/`
 /// in W4): `UPDATE_GOLDEN=1 cargo test -p vam-spec golden` rewrites them, otherwise they are
 /// compared.
 mod golden {
@@ -1543,6 +1548,37 @@ mod golden {
         let row = &row[..row.find("</div><div class=\"vam-b-grid").unwrap()];
         assert_eq!(count(row, "data-block=\"Text\""), 3);
         assert!(p.css.contains("@container"));
+    }
+
+    /// The menu of AL2 (AL-R210 to R223): what the scenarios in Squrell-App ask of this page.
+    #[test]
+    fn app_menu_has_seven_screens_with_a_long_table_and_tabs() {
+        let p = check_golden("app-menu");
+        let screens: Vec<&str> = p.body.split("<section class=\"vam-b-screen\"").collect();
+        assert_eq!(screens.len(), 1 + 7);
+        let first = screens[1];
+        assert!(count(first, "data-block=\"Stat\"") >= 3);
+        assert_eq!(count(first, "data-block=\"Card\""), 4);
+        assert_eq!(count(&p.body, "vam-b-letter"), 2, "in the bar and in More");
+        assert!(count(&p.body, "vam-b-count\">") >= 4);
+        let table = screens.iter().find(|s| s.contains("<tbody>")).unwrap();
+        assert!(count(table, "<tr>") > 40 && table.contains("role=\"alertdialog\""));
+        assert_eq!(count(&p.body, "vam-b-quiet"), 2);
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    }
+
+    /// The layout of AL2 (AL-R244 to R246).
+    #[test]
+    fn app_layout_has_actions_a_side_column_and_a_grid_of_numbers() {
+        let p = check_golden("app-layout");
+        let top = &p.body[p.body.find("vam-b-top").unwrap()..];
+        assert!(
+            top.find("data-vam-action=\"take_next\"").unwrap() < top.find("</header>").unwrap()
+        );
+        assert_eq!(count(&p.body, "vam-b-wide"), 1);
+        assert_eq!(count(&p.body, "vam-b-allstat"), 1);
+        assert!(count(&p.body, "vam-b-fix") > 4);
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
     }
 
     #[test]

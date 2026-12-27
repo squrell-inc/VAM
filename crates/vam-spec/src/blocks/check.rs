@@ -20,6 +20,8 @@ pub(crate) const MAX_ROW_ACTIONS: usize = 3;
 pub(crate) const MAX_ACTIONS: usize = 3;
 pub(crate) const MAX_FIELDS: usize = 32;
 pub(crate) const MAX_TABS: usize = 8;
+/// The screens of a menu (AL-R210).
+pub(crate) const MAX_SCREENS: usize = 8;
 pub(crate) const MAX_SERIES: usize = 6;
 
 /// The caps of grammar.md section 12 that depend on the page kind.
@@ -540,6 +542,14 @@ impl<'a> Checker<'a> {
             PropType::Tabs => {
                 self.t_children(e, path, &ctx.parent("Tabs"), &["Tab"], MAX_TABS, "tabs")
             }
+            PropType::Screens => self.t_children(
+                e,
+                path,
+                &ctx.parent("Nav"),
+                &["Screen"],
+                MAX_SCREENS,
+                "screens",
+            ),
             PropType::Fields => {
                 let fc: Vec<&str> = self
                     .cat
@@ -644,11 +654,20 @@ impl<'a> Checker<'a> {
                 path,
                 (e.line, e.col),
                 format!("{} items; limit {cap}", items.len()),
-                if what == "actions" {
-                    "keep the most important ones, and put the others in the page"
-                } else {
-                    "split it into more than one group"
+                match what {
+                    "actions" => "keep the most important ones, and put the others in the page",
+                    "screens" => "put screens that belong together in one, with Tabs",
+                    _ => "split it into more than one group",
                 },
+            );
+        }
+        if what == "screens" && items.len() < 2 {
+            self.err(
+                Code::WrongType,
+                path,
+                (e.line, e.col),
+                format!("a Nav holds 2 to {cap} screens, found {}", items.len()),
+                "add a Screen, or leave the Nav out and put the parts in the Page",
             );
         }
         if items.is_empty()
@@ -661,6 +680,9 @@ impl<'a> Checker<'a> {
                 "the list is empty",
                 "add at least one item",
             );
+        }
+        if what == "children" && ctx.parent == "Page" && self.kind == Kind::App {
+            self.nav_alone(items, path);
         }
         for (i, it) in items.iter().enumerate() {
             if self.aborted {
@@ -695,6 +717,27 @@ impl<'a> Checker<'a> {
             let keep = self.stack.len() - n;
             self.stack.truncate(keep);
         }
+    }
+
+    /// Nothing stands beside a `Nav`, and there is only one (AL-R210).
+    fn nav_alone(&mut self, items: &[Expr], path: &str) {
+        let is_nav = |it: &Expr| {
+            let it = self.deref_quiet(it);
+            it.is_some_and(|it| matches!(&it.kind, ExprKind::Comp(c) if c.name == "Nav"))
+        };
+        let Some(nav) = items.iter().position(is_nav) else {
+            return;
+        };
+        let Some((i, beside)) = items.iter().enumerate().find(|(i, _)| *i != nav) else {
+            return;
+        };
+        self.err(
+            Code::NotAllowedHere,
+            &format!("{path}/{i}"),
+            (beside.line, beside.col),
+            "a Nav stands alone in its Page",
+            "put this in a Screen of the Nav",
+        );
     }
 
     fn t_cell(&mut self, e: &Expr, path: &str, ctx: &Ctx) {
@@ -2013,6 +2056,33 @@ impl<'a> Checker<'a> {
                     at,
                     "Tab is only allowed inside Tabs([...])",
                     "write Tabs([Tab(\"Label\", [...])])",
+                );
+            }
+            Some(Placement::Menu) if self.kind == Kind::Card => {
+                self.err(
+                    Code::NotAllowedHere,
+                    path,
+                    at,
+                    "Nav is only allowed in an app: a card has no menu",
+                    "use Tabs, or publish it as an app",
+                );
+            }
+            Some(Placement::Menu) if ctx.parent != "Page" => {
+                self.err(
+                    Code::NotAllowedHere,
+                    path,
+                    at,
+                    "Nav is only allowed as the only child of Page",
+                    "write root = Page(\"Title\", [Nav([...])]), or use Tabs here",
+                );
+            }
+            Some(Placement::Screens) if ctx.parent != "Nav" => {
+                self.err(
+                    Code::NotAllowedHere,
+                    path,
+                    at,
+                    "Screen is only allowed inside Nav([...])",
+                    "write Nav([Screen(\"Name\", [...]), Screen(\"Name\", [...])])",
                 );
             }
             Some(Placement::Columns) if ctx.parent != "Table.columns" => {

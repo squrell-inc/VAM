@@ -164,6 +164,14 @@ impl<'a> Counter<'a> {
                 }
             }
             ExprKind::List(items) => items.iter().for_each(|item| self.walk(item)),
+            // A widget shows only the first screen of an app with a menu (AL-R222).
+            ExprKind::Comp(call) if call.name == "Nav" => {
+                if let Some(ExprKind::List(screens)) =
+                    self.arg(call, 0, "screens").map(|list| &list.kind)
+                {
+                    screens.first().into_iter().for_each(|s| self.walk(s));
+                }
+            }
             ExprKind::Comp(call) => {
                 self.count(call);
                 let named = call.named.iter().map(|n| &n.value);
@@ -373,6 +381,26 @@ unused = List(data.rows, Text("x"))
         let found = found(page);
         assert_eq!(found.table_columns, Some(2), "a row button is no column");
         assert!(!found.list, "what the page does not show does not count");
+    }
+
+    /// AL-R222
+    #[test]
+    fn only_the_first_screen_of_a_menu_counts() {
+        let page = r#"
+root = Page("T", [menu])
+menu = Nav(screens)
+screens = [first, Screen("B", [Table(data.rows, [Col("A", item.a)]), Stat("Late", 2)])]
+first = Screen("A", [Stat("Open", 1), List(data.rows, Text("x"))])
+"#;
+        let want = Contents {
+            main_numbers: 1,
+            list: true,
+            ..Contents::default()
+        };
+        assert_eq!(found(page), want);
+        let named = r#"root = Page("T", [Nav(screens: [Screen("A", [Stat("Open", 1)]), Screen("B", [Form("go", [Input("a", "A")])])])])"#;
+        assert_eq!(found(named).form_fields, None);
+        assert_eq!(found(named).main_numbers, 1);
     }
 
     #[test]

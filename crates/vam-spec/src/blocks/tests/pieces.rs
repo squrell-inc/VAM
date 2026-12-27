@@ -676,6 +676,15 @@ fn a_grid_with_a_wide_part_is_marked() {
     ] {
         assert!(!grid(narrow), "{narrow}");
     }
+    // The rule measures the frame, as the menu does, and not the page inside its margins.
+    let one_column: Vec<_> = crate::blocks::style::flat(crate::blocks::HOST_CSS)
+        .into_iter()
+        .filter(|r| r.selector.contains(".vam-b-wide"))
+        .collect();
+    assert_eq!(one_column.len(), 2);
+    for rule in one_column {
+        assert_eq!(rule.head, "@media (max-width: 759.98px)");
+    }
 }
 
 /// AL-R246

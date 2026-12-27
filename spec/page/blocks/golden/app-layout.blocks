@@ -1,0 +1,26 @@
+# Golden app page for the scenarios of the layout of AL2 in Squrell-App (AL-R244 to R246): `actions` beside the
+# title, a wide part with a side column, a grid of only numbers, badges, and a Row with buttons.
+root = Page("Front desk", [numbers, main], subtitle: "Tickets of today", updated: data.updated, actions: [
+  Button("Take the next ticket", "take_next", icon: "inbox"),
+  Link("How we answer", "https://example.com/answers"),
+])
+numbers = Grid([
+  Stat("Open", data.open),
+  Stat("Urgent", data.urgent, tone: "danger"),
+  Stat("Answered this week", data.answered, delta: "+4"),
+  Stat("Minutes to answer", data.minutes, delta: "-6", good: "down"),
+], cols: 4)
+main = Grid([tickets, side], cols: 3)
+tickets = Table(data.tickets, [
+  Col("Ticket", item.title),
+  Col("Who", Avatar(item.who, label: item.who)),
+  Col("State", Badge(item.state, tone: {New: "info", Urgent: "danger", Done: "success", _: "muted"})),
+  Col("Since", ago(item.since)),
+], actions: [Button("Take", "take", values: {id: item.id}, tone: "neutral")], span: 2)
+side = Column([
+  Section("Who has what", [List(data.team, Row([Avatar(item.name), Text(item.name), Badge("{item.open} open")]))]),
+  Section("At the end of the day", [
+    Text("Remind everyone of their open tickets, and close the ones that are done."),
+    Row([Button("Remind", "remind", tone: "neutral", icon: "bell"), Button("Close done", "close_done", quiet: true)]),
+  ]),
+])

@@ -110,6 +110,10 @@ const PIECES: &[(&str, &str)] = &[
         "Banner",
         r#"root = Page("T", [Banner("a", title: "b", tone: "warning")])"#,
     ),
+    (
+        "Nav",
+        r#"root = Page("T", [Nav([Screen("a", [Text("a")], icon: "home", actions: [Button("Go", "go")]), Screen("b", [Text("a")], count: 4), Screen("c", [Text("a")]), Screen("d", [Text("a")]), Screen("e", [Text("a")]), Screen("f", [Text("a")])])], subtitle: "s", updated: data.due)"#,
+    ),
 ];
 
 fn rows(n: usize) -> Value {
@@ -279,6 +283,7 @@ fn the_table_knows_every_piece_and_every_class() {
         let field = ["Input", "Number", "Date", "Select", "Toggle"].contains(&c.name.as_str());
         assert!(field || tried.contains(c.name.as_str()), "{}", c.name);
     }
+    assert!(tried.contains("Nav"));
 }
 
 /// AL-R103
@@ -318,14 +323,17 @@ fn the_style_stays_small() {
     // Every piece on one page.
     let all: Vec<String> = PIECES
         .iter()
-        .filter(|(name, _)| *name != "Page")
+        .filter(|(name, _)| !["Page", "Nav"].contains(name))
         .map(|(_, src)| {
             let body = src.strip_prefix(r#"root = Page("T", ["#).unwrap();
             body.strip_suffix("])").unwrap().to_string()
         })
         .collect();
     let css = drawn(
-        &format!("root = Page(\"T\", [{}])\n", all.join(", ")),
+        &format!(
+            "root = Page(\"T\", [Nav([Screen(\"a\", [{}], count: 4, actions: [Button(\"Go\", \"go\")]), Screen(\"b\", [Text(\"a\")])])])\n",
+            all.join(", ")
+        ),
         &rows(3),
     )
     .css;

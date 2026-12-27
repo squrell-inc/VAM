@@ -1,8 +1,9 @@
 /* Blocks host CSS (blocks/1). The renderer emits the rules of the pieces a program uses, in this order,
  * as the page CSS, before any Html block CSS (AL-R100). A new class goes in `blocks/style.rs` too.
  * It uses only --vam-* theme variables (read with var(), never set) and its own --b-* helpers.
- * Narrow frames (under 520 px) are done with container queries on the page wrapper; one media query draws
- * the small look below 300 px (BK-R70, AH-R311). */
+ * Narrow frames (under 520 px) and the menu are done with container queries on the page wrapper; media
+ * queries put a side column under the main one below 760 px and draw the small look below 300 px (BK-R70,
+ * AL-R245, AH-R311). */
 
 /* The look, set in one place (AL-R201): the only rule that reads --vam-* and the only one with a colour, as
  * a fallback. A box inside a box, a widget and the small look set some of these again. */
@@ -258,8 +259,68 @@ summary.vam-b-section-title { cursor: pointer; }
 
 .vam-b-html { display: block; }
 
-/* A side column gets too narrow beside a wide part. */
-@container (max-width: 759.98px) {
+/* The menu of an app and its screens. In a widget and on paper there is no menu: the screens stand under the
+ * title, and on paper each one after the first starts on a new sheet (AL-R220, R223). */
+.vam-b-page:has(.vam-b-shell) { display: block; max-width: none; }
+.vam-b-shell > .vam-b-head { margin-bottom: 20px; }
+.vam-b-nav { display: none; }
+.vam-b-screen { display: flex; flex-direction: column; gap: 20px; }
+.vam-b-screen + .vam-b-screen { break-before: page; }
+.vam-b-screen-title { margin: 0; font-size: 1.25rem; letter-spacing: -0.02em; }
+:root[data-vam-widget] .vam-b-screen-head { display: none; }
+/* Only an app on a screen has the name that the rules of the menu ask for. It has no margin, so they measure the
+ * whole width of the app (AL-R214). */
+@media screen {
+  :root:not([data-vam-widget]) .vam-b-page:has(.vam-b-shell) { container-name: vam-app; }
+  :root:not([data-vam-widget]) > body:has(.vam-b-shell) { padding: 0; }
+}
+@container vam-app (min-width: 0px) {
+  .vam-b-shell { display: grid; grid-template: auto 1fr / 200px minmax(0, 1fr); min-height: 100vh; }
+  .vam-b-shell > .vam-b-head, .vam-b-nav { --b-soft: color-mix(in srgb, var(--b-menu-ink) var(--b-deep), var(--b-menu)); background: var(--b-menu); color: var(--b-menu-ink); border: 0 solid var(--b-edge); border-right-width: 1px; }
+  .vam-b-shell > .vam-b-head { grid-area: 1 / 1; margin: 0; padding: 20px 12px 12px 20px; }
+  .vam-b-shell > .vam-b-head .vam-b-title { font-size: 1rem; letter-spacing: 0; }
+  .vam-b-nav { display: block; grid-area: 2 / 1; padding: 0 10px 12px; }
+  .vam-b-navlist { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 2px; }
+  .vam-b-btn.vam-b-navitem { position: relative; justify-content: flex-start; gap: 10px; min-height: 38px; padding: 0 10px; border: 0; background: none; color: var(--b-soft); text-align: left; }
+  .vam-b-btn.vam-b-navitem:hover { background: var(--b-hover); }
+  .vam-b-nav .vam-b-btn.vam-b-navitem[aria-current], .vam-b-navlist:has(> .vam-b-navrest[aria-current]) > .vam-b-btn.vam-b-navmore { background: color-mix(in srgb, var(--b-brand) var(--b-tint), transparent); color: color-mix(in srgb, var(--b-brand) var(--b-deep), var(--b-menu-ink)); }
+  .vam-b-navitem .vam-b-count { margin-left: auto; }
+  .vam-b-navitem[aria-current] .vam-b-count { background: var(--b-menu); }
+  .vam-b-navname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vam-b-letter { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border: 1.5px solid; border-radius: var(--b-ctl); font-size: 0.6875rem; line-height: 1; }
+  .vam-b-navlist > .vam-b-navmore, .vam-b-nav > .vam-b-morelist { display: none; }
+  .vam-b-screens { grid-area: 1 / 2 / 3; min-width: 0; padding: 20px 24px 28px; }
+  .vam-b-screen { max-width: 1120px; margin: 0 auto; }
+}
+/* Only icons, beside the screen. The names are for screen readers and the tip under the pointer. */
+@container vam-app (max-width: 759.98px) {
+  .vam-b-shell { grid-template-columns: 60px minmax(0, 1fr); }
+  .vam-b-shell > .vam-b-head { grid-area: 1 / 1 / 2 / 3; padding: 12px 16px; border-width: 0 0 1px; }
+  .vam-b-nav { padding: 12px 8px; }
+  .vam-b-navlist > .vam-b-btn.vam-b-navitem { justify-content: center; min-height: 44px; padding: 0; }
+  .vam-b-navlist .vam-b-navname { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .vam-b-navlist .vam-b-count { position: absolute; top: 2px; right: 0; padding: 0 5px; font-size: 0.6875rem; }
+  .vam-b-screens { grid-area: 2 / 2; padding: 16px; }
+}
+/* A bar at the bottom, which takes its own space. It stands over a table's first column, which is sticky too. */
+@container vam-app (max-width: 519.98px) {
+  .vam-b-shell { display: flex; flex-direction: column; }
+  .vam-b-nav { order: 1; position: sticky; bottom: 0; z-index: 1; padding: 4px; border-width: 1px 0 0; }
+  .vam-b-navlist { position: static; flex-direction: row; }
+  .vam-b-navlist > .vam-b-btn.vam-b-navitem { flex: 1 1 0; flex-direction: column; justify-content: center; gap: 2px; min-height: 48px; font-size: 0.6875rem; }
+  .vam-b-navlist .vam-b-navname { position: static; width: auto; height: auto; max-width: 100%; clip-path: none; }
+  .vam-b-navlist .vam-b-count { right: calc(50% - 26px); }
+  .vam-b-navlist > .vam-b-btn.vam-b-navrest { display: none; }
+  .vam-b-navlist > .vam-b-btn.vam-b-navmore { display: flex; }
+  .vam-b-nav > .vam-b-morelist:popover-open { display: block; }
+  .vam-b-morelist { inset: auto 8px 64px auto; margin: 0; padding: 6px; width: 220px; border: 1px solid var(--b-edge); border-radius: var(--b-wide); background: var(--b-menu); color: var(--b-menu-ink); box-shadow: var(--b-lift); }
+  .vam-b-morelist > .vam-b-navitem { width: 100%; }
+  .vam-b-screens { flex: 1; }
+}
+
+/* A side column gets too narrow beside a wide part. This asks for the width of the frame, as the menu does: the
+ * page is less wide than its app when it has a margin (AL-R245). */
+@media (max-width: 759.98px) {
   .vam-b-grid.vam-b-wide { grid-template-columns: minmax(0, 1fr); }
   .vam-b-grid.vam-b-wide > * { grid-column: auto; }
 }
@@ -283,10 +344,11 @@ summary.vam-b-section-title { cursor: pointer; }
 @media (max-width: 299.98px) {
   :root { --b-canvas: var(--b-paper); --b-line: 0px; --b-pad: 0px; --b-shadow: none; --b-over: none; --b-up: 0px; }
   :root > body { padding: 8px; line-height: 1.4; }
-  .vam-b-page, .vam-b-page .vam-b-gap-medium, .vam-b-page .vam-b-gap-large, .vam-b-section, .vam-b-section-body, .vam-b-form { gap: 6px; }
+  .vam-b-page, .vam-b-screen, .vam-b-page .vam-b-gap-medium, .vam-b-page .vam-b-gap-large, .vam-b-section, .vam-b-section-body, .vam-b-form { gap: 6px; }
   .vam-b-section-body { margin-top: 6px; }
   .vam-b-title { font-size: 0.875rem; letter-spacing: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .vam-b-sub, .vam-b-updated { display: none; }
+  .vam-b-shell > .vam-b-head { margin-bottom: 6px; }
   .vam-b-section-title, .vam-b-size-large { font-size: 0.9375rem; }
   .vam-b-grid.vam-b-allstat { grid-template-columns: minmax(0, 1fr); }
   .vam-b-stat { gap: 0; }
@@ -321,12 +383,12 @@ summary.vam-b-section-title { cursor: pointer; }
   .vam-b-btn { transition: background-color var(--b-tone-time), filter var(--b-tone-time), transform var(--b-dip); }
   .vam-b-btn:active { transform: scale(0.96); }
   .vam-b-card, .vam-b-stat { transition: transform var(--b-lift-time) var(--b-ease), box-shadow var(--b-lift-time); }
-  .vam-b-confirm:popover-open { animation: vam-b-pop var(--b-open-time) var(--b-ease); }
+  .vam-b-confirm:popover-open, .vam-b-morelist:popover-open { animation: vam-b-pop var(--b-open-time) var(--b-ease); }
   /* The launch, once in an app: all of it ends within a second. The app sets the mark (AL-R250). */
-  :root[data-vam-launch] .vam-b-page > * { animation: vam-b-rise var(--b-launch) var(--b-ease) backwards; }
-  :root[data-vam-launch] .vam-b-page > :nth-child(2) { animation-delay: var(--b-step); }
-  :root[data-vam-launch] .vam-b-page > :nth-child(3) { animation-delay: calc(var(--b-step) * 2); }
-  :root[data-vam-launch] .vam-b-page > :nth-child(n + 4) { animation-delay: calc(var(--b-step) * 3); }
+  :root[data-vam-launch] .vam-b-page > :not(.vam-b-shell), :root[data-vam-launch] .vam-b-screen > * { animation: vam-b-rise var(--b-launch) var(--b-ease) backwards; }
+  :root[data-vam-launch] .vam-b-page > :nth-child(2), :root[data-vam-launch] .vam-b-screen > :nth-child(2) { animation-delay: var(--b-step); }
+  :root[data-vam-launch] .vam-b-page > :nth-child(3), :root[data-vam-launch] .vam-b-screen > :nth-child(3) { animation-delay: calc(var(--b-step) * 2); }
+  :root[data-vam-launch] .vam-b-page > :nth-child(n + 4), :root[data-vam-launch] .vam-b-screen > :nth-child(n + 4) { animation-delay: calc(var(--b-step) * 3); }
   :root[data-vam-launch] .vam-b-meter, :root[data-vam-launch] .vam-b-trend { animation: vam-b-draw var(--b-launch) calc(var(--b-step) * 5) var(--b-ease) backwards; }
   :root[data-vam-launch] .vam-b-bar { transform-box: fill-box; animation: vam-b-grow var(--b-launch) calc(var(--b-step) * 5) var(--b-ease) backwards; }
 }
