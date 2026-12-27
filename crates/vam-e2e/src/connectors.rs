@@ -450,6 +450,9 @@ pub struct ConnectorConnect {
     /// An API-key connector: the member enters a key, `PUT /v1/connectors/{id}/connection` with
     /// `{ apiKey }` (REST and MCP alike). The value comes from the provider piece named in it.
     pub api_key: Option<ApiKeyStep>,
+    /// `microsoft-365` only: after the node accepts the sign-in, the runner writes this list as the
+    /// connection's stored permissions, as a sign-in made under an older connector file has them.
+    pub stored_scopes: Option<Vec<String>>,
 }
 
 /// `apiKey: { piece, which }` of `connector-connect`: which key the member types. The value is
@@ -537,6 +540,9 @@ pub struct MockProviderStep {
     /// messages of a real mailbox's size (152-character ids, a named sender, a 255-character
     /// preview), newest first, at most `$top`. Unset: the two short fixture messages.
     pub mailbox: Option<usize>,
+    /// Graph only: `true` makes every Teams address (`/v1.0/chats…`, `/v1.0/teams/…`) answer 403
+    /// from then on, as Graph answers a token that lacks the permission; mail answers as before.
+    pub refuse_teams: Option<bool>,
     /// Ticketdesk only: access tokens issued from now on live 60 s (`expires_in: 60`), inside the
     /// node's swap window, so every call refreshes first.
     #[serde(default)]
@@ -606,6 +612,8 @@ struct State {
     hold: bool,
     /// Graph: the mailbox list answers this many full-size messages (`None`: the fixture two).
     mailbox: Option<usize>,
+    /// Graph: the Teams addresses answer 403.
+    refuse_teams: bool,
     /// Filebox: the provider's own state.
     fb: Filebox,
     /// Ticketdesk: the provider's own state.
@@ -1037,8 +1045,43 @@ fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
         .find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='))
 }
 
+/// Sets `scopes_json` of one person's connection; the number of rows changed.
+fn write_scopes(
+    db: &std::path::Path,
+    user: &str,
+    connector: &str,
+    scopes: &[String],
+) -> rusqlite::Result<usize> {
+    let conn = rusqlite::Connection::open(db)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.execute(
+        "UPDATE connector_connections SET scopes_json = ?3
+         WHERE owner_user_id = ?1 AND connector_id = ?2",
+        [user, connector, &json!(scopes).to_string()],
+    )
+}
+
+/// Whether `path` is a Teams address the Graph mock serves to `method`.
+fn teams_route(method: &str, path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').skip(1).collect();
+    if parts.iter().any(|p| p.is_empty()) {
+        return false;
+    }
+    matches!(
+        (method, parts.as_slice()),
+        ("GET", ["v1.0", "chats"])
+            | ("GET" | "POST", ["v1.0", "chats", _, "messages" | "members"])
+            | ("POST", ["v1.0", "teams", _, "channels", _, "messages"])
+            | (
+                "POST",
+                ["v1.0", "teams", _, "channels", _, "messages", _, "replies"]
+            )
+    )
+}
+
 /// The Graph mock: messages (list, `$search`, by id), calendarView, findMeetingTimes, draft, send,
-/// events and sendMail (which can be held), 404 for the rest. It logs the method and a
+/// events and sendMail (which can be held), the Teams addresses of [`teams_route`] (which can be
+/// refused with 403), 404 for the rest. It logs the method and a
 /// `bearer=` tag (`current`, `stale`, `placeholder`, `unknown` or `none`), never a token value.
 fn graph(out: TcpStream, req: Req, state: &Arc<Mutex<State>>, login: &Arc<Mutex<State>>) {
     let path = req.path.split('?').next().unwrap_or_default().to_string();
@@ -1082,7 +1125,26 @@ fn graph(out: TcpStream, req: Req, state: &Arc<Mutex<State>>, login: &Arc<Mutex<
             l.fields.insert("search".into());
         }
     }
-    let mailbox = state.lock().unwrap_or_else(|e| e.into_inner()).mailbox;
+    let (mailbox, refuse_teams) = {
+        let st = state.lock().unwrap_or_else(|e| e.into_inner());
+        (st.mailbox, st.refuse_teams)
+    };
+    let teams = path.starts_with("/v1.0/chats") || path.starts_with("/v1.0/teams/");
+    if teams && refuse_teams {
+        let body = json!({ "error": { "code": "Forbidden",
+            "message": "Missing scope permissions on the request." } });
+        return respond(out, 403, "application/json", &body.to_string());
+    }
+    if teams && teams_route(&req.method, &path) {
+        let (status, body) = match req.method.as_str() {
+            "GET" => (
+                200,
+                json!({ "value": [ { "id": "t1", "body": { "content": "Hello from Teams." } } ] }),
+            ),
+            _ => (201, json!({ "id": "t2" })),
+        };
+        return respond(out, status, "application/json", &body.to_string());
+    }
     let id_of = |prefix: &str| {
         path.strip_prefix(prefix)
             .filter(|r| !r.is_empty() && !r.contains('/'))
@@ -2642,6 +2704,28 @@ impl Engine {
     pub(super) fn mock_provider(&mut self, m: &MockProviderStep) -> Result<(), Fail> {
         let kind = self.provider_of(&m.piece)?;
         let mocks = self.mocks()?;
+        if let Some(refuse) = m.refuse_teams {
+            let alone = !(m.revoke
+                || m.expire
+                || m.rotate_secret
+                || m.short_tokens
+                || m.hold.is_some()
+                || m.hold_token.is_some()
+                || m.mailbox.is_some());
+            if kind != Kind::Graph || !alone {
+                return Err(Fail::new(
+                    Class::Scenario,
+                    "`refuseTeams` alone on a microsoft-graph mock-provider step",
+                    format!("piece `{}`", m.piece),
+                ));
+            }
+            mocks
+                .state(kind)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .refuse_teams = refuse;
+            return Ok(());
+        }
         if m.short_tokens {
             if kind != Kind::Ticketdesk
                 || m.expire
@@ -3463,7 +3547,29 @@ impl Engine {
         if r.ok() {
             self.ctx.conn.rest.push((c.id.clone(), key.clone()));
         }
-        self.judge_with(&format!("PUT {path}"), c.refused, c.contains.as_deref(), &r)
+        self.judge_with(&format!("PUT {path}"), c.refused, c.contains.as_deref(), &r)?;
+        match &c.stored_scopes {
+            Some(scopes) if !c.refused => self.store_scopes(&c.id, key.as_deref(), scopes),
+            _ => Ok(()),
+        }
+    }
+
+    /// Writes `scopes` as the stored list of the caller's own connection, in the node's database.
+    /// vamd reads the row at each call, so it keeps running.
+    fn store_scopes(&self, id: &str, key: Option<&str>, scopes: &[String]) -> Result<(), Fail> {
+        let want = format!("the stored permissions of `{id}` are written");
+        let env = |found: String| Fail::new(Class::Env, want.as_str(), found);
+        let db = self.state_of_node(&want)?.join("vamd.db");
+        let r = self.api.get_as(key, "/v1/me").map_err(conn)?;
+        let user = r.json()["userId"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| env(format!("GET /v1/me answered {} with no userId", r.status)))?;
+        match write_scopes(&db, &user, id, scopes) {
+            Ok(1) => Ok(()),
+            Ok(n) => Err(env(format!("{n} rows changed, not one"))),
+            Err(e) => Err(env(format!("the row was not written: {e}"))),
+        }
     }
 
     pub(super) fn expect_connectors(&mut self, x: &ConnectorsExpect) -> Result<(), Fail> {
@@ -4240,5 +4346,79 @@ mod tests {
     #[test]
     fn form_decode_handles_plus_and_percent() {
         assert_eq!(form_decode("a+b%2Fc%"), "a b/c%");
+    }
+
+    fn send(addr: SocketAddr, method: &str, path: &str) -> String {
+        let mut s = TcpStream::connect(addr).unwrap();
+        write!(
+            s,
+            "{method} {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer a-token\r\nContent-Length: 0\r\n\r\n"
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn graph_serves_the_teams_addresses_and_can_refuse_them_alone() {
+        let m = Mocks::start().unwrap();
+        m.login.lock().unwrap().current = "a-token".into();
+        let teams = [
+            ("GET", "/v1.0/chats", "200"),
+            ("GET", "/v1.0/chats/19:a@thread.v2/messages?$top=5", "200"),
+            ("POST", "/v1.0/chats/19%3Aa%40thread.v2/messages", "201"),
+            ("GET", "/v1.0/chats/19:a/members", "200"),
+            ("POST", "/v1.0/chats/19:a/members", "201"),
+            ("POST", "/v1.0/teams/t/channels/c/messages", "201"),
+            ("POST", "/v1.0/teams/t/channels/c/messages/1/replies", "201"),
+        ];
+        for (method, path, status) in teams {
+            let got = send(m.graph_addr, method, path);
+            assert!(
+                got.starts_with(&format!("HTTP/1.1 {status}")),
+                "{path}: {got}"
+            );
+        }
+        let unknown = send(m.graph_addr, "POST", "/v1.0/chats//messages");
+        assert!(unknown.starts_with("HTTP/1.1 404"), "{unknown}");
+        m.graph.lock().unwrap().refuse_teams = true;
+        for (method, path, _) in teams {
+            let got = send(m.graph_addr, method, path);
+            assert!(got.starts_with("HTTP/1.1 403"), "{path}: {got}");
+            assert!(got.contains("Missing scope permissions"), "{got}");
+        }
+        let mail = send(m.graph_addr, "GET", "/v1.0/me/messages");
+        assert!(mail.starts_with("HTTP/1.1 200"), "{mail}");
+    }
+
+    #[test]
+    fn stored_scopes_change_one_persons_row_of_one_connector() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("vamd.db");
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE connector_connections (owner_user_id TEXT, connector_id TEXT, scopes_json TEXT);
+             INSERT INTO connector_connections VALUES
+               ('u1', 'microsoft-365', '[]'), ('u2', 'microsoft-365', '[]'), ('u1', 'other', '[]');",
+        )
+        .unwrap();
+        let scopes = ["a".to_string(), "b".to_string()];
+        assert_eq!(
+            write_scopes(&db, "u1", "microsoft-365", &scopes).unwrap(),
+            1
+        );
+        assert_eq!(
+            write_scopes(&db, "nobody", "microsoft-365", &scopes).unwrap(),
+            0
+        );
+        let changed: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM connector_connections WHERE scopes_json = '[\"a\",\"b\"]'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
     }
 }

@@ -1,0 +1,18 @@
+piece: skill-that-brings-outside-words
+kind: skill
+# Published by a step: a node may refuse the `bringsOutsideWords` mark. It needs no connector.
+deferred: true
+files:
+  words.py: outside-words/words.py
+body:
+  spec:
+    resourceId: { urn: "urn:vam:skill:local.vam.dev/e2e/{{name}}" }
+    version: { major: 1, minor: 0, patch: 0 }
+    description: A tool whose answer holds other people's words (test nodes only)
+    tools:
+      - name: read_outside_words
+        description: Reads a message somebody else wrote
+        inputSchemaJson: "{\"type\":\"object\"}"
+        sideEffect: SIDE_EFFECT_CLASS_READ_ONLY
+        bringsOutsideWords: true
+        localExec: { command: python3, entrypoint: ./words.py }
