@@ -156,7 +156,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rows: Vec<Value> = (0..200).map(|i| json!({"a": format!("Row {i}")})).collect();
         let table = r#"Table(data.rows, [Col("A", item.a), Col("B", item.a), Col("C", item.a)], limit: 200, actions: [Button("Add", "add")])"#;
-        let page = format!("root = Page(\"T\", [{}])", vec![table; 4].join(", "));
+        let page = format!("root = Page(\"T\", [{}])", [table; 4].join(", "));
         // 4 tables of 200 rows, 9 elements a row.
         let request = request(dir.path(), &page, json!({ "rows": rows }));
         assert_eq!(draw(&request), AppPageExport::Ok);
