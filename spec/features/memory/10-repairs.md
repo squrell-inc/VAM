@@ -179,6 +179,7 @@ All new ones are `needs: process` and start `pending`. The harness gets one step
 | `a-deleted-workspaces-facts-are-erased-when-memory-is-back` | A Space fact with a marker word; the service is stopped | The Space is deleted (it succeeds), then the service starts | Within two minutes no file of the service holds the marker |
 | `erase-is-never-offered-to-the-model` | An agent with every tool | The model calls `erase` | The tool is not offered and the call is an error |
 
+A new world piece, `memory-broker-embedding-similar`, gives one scenario a model record of its own.
 Changed: the world pieces `memory-broker`, `memory-broker-shared-app-memory` and `memory-broker-embedding` get the new
 manifest. No existing scenario changes its steps. `remember-asks-after-the-run-reads-flagged-text` covers a replace too.
 Unit only: use by schedules (e2e has no clock for the service), files of an earlier version, a full disk, crashes.
@@ -221,3 +222,6 @@ Unit only: use by schedules (e2e has no clock for the service), files of an earl
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-27 | ME-R106 | A | the build | wave 2 | The fact that already has the new text takes over the old one's pin, as ME-R104 says of a new one. |
+| 2026-12-27 | ME-R103 | A | the build | wave 2 | Facts found by meaning come before facts found by words: the two scores have no common scale. |
+| 2026-12-27 | Scenarios | A | the build | wave 2 | A world piece with a model record of its own, so counts another scenario reads stay right. |

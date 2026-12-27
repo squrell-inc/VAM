@@ -420,6 +420,8 @@ fn replace(
     rules.check_save(new.text, new.category, new.kind)?;
     if let Some(k) = key.filter(|_| finished) {
         if let Some(done) = store.idempotent_result(tenant, &scope.key(), k)? {
+            // The first call may have ended before it could answer. Now it is said (ME-R108).
+            store.confirm_earlier(tenant, &scope, old, None)?;
             return Ok(done);
         }
     }
@@ -440,7 +442,9 @@ fn replace(
         run: "",
     };
     let was_pinned = was.as_ref().is_some_and(|f| f.pinned);
-    // ME-R106: the new text is there already, so that fact stays, pinned only if the call says so.
+    let pin = new.pin.unwrap_or(was_pinned);
+    // ME-R106: the new text is there already, so that fact stays. It takes over the pin as a new
+    // one would.
     if let Some(kept) = store.find_live_by_text(tenant, &scope, new.text)? {
         if kept.id == old {
             return Ok(format!(
@@ -449,7 +453,7 @@ fn replace(
                 scope.kind()
             ));
         }
-        let pin = new.pin == Some(true) && !kept.pinned;
+        let pin = pin && !kept.pinned;
         if pin {
             check_pinned_cap(store, rules, tenant, &scope, u32::from(was_pinned))?;
         }
@@ -467,7 +471,6 @@ fn replace(
         // An earlier call removed it already, so there is one more fact now.
         check_cap(store, rules, tenant, &scope, new.kind)?;
     }
-    let pin = new.pin.unwrap_or(was_pinned);
     if pin {
         check_pinned_cap(store, rules, tenant, &scope, u32::from(was_pinned))?;
     }
@@ -557,6 +560,8 @@ fn by_id(
     if let Some(k) = key.filter(|_| !unfinished) {
         for scope in &reachable {
             if let Some(done) = store.idempotent_result(tenant, &scope.key(), k)? {
+                // The first call may have ended before it could answer. Now it is said (ME-R108).
+                store.confirm_earlier(tenant, scope, id, None)?;
                 return Ok(done);
             }
         }
@@ -972,7 +977,12 @@ mod tests {
         }
         // The other checks of a save hold too.
         let args = save_args("Lunch at noon", "gossip", "personal");
-        refused(&e, &me(), with(&args, json!({"replaces": own})), "memory_");
+        refused(
+            &e,
+            &me(),
+            with(&args, json!({"replaces": own})),
+            "memory_refused:",
+        );
     }
 
     #[test]
@@ -989,12 +999,14 @@ mod tests {
         let a = e.run(&me(), with(&new, json!({"replaces": kept}))).unwrap();
         assert_eq!(a, format!("Remembered {kept} (personal, already saved)"));
         assert_eq!(e.events(), n);
-        let args = with(&new, json!({"replaces": old, "pin": true}));
+        e.run(&me(), json!({"pin": old})).unwrap();
+        let args = with(&new, json!({"replaces": old}));
         let a = e.run_keyed(&me(), args.clone(), "k1").unwrap();
         assert_eq!(
             a,
             format!("Remembered {kept} (personal, already saved), replaced {old} (personal)")
         );
+        // The one that stays took over the pin.
         assert_eq!(e.store.count_live("acme", &mine()).unwrap(), (1, 1));
         assert_eq!(e.run_keyed(&me(), args, "k1").unwrap(), a);
     }

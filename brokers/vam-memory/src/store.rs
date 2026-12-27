@@ -1544,6 +1544,20 @@ mod tests {
             s.retire_unused("acme", &personal()).unwrap();
             let g = s.save_fact("acme", &new_fact("wombat jam", false)).unwrap();
             s.retire("acme", &g.id).unwrap();
+            // ME-R117: a save that is stopped, a replace, and a forget that names its message.
+            let me = crate::testkit::person("u1", "a1", "sp1");
+            let say = |args: serde_json::Value| {
+                let call = crate::testkit::call(&me, &args, "run1", "");
+                let rules = crate::rules::Rules::default();
+                crate::remember::remember(&s, &rules, &call).unwrap()
+            };
+            let fact = |text: &str| serde_json::json!({"text": text, "category": "preference", "scope": "personal"});
+            let old = say(fact("quokka jam"));
+            assert!(say(fact("wombat jam")).starts_with("memory_similar:"));
+            let mut args = fact("wombat jam");
+            args["replaces"] = old.split_whitespace().nth(1).unwrap().into();
+            let new = say(args);
+            say(serde_json::json!({"forget": new.split_whitespace().nth(1)}));
         });
         let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
         assert!(log.contains("memory event appended"), "nothing was logged");

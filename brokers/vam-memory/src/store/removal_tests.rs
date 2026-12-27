@@ -153,7 +153,8 @@ fn replace_is_one_transaction() {
     let old = save(&s, &me(), "Berth at Otterriver", "personal", "run1");
     let a = swap(&s, "Berth at Ibisfloor", &old, "run2").unwrap();
     let new = a.split_whitespace().nth(1).unwrap();
-    // The old fact's end and the new fact's start are neighbours, with one time.
+    // The old fact's end and the new fact's start are neighbours, with one time. That neither is
+    // there without the other: `a_failure_mid_replace_keeps_the_old_fact`.
     let events = s.events("acme").unwrap();
     let [.., end, start] = events.as_slice() else {
         panic!("{events:?}")
@@ -210,6 +211,44 @@ fn an_unfinished_replace_is_answered_when_it_is_asked_again() {
     assert!(files_with(d.path(), "Otterriver").is_empty());
     let err = swap(&s, "Berth at Ibisfloor", &old, "run3").unwrap_err();
     assert!(err.message.starts_with("memory_not_found:"), "{err:?}");
+}
+
+#[test]
+fn a_replace_that_was_answered_later_is_not_done_twice() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    for forget in [false, true] {
+        let old = save(&s, &me(), "Berth at Otterriver", "personal", "run1");
+        let args = match forget {
+            true => json!({ "forget": old }),
+            false => json!({"text": "Berth at Ibisfloor", "category": "preference",
+                "scope": "personal", "replaces": old}),
+        };
+        let key = if forget { "k2" } else { "k1" };
+        let ask = || remember(&s, &Rules::default(), &call(&me(), &args, "run2", key));
+        s.fail_rewrite.store(true, Ordering::SeqCst);
+        ask().unwrap_err();
+        s.fail_rewrite.store(false, Ordering::SeqCst);
+        assert!(ask().unwrap().contains(&old));
+        // It was said, so the id is gone like any other.
+        let err = swap(&s, "Berth at Egretcorner", &old, "run3").unwrap_err();
+        assert!(err.message.starts_with("memory_not_found:"), "{err:?}");
+        let err = self::forget(&s, &me(), &old, "run3").unwrap_err();
+        assert!(err.message.starts_with("memory_not_found:"), "{err:?}");
+    }
+}
+
+#[test]
+fn a_message_with_an_unfinished_forget_is_not_replaced() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    let message = say(&s, &me(), "My boat is the Heronlake", "run1").unwrap();
+    s.fail_rewrite.store(true, Ordering::SeqCst);
+    forget(&s, &me(), &message, "run2").unwrap_err();
+    s.fail_rewrite.store(false, Ordering::SeqCst);
+    let err = swap(&s, "Berth at Ibisfloor", &message, "run3").unwrap_err();
+    assert!(err.message.starts_with("memory_not_found:"), "{err:?}");
+    forget(&s, &me(), &message, "run4").unwrap();
 }
 
 #[test]

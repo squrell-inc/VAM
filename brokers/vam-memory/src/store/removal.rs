@@ -37,7 +37,8 @@ CREATE TABLE forgetting_runs (
 );
 CREATE TABLE unconfirmed (
     fact_id   TEXT PRIMARY KEY,
-    scope_key TEXT NOT NULL
+    scope_key TEXT NOT NULL,
+    message   INTEGER NOT NULL
 );
 CREATE TABLE upkeep (task TEXT PRIMARY KEY);
 INSERT INTO upkeep (task) SELECT 'earlier-file' WHERE EXISTS (SELECT 1 FROM events);
@@ -104,16 +105,15 @@ pub(super) fn remove_in_tx(
             },
         )?;
         first.get_or_insert(event_id);
+        tx.execute(
+            "INSERT OR REPLACE INTO unconfirmed (fact_id, scope_key, message) \
+             SELECT ?1, ?2, EXISTS (SELECT 1 FROM facts WHERE id = ?1 AND lobe = 'episode')",
+            params![g.fact_id, g.scope_key],
+        )?;
         delete_words(tx, "= ?1", params![g.fact_id])?;
     }
     if !going.is_empty() {
         add_task(tx, REWRITE)?;
-    }
-    for g in going {
-        tx.execute(
-            "INSERT OR REPLACE INTO unconfirmed (fact_id, scope_key) VALUES (?1, ?2)",
-            params![g.fact_id, g.scope_key],
-        )?;
     }
     Ok(first)
 }
@@ -459,7 +459,7 @@ impl Store {
         Ok(Some((id, answer)))
     }
 
-    /// Whether an earlier call removed the id and could not say so.
+    /// Whether an earlier call removed the fact and could not say so. Not for a message.
     pub fn is_unconfirmed(
         &self,
         tenant: &str,
@@ -518,7 +518,8 @@ impl Store {
 }
 
 fn is_unconfirmed(conn: &Connection, scope: &Scope, fact_id: &str) -> Result<bool, MemoryError> {
-    let sql = "SELECT EXISTS (SELECT 1 FROM unconfirmed WHERE fact_id = ?1 AND scope_key = ?2)";
+    let sql = "SELECT EXISTS (SELECT 1 FROM unconfirmed \
+               WHERE fact_id = ?1 AND scope_key = ?2 AND message = 0)";
     Ok(conn.query_row(sql, params![fact_id, scope.key()], |r| r.get(0))?)
 }
 

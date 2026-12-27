@@ -15,12 +15,13 @@ const MIN_SHARED: f32 = 0.5;
 /// "always ...", so these count as common too.
 const COMMON: &[&str] = &[
     "a", "about", "all", "also", "always", "am", "an", "and", "any", "are", "as", "at", "be",
-    "been", "but", "by", "can", "do", "does", "for", "from", "get", "gets", "go", "goes", "had",
-    "has", "have", "he", "her", "him", "his", "i", "if", "in", "into", "is", "it", "its", "like",
-    "likes", "me", "must", "my", "need", "needs", "never", "no", "not", "of", "on", "or", "our",
-    "please", "prefer", "prefers", "she", "should", "so", "than", "that", "the", "their", "them",
-    "then", "there", "they", "this", "to", "us", "use", "user", "uses", "want", "wants", "was",
-    "we", "were", "when", "which", "who", "will", "with", "would", "you", "your",
+    "been", "but", "cant", "didnt", "doesnt", "dont", "hasnt", "havent", "im", "isnt", "ive",
+    "shouldnt", "wont", "by", "can", "do", "does", "for", "from", "get", "gets", "go", "goes",
+    "had", "has", "have", "he", "her", "him", "his", "i", "if", "in", "into", "is", "it", "its",
+    "like", "likes", "me", "must", "my", "need", "needs", "never", "no", "not", "of", "on", "or",
+    "our", "please", "prefer", "prefers", "she", "should", "so", "than", "that", "the", "their",
+    "them", "then", "there", "they", "this", "to", "us", "use", "user", "uses", "want", "wants",
+    "was", "we", "were", "when", "which", "who", "will", "with", "would", "you", "your",
 ];
 
 /// A live fact of the scope, with its vector when the configured model made one.
@@ -31,7 +32,8 @@ pub struct Candidate {
     pub vector: Option<Vec<f32>>,
 }
 
-/// The candidates similar to `text`, closest first, at most [`MAX_NAMED`]. `vector` is the text's
+/// The candidates similar to `text`, closest first, at most [`MAX_NAMED`]. The two ways to compare
+/// have no common scale, so what was found by meaning comes before what was found by words. `vector` is the text's
 /// own when the model answered. A candidate without a vector is judged by its words.
 pub fn closest(
     text: &str,
@@ -39,26 +41,33 @@ pub fn closest(
     candidates: Vec<Candidate>,
 ) -> Vec<(String, String)> {
     let words = content_words(text);
-    let mut close: Vec<(f32, Candidate)> = candidates
+    let mut close: Vec<(bool, f32, Candidate)> = candidates
         .into_iter()
         .filter_map(|c| {
-            let (score, least) = match (vector, c.vector.as_deref()) {
-                (Some(a), Some(b)) => (dot(a, b), MIN_COSINE),
-                _ => (shared(&words, &content_words(&c.text)), MIN_SHARED),
+            let (by_meaning, score, least) = match (vector, c.vector.as_deref()) {
+                (Some(a), Some(b)) => (true, dot(a, b), MIN_COSINE),
+                _ => (false, shared(&words, &content_words(&c.text)), MIN_SHARED),
             };
-            (score >= least).then_some((score, c))
+            (score >= least).then_some((by_meaning, score, c))
         })
         .collect();
-    close.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.id.cmp(&a.1.id)));
+    close.sort_by(|a, b| {
+        (b.0.cmp(&a.0))
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| b.2.id.cmp(&a.2.id))
+    });
     close.truncate(MAX_NAMED);
-    close.into_iter().map(|(_, c)| (c.id, c.text)).collect()
+    close.into_iter().map(|(_, _, c)| (c.id, c.text)).collect()
 }
 
 fn content_words(text: &str) -> HashSet<String> {
+    // An apostrophe is part of its word, so `don't` is one word and `Arun's` is `arun`.
     text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty() && !COMMON.contains(w))
-        .map(str::to_string)
+        .replace('\u{2019}', "'")
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .map(|w| w.trim_matches('\''))
+        .map(|w| w.strip_suffix("'s").unwrap_or(w).replace('\'', ""))
+        .filter(|w| !w.is_empty() && !COMMON.contains(&w.as_str()))
         .collect()
 }
 
@@ -111,6 +120,7 @@ mod tests {
             ("The standup is at nine", "Standup: ten o'clock"),
             ("Lives in Pune", "The user lives in Berlin now"),
             ("Is a vegetarian", "NOT a vegetarian!"),
+            ("Arun's reports", "Reports for Arun"),
             ("Trinkt Kaffee", "Kaffee mit Milch"),
         ] {
             assert!(by_words(a, b), "{a} / {b}");
@@ -120,6 +130,8 @@ mod tests {
             ("Always reply in German", "Always use tables"),
             ("Reports go to Arun", "Invoices go to finance"),
             ("I drive a car", "My vehicle, an automobile"),
+            ("Don't call on Friday", "Don't email Bob"),
+            ("Arun's desk is upstairs", "Meera\u{2019}s car is red"),
             // Only common words: nothing to compare.
             ("I am who I am", "I am who I am not"),
         ] {
@@ -144,7 +156,7 @@ mod tests {
             ],
         );
         let ids: Vec<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
-        assert_eq!(ids, ["f_words", "f_nearest", "f_near"]);
+        assert_eq!(ids, ["f_nearest", "f_near", "f_words"]);
     }
 
     #[test]
