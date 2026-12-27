@@ -104,3 +104,14 @@ Proves: listing test.
 One pull request per repo into its lane, no CI. Blocks and the runtime come first, then the app, then Today.
 It waits for AL2, which changes the same Blocks files. It goes out with rc.11.
 Not tested before the release: a real model, the Mac app, a phone.
+
+## Spec changes
+
+| date | requirement | class | approved by | PR | note |
+|---|---|---|---|---|---|
+| 2026-12-27 | TD-R50 | A | | this wave | `Ask` also fits in the `actions` of a page, card, screen, section or table, as `Button` does |
+| 2026-12-27 | TD-R51, R59 | A | | this wave | Lengths count UTF-16 units, as JavaScript does. A text of only spaces counts as empty. The marks that turn the direction of text count as control characters, so a box can't show other words than it sends |
+| 2026-12-27 | TD-R50 to R52 | A | | this wave | The unit tests are in `blocks/tests/ask.rs` and in `vam-page` |
+| 2026-12-27 | TD-R53 | A | | this wave | jsdom can't make a real press, so the press and its limit are proven in Chromium, in the scenario of R54. The runtime test proves that the page's code sends nothing |
+| 2026-12-27 | TD-R55 | A | | this wave | The narrow screen is proven in the same scenario, in Chromium |
+| 2026-12-27 | TD-R56 | A | | this wave | It asks for any chat on screen that the new one replaces, and for files too. It does not ask when the box already holds the same text |
