@@ -1158,7 +1158,7 @@ const SAME: &str = "\
     node_marketplace_installs node_marketplace_tags node_marketplaces node_notify_settings \
     node_operator_settings node_restores node_sharing_settings node_theme node_theme_fonts node_voice \
     notification_deliveries notification_migrations notification_prefs notifications paused_marks \
-    playbooks policies receipt_effects_marker requests run_checkpoint_grants run_checkpoints \
+    playbooks policies prepared_threads receipt_effects_marker requests run_checkpoint_grants run_checkpoints \
     run_context_urls run_decisions run_hook_context run_images run_inbox run_isolation \
     run_metering run_models run_plans run_playbook run_playbook_steps run_receipts run_requests \
     run_reservations run_resume run_routes run_sources run_stop_marks run_suspend \

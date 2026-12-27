@@ -50,8 +50,18 @@ const RUNS_OF_CHAT: &str = concat!(
     spec_thread!(),
     " = ?2 AND session_id IS NOT NULL ORDER BY rowid"
 );
+/// Whether any run names the thread, also one that still waits to start or that failed. A
+/// waiting message that was cancelled before it started doesn't count. A prepared thread with
+/// such a run was answered (TM-R503).
+pub(crate) const CHAT_WAS_ANSWERED: &str = concat!(
+    "SELECT EXISTS(SELECT 1 FROM runs WHERE ",
+    spec_space!(),
+    " = ?1 AND ",
+    spec_thread!(),
+    " = ?2 AND NOT (state = 'CANCELLED' AND session_id IS NULL))"
+);
 /// Whether a spec that cannot be read names the thread.
-const UNREADABLE_SPEC_OF_THREAD: &str = concat!(
+pub(crate) const UNREADABLE_SPEC_OF_THREAD: &str = concat!(
     "SELECT EXISTS(SELECT 1 FROM runs WHERE ",
     spec_unreadable!(),
     " AND instr(spec_json, ?1) > 0)"
@@ -59,7 +69,7 @@ const UNREADABLE_SPEC_OF_THREAD: &str = concat!(
 
 /// A safety cap on the chain of continued threads; a long-lived chat gains one per upgrade. A
 /// repeated thread ends the walk before it.
-const MAX_CHAT_CHAIN: usize = 64;
+pub(crate) const MAX_CHAT_CHAIN: usize = 64;
 
 /// Why the words may not be the owner's. The order is the order of precedence, and
 /// [`Unchecked`] stands between `Others` and the causes above it.

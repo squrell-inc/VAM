@@ -170,6 +170,8 @@ pub enum OriginKind {
     Request,
     /// A background job's thread in its hidden copy Space (BG-R7).
     Background,
+    /// A thread an agent opened with `open_thread`, waiting for the person (TM-R502).
+    Prepared,
 }
 
 impl OriginKind {
@@ -180,6 +182,7 @@ impl OriginKind {
             OriginKind::Schedule => "schedule",
             OriginKind::Request => "request",
             OriginKind::Background => "background",
+            OriginKind::Prepared => "prepared",
         }
     }
 
@@ -191,6 +194,7 @@ impl OriginKind {
             "schedule" => Ok(OriginKind::Schedule),
             "request" => Ok(OriginKind::Request),
             "background" => Ok(OriginKind::Background),
+            "prepared" => Ok(OriginKind::Prepared),
             other => Err(OrchestratorError::InvalidContract(format!(
                 "unknown thread origin kind: {other}"
             ))),
@@ -1036,6 +1040,41 @@ pub(crate) fn create_background_thread_in(
     get_thread_in(conn, owner, space_id, &thread_id)
 }
 
+/// A new thread that holds an agent's question and waits for the person, on a connection the
+/// caller holds: `created_via = 'run'` and `origin_kind = prepared` with the opening Space,
+/// thread and run (TM-R502). It never becomes the Space's default thread.
+pub(crate) fn create_prepared_thread_in(
+    conn: &Connection,
+    owner: &str,
+    space_id: &str,
+    label: &str,
+    from_thread_id: &str,
+    from_run_id: &str,
+) -> Result<ThreadRow, OrchestratorError> {
+    get_space_in(conn, owner, space_id)?;
+    let thread_id = mint_id(THREAD_PREFIX);
+    let t = now();
+    conn.execute(
+        "INSERT INTO threads (space_id, thread_id, label, state, created_via, created_at, \
+         origin_kind, origin_space_id, origin_thread_id, origin_run_id) \
+         VALUES (?1, ?2, ?3, 'live', 'run', ?4, ?5, ?1, ?6, ?7)",
+        params![
+            space_id,
+            thread_id,
+            label,
+            t,
+            OriginKind::Prepared.as_str(),
+            from_thread_id,
+            from_run_id,
+        ],
+    )?;
+    conn.execute(
+        "UPDATE spaces SET last_active_at = ?2 WHERE space_id = ?1",
+        params![space_id, t],
+    )?;
+    get_thread_in(conn, owner, space_id, &thread_id)
+}
+
 /// The hidden copy Space of a background job (BG-R6), on a connection the caller holds: not a
 /// default Space, the main Space's owner, agent and pinned version, `hidden_for_job` set.
 pub(crate) fn create_hidden_space_in(
@@ -1647,7 +1686,7 @@ mod tests {
 
     #[test]
     fn origin_kind_checked_in_the_store_path() {
-        for ok in ["person", "sub_agent", "schedule"] {
+        for ok in ["person", "sub_agent", "schedule", "prepared"] {
             assert_eq!(OriginKind::parse_strict(ok).unwrap().as_str(), ok);
         }
         assert_eq!(

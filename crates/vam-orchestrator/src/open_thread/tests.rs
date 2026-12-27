@@ -1,4 +1,4 @@
-use serde_json::json;
+use serde_json::{json, Value};
 use vam_spec::v1::tool_intent_response::Disposition;
 use vam_spec::v1::{PermissionDecision, ToolDefault};
 
@@ -51,6 +51,46 @@ fn offered(store: &SqliteWorkflowStore) -> bool {
     let mut tools = Vec::new();
     crate::session::gate_open_thread(&mut tools, store, SESSION);
     tools.iter().any(|tool| tool.tool_name == TOOL)
+}
+
+// The texts of the spec, written out so that a change of one shows here.
+const NOT_ALLOWED_TEXT: &str = "open_thread_not_allowed: only a run your person or their \
+                                schedule started, or the report of a hand-off, can open a thread";
+const LIMIT_TEXT: &str =
+    "open_thread_limit: this chat opened 5 threads in 12 hours. Ask the rest here";
+const NOT_SAVED_TEXT: &str = "open_thread: VAM could not save this. No thread was opened";
+
+fn ask(title: &str, message: &str, key: &str) -> Value {
+    json!({ "title": title, "message": message, "key": key })
+}
+
+fn call(w: &World, args: Value) -> Result<Value, String> {
+    call_at(w, args, crate::spaces::now())
+}
+
+fn call_at(w: &World, args: Value, now: i64) -> Result<Value, String> {
+    let args = vam_spec::harness::json_to_struct(&args).unwrap();
+    run_at(&w.fx.store, SESSION, &args, now).map(|text| serde_json::from_str(&text).unwrap())
+}
+
+/// Opens a thread for `key` and gives its id.
+fn open(w: &World, key: &str) -> String {
+    let answer = call(w, ask("Units", "How many?", key)).unwrap();
+    assert_eq!(answer["opened"], true, "{key}");
+    answer["threadId"].as_str().unwrap().to_string()
+}
+
+fn count(w: &World, sql: &str) -> i64 {
+    let conn = w.fx.store.connection.lock().unwrap();
+    conn.query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+fn records(w: &World) -> i64 {
+    count(w, "SELECT COUNT(*) FROM prepared_threads")
+}
+
+fn threads(w: &World) -> i64 {
+    count(w, "SELECT COUNT(*) FROM threads")
 }
 
 // ---- who may open one ------------------------------------------------------------------------
@@ -137,9 +177,8 @@ fn a_skill_tool_named_open_thread_is_refused() {
     }
 }
 
-/// Records another run of the session, as a start records it.
-fn another_run(w: &World, run: &str, source: Option<&str>) {
-    let mut spec = json!({ "spaceId": w.space, "threadId": w.thread });
+/// The spec of the first run, moved to another chat.
+fn spec_of(w: &World, space: &str, thread: &str) -> String {
     let stored: String = {
         let conn = w.fx.store.connection.lock().unwrap();
         conn.query_row(
@@ -149,17 +188,27 @@ fn another_run(w: &World, run: &str, source: Option<&str>) {
         )
         .unwrap()
     };
-    let mut stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
-    stored
-        .as_object_mut()
-        .unwrap()
-        .append(spec.as_object_mut().unwrap());
-    let stored = stored.to_string();
+    let mut spec: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    spec["spaceId"] = json!(space);
+    spec["threadId"] = json!(thread);
+    spec.to_string()
+}
+
+/// Records a run of `ada` in a chat, as a start records it.
+fn run_in(
+    w: &World,
+    run: &str,
+    space: &str,
+    thread: &str,
+    session: Option<&str>,
+    source: Option<&str>,
+) {
+    let spec = spec_of(w, space, thread);
     w.fx.store
         .persist_run_spec_with_origin(
             run,
-            &stored,
-            Some(SESSION),
+            &spec,
+            session,
             AGENT,
             None,
             "User::\"ada\"",
@@ -225,7 +274,7 @@ fn kinds_of_run() -> Vec<(&'static str, bool, MakeKind)> {
             false,
             does(|w| {
                 let run = format!("{}c1", crate::outside_action_confirm::SYSTEM_RUN_PREFIX);
-                another_run(w, &run, None);
+                run_in(w, &run, &w.space, &w.thread, Some(SESSION), None);
             }),
         ),
         (
@@ -309,5 +358,359 @@ fn each_kind_of_run_may_or_may_not_open_a_thread() {
         let w = world();
         make(&w);
         assert_eq!(offered(&w.fx.store), may, "{kind}");
+        let called = call(&w, ask("Units", "How many?", "k"));
+        if may {
+            assert_eq!(called.expect(kind)["opened"], true, "{kind}");
+        } else {
+            assert_eq!(called.unwrap_err(), NOT_ALLOWED_TEXT, "{kind}");
+            assert_eq!(records(&w), 0, "{kind}");
+        }
     }
+}
+
+// ---- opening ---------------------------------------------------------------------------------
+
+/// Moves what was opened out of the 12 hours, for a test that is about something else.
+fn forget_the_limit(w: &World) {
+    sql(&w.fx, "UPDATE prepared_threads SET created_at = 0");
+}
+
+#[test]
+fn a_thread_without_its_question_is_not_saved() {
+    let w = world();
+    let before = threads(&w);
+    sql(
+        &w.fx,
+        "CREATE TRIGGER no_questions BEFORE INSERT ON prepared_threads \
+         BEGIN SELECT RAISE(ABORT, 'no'); END",
+    );
+    let refused = call(&w, ask("Units", "How many?", "k")).unwrap_err();
+    assert_eq!(refused, NOT_SAVED_TEXT);
+    assert_eq!((threads(&w), records(&w)), (before, 0));
+
+    sql(&w.fx, "DROP TRIGGER no_questions");
+    let runs = count(&w, "SELECT COUNT(*) FROM runs");
+    let thread = open(&w, "k");
+    assert_eq!((threads(&w), records(&w)), (before + 1, 1));
+    // No run, nothing queued, no notification, and the Space keeps its default thread.
+    assert_eq!(count(&w, "SELECT COUNT(*) FROM runs"), runs);
+    assert_eq!(count(&w, "SELECT COUNT(*) FROM run_inbox"), 0);
+    assert_eq!(count(&w, "SELECT COUNT(*) FROM notifications"), 0);
+    let default = w.fx.store.get_space("ada", &w.space).unwrap();
+    assert_ne!(default.default_thread_id.as_deref(), Some(thread.as_str()));
+    let row = w.fx.store.get_thread("ada", &w.space, &thread).unwrap();
+    assert_eq!(row.label, "Units");
+    assert_eq!(row.origin_kind.as_deref(), Some("prepared"));
+    assert_eq!(row.origin_space_id.as_deref(), Some(w.space.as_str()));
+    assert_eq!(row.origin_thread_id.as_deref(), Some(w.thread.as_str()));
+    assert_eq!(row.origin_run_id.as_deref(), Some(w.fx.run.as_str()));
+}
+
+#[test]
+fn one_unanswered_thread_for_each_key() {
+    let w = world();
+    let first = open(&w, "chat-1");
+    let again = call(&w, ask("Another title", "Another question.", "chat-1")).unwrap();
+    assert_eq!(again, json!({ "threadId": first, "opened": false }));
+    assert_eq!(
+        count(
+            &w,
+            "SELECT COUNT(*) FROM prepared_threads WHERE message = 'How many?'"
+        ),
+        1
+    );
+    // The key is compared exactly.
+    assert_ne!(open(&w, "Chat-1"), first);
+
+    // Two calls at once, and more, give one thread.
+    let barrier = std::sync::Barrier::new(8);
+    let answers: Vec<Value> = std::thread::scope(|scope| {
+        let calls: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    call(&w, ask("Units", "How many?", "at-once")).unwrap()
+                })
+            })
+            .collect();
+        calls.into_iter().map(|c| c.join().unwrap()).collect()
+    });
+    assert_eq!(answers.iter().filter(|a| a["opened"] == true).count(), 1);
+    assert!(answers
+        .iter()
+        .all(|a| a["threadId"] == answers[0]["threadId"]));
+
+    // Another workspace has its own keys.
+    let made =
+        w.fx.store
+            .create_space("ada", Some(AGENT), "Else", "api", None);
+    let space = made.unwrap().space_id;
+    let made = w.fx.store.create_thread("ada", &space, "Chat", "api");
+    let thread = made.unwrap().thread_id;
+    run_in(&w, "run-else", &space, &thread, Some(SESSION), None);
+    assert_ne!(open(&w, "chat-1"), first);
+    sql(
+        &w.fx,
+        "UPDATE runs SET session_id = NULL WHERE run_id = 'run-else'",
+    );
+    assert_eq!(
+        call(&w, ask("Units", "How many?", "chat-1")).unwrap()["threadId"],
+        first.as_str()
+    );
+
+    // What counts as answered: any run in the thread, but not one cancelled while it waited.
+    for (n, (state, session, answered)) in [
+        ("PENDING", None, true),
+        ("RUNNING", Some("sess-answer"), true),
+        ("FAILED", Some("sess-answer"), true),
+        ("FAILED", None, true),
+        ("CANCELLED", Some("sess-answer"), true),
+        ("CANCELLED", None, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = format!("answer-{n}");
+        forget_the_limit(&w);
+        let asked = open(&w, &key);
+        let run = format!("run-answer-{n}");
+        let session = session.map(|s| format!("{s}-{n}"));
+        run_in(&w, &run, &w.space, &asked, session.as_deref(), None);
+        sql(
+            &w.fx,
+            &format!("UPDATE runs SET state = '{state}' WHERE run_id = '{run}'"),
+        );
+        forget_the_limit(&w);
+        let next = call(&w, ask("Units", "How many?", &key)).unwrap();
+        assert_eq!(next["opened"], answered, "{state} {session:?}");
+        assert_eq!(next["threadId"] != asked.as_str(), answered, "{state}");
+    }
+
+    // A stored run that may name the thread can't be read: the key can't be judged.
+    forget_the_limit(&w);
+    let asked = open(&w, "unreadable");
+    run_in(&w, "run-broken", &w.space, &asked, None, None);
+    sql(
+        &w.fx,
+        &format!("UPDATE runs SET spec_json = '{{{asked}' WHERE run_id = 'run-broken'"),
+    );
+    assert_eq!(
+        call(&w, ask("Units", "How many?", "unreadable")).unwrap_err(),
+        NOT_SAVED_TEXT
+    );
+}
+
+#[test]
+fn five_threads_in_twelve_hours() {
+    const HOURS_12: i64 = 43_200;
+    let w = world();
+    let start = 1_800_000_000;
+    let at = |key: &str, now: i64| call_at(&w, ask("Units", "How many?", key), now);
+    let first = at("job-0", start).unwrap()["threadId"].clone();
+    for n in 1..4 {
+        assert_eq!(at(&format!("job-{n}"), start).unwrap()["opened"], true);
+    }
+
+    // Two at once for the last place: one gets it.
+    let barrier = std::sync::Barrier::new(8);
+    let answers: Vec<Result<Value, String>> = std::thread::scope(|scope| {
+        let calls: Vec<_> = (0..8)
+            .map(|n| {
+                let (barrier, at) = (&barrier, &at);
+                scope.spawn(move || {
+                    barrier.wait();
+                    at(&format!("race-{n}"), start)
+                })
+            })
+            .collect();
+        calls.into_iter().map(|c| c.join().unwrap()).collect()
+    });
+    assert_eq!(answers.iter().filter(|a| a.is_ok()).count(), 1);
+    assert!(answers
+        .iter()
+        .filter_map(|a| a.as_ref().err())
+        .all(|text| text == LIMIT_TEXT));
+    assert_eq!(records(&w), 5);
+
+    // A key that is there still gives its thread.
+    assert_eq!(
+        at("job-0", start).unwrap(),
+        json!({ "threadId": first, "opened": false })
+    );
+    // An answered one still counts.
+    let asked = first.as_str().unwrap().to_string();
+    run_in(&w, "run-answer", &w.space, &asked, None, None);
+    assert_eq!(at("job-0", start).unwrap_err(), LIMIT_TEXT);
+    // At the edge of the 12 hours.
+    assert_eq!(at("late", start + HOURS_12 - 1).unwrap_err(), LIMIT_TEXT);
+
+    // After upgrades the chat is still the same chat.
+    let mut thread = w.thread.clone();
+    for n in 0..2 {
+        let next = w.fx.store.continue_thread_fresh("ada", &w.space, &thread);
+        thread = next.unwrap().thread_id;
+        let run = format!("run-upgraded-{n}");
+        run_in(&w, &run, &w.space, &thread, Some(SESSION), None);
+        assert_eq!(at("upgraded", start).unwrap_err(), LIMIT_TEXT);
+    }
+    // Another chat has its own count.
+    let made = w.fx.store.create_thread("ada", &w.space, "Other", "api");
+    let other = made.unwrap().thread_id;
+    run_in(&w, "run-other", &w.space, &other, Some(SESSION), None);
+    assert_eq!(at("other", start).unwrap()["opened"], true);
+
+    // 12 hours later the first five no longer count.
+    run_in(&w, "run-back", &w.space, &w.thread, Some(SESSION), None);
+    assert_eq!(at("late", start + HOURS_12).unwrap()["opened"], true);
+}
+
+#[test]
+fn each_refusal_has_its_text() {
+    let w = world();
+    let good = || ask("Units", "How many?", "k");
+    let with = |field: &str, value: Value| {
+        let mut args = good();
+        args[field] = value;
+        args
+    };
+    let without = |field: &str| {
+        let mut args = good();
+        args.as_object_mut().unwrap().remove(field);
+        args
+    };
+    // Each letter takes two bytes.
+    let letters = |n: usize| "\u{e9}".repeat(n);
+    let rows = [
+        (without("title"), "open_thread: title: missing"),
+        (without("message"), "open_thread: message: missing"),
+        (without("key"), "open_thread: key: missing"),
+        (with("key", Value::Null), "open_thread: key: missing"),
+        (
+            with("title", json!("  ")),
+            "open_thread: title: must not be empty",
+        ),
+        (
+            with("message", json!("")),
+            "open_thread: message: must not be empty",
+        ),
+        (
+            with("message", json!(" \n ")),
+            "open_thread: message: must not be empty",
+        ),
+        (
+            with("key", json!("")),
+            "open_thread: key: must not be empty",
+        ),
+        (
+            with("title", json!(7)),
+            "open_thread: title: must be a text",
+        ),
+        (
+            with("message", json!(["a"])),
+            "open_thread: message: must be a text",
+        ),
+        (with("key", json!(true)), "open_thread: key: must be a text"),
+        (
+            with("title", json!("a\nb")),
+            "open_thread: title: must be one line",
+        ),
+        (
+            with("title", json!("a\u{2028}b")),
+            "open_thread: title: must be one line",
+        ),
+        (
+            with("agentUrn", json!("urn:x")),
+            "open_thread: agentUrn: unknown field",
+        ),
+        (
+            with("title", json!(letters(81))),
+            "open_thread_too_long: title: at most 80 characters",
+        ),
+        (
+            with("message", json!(format!("{}a", letters(2048)))),
+            "open_thread_too_long: message: at most 4096 bytes",
+        ),
+        (
+            with("key", json!(letters(201))),
+            "open_thread_too_long: key: at most 200 characters",
+        ),
+    ];
+    for (args, text) in &rows {
+        assert_eq!(call(&w, args.clone()).unwrap_err(), *text, "{args}");
+    }
+    assert_eq!(records(&w), 0);
+
+    // Text at each limit is taken whole, with only the title's outer spaces cut.
+    let (title, message, key) = (letters(80), letters(2048), letters(200));
+    let args = ask(&format!("  {title} "), &message, &key);
+    let thread = call(&w, args).unwrap()["threadId"].clone();
+    let thread = thread.as_str().unwrap();
+    let row = w.fx.store.get_thread("ada", &w.space, thread).unwrap();
+    assert_eq!(row.label, title);
+    let stored: (String, String) = {
+        let conn = w.fx.store.connection.lock().unwrap();
+        conn.query_row(
+            "SELECT message, key FROM prepared_threads WHERE thread_id = ?1",
+            [thread],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(stored, (message, key.clone()));
+
+    // The shape is judged before the key and the limit, and the key before the limit.
+    for n in 0..4 {
+        open(&w, &format!("job-{n}"));
+    }
+    assert_eq!(
+        call(&w, ask("Units", "How many?", "six")).unwrap_err(),
+        LIMIT_TEXT
+    );
+    assert_eq!(
+        call(&w, ask("Units", "How many?", &key)).unwrap()["opened"],
+        false
+    );
+    assert_eq!(
+        call(&w, ask("Units", "", &key)).unwrap_err(),
+        "open_thread: message: must not be empty"
+    );
+
+    let plain = world_with(Perms::Rules(ToolDefault::Allow, vec![]));
+    assert_eq!(call(&plain, good()).unwrap_err(), NOT_ALLOWED_TEXT);
+    sql(
+        &w.fx,
+        "CREATE TRIGGER no_threads BEFORE INSERT ON threads BEGIN SELECT RAISE(ABORT, 'no'); END",
+    );
+    sql(&w.fx, "DELETE FROM prepared_threads");
+    assert_eq!(call(&w, good()).unwrap_err(), NOT_SAVED_TEXT);
+}
+
+// ---- removing --------------------------------------------------------------------------------
+
+#[test]
+fn an_erased_workspace_keeps_no_questions() {
+    let w = world();
+    open(&w, "k1");
+    open(&w, "k2");
+    let made =
+        w.fx.store
+            .create_space("ada", Some(AGENT), "Kept", "api", None);
+    let space = made.unwrap().space_id;
+    let made = w.fx.store.create_thread("ada", &space, "Chat", "api");
+    let thread = made.unwrap().thread_id;
+    run_in(&w, "run-kept", &space, &thread, Some(SESSION), None);
+    open(&w, "k3");
+
+    {
+        let conn = w.fx.store.connection.lock().unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        crate::app_retention::erase_space_rows(&tx, &w.space).unwrap();
+        tx.commit().unwrap();
+    }
+
+    assert_eq!(records(&w), 1);
+    assert_eq!(
+        count(&w, "SELECT COUNT(*) FROM prepared_threads WHERE key = 'k3'"),
+        1
+    );
 }
