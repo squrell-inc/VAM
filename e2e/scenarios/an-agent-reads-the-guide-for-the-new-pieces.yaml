@@ -2,12 +2,12 @@
 id: an-agent-reads-the-guide-for-the-new-pieces
 title: An agent reads the guide for the new pieces and the recipes
 description: >
-  An agent loads the pages skill, which tells it to read pieces.md and recipes.md before it writes an app. It reads both where the skill says. The first has the menu, the icons and an example, the second three pages to start from.
+  An agent loads the pages skill, which tells it to read pieces.md and recipes.md before it writes an app. It reads both from the folder of the skill. The first has the menu, the icons and an example, the second three pages to start from.
 tags: [chat, apps]
 needs: process
 given:
   - org-admin
-  - agent-that-publishes-pages-with-skills
+  - agent-that-publishes-pages-with-skills-and-shell
 when:
   - chat: "e2e-step:load Make an app for our projects"
   - expect: { run: succeeded }
@@ -31,16 +31,16 @@ guards:
   - vam:crates/vam-orchestrator/skills/vam-pages/SKILLS.head.md
   - vam:crates/vam-orchestrator/skills/vam-pages/pieces.md
   - vam:crates/vam-orchestrator/skills/vam-pages/recipes.md
+# A guest of this lane is a process, so its skills folder is not at /mnt/drive9/skills but beside the workspace.
 mock:
   - when: { step: load, stepStart: true }
     reply: { toolCall: { name: load_skill, args: { skill: vam-pages } } }
   - when: { step: read-recipes, stepStart: true }
-    reply: { toolCall: { name: read_file, args: { path: /mnt/drive9/skills/vam-pages/recipes.md } } }
+    reply: { toolCall: { name: run, args: { command: "cat ../skills/vam-pages/recipes.md" } } }
   - when: { step: read-pieces, stepStart: true }
-    reply: { toolCall: { name: read_file, args: { path: /mnt/drive9/skills/vam-pages/pieces.md } } }
+    reply: { toolCall: { name: run, args: { command: "cat ../skills/vam-pages/pieces.md" } } }
   - when: { toolName: load_skill }
     reply: { text: Loaded. }
-  - when: { toolName: read_file }
+  - when: { toolName: run }
     reply: { text: Read. }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
