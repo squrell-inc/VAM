@@ -47,7 +47,7 @@
   --b-tint: 12%;
   --b-rim: 26%;
   --b-deep: 80%;
-  --b-hover: color-mix(in srgb, var(--b-ink) 5%, transparent);
+  --b-hover: color-mix(in srgb, var(--b-ink) 4%, transparent);
   --b-dim: color-mix(in srgb, var(--b-ink) 38%, transparent);
   --b-ring: color-mix(in srgb, var(--b-brand) 45%, transparent);
   --b-motion: var(--vam-motion, 1);
@@ -127,9 +127,9 @@ summary.vam-b-section-title { cursor: pointer; }
 .vam-b-text { margin: 0; color: var(--b-tone); }
 .vam-b-size-small { font-size: 0.8125rem; }
 .vam-b-size-large { font-size: 1.25rem; }
-.vam-b-stat { display: grid; gap: 4px; align-content: start; justify-items: start; }
+.vam-b-stat { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; align-content: start; justify-items: start; }
 .vam-b-stat-label { color: var(--b-soft); font-size: 0.8125rem; font-weight: 600; }
-.vam-b-stat-value { color: var(--b-tone); font-size: 1.75rem; font-weight: 700; line-height: 1.2; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.vam-b-stat-value { max-width: 100%; overflow-wrap: anywhere; color: var(--b-tone); font-size: 1.75rem; font-weight: 700; line-height: 1.2; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 .vam-b-delta, .vam-b-badge, .vam-b-count { padding: 1px 8px; border-radius: var(--b-pill); background: color-mix(in srgb, var(--b-tone) var(--b-tint), transparent); color: color-mix(in srgb, var(--b-tone) var(--b-deep), var(--b-ink)); font-size: 0.75rem; font-weight: 600; }
 .vam-b-delta { --b-tone: var(--b-soft); }
 .vam-b-count { --b-tone: var(--b-brand); margin-left: 4px; }
@@ -268,6 +268,8 @@ summary.vam-b-section-title { cursor: pointer; }
   .vam-b-list.vam-b-lgrid { grid-template-columns: minmax(0, 1fr); }
   .vam-b-grid { grid-template-columns: minmax(0, 1fr); }
   .vam-b-grid.vam-b-allstat { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* Two side by side on a phone: a sum of money still fits on its line. */
+  .vam-b-allstat .vam-b-stat-value { font-size: 1.375rem; }
   .vam-b-grid > * { grid-column: auto; }
   .vam-b-scroll table { width: max-content; min-width: 100%; }
   .vam-b-scroll th, .vam-b-scroll td { white-space: nowrap; }
@@ -291,7 +293,7 @@ summary.vam-b-section-title { cursor: pointer; }
   .vam-b-card, .vam-b-card-body { gap: 6px; }
   .vam-b-acts, .vam-b-empty svg { display: none; }
   .vam-b-trend { height: 20px; }
-  .vam-b-stat-value { font-size: 1.375rem; overflow-wrap: anywhere; }
+  .vam-b-stat-value { font-size: 1.375rem; }
   .vam-b-stat-label, .vam-b-label { font-size: 0.75rem; }
   .vam-b-item, .vam-b-scroll th, .vam-b-scroll td { padding: 4px; }
   .vam-b-item { padding-left: 0; padding-right: 0; }
