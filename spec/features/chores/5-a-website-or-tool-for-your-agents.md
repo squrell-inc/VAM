@@ -4,7 +4,7 @@ code: CH (CH4 uses CH-R400 to CH-R499)
 lane: feat/chores
 phase: CH4 (size S to M)
 title: A website or a tool for your agents
-status: approved
+status: verified
 approved_by: the coordinator, under Roshan's overnight instruction of 2026-12-26 19:16Z and 19:20Z, with a rule that someone wrote never undone from the chat (CH-R412), a general "asks first" that a card may turn off (CH-R420), and agents named by name among the person's own (CH-R401). Roshan has not read it yet.
 approved_at: 2026-12-26T23:09:33Z
 open_for_roshan:
@@ -160,17 +160,17 @@ Proves: `a-website-allowed-for-an-agent-works-after-its-release`; unit `an_allow
 ### In Squrell App
 
 **CH-R440** WHEN a chore card has `form: none` and changes a website or a tool THE SYSTEM SHALL draw it as in CH-R201, with the website or the tool's full name in large type, and offer **Approve** and **Refuse**. CH-R215 and CH-R216 SHALL be only for a secret: this card never says that an admin must finish it, and a 409 shows its reason, never a key form. CH-R202, R204 (refusals), R230 and R231 hold.
-Proves: `a-website-for-an-agent-is-approved-on-the-card`; unit (app) `only a secret goes to an admin`. Status: pending
+Proves: `a-website-for-an-agent-is-approved-on-the-card`; unit (app) `only a secret goes to an admin`. Status: met
 
 **CH-R441** WHEN VAM accepts the yes THE SYSTEM SHALL read the row with the card's id in `GET /v1/change-requests?scope=mine&state=all`. If its state is `approved`, it SHALL say "Saved in the agent's draft. It works after the agent is released.", with a link to that agent's page. For a person who can't release it (`canReleaseArtifact`) it SHALL add "Ask someone who may release agents." The agent's id is the row's `agentUrn`. If the state is `failed`, it SHALL say "This couldn't be saved. Nothing was changed." If the row can't be read or found, it SHALL say "Approved. Look at the agent's page to see if it is saved", with a link to the list of agents.
 Proves: `a-website-for-an-agent-is-approved-on-the-card`; unit (app) `the line follows the row` (approved, failed, not found, failed read)
-Contract: `GET /v1/change-requests` as it is. Status: pending
+Contract: `GET /v1/change-requests` as it is. Status: met
 
 **CH-R442** WHEN `#/marketplace/agents/{id}` is opened, from a link or by reloading, THE SYSTEM SHALL open that agent's page. Today the address is accepted and the id ignored (`MarketplacePage.tsx`, `routeItemId`). An agent that isn't in the person's list SHALL show the list with "Agent not found". Review, My requests, Back and opening an agent from the list SHALL work as before.
-Proves: `an-agents-address-opens-that-agent`; `Marketplace.test.tsx` and `MarketplaceAgentsList.access.test.tsx` (existing). Status: pending
+Proves: `an-agents-address-opens-that-agent`; `Marketplace.test.tsx` and `MarketplaceAgentsList.access.test.tsx` (existing). Status: met
 
 **CH-R443** WHILE the card is used at 390 pixels, with the keyboard or with a screen reader THE SYSTEM SHALL meet CH-R270.
-Proves: `the-chores-card-works-on-a-phone-and-with-the-keyboard` (CH2's, with this card added). Status: pending
+Proves: `the-chores-card-works-on-a-phone-and-with-the-keyboard` (CH2's, with this card added). Status: met
 
 ### Documentation
 
@@ -246,3 +246,7 @@ With CH1 to CH3, in one release: the app, then the nodes, then the listing with 
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+
+No requirement was changed. Checked on 2026-12-27 on the lane with the pins (CH5): the four VAM scenarios, the three of the app, and
+once by hand with the app and a real node with a made-up website: asked, approved on the card, released from its link, and the website
+answered in a new workspace and in an old one moved to the new version. An old workspace that wasn't moved was still refused.

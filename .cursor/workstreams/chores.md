@@ -44,7 +44,7 @@ As in the design and each spec.
 | KT3 | AWS signing | KT1 | verified 2026-12-26 |
 | CH2 | The card in Squrell App | CH1 | verified 2026-12-27 |
 | CH5 | Pin and unpin an app from the chat, with Undo. `feat/app-home` is merged in before its build | CH1, AH4 of App home | verified 2026-12-27, but the listing (CH-R530), after CH3 |
-| CH4 | A website or a tool for the person's own agents. Released together with CH2 | CH2 | in build |
+| CH4 | A website or a tool for the person's own agents. Released together with CH2 | CH2 | verified 2026-12-27 |
 | KT4, CH3 | See `design/chores.md`, section 8 | | |
 
 ### Phase KT1: Simple key types
@@ -297,14 +297,14 @@ Roshan's instruction of 2026-12-26
 - [x] `CH-4.2` the checks, the card and the row (CH-R410 to R421)
 - [x] `CH-4.3` confirming, one rule in one step, and the receipt (CH-R430 to R433)
 - [x] `CH-4.4` the pages on proposals and receipts, and the API file (CH-R450)
-- [ ] `CH-4.5` the card, its result and the agent's address (CH-R440 to R443)
+- [x] `CH-4.5` the card, its result and the agent's address (CH-R440 to R443)
 
 **Waves**
 
 | Wave | Items | Repo | Status | PR |
 |---|---|---|---|---|
-| 1 | CH-4.1 to CH-4.4 and the scenarios | VAM | [ ] | |
-| 2 | CH-4.5 | Squrell-App | [ ] | |
+| 1 | CH-4.1 to CH-4.4 and the scenarios | VAM | [x] | #576 |
+| 2 | CH-4.5 | Squrell-App | [x] | #163 |
 
 CI: none on lanes; the thread runs the tests.
 
@@ -312,6 +312,9 @@ CI: none on lanes; the thread runs the tests.
 
 - From CH4. A workspace keeps the version of the agent it began with, so a rule works there only after the release **and**
   after the workspace is moved to the new version. The card says only "after the agent is released" (approved text).
+- From the try of CH4 with the app and a real node: the app has no way to move a workspace to a newer version of its agent.
+  `AgentUpdateBanner` ("Agent updated, use 1.1.0?") is only in `VAMDashboard`, which nothing opens. VAM already gives
+  `updateAvailable`, so the chat screen needs only to show the banner. Best done before the chores release.
 - From the review of CH4. (1) An `allow` for a tool that asked before also ends other people's "Always deny" in their own
   workspaces, because a saved choice counts only while the agent's rule asks. The agent's settings page has always done
   this; the chat refuses it only for the person's own choice. (2) `PUT /v1/agents/{urn}/permissions` reads and saves the
