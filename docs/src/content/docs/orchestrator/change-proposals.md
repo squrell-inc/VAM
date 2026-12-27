@@ -13,6 +13,11 @@ proves:
   - a-secret-card-waits-for-the-right-secret
   - a-company-secret-goes-to-an-admin-who-saves-it-first
   - an-assistant-gets-any-account-connected-in-the-same-chat
+  - only-the-chosen-assistant-with-the-rule-may-pin
+  - the-assistant-pins-an-app-without-asking
+  - the-assistant-moves-and-unpins-an-app
+  - an-app-of-another-workspace-is-pinned-by-its-title
+  - an-unclear-pin-changes-nothing
 description: How an agent proposes one change from a closed list, what the host checks, who decides it, and how it is applied.
 ---
 
@@ -156,6 +161,44 @@ The agent then gets `outcome`, `website`, `standIn` (`vamsec_bank_api`) and `hea
 An org admin saves it and finishes on their own card. When anyone else approves, the request goes to the admins, and the run goes on at once with `sent`. The admin saves the value for everyone, then approves the change request. Before that, `POST /v1/change-requests/{id}/decide` answers 409 with the same texts, and the request stays open.
 
 The run's [receipt](/security/run-receipt/) lists each chore that was answered, under `changes`.
+
+## Pinning apps
+
+Your assistant can pin, move and unpin your apps when you ask. It does so at once, with no card, and the chat shows a line for each change, with Undo. The tool is `pin_app`. A run has it only when the released version of the agent has an `allow` rule for exactly `builtin:pin_app` and the rest of [Who may ask](#who-may-ask) holds. VAM checks this again at each call. A company's rule for the tool still counts.
+
+```json
+{ "app": "Sales", "action": "pin", "place": "sidebar" }
+```
+
+| Field | Rule |
+|---|---|
+| `app` | The page id or the whole title of an app of yours, in any of your workspaces. Capital letters don't matter. |
+| `action` | `pin` or `unpin` |
+| `place` | `sidebar`, or a dashboard's name. The first dashboard is `Main`. |
+
+Only the named place changes. An app is on one dashboard at most, so pinning it to another dashboard moves it. Without `place`, `pin` means the sidebar and `unpin` means every place. An app that leaves its last place is unpinned.
+
+The answer says where the app was and is. `outcome` is `unchanged` when there was nothing to do, and `before` and `after` are `null` when the app isn't pinned.
+
+```json
+{ "outcome": "changed", "app": "Sales",
+  "before": { "dashboard": "Main", "sidebar": false }, "after": { "dashboard": "Main", "sidebar": true } }
+```
+
+A refused call changes nothing. Each text begins with `pin_app:`.
+
+| Case | Text |
+|---|---|
+| No person started the run, or it is an App's | "A person must be in the chat." |
+| The agent isn't the person's assistant, or its rules don't name the tool | "Only the person's own assistant can pin apps." |
+| No app of the person has this title or id | "The person has no app with this name." |
+| It is a card, a document or a deck | "Only apps can be pinned from the chat. The person can use Pin on it." |
+| Several apps have this title | "More than one app has this name. Use the id:", and up to 10 of them |
+| No dashboard has this name | "There is no dashboard with this name. There are:", and the names |
+| The run made 10 changes already | "10 pin changes are the most for one task. The person can use Pin in the app." |
+| VAM can't read or save | "VAM could not save this. Nothing was changed." |
+
+Each change is saved together with an `outbox.card` event whose `source` is `pin` ([event catalog](/telemetry/event-catalog/)). The [receipt](/security/run-receipt/) lists it under `changes` as `PIN_APP` or `UNPIN_APP`, with the app's page id and no dashboard, because dashboards are private.
 
 ## When the approver cannot apply it
 

@@ -101,31 +101,31 @@ VAM units are in `vam-orchestrator` unless marked **run** (`vam-runtime`), **spe
 ### The tool in VAM
 
 **CH-R500** WHEN a run starts THE SYSTEM SHALL offer `pin_app` only if the check of CH-R100 holds with `builtin:pin_app` as the named tool: a rule for exactly this tool with `allow` in the released version, a run the person started themselves, not in an App or with an App key, and their chosen assistant. CH1's code does the check for both tools. As with `read_threads` (`session.rs`, `gate_read_threads`), a run that may not use it SHALL have no catalog row. A company's rule that asks or denies still counts. A skill SHALL not use the adapter `pin_app` under another name, nor give a tool of its own this name, also in a run that isn't offered it (as `use_app` in `merge_tool_catalog`).
-Proves: `only-the-chosen-assistant-with-the-rule-may-pin`; units `pin_app_needs_its_own_rule`, `a_skill_tool_named_pin_app_is_refused`, (spec) `the_pin_app_adapter_is_reserved`. Status: pending
+Proves: `only-the-chosen-assistant-with-the-rule-may-pin`; units `pin_app_needs_its_own_rule`, `a_skill_tool_named_pin_app_is_refused`, (spec) `the_pin_app_adapter_is_reserved`. Status: met
 
 **CH-R501** WHEN the tool is called THE SYSTEM SHALL check all of CH-R500 again from its own records, as CH-R101 does, and take the person from the run bound to the session, never from the call. If something can't be read it SHALL refuse.
-Proves: unit `a_pin_needs_a_person_and_their_assistant` (schedule, another agent, App, changed pick, unreadable run). Status: pending
+Proves: unit `a_pin_needs_a_person_and_their_assistant` (schedule, another agent, App, changed pick, unreadable run). Status: met
 
 **CH-R502** WHEN `app` is given THE SYSTEM SHALL look for it in every workspace of the person: first by page id among all their pages, then by the whole title among their apps, capital letters and spaces at the ends aside. Only when no app has the title does it look at their other pages, to say that only apps can be pinned. It SHALL never guess from a part of a title. When several have the title it SHALL change nothing and list them. An app of somebody else, also one shared with the person, SHALL get the same answer as one that does not exist. Titles and names in an answer are data: one line each, without control characters, cut at 120.
-Proves: `an-app-of-another-workspace-is-pinned-by-its-title`; `an-unclear-pin-changes-nothing`; units `someone_elses_app_is_not_found`, `each_refusal_has_its_text` (every row of the refusals, and an unknown field). Status: pending
+Proves: `an-app-of-another-workspace-is-pinned-by-its-title`; `an-unclear-pin-changes-nothing`; units `someone_elses_app_is_not_found`, `each_refusal_has_its_text` (every row of the refusals, and an unknown field). Status: met
 
 **CH-R503** WHEN the call is valid THE SYSTEM SHALL do what the table "What a call does" says, with the rules of `place_page` (`pins.rs`, AH-R408) and no approval card. A dashboard is found by `dashboard_by_name`, and `sidebar` in any capitals is the sidebar. A new pin has the app's own size, and stands at the end of its place.
-Proves: `the-assistant-pins-an-app-without-asking`; `the-assistant-moves-and-unpins-an-app`; unit `each_call_changes_only_its_place` (every row of the table). Status: pending
+Proves: `the-assistant-pins-an-app-without-asking`; `the-assistant-moves-and-unpins-an-app`; unit `each_call_changes_only_its_place` (every row of the table). Status: met
 
 **CH-R504** WHEN the app already is where the call wants it, or is not in the place it should leave, THE SYSTEM SHALL answer `unchanged` with where it is, write no event, and not count the call against the limit.
-Proves: `the-assistant-moves-and-unpins-an-app`; unit `nothing_to_change_writes_nothing`. Status: pending
+Proves: `the-assistant-moves-and-unpins-an-app`; unit `nothing_to_change_writes_nothing`. Status: met
 
 **CH-R505** WHEN a change is made THE SYSTEM SHALL save it and its event in one transaction, so there is no change without a line to undo it, and publish the event to open chats after that. `place_page` commits by itself today, so `pins.rs` gets a second entry that shares its inner part (`place_page_in`). WHEN a call that made a change comes again with the same call id in the same run THE SYSTEM SHALL give its first answer and change nothing, so a run that goes on after a restart can't take back a person's Undo. A call that was `unchanged` left nothing to repeat and is looked at anew.
-Proves: units `a_change_without_its_event_is_not_saved`, `a_repeated_call_changes_nothing`. Status: pending
+Proves: units `a_change_without_its_event_is_not_saved`, `a_repeated_call_changes_nothing`. Status: met
 
 **CH-R506** WHILE a run has made 10 changes THE SYSTEM SHALL refuse a further one. The count is of the run's own pin events, read in the transaction of CH-R505, so neither a restart nor two calls at once get past it. A person's Undo does not give one back.
-Proves: unit `the_eleventh_change_is_refused` (also two at once, and after a restart). Status: pending
+Proves: unit `the_eleventh_change_is_refused` (also two at once, and after a restart). Status: met
 
 **CH-R507** WHEN a run with pin changes gets its receipt THE SYSTEM SHALL list each under `changes`, beside the chores of CH-R150, with three fields: `change` is `PIN_APP` or `UNPIN_APP`, `target` is the page id, and `result` is `applied`. It SHALL give no dashboard name, because dashboards are private (AH-R409), and nobody as the one who decided. A run with none has no such line, so other receipts keep their digest.
-Proves: `the-assistant-pins-an-app-without-asking`; unit `a_receipt_names_a_pin_but_no_dashboard`. Status: pending
+Proves: `the-assistant-pins-an-app-without-asking`; unit `a_receipt_names_a_pin_but_no_dashboard`. Status: met
 
 **CH-R508** WHEN the tool is offered THE SYSTEM SHALL describe it in at most 600 characters: what it does, the places, that a place left out means the sidebar for `pin` and everywhere for `unpin`, and to call it only when the person asks for it. `vam run` SHALL print a line for a pin event. The docs SHALL name the tool (`docs/src/content/docs/orchestrator/change-proposals.md`) and the event's new `source` (`docs/src/content/docs/telemetry/event-catalog.md`).
-Proves: units (run) `pin_app_schema_and_description`, (cli) `a_pin_event_prints_a_line`. Docs: Unproven (read in review). Status: pending
+Proves: units (run) `pin_app_schema_and_description`, (cli) `a_pin_event_prints_a_line`. Docs: Unproven (read in review). Status: met
 
 ### The line in Squrell App
 

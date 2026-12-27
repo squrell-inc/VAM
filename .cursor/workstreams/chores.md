@@ -43,7 +43,7 @@ As in the design and each spec.
 | KT2 | Short-lived tokens | KT1 | verified 2026-12-26 |
 | KT3 | AWS signing | KT1 | verified 2026-12-26 |
 | CH2 | The card in Squrell App | CH1 | spec approved |
-| CH5 | Pin and unpin an app from the chat, with Undo. `feat/app-home` is merged in before its build | CH1, AH4 of App home | spec approved |
+| CH5 | Pin and unpin an app from the chat, with Undo. `feat/app-home` is merged in before its build | CH1, AH4 of App home | building |
 | CH4 | A website or a tool for the person's own agents. Released together with CH2 | CH2 | spec approved |
 | KT4, CH3 | See `design/chores.md`, section 8 | | |
 
@@ -204,6 +204,48 @@ Verified 2026-12-26: every unit test of the repository, five groups of integrati
 new scenarios and about 270 older ones pass, and after KT3 came in the unit tests and scenarios around secrets again. The
 review found no unmet requirement after its fixes. Not run: the rest of the smoke set and of the integration tests, the
 microVM lane (so `CH-R142` with a saved snapshot too), a real node with a real service.
+
+### Phase CH5: Pin and unpin an app from the chat
+
+**Plan:** inside the approved spec `5-pin-from-the-chat.md`; the coordinator approves wave plans under Roshan's
+instruction of 2026-12-26
+**Exit:** CH-R500 to CH-R508 and CH-R520 to CH-R525 `met`. CH-R530 (Squrell PA's listing) waits for CH3's listing.
+
+**Scenario delta** (all new; process lane, the last four in Squrell-App `e2e/pin-from-chat.spec.ts`)
+
+| Scenario | Why |
+|---|---|
+| `the-assistant-pins-an-app-without-asking` | CH-R503, R507 |
+| `the-assistant-moves-and-unpins-an-app` | CH-R503, R504 |
+| `an-app-of-another-workspace-is-pinned-by-its-title` | CH-R502 |
+| `an-unclear-pin-changes-nothing` | CH-R502 |
+| `only-the-chosen-assistant-with-the-rule-may-pin` | CH-R500 |
+| `a-pin-from-the-chat-shows-a-line-with-undo` | CH-R520, R521, R523, R525 |
+| `undo-is-only-offered-while-nothing-changed-since` | CH-R522 |
+| `undoing-an-unpin-puts-the-app-back-where-it-was` | CH-R523, R524 |
+| `undoing-a-move-puts-the-app-back-in-its-order` | CH-R523 |
+
+**Items**
+
+- [x] `CH-5.1` App home comes into the lane (VAM #575, Squrell-App #158)
+- [x] `CH-5.2` `pin_app.rs`: who may call, the app, the place, one transaction with its event (CH-R500 to R506)
+- [x] `CH-5.3` the receipt, `vam run`, the tool's words and the docs (CH-R507, R508)
+- [ ] `CH-5.4` the line in the chat and its Undo (CH-R520 to R525)
+- [ ] `CH-5.5` Squrell PA's rule and sentence, version 1.10.0, after CH3 (CH-R530)
+
+**Waves**
+
+| Wave | Items | Repo | Status | PR |
+|---|---|---|---|---|
+| 1 | CH-5.2, CH-5.3 and the scenarios | VAM | [x] | |
+| 2 | CH-5.4 | Squrell-App | [ ] | |
+| 3 | CH-5.5 | vam-marketplace | held | |
+
+CI: none on lanes; the thread runs the tests.
+
+**Open to change by Roshan:** pinning also when other people's words are in the chat (nothing in `chores::standing` or
+`pin_app.rs` asks about it, so a check would go in `pin_app::answer`), and the event's `source` (`SOURCE` in
+`pin_app.rs`, `utils/pinLine.ts` in the app).
 
 ## Follow-ups
 

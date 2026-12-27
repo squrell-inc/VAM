@@ -53,10 +53,10 @@ fn unreadable(what: &str) -> ToolFailure {
 
 // ---- who may ask ---------------------------------------------------------------------------
 
-/// True when a rule names exactly this tool and allows it. A default, a pattern or an `ask` rule
-/// doesn't.
-pub fn offers(permissions: Option<&AgentPermissions>) -> bool {
-    let Ok(want) = vam_spec::Target::parse(TARGET) else {
+/// True when a rule names exactly the tool `target` and allows it. A default, a pattern or an `ask`
+/// rule doesn't.
+pub fn offers(permissions: Option<&AgentPermissions>, target: &str) -> bool {
+    let Ok(want) = vam_spec::Target::parse(target) else {
         return false;
     };
     let allow = vam_spec::v1::PermissionDecision::Allow as i32;
@@ -102,7 +102,8 @@ pub(crate) fn offered_at_start(
         .as_ref()
         .and_then(|a| a.version.as_ref())
         .is_some_and(|v| v.prerelease == "draft");
-    if draft || !offers(agent.permissions.as_ref()) || !person_started(caller, &spec.app_id) {
+    if draft || !offers(agent.permissions.as_ref(), TARGET) || !person_started(caller, &spec.app_id)
+    {
         return false;
     }
     let urn = crate::run_context::agent_urn(agent);
@@ -136,7 +137,8 @@ pub(crate) struct Asker {
     pub agent_name: String,
 }
 
-/// What a run may do with `propose_change`.
+/// What a run may do with a tool that only the person's own assistant has: `propose_change` for
+/// chores, and `pin_app`.
 #[derive(Debug)]
 pub(crate) enum Standing {
     /// Its rules open the tool, and everything of CH-R100 holds.
@@ -149,9 +151,11 @@ pub(crate) enum Standing {
     NotChosen,
 }
 
-/// CH-R101: every condition again, from VAM's own records.
+/// CH-R101: every condition again, from VAM's own records. `target` is the tool that the agent's
+/// rules must name.
 pub(crate) fn standing(
     store: &SqliteWorkflowStore,
+    target: &str,
     session_id: &str,
     run_id: &str,
 ) -> Result<Standing, ToolFailure> {
@@ -160,7 +164,7 @@ pub(crate) fn standing(
     let Some(agent) = loaded.agent else {
         return Ok(Standing::NoRule);
     };
-    if !offers(agent.permissions.as_ref()) {
+    if !offers(agent.permissions.as_ref(), target) {
         return Ok(Standing::NoRule);
     }
     let app_id = loaded.run_spec.map(|s| s.app_id).unwrap_or_default();
@@ -227,7 +231,7 @@ pub(crate) fn way(
     if switch_on && !new_input && !of_chores {
         return Ok(Way::Today { rule_only: false });
     }
-    let standing = standing(store, session_id, run_id)?;
+    let standing = standing(store, TARGET, session_id, run_id)?;
     let only_own = || ToolFailure::refused(format!("propose_change: {ONLY_OWN_ASSISTANT}"));
     let asker = match standing {
         Standing::Chores(asker) => asker,
@@ -800,11 +804,10 @@ pub(crate) fn receipt_lines(
     store: &SqliteWorkflowStore,
     run_id: &str,
 ) -> Result<Vec<Value>, OrchestratorError> {
-    Ok(store
-        .chores_of_run(run_id)?
-        .iter()
-        .filter_map(receipt_line)
-        .collect())
+    let chores = store.chores_of_run(run_id)?;
+    let mut lines: Vec<Value> = chores.iter().filter_map(receipt_line).collect();
+    lines.extend(crate::pin_app::receipt_lines(store, run_id)?);
+    Ok(lines)
 }
 
 fn receipt_line(row: &ChangeRow) -> Option<Value> {
@@ -876,4 +879,4 @@ impl SqliteWorkflowStore {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
