@@ -179,8 +179,21 @@ impl EgressGate for TermGate {
             ticket,
             single_headers,
             token: None,
+            asked: Default::default(),
             signatures: Vec::new(),
         })
+    }
+
+    async fn finish_asked(
+        &self,
+        response: EgressResponse,
+        asked: &crate::AskedAnswer,
+    ) -> Result<EgressResponse, GateError> {
+        let real = self.real.lock().unwrap().clone();
+        match real {
+            Some(gate) => gate.finish_asked(response, asked).await,
+            None => self.finish(response).await,
+        }
     }
 
     async fn finish(&self, mut response: EgressResponse) -> Result<EgressResponse, GateError> {
@@ -365,6 +378,28 @@ async fn origin_response(
             .header("x-leak", SECRET)
             .body(body)
             .unwrap();
+    }
+
+    // A text with the AWS key, compressed or in part as the request asks.
+    if path == "/as-asked" {
+        let key = crate::aws_signing::tests::SECRET;
+        let text = format!("your key is {key}. ").repeat(900);
+        let range = header_all(&headers, "range");
+        let mut builder = Response::builder();
+        let mut body = text.into_bytes();
+        if let Some((first, last)) = range.strip_prefix("bytes=").and_then(|r| r.split_once('-')) {
+            let (first, last): (usize, usize) = (first.parse().unwrap(), last.parse().unwrap());
+            let came = format!("bytes {first}-{last}/{}", body.len());
+            builder = builder.status(206).header("content-range", came);
+            body = body[first..=last].to_vec();
+        } else if header_all(&headers, "accept-encoding").contains("gzip") {
+            let level = flate2::Compression::best();
+            let mut packed = flate2::write::GzEncoder::new(Vec::new(), level);
+            std::io::Write::write_all(&mut packed, &body).unwrap();
+            body = packed.finish().unwrap();
+            builder = builder.header("content-encoding", "gzip");
+        }
+        return builder.body(OriginBody::whole(Bytes::from(body))).unwrap();
     }
 
     // The secret in every line of a repeated header, in another text each time.
@@ -1145,6 +1180,57 @@ async fn what_leaves_the_proxy_is_what_was_signed() {
             );
             assert!(tunnel.origin.seen.lock().unwrap().is_empty());
         }
+    }
+}
+
+/// KT-R346. Port 54's tests are `a_compressed_answer_is_cleaned` and `a_key_is_not_read_in_parts`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn both_ways_out_clean_packed_and_partial_answers() {
+    use crate::aws_signing::tests::{assert_signed, signing_gate, SECRET as KEY, STAND_IN};
+    // The part and its margin are larger than what the proxy holds for one answer.
+    let limits = BodyLimits {
+        scrub_buffer: 1024 * 1024,
+        ..default_limits()
+    };
+    let small = BodyLimits {
+        scrub_buffer: 1024,
+        ..limits
+    };
+    let sentence = format!("your key is {STAND_IN}. ");
+    for (limits, lines, status, expected) in [
+        (
+            limits,
+            "Accept-Encoding: gzip, br\r\n",
+            200,
+            sentence.repeat(900),
+        ),
+        (small, "Range: bytes=20000-20007\r\n", 206, {
+            let text = format!("your key is {}. ", "*".repeat(KEY.len())).repeat(900);
+            text[20_000..20_008].to_string()
+        }),
+        // A second line of the header: the service sends everything.
+        (
+            limits,
+            "Range: bytes=0-7\r\nrange: bytes=8-15\r\n",
+            200,
+            sentence.repeat(900),
+        ),
+    ] {
+        let mut tunnel = open_tunnel(LeafKind::Valid { host: HOST }, true, HOST, limits).await;
+        *tunnel.gate.real.lock().unwrap() = Some(Arc::new(signing_gate(HOST, "s3")));
+        let lines = format!("Authorization: {STAND_IN}\r\n{lines}");
+        let (came, head, body) = get(&mut tunnel, "/as-asked", &lines).await;
+        assert_eq!(came, status, "{head}");
+        assert_eq!(String::from_utf8(body).unwrap(), expected, "{head}");
+        assert!(!head.to_lowercase().contains("content-encoding"), "{head}");
+        if status == 206 {
+            assert!(head.contains("bytes 20000-20007/"), "{head}");
+        }
+        let seen = tunnel.origin.seen.lock().unwrap();
+        let sent = &seen[0];
+        let host = header_all(&sent.headers, "host");
+        let url = format!("https://{host}{}", sent.target);
+        assert_signed("s3", &sent.method, &url, &sent.headers, &sent.body);
     }
 }
 

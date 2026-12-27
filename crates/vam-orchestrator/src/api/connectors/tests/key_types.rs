@@ -254,7 +254,7 @@ async fn each_kind_takes_only_its_own_key() {
         assert_eq!(company_meta(&state).kind, SecretKind::Connection);
         // The table of the sign-in clients stays empty.
         assert!(state.store.node_client("notesdesk").unwrap().is_none());
-        assert_eq!(org_rows(&state.vault).len(), 1, "{kind}");
+        assert_eq!(rows_of(&state, "connector/notesdesk").len(), 1, "{kind}");
     }
     // A connector that isn't the company's takes no such key.
     let (app, state) = app_world_with_state();
@@ -640,7 +640,7 @@ async fn a_moved_mcp_header_needs_the_key_again() {
     assert_eq!(rows_of(&state, id), [format!("{id}/auth-header")]);
 }
 
-/// The vault rows ada has for the connection `id`.
+/// The vault rows below the name `id`.
 fn rows_of(state: &AppState, id: &str) -> Vec<String> {
     let c = state.store.connection.lock().unwrap();
     let mut found = c

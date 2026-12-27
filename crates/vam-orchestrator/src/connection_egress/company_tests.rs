@@ -107,9 +107,17 @@ fn skill(urn: &str, path: &str) -> SkillManifest {
         requires_connector: URN.into(),
         ..Default::default()
     };
-    manifest.tools.push(vam_spec::v1::SkillToolContract {
+    manifest.tools.push(vam_spec::v1::ToolSpec {
         name: TOOL.into(),
         description: "Searches notes".into(),
+        input_schema_json: "{}".into(),
+        execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::LocalExec(
+            vam_spec::v1::LocalExecSpec {
+                command: "bun".into(),
+                entrypoint: "./search.js".into(),
+                ..Default::default()
+            },
+        )),
         egress: vec![vam_spec::v1::ToolEgress {
             binding: "api".into(),
             host: API.into(),
@@ -280,7 +288,10 @@ impl World {
             repeated: &[],
             body: &request.body,
         };
-        let grant = source.authorize(&asked).map_err(|e| e.text)?.unwrap();
+        let grant = source
+            .authorize(&asked)
+            .map_err(|e| e.text)?
+            .ok_or("no connector has this stand-in")?;
         source
             .attach(&grant, &mut request.headers)
             .await
@@ -338,13 +349,8 @@ async fn a_pair_is_sent_and_hidden_like_a_typed_secret() {
     let password = "pa ss:word-0123456789";
     w.connect(json!({ "username": "ada@example.com", "password": password }));
     let pair = base64(&format!("ada@example.com:{password}"));
-    // As KT1 takes it: the stand-in as the password, alone or after a word.
-    for written in [
-        format!("Basic {}", base64(&format!("anyone:{STAND_IN}"))),
-        format!("Basic {STAND_IN}"),
-        format!("Bearer {STAND_IN}"),
-        STAND_IN.to_string(),
-    ] {
+    // As KT1 takes it: the stand-in alone or after the word of the type.
+    for written in [format!("Basic {STAND_IN}"), STAND_IN.to_string()] {
         w.open_call(None);
         let source = w.source();
         let sent = w.send_from(&source, request("/v1/notes", &written)).await;
@@ -549,7 +555,9 @@ async fn who_may_use_a_company_key() {
         Some(draft(&named("ada"))),
     );
     w.run("started-by-an-agent", "ada", released());
-    w.sql("UPDATE runs SET parent_run_id = 'members-draft' WHERE run_id = 'started-by-an-agent'");
+    w.sql(
+        "UPDATE runs SET source = 'delegation:members-draft' WHERE run_id = 'started-by-an-agent'",
+    );
     w.run("scheduled", "ada", released());
     w.sql("UPDATE runs SET source = 'schedule:s1' WHERE run_id = 'scheduled'");
     w.run("no-agent", "ada", None);
@@ -590,7 +598,9 @@ async fn who_may_use_a_company_key() {
             match (w.before(run).await, wanted) {
                 (ConnectorGate::Clear, None) => {
                     let sent = sent.unwrap_or_else(|e| panic!("{run:?}: {e}"));
-                    let signature = &sent.headers["authorization"];
+                    let is_ours = |name: &String| name.eq_ignore_ascii_case("authorization");
+                    let signature =
+                        &sent.headers[sent.headers.keys().find(|n| is_ours(n)).unwrap()];
                     assert!(signature.starts_with("AWS4-HMAC-SHA256 "), "{run:?}");
                 }
                 (ConnectorGate::Refuse(text, _), Some(wanted)) => {
@@ -652,6 +662,7 @@ async fn a_company_key_works_only_through_the_agents_own_skills() {
             id: "s1".into(),
             description: "Search".into(),
             instruction: "Search the notes.".into(),
+            mode: vam_spec::v1::StepMode::Agentic as i32,
             ..Default::default()
         }],
         requires: Some(vam_spec::v1::PlaybookRequirements {

@@ -36,9 +36,8 @@ pub fn client_secret_binding_id(connector_id: &str) -> String {
 }
 
 /// True for an org-scope row that belongs to a connector's node state (the client secret, or the
-/// company's key). The
-/// secrets API neither lists, reads, writes nor deletes such a row (open question 11): the
-/// connector entry's `secretSet` is the only view.
+/// company's key). The secrets API neither lists, reads, writes nor deletes such a row (open
+/// question 11): the connector entry's `secretSet` and `configured` are the only view.
 pub fn is_connector_org_row(scope: SecretScope, binding_id: &str) -> bool {
     scope == SecretScope::Org
         && binding_id.starts_with("connector/")

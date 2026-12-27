@@ -436,7 +436,7 @@ fn compute_args_digest(args: Option<&Struct>) -> String {
     format!("{:x}", Sha256::digest(json.as_bytes()))
 }
 
-fn collect_secret_values(
+pub(crate) fn collect_secret_values(
     vault: Option<&SecretsVault>,
     caller_user_id: &str,
     requirements: &[vam_spec::v1::SecretRequirement],

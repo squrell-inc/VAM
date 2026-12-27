@@ -348,10 +348,7 @@ impl SignatureMemory {
             let Some(redactor) = self.redactor(&binding.secret_ref, &binding.placeholder) else {
                 continue;
             };
-            for value in response.headers.values_mut() {
-                *value = redactor.redact_str(value).into_owned();
-            }
-            response.body = redactor.redact_bytes(&response.body).into_owned();
+            crate::secrets::redact_answer(response, &redactor);
         }
     }
 }

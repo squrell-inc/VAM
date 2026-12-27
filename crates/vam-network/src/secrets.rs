@@ -604,7 +604,8 @@ pub fn scrub_response(
     }
 }
 
-/// Applies `redactor` to the headers and the body of an answer.
+/// Takes what `redactor` finds out of an answer. In the body of a 206 answer, which is a part of
+/// something, stars of the same length cover it, so that every position stays right.
 pub fn redact_answer(response: &mut EgressResponse, redactor: &SecretRedactor) {
     for val in response.headers.values_mut() {
         if let std::borrow::Cow::Owned(scrubbed) = redactor.redact_str(val) {
@@ -612,7 +613,9 @@ pub fn redact_answer(response: &mut EgressResponse, redactor: &SecretRedactor) {
         }
     }
     // As bytes: a binary body keeps every byte outside the runs.
-    if let std::borrow::Cow::Owned(scrubbed) = redactor.redact_bytes(&response.body) {
+    if response.status_code == 206 {
+        redactor.cover_bytes(&mut response.body);
+    } else if let std::borrow::Cow::Owned(scrubbed) = redactor.redact_bytes(&response.body) {
         response.body = scrubbed;
     }
 }
@@ -650,7 +653,7 @@ impl SentTokens {
 
     /// For each secret, what removes its tokens and the secrets behind them from a text.
     /// `replacement` gets the secret's name.
-    fn redactors(&self, replacement: impl Fn(&str) -> String) -> Vec<SecretRedactor> {
+    pub fn redactors(&self, replacement: impl Fn(&str) -> String) -> Vec<SecretRedactor> {
         let all = self.lock();
         let of_secret = |(secret_ref, sent): (&String, &VecDeque<SecretToken>)| {
             let mut texts = sent

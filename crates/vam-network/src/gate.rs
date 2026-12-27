@@ -10,6 +10,8 @@ use std::sync::Arc;
 use thiserror::Error;
 use vam_spec::v1::{EgressRequest, EgressResponse};
 
+use crate::answer_cleaning::AskedAnswer;
+
 /// How the proxy handles traffic to an allowed destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateMode {
@@ -58,7 +60,9 @@ pub struct PreparedEgress {
     pub single_headers: Vec<String>,
     /// The short-lived token in the request. The caller tells it the status of the answer.
     pub token: Option<SentToken>,
-    /// Keep them until [`EgressGate::finish`] has cleaned the answer.
+    /// How the answer was asked for. Give it to [`EgressGate::finish_asked`].
+    pub asked: AskedAnswer,
+    /// Keep them until [`EgressGate::finish_asked`] has cleaned the answer.
     pub signatures: Vec<crate::SignatureInUse>,
 }
 
@@ -134,23 +138,37 @@ pub trait EgressGate: Send + Sync {
         self.prepare_lines(req, &[]).await
     }
 
-    /// [`Self::prepare_request`] without the secret flag, for callers that buffer
+    /// [`Self::prepare_request`] for callers that buffer
     /// the whole response (plain HTTP and the port-54 broker) and cannot commit a journal
     /// ticket: a journaled write is refused here (nothing was sent, the ticket is dropped
     /// uncommitted), never handed to a caller that would send it unjournaled.
-    async fn prepare(&self, req: EgressRequest) -> Result<EgressRequest, GateError> {
+    async fn prepare_unjournaled(&self, req: EgressRequest) -> Result<PreparedEgress, GateError> {
         let prepared = self.prepare_request(req).await?;
         if prepared.ticket.is_some() {
             return Err(GateError::Internal(
                 "a journaled write needs a caller that commits it before sending".to_string(),
             ));
         }
-        Ok(prepared.request)
+        Ok(prepared)
+    }
+
+    /// The request of [`Self::prepare_unjournaled`] alone.
+    async fn prepare(&self, req: EgressRequest) -> Result<EgressRequest, GateError> {
+        Ok(self.prepare_unjournaled(req).await?.request)
     }
 
     /// Response scrubbing and byte accounting. Every value of `resp.headers` must be scrubbed: the
     /// TLS proxy gives each further line of a repeated header a key of its own, `<name> <number>`.
     async fn finish(&self, resp: EgressResponse) -> Result<EgressResponse, GateError>;
+
+    /// [`Self::finish`] for an answer that may be packed, or a part of one.
+    async fn finish_asked(
+        &self,
+        resp: EgressResponse,
+        _asked: &AskedAnswer,
+    ) -> Result<EgressResponse, GateError> {
+        self.finish(resp).await
+    }
 
     /// Count tunnel bytes against the session quota (`CONNECT` passthrough).
     fn record_bytes(&self, n: u64) -> Result<(), GateError>;

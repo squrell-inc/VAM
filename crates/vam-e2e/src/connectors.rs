@@ -1279,7 +1279,57 @@ fn key_service(out: TcpStream, req: Req, state: &Arc<Mutex<State>>) {
     });
     drop(st);
     let body = json!({ "service": "keybank", "youSent": req.headers }).to_string();
-    respond(out, 200, "application/json", &body);
+    respond_as_asked(out, &req, &body);
+}
+
+/// Answers with the part that `Range: bytes=a-b` asks for, or compressed for
+/// `Accept-Encoding: deflate`.
+fn respond_as_asked(mut out: TcpStream, req: &Req, body: &str) {
+    let asked = |name: &str| {
+        let line = req
+            .headers
+            .iter()
+            .find(|(sent, _)| sent.eq_ignore_ascii_case(name));
+        line.map(|(_, value)| value.to_ascii_lowercase())
+    };
+    let range = asked("range").and_then(|range| {
+        let (first, last) = range.strip_prefix("bytes=")?.split_once('-')?;
+        Some((first.parse::<usize>().ok()?, last.parse::<usize>().ok()?))
+    });
+    let length = body.len();
+    let (status, line, bytes) = match range {
+        Some((first, _)) if first >= length => (
+            "416 Range Not Satisfiable",
+            format!("Content-Range: bytes */{length}\r\n"),
+            Vec::new(),
+        ),
+        Some((first, last)) => {
+            let last = last.min(length - 1);
+            (
+                "206 Partial Content",
+                format!("Content-Range: bytes {first}-{last}/{length}\r\n"),
+                body.as_bytes()[first..=last].to_vec(),
+            )
+        }
+        // Not gzip: vamd's HTTP library may unpack that by itself.
+        None if asked("accept-encoding").is_some_and(|names| names.contains("deflate")) => {
+            let level = flate2::Compression::best();
+            let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), level);
+            let _ = packed.write_all(body.as_bytes());
+            (
+                "200 OK",
+                "Content-Encoding: deflate\r\n".into(),
+                packed.finish().unwrap_or_default(),
+            )
+        }
+        None => return respond(out, 200, "application/json", body),
+    };
+    let length = bytes.len();
+    let _ = write!(
+        out,
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{line}Content-Length: {length}\r\nConnection: close\r\n\r\n"
+    );
+    let _ = out.write_all(&bytes);
 }
 
 /// The AWS service: it works each signature out again and logs which key gives it, for which region

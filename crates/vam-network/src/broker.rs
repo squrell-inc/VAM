@@ -15,6 +15,7 @@ use vam_spec::v1::{
 };
 use vam_vsock::frame::{Frame, FrameType, MAX_PAYLOAD_SIZE};
 
+use crate::answer_cleaning::AskedAnswer;
 use crate::aws_signing::{SignatureInUse, SignatureMemory};
 use crate::connection::{ConnectionGrant, ConnectionRequest, ConnectionTokenSource};
 use crate::error::VamNetworkError;
@@ -291,6 +292,8 @@ struct PreparedCall {
     single_headers: Vec<String>,
     /// See [`PreparedEgress::token`].
     token: Option<SentToken>,
+    /// See [`PreparedEgress::asked`].
+    asked: AskedAnswer,
     /// See [`PreparedEgress::signatures`].
     signatures: Vec<SignatureInUse>,
 }
@@ -849,24 +852,6 @@ impl BrokerGate {
                 });
             }
         };
-        // A write is journaled before the token is read: a journal that cannot be written
-        // refuses here, with nothing attached. The caller commits the ticket right before the
-        // request leaves the host.
-        let mut ticket = None;
-        if let (Some(grant), Some(source)) = (&grant, &self.connection_tokens) {
-            ticket = source.reserve_write(grant).await?;
-            source.attach(grant, &mut req.headers).await?;
-        }
-        let (mut token, mut signatures) = self
-            .phase2(&mut req, repeated, &host, &shown_host, &secrets, &plan)
-            .await?;
-        let mut single_headers = secrets.header_names();
-        if let (Some(grant), Some(source)) = (&grant, &self.connection_tokens) {
-            let sent = source.complete(grant, &mut req, repeated).await?;
-            token = token.or(sent.token);
-            signatures.extend(sent.signature);
-            single_headers.push(grant.header.clone());
-        }
         // Bound by destination, not by this request: see `PreparedEgress::secret_bound`.
         // A connection token counts the same way: this request carries one (`grant`), or the
         // destination is one a connection binding is pinned to (an upstream can echo a token it
@@ -880,6 +865,31 @@ impl BrokerGate {
         let secret_bound = !plan.url_substituted.is_empty()
             || destination_holds_secret(&bindings, &host)
             || connection_bound;
+        // Before anything signs the request.
+        let mut single_headers = secrets.header_names();
+        let asked = if secret_bound {
+            AskedAnswer::prepare(&req.method, &mut req.headers, repeated)
+        } else {
+            AskedAnswer::default()
+        };
+        single_headers.extend(asked.header_names());
+        // A write is journaled before the token is read: a journal that cannot be written
+        // refuses here, with nothing attached. The caller commits the ticket right before the
+        // request leaves the host.
+        let mut ticket = None;
+        if let (Some(grant), Some(source)) = (&grant, &self.connection_tokens) {
+            ticket = source.reserve_write(grant).await?;
+            source.attach(grant, &mut req.headers).await?;
+        }
+        let (mut token, mut signatures) = self
+            .phase2(&mut req, repeated, &host, &shown_host, &secrets, &plan)
+            .await?;
+        if let (Some(grant), Some(source)) = (&grant, &self.connection_tokens) {
+            let sent = source.complete(grant, &mut req, repeated).await?;
+            token = token.or(sent.token);
+            signatures.extend(sent.signature);
+            single_headers.push(grant.header.clone());
+        }
         Ok(PreparedCall {
             req,
             decision,
@@ -889,6 +899,7 @@ impl BrokerGate {
             shown_host,
             single_headers,
             token,
+            asked,
             signatures,
         })
     }
@@ -935,6 +946,7 @@ impl EgressGate for BrokerGate {
                 ticket: prepared.ticket,
                 single_headers: prepared.single_headers,
                 token: prepared.token,
+                asked: prepared.asked,
                 signatures: prepared.signatures,
             }),
             Err(failure) => {
@@ -954,9 +966,17 @@ impl EgressGate for BrokerGate {
         self.notify_decision(host, port, "DENY", GateMode::Terminate, reason);
     }
 
-    async fn finish(&self, mut resp: EgressResponse) -> Result<EgressResponse, GateError> {
+    async fn finish(&self, resp: EgressResponse) -> Result<EgressResponse, GateError> {
+        self.finish_asked(resp, &AskedAnswer::default()).await
+    }
+
+    async fn finish_asked(
+        &self,
+        resp: EgressResponse,
+        asked: &AskedAnswer,
+    ) -> Result<EgressResponse, GateError> {
         let accounted = resp.body.len() as u64;
-        self.scrub(&mut resp);
+        let resp = asked.clean(resp, |answer| self.scrub(answer));
         EgressGate::record_bytes(self, accounted)?;
         Ok(resp)
     }
@@ -1218,6 +1238,7 @@ impl EgressBrokerServer {
             mut ticket,
             shown_host,
             token,
+            asked,
             signatures: _signatures,
             ..
         } = self.gate.prepare_with_decision(req, &[]).await?;
@@ -1324,7 +1345,7 @@ impl EgressBrokerServer {
         };
         let mut finished = self
             .gate
-            .finish(egress_resp)
+            .finish_asked(egress_resp, &asked)
             .await
             .map_err(gate_err_to_net)?;
         // The scrub may have rewritten the body, so the upstream framing
@@ -1990,6 +2011,136 @@ mod tests {
             }
         });
         addr
+    }
+
+    const REPEATED: &str = "sk-live-9f8e7d6c5b4a39281706";
+
+    /// A service that repeats a key: compressed when it is asked to, and in the part it is asked
+    /// for.
+    async fn spawn_repeating_service() -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut asked = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !asked.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    asked.extend_from_slice(&buf[..n]);
+                }
+                let asked = String::from_utf8_lossy(&asked).to_lowercase();
+                let whole = format!("your key is {REPEATED}.").into_bytes();
+                let part = asked.split("range: bytes=").nth(1).map(|rest| {
+                    let (from, rest) = rest.split_once('-').unwrap();
+                    let to = rest.split("\r\n").next().unwrap();
+                    (from.parse::<usize>().unwrap(), to.parse::<usize>().unwrap())
+                });
+                let (head, body) = if let Some((from, to)) = part {
+                    let to = to.min(whole.len() - 1);
+                    let range = format!("Content-Range: bytes {from}-{to}/{}", whole.len());
+                    (
+                        format!("206 Partial Content\r\n{range}"),
+                        whole[from..=to].to_vec(),
+                    )
+                } else if asked.contains("gzip") {
+                    let level = flate2::Compression::best();
+                    let mut gz = flate2::write::GzEncoder::new(Vec::new(), level);
+                    // Long enough to be really compressed, not only packed.
+                    std::io::Write::write_all(&mut gz, &whole.repeat(20)).unwrap();
+                    (
+                        "200 OK\r\nContent-Encoding: gzip".into(),
+                        gz.finish().unwrap(),
+                    )
+                } else {
+                    ("200 OK".into(), whole)
+                };
+                let length = body.len();
+                let head = format!(
+                    "HTTP/1.1 {head}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(&body).await;
+            }
+        });
+        addr
+    }
+
+    /// Asks the repeating service through the broker, as an agent with a stored key does.
+    async fn ask_repeating_service(headers: &[(&str, &str)]) -> EgressResponse {
+        let addr = spawn_repeating_service().await;
+        let provider = Arc::new(crate::secrets::InMemorySecretProvider::new());
+        provider.insert("shop", REPEATED);
+        let bindings = Arc::new(Mutex::new(vec![SecretBinding {
+            binding_id: "shop".to_string(),
+            placeholder: "vamsec_shop".to_string(),
+            secret_ref: "shop".to_string(),
+            allowed_destinations: vec!["public.example".to_string()],
+            inject_at: Some(vam_spec::v1::InjectionSite {
+                r#type: vam_spec::v1::InjectionSiteType::InjectionSiteHeader as i32,
+                key: "Authorization".to_string(),
+            }),
+        }]));
+        let port = u32::from(addr.port());
+        let container = Arc::new(ActivePolicyContainer::new(direct_snapshot(
+            vec!["public.example".to_string()],
+            vec![AllowedPortRange {
+                from_port: port,
+                to_port: port,
+                protocol: "tcp".to_string(),
+            }],
+        )));
+        let server = Arc::new(
+            EgressBrokerServer::new(container, provider, bindings)
+                .with_resolver(resolver("public.example", vec![addr.ip()]))
+                .with_ip_deny_exemption(),
+        );
+        let (_dir, client) = connect_broker(server).await;
+        let answer = client
+            .dispatch(&EgressRequest {
+                method: "GET".to_string(),
+                url: format!("http://public.example:{port}/me"),
+                headers: headers
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), value.to_string()))
+                    .collect(),
+                body: Vec::new(),
+            })
+            .await
+            .unwrap();
+        assert!(answer.error.is_none(), "{:?}", answer.error);
+        answer
+    }
+
+    #[tokio::test]
+    async fn a_plain_answer_is_cleaned() {
+        let answer = ask_repeating_service(&[]).await;
+        assert_eq!(answer.body, b"your key is vamsec_shop.");
+    }
+
+    #[tokio::test]
+    async fn a_compressed_answer_is_cleaned() {
+        let answer = ask_repeating_service(&[("Accept-Encoding", "gzip")]).await;
+        let mut text = String::new();
+        let mut unpacked = flate2::read::GzDecoder::new(&answer.body[..]);
+        if std::io::Read::read_to_string(&mut unpacked, &mut text).is_err() {
+            text = String::from_utf8_lossy(&answer.body).into_owned();
+        }
+        assert!(!text.contains(REPEATED), "the agent reads: {text}");
+    }
+
+    #[tokio::test]
+    async fn a_key_is_not_read_in_parts() {
+        let mut read = Vec::new();
+        for from in (0..41).step_by(8) {
+            let range = format!("bytes={from}-{}", from + 7);
+            let answer = ask_repeating_service(&[("Range", &range)]).await;
+            read.extend(answer.body);
+        }
+        let read = String::from_utf8_lossy(&read);
+        assert!(!read.contains(REPEATED), "the agent reads: {read}");
     }
 
     /// The scrub rewrites the body, so the upstream framing headers

@@ -148,6 +148,18 @@ pub fn is_requirement_satisfied(
 }
 
 /// Resolve where a requirement is satisfied, if anywhere visible to the caller.
+/// An org secret of that name. A row of a connector is not one: only the connector uses it.
+fn has_org_row(vault: &SecretsVault, binding_id: &str) -> Result<bool, OrchestratorError> {
+    if crate::connector_client::is_connector_org_row(SecretScope::Org, binding_id) {
+        return Ok(false);
+    }
+    vault.has_binding_at(
+        SecretScope::Org,
+        crate::secrets::ORG_OWNER_USER_ID,
+        binding_id,
+    )
+}
+
 pub fn satisfied_scope_for(
     vault: &SecretsVault,
     owner_user_id: &str,
@@ -156,11 +168,7 @@ pub fn satisfied_scope_for(
 ) -> Result<Option<SatisfiedScope>, OrchestratorError> {
     match scope {
         RequirementScope::Org => {
-            if vault.has_binding_at(
-                SecretScope::Org,
-                crate::secrets::ORG_OWNER_USER_ID,
-                binding_id,
-            )? {
+            if has_org_row(vault, binding_id)? {
                 Ok(Some(SatisfiedScope::Org))
             } else {
                 Ok(None)
@@ -176,11 +184,7 @@ pub fn satisfied_scope_for(
         RequirementScope::Either => {
             if vault.has_binding_at(SecretScope::User, owner_user_id, binding_id)? {
                 Ok(Some(SatisfiedScope::User))
-            } else if vault.has_binding_at(
-                SecretScope::Org,
-                crate::secrets::ORG_OWNER_USER_ID,
-                binding_id,
-            )? {
+            } else if has_org_row(vault, binding_id)? {
                 Ok(Some(SatisfiedScope::Org))
             } else {
                 Ok(None)
