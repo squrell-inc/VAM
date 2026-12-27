@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: chores
-current_phase: KT1
+current_phase: KT4
 design: design/chores.md
 spec: spec/features/chores/
 ```
@@ -45,7 +45,8 @@ As in the design and each spec.
 | CH2 | The card in Squrell App | CH1 | verified 2026-12-27 |
 | CH5 | Pin and unpin an app from the chat, with Undo. `feat/app-home` is merged in before its build | CH1, AH4 of App home | verified 2026-12-27, but the listing (CH-R530), after CH3 |
 | CH4 | A website or a tool for the person's own agents. Released together with CH2 | CH2 | verified 2026-12-27 |
-| KT4, CH3 | See `design/chores.md`, section 8 | | |
+| CH3 | Squrell PA does chores (vam-marketplace) | CH2, CH4 | verified 2026-12-27, listing 1.9.0 not tagged |
+| KT4 | See `design/chores.md`, section 8 | | |
 
 ### Phase KT1: Simple key types
 
@@ -310,8 +311,36 @@ Roshan's instruction of 2026-12-26
 
 CI: none on lanes; the thread runs the tests.
 
+### Phase CH3: Squrell PA does chores
+
+**Plan:** inside the approved spec `4-squrell-pa-does-chores.md` in vam-marketplace; the coordinator approves wave plans
+under Roshan's instruction of 2026-12-26
+**Exit:** CH-R300 to CH-R321 `met`. The three release conditions of CH-R320 are checked at the release.
+
+**Items**
+
+- [x] `CH-3.1` Today comes into the lane (`feat/today`, since it isn't on `main`), so Chores can't be released before Today
+- [x] `CH-3.2` the tests, then the rule, the paragraph, the skill `squrell-chores` 1.0.0 and version 1.9.0 (CH-R300 to R320)
+- [x] `CH-3.3` the try on a local node and each link in the app (CH-R317, R321)
+
+**Waves**
+
+| Wave | Items | Repo | Status | PR |
+|---|---|---|---|---|
+| 1 | CH-3.1 to CH-3.3 | vam-marketplace | [x] | vam-marketplace #48 |
+
+CI: none on lanes; the thread runs the tests.
+
+Verified 2026-12-27: all 143 tests of vam-marketplace pass, and `vam catalog validate . --strict` has no finding that
+wasn't there before. The real listing, installed on a local node of this lane with the mock model, loaded the skill, and its
+card was answered and the run went on; a scheduled run and a chat with the Executive assistant didn't have the tool. Each
+of the eleven links opened its screen in Squrell App with a made-up VAM. An independent review; its findings are fixed.
+Not run: a real model (the paid check is Roshan's to allow), a microVM, the Mac app.
+
 ## Follow-ups
 
+- From CH3. The skill `squrell-pages` says to ask before any action that changes something, and the new paragraph says that
+  for a chore the card is the question. The paragraph names the tool, so it should win; the paid check shows if it does.
 - From CH4. A workspace keeps the version of the agent it began with, so a rule works there only after the release **and**
   after the workspace is moved to the new version. The card says only "after the agent is released" (approved text). The chat
   offers the move with one button (CH-R444).
