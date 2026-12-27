@@ -4,7 +4,7 @@ code: TM (TM1 uses TM-R1 to TM-R99)
 lane: feat/assistant
 phase: TM1 (size M)
 title: Teams permissions, open slots and the "other people's words" pause
-status: approved
+status: verified
 approved_by: the owner, with all recommended answers, the points under "Beyond the design" included
 approved_at: 2026-12-27
 owner_page: https://claude.ai/artifact/DCyBL7gSvjMUwf3qMvE6Z5
@@ -136,7 +136,7 @@ Proves: `a-report-leaves-the-outside-words-pause-behind` (the child reads with a
 Proves: unit `others_travels_on_every_way_but_a_report`. Status: met
 
 **TM-R40** WHEN TM1 is built THE SYSTEM SHALL describe slots and the mark in `docs/src/content/docs/authoring/skill-manifest.md`, the new pause in `security/permissions.md`, and what a renewal asks for where the docs describe Microsoft 365.
-Proves: Unproven (read in review). Status: pending
+Proves: Unproven (read in review). Status: met
 
 ## Which ways a pause takes
 
@@ -195,3 +195,9 @@ All approved as recommended on 2026-12-27. No route, response field or denial co
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-27 | TM-R21 | A | the owner, with the build plan | #593 | In a run with no record of its own (never screened), the run gets `unchecked` and its chat `others`: the stronger cause stands (R31) |
+| 2026-12-27 | TM-R31 | A | the owner, with the build plan | #593 | The four named causes don't replace each other in a row, as today. Only `others` and `unchecked` give way |
+| 2026-12-27 | TM-R21, R23 | A | the owner, with the build plan | #593 | When the call's own record fails after the pause is saved, the call is refused and the pause stays |
+| 2026-12-27 | TM-R3 | A | default of the breakdown | #589 | A list of which nothing is left, once dropped permissions are out, counts as empty: the file's list |
+| 2026-12-27 | TM-R20 | A | default of the breakdown | #593 | The mark is refused with the validation code `outside_words_provider`, also on a `hostExec` tool that names an MCP server or a broker |
+| 2026-12-27 | TM-R22, R31 | A | found in review | #593 | When a second check of a run can't save `others`, the run counts as `unchecked`, so its tools ask |
