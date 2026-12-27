@@ -28,6 +28,7 @@ As in the designs. Phases and their order are in the designs too.
 | ME2 | All eight marketplace agents may search and save memory | vam-marketplace | verified 2026-12-27 (#51), not tagged |
 | ME1 | Memory repairs: a correction replaces, a delete removes the words, a deleted Space takes its facts along | VAM | verified 2026-12-27 (#585, #586, #588), not released |
 | TM1 | Teams permissions, open slots in an allowed address, and the pause for other people's words | VAM | verified 2026-12-27 (#587, #589, #593), not released |
+| TM5 | Prepared threads: an agent opens a thread with its question, and it waits for the person | VAM | building, plan approved 2026-12-27 |
 
 ### Phase ME2: All eight listings may search and save memory
 
@@ -313,6 +314,221 @@ with the addresses for chats, channel messages and replies.
    that other tool. **See:** it asks, with "other people's words are in this chat". In a new chat it doesn't ask.
 
 **Report:** pass, or the step number with the text you saw.
+
+### Phase TM5: Prepared threads
+
+**Spec (the authority):** `spec/features/assistant/5-prepared-threads.md`, TM-R500 to TM-R513, 14 requirements.
+**Breakdown:** 2026-12-27, read against `c3d38d62` (TM1, ME1 and Chores are in). Nothing was run. Paths are in
+`crates/vam-orchestrator/src/` unless they say otherwise. **Status:** building. Approved by the
+owner 2026-12-27 with the default answers to all open questions, question 1 by name.
+
+The pattern is `pin_app` (Chores): a host tool with no skill, offered only on its own exact rule, checked again at the call.
+
+#### Scenario delta
+
+Six new, all layer `process`, `needs: process`. Every one also has `org-member` (S6: `org-member` and `org-member-email`).
+
+| # | Scenario | Proves | Given | Why |
+|---|---|---|---|---|
+| S1 | `a-scheduled-round-opens-a-thread-that-waits` | TM-R502, R503 (second call), R507 | `schedule-broker`, new `agent-that-opens-threads` | The main case: a round asks and stops |
+| S2 | `an-answered-thread-gives-its-question-once` | TM-R503 (new after the answer), R507, R508, R509 | `agent-that-opens-threads` | The question comes back once, with the words |
+| S3 | `a-sixth-thread-from-one-chat-is-refused` | TM-R504, R503 (at the limit) | `agent-that-opens-threads` | An agent can't fill the sidebar |
+| S4 | `a-report-opens-a-thread-for-what-is-missing` | TM-R502, R501 (`report:`) | `agent-that-opens-threads`, `agent-plain` | The third kind of run that may |
+| S5 | `only-an-agent-with-the-rule-may-open-a-thread` | TM-R500, R501 | `agent-that-opens-threads` twice (as the boss and as the child), `agent-plain` | The security case: no rule or a child, no tool |
+| S6 | `a-thread-opened-from-a-colleagues-request-asks-despite-a-saved-choice` | TM-R506 | `agent-that-asks-colleagues`, new `agent-that-answers-colleagues-and-opens-threads` | The pause goes along |
+
+Nothing is changed or retired. TM-R505, R510, R511, R512 and R513 are proved by units, as the spec says. These stay green:
+`only-the-chosen-assistant-with-the-rule-may-pin`, `a-colleagues-request-asks-despite-a-saved-choice`,
+`a-report-leaves-the-outside-words-pause-behind`, `a-continued-thread-keeps-its-origin`,
+`a-scheduled-assistant-hands-work-off-and-reports-back`, `the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread`.
+
+#### Wave 0: the scenarios, red for the right reason
+
+All six land as `status: pending`, with `expectFail: { step, class: product }`. In each, the mock model calls `open_thread` in a run
+that isn't offered it, which the runner reports as class `product` (`crates/vam-e2e/src/engine.rs:1392`).
+
+| # | Fails today at | Because |
+|---|---|---|
+| S1 | `run: succeeded` of the scheduled run | The tool doesn't exist. The schedule and "run now" before it work |
+| S2, S3 | the first `run: succeeded` | The same |
+| S4 | `run: succeeded` of the report run | The same. The hand-off and the child before it work |
+| S5 | the `then` step that wants the boss to say "The tool is here" | The mock asks `offersTool: open_thread` and gets no. The "missing" steps pass today, so they must not be the ones named |
+| S6 | `run: succeeded` of the run in the request thread | The tool doesn't exist. The saved choice and the request before it work |
+
+**Additions to the runner: none by reading.** What each needs is there:
+
+| Need | Already there |
+|---|---|
+| A schedule fires | `schedule-broker`, `schedule_run_now`, `wait-scheduled-run`, `scheduled-runs: { count }`. Pattern: `a-scheduled-assistant-hands-work-off-and-reports-back` |
+| The report of a hand-off | `wait-run: { agent, label }`, the mock's `contains: "<vam:report"`, `of:` to pick the run |
+| A colleague's request thread | the notification gives `threadId`, then `chat.thread: { id, space }`. Pattern: `a-colleagues-request-asks-despite-a-saved-choice` |
+| Read any thread or workspace | `identity-request` with `fields` and `remember`. A list takes a selector, such as `threads.name=Units for the March order.threadId` (`get_path`, `engine.rs:3665`) |
+| What the model got | the mock's `contains` and `offersTool`, and `thread-records` with `role: user`, `contains`, `max` |
+| No second run, no card | `runs: { count }`, and `run: succeeded` with no approval before it |
+| A clock that can be set | **not there and not needed**: the edge of the 12 hours is a unit test |
+
+If the builder finds a gap, it reports it and doesn't add a step on its own.
+
+**Pieces** (`e2e/world/`; no plan numbers in names, files or mock labels):
+
+- [x] `agent-that-opens-threads`: default deny; `builtin:open_thread` allow; `schedule_create`, `schedule_run_now`, `delegate_run`
+  ask; the schedule reads allow, and `requires: [schedule-broker]`, both as in `agent-that-schedules-and-delegates`.
+- [x] `agent-that-answers-colleagues-and-opens-threads`: `agent-that-answers-colleagues-and-asks-before-writing` plus
+  `builtin:open_thread` allow. The spec names one piece. S6 needs a tool with "Always allow" and `request_reply`, so it needs its own.
+
+**Details that decide right or wrong**
+
+- S1: the two calls have one key but another title and message. So the loop guard stays quiet, and the reads can show that the
+  first question is unchanged. Expect `"opened":true`, then `"opened":false`, one thread with this name, `scheduled-runs` 1, and no `prepared.key`.
+- S2: the user message holds `</vam:prepared>`, an empty line and the words. A second message has no frame (`max: 1`). `task_start`
+  names the person as its source. The thread read still has `prepared`. Then the opening chat uses the key again: `"opened":true`.
+- S3: five calls in the first message, then a second message in the same chat with the sixth key and after it the first key. With all six
+  in one answer of the model, the order would decide which is refused.
+- S5: the child has the rule and is still not offered the tool. That is the point of using the piece twice.
+- S6: the owner saves "Always allow" for `write_file` first. In the opened thread the card has `alwaysOffered: false` and the
+  colleague's reason. Before that, the same tool ran with no card in the owner's own chat.
+
+#### Items
+
+Commands: `cargo test -p <crate> --lib -- <names>`, with the settings of `scripts/ci/local.sh` (one shared `target`). Then
+`scripts/ci/local.sh --fast --base origin/feat/assistant --scenarios <the wave's>`.
+
+**TM-5.1 The tool's name, gate and words (TM-R500, R513).** New module `open_thread.rs` with `open_thread/tests.rs`, shaped as
+`pin_app.rs:20-65` (`catalog_entry`: host command, `brings_outside_words: false`). Places that must know the name:
+- `session.rs`: `gate_open_thread` beside `gate_pin_app` :1285, and the reserved names in `merge_tool_catalog` :1305. `manager.rs:2566`: the call.
+- `crates/vam-spec/src/validation.rs:2785`: the reserved adapters. `host_tools.rs:1266-1295`: the guard on the adapter, then the call.
+- `session_targets.rs:54`, `app_surface.rs:419`: the two lists. `effect_path.rs:73` `is_internal_adapter`: it saves in one transaction of
+  its own, and a repeated call is covered by the key, so it needs no effect journal.
+- `crates/vam-runtime/src/skills.rs`: the name :56, a spec function beside `pin_app_tool_spec` :837, `boot_candidate_tools` :1132.
+- Accept: a rule that allows gives the tool with no card. A company's ask gives a card, a company's deny refuses. A skill's own tool with
+  this name is refused, also in a session that isn't offered it. The description is at most 600 characters and says the five things of TM-R513.
+- `cargo test -p vam-orchestrator --lib -- open_thread_needs_its_own_rule a_company_rule_still_asks_or_denies a_skill_tool_named_open_thread_is_refused`
+- `cargo test -p vam-spec --lib -- the_open_thread_adapter_is_reserved`; `cargo test -p vam-runtime --lib -- open_thread_schema_and_description`
+
+**TM-5.2 Who may open one (TM-R501).** One function, `may_open(store, session_id)`, asked by the gate and again by the call. It reads
+the bound run from VAM's records, then: the rule by `chores::offers` (:65) for exactly `builtin:open_thread`; `run_source` against
+none, `SCHEDULE_RUN_SOURCE` and `REPORT_SOURCE_PREFIX` (`delegation.rs:34,37`); `SYSTEM_RUN_PREFIX` (`outside_action_confirm.rs:54`);
+the shared App of the run and of the workspace; the person, by the part of `check_with_limit` (`delegation.rs:650`) that reads
+`run_caller` and `to_caller`, compares the owner and refuses an App key.
+- Take that part out into one helper that both use. The texts of `delegate_run` stay byte-equal, and its tests stay unchanged.
+- Don't use `chores::standing` (:163): it wants the chosen assistant and a run the person started.
+- An allow list for the source: anything else is refused, also a source that doesn't exist yet.
+- Accept: S5 green. Each row of the unit, both offered and called. Unreadable means refused.
+- `cargo test -p vam-orchestrator --lib -- each_kind_of_run_may_or_may_not_open_a_thread`, and the tests of `delegation`
+
+**TM-5.3 The record and the opening (TM-R502 to R505, R512).** The table is made in `open_thread::initialize_schema`, called in
+`workflow.rs` beside :782, with an index on (`space_id`, `key`) and one on `from_thread_id`. `spaces.rs`: `OriginKind::Prepared` (:165, `as_str`
+:176, `parse_strict` :187) and `create_prepared_thread_in(conn, ..)` after the pattern of `create_background_thread_in` :1005, with
+`created_via = 'run'`. The call, in this order:
+1. The shape of the arguments, with the texts of the spec's table. Characters are counted for `title` and `key`, bytes for `message`.
+2. `may_open`, then the pause (TM-5.4). Both take the store's lock, so they come before the transaction.
+3. One immediate transaction: an unanswered thread with this key in this workspace, else the limit, else the three rows.
+- **Answered** is one SQL function: a row in `runs` names the thread, except `state = 'CANCELLED' AND session_id IS NULL`
+  (`inbox_store.rs`, `cancel_queued_run`). Use the indexed columns of `RUNS_OF_CHAT` (`whose_words.rs:46`), without its `session_id` filter.
+- **The limit** walks `parent_thread` from the opening chat upwards, with a cap and a guard against a circle, as `judge_chat` :591.
+- The limit's clock is an argument of the inner function, so the unit can stand at the edge.
+- **Erasing:** `app_retention.rs`, `erase_space_rows_except` :215, one `DELETE` before the threads go (:290).
+- Accept: S3, S4 green. No run, no queued message, no notification, no card. A refusal writes nothing.
+- `cargo test -p vam-orchestrator --lib -- a_thread_without_its_question_is_not_saved one_unanswered_thread_for_each_key
+  five_threads_in_twelve_hours each_refusal_has_its_text an_erased_workspace_keeps_no_questions`
+
+**TM-5.4 The pause goes along (TM-R506).** `whose_words.rs`: one small `pub(crate)` function that calls `check_session` :957 and gives the
+mark to save, with the mapping of `note_grant` :1036 (clear gives none, a cause gives its text, "could not check" and "not counted" give `unchecked`).
+A second one writes the `chat` mark on a connection the caller holds (`write_mark_on` :686, as `copy_chat_mark` :1050 does).
+- Accept: S6 green. A mark that can't be written opens no thread.
+- `cargo test -p vam-orchestrator --lib -- a_prepared_thread_starts_with_the_pause_of_its_opener`
+
+**TM-5.5 The reads (TM-R507, and the list half of R509).** `api/threads.rs`, `get_thread` :620: the field `prepared` from the record, beside
+`request` :675. Both reads give the kind through `origin_json` (`delegation.rs:2045`; `api/spaces.rs:132`), which needs no change. A thread
+with no history is read already (`empty_loaded` :732). `read_threads/answer.rs:149` `plain` leaves the new kind out by itself: a test only.
+`docs/api/openapi.yaml`: `ThreadOrigin.kind` :8330, new `ThreadPrepared` beside `ThreadRequest` :8351, `prepared` on the thread read :6119.
+Then regenerate `sdk/typescript/src/generated/openapi.d.ts` (`npm run gen`), because CI compares it.
+- Accept: S1 green. The key is in no answer. Another person gets the same answer as for any thread that isn't theirs.
+- `cargo test -p vam-orchestrator --lib -- only_a_prepared_thread_has_the_field read_threads_is_not_offered_in_a_prepared_thread`
+- `cargo test -p vam-spec --test openapi_yaml`
+
+**TM-5.6 The question comes with the answer (TM-R508, R509).** The frame is built in `open_thread.rs` from the record, with `neutralise`
+(`delegation/report.rs:226`). It goes in **where the history was read, in one place used by both callers** of `prepare_thread_context` and
+`apply_thread_start`: `run_lifecycle` (`api/mod.rs:3255`) and the task that starts over (`api/resume_run.rs:392-430`).
+- "Holds no message" means the thread's **log** has none: both `ThreadStart::Fresh` and `ThreadStart::Legacy` (:3894). See the traps.
+- For `Legacy` the frame stands directly before the new words, so it is put before `user_prompt` ahead of `replay_prompt`.
+- The stored spec, `task_start` (:3297), the timeline and the run's title keep the typed text. The guest sends the frame back as part of the
+  user message, and so it gets into the history.
+- A record that can't be read ends the run like a history that can't be read. A thread of another kind asks the table nothing.
+- Queued answers start through the same function, so they need no code of their own, only the test.
+- Accept: S2 green.
+- `cargo test -p vam-orchestrator --lib -- the_question_is_given_until_it_is_in_the_history`
+
+**TM-5.7 Only the person's own words go to memory (TM-R510).** One function in a new small module, `own_words.rs`: it takes a run and a text
+and gives back what the person typed. The caller says which text it has: the one stored with the run, or the one given to the agent.
+`memory_ingest.rs`, `build_request` :171, uses it before its check for an empty text. ME4 uses the same function when it searches with the
+person's words at the start of a run.
+- **A prepared question** is cut only if it equals the frame built from this thread's record, at the very start.
+- **A request's frame** is cut only from the run VAM put it in (question 5), with the id of this thread's request, at the very start.
+- The function never searches for a tag in the middle of a text. `typed_prompt` (`read_threads/view.rs:685`) serves another reader and stays.
+- Accept: each row of the unit. A tag that a person typed stays, in every kind of thread. Nothing left means nothing sent.
+- `cargo test -p vam-orchestrator --lib -- memory_gets_no_words_put_in_front`, and the tests of `memory_ingest`
+
+**TM-5.8 An upgrade waits for the answer (TM-R511).** `spaces.rs`: the two `SELECT`s of `mark_threads_fresh_start` :661 and
+`mark_threads_fresh_start_using` :700 leave out prepared threads in which no run has started (question 1). `continue_thread_fresh` :761 copies the origin
+already, so the kind stays. The record stays on the old thread, so the new one has no field and no question: a test only.
+- Accept: both ways of marking. After the upgrade the answer runs in the same thread, on the new version, with its question.
+- `cargo test -p vam-orchestrator --lib -- an_upgrade_leaves_an_unanswered_thread_in_place a_continued_prepared_thread_does_not_ask_again`
+
+**TM-5.9 Docs (TM-R513).** `docs/src/content/docs/runtime/tools.md`: a section `## Opening a thread that waits` after "Delegating to another
+agent" (:360): who gets it, the three fields, the answer, the limit, the refusals, what the agent gets with the answer, the pause.
+- Accept: read in review (the spec says Unproven); `scripts/ci/local.sh --fast` green, with its docs checks.
+
+#### Waves
+
+| Wave | Items | Turns green | Repo | Model | Budget | Depends on | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 | scenarios, two pieces | none (S1 to S6 red, right reason) | vam | Sonnet low | 60 min | none | `CI: scenarios=S1..S6` (ids above) | [x] | |
+| 1 | TM-5.1, then 5.2, 5.3, 5.4, 5.5 | S1, S3, S4, S5, S6 | vam | Sonnet high: who may use the tool, and a pause that must not get lost. Reviewer Sonnet high | 150 min | 0 | S1, S3 to S6, `only-the-chosen-assistant-with-the-rule-may-pin`, `a-colleagues-request-asks-despite-a-saved-choice`, `a-report-leaves-the-outside-words-pause-behind`, `a-scheduled-assistant-hands-work-off-and-reports-back` | [ ] | |
+| 2 | TM-5.6, then 5.7, 5.8, 5.9 | S2 | vam | Sonnet high: the start of every run, and what goes to memory. Reviewer Sonnet medium | 120 min | 1 | S2, S1, `a-continued-thread-keeps-its-origin`, `the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread`, `queued-message-runs-after-the-task` | [ ] | |
+
+- CI doesn't run on lanes, so the scenarios of the CI column run locally before each merge. `lane=yes` in no wave: no VM path changes.
+- One commit for each item, in that order. If the context gets tight in wave 1, open the PR after TM-5.4 and give TM-5.5 with S1 to wave 2.
+- Between waves 1 and 2 an answer has no question in front. Nothing published has the rule, so nobody meets it. Don't release between them.
+- The orchestrator reads `may_open`, the transaction of TM-5.3 and the place of the frame in TM-5.6 itself before a merge.
+
+#### Open questions
+
+| # | Question | Default |
+|---|---|---|
+| 1 **decided by the owner: the default** | TM-R511 keeps only an unanswered thread in place, and "answered" includes an answer that still waits to start. If an upgrade comes while it waits, the thread is marked, the answer starts in a new thread, and the agent never gets its question. TM-R508 wants it to get the question "also when the message had to wait" | An upgrade also leaves a prepared thread alone while no run in it has started. For the key (TM-R503) "answered" stays as the spec says |
+| 2 | The first run started and failed before its message was saved, then an upgrade comes. The next answer goes on in a new thread, without the question | Follow TM-R511 as written. It is rare, and the person still sees the question in the old thread |
+| 3 | A field that is missing or not a text is stopped in the guest, by the check every tool has (`invalid arguments for open_thread: ..`), before VAM's own text | Keep it. VAM has the spec's texts too, and the unit tests them there |
+| 4 | The chain of continued chats is longer than the cap, or a stored run that may name the thread can't be read, so the key or the limit can't be judged | Refuse with "VAM could not save this. No thread was opened" |
+| 5 | How `own_words` knows that VAM put a request's frame in a run: no record says it | It is the first run that names this request thread, and the text starts with a frame that has this thread's request id. A new record would be more than the spec asks |
+
+Only question 1 changes behaviour. None changes a route or a locked decision.
+
+#### Risks and traps
+
+- **`Fresh` isn't the only start without history.** A run that failed after its start leaves a turn in the timeline and nothing in the log. The
+  next start is `Legacy`. A check for `Fresh` alone loses the question, and S2 doesn't see it. The unit must have this row.
+- **Two callers.** `resume_run.rs` starts a task over by the same two functions. A frame put in only in `run_lifecycle` is lost there.
+- **Don't store the frame.** TM-R508 wants the run's stored text as typed, so the frame goes in after the history was read and never in
+  `api/run_start.rs`.
+- **The store has one connection behind a lock.** `check_session` and `to_caller` take it themselves. Called inside the transaction they hang.
+- **A small gap** lies between the check of the pause and the transaction. The spec accepts it. Keep nothing slow between the two.
+- **The pause of a report.** `others` in the child doesn't pause the run that got its report, so such a thread starts with none. That is right
+  (TM-R506), and the unit has it next to the other causes, which do travel.
+- **Both checks in one transaction.** With the key read before it, two calls at once give two threads. With the count read before it, they pass the limit.
+- **The key comes before the limit, the shape before both** (TM-R505, R503).
+- **The default thread.** The pattern functions set `default_thread_id` when it is empty. A prepared thread must not become the workspace's
+  default: leave that line out.
+- **`clean_label` (`spaces.rs:75`)** turns an empty name into a fallback and has its own error texts. Check the title with the spec's rules first.
+- **`OriginKind` is matched in several files,** and tests list its kinds (`spaces.rs:1649`, :1860). Read every `_ =>` arm, not only what the
+  compiler finds.
+- **Tests that count or list tools** (`app_surface`, `session_targets`, `skills.rs:1851`) get one more. The tool must not show up in a session
+  without the rule.
+- **The mock model** must not make the same call twice: the loop guard would end the run for another reason.
+- **The e2e node is shared.** Find threads by name inside the scenario's own workspace, and count runs there only.
+- **An older node** ignores the table and reads the kind as a person's thread. No migration is needed in either direction.
+- **An app from before TM6 shows the frame** as part of the person's message. So no listing gets the rule before TM6 (the spec's release notes).
+- **Other phases edit this file too.** Merge by keeping both sections and both rows.
 
 ## Progress log
 
