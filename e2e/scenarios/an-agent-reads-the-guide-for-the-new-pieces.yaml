@@ -1,0 +1,46 @@
+# Proves: AL-R260, AL-R263
+id: an-agent-reads-the-guide-for-the-new-pieces
+title: An agent reads the guide for the new pieces and the recipes
+description: >
+  An agent loads the pages skill, which tells it to read pieces.md and recipes.md before it writes an app. It reads both where the skill says. The first has the menu, the icons and an example, the second three pages to start from.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-publishes-pages-with-skills
+when:
+  - chat: "e2e-step:load Make an app for our projects"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:read-recipes Choose a page to start from", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:read-pieces Look up the menu", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "Read `/mnt/drive9/skills/vam-pages/recipes.md`, choose the closest" } }
+  - expect: { thread: { role: tool, contains: "Read `/mnt/drive9/skills/vam-pages/pieces.md`" } }
+  - expect: { thread: { role: tool, contains: "# Apps to start from (vam-pages)" } }
+  - expect: { thread: { role: tool, contains: "main = Grid([chart, side], cols: 3" } }
+  - expect: { thread: { role: tool, contains: "main = Grid([table, new], cols: 3" } }
+  - expect: { thread: { role: tool, contains: "main = Grid([ask, side], cols: 3" } }
+  - expect: { thread: { role: tool, contains: "# More pieces for apps and cards (vam-pages)" } }
+  - expect: { thread: { role: tool, contains: "Nav([Screen(name, [children]; icon, count, actions), ...])" } }
+  - expect: { thread: { role: tool, contains: "| 5 to 8 views | `Nav` |" } }
+  - expect: { thread: { role: tool, contains: "`layout-dashboard`" } }
+guards:
+  - vam:crates/vam-orchestrator/src/pages_skill.rs
+  - vam:crates/vam-orchestrator/skills/vam-pages/SKILLS.head.md
+  - vam:crates/vam-orchestrator/skills/vam-pages/pieces.md
+  - vam:crates/vam-orchestrator/skills/vam-pages/recipes.md
+mock:
+  - when: { step: load, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: vam-pages } } }
+  - when: { step: read-recipes, stepStart: true }
+    reply: { toolCall: { name: read_file, args: { path: /mnt/drive9/skills/vam-pages/recipes.md } } }
+  - when: { step: read-pieces, stepStart: true }
+    reply: { toolCall: { name: read_file, args: { path: /mnt/drive9/skills/vam-pages/pieces.md } } }
+  - when: { toolName: load_skill }
+    reply: { text: Loaded. }
+  - when: { toolName: read_file }
+    reply: { text: Read. }
+status: pending
+expectFail: { step: then.0, class: product }
