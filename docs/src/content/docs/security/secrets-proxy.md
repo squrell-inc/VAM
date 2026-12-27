@@ -20,6 +20,11 @@ proves:
   - a-wrong-key-type-setting-is-refused-by-name
   - a-shared-app-uses-its-own-typed-secret
   - an-aws-key-signs-the-request-and-is-never-sent
+  - a-company-key-is-entered-once-and-never-read-back
+  - everyone-with-the-agent-works-through-the-company-key
+  - a-draft-agent-does-not-get-the-company-key
+  - a-google-and-an-aws-connector-use-the-company-key
+  - a-refused-company-key-sends-people-to-the-admin
   - a-changed-aws-key-signs-the-next-request
   - an-aws-error-reaches-the-agent-without-the-signature
   - an-aws-stand-in-in-the-wrong-place-is-refused
@@ -188,6 +193,25 @@ storage of another company.
 An error from AWS reaches the agent with its status and text, such as a wrong region. AWS repeats the
 signature in some of them, so VAM removes the last 32 signatures of the secret in the session as it
 removes the key. The access key id isn't hidden.
+
+## Keys of connectors
+
+A connector's key is placed, exchanged, signed and hidden by the same rules
+(`crates/vam-orchestrator/src/connection_egress.rs`). The connector's file names the key type.
+`basic` and API keys belong to one person. `client_credentials`, `google_service_account` and `aws`
+are a **company key**: an org admin enters it once in Connectors, and everyone who may use the agent
+works through it.
+
+| What VAM checks for a company key | Where |
+|---|---|
+| The connector is switched on, and the key was entered for the same websites, token address, scopes, region and service that the file names now. An update that changes one deletes the key | `marketplace/import.rs`, `connection_egress.rs` |
+| The tool that runs now belongs to the connector, and the request fits its website, method and path | `connection_egress.rs` |
+| The run is of a released agent and the tool is from a skill the agent was released with, or it is an org admin's own draft. Not a shared App. Checked before the tool starts and again at the request | `company_use.rs` |
+
+No route gives the key back, and the secrets routes neither list nor change it. Each use is recorded
+as `vam.v1.secret.accessed` in the run of the person who asked, while the service sees the company's
+account. When the service refuses the key, the call fails with the reason and "Ask an admin to check
+… in Connectors", and the run doesn't wait.
 
 ## HTTPS and the per-session CA
 

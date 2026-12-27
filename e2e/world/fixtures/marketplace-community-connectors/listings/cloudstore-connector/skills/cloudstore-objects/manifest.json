@@ -1,0 +1,36 @@
+{
+  "resourceId": {
+    "urn": "urn:vam:skill:connectors.community.example/community/cloudstore-objects"
+  },
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "patch": 0
+  },
+  "description": "Read stored objects in Cloudstore",
+  "requiresConnector": "urn:vam:connector:connectors.community.example/community/cloudstore",
+  "tools": [
+    {
+      "name": "object_list",
+      "description": "Reads stored objects (GET /v1/objects)",
+      "inputSchemaJson": "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}",
+      "sideEffect": "SIDE_EFFECT_CLASS_READ_ONLY",
+      "localExec": {
+        "command": "python3",
+        "entrypoint": "./cloudstore.py"
+      },
+      "egress": [
+        {
+          "binding": "api",
+          "host": "api.keybank.example",
+          "methods": [
+            "GET"
+          ],
+          "pathPrefixes": [
+            "/v1/objects"
+          ]
+        }
+      ]
+    }
+  ]
+}

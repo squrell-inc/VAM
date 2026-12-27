@@ -1,0 +1,35 @@
+{
+  "urn": "urn:vam:connector:connectors.community.example/community/ledger",
+  "version": "1.0.0",
+  "displayName": "Ledger",
+  "publisher": "Community Tools Ltd",
+  "description": "Entries in the person's own Ledger account, with their email and API token.",
+  "icon": "ledger",
+  "provider": {
+    "kind": "basic",
+    "fields": [
+      {
+        "name": "username",
+        "label": "Email"
+      },
+      {
+        "name": "password",
+        "label": "API token"
+      }
+    ]
+  },
+  "connection": {
+    "holder": "user",
+    "multiAccount": false,
+    "label": "none"
+  },
+  "bindings": [
+    {
+      "name": "api",
+      "placeholder": "vamsec_ledger_api",
+      "hosts": [
+        "api.keybank.example"
+      ]
+    }
+  ]
+}

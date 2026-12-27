@@ -4,7 +4,7 @@ code: KT (KT4 uses KT-R400 to KT-R499)
 lane: feat/chores
 phase: KT4 (size M)
 title: Key types in connector files
-status: approved
+status: verified
 approved_by: Roshan, with a company key only in released agents and an org admin's own draft, the field `companyKey` and D33; also no company key in shared Apps or for MCP servers yet, one AWS region in each file, the key entered again after an update that moves it, and `Authorization` with the service's own word
 approved_at: 2026-12-27T05:13:19Z
 owner_page: https://claude.ai/artifact/6sq5noUniwBmS5toKUmjhn
@@ -94,36 +94,36 @@ Planned unit tests are in `vam-orchestrator` unless marked **spec** (`vam-spec`)
 ### The file and the admin's approval (VAM)
 
 **KT-R400** WHEN a connector file is read, from VAM itself or a marketplace, THE SYSTEM SHALL accept the four kinds, `holder: org` and `mcp.auth` by the rules of "The file", and refuse all else with the name of the wrong part. `vam connector validate` SHALL use the same check. Every file accepted today SHALL stay accepted and read the same.
-Proves: `a-connector-file-with-a-wrong-key-type-is-refused-by-name`; units (spec) `connector_key_type_rules` (one case for each rule), `existing_connector_files_read_the_same`. Status: pending
+Proves: `a-connector-file-with-a-wrong-key-type-is-refused-by-name`; units (spec) `connector_key_type_rules` (one case for each rule), `existing_connector_files_read_the_same`. Status: met
 
 **KT-R401** WHEN an admin looks at a listing or a connector THE SYSTEM SHALL show in `capabilities`: the kind, whether a person or the company holds the key, the websites, the token address (for Google always `https://oauth2.googleapis.com/token`), scopes, region and service, and the header of `mcp.auth`. These parts SHALL be in the approved summary (`summarize_connector`, `package.rs`), so an update that changes one switches the connector off until an admin enables it again, as today. A connector with none of the new parts SHALL keep its digest (`summary_digest`, `marketplace/import.rs`), or updating VAM would switch it off at its next listing update.
 Proves: `an-update-that-moves-a-company-key-needs-the-admin-again`; units (spec) `the_summary_names_where_a_key_goes`, `older_connectors_keep_their_digest`
-Contract: `capabilities` in `GET /v1/connectors` and the listings. Status: pending
+Contract: `capabilities` in `GET /v1/connectors` and the listings. Status: met
 
 **KT-R402** WHEN `vam connector test` runs a listing with a new kind THE SYSTEM SHALL check each request by the same place rules as the node (KT-R420), offline and without a key.
-Proves: unit (cli) `the_kit_tests_the_new_kinds`. Status: pending
+Proves: unit (cli) `the_kit_tests_the_new_kinds`. Status: met
 
 ### A person's own key (VAM)
 
 **KT-R403** WHEN a person sends `{ "username", "password" }` to `PUT /v1/connectors/{id}/connection` of a `basic` connector THE SYSTEM SHALL check the user name by KT1's rule and the password as 1 to 4,096 bytes without control characters, and save both in one row and one transaction, with every check of an API key today (enabled, company address, hosts, `commit_api_key_connection`). A wrong body or value SHALL get 400 with a fixed text that repeats nothing.
 Proves: `a-connector-takes-a-user-name-and-password`; unit `a_wrong_pair_is_refused_without_repeating_it`
-Contract: `PUT /v1/connectors/{id}/connection`. Status: pending
+Contract: `PUT /v1/connectors/{id}/connection`. Status: met
 
 **KT-R404** WHEN such a connection is shown THE SYSTEM SHALL give the user name as its account ("Connected as ada@example.com") to that person only, and never the password. Disconnecting, connecting again, a changed website or address, and a run that waits for the sign-in SHALL work as for an API key.
 Proves: `a-connector-takes-a-user-name-and-password`; unit `a_pair_follows_the_api_key_states`
-Contract: `label` in `GET /v1/connectors`. Status: pending
+Contract: `label` in `GET /v1/connectors`. Status: met
 
 **KT-R405** WHEN a request carries the stand-in of a `basic` binding THE SYSTEM SHALL send `Authorization` as KT1 writes it, and remove password and encoded pair from answers by KT-R115.
-Proves: `a-connector-takes-a-user-name-and-password`; unit `a_pair_is_sent_and_hidden_like_a_typed_secret`. Status: pending
+Proves: `a-connector-takes-a-user-name-and-password`; unit `a_pair_is_sent_and_hidden_like_a_typed_secret`. Status: met
 
 **KT-R406** WHEN a `basic` connector has an MCP server THE SYSTEM SHALL send the pair as `Authorization` to that server only, through the way that an API key takes today (`connect_api_key_mcp`, `api/mcp_connections.rs`). The user name is then not shown.
-Proves: `an-mcp-connector-sends-its-key-in-the-header-it-names` (a second connector); unit `an_mcp_server_gets_a_user_name_and_password`. Status: pending
+Proves: `an-mcp-connector-sends-its-key-in-the-header-it-names` (a second connector); unit `an_mcp_server_gets_a_user_name_and_password`. Status: met
 
 **KT-R407** WHEN an `api_key` connector has `mcp.auth` THE SYSTEM SHALL send `<headerName>: <prefix><key>` to its MCP server, and no other header with the key. Without it, `Authorization: Bearer <key>` stays. The connected state and disconnecting SHALL look at the header that the row uses (today only at `<id>/auth-header`). A row whose header isn't the file's SHALL read "needs reconnect", and its key SHALL not be sent.
-Proves: `an-mcp-connector-sends-its-key-in-the-header-it-names`; units `a_moved_mcp_header_needs_the_key_again`, `disconnecting_removes_the_named_header`. Status: pending
+Proves: `an-mcp-connector-sends-its-key-in-the-header-it-names`; units `a_moved_mcp_header_needs_the_key_again`, `disconnecting_removes_the_named_header`. Status: met
 
 **KT-R408** WHEN a file names `Authorization` as `headerName` THE SYSTEM SHALL send `Authorization: <prefix><key>`, and take the stand-in only there, alone or after the prefix. `check_header_name` and `inject_header` refuse that name today, because only a bearer key could go there. All other refused names stay.
-Proves: unit (spec) `a_key_in_authorization_with_its_own_word` (`Token `, no prefix, the stand-in in another header); unit (net) `authorization_carries_the_prefix_and_key`; unit `a_connector_key_goes_out_in_authorization`. Status: pending
+Proves: unit (spec) `a_key_in_authorization_with_its_own_word` (`Token `, no prefix, the stand-in in another header); unit (net) `authorization_carries_the_prefix_and_key`; unit `a_connector_key_goes_out_in_authorization`. Status: met
 
 ### The company's key (VAM)
 
@@ -137,28 +137,28 @@ Proves: unit (spec) `a_key_in_authorization_with_its_own_word` (`Token `, no pre
 
 For these kinds `client` goes into the one row `connector/<id>/company-key` only. The table and row of a sign-in client (`node_connector_clients`, `/oauth/client-secret`) stay for sign-ins, and nothing is looked up on the internet at the save. A refusal SHALL name the wrong part and never repeat a value or the parser's text. The key is not tried at the service.
 Proves: `a-company-key-is-entered-once-and-never-read-back`; `a-google-and-an-aws-connector-use-the-company-key`; unit `each_kind_takes_only_its_own_key`
-Contract: `PUT /v1/connectors/{id}/node`. Status: pending
+Contract: `PUT /v1/connectors/{id}/node`. Status: met
 
 **KT-R411** WHEN the save is valid THE SYSTEM SHALL write switch, company address and key in one transaction, and only if connector, address and the company key's row are still the ones it read, as `put_node_with_client` does today for a sign-in client. Only an org admin (`users:admin`) may do it.
-Proves: `a-company-key-is-entered-once-and-never-read-back`; unit `two_admins_saving_at_once_store_one_whole_state`. Status: pending
+Proves: `a-company-key-is-entered-once-and-never-read-back`; unit `two_admins_saving_at_once_store_one_whole_state`. Status: met
 
 **KT-R412** WHEN a save has no key THE SYSTEM SHALL keep the stored one. Enabling with none stored SHALL get 409 and name what is missing. A new client id or access key id needs its secret again. A new company address needs the whole key again (409), because it changes where the key goes. Switching off keeps the key, and `client: null` or `companyKey: null` with `enabled: false` deletes it.
-Proves: `a-company-key-is-entered-once-and-never-read-back`; unit `when_a_company_key_is_asked_for_again`. Status: pending
+Proves: `a-company-key-is-entered-once-and-never-read-back`; unit `when_a_company_key_is_asked_for_again`. Status: met
 
 **KT-R413** WHEN an update changes kind, token address, scopes, websites, region or service, or the holder, THE SYSTEM SHALL delete the company key in the transaction that switches the connector off (`reset_connector`, `marketplace/import.rs`). A reset of all marketplace installs (`marketplace/installs.rs`) SHALL delete it too. An update that changes something else in the summary only switches off, and the key stays. A listing that no longer ships the connector leaves connector and key as they are, as today. As a second check, a key SHALL be used only if its row's settings and websites equal the file's with the address filled in.
-Proves: `an-update-that-moves-a-company-key-needs-the-admin-again`; unit `a_key_with_other_settings_than_the_file_is_not_used`. Status: pending
+Proves: `an-update-that-moves-a-company-key-needs-the-admin-again`; units `a_key_with_other_settings_than_the_file_is_not_used`, `a_connector_that_comes_back_changed_takes_no_old_key`. Status: met
 
 **KT-R414** WHILE a company key is stored THE SYSTEM SHALL give it out on no route: `GET /v1/connectors` says only `node.configured`, which means "a key is stored" for a company connector, as it means "a client is stored" for an admin's sign-in client today (`annotate_client`). The secrets routes SHALL neither list, read, write nor delete the row, brokers SHALL not get it, and no machine SHALL see it. `is_connector_org_row` covers only `/oauth/` names today and must cover this one. Its value SHALL be hidden in texts by KT-R203.
-Proves: `a-company-key-is-entered-once-and-never-read-back` (`secret-absent`); unit `no_secrets_route_touches_a_company_key`. Status: pending
+Proves: `a-company-key-is-entered-once-and-never-read-back` (`secret-absent`); unit `no_secrets_route_touches_a_company_key`. Status: met
 
 **KT-R415** WHEN a person reads `GET /v1/connectors` THE SYSTEM SHALL give a company connector the state `connected` if it is switched on and its key is usable by KT-R413, and else `askAdmin`. It never says `connect` or `needsReconnect`. `PUT` and the check of `/connection`, and the code exchange, SHALL get 400: "Your company's account is used here. There is nothing to connect". `DELETE` stays as today, so a person can remove a key of their own that is left from before an update changed the holder. Such a key SHALL never be used while the company holds the connection.
 Proves: `everyone-with-the-agent-works-through-the-company-key`; unit `a_company_connector_has_two_states`
-Contract: `state` in `GET /v1/connectors`; 400 on the two routes and the check. Status: pending
+Contract: `state` in `GET /v1/connectors`; 400 on the two routes and the check. Status: met
 
 ### Using it (VAM)
 
 **KT-R420** WHEN a request carries the stand-in of a new kind's binding THE SYSTEM SHALL let it through only as for connections today: the tool that runs now, its declared website, method and path, the connector switched on (`Envelope::screen`). For a company connector, the check before the tool (`connector_park.rs`) and the one at the request (`token_for`) SHALL look at the switch and the company key only, never at a connection of the person, which both need today. KT1's place rules SHALL hold over every line of a repeated header (KT-R110, KT-R111). The key SHALL be read only after all checks. After a wait for a token, the tool call and the connector's state SHALL be checked again.
-Proves: `everyone-with-the-agent-works-through-the-company-key` (a path outside the shape); unit `a_company_key_needs_the_running_tool_and_its_shape`; unit (net) `a_repeated_stand_in_of_a_connector_is_refused`. Status: pending
+Proves: `everyone-with-the-agent-works-through-the-company-key` (a path outside the shape); unit `a_company_key_needs_the_running_tool_and_its_shape`; unit (net) `a_repeated_stand_in_of_a_connector_is_refused`. Status: met
 
 **KT-R421** WHEN a run wants to use a company key THE SYSTEM SHALL allow it only in these two cases, and refuse all else before the tool starts and again at the request, with the reason in the table:
 
@@ -168,50 +168,56 @@ Proves: `everyone-with-the-agent-works-through-the-company-key` (a path outside 
 The run is the one that makes the call, not the latest of its session. Runs of other agents that it starts, and scheduled runs, are each judged by their own version. A run without an agent, a shared App, an App page's own call, and anything that can't be read or is missing SHALL be refused (`run_pins_a_draft` answers "no draft" for a missing run, so it is not enough). 
 
 Why: today a member may put any released skill into their own draft agent. With their own account that is harmless. With a company key it would go around the access rules, and around the agent's "ask first".
-Proves: `a-draft-agent-does-not-get-the-company-key`; unit `who_may_use_a_company_key` (released, member's draft, publisher's draft, admin's draft, an admin who no longer is one, a started agent, a scheduled run, no agent, a missing run, shared App, App page). Status: pending
+Proves: `a-draft-agent-does-not-get-the-company-key`; unit `who_may_use_a_company_key` (released, member's draft, publisher's draft, admin's draft, an admin who no longer is one, a started agent, a scheduled run, no agent, a missing run, shared App, App page). Status: met
+
+**KT-R427** WHEN a run of a released agent wants to use a company key THE SYSTEM SHALL allow it only for a tool of a skill that this version of the agent was released with: one it names itself (`skill_refs`, `overlay.skills.add`), or one that its own default or allowed playbooks require. What counts is the skill the tool really came with, by its full name and version: another skill with the same short name or a copy of the tool SHALL be refused. So that this holds for the files too, a skill's folder SHALL hold only its own files at the start of a session, and a machine kept between runs (SU-R21) SHALL be used only by a run whose skills bring the same tools. All else SHALL be refused as in KT-R421, with the reason in the table. An admin's own draft is not limited in this way.
+
+Why: a person who starts a run may name a playbook, and its skills join the run. Without this rule they could bring a skill with a company key into any agent that takes other playbooks.
+Proves: unit `a_company_key_works_only_through_the_agents_own_skills`, `a_look_alike_skill_does_not_get_the_company_key`, `a_kept_machine_with_other_skills_is_not_used`, `test_materialize_catalog_overlay_wins`. Status: met
 
 **KT-R422** WHEN the request is let through THE SYSTEM SHALL use the company key as KT2 and KT3 use a company secret of that type: a token in `Authorization`, got and kept by KT-R210 to KT-R222, or a signature made by KT-R310 to KT-R318 as the last step, also after secrets that are placed after `attach` (`prepare_with_decision`, `vam-network/src/broker.rs`). One token serves everyone who works through that key.
-Proves: `everyone-with-the-agent-works-through-the-company-key`; `a-google-and-an-aws-connector-use-the-company-key`; unit (net) `a_connection_is_signed_last`. Status: pending
+Proves: `everyone-with-the-agent-works-through-the-company-key`; `a-google-and-an-aws-connector-use-the-company-key`; unit (net) `a_connection_is_signed_last`. Status: met
 
 **KT-R423** WHEN an answer comes back THE SYSTEM SHALL remove what KT-R223 and KT-R317 name, for the session's connections too.
-Proves: `everyone-with-the-agent-works-through-the-company-key` and `a-google-and-an-aws-connector-use-the-company-key` (the service repeats what it got). Status: pending
+Proves: `everyone-with-the-agent-works-through-the-company-key` and `a-google-and-an-aws-connector-use-the-company-key` (the service repeats what it got). Status: met
 
 **KT-R424** WHEN a company key can't be used THE SYSTEM SHALL refuse the call and not make the run wait, because the person can't fix it. KT2's reasons SHALL keep their first sentence and code, and end with "Ask an admin to check `<name>` in Connectors" in place of the hint about Settings. A person's connections SHALL not be marked, and nobody SHALL be asked to sign in.
-Proves: `a-refused-company-key-sends-people-to-the-admin`; unit `each_company_failure_has_its_text`. Status: pending
+Proves: `a-refused-company-key-sends-people-to-the-admin`; unit `each_company_failure_has_its_text`. Status: met
 
 **KT-R425** WHEN a company key is used THE SYSTEM SHALL record `vam.v1.secret.accessed` in the run of the person, with the row's name and never its value, as for connections today. So VAM shows who it was, while the service sees the company.
-Proves: `everyone-with-the-agent-works-through-the-company-key` (two people, one event in each run). Status: pending
+Proves: `everyone-with-the-agent-works-through-the-company-key` (two people, one event in each run). Status: met
 
 **KT-R426** WHEN KT4 merges into the lane THE SYSTEM SHALL describe the kinds, `mcp.auth`, the company key and who may use it in `docs/api/openapi.yaml`, `docs/src/content/docs/authoring/skill-manifest.md`, `security/secrets-proxy.md` and `orchestrator/agent-access.md`.
-Proves: Unproven (documentation, as KT-R117). Status: pending
+Proves: Unproven (documentation, as KT-R117). Status: met
 
 **What people are told** (`<name>` is the connector's name)
 
 | Case | Text |
 |---|---|
 | A draft, or a run without an agent | "`<name>` uses a company key, which works only in released agents" |
+| A skill that the agent was not released with | "`<name>` uses a company key, which works only in agents that were released with it" |
 | A shared App | "`<name>` uses a company key, which doesn't work in shared Apps yet" |
 | Switched off, or no usable key | Today's words: "`<name>` is not enabled for this organization; ask your admin to enable `<name>`." |
 
 ### The app (Squrell App)
 
 **KT-R430** WHEN an admin opens a connector or listing with a new kind THE SYSTEM SHALL show the key type in words, "Each person enters their own" or "One key for the whole company", all websites, and the token address as large as the websites, with the warning of KT-R232 if it is on another domain. For a company key it SHALL say before the switch: "Everyone who may use an agent with this connector works as this account. Anyone who can release agents can add it to theirs." An update SHALL list each of these that changes.
-Proves: app `an-admin-sees-where-a-company-key-goes`; app unit `connector facts name the key type`. Status: pending
+Proves: app `an-admin-sees-where-a-company-key-goes`; app unit `connector facts name the key type`. Status: met
 
 **KT-R431** WHEN an admin enables a company connector, or replaces its key, THE SYSTEM SHALL ask for exactly what its kind needs (client id and secret; key file, picked or pasted by KT-R231; access key id and secret key, with the swap hint of KT-R331), and for the company address if the file has one. The secret SHALL be in one request only and cleared after it, as in `OrgConnectorClientPanel.tsx`. A refusal SHALL stand at its field and not repeat a value.
-Proves: app `an-admin-enters-each-company-key`; app unit `the key leaves the form once`. Status: pending
+Proves: app `an-admin-enters-each-company-key`; app unit `the key leaves the form once`. Status: met
 
 **KT-R432** WHEN a person looks at Connections THE SYSTEM SHALL show a company connector as "Works through your company's account", with no Connect or Disconnect, and else "Ask your admin".
-Proves: app `a-company-connector-has-nothing-to-connect`; app unit `tile of a company connector`. Status: pending
+Proves: app `a-company-connector-has-nothing-to-connect`; app unit `tile of a company connector`. Status: met
 
 **KT-R433** WHEN a person connects a `basic` connector THE SYSTEM SHALL ask for both fields with the file's labels, the second one hidden, wherever an API key is asked for today: the tile, and CH2's card.
-Proves: app `a-user-name-and-password-connects-from-the-tile`; app unit `the pair goes only to the connection route`. Status: pending
+Proves: app `a-user-name-and-password-connects-from-the-tile`; app unit `the pair goes only to the connection route`. Status: met
 
 **KT-R434** WHEN a file has a kind that the app doesn't know THE SYSTEM SHALL say "Update Squrell App to use this connector" and offer no form.
-Proves: app unit `an unknown kind has no form`. Status: pending
+Proves: app unit `an unknown kind has no form`. Status: met
 
 **KT-R435** WHILE these forms are used with a keyboard, a screen reader or a phone THE SYSTEM SHALL meet KT-R140.
-Proves: app `the-connector-key-forms-work-on-a-phone-and-with-the-keyboard`. Status: pending
+Proves: app `the-connector-key-forms-work-on-a-phone-and-with-the-keyboard`. Status: met
 
 ## Limits that stay
 
@@ -266,3 +272,4 @@ All nodes first, then the app, then a listing with a new kind. An older node ref
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-27 | KT-R427, added | B | the coordinator, for Roshan (told in the final report) | #582 | Found while building R421: a run may bring skills of another playbook. It only makes R421 stricter |

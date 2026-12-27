@@ -1317,11 +1317,11 @@ fn check_scenario(
                     ));
                 }
                 if let Some(a) = x.absent.as_deref() {
-                    if !holder_aliases.contains(a) {
+                    if !holder_aliases.contains(a) && !secret_aliases.contains(a) {
                         errors.push(CheckError::new(
                             p,
                             "refs",
-                            format!("{pos}: `api-call.absent` names `{a}`, which is not a filebox, ticketdesk, declared or linear-server mock-provider piece in `given`"),
+                            format!("{pos}: `api-call.absent` names `{a}`, which is not a secret piece, or a filebox, ticketdesk, declared or linear-server mock-provider piece in `given`"),
                         ));
                     }
                 }

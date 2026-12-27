@@ -1,0 +1,366 @@
+{
+  "name": "Community connectors",
+  "publisherDomain": "connectors.community.example",
+  "listings": [
+    {
+      "id": "bugwatch-connector",
+      "displayName": "Bugwatch",
+      "description": "Issues in the member's own Bugwatch workspace, through its remote MCP server.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/bugwatch-connector/connectors/bugwatch"
+        }
+      ],
+      "ref": "bugwatch-connector-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "reserved-connector-id",
+      "displayName": "Linear tracker",
+      "description": "A connector that takes the id of a Squrell connector.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/reserved-connector-id/connectors/linear"
+        }
+      ],
+      "ref": "reserved-connector-id-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "unknown-profile-connector",
+      "displayName": "Oddjob",
+      "description": "A connector that names a sign-in profile the node does not know.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/unknown-profile-connector/connectors/oddjob"
+        }
+      ],
+      "ref": "unknown-profile-connector-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "connector-with-a-secret",
+      "displayName": "Keyed",
+      "description": "A connector that asks the node for a client secret.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/connector-with-a-secret/connectors/keyed"
+        }
+      ],
+      "ref": "connector-with-a-secret-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "filebox-connector",
+      "displayName": "Filebox",
+      "description": "Files in the member's own Filebox account, through a client the org's admin registered with Filebox.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/filebox-connector/connectors/filebox"
+        }
+      ],
+      "ref": "filebox-connector-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "org-secret-without-org-client",
+      "displayName": "Orgsecret",
+      "description": "A connector that asks for an org-held client secret but names no admin-supplied client.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/org-secret-without-org-client/connectors/orgsecret"
+        }
+      ],
+      "ref": "org-secret-without-org-client-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "ticketdesk-connector",
+      "displayName": "Ticketdesk",
+      "description": "Tickets in the company's own Ticketdesk, through its REST API: a connector, a skill and an assistant.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/ticketdesk-connector/connectors/ticketdesk"
+        },
+        {
+          "kind": "skill",
+          "path": "listings/ticketdesk-connector/skills/ticketdesk-tickets"
+        },
+        {
+          "kind": "agent",
+          "path": "listings/ticketdesk-connector/agents/ticketdesk-assistant"
+        }
+      ],
+      "ref": "ticketdesk-connector-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "company-address-outside-its-suffix",
+      "displayName": "Stray",
+      "description": "A connector whose binding host is outside its company-address suffix.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/company-address-outside-its-suffix/connectors/stray"
+        }
+      ],
+      "ref": "company-address-outside-its-suffix-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "rest-connector-with-a-foreign-placeholder",
+      "displayName": "Lookalike",
+      "description": "A connector whose binding placeholder is another connector's.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/rest-connector-with-a-foreign-placeholder/connectors/lookalike"
+        }
+      ],
+      "ref": "rest-connector-with-a-foreign-placeholder-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "notesdesk-connector",
+      "displayName": "Notesdesk",
+      "description": "Notes in the member's own Notesdesk account, through its REST API and an API key: a connector, a skill and an assistant.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/notesdesk-connector/connectors/notesdesk"
+        },
+        {
+          "kind": "skill",
+          "path": "listings/notesdesk-connector/skills/notesdesk-notes"
+        },
+        {
+          "kind": "agent",
+          "path": "listings/notesdesk-connector/agents/notesdesk-assistant"
+        }
+      ],
+      "ref": "notesdesk-connector-v1.1.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "keyed-bugwatch-connector",
+      "displayName": "Bugwatch (API key)",
+      "description": "Bugwatch issues through its remote MCP server, with an API key the member enters.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/keyed-bugwatch-connector/connectors/keyed-bugwatch"
+        }
+      ],
+      "ref": "keyed-bugwatch-connector-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "api-key-with-two-fields",
+      "displayName": "Twofields",
+      "description": "A connector whose API-key sign-in asks for two values.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/api-key-with-two-fields/connectors/twofields"
+        }
+      ],
+      "ref": "api-key-with-two-fields-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "ledger-connector",
+      "displayName": "Ledger",
+      "description": "Entries in the person's own Ledger account, with their email and API token.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/ledger-connector/connectors/ledger"
+        },
+        {
+          "kind": "skill",
+          "path": "listings/ledger-connector/skills/ledger-entries"
+        },
+        {
+          "kind": "agent",
+          "path": "listings/ledger-connector/agents/ledger-assistant"
+        }
+      ],
+      "ref": "ledger-connector-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "bank-connector",
+      "displayName": "Bank",
+      "description": "The company's bank balance, through the one client id and secret that an admin enters.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/bank-connector/connectors/bank"
+        },
+        {
+          "kind": "skill",
+          "path": "listings/bank-connector/skills/bank-balance"
+        },
+        {
+          "kind": "agent",
+          "path": "listings/bank-connector/agents/bank-assistant"
+        }
+      ],
+      "ref": "bank-connector-v1.1.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "cloudstore-connector",
+      "displayName": "Cloudstore",
+      "description": "The company's stored objects, through the one Google key file that an admin enters.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/cloudstore-connector/connectors/cloudstore"
+        },
+        {
+          "kind": "skill",
+          "path": "listings/cloudstore-connector/skills/cloudstore-objects"
+        },
+        {
+          "kind": "agent",
+          "path": "listings/cloudstore-connector/agents/cloudstore-assistant"
+        }
+      ],
+      "ref": "cloudstore-connector-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "shelf-connector",
+      "displayName": "Shelf",
+      "description": "The company's bookshelf at AWS, through the one AWS key that an admin enters.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/shelf-connector/connectors/shelf"
+        },
+        {
+          "kind": "skill",
+          "path": "listings/shelf-connector/skills/shelf-books"
+        },
+        {
+          "kind": "agent",
+          "path": "listings/shelf-connector/agents/shelf-assistant"
+        }
+      ],
+      "ref": "shelf-connector-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "headed-bugwatch-connector",
+      "displayName": "Bugwatch (own header)",
+      "description": "Bugwatch issues through its remote MCP server, with an API key in a header of its own.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/headed-bugwatch-connector/connectors/headed-bugwatch"
+        }
+      ],
+      "ref": "headed-bugwatch-connector-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "paired-bugwatch-connector",
+      "displayName": "Bugwatch (user name)",
+      "description": "Bugwatch issues through its remote MCP server, with a user name and password.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/paired-bugwatch-connector/connectors/paired-bugwatch"
+        }
+      ],
+      "ref": "paired-bugwatch-connector-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "unknown-key-type",
+      "displayName": "Handshake",
+      "description": "A connector with a key type that VAM doesn't know.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/unknown-key-type/connectors/unknown-key-type"
+        }
+      ],
+      "ref": "unknown-key-type-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "company-held-api-key",
+      "displayName": "Shared key",
+      "description": "A connector whose API key the company would hold.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/company-held-api-key/connectors/company-held-api-key"
+        }
+      ],
+      "ref": "company-held-api-key-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "person-held-aws-key",
+      "displayName": "Own AWS key",
+      "description": "A connector whose AWS key a person would hold.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/person-held-aws-key/connectors/person-held-aws-key"
+        }
+      ],
+      "ref": "person-held-aws-key-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "private-token-address",
+      "displayName": "Inner token",
+      "description": "A connector whose token address isn't public.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/private-token-address/connectors/private-token-address"
+        }
+      ],
+      "ref": "private-token-address-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "key-type-with-inject",
+      "displayName": "Placed twice",
+      "description": "A connector of a new key type that also says where the key goes.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/key-type-with-inject/connectors/key-type-with-inject"
+        }
+      ],
+      "ref": "key-type-with-inject-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    },
+    {
+      "id": "company-key-for-an-mcp-server",
+      "displayName": "Shared MCP",
+      "description": "A connector that would give a company key to an MCP server.",
+      "artifacts": [
+        {
+          "kind": "connector",
+          "path": "listings/company-key-for-an-mcp-server/connectors/company-key-for-an-mcp-server"
+        }
+      ],
+      "ref": "company-key-for-an-mcp-server-v1.0.0",
+      "requiresNode": ">=0.1.0"
+    }
+  ]
+}

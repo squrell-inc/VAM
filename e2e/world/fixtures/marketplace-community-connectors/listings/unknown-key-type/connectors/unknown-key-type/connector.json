@@ -1,0 +1,25 @@
+{
+  "urn": "urn:vam:connector:connectors.community.example/community/unknown-key-type",
+  "version": "1.0.0",
+  "displayName": "Handshake",
+  "publisher": "Community Tools Ltd",
+  "description": "Refused.",
+  "icon": "unknown-key-type",
+  "provider": {
+    "kind": "handshake"
+  },
+  "connection": {
+    "holder": "user",
+    "multiAccount": false,
+    "label": "none"
+  },
+  "bindings": [
+    {
+      "name": "api",
+      "placeholder": "vamsec_unknown-key-type_api",
+      "hosts": [
+        "api.keybank.example"
+      ]
+    }
+  ]
+}

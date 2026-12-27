@@ -1,0 +1,72 @@
+id: a-google-and-an-aws-connector-use-the-company-key
+title: A Google key file and an AWS key work as the company key
+description: >
+  An admin enters a Google key file for one connector and an AWS key for another. A key of the wrong kind is refused. A member asks both assistants. Google checks the signed request and gives a token, which the service sees. The AWS service works the signature out again and finds it right for the key, region and service. Both repeat what they got, and no form of a key, token or signature is in the chat or a listing.
+tags: [connectors, egress, members]
+needs: process
+given:
+  - org-admin
+  - org-member
+  - org-administrator
+  - mock-key-service
+  - mock-token-service
+  - mock-aws-service
+  - company-google-key
+  - new-aws-key
+  - marketplace-community-connectors
+when:
+  - marketplace-add: { piece: marketplace-community-connectors, as: org-admin }
+  - marketplace-refresh: { marketplace: marketplace-community-connectors, as: org-admin }
+  - marketplace-install: { marketplace: marketplace-community-connectors, listing: cloudstore-connector, as: org-admin }
+  - marketplace-install: { marketplace: marketplace-community-connectors, listing: shelf-connector, as: org-admin }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/agents/urn:vam:agent:connectors.community.example/community/cloudstore-assistant/access-policy", status: 200, body: { visibility: org, mode: everyone } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/agents/urn:vam:agent:connectors.community.example/community/shelf-assistant/access-policy", status: 200, body: { visibility: org, mode: everyone } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/cloudstore/node, status: 400, body: { enabled: true, companyKey: { keyFile: "{}" } } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/shelf/node, status: 400, body: { enabled: true, companyKey: { keyFile: "{{value:company-google-key}}" } } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/cloudstore/node, status: 200, body: { enabled: true, companyKey: { keyFile: "{{value:company-google-key}}" } } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/shelf/node, status: 200, body: { enabled: true, companyKey: { accessKeyId: AKIAMADEUPFORTESTS01, secretAccessKey: "{{value:new-aws-key}}" } } }
+  - expect: { connectors: { id: cloudstore, as: org-member, fields: { state: connected, provider.kind: google_service_account } } }
+  - expect: { connectors: { id: shelf, as: org-member, fields: { state: connected, provider.region: eu-west-1 } } }
+  - chat: { text: "e2e-step:objects List the stored objects", agent: "urn:vam:agent:connectors.community.example/community/cloudstore-assistant", as: org-member }
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-token-service, path: "/oauth2.googleapis.com/token", count: 1, has: [signed-by=company-google-key, claims=right, "scope=https://www.googleapis.com/auth/devstorage.read_only"] } }
+  - expect: { mock-requests: { piece: mock-key-service, path: "/v1/objects", count: 1, has: ["authorization=bearer:token-1"] } }
+  - expect: { thread: { role: tool, contains: "youSent" } }
+  - expect: { secret-absent: { secret: company-google-key } }
+  - expect: { secret-absent: { secret: mock-token-service } }
+  - chat: { text: "e2e-step:books List the books", agent: "urn:vam:agent:connectors.community.example/community/shelf-assistant", as: org-member }
+then:
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-aws-service, path: "/books", count: 1, has: [signed-by=new-aws-key, for=AKIAMADEUPFORTESTS01/eu-west-1/s3] } }
+  - expect: { thread: { role: tool, contains: "youSent" } }
+  - expect: { secret-absent: { secret: new-aws-key } }
+  - expect: { secret-absent: { secret: mock-aws-service } }
+  - api-call: { path: /v1/connectors, as: org-administrator, absent: new-aws-key }
+  - api-call: { path: /v1/connectors, as: org-member, absent: new-aws-key }
+  - identity-request: { as: org-administrator, credential: key, path: /v1/connectors, status: 200, lacks: PRIVATE KEY }
+  - identity-request: { as: org-administrator, credential: key, path: /v1/connectors, status: 200, lacks: robot@ }
+  - identity-request: { as: org-member, credential: key, path: /v1/connectors, status: 200, lacks: PRIVATE KEY }
+  - identity-request: { as: org-member, credential: key, path: /v1/connectors, status: 200, lacks: robot@ }
+  - expect: { mock-requests: { piece: mock-token-service, path: "/tokens.elsewhere.example/token", count: 0 } }
+guards:
+  - vam:crates/vam-orchestrator/src/connection_egress.rs
+  - vam:crates/vam-orchestrator/src/company_use.rs
+  - vam:crates/vam-orchestrator/src/connector_park.rs
+  - vam:crates/vam-orchestrator/src/api/connectors.rs
+  - vam:crates/vam-orchestrator/src/connectors.rs
+  - vam:crates/vam-orchestrator/src/secrets/tokens.rs
+  - vam:crates/vam-network/src/broker.rs
+mock:
+  - when: { step: objects, toolName: object_list }
+    reply: { text: Read. }
+  - when: { step: objects, toolName: load_skill }
+    reply: { toolCall: { name: object_list, args: {} } }
+  - when: { step: objects, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: cloudstore-objects } } }
+  - when: { step: books, toolName: book_list }
+    reply: { text: Read. }
+  - when: { step: books, toolName: load_skill }
+    reply: { toolCall: { name: book_list, args: {} } }
+  - when: { step: books, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: shelf-books } } }
+status: active

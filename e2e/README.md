@@ -1285,7 +1285,16 @@ host; the listener names the host in the log. One declared piece per scenario.
   the provider replace its key (the old one is `bearer=stale` from then on) and types the new one. The connection is removed
   at cleanup with `DELETE /v1/connectors/{id}/connection`. A key is entered by the member only; no scenario types one as an admin.
 - `api-call.absent` takes the alias of any piece that holds a secret under its alias (filebox, ticketdesk, declared,
-  linear-server): no form of it is in the answer body.
+  linear-server, and `secret` pieces): no form of it is in the answer body. Not for a Google key file, whose `type` is also
+  a word of the listings: check `lacks: PRIVATE KEY` with an `identity-request`.
+- The other key types of connectors: `ledger-connector` (`basic`), `bank-connector` (`client_credentials`, token address
+  `login.keybank.example`), `cloudstore-connector` (`google_service_account`) and `shelf-connector` (`aws`), each with a skill
+  of one reading tool that takes a `path`, and an assistant. The first three reach `mock-key-service`, the last
+  `mock-aws-service`; both repeat what they got. `headed-bugwatch-connector` and `paired-bugwatch-connector` reach
+  `mock-linear-server` with the key in `X-Api-Key` and as a password (`x-api-key`, `basic=<user name>` in its log). Six listings
+  with one mistake each are refused. A scenario enters these keys with an `identity-request` and a deferred `secret` piece
+  (`{{value:new-client-secret}}`, `{{value:company-google-key}}`). The marketplace cleanup removes them. Overlay
+  `marketplace-community-connectors-bank-update/` is the tag `bank-connector-v1.1.0`: its token address moved.
 - Fixture `marketplace-community-connectors` also lists `notesdesk-connector` (connector `notesdesk`: `provider: { kind:
   api_key, fields: [{ name: key, label: "Notesdesk API key" }] }`, binding `api` / `vamsec_notesdesk_api`, `value:
   api_key`, `inject: bearer`, host `api.notesdesk.example`; skill `notesdesk-notes` in python3 with `note_search` (GET, prefix

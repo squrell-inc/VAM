@@ -1480,19 +1480,31 @@ fn linear(out: TcpStream, req: Req, state: &Arc<Mutex<State>>) {
     let rpc: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
     let method = rpc["method"].as_str().unwrap_or_default().to_string();
     let id = rpc["id"].clone();
-    let sent = req
-        .headers
-        .get("authorization")
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::to_string);
-    let (authed, mut fields) = {
+    let sent = |name: &str| req.headers.get(name).cloned().unwrap_or_default();
+    // The key in each of the ways that a connector file can name: alone in a header of its own, as
+    // a bearer, or as the password of a user name.
+    let (bearer, own, pair) = {
         let st = state.lock().unwrap_or_else(|e| e.into_inner());
-        let authed = !st.revoked && !st.bearer.is_empty() && sent.as_deref() == Some(&st.bearer);
-        (authed, BTreeSet::new())
+        let keys = match st.revoked || st.bearer.is_empty() {
+            true => BTreeMap::new(),
+            false => BTreeMap::from([("key".to_string(), st.bearer.clone())]),
+        };
+        let form = |name: &str| key_form(&keys, &sent(name)).unwrap_or_default();
+        let pair = form("authorization")
+            .strip_prefix("basic ")
+            .and_then(|form| form.strip_suffix(":key").map(str::to_string));
+        let bearer = form("authorization") == "bearer:key";
+        (bearer, form("x-api-key") == "plain:key", pair)
     };
-    fields.insert(format!("method={method}"));
-    if sent.is_some() {
-        fields.insert(if authed {
+    let authed = bearer || own || pair.is_some();
+    let mut fields = BTreeSet::from([format!("method={method}")]);
+    if own {
+        fields.insert("x-api-key".to_string());
+    }
+    if let Some(username) = &pair {
+        fields.insert(format!("basic={username}"));
+    } else if !sent("authorization").is_empty() {
+        fields.insert(if bearer {
             "authorization".to_string()
         } else {
             "authorization-wrong".to_string()
@@ -3224,7 +3236,7 @@ impl Engine {
                 return Err(Fail::new(
                     Class::Scenario,
                     format!("`{alias}` holds secrets"),
-                    "not a filebox, ticketdesk, declared or linear-server mock-provider piece in `given`",
+                    "not a secret piece, or a filebox, ticketdesk, declared or linear-server mock-provider piece in `given`",
                 ));
             }
             for v in values {

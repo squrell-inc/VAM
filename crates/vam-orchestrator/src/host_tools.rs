@@ -3270,6 +3270,7 @@ fn mcp_connection_secret_values(
             {
                 let value = value.expose_secret().to_string();
                 if !values.contains(&value) {
+                    values.extend(basic_password(&value));
                     values.push(value);
                 }
             }
@@ -4186,6 +4187,19 @@ fn exchange_and_store_mcp_tokens(
     Ok(())
 }
 
+/// The password in a `Basic` header: a server may repeat it by itself, not as it was sent. One of
+/// under four characters is left out, because it would remove parts of ordinary words.
+fn basic_password(header_value: &str) -> Option<String> {
+    use base64::Engine as _;
+    let sent = header_value.strip_prefix("Basic ")?;
+    let pair = base64::engine::general_purpose::STANDARD
+        .decode(sent)
+        .ok()?;
+    let pair = String::from_utf8(pair).ok()?;
+    let (_, password) = pair.split_once(':')?;
+    Some(password.to_string()).filter(|password| password.chars().count() >= 4)
+}
+
 fn mcp_header_secret_values(
     headers: &[(String, secrecy::SecretString)],
     oauth: bool,
@@ -4194,6 +4208,7 @@ fn mcp_header_secret_values(
     for (name, value) in headers {
         let header_value = value.expose_secret();
         values.push(header_value.to_string());
+        values.extend(basic_password(header_value));
         if oauth
             && name.eq_ignore_ascii_case("Authorization")
             && header_value
@@ -5780,6 +5795,24 @@ permit (
                 ),
                 artifact: None,
             })
+        }
+    }
+
+    /// A user name and password for an MCP server (KT-R406) go as one Base64 text.
+    #[test]
+    fn a_repeated_password_of_an_mcp_server_is_removed() {
+        // "ada:hunter2 pass"
+        let sent = "Basic YWRhOmh1bnRlcjIgcGFzcw==";
+        let headers = [("Authorization".to_string(), sent.to_string().into())];
+        let secrets = mcp_header_secret_values(&headers, false);
+        let text = redact_secrets(format!("ada, hunter2 pass, {sent}"), &secrets);
+        assert!(text.starts_with("ada, ***"), "{text}");
+        assert!(
+            !text.contains("hunter2") && !text.contains("YWRh"),
+            "{text}"
+        );
+        for other in ["Bearer abc", "Basic %%", "Basic YWRh", "Basic YWRhOmFiYw=="] {
+            assert_eq!(basic_password(other), None);
         }
     }
 

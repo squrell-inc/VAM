@@ -10,7 +10,9 @@
 //! | the id (last URN segment) is a short slug and not Squrell's (`microsoft-365`, `linear`, any `spec/connectors/` file) | a fixed id must mean the same connector on every node |
 //! | provider `oauth2`, profile `discover`, `clientSecret: none` or (with `client: org`) `org_vault`, `orgConsent: none` | the only sign-ins a node can run for a marketplace connector: the publisher's public client, or the org's own client whose id and secret the node's admin enters at Enable (the file carries neither) |
 //! | `squrell_relay` | refused: Squrell's relay is for Squrell's own connectors |
-//! | `api_key` provider | exactly one field; the member enters the key at the node, which keeps it pinned to the connector's hosts and attaches it as a bearer or in the one header the binding names: REST `bindings` (`value: api_key`, `inject: bearer`, or `inject: header` with a `headerName` that is a plain header name, never `Authorization`, `Host`, `Cookie`, `Proxy-*` or a framing header) or an `mcp` server, never both |
+//! | `api_key` provider | exactly one field; the member enters the key at the node, which keeps it pinned to the connector's hosts and attaches it as a bearer or in the one header the binding names: REST `bindings` (`value: api_key`, `inject: bearer`, or `inject: header` with a `headerName` that is a plain header name, never `Host`, `Cookie`, `Proxy-*` or a framing header) or an `mcp` server, which may name the header in `mcp.auth`, never both |
+//! | `basic` provider | the member enters a user name and a password; REST `bindings` or an `mcp` server |
+//! | `client_credentials`, `google_service_account`, `aws` | one key of the company, which the node's admin enters at Enable: `holder: org`, REST `bindings` only, and a token address with a public name |
 //! | `entra`, `google`, `slack` | refused: `entra` needs REST bindings (tokens attached to requests the guest makes), the others need a client secret |
 //! | `mcp` with an `https` URL on a full DNS name, 1 to 64 vetted tools, no `bindings` | a tool list the admin can read; no token reaches the guest |
 //! | names that pass for Squrell or a built-in connector | an Unverified connector must not look verified |
@@ -36,6 +38,16 @@ pub const MAX_CONNECTOR_ID_LEN: usize = 64;
 
 /// Sign-in profiles a connector file may name, as the words in the file.
 const KNOWN_PROFILES: [&str; 5] = ["entra", "discover", "google", "slack", "oauth"];
+
+/// The provider kinds a connector file may name.
+const KNOWN_KINDS: [&str; 6] = [
+    "oauth2",
+    "api_key",
+    "basic",
+    "client_credentials",
+    "google_service_account",
+    "aws",
+];
 
 const SECRET_REFUSED: &str = "the connector asks for a client secret: a marketplace connector must use `clientSecret: none` (or `org_vault` with `client: org`)";
 
@@ -237,7 +249,8 @@ fn check_marketplace_bindings(c: &Connector, id: &str) -> Result<(), ConnectorEr
         // A key may also go in the one header the binding names (`headerName`, checked by the file
         // validator); a token is a bearer, and nothing is ever put in a query string.
         let allowed = match b.inject {
-            Inject::Bearer => true,
+            // The file validator refused these words where the kind decides the place.
+            Inject::Bearer | Inject::ByKind => true,
             Inject::Header => b.value == BindingValue::ApiKey,
             Inject::Query => false,
         };
@@ -247,7 +260,7 @@ fn check_marketplace_bindings(c: &Connector, id: &str) -> Result<(), ConnectorEr
                     "binding `{}`: only `inject: bearer` or `inject: header` is available to a marketplace connector",
                     b.name
                 ),
-                BindingValue::AccessToken => format!(
+                BindingValue::AccessToken | BindingValue::ByKind => format!(
                     "binding `{}`: only `inject: bearer` is available to a marketplace connector",
                     b.name
                 ),
@@ -353,7 +366,16 @@ pub fn check_marketplace_connector(c: &Connector) -> Result<(), ConnectorError> 
     }
     match &c.provider {
         // The provider's own rules (one field, `value: api_key`, bearer) ran in `validate_connector`.
-        Provider::ApiKey(_) => {}
+        Provider::ApiKey(_)
+        | Provider::Basic(_)
+        | Provider::GoogleServiceAccount(_)
+        | Provider::Aws(_) => {}
+        Provider::ClientCredentials(p) => {
+            let what = "provider.tokenUrl";
+            let host = url_host(what, &p.token_url).map_err(ConnectorError::Invalid)?;
+            check_public_dns_host(&format!("{what} host"), &sample_fill(host))
+                .map_err(ConnectorError::Invalid)?;
+        }
         Provider::Oauth2(p) => {
             if !matches!(p.profile, OAuthProfile::Discover | OAuthProfile::Oauth) {
                 let name = match p.profile {
@@ -409,8 +431,8 @@ pub fn check_marketplace_connector(c: &Connector) -> Result<(), ConnectorError> 
             }
         }
     }
-    if matches!(&c.provider, Provider::ApiKey(_)) && c.bindings.is_some() {
-        // REST bindings carrying the member's key (an api_key connector with `mcp` is checked below).
+    if !matches!(&c.provider, Provider::Oauth2(_)) && c.bindings.is_some() {
+        // REST bindings carrying a key (a connector with `mcp` is checked below).
         return check_marketplace_bindings(c, id);
     }
     let rest = matches!(&c.provider, Provider::Oauth2(p) if p.profile == OAuthProfile::Oauth);
@@ -456,8 +478,13 @@ pub fn parse_marketplace_connector(raw: &str) -> Result<Connector, ConnectorErro
     let v: Value = serde_json::from_str(raw).map_err(|e| ConnectorError::Parse(e.to_string()))?;
     if let Some(p) = v.get("provider") {
         match p.get("kind").and_then(Value::as_str) {
-            Some("oauth2" | "api_key") | None => {}
-            Some(other) => return bad(format!("unknown provider kind `{other}`")),
+            Some(other) if !KNOWN_KINDS.contains(&other) => {
+                return bad(format!(
+                    "unknown provider kind `{other}`: the kinds a node knows are {}",
+                    KNOWN_KINDS.join(", ")
+                ))
+            }
+            _ => {}
         }
         if let Some(secret) = p.get("clientSecret") {
             if !matches!(secret.as_str(), Some("none" | "org_vault")) {
@@ -1122,7 +1149,6 @@ mod tests {
         // Each name a key is never put in is refused with the import's words, in any letter case.
         for name in [
             "Host",
-            "authorization",
             "COOKIE",
             "Proxy-Authorization",
             "proxy-x",
@@ -1182,8 +1208,8 @@ mod tests {
 
     #[test]
     fn an_api_key_mcp_file_that_asks_for_a_header_or_adds_bindings_is_refused_at_import() {
-        // The MCP connect always sends `Authorization: Bearer <key>`; a file that asks for a
-        // header, or names bindings next to its `mcp` server, never reaches the node. Import reads
+        // Only `mcp.auth` names a header; a file that asks for one in another way, or names
+        // bindings next to its `mcp` server, never reaches the node. Import reads
         // a listing's connector with `parse_marketplace_connector` (file rules, then the limits).
         for extra in [
             json!({ "inject": "header" }),
@@ -1300,5 +1326,83 @@ mod tests {
         let mut reworded = named("X-Api-Key", None);
         reworded["description"] = json!("Another sentence.");
         assert_eq!(x_key, summary_json(&reworded));
+    }
+
+    /// The REST connector of `api_key_rest`, held by the company.
+    fn company(provider: Value) -> Value {
+        let mut v = api_key_rest();
+        v["provider"] = provider;
+        v["connection"]["holder"] = json!("org");
+        let binding = v["bindings"][0].as_object_mut().unwrap();
+        binding.remove("value");
+        binding.remove("inject");
+        v
+    }
+
+    #[test]
+    fn a_token_address_has_a_public_name() {
+        let file = |url: &str| {
+            company(json!({ "kind": "client_credentials", "tokenUrl": url })).to_string()
+        };
+        parse_marketplace_connector(&file("https://auth.example.org/token")).unwrap();
+        for url in [
+            "https://10.0.0.1/token",
+            "https://auth.corp/token",
+            "https://localhost/token",
+        ] {
+            let e = parse_marketplace_connector(&file(url))
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("provider.tokenUrl"), "{url}: {e}");
+        }
+        let e = err(company(json!({ "kind": "azure" })));
+        assert!(e.contains("`azure`") && e.contains("aws"), "{e}");
+    }
+
+    /// KT-R401.
+    #[test]
+    fn the_summary_names_where_a_key_goes() {
+        let summary = |v: Value| {
+            let c = parse_marketplace_connector(&v.to_string()).unwrap();
+            serde_json::to_value(crate::package::summarize_connector(&c)).unwrap()["connector"]
+                .clone()
+        };
+        let s = summary(company(json!({ "kind": "client_credentials",
+            "tokenUrl": "https://auth.example.org/token", "scopes": ["read"] })));
+        assert_eq!(s["provider"], "client_credentials");
+        assert_eq!(s["holder"], "org");
+        assert_eq!(s["tokenUrl"], "https://auth.example.org/token");
+        assert_eq!(s["scopes"], json!(["read"]));
+        assert_eq!(s["hosts"], json!(["api.notesdesk.example.org"]));
+        let s = summary(company(
+            json!({ "kind": "google_service_account", "scopes": ["https://x.example/a"] }),
+        ));
+        assert_eq!(s["tokenUrl"], "https://oauth2.googleapis.com/token");
+        let s = summary(company(
+            json!({ "kind": "aws", "region": "eu-west-1", "service": "s3" }),
+        ));
+        assert_eq!(
+            (&s["region"], &s["service"]),
+            (&json!("eu-west-1"), &json!("s3"))
+        );
+        let mut v = api_key_mcp();
+        v["mcp"]["auth"] = json!({ "headerName": "X-Api-Key", "prefix": "Token " });
+        let s = summary(v);
+        assert_eq!(
+            s["mcpAuth"],
+            json!({ "headerName": "X-Api-Key", "prefix": "Token " })
+        );
+        assert!(s.get("holder").is_none());
+    }
+
+    /// KT-R401: a new part appears only for a file that has it.
+    #[test]
+    fn older_connectors_keep_their_digest() {
+        for v in [good(), zendesk(), api_key_rest(), api_key_mcp()] {
+            let json = summary_json(&v);
+            for part in ["holder", "tokenUrl", "region", "service", "mcpAuth"] {
+                assert!(!json.contains(&format!("\"{part}\"")), "{part}: {json}");
+            }
+        }
     }
 }

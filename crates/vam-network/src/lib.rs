@@ -28,7 +28,8 @@ pub use capability::NetworkCapabilities;
 pub use config::{AllowedPortRange, NetworkConfig, NetworkMode, SessionNetworkSpec};
 pub use connection::{
     is_read_method, ActiveCall, BindingSpec, CallWindow, ConnectionGrant, ConnectionRefusal,
-    ConnectionRequest, ConnectionTokenSource, Envelope, HeaderInject, Shape, WriteTicket,
+    ConnectionRequest, ConnectionSent, ConnectionTokenSource, Envelope, HeaderInject, KeyPlace,
+    Shape, WriteTicket,
 };
 pub use dns::SessionDnsProxy;
 pub use error::VamNetworkError;

@@ -37,6 +37,8 @@ pub mod change_proposal;
 mod choice_use;
 pub mod chores;
 pub mod cleanup;
+pub(crate) mod company_key;
+pub(crate) mod company_use;
 pub mod connection_egress;
 pub mod connector_client;
 pub mod connector_discovery;
