@@ -195,6 +195,9 @@ fn answer(
     let request = parse(args)?;
     let opener =
         may_open(store, session_id).ok_or_else(|| Stop::Refused(NOT_ALLOWED.to_string()))?;
+    // The new chat starts with the pause of this run (TM-R506). The check takes the store's
+    // lock, so it runs just before the transaction.
+    let pause = crate::whose_words::pause_to_carry(store, session_id);
     // The key, the limit and the rows are one step, so two calls at once can't both pass
     // (TM-R503, TM-R504).
     let mut conn = store
@@ -202,17 +205,18 @@ fn answer(
         .lock()
         .map_err(|_| OrchestratorError::StorageUnavailable)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let (thread_id, opened) = open_in(&tx, &opener, &request, now)?;
+    let (thread_id, opened) = open_in(&tx, &opener, &request, pause, now)?;
     tx.commit()?;
     Ok(json!({ "threadId": thread_id, "opened": opened }))
 }
 
-/// The thread for the request, and whether this call made it. The thread's row and its record
-/// are saved by the caller's transaction, both or neither (TM-R502).
+/// The thread for the request, and whether this call made it. The thread's row, its record and
+/// its pause are saved by the caller's transaction, all or none (TM-R502).
 fn open_in(
     tx: &Transaction<'_>,
     opener: &Opener,
     request: &Request,
+    pause: Option<&str>,
     now: i64,
 ) -> Result<(String, bool), Stop> {
     // An unanswered thread with this key is the answer, also when the limit is reached.
@@ -244,6 +248,9 @@ fn open_in(
             now,
         ],
     )?;
+    if let Some(cause) = pause {
+        crate::whose_words::mark_new_chat(tx, &opener.space_id, &thread.thread_id, cause)?;
+    }
     Ok((thread.thread_id, true))
 }
 

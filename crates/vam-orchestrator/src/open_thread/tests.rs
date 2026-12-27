@@ -685,6 +685,120 @@ fn each_refusal_has_its_text() {
     assert_eq!(call(&w, good()).unwrap_err(), NOT_SAVED_TEXT);
 }
 
+// ---- the pause -------------------------------------------------------------------------------
+
+/// The cause the chat of a thread is marked with.
+fn mark_of(w: &World, thread: &str) -> Option<String> {
+    let conn = w.fx.store.connection.lock().unwrap();
+    conn.query_row(
+        "SELECT cause FROM paused_marks WHERE kind = 'chat' AND key1 = ?1 AND key2 = ?2",
+        [&w.space, thread],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
+/// Starts another run of the opening chat on the session, screened as a start screens it.
+fn next_run(w: &World, run: &str, source: Option<&str>) {
+    run_in(w, run, &w.space, &w.thread, Some(SESSION), source);
+    crate::whose_words::screen_run(&w.fx.store, run, &[], true);
+}
+
+fn chat_mark(w: &World, cause: &str) {
+    sql(
+        &w.fx,
+        &format!(
+            "INSERT INTO paused_marks (kind, key1, key2, cause, marked_at) \
+             VALUES ('chat', '{}', '{}', '{cause}', 0)",
+            w.space, w.thread
+        ),
+    );
+}
+
+#[test]
+fn a_prepared_thread_starts_with_the_pause_of_its_opener() {
+    // A run whose saved choices are not paused gives none.
+    let w = world();
+    assert_eq!(mark_of(&w, &open(&w, "clear")), None);
+
+    // Each cause an earlier run left on the chat travels.
+    for cause in ["shared_app", "colleague", "trigger", "suspicious", "others"] {
+        let w = world();
+        chat_mark(&w, cause);
+        next_run(&w, "run-next", None);
+        assert_eq!(mark_of(&w, &open(&w, "k")).as_deref(), Some(cause));
+    }
+
+    // The run itself read other people's words with a tool.
+    let w = world();
+    crate::whose_words::pause_for_outside_words(&w.fx.store, SESSION).unwrap();
+    assert_eq!(mark_of(&w, &open(&w, "k")).as_deref(), Some("others"));
+
+    // A chat opened for a colleague's request.
+    let w = world();
+    sql(
+        &w.fx,
+        &format!(
+            "UPDATE threads SET origin_kind = 'request', origin_request_id = 'rq_1' \
+             WHERE thread_id = '{}'",
+            w.thread
+        ),
+    );
+    next_run(&w, "run-next", None);
+    assert_eq!(mark_of(&w, &open(&w, "k")).as_deref(), Some("colleague"));
+
+    // A report: other people's words that only the child read stay behind, the other causes
+    // of the child travel.
+    for (read_by_child, carried) in [("others", None), ("colleague", Some("colleague"))] {
+        let w = world();
+        let made = w.fx.store.create_thread("ada", &w.space, "Child", "api");
+        let child = made.unwrap().thread_id;
+        let handed = format!("delegate:{}", w.fx.run);
+        run_in(&w, "run-child", &w.space, &child, None, Some(&handed));
+        // The hand-off's row, which says what the report run reports.
+        sql(
+            &w.fx,
+            &format!(
+                "INSERT INTO delegations (child_run_id, parent_run_id, parent_space_id, \
+                 parent_thread_id, owner_user_id, agent_urn, title, request_digest, state, \
+                 created_at, report_run_id) VALUES ('run-child', '{}', '{}', '{}', 'ada', \
+                 'urn:agent:a', 't', 'd', 'done', 0, 'run-report')",
+                w.fx.run, w.space, w.thread
+            ),
+        );
+        sql(
+            &w.fx,
+            &format!(
+                "INSERT INTO paused_marks (kind, key1, key2, cause, marked_at) \
+                 VALUES ('run', 'run-child', '', '{read_by_child}', 0)"
+            ),
+        );
+        next_run(&w, "run-report", Some("report:run-child"));
+        assert_eq!(mark_of(&w, &open(&w, "k")).as_deref(), carried);
+    }
+
+    // What can't be told asks: a run that was never screened.
+    let w = world();
+    run_in(&w, "run-new", &w.space, &w.thread, Some(SESSION), None);
+    assert_eq!(mark_of(&w, &open(&w, "k")).as_deref(), Some("unchecked"));
+
+    // A mark that can't be written opens no thread.
+    let w = world();
+    chat_mark(&w, "colleague");
+    next_run(&w, "run-next", None);
+    sql(
+        &w.fx,
+        "CREATE TRIGGER no_marks BEFORE INSERT ON paused_marks \
+         BEGIN SELECT RAISE(ABORT, 'no'); END",
+    );
+    let before = threads(&w);
+    assert_eq!(
+        call(&w, ask("Units", "How many?", "k")).unwrap_err(),
+        NOT_SAVED_TEXT
+    );
+    assert_eq!((threads(&w), records(&w)), (before, 0));
+}
+
 // ---- removing --------------------------------------------------------------------------------
 
 #[test]
