@@ -98,7 +98,7 @@ print(json.dumps({"ok": True, "result": {"message": "Saved"}, "state": state}))
 
 `apps/todo/page.blocks`
 ```
-root = Page("To-do", [stats, add, list])
+root = Page("To-do", [stats, list, add])
 stats = Stat("Open", number(data.open_count))
 add = Form("add", [Input("title", "New to-do", required: true, maxLength: 200)], submit: "Add")
 list = Table(data.todos, [
