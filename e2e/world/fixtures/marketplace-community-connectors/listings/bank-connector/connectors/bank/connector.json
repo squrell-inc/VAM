@@ -1,0 +1,29 @@
+{
+  "urn": "urn:vam:connector:connectors.community.example/community/bank",
+  "version": "1.0.0",
+  "displayName": "Bank",
+  "publisher": "Community Tools Ltd",
+  "description": "The company's bank balance, through the one client id and secret that an admin enters.",
+  "icon": "bank",
+  "provider": {
+    "kind": "client_credentials",
+    "tokenUrl": "https://login.keybank.example/oauth/token",
+    "scopes": [
+      "read"
+    ]
+  },
+  "connection": {
+    "holder": "org",
+    "multiAccount": false,
+    "label": "none"
+  },
+  "bindings": [
+    {
+      "name": "api",
+      "placeholder": "vamsec_bank_api",
+      "hosts": [
+        "api.keybank.example"
+      ]
+    }
+  ]
+}

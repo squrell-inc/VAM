@@ -1,0 +1,27 @@
+{
+  "urn": "urn:vam:connector:connectors.community.example/community/shelf",
+  "version": "1.0.0",
+  "displayName": "Shelf",
+  "publisher": "Community Tools Ltd",
+  "description": "The company's bookshelf at AWS, through the one AWS key that an admin enters.",
+  "icon": "shelf",
+  "provider": {
+    "kind": "aws",
+    "region": "eu-west-1",
+    "service": "s3"
+  },
+  "connection": {
+    "holder": "org",
+    "multiAccount": false,
+    "label": "none"
+  },
+  "bindings": [
+    {
+      "name": "api",
+      "placeholder": "vamsec_shelf_api",
+      "hosts": [
+        "shelf.objects.example"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "urn": "urn:vam:connector:connectors.community.example/community/company-held-api-key",
+  "version": "1.0.0",
+  "displayName": "Shared key",
+  "publisher": "Community Tools Ltd",
+  "description": "Refused.",
+  "icon": "company-held-api-key",
+  "provider": {
+    "kind": "api_key",
+    "fields": [
+      {
+        "name": "key",
+        "label": "API key"
+      }
+    ]
+  },
+  "connection": {
+    "holder": "org",
+    "multiAccount": false,
+    "label": "none"
+  },
+  "bindings": [
+    {
+      "name": "api",
+      "placeholder": "vamsec_company-held-api-key_api",
+      "value": "api_key",
+      "inject": "bearer",
+      "hosts": [
+        "api.keybank.example"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "resourceId": {
+    "urn": "urn:vam:skill:connectors.community.example/community/shelf-books"
+  },
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "patch": 0
+  },
+  "description": "Read books in Shelf",
+  "requiresConnector": "urn:vam:connector:connectors.community.example/community/shelf",
+  "tools": [
+    {
+      "name": "book_list",
+      "description": "Reads books (GET /books)",
+      "inputSchemaJson": "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}",
+      "sideEffect": "SIDE_EFFECT_CLASS_READ_ONLY",
+      "localExec": {
+        "command": "python3",
+        "entrypoint": "./shelf.py"
+      },
+      "egress": [
+        {
+          "binding": "api",
+          "host": "shelf.objects.example",
+          "methods": [
+            "GET"
+          ],
+          "pathPrefixes": [
+            "/books"
+          ]
+        }
+      ]
+    }
+  ]
+}
