@@ -174,7 +174,7 @@ fn lookup(
             Ok(None) => return not_enabled(id),
             Err(e) => return Lookup::Fault(e.to_string(), RefuseKind::NotEnabled { id }),
         }
-        return match crate::company_use::check(store, run_id, &row) {
+        return match crate::company_use::check(store, session_id, run_id, &row) {
             Ok(()) => Lookup::None,
             Err(why) => Lookup::Refuse(why.text(&name), RefuseKind::CompanyKey { id }),
         };

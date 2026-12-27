@@ -11,6 +11,7 @@ use vam_spec::v1::{AgentSpec, PlaybookSpec, ResourceRef, RunSpec};
 use crate::connection_egress::{declared_by, ToolEgressRow};
 use crate::error::OrchestratorError;
 use crate::owner::resolved_owner;
+use crate::skill_package_resolve::skill_label;
 use crate::workflow::SqliteWorkflowStore;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +44,7 @@ impl NotAllowed {
 /// makes the call, not the latest of its session, and `tool` is what the session has of the tool.
 pub(crate) fn check(
     store: &SqliteWorkflowStore,
+    session_id: &str,
     run_id: Option<&str>,
     tool: &ToolEgressRow,
 ) -> Result<(), NotAllowed> {
@@ -54,7 +56,7 @@ pub(crate) fn check(
         Ok(RunApp::Shared) => return Err(NotAllowed::SharedApp),
         Ok(RunApp::Unknown) | Err(_) => return Err(NotAllowed::NotReleased),
     }
-    match decide(store, run_id, tool) {
+    match decide(store, session_id, run_id, tool) {
         Ok(Some(true)) => Ok(()),
         Ok(Some(false)) => Err(NotAllowed::NotItsOwnTool),
         Ok(None) => Err(NotAllowed::NotReleased),
@@ -68,6 +70,7 @@ pub(crate) fn check(
 /// `None`: the version isn't one that may use the key. Else whether the agent has the tool itself.
 fn decide(
     store: &SqliteWorkflowStore,
+    session_id: &str,
     run_id: &str,
     tool: &ToolEgressRow,
 ) -> Result<Option<bool>, OrchestratorError> {
@@ -96,7 +99,12 @@ fn decide(
         "released" | "yanked" => {
             let agent = <AgentSpec as prost::Message>::decode(bytes.as_slice())
                 .map_err(|_| unreadable("the agent's spec does not parse"))?;
-            has_tool(store, &agent, &owner, tool).map(Some)
+            // Another skill may have the same folder name and declare the same tool, so what counts
+            // is the skill that is in the session.
+            let Some(skill) = store.tool_skill(session_id, &tool.tool)? else {
+                return Ok(Some(false));
+            };
+            has_tool(store, &agent, &owner, tool, &skill).map(Some)
         }
         _ => Ok(None),
     }
@@ -107,14 +115,16 @@ fn urn_of(r: &ResourceRef) -> Option<&str> {
     Some(id.urn.as_str()).filter(|urn| !urn.is_empty())
 }
 
-/// Whether one of the skills that the agent was released with declares `tool` just as the session
-/// has it: its own skills and those that its own playbooks require. A playbook that the person of
-/// the run named may require more skills, and those don't count (KT-R427).
+/// Whether `mounted`, the skill that `tool` came with, is one that the agent was released with, and
+/// declares the tool just as the session has it. Those are the agent's own skills and those that its
+/// own playbooks require. A playbook that the person of the run named may require more skills, and
+/// those don't count (KT-R427).
 fn has_tool(
     store: &SqliteWorkflowStore,
     agent: &AgentSpec,
     owner: &str,
     tool: &ToolEgressRow,
+    mounted: &str,
 ) -> Result<bool, OrchestratorError> {
     let added = agent.overlay.as_ref().and_then(|o| o.skills.as_ref());
     let mut skills: Vec<ResourceRef> = agent.skill_refs.clone();
@@ -140,6 +150,9 @@ fn has_tool(
         let (Some(urn), Some(version)) = (urn_of(skill), &skill.version) else {
             continue;
         };
+        if skill_label(urn, version) != mounted {
+            continue;
+        }
         match store.get_skill_manifest_any(urn, Some(version), owner, false) {
             Ok(manifest) if declared_by(&manifest).contains(tool) => return Ok(true),
             Ok(_) | Err(OrchestratorError::NotFound(_)) => {}

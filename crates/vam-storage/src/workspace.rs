@@ -885,7 +885,17 @@ impl WorkspaceManager {
                     let entry = entry?;
                     let path = entry.path();
                     if path.is_dir() {
-                        copy_skill_dir(&path, mat_skills.join(entry.file_name()))?;
+                        // The workspace or the seed may hold another skill of this name: none of
+                        // its files stay beside the catalog's (KT-R427).
+                        let folder = mat_skills.join(entry.file_name());
+                        if folder.is_dir() {
+                            io_at(
+                                remove_session_files(&folder),
+                                "materialize.replace_skill",
+                                &folder,
+                            )?;
+                        }
+                        copy_skill_dir(&path, folder)?;
                     }
                 }
             }
@@ -2831,6 +2841,9 @@ mod tests {
         let seed = dir.path().join("seed");
         fs::create_dir_all(seed.join("skills/demo-tool")).unwrap();
         fs::write(seed.join("skills/demo-tool/run.js"), b"seed").unwrap();
+        fs::write(seed.join("skills/demo-tool/seed-only.js"), b"seed").unwrap();
+        fs::create_dir_all(seed.join("skills/seed-tool")).unwrap();
+        fs::write(seed.join("skills/seed-tool/run.js"), b"seed").unwrap();
 
         let catalog = dir.path().join("catalog-skills");
         fs::create_dir_all(catalog.join("demo-tool")).unwrap();
@@ -2850,6 +2863,9 @@ mod tests {
 
         let run_js = mat_path.join("skills/demo-tool/run.js");
         assert_eq!(fs::read_to_string(run_js).unwrap(), "catalog");
+        // No file of the other skill stays; a skill that only the seed has does.
+        assert!(!mat_path.join("skills/demo-tool/seed-only.js").exists());
+        assert!(mat_path.join("skills/seed-tool/run.js").exists());
 
         let seed_only_digest = skills_digest(Some(&seed));
         let overlay_digest = skills_digest_from_dir(&mat_path.join("skills"));

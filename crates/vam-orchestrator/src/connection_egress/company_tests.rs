@@ -183,8 +183,28 @@ impl World {
                 .unwrap();
             self.store.release_skill(urn, &version(1)).unwrap();
         }
-        let rows = declared_by(&skill(SKILL, "/v1/notes"));
-        self.store.record_tool_egress(SESSION, &rows).unwrap();
+        self.mount(&[SKILL]);
+    }
+
+    /// The session starts with these skills. All of them have one tool, and their folders are named
+    /// after the last part of their URNs.
+    fn mount(&self, skills: &[&str]) {
+        let agent = AgentSpec {
+            skill_refs: skills
+                .iter()
+                .map(|urn| reference(urn, Some(version(1))))
+                .collect(),
+            ..Default::default()
+        };
+        let staged = crate::skill_package_resolve::staged_skills(&agent, |_, _| true);
+        let seeded = crate::skill_package_resolve::staged_skills(&agent, |_, _| false);
+        assert!(seeded.is_empty(), "a folder of the seed has no skill");
+        let row = declared_by(&skill(SKILL, "/v1/notes")).remove(0);
+        let found: Vec<_> = staged.keys().map(|f| (f.clone(), row.clone())).collect();
+        self.store.record_tool_egress(SESSION, &[row]).unwrap();
+        self.store
+            .record_tool_skills(SESSION, &found, &staged)
+            .unwrap();
     }
 
     fn draft_agent(&self, urn: &str, owner: &str, edit: impl FnOnce(&mut AgentSpec)) {
@@ -715,6 +735,68 @@ async fn a_company_key_works_only_through_the_agents_own_skills() {
             panic!("{name}");
         };
         assert_eq!(text, words);
+    }
+}
+
+/// KT-R427: a skill of the same name, with a copy of the tool, isn't the one the agent was released with.
+#[tokio::test]
+async fn a_look_alike_skill_does_not_get_the_company_key() {
+    let w = world(aws(), |_| {});
+    w.enter_company_key("AKIAIOSFODNN7EXAMPLE", AWS_SECRET);
+    w.usual_run();
+    let folder = SKILL.rsplit('/').next().unwrap();
+    let look_alike = format!("urn:vam:skill:vam.squrell.com/someone-else/{folder}");
+    let other_name = "urn:vam:skill:vam.squrell.com/someone-else/copied";
+    for (skills, allowed) in [
+        (vec![SKILL], true),
+        // The later one takes the folder.
+        (vec![SKILL, &look_alike], false),
+        (vec![look_alike.as_str()], false),
+        (vec![other_name], false),
+        // Which of the two folders has the tool can't be told.
+        (vec![SKILL, other_name], false),
+        (vec![], false),
+    ] {
+        w.mount(&skills);
+        w.open_call(Some("run-1"));
+        let sent = w.send(request("/v1/notes", STAND_IN)).await;
+        let gate = w.before(Some("run-1")).await;
+        assert_eq!(sent.is_ok(), allowed, "{skills:?}");
+        assert_eq!(matches!(gate, ConnectorGate::Clear), allowed, "{skills:?}");
+    }
+}
+
+/// KT-R413: also when the listing left the connector out for a while, so that this version has none before it.
+#[test]
+fn a_connector_that_comes_back_changed_takes_no_old_key() {
+    let w = world(aws(), |_| {});
+    let reset = |new: &Connector, had_before: bool| {
+        let c = w.store.connection.lock().unwrap();
+        crate::marketplace::import::reset_connector(
+            &c,
+            URN,
+            "",
+            Some(new),
+            false,
+            had_before,
+            "olga",
+            2,
+        )
+        .unwrap();
+    };
+    for had_before in [true, false] {
+        w.enter_company_key("AKIAIOSFODNN7EXAMPLE", AWS_SECRET);
+        // The same use: only the switch goes off.
+        reset(&w.def(), had_before);
+        assert!(!w.store.connector_enabled(ID).unwrap());
+        assert!(w.store.has_company_key(ID).unwrap());
+        let mut moved = w.def();
+        let vam_spec::connector::Provider::Aws(aws) = &mut moved.provider else {
+            panic!("the type of the connector");
+        };
+        aws.region = "us-east-1".into();
+        reset(&moved, had_before);
+        assert!(!w.store.has_company_key(ID).unwrap(), "{had_before}");
     }
 }
 

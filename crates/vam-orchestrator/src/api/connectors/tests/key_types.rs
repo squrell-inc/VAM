@@ -553,9 +553,11 @@ async fn an_mcp_server_gets_a_user_name_and_password() {
         "Basic {}",
         base64::engine::general_purpose::STANDARD.encode(both)
     );
-    let seen = seen.lock().unwrap();
-    assert!(!seen.auth.is_empty());
-    assert!(seen.auth.iter().all(|a| a.as_deref() == Some(&sent)));
+    {
+        let seen = seen.lock().unwrap();
+        assert!(!seen.auth.is_empty());
+        assert!(seen.auth.iter().all(|a| a.as_deref() == Some(&sent)));
+    }
     // For that server only, and neither form is shown.
     let row = format!("{id}/auth-header");
     let meta = state

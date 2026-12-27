@@ -177,6 +177,12 @@ pub struct ToolEgressRow {
 /// The egress declarations of every tool in the materialized skills. A manifest that does not
 /// parse declares nothing (its tools get no shape, so nothing is attached for them).
 pub fn parse_skill_shapes(skills_dir: &Path) -> Vec<ToolEgressRow> {
+    let rows = shapes_by_folder(skills_dir);
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+/// The same, each with the name of its skill's folder.
+pub(crate) fn shapes_by_folder(skills_dir: &Path) -> Vec<(String, ToolEgressRow)> {
     let mut rows = Vec::new();
     let Ok(entries) = std::fs::read_dir(skills_dir) else {
         return rows;
@@ -190,7 +196,12 @@ pub fn parse_skill_shapes(skills_dir: &Path) -> Vec<ToolEgressRow> {
         else {
             continue;
         };
-        rows.extend(declared_by(&manifest));
+        let folder = entry.file_name().to_string_lossy().into_owned();
+        rows.extend(
+            declared_by(&manifest)
+                .into_iter()
+                .map(|r| (folder.clone(), r)),
+        );
     }
     rows
 }
@@ -241,16 +252,17 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         );",
     )?;
     // Added with the journal of connection writes (CN-4.7); a row without it declares no class.
-    let has_class = connection
-        .prepare(
-            "SELECT 1 FROM pragma_table_info('session_tool_egress') WHERE name = 'effect_class'",
-        )?
-        .exists([])?;
-    if !has_class {
-        connection.execute(
-            "ALTER TABLE session_tool_egress ADD COLUMN effect_class TEXT",
-            [],
-        )?;
+    // `skill_ref` (KT-R427) names the skill that the tool came with; a row without it has none.
+    for column in ["effect_class", "skill_ref"] {
+        let found = connection
+            .prepare("SELECT 1 FROM pragma_table_info('session_tool_egress') WHERE name = ?1")?
+            .exists([column])?;
+        if !found {
+            connection.execute(
+                &format!("ALTER TABLE session_tool_egress ADD COLUMN {column} TEXT"),
+                [],
+            )?;
+        }
     }
     Ok(())
 }
@@ -289,6 +301,68 @@ impl SqliteWorkflowStore {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Notes which skill each of the session's tools came with, after [`Self::record_tool_egress`].
+    /// `skills` has the skill of each folder. A tool that two folders declare gets none.
+    pub(crate) fn record_tool_skills(
+        &self,
+        session_id: &str,
+        rows: &[(String, ToolEgressRow)],
+        skills: &std::collections::HashMap<String, String>,
+    ) -> Result<(), OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        for (folder, row) in rows {
+            let alone = rows.iter().filter(|(_, r)| r.tool == row.tool).count() == 1;
+            let Some(skill) = skills.get(folder).filter(|_| alone) else {
+                continue;
+            };
+            connection.execute(
+                "UPDATE session_tool_egress SET skill_ref = ?3 WHERE session_id = ?1 AND tool_name = ?2",
+                params![session_id, row.tool, skill],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The skill, with its version, that a tool of this session came with (`skill_label`).
+    pub(crate) fn tool_skill(
+        &self,
+        session_id: &str,
+        tool: &str,
+    ) -> Result<Option<String>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let found = connection
+            .query_row(
+                "SELECT skill_ref FROM session_tool_egress WHERE session_id = ?1 AND tool_name = ?2",
+                params![session_id, tool],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.flatten())
+    }
+
+    /// Every tool of this session that a skill brought, with that skill.
+    pub(crate) fn tool_skills(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<(String, Option<String>)>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let mut statement = connection.prepare(
+            "SELECT tool_name, skill_ref FROM session_tool_egress WHERE session_id = ?1
+             ORDER BY tool_name",
+        )?;
+        let rows = statement.query_map(params![session_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The shapes a tool declared when this session booted, if it declared any.
@@ -959,8 +1033,13 @@ impl SessionConnectionSource {
             .ok()
             .flatten()
             .ok_or_else(|| Self::refuse(tool, "the tool declares no connector"))?;
-        crate::company_use::check(&self.store, grant.run_id.as_deref(), &declared)
-            .map_err(|why| Self::refuse_company(tool, why.text(name)))?;
+        crate::company_use::check(
+            &self.store,
+            &self.session_id,
+            grant.run_id.as_deref(),
+            &declared,
+        )
+        .map_err(|why| Self::refuse_company(tool, why.text(name)))?;
         Ok(key)
     }
 
