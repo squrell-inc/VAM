@@ -308,7 +308,7 @@ fn lines_of(
     repeated: &[(String, String)],
     name: &str,
 ) -> Vec<String> {
-    let first = headers.iter().map(|(sent, value)| (sent, value));
+    let first = headers.iter();
     let more = repeated.iter().map(|(sent, value)| (sent, value));
     first
         .chain(more)

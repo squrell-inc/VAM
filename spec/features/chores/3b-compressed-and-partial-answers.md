@@ -4,7 +4,7 @@ code: KT (uses KT-R340 to KT-R349)
 lane: feat/chores
 phase: KT3b (size S)
 title: Compressed and partial answers
-status: approved
+status: verified
 approved_by: Roshan, 2026-12-27, "approve with your recommendations", for option A with the four changes to answers that work today
 approved_at: 2026-12-27T05:12:48Z
 owner_page: https://claude.ai/artifact/MLx1e1ExsXC324NEKkL8tz

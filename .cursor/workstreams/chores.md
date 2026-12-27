@@ -42,7 +42,7 @@ As in the design and each spec.
 | CH1 | An assistant proposes a secret or an account | KT1 | verified 2026-12-26 |
 | KT2 | Short-lived tokens | KT1 | verified 2026-12-26 |
 | KT3 | AWS signing | KT1 | verified 2026-12-26 |
-| KT3b | Keys in compressed and partial answers | KT2, KT3 | building |
+| KT3b | Keys in compressed and partial answers | KT2, KT3 | verified 2026-12-27 |
 | CH2 | The card in Squrell App | CH1 | verified 2026-12-27 |
 | CH5 | Pin and unpin an app from the chat, with Undo. `feat/app-home` is merged in before its build | CH1, AH4 of App home | verified 2026-12-27, but the listing (CH-R530), after CH3 |
 | CH4 | A website or a tool for the person's own agents. Released together with CH2 | CH2 | verified 2026-12-27 |
