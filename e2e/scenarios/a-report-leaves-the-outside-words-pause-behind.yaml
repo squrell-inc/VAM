@@ -63,5 +63,4 @@ mock:
     reply: { toolCall: { name: write_file, args: { path: note.txt, content: child } } }
   - when: { step: child }
     reply: { text: written }
-status: pending
-expectFail: { step: when.0, class: product }
+status: active
