@@ -26,7 +26,7 @@ As in the designs. Phases and their order are in the designs too.
 | Phase | What | Repo | Status |
 |---|---|---|---|
 | ME2 | All eight marketplace agents may search and save memory | vam-marketplace | verified 2026-12-27 (#51), not tagged |
-| ME1 | Memory repairs: a correction replaces, a delete removes the words, a deleted Space takes its facts along | VAM | verified 2026-12-27 (#585, #586, WAVE3), not released |
+| ME1 | Memory repairs: a correction replaces, a delete removes the words, a deleted Space takes its facts along | VAM | verified 2026-12-27 (#585, #586, #588), not released |
 | TM1 | Teams permissions, open slots in an allowed address, and the pause for other people's words | VAM | planned 2026-12-27, 4 waves, waits for the owner |
 
 ### Phase ME2: All eight listings may search and save memory
@@ -293,4 +293,4 @@ and the renewal in `runtime/tools.md` (question 7).
 | Date | Phase | What landed |
 |---|---|---|
 | 2026-12-27 | ME2 | Chores merged into the lane in vam-marketplace (`20fe214`), then ME2 (#51) |
-| 2026-12-27 | ME1 | Real removal of words (#585), corrections and similar facts (#586), deleted Spaces and receipts (WAVE3) |
+| 2026-12-27 | ME1 | Real removal of words (#585), corrections and similar facts (#586), deleted Spaces and receipts (#588) |
