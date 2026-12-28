@@ -258,7 +258,7 @@ Approved by Roshan with this spec, 2026-12-28 01:54 IST, all as recommended, poi
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| 2026-12-28 | Measured | A | build | AL3 | The whole style, with every piece on one page, is 27,145 of 32,768 bytes, so AL4 has about 5.5 KB. `card-small` still has 8,125 of 8,192 bytes. |
+| 2026-12-28 | Measured | A | build | AL3 | The whole style, with every piece on one page, is 27,358 of 32,768 bytes with AL7 in it, so AL4 has about 5.3 KB. `card-small` has 8,141 of 8,192 bytes, and AL3 added nothing to it. |
 | 2026-12-28 | R306 | A | build | AL3 | `text-is-easy-to-read-in-every-look` (AL6) took the place of the test named here. |
 | 2026-12-28 | R301, R304 | A | build | AL3 | Our own pop-ups are known by `data-vam-close` and by the classes of VAM's menus and questions, outside an `Html` block. A box that anything else opens, such as a `popovertarget` in an `Html` block, is closed at once, because its x would not work. |
 | 2026-12-28 | R302 | A | build | AL3 | Tabs and the search of a list in a box are not fields, so they don't make a changed box and are not set back. |

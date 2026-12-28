@@ -1699,6 +1699,9 @@ export interface paths {
          *     `?dataVersion=n`, owner only, draws an app with an older version of its data (see
          *     `GET /v1/pages/{id}/data`) and adds `data`. Nothing is started, stored or changed.
          *
+         *     With `Accept-Encoding: gzip` a body of 1 KB or more comes packed (`Content-Encoding: gzip`,
+         *     `Vary: Accept-Encoding`). Without it the bytes are as before.
+         *
          */
         get: {
             parameters: {
@@ -2579,7 +2582,8 @@ export interface paths {
          *     is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) or a refusal over unusable data (`app_data_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time in a Space, up to 4 wait in order (each at most 15 s once it is next), and the next gets 429 `app_busy`.
          *     Only the owner of the Space may call, an org admin included (403 `owner_only`). Every error
          *     body is the VamError shape plus `errorCode`. The call row keeps the input's hash and size,
-         *     never the input. String input for a number, integer or boolean field is converted first.
+         *     never the input. String input for a number, integer or boolean field is converted first. With
+         *     `Accept-Encoding: gzip` a body of 1 KB or more comes packed (`Content-Encoding: gzip`).
          *
          */
         post: {
@@ -17866,6 +17870,17 @@ export interface components {
              * @default EUR
              */
             currency: string;
+            /**
+             * @description The look of the company's apps. Without one, apps have the saved colours.
+             * @enum {string}
+             */
+            look?: "clean" | "paper" | "soft" | "slate" | "bold";
+            /**
+             * @description How much apps move.
+             * @default normal
+             * @enum {string}
+             */
+            motion: "normal" | "calm" | "none";
         };
         NodeTheme: {
             tokens: components["schemas"]["ThemeTokens"];
@@ -17873,6 +17888,13 @@ export interface components {
             locked: ("logo" | "brand")[];
             locale: string;
             currency: string;
+            /**
+             * @description Absent when no look is saved.
+             * @enum {string}
+             */
+            look?: "clean" | "paper" | "soft" | "slate" | "bold";
+            /** @enum {string} */
+            motion: "normal" | "calm" | "none";
             fonts: components["schemas"]["ThemeFont"][];
             /** @description The bundled font families. */
             bundledFonts: string[];

@@ -35,6 +35,11 @@ pub const MIN_CONTRAST: f64 = 4.5;
 /// Blocks checker and the org theme cannot drift apart.
 pub use vam_spec::blocks::TONES;
 const LOCKABLE: &[&str] = &["logo", "brand"];
+/// The looks a company can pick for its apps. The Squrell App has their colours.
+pub const LOOKS: [&str; 5] = ["clean", "paper", "soft", "slate", "bold"];
+/// How much apps move.
+pub const MOTIONS: [&str; 3] = ["normal", "calm", "none"];
+const NORMAL_MOTION: &str = "normal";
 
 /// The bundled font list, `spec/page/fonts.json`.
 const BUNDLED_JSON: &str = include_str!("../../../spec/page/fonts.json");
@@ -162,6 +167,32 @@ pub struct Theme {
     pub locked: Vec<String>,
     pub locale: String,
     pub currency: String,
+    /// One of [`LOOKS`], or none: then apps have the saved colours.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "look_field"
+    )]
+    pub look: Option<String>,
+    /// One of [`MOTIONS`].
+    #[serde(deserialize_with = "motion_field")]
+    pub motion: String,
+}
+
+fn look_error() -> String {
+    format!("`look` must be one of {}", LOOKS.join(", "))
+}
+
+fn motion_error() -> String {
+    format!("`motion` must be one of {}", MOTIONS.join(", "))
+}
+
+/// Serde's own message for a value that is no text does not name the field.
+fn look_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::deserialize(d).map_err(|_| serde::de::Error::custom(look_error()))
+}
+
+fn motion_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    String::deserialize(d).map_err(|_| serde::de::Error::custom(motion_error()))
 }
 
 impl Default for Theme {
@@ -172,6 +203,8 @@ impl Default for Theme {
             locked: vec!["logo".into(), "brand".into()],
             locale: "en".into(),
             currency: "EUR".into(),
+            look: None,
+            motion: NORMAL_MOTION.into(),
         }
     }
 }
@@ -344,10 +377,21 @@ impl Theme {
                 "currency must be three capital letters such as EUR",
             ));
         }
+        if self
+            .look
+            .as_deref()
+            .is_some_and(|look| !LOOKS.contains(&look))
+        {
+            return Err(invalid(look_error()));
+        }
+        if !MOTIONS.contains(&self.motion.as_str()) {
+            return Err(invalid(motion_error()));
+        }
         Ok(())
     }
 
-    /// Names of what differs from `before`: token names, then `logo`, `locked`, `locale`, `currency`.
+    /// Names of what differs from `before`: token names, then `logo`, `locked`, `locale`,
+    /// `currency`, `look`, `motion`.
     pub fn changed_names(&self, before: &Theme) -> Vec<String> {
         let mut out: Vec<String> = self
             .tokens
@@ -362,6 +406,8 @@ impl Theme {
             ("locked", self.locked == before.locked),
             ("locale", self.locale == before.locale),
             ("currency", self.currency == before.currency),
+            ("look", self.look == before.look),
+            ("motion", self.motion == before.motion),
         ] {
             if !same {
                 out.push(name.to_string());
@@ -951,6 +997,8 @@ mod tests {
             ),
             ("locale", with(|t| t.locale = "not a locale".into())),
             ("currency", with(|t| t.currency = "euros".into())),
+            ("look", with(|t| t.look = Some("neon".into()))),
+            ("motion", with(|t| t.motion = "fast".into())),
         ];
         for (label, theme) in &cases {
             assert!(
@@ -972,6 +1020,62 @@ mod tests {
         with(|t| t.tokens.font_body = "Acme Sans".into())
             .validate(&up)
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn look_and_motion_are_saved_answered_and_refused_by_name() {
+        let w = world();
+        let put = |body: &str| body.as_bytes().to_vec();
+        let get = || send(&w, "GET", "/v1/node/theme", &w.member, None, vec![]);
+
+        // Without a saved theme, and without them in a saved one (AL-R701).
+        let v = json_of(&get().await.2);
+        assert!(v.get("look").is_none());
+        assert_eq!(v["motion"], "normal");
+
+        for look in LOOKS {
+            for motion in MOTIONS {
+                let body = json!({ "look": look, "motion": motion }).to_string();
+                let (st, _, b) = send(
+                    &w,
+                    "PUT",
+                    "/v1/node/theme",
+                    &w.admin,
+                    Some("k"),
+                    body.into_bytes(),
+                )
+                .await;
+                assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+                let v = json_of(&get().await.2);
+                assert_eq!((&v["look"], &v["motion"]), (&json!(look), &json!(motion)));
+            }
+        }
+
+        // Any other value is refused, the message names the field, and nothing changes (AL-R702).
+        for (field, body) in [
+            ("look", r#"{"look":"neon"}"#),
+            ("look", r#"{"look":"Clean"}"#),
+            ("look", r#"{"look":""}"#),
+            ("look", r#"{"look":3}"#),
+            ("motion", r#"{"motion":"fast"}"#),
+            ("motion", r#"{"motion":null}"#),
+            ("motion", r#"{"motion":1.5}"#),
+        ] {
+            let (st, _, b) =
+                send(&w, "PUT", "/v1/node/theme", &w.admin, Some("k"), put(body)).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+            let message = json_of(&b)["message"].to_string();
+            assert!(message.contains(&format!("`{field}`")), "{body}: {message}");
+        }
+        let v = json_of(&get().await.2);
+        assert_eq!((&v["look"], &v["motion"]), (&json!("bold"), &json!("none")));
+
+        // A `PUT` replaces the whole theme, so what is left out is unset (AL-R700).
+        let (st, _, _) = send(&w, "PUT", "/v1/node/theme", &w.admin, Some("k"), put("{}")).await;
+        assert_eq!(st, StatusCode::OK);
+        let v = json_of(&get().await.2);
+        assert!(v.get("look").is_none());
+        assert_eq!(v["motion"], "normal");
     }
 
     #[tokio::test]
@@ -1074,6 +1178,8 @@ mod tests {
             &with(|t| {
                 t.tokens.brand = "#0B5FFF".into();
                 t.locale = "pt-BR".into();
+                t.look = Some("paper".into());
+                t.motion = "calm".into();
             }),
         )
         .unwrap();
@@ -1082,7 +1188,7 @@ mod tests {
         assert_eq!(records[0].event_type, "vam.v1.theme.put");
         assert_eq!(records[0].user_id.as_deref(), Some("admin"));
         let expected = json!({
-            "route": "PUT /v1/node/theme", "actor": "admin", "changed": ["brand", "locale"],
+            "route": "PUT /v1/node/theme", "actor": "admin", "changed": ["brand", "locale", "look", "motion"],
         });
         use sha2::{Digest, Sha256};
         assert_eq!(

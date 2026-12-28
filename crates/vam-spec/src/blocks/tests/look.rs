@@ -34,11 +34,19 @@ fn outside_var(value: &str) -> String {
     out + rest
 }
 
-/// In a dark page the colours are worked out again on the light panel of an agent's HTML (AL-R621).
-const PANEL: &str = ":root[data-vam-mode=dark] .vam-b-html";
+/// Where the colours are worked out again: on the light panel of an agent's HTML in a dark page (AL-R621), in a
+/// menu of the company colour, and in what opens from its title part (AL-R713, R714).
+const TOPS: &[&str] = &[
+    ":root",
+    ":root[data-vam-mode=dark] .vam-b-html",
+    ":root[data-vam-menu] .vam-b-nav",
+    ":root[data-vam-menu] .vam-b-shell > .vam-b-head",
+    ":root[data-vam-menu] .vam-b-shell > .vam-b-head dialog",
+    ":root[data-vam-menu] .vam-b-shell > .vam-b-head [popover]",
+];
 
 fn is_top(rule: &FlatRule) -> bool {
-    [":root", PANEL].contains(&rule.selector.as_str()) && rule.head.is_empty()
+    TOPS.contains(&rule.selector.as_str()) && rule.head.is_empty()
 }
 
 pub(super) fn css_of(src: &str, kind: Kind) -> String {
@@ -176,7 +184,10 @@ fn each_theme_name_has_a_fallback() {
 #[test]
 fn the_light_panel_works_out_the_colours_again() {
     let rules = flat(HOST_CSS);
-    let panel = rules.iter().find(|r| r.selector == PANEL).unwrap();
+    let panel = rules
+        .iter()
+        .find(|r| r.selector == ":root[data-vam-mode=dark] .vam-b-html")
+        .unwrap();
     let again: HashSet<&str> = panel.body.iter().map(|(n, _)| n.as_str()).collect();
     for rule in rules.iter().filter(|r| r.selector == ":root") {
         for (name, value) in &rule.body {

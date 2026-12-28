@@ -483,7 +483,7 @@ Anyone else reads a missing page (404 `page_not_found`), an admin too on the fir
 Six routes under `/v1/node/theme` carry the org theme the app draws pages with. Anyone with
 `node:read` reads; `users:admin` writes. Every write needs an `Idempotency-Key` (presence only).
 
-`GET /v1/node/theme` answers `{tokens, logo?, locked, locale, currency, fonts, bundledFonts, updatedAt?}`:
+`GET /v1/node/theme` answers `{tokens, logo?, locked, locale, currency, look?, motion, fonts, bundledFonts, updatedAt?}`:
 the VAM default (no `updatedAt`) until an org admin stores one, and when the stored row cannot be read
 (logged). `tokens` is a closed set of names (`brand`, `brandText`, `surface`, `surfaceAlt`, `text`,
 `muted`, `border`, `success`, `warning`, `danger`, `info`, `fontBody`, `fontHeading`, `fontMono`,
@@ -495,6 +495,10 @@ or SVG, `locked` naming anything but `logo` or `brand`, a `locale` that is not a
 `currency` that is not three capital letters, or a body over 96 KiB. Locale and currency default to
 `en` and `EUR`.
 
+`look` is `clean`, `paper`, `soft`, `slate` or `bold`: the look of the company's apps, whose colours the
+app works out. Without it, apps have the saved colours. `motion` is `normal` (default), `calm` or `none`.
+Any other value is 400. `PUT` replaces the whole theme, so a field that is left out is unset.
+
 Brand fonts are WOFF2 files, up to 24 at 2 MiB each. `GET /v1/node/theme/fonts` lists
 `{name, family, weight, style, digest, bytes, createdAt}`. `PUT /v1/node/theme/fonts/{name}?family=&weight=&style=`
 takes the raw file and replaces the font of that name; a repeat of the same upload stores and audits
@@ -502,7 +506,7 @@ nothing new. It is 400 for a file that does not start with `wOF2`, a bundled fam
 (`[a-z0-9-]{1,48}`), weight (100 to 900) or style (`normal`, `italic`); 413 over 2 MiB; 409 for a 25th
 name. `GET .../{name}` returns the bytes with the sha256 digest as `ETag` (404 if unknown).
 `DELETE .../{name}` is 204, 404 if unknown, or 409 while a theme font token names the font's family.
-A theme or font change writes an audit record (actor, route, changed token names, font digest).
+A theme or font change writes an audit record (actor, route, names of the changed tokens and fields, font digest).
 
 ## Not proved here
 
