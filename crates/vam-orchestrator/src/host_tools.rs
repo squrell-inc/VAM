@@ -12698,6 +12698,67 @@ mod connection_write_tests {
     }
 
     #[test]
+    fn a_tool_that_can_write_twice_is_not_called_done() {
+        let chats = shape("POST", "/v1.0/chats");
+        let messages = shape("POST", "/v1.0/chats/{id}/messages");
+        let read = shape("GET", "/v1.0/me/chats");
+        let both = Shape {
+            paths: [chats.paths.clone(), messages.paths.clone()].concat(),
+            ..chats.clone()
+        };
+        let prefix = Shape {
+            paths: vec![],
+            path_prefixes: vec!["/v1.0/chats".into()],
+            ..chats.clone()
+        };
+        let update = Shape {
+            methods: vec!["PATCH".into()],
+            ..messages.clone()
+        };
+        let unknown = "tool_error: Outcome unknown: teams_send had begun to write before the task \
+                       was interrupted, and it can write more than once. It may or may not have \
+                       finished. Check with a read before doing it again.";
+        for (shapes, many) in [
+            (vec![chats.clone(), messages.clone()], true),
+            (vec![both], true),
+            (vec![prefix], true),
+            // One address to write to, however many it reads or ways it writes there.
+            (vec![read.clone(), messages.clone()], false),
+            (vec![messages.clone(), update], false),
+        ] {
+            let (store, ctx) = world(&[("teams_send", 3, messages.clone(), None)]);
+            store
+                .record_tool_egress(
+                    SESSION,
+                    &[ToolEgressRow {
+                        tool: "teams_send".into(),
+                        requires_connector: Some(URN.into()),
+                        shapes: shapes.clone(),
+                        effect_class: None,
+                    }],
+                )
+                .unwrap();
+            intent(&ctx, &store, "teams_send", "call-1");
+            let mut ticket = reserve_write(&store, SESSION, "teams_send", "call-1", 1)
+                .unwrap()
+                .unwrap();
+            ticket.commit_send().unwrap();
+            ticket.answered(201);
+            drop(ticket);
+            // The far end took the write, so the row says so, and nothing is sent again.
+            assert_eq!(state(&store, "call-1"), EffectState::Confirmed);
+            let again = intent(&ctx, &store, "teams_send", "call-1");
+            assert_eq!(again.disposition, D::Replayed as i32, "{again:?}");
+            let text = again.replayed.unwrap().text_result;
+            if many {
+                assert_eq!(text, unknown, "{shapes:?}");
+            } else {
+                assert!(text.starts_with("Done: teams_send"), "{shapes:?}: {text}");
+            }
+        }
+    }
+
+    #[test]
     fn nothing_but_a_status_summary_is_kept() {
         let (store, ctx) = send_world();
         intent(&ctx, &store, "mail_send", "call-1");

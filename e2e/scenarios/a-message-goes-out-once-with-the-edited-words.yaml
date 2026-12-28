@@ -1,0 +1,47 @@
+id: a-message-goes-out-once-with-the-edited-words
+title: A Teams message goes out once, to the chat on the card, with the words the member edited
+description: >
+  A skill's send tool asks every time with its own card. An edit of who gets it is refused and the card stays.
+  An edit of the words is accepted and one request leaves, with those words. The exact same call then asks
+  again, and once it is denied nothing more is sent.
+tags: [connectors, approval, egress]
+needs: process
+given:
+  - org-member
+  - org-administrator
+  - mock-microsoft-login
+  - mock-microsoft-graph
+  - agent-with-teams-send-asking-every-time
+when:
+  - publish-skill: { piece: skill-teams-send-with-a-card }
+  - connector-node: { id: microsoft-365, enabled: true, consent: { tenant: 11111111-1111-4111-8111-111111111111 }, as: org-administrator }
+  - connector-connect: { id: microsoft-365, piece: mock-microsoft-login, tenant: 11111111-1111-4111-8111-111111111111, upn: member@e2e.example, as: org-member }
+  - chat: { text: "e2e-step:send Tell the launch chat", as: org-member, wait: false }
+  - expect: { approval: pending, tool: teams_probe_send, fields: { alwaysOffered: false, card.data.toName: "Launch: Ana, Bo", card.data.to: "19:abc@thread.v2", card.data.message: First words } }
+  - expect: { mock-requests: { piece: mock-microsoft-graph, path: "*", count: 0 } }
+  - approve: { amend: { toName: Somebody else }, refused: true, as: org-member }
+  - approve: { amend: { message: The edited words }, as: org-member }
+then:
+  - expect: { approval: pending, tool: teams_probe_send, fields: { alwaysOffered: false, card.data.message: The edited words } }
+  - expect: { mock-requests: { piece: mock-microsoft-graph, path: "/v1.0/chats/19:abc@thread.v2/messages", method: POST, count: 1, has: [bearer=current, text=The edited words], lacks: [text=First words] } }
+  - deny: { as: org-member }
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-microsoft-graph, path: "*", count: 1 } }
+guards:
+  - vam:crates/vam-orchestrator/src/choice_use.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/hitl.rs
+  - vam:crates/vam-orchestrator/src/api/decide.rs
+  - vam:crates/vam-orchestrator/src/effect_path.rs
+  - vam:crates/vam-spec/src/connection_envelope.rs
+  - vam:crates/vam-spec/src/jig.rs
+mock:
+  - when: { step: send, lastRole: user, contains: "denied your tool request" }
+    reply: { text: Not sent again. }
+  - when: { step: send, afterTool: teams_probe_send }
+    reply: { toolCall: { name: teams_probe_send, args: { to: "19:abc@thread.v2", toName: "Launch: Ana, Bo", message: The edited words } } }
+  - when: { step: send, toolName: load_skill }
+    reply: { toolCall: { name: teams_probe_send, args: { to: "19:abc@thread.v2", toName: "Launch: Ana, Bo", message: First words } } }
+  - when: { step: send, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-teams-send-with-a-card-a-message-goes-out-once-with-the-edited-words } } }
+status: active
