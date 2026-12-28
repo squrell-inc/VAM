@@ -634,6 +634,58 @@ fn check_shape(args: &Struct) -> Result<Shape, ToolFailure> {
     ))
 }
 
+/// The person who started a run, as they are now.
+pub(crate) struct RunPerson {
+    /// The run's owner, as its row says.
+    pub owner: String,
+    /// The caller as it was recorded with the run.
+    pub stored: crate::inbox::QueuedCaller,
+    /// The same caller checked again just now.
+    pub live: crate::api::run_start::RunCaller,
+}
+
+/// Why a run's person may not start runs for it.
+pub(crate) enum NotThePerson {
+    NoOwner,
+    NoCaller,
+    /// A revoked key, a deactivated user or a read that failed.
+    Caller(OrchestratorError),
+    /// The caller is not the run's owner.
+    Another,
+    /// An App key started the run.
+    AppKey,
+}
+
+/// Whether the person who started the run may still start runs, read from VAM's own records.
+/// `delegate_run` and `open_thread` (TM-R501) both ask here.
+pub(crate) fn run_person(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+) -> Result<RunPerson, NotThePerson> {
+    let owner = store
+        .run_owner_user_id(run_id)
+        .ok()
+        .filter(|o| !o.trim().is_empty())
+        .ok_or(NotThePerson::NoOwner)?;
+    let stored = store
+        .run_caller(run_id)
+        .ok()
+        .flatten()
+        .ok_or(NotThePerson::NoCaller)?;
+    let live = stored.to_caller(store).map_err(NotThePerson::Caller)?;
+    if crate::owner::resolved_owner(&live.owner_user_id) != crate::owner::resolved_owner(&owner) {
+        return Err(NotThePerson::Another);
+    }
+    if live.app_id.is_some() {
+        return Err(NotThePerson::AppKey);
+    }
+    Ok(RunPerson {
+        owner,
+        stored,
+        live,
+    })
+}
+
 /// Every refusal of `delegate_run` after Allow, in the approved order: run source, argument
 /// shape, self, access, `threadId`, limit (PA-R203 to R209). It only reads: a refusal records no
 /// thread, run, delegations row, card or report. Run, owner and place come from the leased run,
@@ -673,33 +725,24 @@ pub(crate) fn check_with_limit(
     if !may_hand_off(source.as_deref(), shared_app.is_some()) {
         return Err(not_from_person().into());
     }
-    let owner = store
-        .run_owner_user_id(run_id)
-        .ok()
-        .filter(|o| !o.trim().is_empty())
-        .ok_or_else(|| unchecked("the run's owner"))?;
     // The person who started the run, as they are now (owner decision 14): a revoked key or a
     // deactivated user starts nothing, and agent access below reads their real admin flag.
-    let stored_caller = store
-        .run_caller(run_id)
-        .ok()
-        .flatten()
-        .ok_or_else(|| unchecked("the person who started the run"))?;
-    let live_caller = stored_caller.to_caller(store).map_err(|e| {
-        ToolFailure::from(e).map(|e| refuse(
+    let person = run_person(store, run_id).map_err(|why| match why {
+        NotThePerson::NoOwner => unchecked("the run's owner"),
+        NotThePerson::NoCaller => unchecked("the person who started the run"),
+        NotThePerson::Caller(e) => ToolFailure::from(e).map(|e| refuse(
             "delegate_unchecked",
             format!("the person who started this run could not be checked ({e}), so nothing was started"),
-        ))
+        )),
+        NotThePerson::Another => unchecked("the person who started the run"),
+        // An App key's run belongs to the App, not to a person's own work (owner decision 13).
+        NotThePerson::AppKey => not_from_person().into(),
     })?;
-    if crate::owner::resolved_owner(&live_caller.owner_user_id)
-        != crate::owner::resolved_owner(&owner)
-    {
-        return Err(unchecked("the person who started the run"));
-    }
-    // An App key's run belongs to the App, not to a person's own work (owner decision 13).
-    if live_caller.app_id.is_some() {
-        return Err(not_from_person().into());
-    }
+    let RunPerson {
+        owner,
+        stored: stored_caller,
+        live: live_caller,
+    } = person;
     // The self check needs the asking run's agent and Space. Fail closed: an unreadable or empty
     // spec, agent URN or Space refuses here, before any later check, never skips `delegate_self`.
     let (spec_json, _, agent) = store

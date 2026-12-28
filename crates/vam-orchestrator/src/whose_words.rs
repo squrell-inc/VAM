@@ -50,8 +50,34 @@ const RUNS_OF_CHAT: &str = concat!(
     spec_thread!(),
     " = ?2 AND session_id IS NOT NULL ORDER BY rowid"
 );
+/// Whether any run names the thread, also one that still waits to start or that failed. A
+/// waiting message that was cancelled before it started doesn't count. A prepared thread with
+/// such a run was answered (TM-R503).
+pub(crate) const CHAT_WAS_ANSWERED: &str = concat!(
+    "SELECT EXISTS(SELECT 1 FROM runs WHERE ",
+    spec_space!(),
+    " = ?1 AND ",
+    spec_thread!(),
+    " = ?2 AND NOT (state = 'CANCELLED' AND session_id IS NULL))"
+);
+/// Whether a run in the thread has started: a waiting one has no session yet.
+pub(crate) const CHAT_HAS_STARTED: &str = concat!(
+    "SELECT EXISTS(SELECT 1 FROM runs WHERE ",
+    spec_space!(),
+    " = ?1 AND ",
+    spec_thread!(),
+    " = ?2 AND session_id IS NOT NULL)"
+);
+/// The first run that names the thread.
+pub(crate) const FIRST_RUN_OF_CHAT: &str = concat!(
+    "SELECT run_id FROM runs WHERE ",
+    spec_space!(),
+    " = ?1 AND ",
+    spec_thread!(),
+    " = ?2 ORDER BY rowid LIMIT 1"
+);
 /// Whether a spec that cannot be read names the thread.
-const UNREADABLE_SPEC_OF_THREAD: &str = concat!(
+pub(crate) const UNREADABLE_SPEC_OF_THREAD: &str = concat!(
     "SELECT EXISTS(SELECT 1 FROM runs WHERE ",
     spec_unreadable!(),
     " AND instr(spec_json, ?1) > 0)"
@@ -59,7 +85,7 @@ const UNREADABLE_SPEC_OF_THREAD: &str = concat!(
 
 /// A safety cap on the chain of continued threads; a long-lived chat gains one per upgrade. A
 /// repeated thread ends the walk before it.
-const MAX_CHAT_CHAIN: usize = 64;
+pub(crate) const MAX_CHAT_CHAIN: usize = 64;
 
 /// Why the words may not be the owner's. The order is the order of precedence, and
 /// [`Unchecked`] stands between `Others` and the causes above it.
@@ -1038,12 +1064,33 @@ pub(crate) fn note_grant(
     grant_id: &str,
     session_id: &str,
 ) -> Result<(), OrchestratorError> {
-    let cause = match check_session(store, session_id) {
-        Verdict::Clear(_) => "",
-        Verdict::Paused(cause) => Mark::Paused(cause).text(),
-        Verdict::CouldNotCheck(_) | Verdict::NotCounted(_) => Mark::Unchecked.text(),
-    };
+    let cause = pause_to_carry(store, session_id).unwrap_or("");
     write_mark(store, "grant", grant_id, "", cause)
+}
+
+/// The pause that what the session's run makes starts with, as a mark's cause: `None` when its
+/// saved choices are not paused, `unchecked` when that can't be told. Takes the store's
+/// connection: do not hold it.
+pub(crate) fn pause_to_carry(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) -> Option<&'static str> {
+    match check_session(store, session_id) {
+        Verdict::Clear(_) => None,
+        Verdict::Paused(cause) => Some(Mark::Paused(cause).text()),
+        Verdict::CouldNotCheck(_) | Verdict::NotCounted(_) => Some(Mark::Unchecked.text()),
+    }
+}
+
+/// Marks a new chat as paused, inside the transaction that makes it. `cause` comes from
+/// [`pause_to_carry`].
+pub(crate) fn mark_new_chat(
+    connection: &Connection,
+    space_id: &str,
+    thread_id: &str,
+    cause: &str,
+) -> rusqlite::Result<()> {
+    write_mark_on(connection, "chat", space_id, thread_id, cause)
 }
 
 /// A thread that continues another starts with its pause, in the same transaction.

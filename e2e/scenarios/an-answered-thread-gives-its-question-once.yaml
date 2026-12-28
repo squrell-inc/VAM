@@ -69,5 +69,4 @@ mock:
           key: "19:march-order@thread.v2"
   - when: { step: again }
     reply: { text: Asked again. }
-status: pending
-expectFail: { step: when.5, class: product }
+status: active

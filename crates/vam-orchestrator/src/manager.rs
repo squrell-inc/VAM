@@ -2564,6 +2564,9 @@ async fn handle_create_session(
             crate::session::gate_use_app(&mut builtins, &store_catalog, &session_id_catalog);
             // `pin_app`: only for the person's own assistant with a rule for exactly this tool.
             crate::session::gate_pin_app(&mut builtins, &store_catalog, &session_id_catalog);
+            // `open_thread`: only for an agent with a rule for exactly this tool, in a run the
+            // person or their schedule started, or the report of a hand-off.
+            crate::session::gate_open_thread(&mut builtins, &store_catalog, &session_id_catalog);
             // `delegate_run`: only for an agent whose policy names `builtin:delegate_run` with
             // allow or ask (owner decision 3), whatever the run's source.
             if crate::delegation::session_opted_in(&store_catalog, &session_id_catalog)

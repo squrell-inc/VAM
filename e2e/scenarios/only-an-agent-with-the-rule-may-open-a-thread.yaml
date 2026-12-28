@@ -54,5 +54,4 @@ mock:
           message: "e2e-step:child Which tools do you have mock-script:only-an-agent-with-the-rule-may-open-a-thread"
   - when: { step: ask }
     reply: { text: Handed off. }
-status: pending
-expectFail: { step: then.2, class: product }
+status: active
