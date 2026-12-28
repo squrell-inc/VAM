@@ -4,7 +4,7 @@ code: ME
 lane: assistant
 phase: ME3
 title: About you
-status: approved
+status: verified
 approved_by: Roshan, 2026-12-27 20:24Z, with the six owner's choices under "Beyond the design" as recommended
 depends_on: [ME1]
 design: design/memory-every-agent.md (approved by Roshan 2026-12-27; sections 2 to 7 and row ME3 of section 8)
@@ -253,3 +253,5 @@ schedules and shared Apps, flagged text with a share, files of an earlier versio
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-28 | ME-R307 | A | the build |  | The card also escapes characters that don't show or that turn a line. |
+| 2026-12-28 | ME-R313 | A | the build |  | The hooks run after the session is made, and a start that fails there or is dropped marks run and session failed. |

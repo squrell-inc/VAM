@@ -240,7 +240,7 @@ writes `vam.v1.permission.choice_reset` to the audit ledger ([Event catalog](/te
 
 ## Sharing a fact with all your agents
 
-A `remember` save to [About you](/hosted/memory/#sharing-asks-first) has a card of its own, whatever the rules say short of a deny. It offers only Allow once and Deny. No saved choice (also "Always deny"), no "Allow for this run" and no other approval answers it (`always-allow-does-not-skip-the-share-card`). One Allow runs one call, and can cover one retry after `memory_similar:` (`one-card-covers-the-retry-after-a-similar-fact`).
+When a person is in the chat, a `remember` save to [About you](/hosted/memory/#sharing-asks-first) has a card of its own, whatever the rules say short of a deny. It offers only Allow once and Deny. No saved choice (also "Always deny"), no "Allow for this run" and no other approval answers it (`always-allow-does-not-skip-the-share-card`). One Allow runs one call, and can cover one retry after `memory_similar:` (`one-card-covers-the-retry-after-a-similar-fact`). In a scheduled or triggered run and in a shared App no card is shown, and the memory service refuses the save.
 
 ## Ask every time
 

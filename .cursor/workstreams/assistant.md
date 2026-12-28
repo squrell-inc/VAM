@@ -31,7 +31,7 @@ As in the designs. Phases and their order are in the designs too.
 | TM2 | Read Teams: the skill `m365-teams`, the mark on mail reads, "Sign in again". Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has the connector's text (TM-R150) | vam-marketplace, VAM, Squrell-App | verified 2026-12-27 (vam-marketplace #55, #595, Squrell-App #169), not released |
 | TM5 | Prepared threads: an agent opens a thread with its question, and it waits for the person | VAM | verified 2026-12-28 (#594, #597), not released |
 | TM3 | Send in Teams after a card whose words can be edited. Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has TM-R250 to R252 | vam-marketplace, VAM, Squrell-App | built 2026-12-28 (vam-marketplace #56, #599, Squrell-App #171), not released |
-| ME3 | About you: a list that a person shares with all their agents, after a card, and pins only for agents that may use memory | VAM | building, plan approved 2026-12-28 |
+| ME3 | About you: a list that a person shares with all their agents, after a card, and pins only for agents that may use memory | VAM | verified 2026-12-28 (#598, #602, #603, #NNN), not released |
 
 ### Phase ME2: All eight listings may search and save memory
 
@@ -576,7 +576,7 @@ The Graph mock logs the words of a Teams message (`text=`).
 ### Phase ME3: About you
 
 **Spec (the authority):** `spec/features/memory/11-about-you.md`, ME-R300 to ME-R317, 18 requirements.
-**Breakdown:** 2026-12-27, read against `8e8200c8` (ME1 and TM1 are in). Nothing was run. **Status:** approved by the owner 2026-12-28, all default answers.
+**Breakdown:** 2026-12-27, read against `8e8200c8` (ME1 and TM1 are in). Nothing was run. **Status:** verified 2026-12-28 (#598, #602, #603, #NNN), not released. Approved by the owner 2026-12-28, all default answers.
 Paths: `mem/` is `brokers/vam-memory/src/`, `orch/` is `crates/vam-orchestrator/src/`.
 
 **The order is vamd first, then the service.** The card is there before any service knows `about_you`, so no commit of the lane can
@@ -614,7 +614,7 @@ Disk: `broker-files-lack` (`crates/vam-e2e/src/cleanup.rs:215`). No event: `even
 `systemContains`. Another agent or person: `chat: { agent, as }`. Count: `receipt.metering.approvals`. The id for `replaces`: `{{last:f_}}`,
 as in `a-correction-replaces-the-saved-fact`. If the builder finds a gap, it reports it and adds no step on its own.
 
-**Piece** (`e2e/world/`): [ ] `agent-that-asks-before-it-remembers`: default deny, `builtin:remember` ask, `builtin:memory` allow, `release: true`,
+**Piece** (`e2e/world/`): [x] `agent-that-asks-before-it-remembers`: default deny, `builtin:remember` ask, `builtin:memory` allow, `release: true`,
 `requires: [memory-broker]`.
 
 **Details that decide right or wrong**
@@ -712,7 +712,7 @@ offered `remember` schema, not only its name. `crates/vam-runtime/src/memory.rs`
 | 0 | scenarios, one piece | none (S1 to S7 red, right reason) | vam | Sonnet low | 60 min | none | `CI: scenarios=S1..S7` (ids above) | [x] | #598 |
 | 1 | ME-3.1 to ME-3.6 | none yet: the tool doesn't list the scope | vam | Sonnet high: the approval gate, where a wrong "yes" shares a fact unasked, and what reaches a prompt. Reviewer Sonnet high | 150 min | 0 | `remember-asks-after-the-run-reads-flagged-text`, `always-allow-and-always-deny-are-remembered`, `a-pinned-fact-is-in-the-next-threads-prompt`, `the-pinned-brief-rides-in-the-second-system-message`, `a-shared-app-brief-holds-only-space-facts`, `app-memory-is-off-by-default-and-read-only-when-on`, `a-stopped-memory-broker-means-no-brief-and-the-run-goes-on` | [x] | #602 |
 | 2 | ME-3.7 to ME-3.12, in that order | S1 to S7 | vam | Sonnet medium: a migration, two crates. Reviewer Sonnet high for `gate.rs` and every SQL with a scope key | 180 min | 1 | S1 to S7, the eight of ME1, and the others with the memory service that the spec names | [x] | #603 |
-| 3 | ME-3.13, ME-3.14 | none | vam | Sonnet low | 45 min | 2 | S1, `the-assistant-recalls-a-personal-preference-in-a-new-thread` | [ ] | |
+| 3 | ME-3.13, ME-3.14 | none | vam | Sonnet low | 45 min | 2 | S1, `the-assistant-recalls-a-personal-preference-in-a-new-thread` | [x] | #NNN |
 
 **Where a requirement is complete.** Wave 1: R309, and all code and units of R307, R308, R313, R317, which are set to `met` in wave 2 with their scenarios. Wave 2: R300 to R306, R310, R312,
 R314 to R316 (R306 and R316 have their vamd units in wave 1). Wave 3: R311. Each unit is in exactly one item above.
@@ -760,9 +760,17 @@ Only question 1 changes behaviour. None changes a route or a locked decision.
 - **Before the session exists** its owner reads as `local`, so a draft or a private policy isn't found. That is why ME-3.6 moves the hook.
 - **Tests that change:** the count in `mem/store.rs:1647`; `the_remember_lines_follow_the_remember_tool` (`instruction.rs:1264`); full recall answers in `mem/recall.rs`; the quoted text in `orch/memory_tool.rs:2891`.
 
-#### Phase close (draft)
+#### Phase close
 
-Closed when all 18 requirements are `met`, S1 to S7 are active and green, and each wave had its review. For the release: the spec's "Release notes" as they are; one registration of the service covers ME1 and ME3.
+All 18 requirements are met, the seven scenarios are active and green, and each wave had its review. Not run: a real model or
+embedding provider (ME7), a microVM. For the release: the spec's "Release notes" as they are; one registration of the service
+covers ME1 and ME3.
+
+**For ME4 to ME6**
+
+- An approved share uses the columns `share_used_by`, `share_covers` and `share_retried_by` on `approvals`.
+- Pins ignore playbook step guards.
+- A hook that is slow holds the App's call gate for up to its 30 s limit.
 
 **Team checklist: ME3**
 
@@ -789,3 +797,4 @@ Setup: a node with this version, vamd and the memory service together (`vam upgr
 | 2026-12-27 | TM2 | The connector says "Mail, calendar and Teams" (#595). The rest is in vam-marketplace (#55) and Squrell-App (#169) |
 | 2026-12-28 | TM5 | Scenarios first (#594), opening a thread, answering it, memory, upgrades and the docs (#597). Scenarios: 6 green, 0 red, 0 fix cycles |
 | 2026-12-28 | TM3 | A changed method is refused, no early "Done", and the scenario of an edited message (#599). The rest is in vam-marketplace (#56) and Squrell-App (#171). Scenarios: 1 green, 0 red |
+| 2026-12-28 | ME3 | Scenarios first (#598), the card and the pins rule (#602), the list (#603), texts and docs (#NNN). Scenarios: 7 green, 0 red, 2 fix rounds after review |

@@ -220,7 +220,7 @@ A save looks for similar facts first. When there are any, nothing is saved, and 
 * **What is compared.** A `personal` or `about_you` save is compared with both of your lists, and each fact is named with its scope. A `space` save is compared with that Space only. Never a message and never another person's fact. So an agent that may save but not search can see up to three similar About you facts.
 * **A replace** removes the old fact as a forget does and saves the new one in one transaction, also from `personal` to `about_you` or back. Anyone who may forget a fact may replace it. The new fact keeps the pin unless the call says `pin: false`. It works when the list is full.
 * **When the new text is saved already** in the list the save goes to, that fact stays, takes over the pin, and only the named one goes: `Remembered f_<kept> (<scope>, already saved), replaced f_<old> (<scope>)`. When the text is in your other list, a `personal` call keeps the fact where it is, and an `about_you` call ends with one copy in About you; if a personal copy goes as well as the named fact, the answer names both.
-* **What can't be replaced.** An unknown or foreign id answers `memory_not_found:`. A message, a fact from another Space, or a move between a Space and your own lists answers `memory_bad_request:`.
+* **What can't be replaced.** An unknown or foreign id answers `memory_not_found:`. A message, or a move between a Space and your own lists answers `memory_bad_request:`.
 
 ### Errors
 
