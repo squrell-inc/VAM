@@ -4109,13 +4109,29 @@ fn apply_thread_start(
         ThreadStart::Log(built) => (&built.runs, built.warnings.is_empty()),
     };
     crate::whose_words::screen_run(store, run_id, seen_runs, history_whole);
+    // A prepared thread's question stands in front of the new words until the history holds a
+    // message (TM-R508). It is added here only, so the run's stored text stays as typed.
+    let question = match &start {
+        ThreadStart::Log(_) => None,
+        ThreadStart::Fresh | ThreadStart::Legacy { .. } => {
+            crate::open_thread::question_for_run(store, run_id).map_err(ThreadLoadError::other)?
+        }
+    };
+    let words = match question {
+        Some(question) => format!("{question}\n\n{user_prompt}"),
+        None => user_prompt.to_string(),
+    };
     Ok(match start {
-        ThreadStart::Fresh => user_prompt.to_string(),
+        ThreadStart::Fresh => words,
         ThreadStart::Legacy { prompt, runs } => {
             if let Err(e) = store.inherit_context_urls(run_id, &runs) {
                 tracing::warn!("context URL inheritance failed for {run_id}: {e}");
             }
-            prompt
+            // The replay ends with the new words.
+            let past = prompt.strip_suffix(user_prompt).ok_or_else(|| {
+                ThreadLoadError::other("the replay does not end with the new words")
+            })?;
+            format!("{past}{words}")
         }
         ThreadStart::Log(built) => {
             stage_context(store, layout, run_id, session_id, &built)
@@ -4131,7 +4147,7 @@ fn apply_thread_start(
                 tracing::warn!("context URL inheritance failed for {run_id}: {e}");
             }
             set_context_inputs(inputs, &built);
-            user_prompt.to_string()
+            words
         }
     })
 }
@@ -8702,6 +8718,10 @@ mod approval_card_tests {
             .is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "prepared_thread_tests.rs"]
+mod prepared_thread;
 
 #[cfg(test)]
 mod suspend_end_tests;

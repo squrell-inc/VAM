@@ -1175,6 +1175,17 @@ mod tests {
             .collect()
     }
 
+    /// TM-R509: the person's answer is their own run, but the thread holds an agent's words.
+    #[test]
+    fn read_threads_is_not_offered_in_a_prepared_thread() {
+        let d = Desk::new();
+        assert!(d.may_read(NOW));
+        d.kind(&d.here, "prepared");
+        assert!(!d.may_read(NOW));
+        d.kind(&d.here, "person");
+        assert!(d.may_read(NOW));
+    }
+
     #[test]
     fn only_a_persons_run_in_a_plain_thread_is_offered_the_tool() {
         let d = Desk::new();

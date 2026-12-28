@@ -2784,11 +2784,12 @@ impl Validate for ToolSpec {
                 );
             } else if matches!(
                 host.adapter_id.as_str(),
-                "background_start" | "use_app" | "pin_app"
+                "background_start" | "use_app" | "pin_app" | "open_thread"
             ) && self.name != host.adapter_id
             {
-                // One starts a background job, one presses an app's button and one changes the
-                // person's pins; only the tool of that name goes through the host's own checks.
+                // One starts a background job, one presses an app's button, one changes the
+                // person's pins and one opens a thread; only the tool of that name goes through
+                // the host's own checks.
                 errors.push(
                     "host_exec.adapter_id",
                     format!(
@@ -5309,6 +5310,28 @@ mod tests {
         };
         assert!(tool("pin_app").validate().is_ok());
         let err = tool("tidy_up").validate().unwrap_err();
+        assert!(err.field_violations.iter().any(
+            |v| v.field_path == "host_exec.adapter_id" && v.constraint == "reserved_adapter_id"
+        ));
+    }
+
+    #[test]
+    fn the_open_thread_adapter_is_reserved() {
+        let tool = |name: &str| ToolSpec {
+            name: name.into(),
+            description: "d".into(),
+            input_schema_json: "{}".into(),
+            output_schema_json: "{\"type\":\"object\"}".into(),
+            execution_provider: Some(crate::v1::tool_spec::ExecutionProvider::HostExec(
+                crate::v1::HostExecSpec {
+                    adapter_id: "open_thread".into(),
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        };
+        assert!(tool("open_thread").validate().is_ok());
+        let err = tool("note_it").validate().unwrap_err();
         assert!(err.field_violations.iter().any(
             |v| v.field_path == "host_exec.adapter_id" && v.constraint == "reserved_adapter_id"
         ));

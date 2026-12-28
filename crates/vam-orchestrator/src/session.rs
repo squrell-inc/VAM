@@ -1293,16 +1293,30 @@ pub fn gate_pin_app(
     }
 }
 
+/// Adds `open_thread` to a session's catalog only when its run may open a thread for the person
+/// (TM-R500).
+pub fn gate_open_thread(
+    builtins: &mut Vec<ToolCatalogEntry>,
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) {
+    if crate::open_thread::may_use(store, session_id) {
+        builtins.push(crate::open_thread::catalog_entry());
+    }
+}
+
 /// Merge runtime builtins with skill and hosted tools; fail-closed on name collision.
 pub fn merge_tool_catalog(
     builtins: Vec<ToolCatalogEntry>,
     skills: Vec<ToolCatalogEntry>,
     hosted: Vec<ToolCatalogEntry>,
 ) -> Result<Vec<ToolCatalogEntry>, OrchestratorError> {
-    // These names stay VAM's own in a session that is not offered the tool, too (UA-R19, CH-R500).
+    // These names stay VAM's own in a session that is not offered the tool, too (UA-R19, CH-R500,
+    // TM-R500).
     let mut seen = std::collections::HashSet::from([
         crate::use_app::TOOL.to_string(),
         crate::pin_app::TOOL.to_string(),
+        crate::open_thread::TOOL.to_string(),
     ]);
     let mut merged = Vec::with_capacity(builtins.len() + skills.len() + hosted.len());
     for entry in builtins {

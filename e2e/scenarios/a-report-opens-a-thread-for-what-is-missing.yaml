@@ -1,0 +1,58 @@
+# Proves: TM-R501, TM-R502
+id: a-report-opens-a-thread-for-what-is-missing
+title: The report of a hand-off can open a thread for what is missing
+description: >
+  The assistant hands a job to another agent. When the report comes back, its run calls open_thread. The thread is made for the person, with no card and no other run.
+tags: [delegation, chat]
+needs: process
+given:
+  - { piece: org-member, as: member }
+  - schedule-broker
+  - { piece: agent-that-opens-threads, as: boss }
+  - { piece: agent-plain, as: kid }
+when:
+  - chat: { text: "e2e-step:ask Ask {{name:kid}} to check the order", agent: boss, as: member }
+  - expect: { approval: pending, tool: delegate_run }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces?agentUrn={{urn:boss}}", status: 200, remember: { field: spaces.0.spaceId, as: sp } }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, remember: { field: threads.0.threadId, as: opening } }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: kid, label: child }
+  - expect: { run: succeeded }
+  - wait-run: { agent: boss }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread-records: { kind: message, role: tool, contains: '"opened":true', and: '"threadId":"th_', min: 1, max: 1, fields: { message.role: tool } } }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, lacks: "march-order@thread.v2", remember: { field: "threads.name=Units for the March order.threadId", as: asked } }
+  - identity-request: { as: member, credential: key, path: "/v1/spaces/{{sp}}", status: 200, fields: { "threads.name=Units for the March order.origin.kind": prepared, threads.1: { present: true }, threads.2: { absent: true } } }
+  - identity-request: { as: member, credential: key, path: "/v1/workspaces/{{sp}}/threads/{{asked}}", status: 200, lacks: "march-order@thread.v2", fields: { name: Units for the March order, origin.kind: prepared, prepared.message: "The report has no unit count. How many units?", prepared.createdAt: { present: true }, prepared.fromThreadId: "{{opening}}", prepared.key: { absent: true } } }
+  - expect: { runs: { count: 2 } }
+guards:
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-orchestrator/src/delegation.rs
+  - vam:crates/vam-orchestrator/src/api/threads.rs
+mock:
+  - when: { contains: "<vam:report" }
+    reply:
+      toolCall:
+        name: open_thread
+        args:
+          title: Units for the March order
+          message: "The report has no unit count. How many units?"
+          key: "19:march-order@thread.v2"
+  - when: { toolName: open_thread }
+    reply: { text: I asked you in a new thread. }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Check the order"
+          message: "e2e-step:child Say done. mock-script:a-report-opens-a-thread-for-what-is-missing"
+  - when: { step: ask }
+    reply: { text: Handed off. }
+  - when: { step: child, stepStart: true }
+    reply: { text: done }
+status: active
