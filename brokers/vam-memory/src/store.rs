@@ -2276,4 +2276,37 @@ mod tests {
         assert_eq!(gone, std::slice::from_ref(&idle));
         assert!(live(&s, &used) && !live(&s, &idle));
     }
+
+    #[test]
+    fn shared_words_are_never_logged() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let ((), log) = crate::testkit::capture_logs(|| {
+            let own = save_as(&s, "a1", "quokka likes marmalade", "personal", "run1");
+            let a = run_as(&s, "a1", move_args("wombat likes marmalade", &own), "run1").unwrap();
+            let shared = a.split_whitespace().nth(1).unwrap().to_string();
+            let like = serde_json::json!({"text": "wombat wants marmalade",
+                "category": "preference", "scope": "personal"});
+            let a = run_as(&s, "a2", like, "run2").unwrap();
+            assert!(a.starts_with("memory_similar:"), "{a}");
+            run_as(&s, "a2", serde_json::json!({ "pin": shared }), "run2").unwrap();
+            let who = crate::testkit::person("u1", "a2", "sp1");
+            let brief = crate::brief::build(&s, &crate::rules::Rules::default(), &who);
+            assert!(matches!(brief, crate::brief::Brief::Block(_)));
+            let args = serde_json::json!({"scope": "personal", "query": "wombat"});
+            let call = crate::recall::RecallCall {
+                caller: &who,
+                args: &args,
+            };
+            crate::recall::recall(&s, &crate::rules::Rules::default(), &call).unwrap();
+            run_as(&s, "a2", serde_json::json!({ "forget": shared }), "run2").unwrap();
+            save_as(&s, "a1", "numbat naps", "about_you", "run3");
+            clock.advance(Duration::days(91));
+            s.retire_unused_everywhere("acme").unwrap();
+        });
+        assert!(log.contains("memory event appended"), "nothing was logged");
+        for word in ["quokka", "marmalade", "wombat", "numbat", "naps"] {
+            assert!(!log.contains(word), "{word} leaked into the log: {log}");
+        }
+    }
 }
