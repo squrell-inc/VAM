@@ -280,7 +280,7 @@ impl Envelope {
             .find(|b| b.connector == connector && b.name == name)
     }
 
-    /// See the module docs. Order: placeholder site, target form, window, tool declaration,
+    /// See the module docs. Order: method override, placeholder site, target form, window, tool declaration,
     /// binding and connector, host, method, path.
     pub fn screen(
         &self,
@@ -299,6 +299,10 @@ impl Envelope {
 
         let window = self.window.current();
         let tool = window.as_ref().map(|c| c.tool.as_str());
+
+        if overrides_method(req) {
+            return Err(self.refuse_form(tool, "a header that changes the method"));
+        }
 
         if !placeholder_in_place(req, &spec.placeholder, &spec.place) {
             let name = match &spec.place {
@@ -512,6 +516,22 @@ fn placeholder_in_place(req: &ConnectionRequest<'_>, placeholder: &str, place: &
         }
     }
     seen
+}
+
+/// Headers that ask the far end to act on another method than the one that was checked.
+const METHOD_OVERRIDES: [&str; 3] = [
+    "x-http-method-override",
+    "x-http-method",
+    "x-method-override",
+];
+
+fn overrides_method(req: &ConnectionRequest<'_>) -> bool {
+    let repeated = req.repeated.iter().map(|(name, _)| name);
+    req.headers.keys().chain(repeated).any(|name| {
+        METHOD_OVERRIDES
+            .iter()
+            .any(|o| name.trim().eq_ignore_ascii_case(o))
+    })
 }
 
 /// The parts of a request URL the envelope trusts, read from the raw string (the `url` crate
@@ -745,6 +765,45 @@ mod tests {
         assert!(r.text.len() <= 200, "{}", r.text.len());
         assert!(!r.text.contains(PH));
         r
+    }
+
+    #[test]
+    fn a_method_override_is_refused() {
+        let e = envelope(Some(read_call()));
+        let url = "https://graph.microsoft.com/v1.0/me/messages";
+        for name in [
+            "X-HTTP-Method-Override",
+            "x-http-method-override",
+            "X-HTTP-METHOD-OVERRIDE",
+            "X-HTTP-Method",
+            "x-http-method",
+            "X-Method-Override",
+            "x-method-override",
+        ] {
+            // The same method as the request's own is refused too.
+            for value in ["DELETE", "GET", ""] {
+                let mut h = headers(PH);
+                h.insert(name.into(), value.into());
+                let r = refused(screen(&e, "GET", url, &h, b""));
+                assert!(r.text.contains("changes the method"), "{name}: {}", r.text);
+                assert_eq!(r.rule, "tool:m365_probe_search egress");
+                // Without a placeholder it is not a connection request.
+                h.remove("Authorization");
+                assert_eq!(screen(&e, "GET", url, &h, b""), Ok(None), "{name}");
+            }
+            let repeated = [(name.to_string(), "DELETE".to_string())];
+            refused(e.screen(&ConnectionRequest {
+                method: "GET",
+                url,
+                repeated: &repeated,
+                headers: &headers(PH),
+                body: b"",
+            }));
+        }
+        // A name that only looks like one is a plain header.
+        let mut h = headers(PH);
+        h.insert("X-HTTP-Method-Overrides".into(), "DELETE".into());
+        assert!(screen(&e, "GET", url, &h, b"").unwrap().is_some());
     }
 
     #[test]

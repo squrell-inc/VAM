@@ -238,7 +238,7 @@ A skill that acts as the member in a service the org's admin connected (Microsof
 }]
 ```
 
-The tool sends the connector's **placeholder** (`vamsec_<connector id>_<binding>`, for example `vamsec_ticketdesk_api`) through the guest's egress proxy and never holds a credential. The node swaps in the member's credential only when the request carries that connector's placeholder in the one place the binding allows, goes to one of the connector's binding hosts, and fits the tool's declared shape (method and path); any other request is refused with the declared shape in the message. What the node attaches, and where, is set by the connector's binding (`value` and `inject` in the connector file), not by the tool:
+The tool sends the connector's **placeholder** (`vamsec_<connector id>_<binding>`, for example `vamsec_ticketdesk_api`) through the guest's egress proxy and never holds a credential. The node swaps in the member's credential only when the request carries that connector's placeholder in the one place the binding allows, goes to one of the connector's binding hosts, and fits the tool's declared shape (method and path); any other request is refused with the declared shape in the message. A request that carries the placeholder can't have a header that asks for another method (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`): the node refuses it. What the node attaches, and where, is set by the connector's binding (`value` and `inject` in the connector file), not by the tool:
 
 | Binding | The credential | The placeholder goes |
 |---|---|---|

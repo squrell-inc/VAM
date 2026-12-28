@@ -1515,6 +1515,7 @@ publishes, with a warning, and the capability summary sets `writesByPrefix` on t
 `POST /v1.0/me/findMeetingTimes`, `POST /v1.0/me/messages` (a draft, id `d1`), `POST …/messages/{id}/send`,
 `POST /v1.0/me/events` and `POST …/events/{id}/forward`, all logged with `method=` and `bearer=`. The send and forward routes
 are accepted on purpose, so a refusal comes from the envelope and not from a missing route.
+A message posted to a Teams chat or channel is logged with `text=<its words>` too.
 `mock-provider: { piece, hold: true }` makes `sendMail` log the request and then wait; `hold: false` releases it.
 
 ### Streams
