@@ -1444,6 +1444,7 @@ impl SessionSecurityContext {
                         max_output_bytes,
                         session_id: &self.session_id,
                         run_id: &run_id,
+                        call_id: &claims.call_id,
                         caller: &caller,
                         required_secrets: &required_secrets,
                         journal: journal_slot.as_ref(),
@@ -4314,6 +4315,8 @@ struct HostedCall<'a> {
     /// The session making the call: its bound run is the one a flag pauses.
     session_id: &'a str,
     run_id: &'a str,
+    /// The id the intent bound this call's token to.
+    call_id: &'a str,
     caller: &'a vam_spec::v1::CallerContext,
     required_secrets: &'a [vam_spec::v1::SecretRequirement],
     /// The journal row of this call; `sent` is written through it before the broker is called.
@@ -4641,10 +4644,20 @@ async fn invoke_hosted_tool(
         // SU-R11, ME-R113: an answered forget or replace drops the saved machines of the person's parked runs.
         if call.export_tool_name == crate::memory_tool::REMEMBER_TOOL {
             if let Some(answer) = &output {
+                let answer = struct_to_value(answer);
                 crate::memory_tool::forget_answered(
                     store,
                     &call.caller.user_id,
-                    &struct_to_value(answer).to_string(),
+                    &answer.to_string(),
+                );
+                // ME-R308: a share that found a similar fact covers one retry.
+                crate::security::about_you::note_answer(
+                    store,
+                    call.run_id,
+                    call.tool_name,
+                    call.args,
+                    call.call_id,
+                    &answer,
                 );
             }
         }

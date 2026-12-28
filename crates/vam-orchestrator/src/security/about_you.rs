@@ -4,6 +4,7 @@
 //! unasked. A share asks on its own card, whatever the policy says short of a deny, and no saved
 //! choice answers it. Whatever cannot be told refuses the call.
 
+use prost_types::Struct;
 use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
 use vam_security::DecisionOutcome;
@@ -187,6 +188,162 @@ fn use_allow(
     Ok(true)
 }
 
+/// Uses up the one retry that an allowed share covers (ME-R308), if this call is one. It is used
+/// up like an Allow: the call that used it passes again under its own call id, and a call with no
+/// id passes once.
+fn use_retry(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    tool: &str,
+    args: &Value,
+    args_digest: &str,
+    call_id: &str,
+) -> Result<bool, ToolFailure> {
+    let fault = |why: &dyn std::fmt::Display| {
+        ToolFailure::fault(format!("the share's retry could not be used: {why}"))
+    };
+    let used_by = serde_json::json!([call_id, args_digest]).to_string();
+    let connection = store.connection.lock().map_err(|e| fault(&e))?;
+    if !call_id.is_empty() {
+        let again: i64 = connection
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM approvals WHERE {ALLOWED} AND share_retried_by = ?4"
+                ),
+                params![run_id, tool, LOCKED_REASON, used_by],
+                |row| row.get(0),
+            )
+            .map_err(|e| fault(&e))?;
+        if again > 0 {
+            return Ok(true);
+        }
+    }
+    let open: Vec<(String, String, String)> = connection
+        .prepare(&format!(
+            "SELECT request_id, requested_args_json, share_covers FROM approvals \
+             WHERE {ALLOWED} AND share_covers IS NOT NULL AND share_retried_by IS NULL"
+        ))
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![run_id, tool, LOCKED_REASON], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect()
+        })
+        .map_err(|e| fault(&e))?;
+    let Some((request_id, ..)) = open.into_iter().find(|(_, approved, ids)| {
+        // A row that does not read covers nothing.
+        match (
+            serde_json::from_str(approved),
+            serde_json::from_str::<Vec<String>>(ids),
+        ) {
+            (Ok(approved), Ok(ids)) => covers(&approved, &ids, args),
+            _ => false,
+        }
+    }) else {
+        return Ok(false);
+    };
+    let used = connection
+        .execute(
+            "UPDATE approvals SET share_retried_by = ?2 \
+             WHERE request_id = ?1 AND share_retried_by IS NULL",
+            params![request_id, used_by],
+        )
+        .map_err(|e| fault(&e))?;
+    if used != 1 {
+        return Err(fault(&"it was not marked as used"));
+    }
+    tracing::info!(run_id, request_id, "the retry of an allowed share runs");
+    Ok(true)
+}
+
+/// `retry` is the retry of the allowed `approved`: text, category, scope and pin are the same (a
+/// missing `pin` is not `false`), and it adds either `keep_both: true` or a `replaces` with one of
+/// `ids`. Nothing else, and not both.
+fn covers(approved: &Value, ids: &[String], retry: &Value) -> bool {
+    const SAME: [&str; 4] = ["text", "category", "scope", "pin"];
+    let Some(fields) = retry.as_object() else {
+        return false;
+    };
+    if !fields
+        .keys()
+        .all(|k| SAME.contains(&k.as_str()) || k == "keep_both" || k == "replaces")
+        || SAME.iter().any(|k| approved.get(k) != retry.get(k))
+    {
+        return false;
+    }
+    let keep_both = fields.get("keep_both").filter(|v| !v.is_null());
+    match fields.get("replaces").filter(|v| !v.is_null()) {
+        None => keep_both == Some(&Value::Bool(true)),
+        Some(old) => {
+            matches!(keep_both, None | Some(Value::Bool(false)))
+                && old
+                    .as_str()
+                    .is_some_and(|old| ids.iter().any(|id| id == old))
+        }
+    }
+}
+
+/// The memory service answered a `remember` call that the host sent. When that call ran on the
+/// Allow of a share card, neither replaced nor kept both, and was answered `memory_similar:`, the
+/// ids the answer names are kept on the approval, for the one retry (ME-R308). A note that cannot
+/// be written leaves the retry to ask.
+pub(crate) fn note_answer(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    tool: &str,
+    args: &Struct,
+    call_id: &str,
+    answer: &Value,
+) {
+    let Some(text) = answer.get("result").and_then(Value::as_str) else {
+        return;
+    };
+    if call_id.is_empty() || !text.starts_with("memory_similar:") {
+        return;
+    }
+    let (Ok(sent), Ok(digest)) = (
+        vam_spec::canonical_args_json(Some(args)),
+        vam_spec::canonical_args_digest(Some(args)),
+    ) else {
+        return;
+    };
+    let absent = |name: &str| matches!(sent.get(name), None | Some(Value::Null));
+    let keeps_both = !absent("keep_both") && sent.get("keep_both") != Some(&Value::Bool(false));
+    if !absent("replaces") || keeps_both {
+        return;
+    }
+    let ids = serde_json::json!(ids_named(text)).to_string();
+    let noted = store.connection.lock().map(|connection| {
+        connection.execute(
+            &format!(
+                "UPDATE approvals SET share_covers = ?5 \
+                 WHERE {ALLOWED} AND args_digest = ?4 AND share_used_by = ?6"
+            ),
+            params![run_id, tool, LOCKED_REASON, digest, ids, call_id],
+        )
+    });
+    if !matches!(noted, Ok(Ok(_))) {
+        tracing::warn!(run_id, "the answer to a share was not noted");
+    }
+}
+
+/// The ids of a `memory_similar:` answer, read only from the head of its lines `- f_<id> (`. The
+/// quoted texts after the head are never read: they are stored words.
+fn ids_named(answer: &str) -> Vec<&str> {
+    answer
+        .split('\n')
+        .filter_map(|line| {
+            let (id, rest) = line.strip_prefix("- ")?.split_once(' ')?;
+            let ulid = id.strip_prefix("f_")?;
+            (ulid.len() == 26
+                && ulid.bytes().all(|b| b.is_ascii_alphanumeric())
+                && rest.starts_with('('))
+            .then_some(id)
+        })
+        .collect()
+}
+
 /// `text` as a JSON string, with the characters that JSON leaves alone and that break or turn a
 /// line, or that do not show at all, escaped too. The words cannot pass for words of the card,
 /// and nothing in them is unseen.
@@ -221,8 +378,9 @@ fn breaks_turns_or_hides(c: char) -> bool {
     )
 }
 
-/// The share card: the exact words, who will see them, and what else the call does.
-fn message(text: &str, args: &Value) -> String {
+/// The share card: the exact words, who will see them, what else the call does, and, after flagged
+/// text, that the run read it: this card is then the only one of the call (ME-R308).
+fn message(text: &str, args: &Value, flagged: bool) -> String {
     let mut lines = vec![
         "Share this fact with all your agents?".to_string(),
         quoted(text),
@@ -238,12 +396,16 @@ fn message(text: &str, args: &Value) -> String {
     if args.get("replaces").is_some_and(|old| !old.is_null()) {
         lines.push("It takes the place of a saved fact.".to_string());
     }
+    if flagged {
+        lines.push("This run read web or tool text the security scan flagged.".to_string());
+    }
     lines.join("\n")
 }
 
 impl SessionSecurityContext {
     /// A share (ME-R307): the call runs on an unused Allow of a share card for these arguments,
-    /// and otherwise waits for the person on such a card, with no field to edit and no "Always".
+    /// or as the one retry of an allowed share while the run has read no flagged text and no
+    /// `askEveryTime` rule holds (ME-R308). Otherwise it waits for the person on such a card, with no field to edit and no "Always".
     /// A grant or a pass does not say which card gave it, so neither is counted. Runs only on an
     /// allowed outcome, so it never allows what Cedar refused.
     pub(crate) fn gate_share(
@@ -265,6 +427,13 @@ impl SessionSecurityContext {
         if use_allow(store, &run_id, tool, args_digest, &request.call_id)? {
             return Ok(allowed);
         }
+        let flagged = crate::host_tools::run_untrusted_seen(store, &run_id);
+        if !flagged
+            && !crate::choice_use::every_time(store, &self.session_id, tool)
+            && use_retry(store, &run_id, tool, args, args_digest, &request.call_id)?
+        {
+            return Ok(allowed);
+        }
         let Some(text) = args.get("text").and_then(Value::as_str) else {
             return Err(ToolFailure::refused(format!(
                 "{tool}: `text` must be a string"
@@ -276,7 +445,7 @@ impl SessionSecurityContext {
         let approval = crate::hitl::StartPlaybookApproval {
             // No field can be edited: the person allows exactly these arguments.
             amendable_schema: serde_json::json!({}),
-            message: message(text, args),
+            message: message(text, args, flagged),
             locked_reason: Some(LOCKED_REASON.to_string()),
         };
         // An App that denies approvals never parks a call for a person (AS-R28).

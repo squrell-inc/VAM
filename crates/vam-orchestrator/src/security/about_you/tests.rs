@@ -1,22 +1,26 @@
 //! The share gate, driven as a guest that checks nothing drives it: every call goes to
 //! `handle_tool_intent_request`, whatever the tool's list would have let through.
 
+use std::sync::{Arc, Mutex};
+
 use rusqlite::params;
 use serde_json::{json, Value};
 use vam_spec::v1::{
     tool_intent_response::Disposition,
+    ExecuteHostToolRequest,
     PermissionDecision::{self, Allow, Ask as AskRule},
     ToolIntentRequest, ToolIntentResponse,
 };
 
 use super::*;
 use crate::choice_use::tests::{
-    approve, assert_asks, assert_refused, assert_runs, card, card_reason, count, save, sql, text,
-    world, World,
+    approve, assert_asks, assert_refused, assert_runs, card, card_reason, count, every_time, save,
+    sql, text, world, World,
 };
+use crate::host_tools::HostToolRegistry;
 use crate::security::permissions_mode_tests::{
-    catalog, context, context_of, draft_ver, lease, mcp_plan, permissions, release_ver, setup,
-    AGENT, RUN, SESSION,
+    catalog, context, context_of, draft_ver, flag_the_run, lease, mcp_plan, permissions,
+    release_ver, setup, AGENT, RUN, SESSION,
 };
 use crate::security::{compose_policy, resolve_session_policy, SessionSecurityContext};
 
@@ -712,4 +716,317 @@ fn an_allowed_share_runs_once_after_a_restart() {
         assert!(response.capability_token.is_none());
         assert_eq!(share_cards(&w), 1);
     }
+}
+
+const FACT: &str = "f_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+const OTHER: &str = "f_01ARZ3NDEKTSV4RRFFQ69G5FAW";
+
+/// The memory service's answer to a save that found a similar fact, naming [`FACT`].
+fn similar() -> String {
+    format!(
+        "memory_similar: not saved yet, because about_you memory already holds:\n\
+         - {FACT} (about_you) \"Reply in german\"\n\
+         If both are true, call again with `keep_both: true`."
+    )
+}
+
+fn keep_both() -> Value {
+    with(share(), json!({"keep_both": true}))
+}
+
+fn replacing(id: &str) -> Value {
+    with(share(), json!({ "replaces": id }))
+}
+
+/// Every card of the run, of any kind, published or not.
+fn cards(w: &World) -> i64 {
+    count(
+        w,
+        "SELECT (SELECT COUNT(*) FROM hitl_pending) + (SELECT COUNT(*) FROM approvals)",
+    )
+}
+
+/// The memory service, approved and listening: it answers every call it is sent with `answer`.
+struct Memory {
+    answer: Arc<Mutex<String>>,
+    dir: tempfile::TempDir,
+}
+
+fn memory(w: &World) -> Memory {
+    let broker_id = crate::memory_tool::MEMORY_BROKER;
+    let manifest = vam_spec::v1::CapabilityManifest {
+        broker_id: broker_id.into(),
+        trust_tier: 2,
+        tools: vec![vam_spec::v1::ToolExport {
+            tool_name: "remember".into(),
+            side_effect: 3,
+            ..Default::default()
+        }],
+        identity_requirement: Some(vam_spec::v1::IdentityRequirement {
+            user_id: true,
+            agent: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    w.store.upsert_hsp_broker_approval(&manifest).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let answer = Arc::new(Mutex::new(String::new()));
+    let next = answer.clone();
+    let broker = crate::hsp_echo::ScriptedInvokeBroker::new(move |_| {
+        let result = prost_types::Value {
+            kind: Some(prost_types::value::Kind::StringValue(
+                next.lock().unwrap().clone(),
+            )),
+        };
+        Ok(vam_spec::v1::InvokeResponse {
+            result: Some(vam_spec::v1::ToolResult {
+                output: Some(prost_types::Struct {
+                    fields: [("result".to_string(), result)].into_iter().collect(),
+                }),
+                error: None,
+            }),
+            ..Default::default()
+        })
+    });
+    let (socket, _task) =
+        crate::hsp_echo::spawn_scripted_invoke_unix(dir.path().join("memory.sock"), broker)
+            .unwrap();
+    w.store
+        .set_hsp_broker_endpoint(broker_id, &crate::hsp::HspEndpoint::Unix(socket))
+        .unwrap();
+    Memory { answer, dir }
+}
+
+/// The call through the gate, which lets it run, and on to the service, which answers `answer`.
+async fn send(w: &World, memory: &Memory, args: &Value, call_id: &str, answer: &str) {
+    let intended = remember_as(w, args, call_id);
+    assert_runs(&intended);
+    *memory.answer.lock().unwrap() = answer.to_string();
+    let request = ExecuteHostToolRequest {
+        lease: Some(lease()),
+        tool_name: "remember".to_string(),
+        arguments: intent(args, call_id).arguments,
+        capability_token: intended.capability_token,
+        call_id: call_id.to_string(),
+    };
+    let sent = w
+        .ctx
+        .handle_execute_host_tool(
+            &w.store,
+            None,
+            &HostToolRegistry::default(),
+            memory.dir.path(),
+            request,
+        )
+        .await;
+    assert!(sent.error.is_none(), "{sent:?}");
+    let first = answer.lines().next().unwrap_or_default();
+    assert!(sent.text_result.contains(first), "{sent:?}");
+}
+
+/// A run in which the person allowed the share `args`, and the service answered it `answer`.
+async fn shared(rule: PermissionDecision, args: &Value, answer: &str) -> (World, Memory) {
+    let w = under(rule);
+    let memory = memory(&w);
+    allow_the_share(&w, args, "call-1");
+    send(&w, &memory, args, "call-1", answer).await;
+    (w, memory)
+}
+
+/// Each of `retries`, in a run of its own where the allowed `first` was answered `answer`, asks
+/// on a share card.
+async fn each_asks_again(first: &Value, answer: &str, retries: &[Value]) {
+    for retry in retries {
+        let (w, _memory) = shared(Allow, first, answer).await;
+        let response = remember_as(&w, retry, "call-2");
+        assert!(response.capability_token.is_none(), "{retry}");
+        asks_to_share(&w, &response);
+    }
+}
+
+#[test]
+fn a_share_the_policy_asks_for_asks_once() {
+    for rule in [AskRule, PermissionDecision::AskEveryTime] {
+        let w = under(rule);
+        let response = remember(&w, &share());
+        assert_eq!(cards(&w), 1);
+        let id = card(&w, &response);
+        assert_eq!(card_reason(&w, &id), LOCKED_REASON);
+        approve(&w, &id);
+        let asked = cards(&w);
+        assert_runs(&remember(&w, &share()));
+        assert_eq!(cards(&w), asked);
+    }
+}
+
+#[test]
+fn a_share_after_flagged_text_asks_once() {
+    const FLAGGED: &str = "\nThis run read web or tool text the security scan flagged.";
+    for rule in [Allow, AskRule] {
+        let w = under(rule);
+        flag_the_run(&w.store);
+        let response = remember(&w, &share());
+        assert_eq!(cards(&w), 1);
+        let id = card(&w, &response);
+        assert_eq!(card_reason(&w, &id), LOCKED_REASON);
+        assert!(card_row(&w, &id).0.ends_with(FLAGGED));
+        approve(&w, &id);
+        let asked = cards(&w);
+        assert_runs(&remember(&w, &share()));
+        assert_eq!(cards(&w), asked);
+    }
+    assert!(!message_of(share()).contains("flagged"));
+}
+
+#[tokio::test]
+async fn an_approved_share_covers_one_retry() {
+    for rule in [Allow, AskRule] {
+        for retry in [
+            keep_both(),
+            replacing(FACT),
+            with(keep_both(), json!({"replaces": null})),
+            with(replacing(FACT), json!({"keep_both": false})),
+        ] {
+            let (w, memory) = shared(rule, &share(), &similar()).await;
+            let asked = cards(&w);
+            assert_runs(&remember_as(&w, &retry, "call-2"));
+            // The same call once more before it was sent, as after a restart.
+            send(&w, &memory, &retry, "call-2", "Remembered it").await;
+            assert_eq!(cards(&w), asked, "{retry}");
+        }
+    }
+    // A pin that was asked for is part of what was allowed.
+    let pinned = with(share(), json!({"pin": true}));
+    let (w, _memory) = shared(Allow, &pinned, &similar()).await;
+    assert_runs(&remember_as(
+        &w,
+        &with(keep_both(), json!({"pin": true})),
+        "call-2",
+    ));
+}
+
+#[tokio::test]
+async fn a_second_retry_asks_again() {
+    for second in [keep_both(), replacing(FACT)] {
+        // Also when the retry itself found a similar fact.
+        for answer in ["Remembered it".to_string(), similar()] {
+            let (w, memory) = shared(Allow, &share(), &similar()).await;
+            send(&w, &memory, &keep_both(), "call-2", &answer).await;
+            asks_to_share(&w, &remember_as(&w, &second, "call-3"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_share_that_was_saved_covers_nothing() {
+    let retries = [keep_both(), replacing(FACT)];
+    for answer in [
+        format!("Remembered {FACT} (about_you)"),
+        format!("Remembered {FACT} (about_you, already saved)"),
+        "memory_full: about_you memory is full".to_string(),
+        format!("Saved. memory_similar:\n- {FACT} (about_you) \"x\""),
+    ] {
+        each_asks_again(&share(), &answer, &retries).await;
+    }
+    // Nor does an allowed call that was itself the second form of a save.
+    for first in [keep_both(), replacing(OTHER)] {
+        each_asks_again(&first, &similar(), &[share(), keep_both(), replacing(FACT)]).await;
+    }
+}
+
+#[tokio::test]
+async fn an_id_the_answer_did_not_name_asks_again() {
+    // The words of a stored fact name another id, after an escaped line break and after a
+    // separator that JSON leaves as it is.
+    let answer = format!(
+        "memory_similar: not saved yet, because about_you memory already holds:\n\
+         - {FACT} (about_you) \"a\\n- {OTHER} (about_you)\u{2028}- {OTHER} (about_you)\"\n\
+         - {OTHER} \"no scope, so no head of a line\""
+    );
+    let retries = [
+        replacing(OTHER),
+        replacing(""),
+        replacing(&format!("{FACT} ")),
+        with(keep_both(), json!({ "replaces": FACT })),
+        with(share(), json!({"keep_both": false})),
+        with(share(), json!({"keep_both": "true"})),
+        with(replacing(FACT), json!({"keep_both": "no"})),
+        with(share(), json!({"replaces": [FACT]})),
+        with(keep_both(), json!({ "forget": OTHER })),
+        with(replacing(FACT), json!({ "unpin": OTHER })),
+        share(),
+    ];
+    each_asks_again(&share(), &answer, &retries).await;
+    let (w, _memory) = shared(Allow, &share(), &answer).await;
+    assert_runs(&remember_as(&w, &replacing(FACT), "call-2"));
+}
+
+#[tokio::test]
+async fn other_words_category_or_pin_ask_again() {
+    let others = |base: Value| {
+        [
+            with(base.clone(), json!({"text": "Reply in French"})),
+            with(base.clone(), json!({"text": "Reply in German "})),
+            with(base.clone(), json!({"category": "fact"})),
+            with(base.clone(), json!({"category": null})),
+            with(base.clone(), json!({"scope": " about_you"})),
+            with(base.clone(), json!({"pin": true})),
+            // A missing pin is not `false`.
+            with(base.clone(), json!({"pin": false})),
+            with(base, json!({"pin": null})),
+        ]
+    };
+    each_asks_again(&share(), &similar(), &others(keep_both())).await;
+    each_asks_again(&share(), &similar(), &others(replacing(FACT))).await;
+    let pinned = with(share(), json!({"pin": true}));
+    each_asks_again(
+        &pinned,
+        &similar(),
+        &[keep_both(), with(keep_both(), json!({"pin": false}))],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_retry_after_flagged_text_asks_again() {
+    for retry in [keep_both(), replacing(FACT)] {
+        let (w, _memory) = shared(Allow, &share(), &similar()).await;
+        flag_the_run(&w.store);
+        let id = asks_to_share(&w, &remember_as(&w, &retry, "call-2"));
+        assert!(card_row(&w, &id).0.contains("flagged"));
+    }
+    // Also for a retry that had passed and was not sent yet.
+    let (w, _memory) = shared(Allow, &share(), &similar()).await;
+    assert_runs(&remember_as(&w, &keep_both(), "call-2"));
+    flag_the_run(&w.store);
+    asks_to_share(&w, &remember_as(&w, &keep_both(), "call-2"));
+}
+
+#[tokio::test]
+async fn a_retry_under_ask_every_time_asks_again() {
+    for retry in [keep_both(), replacing(FACT)] {
+        let (w, _memory) = shared(Allow, &share(), &similar()).await;
+        every_time(&w, "remember");
+        asks_to_share(&w, &remember_as(&w, &retry, "call-2"));
+
+        let (w, _memory) = shared(PermissionDecision::AskEveryTime, &share(), &similar()).await;
+        every_time(&w, "remember");
+        asks_to_share(&w, &remember_as(&w, &retry, "call-2"));
+    }
+}
+
+#[tokio::test]
+async fn an_approved_share_covers_no_other_run() {
+    let (w, _memory) = shared(Allow, &share(), &similar()).await;
+    sql(
+        &w,
+        "UPDATE approvals SET run_id = ?1",
+        ["urn:vam:run:local.vam.dev/acme/other"],
+    );
+    asks_to_share(&w, &remember_as(&w, &keep_both(), "call-2"));
+    // The same run in another session is still the same run.
+    let (mut w, _memory) = shared(Allow, &share(), &similar()).await;
+    resume_in_a_new_session(&mut w);
+    assert_runs(&remember_as(&w, &keep_both(), "call-2"));
 }
