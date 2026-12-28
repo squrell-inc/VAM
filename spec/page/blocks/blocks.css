@@ -8,8 +8,11 @@
 /* The look, set in one place (AL-R201): the only two rules that read --vam-* and the only ones with a colour, as
  * a fallback. A box inside a box, a widget and the small look set some of these again. In a dark page an
  * agent's own HTML stands on a light panel: the app sets the light values there, and the colours are worked out
- * again (AL-R621). */
-:root, :root[data-vam-mode=dark] .vam-b-html {
+ * again (AL-R621). The same goes for a menu in the company colour, and for a box that opens from its title part
+ * (AL-R713, R714). */
+:root, :root[data-vam-mode=dark] .vam-b-html,
+:root[data-vam-menu] .vam-b-nav, :root[data-vam-menu] .vam-b-shell > .vam-b-head,
+:root[data-vam-menu] .vam-b-shell > .vam-b-head dialog, :root[data-vam-menu] .vam-b-shell > .vam-b-head [popover] {
   --b-ink: var(--vam-text, #1a1d21);
   --b-soft: var(--vam-muted, #5b6470);
   --b-brand: var(--vam-link, var(--vam-brand, #1f6feb));
@@ -49,7 +52,7 @@
   --b-page: calc(var(--b-mid) * 1.25);
   --b-few: calc(var(--b-mid) * 0.75);
   --b-cell: calc(var(--b-sp) * 1.25);
-  --b-line: 1px;
+  --b-line: var(--vam-line, 1px);
   --b-pad: var(--b-mid);
   --b-out: 0px;
   --b-shadow: var(--vam-shadow, 0 1px 2px #0000000d, 0 4px 16px -8px #0000001f);

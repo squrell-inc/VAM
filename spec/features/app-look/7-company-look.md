@@ -4,7 +4,7 @@ code: AL (AL7 uses AL-R700 to AL-R799)
 lane: feat/app-look
 phase: AL7 (size M)
 title: Company look
-status: approved
+status: verified
 approved_by: Roshan
 approved_at: 2026-12-28 09:43 IST
 design: design/app-look-themes.md (approved by Roshan, 2026-12-27 18:22 IST, with yes to its three questions); https://claude.ai/artifact/5ffB3Up9gDJaiFNPcjhX9U
@@ -54,13 +54,13 @@ An admin picks one of five looks, a colour, a logo and a font on a new **Look** 
 ### What VAM keeps
 
 **AL-R700** WHEN an admin sends `look` (one of the five) or `motion` (`normal`, `calm`, `none`) in `PUT /v1/node/theme` THE SYSTEM SHALL save it with the rest of the theme, answer it in every `GET` that follows, and name the changed field in the audit record. A `PUT` replaces the whole theme, as today, so a field that is left out is unset.
-Scenario: `an-org-admin-picks-a-look-and-every-member-reads-it` (YAML, new); unit in `node_theme.rs` for the names in the audit record. Contract: `openapi.yaml`, `PutNodeThemeRequest`, `NodeTheme`. Status: pending
+Scenario: `an-org-admin-picks-a-look-and-every-member-reads-it` (YAML, new); unit in `node_theme.rs` for the names in the audit record. Contract: `openapi.yaml`, `PutNodeThemeRequest`, `NodeTheme`. Status: met
 
 **AL-R701** WHEN no look is saved THE SYSTEM SHALL answer the theme without `look`. WHEN no motion is saved it SHALL answer `motion: normal`.
-Scenario: `an-org-admin-picks-a-look-and-every-member-reads-it` (YAML); unit in `node_theme.rs`. Contract: `NodeTheme`. Status: pending
+Scenario: `an-org-admin-picks-a-look-and-every-member-reads-it` (YAML); unit in `node_theme.rs`. Contract: `NodeTheme`. Status: met
 
 **AL-R702** WHEN `look` or `motion` is any other value THE SYSTEM SHALL refuse the whole `PUT` with 400, name the field, and change nothing.
-Scenario: `a-theme-that-breaks-the-rules-is-refused` (YAML, two more cases, which check that the message names the field). Contract: 400 of `PUT /v1/node/theme`. Status: pending
+Scenario: `a-theme-that-breaks-the-rules-is-refused` (YAML, two more cases, which check that the message names the field). Contract: 400 of `PUT /v1/node/theme`. Status: met
 
 ### The five looks
 
@@ -83,43 +83,43 @@ Scenario: `a-theme-that-breaks-the-rules-is-refused` (YAML, two more cases, whic
 | Bold | `#b83a12` | 9px | as AL2 | Hanken Grotesk, both | menu in the company colour (R713) |
 
 In dark, the shadow is that of AL6, or none for Paper and Slate. Good, careful, bad and info start from the built-in colours of AL-R602. The high contrast sets of AL-R601 are the same for every look, without a shadow.
-Scenario: `each-look-has-its-own-colours-and-shape`; unit `pageColours.test.ts`, `frameDocument.test.ts`. Status: pending
+Scenario: `each-look-has-its-own-colours-and-shape`; unit `pageColours.test.ts`, `frameDocument.test.ts`. Status: met
 
 **AL-R711** THE SYSTEM SHALL keep every rule of AL-R602, R603, R604 and R633 in all five looks, in light and dark, with any company colour, also in a menu, a pop-up and a widget.
-Scenario: `text-is-easy-to-read-in-every-look` (five looks, four company colours, four sets, a question open in the title part, and a widget); unit `pageColours.test.ts` (4,096 company colours, five looks, four sets). Status: pending
+Scenario: `text-is-easy-to-read-in-every-look` (five looks, four company colours, four sets, a question open in the title part, and a widget); unit `pageColours.test.ts` (4,096 company colours, five looks, four sets). Status: met
 
 **AL-R712** WHILE the look is Soft THE SYSTEM SHALL draw boxes without a line, by a new theme name `--vam-line` (default 1px) that `blocks.css` reads as the width of a box's line. In a widget, in high contrast and on paper the line SHALL stay, because a box has no other edge there.
-Scenario: `each-look-has-its-own-colours-and-shape`; unit `frameDocument.test.ts`; VAM unit `the_style_stays_small`. Status: pending
+Scenario: `each-look-has-its-own-colours-and-shape`; unit `frameDocument.test.ts`; VAM unit `the_style_stays_small`. Status: met
 
 **AL-R713** WHILE the look is Bold THE SYSTEM SHALL draw the menu and the title part beside or above it in the company colour, in light and in dark, through `--vam-menu` and `--vam-menu-text`. Its text is white or `#10151d`, white first, or the better of the two if neither reads. The colour shifts in steps of 2%, darker under white text and lighter under dark text, until all text in it is readable, also on the marked item. In this part buttons, links, counts and badges use the text colour and the menu colour only, and the brand lock holds these. In a widget, in high contrast on paper, and in an app without a menu there SHALL be no coloured part. An app without a menu still has Bold's colours, corners and shadow.
-Scenario: `bold-has-a-menu-in-the-company-colour` (default, yellow, navy, red; each with the brand locked; at 1000 and 390 px); `text-is-easy-to-read-in-every-look`. Status: pending
+Scenario: `bold-has-a-menu-in-the-company-colour` (default, yellow, navy, red; each with the brand locked; at 1000 and 390 px); `text-is-easy-to-read-in-every-look`. Status: met
 
 **AL-R714** WHEN a box or a question opens from the title part of a Bold app THE SYSTEM SHALL draw it in the normal colours of the set, so that Delete stays red and Cancel grey.
-Scenario: `bold-has-a-menu-in-the-company-colour`. Status: pending
+Scenario: `bold-has-a-menu-in-the-company-colour`. Status: met
 
 **AL-R715** WHILE the saved motion is `calm` THE SYSTEM SHALL make the times of AL-R251 (hover, press, a box that opens) 1.5 times as long, with `--vam-motion`. WHILE it is `none`, they SHALL take no time, and an app SHALL open without its launch mark. A device set to less motion keeps its rule from AL2.
-Scenario: `motion-can-be-calm-or-off`; unit `frameDocument.test.ts`. Status: pending
+Scenario: `motion-can-be-calm-or-off`; unit `frameDocument.test.ts`. Status: met
 
 ### The logo in apps
 
 **AL-R720** WHEN a logo is saved and an app opens in one of the places of AL-R120 (the app view, beside a chat, its own address, the pop-up of a card, History) THE SYSTEM SHALL show the logo at the top of the title part, 24 px high and at most 160 px wide, with an empty alternative text. In dark and on a coloured menu it stands on a small light panel. It SHALL still be there after the app draws new content, and on paper. A page without a title part, a card, a widget and a pinned app show none.
-Scenario: `the-company-logo-is-at-the-top-of-an-app`; unit `frameDocument.test.ts`. Status: pending
+Scenario: `the-company-logo-is-at-the-top-of-an-app`; unit `frameDocument.test.ts`. Status: met
 
 **AL-R721** WHEN an app stands under the label strip, which has the logo already (an app shared by someone else), THE SYSTEM SHALL NOT show it a second time.
-Scenario: `the-company-logo-is-at-the-top-of-an-app`. Status: pending
+Scenario: `the-company-logo-is-at-the-top-of-an-app`. Status: met
 
 ### When the look changes
 
 **AL-R730** WHEN the saved theme changes while any page with the script is open, also a document or slides, THE SYSTEM SHALL keep that page exactly as it is: its look, typed text, open screen and place. This also covers apps that run on the dashboard, and new content, print and light or dark in that page use the theme it was built with. WHEN the page is opened again, or built again for any other reason (Reload, a new version), it SHALL use the newest theme.
-Scenario: `an-open-app-keeps-its-look-until-it-is-opened-again` (app view and dashboard); unit `PageFrame.test.tsx`. Status: pending
+Scenario: `an-open-app-keeps-its-look-until-it-is-opened-again` (app view and dashboard); unit `PageFrame.test.tsx`. Status: met
 
 **AL-R731** WHEN the saved theme changes while a widget or card without the script shows THE SYSTEM SHALL draw it again with the new theme, at the moments the app reads the theme today (window focus, and after a save in this window).
-Scenario: `widgets-take-the-new-look-right-away`; unit `PageFrame.test.tsx`. Status: pending
+Scenario: `widgets-take-the-new-look-right-away`; unit `PageFrame.test.tsx`. Status: met
 
 ### The Look screen
 
 **AL-R740** WHEN an admin opens Organization settings THE SYSTEM SHALL show a section **Look** (`/org-settings/look`) with the choices on the left and the preview on the right, or below each other in a narrow window. WHEN the person isn't an admin, the section SHALL only say that an admin can change the look.
-Scenario: `an-admin-gives-the-company-a-look` (at 1200 and 700 px), `only-an-admin-can-change-the-look`. Status: pending
+Scenario: `an-admin-gives-the-company-a-look` (at 1200 and 700 px), `only-an-admin-can-change-the-look`. Status: met
 
 **AL-R741** THE SYSTEM SHALL offer these choices and show the saved ones first. The screen works with the keyboard and names each choice to a screen reader.
 
@@ -129,45 +129,45 @@ Scenario: `an-admin-gives-the-company-a-look` (at 1200 and 700 px), `only-an-adm
 - **Font:** "The look's own", or one family for text and headings: Hanken Grotesk, Inter, Source Serif 4, Lora, IBM Plex Sans, or a font the company uploaded (R745). If the saved fonts are the look's own, "The look's own" is marked, also when that is one of the families. If they are another pair, such as one font for text and one for headings, an extra choice names both and keeps them.
 - **Motion:** Normal, Calm, None.
 
-Scenario: `an-admin-gives-the-company-a-look`. Status: pending
+Scenario: `an-admin-gives-the-company-a-look`. Status: met
 
 **AL-R742** WHEN the admin picks another look THE SYSTEM SHALL also take its suggested colour, if the colour now is the suggested colour of the look before, and its own fonts, if the fonts now are the own fonts of the look before. Any other colour or font SHALL stay.
-Scenario: `a-new-look-keeps-the-colour-you-chose`; unit of the form's rules. Status: pending
+Scenario: `a-new-look-keeps-the-colour-you-chose`; unit of the form's rules. Status: met
 
 **AL-R743** WHEN the colour is not a valid `#rrggbb` THE SYSTEM SHALL say so at the field, keep the last good colour in the preview, and hold Save back. With a valid colour it SHALL save as `brandText` the first of white, `#10151d` and black that reads at 4.5 to 1 on it. One of them always does, so VAM never refuses a colour.
-Scenario: `an-admin-gives-the-company-a-look`; unit (4,096 colours). Status: pending
+Scenario: `an-admin-gives-the-company-a-look`; unit (4,096 colours). Status: met
 
 **AL-R744** WHEN the admin picks a logo file (PNG, JPEG, WebP, GIF, AVIF or SVG) THE SYSTEM SHALL take it if it fits VAM's limit of 64 KiB as text (about 48 KB as a file). A bigger picture that isn't an SVG SHALL be made smaller, to a PNG 144 px high. If it still doesn't fit, can't be read or is another type, the screen SHALL say why and keep the logo from before.
-Scenario: `a-logo-that-is-too-big-is-made-smaller` (also an SVG that is too big, a broken file and a PDF). Status: pending
+Scenario: `a-logo-that-is-too-big-is-made-smaller` (also an SVG that is too big, a broken file and a PDF). Status: met
 
 **AL-R745** WHEN the admin uploads a font file (WOFF2, up to 2 MiB) THE SYSTEM SHALL ask for its family name, weight and style (normal or italic), with a guess from the file name, and send it with the font route of today. The route's own `name` is made from the three, such as `acme-sans-700-normal`, with a number added if another family has it. So the same family, weight and style replaces the font from before, and the screen says so first. The font SHALL be in the list at once and in use only after Save. The screen SHALL show VAM's reason when it refuses a font (not a WOFF2, too big, the name of a built-in font, more than 24 fonts).
-Scenario: `an-admin-uploads-a-company-font`; unit for the made name. Contract: `PUT /v1/node/theme/fonts/{name}`, unchanged. Status: pending
+Scenario: `an-admin-uploads-a-company-font`; unit for the made name. Contract: `PUT /v1/node/theme/fonts/{name}`, unchanged. Status: met
 
 **AL-R747** THE SYSTEM SHALL let a font upload work on web and in the desktop app. On web, `nginx.conf` allows 3 MB on the font route only (1 MB elsewhere, as today). The desktop app gets one command, `vamd_put_font`, which sends bytes up to 2 MiB and can reach only this route.
-Scenario: unit for `nginx.conf`; Rust unit for the command (path and size). Status: pending
+Scenario: unit for `nginx.conf`; Rust unit for the command (path and size). Status: met
 
 **AL-R746** WHEN the admin deletes an uploaded font THE SYSTEM SHALL ask first, then delete it. WHEN the saved theme uses the font, VAM refuses (409) and the screen SHALL say to pick and save another font first. If it is the saved font for code, which this screen can't change, the screen SHALL show VAM's reason.
-Scenario: `an-admin-uploads-a-company-font`. Contract: `DELETE /v1/node/theme/fonts/{name}`, unchanged. Status: pending
+Scenario: `an-admin-uploads-a-company-font`. Contract: `DELETE /v1/node/theme/fonts/{name}`, unchanged. Status: met
 
 **AL-R750** WHEN a choice changes THE SYSTEM SHALL show it in the preview without saving it. The preview shows one of the admin's own apps, the newest first, and a list to pick another. A light and dark switch beside it changes the preview only. The preview is a new way to build a page in `PageFrame`: like the app view, so with its menu, logo and Bold's colour, but without the script, and in a frame that takes no press and no focus. It shows the app's first screen and sends nothing.
-Scenario: `the-preview-shows-your-own-app-and-sends-nothing` (menu and logo are there; a click on a button and on a tab changes nothing); unit `PageFrame.test.tsx`. Status: pending
+Scenario: `the-preview-shows-your-own-app-and-sends-nothing` (menu and logo are there; a click on a button and on a tab changes nothing); unit `PageFrame.test.tsx`. Status: met
 
 **AL-R751** WHEN the admin has no app, or the picked one can't be loaded, THE SYSTEM SHALL show a sample app that comes with the Squrell App, marked "Sample". It is loaded only on this screen. WHEN the picked app is written as plain HTML, a line SHALL say that looks don't change such an app.
-Scenario: `the-preview-has-a-sample-app`; unit (the sample is VAM's golden page `app-menu`). Status: pending
+Scenario: `the-preview-has-a-sample-app`; unit (the sample is VAM's golden page `app-menu`). Status: met
 
 **AL-R760** WHEN the admin presses Save THE SYSTEM SHALL send every field that a `PUT` takes (not the font lists or the date that the answer also has), as it read them, with only the shown choices changed. After that it SHALL say that it is saved, that widgets change now, and that open apps change when they are opened again. Two admins who save one after the other: the last one wins, as today.
-Scenario: `an-admin-gives-the-company-a-look`. Contract: `PUT /v1/node/theme`. Status: pending
+Scenario: `an-admin-gives-the-company-a-look`. Contract: `PUT /v1/node/theme`. Status: met
 
 **AL-R761** WHEN a save fails THE SYSTEM SHALL show the reason and keep all choices in the form. WHEN the admin picks another section or closes the settings with unsaved choices, it SHALL ask first. Closing or reloading the window brings the browser's own question.
-Scenario: `a-failed-save-keeps-the-choices`, `unsaved-choices-are-not-lost`. Status: pending
+Scenario: `a-failed-save-keeps-the-choices`, `unsaved-choices-are-not-lost`. Status: met
 
 **AL-R762** WHEN the admin presses **Back to the default** THE SYSTEM SHALL fill the form with Clean, its colour and fonts, no logo and normal motion, and show it in the preview. Nothing changes until Save. Save SHALL then put all saved colours, corners, spaces and fonts back to VAM's defaults, and keep the locks, language, currency and uploaded font files.
-Scenario: `back-to-the-default-needs-a-save`. Status: pending
+Scenario: `back-to-the-default-needs-a-save`. Status: met
 
 ### The shared files
 
 **AL-R770** WHEN `blocks.css` changes for R712 to R714 THE SYSTEM SHALL keep within the limits of AL-R104, as AL3 changes them (AL-R350), and `card-small` within 8 KB. `base.css`, `runtime.js` and `bridge.schema.json` don't change.
-Scenario: VAM unit `the_style_stays_small`; unit `specDigest.test.ts`. Status: pending
+Scenario: VAM unit `the_style_stays_small`; unit `specDigest.test.ts`. Status: met
 
 ## Measured for this spec
 
@@ -228,3 +228,11 @@ Approved by Roshan with this spec, 2026-12-28 09:43 IST, all as recommended. No 
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-28 | R714, R770 | A | build | this wave | Built sizes: every piece 23,265 of 24,576 bytes, `card-small` 8,141 of 8,192. |
+| 2026-12-28 | R730 | A | build | this wave | An app that was opened while the theme couldn't be read keeps VAM's default theme until it is opened again too. To draw it again would take away what was typed. The logo in the line above a shared page belongs to the app around it, and changes at once. |
+| 2026-12-28 | R740 | A | build | this wave | A member who opens the address of the screen sees the message with the normal menu at the side, not the settings' own. |
+| 2026-12-28 | R745 | A | build | this wave | The app itself refuses a font over 2 MiB, with VAM's words. The same family, weight and style takes the name of the stored font, also when that name was made in another way. |
+| 2026-12-28 | R750 | A | build | this wave | The preview's documents take each other's place, so they add no step to the browser's history. The preview changes 0.12 s after the last choice, because a colour picker sends many. |
+| 2026-12-28 | R751 | A | build | this wave | If the list of the admin's apps can't be read, the sample is shown and a line says so. |
+| 2026-12-28 | R760 | A | build | this wave | A choice made while a save runs stays as an unsaved choice. A font that is uploaded meanwhile changes only the list of fonts. With no look saved yet, Save is open at once, and the first save sets Clean. |
+| 2026-12-28 | R761 | A | build | this wave | The settings have no close button: the ways out are another section, **Back to App**, a link, and the browser's Back and Forward. All of them ask. |

@@ -213,3 +213,5 @@ Approved by Roshan with this spec, 2026-12-28 01:53 IST, all as recommended. No 
 | 2026-12-28 | R611, R630 | A | build | this wave | A chat, and an app in its view beside one, have no header, as before. There only the device changes the look while the app is open; the menu does it for the running apps on the dashboard. `an-app-turns-dark-and-keeps-what-you-typed` tests both. |
 | 2026-12-28 | R621 | A | build | this wave | A new golden page, `app-html`, has a part written as plain HTML. |
 | 2026-12-28 | Measured | A | build | this wave | Built sizes: see the units `the_style_stays_small`. `card-small` has 8,125 of 8,192 bytes. |
+| 2026-12-28 | AL-R601, AL-R602 | B | Roshan, 2026-12-28 (AL7 spec, `spec/features/app-look/7-company-look.md`) | AL7 | With a saved look, the light and dark sets come from the table of the look (AL-R710). |
+| 2026-12-28 | AL-R603 | B | Roshan, 2026-12-28 (AL7 spec, `spec/features/app-look/7-company-look.md`) | AL7 | In Bold's menu the lock holds the menu's text colour (AL-R713). |
