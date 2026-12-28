@@ -14,7 +14,7 @@ const DRAW = process.env.LAB_DRAW || path.join(here, "draw/target/release/blocks
 const APPS = path.join(here, "apps");
 const EDITABLE = ["page.blocks", "design.css", "look.json"];
 const filesOf = (app) => !onCore(app) ? EDITABLE
-  : fs.readdirSync(path.join(APPS, app), { recursive: true }).filter((f) => /\.(blocks|css|html|sql|json)$/.test(f)).map((f) => f.split(path.sep).join("/")).sort();
+  : fs.readdirSync(path.join(APPS, app), { recursive: true }).filter((f) => /\.(blocks|css|html|js|sql|json)$/.test(f)).map((f) => f.split(path.sep).join("/")).sort();
 const states = new Map(); // the data of each app and version, in memory: a restart or Reset starts again
 const listeners = new Set();
 
