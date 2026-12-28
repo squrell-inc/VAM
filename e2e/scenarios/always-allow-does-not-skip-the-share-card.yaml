@@ -53,5 +53,4 @@ mock:
         args: { text: "Reply in German", category: preference, scope: about_you }
   - when: { step: share }
     reply: { text: Done. }
-status: pending
-expectFail: { step: when.10, class: product }
+status: active

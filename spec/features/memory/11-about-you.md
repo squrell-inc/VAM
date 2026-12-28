@@ -43,7 +43,7 @@ with no agent in it. The fact still stores `agent_urn`: the agent that was told.
 and an empty `app_id`, and a write also needs an empty `run_source`; otherwise the answer is `memory_scope_refused:`. No
 other person and no shared App ever reaches the list. (Amends MB-R6, MB-R9 and MB-R20.)
 Proves: an-about-you-fact-never-reaches-another-member; Unit: vam-memory::gate::{about_you_has_no_agent_in_its_key, about_you_is_refused_in_a_shared_app, about_you_needs_a_person_present, about_you_needs_the_stamped_ids}
-Status: pending
+Status: met
 
 **ME-R301** WHEN a fact is saved to About you THE SYSTEM SHALL apply the checks of any save: secrets, categories, 300
 characters, caps. Its own cap is the optional rules key `max_facts.about_you`, 0 to 10000, or 100 without the key.
@@ -51,13 +51,13 @@ characters, caps. Its own cap is the optional rules key `max_facts.about_you`, 0
 `memory_refused:` naming the key, and leave its facts out of every search, comparison and brief. They stay stored until they
 expire or are forgotten by id; `pin`, `unpin` and `replaces` answer `memory_not_found:` for them. (Amends MB-R3, MB-R8, MB-R10, MB-R19.)
 Proves: Unit: vam-memory::rules::{about_you_defaults_to_100, about_you_takes_zero_and_the_others_do_not}, vam-memory::remember::{about_you_passes_the_same_checks, about_you_has_its_own_caps, about_you_off_refuses_a_save, about_you_off_still_forgets_and_nothing_else, about_you_off_is_not_compared}, vam-memory::recall::about_you_off_is_not_read, vam-memory::brief::about_you_off_has_no_pins
-Status: pending
+Status: met
 
 **ME-R302** WHEN About you is on THE SYSTEM SHALL list `about_you` in the `scope` of the `remember` tool and say: use it
 for a fact that helps all the person's agents, such as how they like to be answered; they are asked first; look in memory
 first; a correction keeps the scope of the fact it corrects, unless the person wants otherwise. (Amends MB-R14.)
 Proves: Unit: vam-memory::tools::{about_you_is_offered_and_explained, about_you_off_is_not_named}
-Status: pending
+Status: met
 
 ### Saving, sharing and removing
 
@@ -65,7 +65,7 @@ Status: pending
 both lists of the caller, and name up to three in all, closest first, each as `- f_<id> (<scope>) "<text>"`. A save to
 `space` is compared with that Space only, as before. (Amends ME-R101, ME-R102.)
 Proves: one-card-covers-the-retry-after-a-similar-fact, an-about-you-fact-never-reaches-another-member; Unit: vam-memory::remember::{both_lists_are_compared, three_facts_are_named_in_all, a_space_save_compares_the_space_only, another_agents_personal_facts_are_never_compared}
-Status: pending
+Status: met
 
 **ME-R304** WHEN the exact text of a save without `replaces` is already live in the caller's other list THE SYSTEM SHALL
 keep one copy, before it looks at `keep_both` or at similar facts. A `personal` save of an About you text answers `Remembered
@@ -73,7 +73,7 @@ f_<id> (about_you, already saved)`, saves no new fact, and with `pin: true` pins
 An `about_you` save of a personal text moves that fact, as if `replaces` named it; if the text is in both lists, the About
 you fact stays and the personal one goes. (Amends MB-R9.)
 Proves: Unit: vam-memory::remember::{a_personal_save_of_a_shared_text_adds_nothing, a_personal_save_with_a_pin_pins_the_shared_text, sharing_the_exact_text_moves_the_fact, a_text_in_both_lists_ends_in_about_you, an_exact_text_comes_before_keep_both}
-Status: pending
+Status: met
 
 **ME-R305** WHEN `replaces` names a live fact of the caller's other list THE SYSTEM SHALL do what ME-R104 to ME-R109 say, in
 one transaction, in both directions: this is how a fact is shared and how sharing stops. The answer gives each id its own
@@ -86,14 +86,14 @@ that grows applies. From a Space, or to one, stays `memory_bad_request:`. WHEN t
 
 (Amends ME-R104, ME-R105, ME-R106.)
 Proves: sharing-a-saved-fact-leaves-one-copy; Unit: vam-memory::remember::{a_replace_shares_a_personal_fact, a_replace_stops_sharing, the_same_text_moves_when_the_scope_changes, correcting_to_a_shared_text_keeps_it_shared, a_share_that_removes_two_names_both, a_move_into_a_full_list_is_refused, a_space_fact_is_never_moved}, vam-memory::store::{a_replace_across_lists_is_one_transaction, a_shared_fact_takes_its_source_messages_along, an_unfinished_removal_across_lists_is_finished}
-Status: pending
+Status: met
 
 **ME-R306** WHEN About you is on and `forget`, `pin` or `unpin` names an About you fact THE SYSTEM SHALL act on it from any agent of that person
 that has `remember`, with no share card. After flagged text the card of MS-R8 still comes. A forget removes the words and
 that person's messages of the run that saved the fact, whichever agent it ran on (ME-R109). Expiry after 90 days unused and
 what counts as use are as for personal facts (MB-R16, ME-R116). (Amends MB-R11.)
 Proves: Unit: vam-orchestrator::security::forgetting_a_shared_fact_after_flagged_text_asks, vam-memory::remember::{another_agent_of_the_person_may_forget_a_shared_fact, another_agent_may_pin_and_unpin_it}, vam-memory::store::{a_forget_removes_the_messages_of_another_agents_run, shared_facts_expire_like_personal_ones}
-Status: pending
+Status: met
 
 ### The share card
 
@@ -108,14 +108,14 @@ park the call on the existing custom approval card. Its message:
 It offers only Allow and Deny, and no field can be edited; the locked reason is "a fact for all your agents is confirmed each
 time". Deny saves nothing. A call that the policy denies gets no card.
 Proves: a-shared-fact-is-found-by-another-agent, a-denied-share-saves-nothing; Unit: vam-orchestrator::security::{sharing_a_fact_always_asks, a_padded_scope_still_asks, the_card_names_the_pin_and_the_replaced_fact, words_with_line_breaks_stay_in_their_quotes, the_share_card_has_no_field_to_edit, a_denied_policy_shows_no_card, another_scope_shows_no_share_card}
-Status: pending
+Status: met
 
 **ME-R317** WHEN a share is about to run THE SYSTEM SHALL let it through only on an Allow of a share card for exactly these
 arguments, and use that Allow up. The same call later in the run asks again. No other approval counts: not one of another
 card, also when the person edited that card into a share, not "Always allow" or another saved choice, not "Allow for this
 run". A retry of the same call by VAM itself, after a restart, still runs once.
 Proves: always-allow-does-not-skip-the-share-card; Unit: vam-orchestrator::security::{a_card_edited_into_a_share_asks_again, the_same_share_later_asks_again, a_saved_choice_never_skips_the_share_card, a_this_run_choice_never_skips_the_share_card, an_allowed_share_runs_once_after_a_restart}
-Status: pending
+Status: met
 
 **ME-R308** WHEN the policy's own ask or MS-R8 also applies THE SYSTEM SHALL show one card, the share card, which then also
 gives the reason of MS-R8. WHEN an allowed share with neither `replaces` nor `keep_both` answered `memory_similar:` THE
@@ -123,7 +123,7 @@ SYSTEM SHALL let one more call of that run through without a card, if text, cate
 `keep_both` or a `replaces` with an id from that answer. If the run has read flagged text by then, or under an `askEveryTime`
 rule, that call shows its own share card. (Amends MS-R8, MS-R19.)
 Proves: one-card-covers-the-retry-after-a-similar-fact, always-allow-does-not-skip-the-share-card; Unit: vam-orchestrator::security::{a_share_the_policy_asks_for_asks_once, a_share_after_flagged_text_asks_once, an_approved_share_covers_one_retry, a_second_retry_asks_again, a_share_that_was_saved_covers_nothing, an_id_the_answer_did_not_name_asks_again, other_words_category_or_pin_ask_again, a_retry_after_flagged_text_asks_again, a_retry_under_ask_every_time_asks_again, an_approved_share_covers_no_other_run}
-Status: pending
+Status: met
 
 **ME-R309** WHEN no person is present, or the run is in a shared App, THE SYSTEM SHALL show no share card; the service
 refuses the call (ME-R300). WHEN vamd can't read what it needs for the card, or can't write it, THE SYSTEM SHALL not run the
@@ -139,7 +139,7 @@ fact carries `scope`: `personal` or `about_you` (`space` in a Space answer). The
 rule of the kind (MS-R1) and the arguments vamd sends (MS-R15): `recall` itself takes no scope `about_you`. (Amends MB-R15,
 MB-R22, MB-R23.)
 Proves: a-shared-fact-is-found-by-another-agent, an-about-you-fact-never-reaches-another-member; Unit: vam-memory::recall::{personal_reads_both_lists_in_one_ranking, meaning_works_when_one_list_has_no_vectors, each_fact_names_its_scope, another_agents_facts_and_messages_stay_out, answers_with_scopes_fit_4_kb, about_you_is_no_recall_scope}, vam-orchestrator::memory_tool::an_answer_with_scopes_passes_unchanged
-Status: pending
+Status: met
 
 **ME-R311** WHEN `personal` is offered THE SYSTEM SHALL say so in the map with the first text below, and in the kind's
 description in the same sense. WHEN the offered `remember` lists `about_you` THE SYSTEM SHALL add the second to the remember
@@ -156,7 +156,7 @@ Status: pending
 join the personal and Space pins in one list, newest first, within the same 1024 bytes; their line says `about_you`. (Amends
 MPB-R2, MPB-R3.)
 Proves: a-shared-pin-is-only-in-the-prompt-of-agents-that-may-use-memory; Unit: vam-memory::brief::{about_you_pins_join_the_list, an_app_never_gets_about_you_pins}
-Status: pending
+Status: met
 
 **ME-R313** WHEN a run starts THE SYSTEM SHALL first work out whether the run could call `memory` without a card, from the
 rules that would decide such a call (attached and older policies included) and a shared App's memory switch. If not (a deny, a default deny with no allow rule, an ask rule, a switch that is off), vamd doesn't call the hook of
@@ -164,26 +164,26 @@ rules that would decide such a call (attached and older policies included) and a
 Space pins included. If the rules can't be read, there are no pins and the run goes on. A run that resumes keeps the row it
 has (MPB-R11). Hooks of other brokers are called as before. (Amends MPB-R2, MPB-R8.)
 Proves: a-shared-pin-is-only-in-the-prompt-of-agents-that-may-use-memory; Unit: vam-orchestrator::hook_context::{pins_follow_the_memory_rule, an_ask_rule_means_no_pins, an_attached_policy_can_take_the_pins_away, an_app_with_memory_off_gets_no_pins, an_agent_with_no_rules_of_its_own_gets_what_its_policy_says, unreadable_rules_mean_no_pins_and_the_run_starts, a_resumed_run_keeps_its_pins}, vam-orchestrator::hsp_hooks::other_brokers_are_still_asked
-Status: pending
+Status: met
 
 **ME-R314** WHEN `remember` answers a write to About you THE SYSTEM SHALL list it in the receipt's `writes` with scope
 `about_you`. A share of a personal fact gives `saved` with `about_you` and `replaced` with `personal`. A forget or replace
 drops the saved machines of that person's waiting runs, as in ME-R113. A search still counts as `personal` in `reads`.
 (Amends MS-R11, MS-R13.)
 Proves: sharing-a-saved-fact-leaves-one-copy; Unit: vam-orchestrator::memory_tool::{writes_name_about_you, a_share_lists_both_scopes, forgetting_a_shared_fact_drops_the_persons_snapshots}
-Status: pending
+Status: met
 
 **ME-R315** WHEN the service opens a tenant's file from an earlier version THE SYSTEM SHALL change it once so that it can
 hold the new scope. Live facts, pins, vectors and search answers stay the same, and no word of a gone fact comes back. A
 crash leaves the old file or the new one. `rebuild` gives the same About you facts as before (ME-R111).
 Proves: Unit: vam-memory::store::{an_earlier_file_takes_the_new_scope, the_change_keeps_facts_pins_vectors_and_order, a_crash_during_the_change_leaves_the_old_file, no_file_holds_the_words_after_a_shared_fact_is_forgotten}, vam-memory::rebuild::about_you_facts_replay_the_same
-Status: pending
+Status: met
 
 **ME-R316** WHEN either process logs or records an event about a shared fact, a share card or pins that were left out THE
 SYSTEM SHALL write ids, counts and causes only, never the words. The card itself holds them, as any card does. (Extends
 MB-R21, ME-R117.)
 Proves: Unit: vam-memory::store::shared_words_are_never_logged, vam-orchestrator::security::the_share_card_logs_ids_only, vam-orchestrator::hook_context::pins_left_out_are_logged_without_words
-Status: pending
+Status: met
 
 ## Scenarios
 

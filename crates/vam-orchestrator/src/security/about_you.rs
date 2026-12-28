@@ -17,7 +17,7 @@ use crate::tool_failure::ToolFailure;
 use crate::workflow::SqliteWorkflowStore;
 
 /// The scope as the memory service reads it, after trimming.
-const SCOPE: &str = "about_you";
+pub(crate) const SCOPE: &str = "about_you";
 /// The reason on a share card. No other card carries it.
 pub(crate) const LOCKED_REASON: &str = "a fact for all your agents is confirmed each time";
 

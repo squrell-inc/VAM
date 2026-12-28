@@ -2199,7 +2199,7 @@ fn decrypt_file(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
     use vam_storage::app_data_state::HeldData;
@@ -3358,7 +3358,7 @@ mod tests {
     }
 
     /// A store with one waiting run of alice and one of bob, each with its snapshot.
-    fn waiting_runs(root: &Path) -> (SqliteWorkflowStore, Vec<PathBuf>) {
+    pub(crate) fn waiting_runs(root: &Path) -> (SqliteWorkflowStore, Vec<PathBuf>) {
         let store = store();
         sql(&store, "PRAGMA foreign_keys = OFF");
         let mut dirs = Vec::new();

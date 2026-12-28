@@ -49,5 +49,4 @@ mock:
     reply: { text: brief leaked }
   - when: { step: maynot }
     reply: { text: no brief }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

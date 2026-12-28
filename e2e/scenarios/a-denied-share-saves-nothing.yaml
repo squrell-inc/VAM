@@ -46,5 +46,4 @@ mock:
     reply: { toolCall: { name: memory, args: { kind: personal, query: "Reply in German" }, unoffered: true } }
   - when: { step: other }
     reply: { text: Looked. }
-status: pending
-expectFail: { step: when.1, class: product }
+status: active

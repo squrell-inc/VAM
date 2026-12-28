@@ -412,4 +412,26 @@ mod tests {
         }
         assert!(!s.keeps_no_message("acme", asker("run2")).unwrap());
     }
+
+    #[test]
+    fn about_you_facts_replay_the_same() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let shared = |text: &str, pin: bool| crate::store::NewFact {
+            scope: Scope::AboutYou {
+                user_id: "u1".into(),
+                agent_urn: "vam:agent:a1".into(),
+            },
+            ..new_fact(text, pin)
+        };
+        s.save_fact("acme", &shared("alpha tea", true)).unwrap();
+        let gone = s.save_fact("acme", &shared("beta coffee", false)).unwrap();
+        s.save_fact("acme", &new_fact("own gamma", false)).unwrap();
+        s.retire("acme", &gone.id).unwrap();
+        let before = snapshot(&s);
+        drop(s);
+        rebuild(d.path(), clock.now()).unwrap();
+        let (s, _) = store(d.path());
+        assert_eq!(snapshot(&s), before);
+    }
 }

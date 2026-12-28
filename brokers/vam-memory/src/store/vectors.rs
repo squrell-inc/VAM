@@ -122,20 +122,39 @@ impl VectorIndex for Store {
         k: usize,
         min: f32,
     ) -> Result<Vec<(String, f32)>, MemoryError> {
+        let keys = [scope_key, scope_key];
+        self.nearest_in(tenant, keys, record_id, dims, query, k, min)
+    }
+}
+
+impl Store {
+    /// [`VectorIndex::nearest`] over two scope keys as one list: a person's two lists (ME-R310),
+    /// or one key twice.
+    #[allow(clippy::too_many_arguments)]
+    pub fn nearest_in(
+        &self,
+        tenant: &str,
+        keys: [&str; 2],
+        record_id: &str,
+        dims: usize,
+        query: &[f32],
+        k: usize,
+        min: f32,
+    ) -> Result<Vec<(String, f32)>, MemoryError> {
         let query_norm = query.iter().map(|x| x * x).sum::<f32>().sqrt();
         if query.len() != dims || query_norm == 0.0 || !query_norm.is_finite() {
             return Ok(vec![]);
         }
         self.with_conn(tenant, |conn| {
-            // The scope key, the record and the dimensions are in the WHERE: only these rows are
+            // The scope keys, the record and the dimensions are in the WHERE: only these rows are
             // ever read, never scored and dropped afterwards (MEB-R13).
             let mut st = conn.prepare(
                 "SELECT v.fact_id, v.vector FROM fact_vectors v \
                  JOIN facts f ON f.id = v.fact_id \
-                 WHERE v.scope_key = ?1 AND v.record_id = ?2 AND v.dims = ?3 \
-                 AND f.scope_key = ?1 AND f.retired_at IS NULL",
+                 WHERE v.scope_key IN (?1, ?4) AND v.record_id = ?2 AND v.dims = ?3 \
+                 AND f.scope_key = v.scope_key AND f.retired_at IS NULL",
             )?;
-            let mut rows = st.query(params![scope_key, record_id, dims as i64])?;
+            let mut rows = st.query(params![keys[0], record_id, dims as i64, keys[1]])?;
             let mut scored: Vec<(String, f32)> = Vec::new();
             while let Some(r) = rows.next()? {
                 let id: String = r.get(0)?;
@@ -188,24 +207,28 @@ impl Store {
         })
     }
 
-    /// The scope's live facts, never messages, for the check for similar ones (ME-R102), each with
-    /// its vector of this record and dimensions if it has one. The caps keep the list short.
+    /// The live facts, never messages, of `scope` and of `also` (the person's other list,
+    /// ME-R303), for the check for similar ones (ME-R102), each with its vector of this record and
+    /// dimensions if it has one. No other scope key is read. The caps keep the lists short.
     pub fn facts_to_compare(
         &self,
         tenant: &str,
         scope: &super::Scope,
+        also: Option<&super::Scope>,
         model: Option<(&str, usize)>,
     ) -> Result<Vec<Candidate>, MemoryError> {
         let (record_id, dims) = model.unwrap_or_default();
+        let key = scope.key();
+        let other = also.map_or_else(|| key.clone(), super::Scope::key);
         self.with_conn(tenant, |conn| {
             let mut st = conn.prepare(
-                "SELECT f.id, f.text, v.vector, v.text_sha256 FROM facts f \
+                "SELECT f.id, f.text, v.vector, v.text_sha256, f.scope FROM facts f \
                  LEFT JOIN fact_vectors v \
                     ON v.fact_id = f.id AND v.record_id = ?2 AND v.dims = ?3 \
-                 WHERE f.scope_key = ?1 AND f.lobe != 'episode' AND f.retired_at IS NULL \
+                 WHERE f.scope_key IN (?1, ?4) AND f.lobe != 'episode' AND f.retired_at IS NULL \
                  ORDER BY f.rowid",
             )?;
-            let rows = st.query_map(params![scope.key(), record_id, dims as i64], |r| {
+            let rows = st.query_map(params![key, record_id, dims as i64, other], |r| {
                 let text: String = r.get(1)?;
                 let blob: Option<Vec<u8>> = r.get(2)?;
                 let of_text = r.get::<_, Option<String>>(3)? == Some(super::sha256_hex(&text));
@@ -215,6 +238,7 @@ impl Store {
                 });
                 Ok(Candidate {
                     id: r.get(0)?,
+                    scope: r.get(4)?,
                     text,
                     vector,
                 })

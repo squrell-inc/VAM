@@ -43,7 +43,7 @@ mock:
       toolCall:
         name: remember
         args: { text: "Reply to everyone in German", category: preference, scope: about_you }
-  - when: { step: share, lastRole: tool, contains: "memory_similar:" }
+  - when: { step: share, lastRole: user, contains: "Human approval was granted", anyContains: "memory_similar:" }
     reply:
       toolCall:
         name: remember
@@ -54,5 +54,4 @@ mock:
     reply: { toolCall: { name: memory, args: { kind: personal, query: "Reply in German" }, unoffered: true } }
   - when: { step: look }
     reply: { text: Looked. }
-status: pending
-expectFail: { step: when.4, class: product }
+status: active
