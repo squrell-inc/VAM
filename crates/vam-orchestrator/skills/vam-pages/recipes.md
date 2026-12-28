@@ -8,6 +8,7 @@ the shape: what matters is first, in two thirds of the width, and the rest is be
 | See how things are going | numbers |
 | Look up and change records | records |
 | Send something in | form |
+| Work through a list | work list |
 
 Each has three parts: `page.blocks`, the `actions` of `page.json`, and `data/snapshot.json`. The data is
 made up: never keep it. The rest of `page.json` and the handler are in `apps.md`.
@@ -116,4 +117,46 @@ request = Row([Text("{date(item.from)} to {date(item.to)}"), Badge(item.state, t
 {"days_left": 14, "requests": [
     {"from": "2026-12-22", "to": "2026-12-31", "state": "Waiting"},
     {"from": "2026-08-03", "to": "2026-08-14", "state": "Approved"}]}
+```
+
+## work list
+
+```
+root = Page("Orders", [work], updated: data.updated_at, actions: [
+  Dialog("New order", [Form("add_order", [
+    Input("what", "What", required: true),
+    Select("customer", "Customer", data.customers, required: true),
+    Input("note", "Note", multiline: true),
+  ], submit: "Add order")], icon: "plus"),
+])
+work = Filter("state", [table])
+table = Table(data.orders, [
+  Col("Order", item.what),
+  Col("Customer", item.customer),
+  Col("Due", date(item.due)),
+  Col("State", Badge(item.state, tone: {Late: "danger", Packed: "success", _: "muted"})),
+], actions: [Button("Pack", "pack_order", values: {id: item.id}, tone: "neutral", when: item.state != "Packed")],
+  detail: order, search: true, empty: "No orders yet")
+order = Detail(item.what, [
+  KeyValue("Customer", item.customer),
+  KeyValue("Due", date(item.due)),
+  Text(item.note),
+  Form("save_note", [Input("note", "Note", value: item.note, multiline: true)], values: {id: item.id}, submit: "Save note"),
+])
+```
+```json
+{"add_order": {"description": "Adds an order", "askFirst": false, "input": {
+    "what": {"type": "string", "required": true},
+    "customer": {"type": "string", "required": true},
+    "note": {"type": "string"}}},
+  "pack_order": {"description": "Marks an order as packed", "askFirst": false,
+    "input": {"id": {"type": "integer", "required": true}}},
+  "save_note": {"description": "Changes the note of an order", "askFirst": false, "input": {
+    "id": {"type": "integer", "required": true}, "note": {"type": "string"}}}}
+```
+```json
+{"updated_at": "2026-12-08T09:00:00Z", "customers": ["Elm Bakery", "Harbour Books"], "orders": [
+    {"id": 1, "what": "40 paper bags", "customer": "Elm Bakery", "due": "2026-12-05", "state": "Late", "note": "Blue ones"},
+    {"id": 2, "what": "Gift cards", "customer": "Harbour Books", "due": "2026-12-15", "state": "Open", "note": "With the new logo"},
+    {"id": 3, "what": "Book stands", "customer": "Harbour Books", "due": "2026-12-01", "state": "Packed", "note": "Six of them"}]}
 ```

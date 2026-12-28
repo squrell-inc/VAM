@@ -21,11 +21,29 @@ Use these with the pieces of `SKILLS.md`. The syntax and the rules are the same.
 
 `Icon` and `Avatar` may also be the value of a `Col`: `Col("Owner", Avatar(item.owner, label: item.owner))`.
 
+## Pop-ups and filters
+
+Only in an app; a card shows a `Filter` without its choices. Boxes never hold another box or a list that opens.
+
+- `Dialog(title, [children]; label, icon)`: a button that opens a form or a text over the app. Use it for
+  "new": `Dialog("New customer", [Form("add", [...])])`. It closes when the form is sent. `label` is the
+  text of the button, or the title. Not in a row: to edit one row, use `detail` with a `Form`.
+- `Table(rows, columns; detail)`, `List(data.list, template; detail)`:
+  `detail: Detail(item.name, [KeyValue("Phone", item.phone), Form(...)])` makes each row open a panel with
+  the rest of it. So show four or five columns, and put long text, links and rare buttons in the panel.
+  `Detail(title, [children])` stands only there, reads `item`, and holds no `Table`, `List` or chart. The
+  first column may not be a `Link`.
+- `Menu([items]; label)`: a grey button, "More" without a `label`, with 1 to 8 of `Button`, `Link` and
+  `Ask`. Use it for what people need rarely. Also in the `actions` of a `Table`.
+- `Filter("status", [children]; options)`: round choices above the lists inside it, All first. They show the
+  rows whose field has that value, in every `Table` and `List` inside with that field. For a field with 2 to
+  8 values. Without `options` it takes the values of today's data. For names, use `search` instead.
+
 ## New options of the old pieces
 
 - `Page(title, [children]; actions)`, `Section(title, [children]; actions)`: `actions: [...]` puts 1 to 3
-  of `Button`, `Link` and `Ask` beside the title, for example `actions: [Button("Remind", "remind")]`. Put the main
-  button there. It acts at once: it can't open a form. A `Card` with `actions` needs a `title`. A
+  of `Button`, `Link`, `Ask`, `Dialog` and `Menu` beside the title, for example `actions: [Button("Remind", "remind")]`. Put the main
+  button there. To open a form from it, use a `Dialog`. A `Card` with `actions` needs a `title`. A
   `Section` with `collapsed: true` takes no `actions`.
 - `Stat(label, value; trend, trendBy)`: a small line under the number. `trend: data.weeks, trendBy: "sales"`
   names a list, oldest row first, and its number field. Use both or none. Not in a `List` row.
