@@ -755,6 +755,19 @@ impl Store {
         query: &str,
         limit: usize,
     ) -> Result<Vec<Fact>, MemoryError> {
+        self.search_lists(tenant, scope, None, query, limit)
+    }
+
+    /// [`Store::search`] over `scope` and `also` (the person's other list, ME-R310) as one ranked
+    /// list. No other scope key is read.
+    pub fn search_lists(
+        &self,
+        tenant: &str,
+        scope: &Scope,
+        also: Option<&Scope>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<Fact>, MemoryError> {
         let words: Vec<String> = query
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| !w.is_empty())
@@ -764,6 +777,8 @@ impl Store {
             return Ok(vec![]);
         }
         let fts = words.join(" OR ");
+        let key = scope.key();
+        let other = also.map_or_else(|| key.clone(), Scope::key);
         self.with_conn(tenant, |conn| {
             let cols = FACT_COLS
                 .split(", ")
@@ -772,10 +787,10 @@ impl Store {
                 .join(", ");
             let mut st = conn.prepare(&format!(
                 "SELECT {cols} FROM facts_fts JOIN facts f ON f.id = facts_fts.fact_id \
-                 WHERE facts_fts MATCH ?1 AND f.scope_key = ?2 AND f.retired_at IS NULL \
+                 WHERE facts_fts MATCH ?1 AND f.scope_key IN (?2, ?4) AND f.retired_at IS NULL \
                  ORDER BY facts_fts.rank, f.valid_from DESC, f.rowid DESC LIMIT ?3"
             ))?;
-            let rows = st.query_map(params![fts, scope.key(), limit as i64], fact_from_row)?;
+            let rows = st.query_map(params![fts, key, limit as i64, other], fact_from_row)?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
     }
@@ -2257,7 +2272,8 @@ mod tests {
         clock.advance(Duration::days(89));
         s.mark_used("acme", std::slice::from_ref(&used)).unwrap();
         clock.advance(Duration::days(2));
-        assert_eq!(s.retire_unused_everywhere("acme").unwrap(), [idle.clone()]);
+        let gone = s.retire_unused_everywhere("acme").unwrap();
+        assert_eq!(gone, std::slice::from_ref(&idle));
         assert!(live(&s, &used) && !live(&s, &idle));
     }
 }

@@ -2612,6 +2612,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_answer_with_scopes_passes_unchanged() {
+        const SCOPED: &str = concat!(
+            r#"{"facts":[{"category":"preference","date":"2026-01-02","id":"f_1","#,
+            r#""pinned":true,"scope":"about_you","text":"Reply in German"},"#,
+            r#"{"category":"fact","date":"2026-01-01","id":"f_2","pinned":false,"#,
+            r#""scope":"personal","text":"Lunch at noon"}],"more":false}"#,
+        );
+        let (store, _seen, _dir) =
+            memory_world(|_| Ok(ok_answer(serde_json::from_str(SCOPED).unwrap())));
+        add_run(&store, "r1", None);
+        set_space(&store, "r1", "sp_1");
+        assert_eq!(recall(&store, "r1", "personal").await.unwrap(), SCOPED);
+    }
+
+    #[tokio::test]
     async fn a_broker_typed_error_passes_unwrapped() {
         for message in [
             "memory_scope_refused: personal memory is not available in a shared app (locked rule)",

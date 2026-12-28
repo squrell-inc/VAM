@@ -122,20 +122,39 @@ impl VectorIndex for Store {
         k: usize,
         min: f32,
     ) -> Result<Vec<(String, f32)>, MemoryError> {
+        let keys = [scope_key, scope_key];
+        self.nearest_in(tenant, keys, record_id, dims, query, k, min)
+    }
+}
+
+impl Store {
+    /// [`VectorIndex::nearest`] over two scope keys as one list: a person's two lists (ME-R310),
+    /// or one key twice.
+    #[allow(clippy::too_many_arguments)]
+    pub fn nearest_in(
+        &self,
+        tenant: &str,
+        keys: [&str; 2],
+        record_id: &str,
+        dims: usize,
+        query: &[f32],
+        k: usize,
+        min: f32,
+    ) -> Result<Vec<(String, f32)>, MemoryError> {
         let query_norm = query.iter().map(|x| x * x).sum::<f32>().sqrt();
         if query.len() != dims || query_norm == 0.0 || !query_norm.is_finite() {
             return Ok(vec![]);
         }
         self.with_conn(tenant, |conn| {
-            // The scope key, the record and the dimensions are in the WHERE: only these rows are
+            // The scope keys, the record and the dimensions are in the WHERE: only these rows are
             // ever read, never scored and dropped afterwards (MEB-R13).
             let mut st = conn.prepare(
                 "SELECT v.fact_id, v.vector FROM fact_vectors v \
                  JOIN facts f ON f.id = v.fact_id \
-                 WHERE v.scope_key = ?1 AND v.record_id = ?2 AND v.dims = ?3 \
-                 AND f.scope_key = ?1 AND f.retired_at IS NULL",
+                 WHERE v.scope_key IN (?1, ?4) AND v.record_id = ?2 AND v.dims = ?3 \
+                 AND f.scope_key = v.scope_key AND f.retired_at IS NULL",
             )?;
-            let mut rows = st.query(params![scope_key, record_id, dims as i64])?;
+            let mut rows = st.query(params![keys[0], record_id, dims as i64, keys[1]])?;
             let mut scored: Vec<(String, f32)> = Vec::new();
             while let Some(r) = rows.next()? {
                 let id: String = r.get(0)?;

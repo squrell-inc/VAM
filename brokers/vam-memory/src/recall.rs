@@ -11,7 +11,7 @@ use crate::embed::{self, Embedding, PENDING_BATCH};
 use crate::error::ToolError;
 use crate::gate::{self, Caller, ScopeKind};
 use crate::rules::Rules;
-use crate::store::{Fact, Scope, Store, VectorIndex, EPISODE, SNIPPET_CHARS};
+use crate::store::{Fact, Scope, Store, EPISODE, SNIPPET_CHARS};
 
 /// The answer is at most this many bytes of JSON (MB-R23).
 pub const MAX_ANSWER_BYTES: usize = 4096;
@@ -114,11 +114,23 @@ pub fn recall_with(
     let scope = gate::scope_for(caller, p.scope)?;
     store.finish_removals(tenant)?;
     store.retire_unused(tenant, &scope)?;
-    let mut ranked = match hybrid(store, tenant, &scope, &p, embedding)? {
+    // ME-R310: `personal` reads the person's About you list too, in the same ranking.
+    let shared = match p.scope {
+        ScopeKind::Personal if rules.about_you_on() => {
+            Some(gate::scope_for(caller, ScopeKind::AboutYou)?)
+        }
+        _ => None,
+    };
+    if let Some(shared) = &shared {
+        store.retire_unused(tenant, shared)?;
+    }
+    let lists = (&scope, shared.as_ref());
+    let mut ranked = match hybrid(store, tenant, lists, &p, embedding)? {
         Some(fused) => fused,
         None => {
             // One more than the limit tells whether there is more to read.
-            let found = store.search(tenant, &scope, &p.query, p.limit + 1)?;
+            let found =
+                store.search_lists(tenant, &scope, shared.as_ref(), &p.query, p.limit + 1)?;
             found
                 .into_iter()
                 .map(|fact| Ranked {
@@ -156,6 +168,7 @@ pub fn recall_with(
         };
         facts.push(json!({
             "id": f.id,
+            "scope": f.scope,
             "text": text,
             "category": if is_episode { EPISODE } else { f.category.as_str() },
             "date": f.valid_from.get(..10).unwrap_or(&f.valid_from),
@@ -188,12 +201,12 @@ fn fallback(reason: &str) {
     tracing::info!(fallback = reason, "memory recall answered by keyword");
 }
 
-/// MEB-R12: embed the query once (with up to 32 pending texts of the scope key riding along,
+/// MEB-R12: embed the query once (with up to 32 pending texts of the scope keys riding along,
 /// MEB-R9), then fuse the keyword and vector lists. `None` is a fallback to the keyword answer.
 fn hybrid(
     store: &Store,
     tenant: &str,
-    scope: &Scope,
+    (scope, also): (&Scope, Option<&Scope>),
     p: &Parsed,
     embedding: Option<&Embedding<'_>>,
 ) -> Result<Option<Vec<Ranked>>, ToolError> {
@@ -206,25 +219,37 @@ fn hybrid(
         return Ok(None);
     }
     let cfg = e.config();
-    let scope_key = scope.key();
-    match store.has_vectors(tenant, &scope_key, &cfg.record_id, cfg.dims) {
-        Ok(true) => {}
-        Ok(false) => {
-            fallback("no_vectors");
-            return Ok(None);
-        }
-        Err(_) => {
-            fallback("failed");
-            return Ok(None);
+    let keys: Vec<String> = [Some(scope), also]
+        .into_iter()
+        .flatten()
+        .map(Scope::key)
+        .collect();
+    let mut any = false;
+    for key in &keys {
+        match store.has_vectors(tenant, key, &cfg.record_id, cfg.dims) {
+            Ok(has) => any |= has,
+            Err(_) => {
+                fallback("failed");
+                return Ok(None);
+            }
         }
     }
-    let mut ids: Vec<String> = Vec::new();
+    if !any {
+        fallback("no_vectors");
+        return Ok(None);
+    }
+    // The pending texts of each key, so that each vector is stored under its own fact's key.
     let mut texts = vec![p.query.clone()];
-    if let Ok(pending) = store.pending(tenant, &scope_key, &cfg.record_id, cfg.dims, PENDING_BATCH)
-    {
-        for t in pending {
-            ids.push(t.fact_id);
-            texts.push(t.text);
+    let mut riding: Vec<(&str, Vec<String>)> = Vec::new();
+    for key in &keys {
+        let room = PENDING_BATCH + 1 - texts.len();
+        if let Ok(pending) = store.pending(tenant, key, &cfg.record_id, cfg.dims, room) {
+            let mut ids = Vec::new();
+            for t in pending {
+                ids.push(t.fact_id);
+                texts.push(t.text);
+            }
+            riding.push((key, ids));
         }
     }
     let mut vectors = match e.embed(&texts) {
@@ -235,12 +260,20 @@ fn hybrid(
         }
     };
     let query_vector = vectors.remove(0);
-    embed::store_vectors(store, tenant, &scope_key, cfg, &ids, &texts[1..], vectors);
-    // The scope key is in both queries' WHERE clauses: another scope's rows are never read.
-    let keyword = store.search(tenant, scope, &p.query, TOP_N)?;
-    let near = match store.nearest(
+    let mut from = 1;
+    for (key, ids) in &riding {
+        let rest = vectors.split_off(ids.len().min(vectors.len()));
+        let these = std::mem::replace(&mut vectors, rest);
+        let to = from + ids.len();
+        embed::store_vectors(store, tenant, key, cfg, ids, &texts[from..to], these);
+        from = to;
+    }
+    // The scope keys are in both queries' WHERE clauses: another scope's rows are never read.
+    let keyword = store.search_lists(tenant, scope, also, &p.query, TOP_N)?;
+    let both = [keys[0].as_str(), keys[keys.len() - 1].as_str()];
+    let near = match store.nearest_in(
         tenant,
-        &scope_key,
+        both,
         &cfg.record_id,
         cfg.dims,
         &query_vector,
@@ -254,7 +287,10 @@ fn hybrid(
         }
     };
     let near_ids: Vec<String> = near.into_iter().map(|(id, _)| id).collect();
-    let mut by_id = store.live_facts_by_ids(tenant, &scope_key, &near_ids)?;
+    let mut by_id = HashMap::new();
+    for key in &keys {
+        by_id.extend(store.live_facts_by_ids(tenant, key, &near_ids)?);
+    }
     let vector: Vec<Fact> = near_ids.iter().filter_map(|id| by_id.remove(id)).collect();
     Ok(Some(fuse(keyword, vector)))
 }
@@ -301,6 +337,7 @@ mod tests {
     use crate::clock::TestClock;
     use crate::remember::remember;
     use crate::store::tests_support::{gone_why, store as test_store};
+    use crate::store::VectorIndex;
     use crate::testkit::*;
     use chrono::Duration;
 
@@ -705,13 +742,14 @@ mod tests {
             .unwrap();
         assert_eq!(r["facts"].as_array().unwrap().len(), 1);
         assert_eq!(r["more"], json!(false));
-        // The fact shape: id, text, category, date (ISO date), pinned.
+        // The fact shape: id, scope, text, category, date (ISO date), pinned.
         let f = &r["facts"][0];
         assert!(f["id"].as_str().unwrap().starts_with("f_"));
         assert_eq!(f["category"], "preference");
         assert_eq!(f["date"], "2026-01-01");
         assert_eq!(f["pinned"], json!(false));
-        assert_eq!(f.as_object().unwrap().len(), 5);
+        assert_eq!(f["scope"], "personal");
+        assert_eq!(f.as_object().unwrap().len(), 6);
     }
 
     #[test]
@@ -1210,5 +1248,157 @@ mod tests {
             json!({"scope": "space", "query": "automobile colour"}),
         );
         assert!(ids(&r).is_empty());
+    }
+
+    fn scopes_of(v: &Value) -> Vec<(String, String)> {
+        v["facts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                let s = |k: &str| f[k].as_str().unwrap().to_string();
+                (s("id"), s("scope"))
+            })
+            .collect()
+    }
+
+    fn personal_query(word: &str) -> Value {
+        json!({"scope": "personal", "query": word})
+    }
+
+    #[test]
+    fn personal_reads_both_lists_in_one_ranking() {
+        let e = env();
+        let shared = e.save(&me(), "German for the reports", "about_you");
+        e.clock.advance(Duration::hours(1));
+        let own = e.save(
+            &me(),
+            "German at lunch with the whole team of the office",
+            "personal",
+        );
+        e.clock.advance(Duration::hours(1));
+        let best = e.save(&me(), "German German German", "about_you");
+        let r = e.recall(&me(), personal_query("German")).unwrap();
+        // By how well they match, not one list after the other.
+        assert_eq!(ids(&r), [best.clone(), shared.clone(), own.clone()]);
+        // Another agent of the person reads About you, and not this agent's own facts.
+        let r = e
+            .recall(&person("u1", "a2", "sp1"), personal_query("German"))
+            .unwrap();
+        assert_eq!(ids(&r), [best, shared]);
+    }
+
+    #[test]
+    fn each_fact_names_its_scope() {
+        let e = env();
+        let own = e.save(&me(), "German at lunch", "personal");
+        let shared = e.save(&me(), "German for reports", "about_you");
+        let team = e.save(&me(), "German on Mondays", "space");
+        let ep = e.episode("Speak German to me", "2025-12-30T00:00:00Z");
+        let got = scopes_of(&e.recall(&me(), personal_query("German")).unwrap());
+        for (id, scope) in [(own, "personal"), (shared, "about_you"), (ep, "personal")] {
+            assert!(got.contains(&(id, scope.to_string())), "{got:?}");
+        }
+        assert_eq!(got.len(), 3);
+        let r = e
+            .recall(&me(), json!({"scope": "space", "query": "German"}))
+            .unwrap();
+        assert_eq!(scopes_of(&r), [(team, "space".to_string())]);
+    }
+
+    #[test]
+    fn another_agents_facts_and_messages_stay_out() {
+        let e = env();
+        e.save(&me(), "German at lunch", "personal");
+        e.episode("Speak German to me", "2025-12-30T00:00:00Z");
+        e.save(&person("u2", "a1", "sp1"), "German for u2", "about_you");
+        for other in [person("u1", "a2", "sp1"), person("u3", "a1", "sp1")] {
+            let r = e.recall(&other, personal_query("German")).unwrap();
+            assert!(ids(&r).is_empty(), "{r}");
+        }
+        let r = e.recall(&me(), personal_query("u2")).unwrap();
+        assert!(ids(&r).is_empty(), "{r}");
+    }
+
+    #[test]
+    fn answers_with_scopes_fit_4_kb() {
+        let e = env();
+        for i in 0..10 {
+            let text = format!("alpha {i} {}", "é".repeat(280));
+            let scope = if i % 2 == 0 { "personal" } else { "about_you" };
+            e.save(&me(), &text, scope);
+        }
+        let args = json!({"scope": "personal", "query": "alpha", "limit": 10});
+        let r = e.recall(&me(), args).unwrap();
+        assert!(r.to_string().len() <= MAX_ANSWER_BYTES);
+        assert_eq!(r["more"], true);
+        let got = scopes_of(&r);
+        assert!(got.len() > 3, "{got:?}");
+        assert!(got.iter().any(|(_, s)| s == "about_you"));
+    }
+
+    #[test]
+    fn about_you_is_no_recall_scope() {
+        let e = env();
+        e.save(&me(), "Reply in German", "about_you");
+        for scope in ["about_you", " about_you "] {
+            let err = e
+                .recall(&me(), json!({"scope": scope, "query": "German"}))
+                .unwrap_err();
+            assert!(err.message.starts_with("memory_bad_request:"), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn about_you_off_is_not_read() {
+        let mut e = env();
+        e.save(&me(), "Reply in German", "about_you");
+        let own = e.save(&me(), "German at lunch", "personal");
+        e.rules.max_facts.about_you = 0;
+        let r = e.recall(&me(), personal_query("German")).unwrap();
+        assert_eq!(ids(&r), [own]);
+    }
+
+    #[test]
+    fn meaning_works_when_one_list_has_no_vectors() {
+        use crate::embed::testing::{config, Fake};
+        let e = env();
+        let (cfg, fake) = (config(64), Fake::new(64));
+        let model = Embedding::new(&cfg, &fake, Some("k"));
+        // Saved with no model: About you has no vector. The agent's own fact gets one.
+        let shared = e.save(&me(), "I drive a car", "about_you");
+        let args = json!({"text": "Lunch is at noon", "category": "preference",
+            "scope": "personal"});
+        let saved = crate::remember::remember_with(
+            &e.store,
+            &e.rules,
+            &call(&me(), &args, "r", ""),
+            Some(&model),
+        )
+        .unwrap();
+        let own = saved.split_whitespace().nth(1).unwrap().to_string();
+        let ask = |query: &str| {
+            let args = json!({"scope": "personal", "query": query});
+            let call = RecallCall {
+                caller: &me(),
+                args: &args,
+            };
+            recall_with(&e.store, &e.rules, &call, Some(&model)).unwrap()
+        };
+        // The first read embeds what is pending in both lists, under each fact's own key.
+        ask("lunch");
+        for id in [&own, &shared] {
+            assert_eq!(e.store.vector_count("acme", id), 1, "{id}");
+        }
+        // And by meaning alone: the words don't say that an automobile is a car.
+        assert!(ids(&ask("automobile")).contains(&shared));
+        // With vectors in one list only, meaning still works.
+        e.store
+            .with_conn("acme", |c| {
+                c.execute("DELETE FROM fact_vectors WHERE fact_id = ?1", [&own])?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(ids(&ask("automobile")).contains(&shared));
     }
 }
