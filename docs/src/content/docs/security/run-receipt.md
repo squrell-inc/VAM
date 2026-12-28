@@ -22,6 +22,7 @@ proves:
   - node-reports-the-isolation-it-runs
   - crates/vam-cli/tests/receipt_cli.rs
   - crates/vam-orchestrator/tests/node_signing_keys_tests.rs
+  - sharing-a-saved-fact-leaves-one-copy
 ---
 
 A run receipt is one signed JSON document the node issues when a run reaches a
@@ -191,7 +192,7 @@ receipts issued before them still verify.
 
 ## Memory changes
 
-`receipt.memory.writes` lists each fact the run `saved`, `replaced` or had `forgotten`, by id and scope, never its words. See [Tools](/runtime/tools/#memory).
+`receipt.memory.writes` lists each fact the run `saved`, `replaced` or had `forgotten`, by id and scope, never its words. A write to a person's [About you](/hosted/memory/#about-you) list has the scope `about_you`; sharing a personal fact lists it as `saved` with `about_you` and `replaced` with `personal`. A search of it counts as `personal` in `reads`. See [Tools](/runtime/tools/#memory).
 
 ## Run cost and token ceilings
 
