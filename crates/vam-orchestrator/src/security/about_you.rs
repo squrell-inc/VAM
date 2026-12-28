@@ -131,12 +131,58 @@ pub(crate) fn stamp_share(
     Ok(())
 }
 
-/// The text of a custom card, the words quoted as JSON.
-fn message(text: &str) -> String {
-    format!(
-        "Share this fact with all your agents?\n{}",
-        Value::String(text.to_string())
+/// `text` as a JSON string, with the characters that JSON leaves alone and that break or turn a
+/// line, or that do not show at all, escaped too. The words cannot pass for words of the card,
+/// and nothing in them is unseen.
+fn quoted(text: &str) -> String {
+    let json = Value::String(text.to_string()).to_string();
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if breaks_turns_or_hides(c) {
+            let mut units = [0u16; 2];
+            for unit in c.encode_utf16(&mut units) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn breaks_turns_or_hides(c: char) -> bool {
+    matches!(
+        c,
+        // DEL and the C1 controls, NEL (U+0085) among them.
+        '\u{7f}'..='\u{9f}'
+        // The line and paragraph separators.
+        | '\u{2028}' | '\u{2029}'
+        // The direction marks, embeddings, overrides and isolates.
+        | '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2066}'..='\u{206f}'
+        // Characters that take no room on the screen, the tag characters among them.
+        | '\u{200b}' | '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}'
     )
+}
+
+/// The share card: the exact words, who will see them, and what else the call does.
+fn message(text: &str, args: &Value) -> String {
+    let mut lines = vec![
+        "Share this fact with all your agents?".to_string(),
+        quoted(text),
+        "All your agents that may use memory will see these words.".to_string(),
+    ];
+    match args.get("pin") {
+        Some(Value::Bool(true)) => {
+            lines.push("It will be in view at the start of every chat.".to_string())
+        }
+        None | Some(Value::Null) => lines.push("A pin on an earlier copy of it stays.".to_string()),
+        Some(_) => {}
+    }
+    if args.get("replaces").is_some_and(|old| !old.is_null()) {
+        lines.push("It takes the place of a saved fact.".to_string());
+    }
+    lines.join("\n")
 }
 
 impl SessionSecurityContext {
@@ -150,6 +196,7 @@ impl SessionSecurityContext {
         args: &Value,
         args_digest: &str,
         allowed: DecisionOutcome,
+        refuse_park: Option<&str>,
     ) -> Gated {
         match share {
             Share::No => return Ok(allowed),
@@ -168,9 +215,16 @@ impl SessionSecurityContext {
         let approval = crate::hitl::StartPlaybookApproval {
             // No field can be edited: the person allows exactly these arguments.
             amendable_schema: serde_json::json!({}),
-            message: message(text),
+            message: message(text, args),
             locked_reason: Some(LOCKED_REASON.to_string()),
         };
+        // An App that denies approvals never parks a call for a person (AS-R28).
+        if let Some(why) = refuse_park {
+            return Ok(DecisionOutcome::Deny {
+                diagnostic_message: why.to_string(),
+                matching_policies: vec![vam_security::app_limit::APP_SWITCH_POLICY_ID.to_string()],
+            });
+        }
         let request_id = self.allocate_hitl_request_id();
         let timeout_secs = store
             .tool_hitl_timeout_secs()

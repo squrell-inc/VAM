@@ -2099,32 +2099,49 @@ impl SessionSecurityContext {
         // the scan flagged, the person confirms each memory change (MS-R8). It only adds a step;
         // it never allows what Cedar refused. Matched by the catalog entry's adapter id, never by
         // the bare name, so another tool called `remember` is not gated here.
-        // A share (ME-R307) takes this gate's place: it asks on its own card in every run.
+        // A share (ME-R307) takes this gate's place: it asks on its own card in every run. A
+        // playbook guard that denies it is asked first, so no card is written for a denied call.
         if outcome.is_allowed() && catalog_entry.entrypoint == REMEMBER_ENTRYPOINT {
-            outcome = decided(
-                match share {
-                    about_you::Share::No => self.gate_remember_after_flagged_text(
-                        store,
-                        &request,
-                        &canonical_args_json,
-                        &computed_digest,
-                        run_id,
-                        outcome,
-                        held,
-                    ),
-                    share => self.gate_share(
-                        store,
-                        &request,
-                        share,
-                        &canonical_args_json,
-                        &computed_digest,
-                        outcome,
-                    ),
-                },
-                &mut fault,
-            );
-            if !outcome.is_allowed() {
-                decided_by = crate::run_facts::decided_by::GATE;
+            match guard_denial
+                .as_ref()
+                .filter(|_| share != about_you::Share::No)
+            {
+                Some(reason) => {
+                    decided_by = crate::run_facts::decided_by::PLAYBOOK_GUARD;
+                    fault = guard_fault;
+                    outcome = DecisionOutcome::Deny {
+                        diagnostic_message: reason.clone(),
+                        matching_policies: vec![],
+                    };
+                }
+                None => {
+                    outcome = decided(
+                        match share {
+                            about_you::Share::No => self.gate_remember_after_flagged_text(
+                                store,
+                                &request,
+                                &canonical_args_json,
+                                &computed_digest,
+                                run_id,
+                                outcome,
+                                held,
+                            ),
+                            share => self.gate_share(
+                                store,
+                                &request,
+                                share,
+                                &canonical_args_json,
+                                &computed_digest,
+                                outcome,
+                                approvals_refused.as_deref(),
+                            ),
+                        },
+                        &mut fault,
+                    );
+                    if !outcome.is_allowed() {
+                        decided_by = crate::run_facts::decided_by::GATE;
+                    }
+                }
             }
         }
 
