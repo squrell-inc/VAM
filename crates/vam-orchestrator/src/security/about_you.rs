@@ -408,6 +408,7 @@ impl SessionSecurityContext {
     /// `askEveryTime` rule holds (ME-R308). Otherwise it waits for the person on such a card, with no field to edit and no "Always".
     /// A grant or a pass does not say which card gave it, so neither is counted. Runs only on an
     /// allowed outcome, so it never allows what Cedar refused.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn gate_share(
         &self,
         store: &SqliteWorkflowStore,

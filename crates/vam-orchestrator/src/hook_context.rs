@@ -984,7 +984,6 @@ mod tests {
             .then(|| vam_spec::v1::CapabilityPolicyRef {
                 security_profile_name: "restricted-egress".to_string(),
                 policy_ref: policy.map(older_policy),
-                ..Default::default()
             });
         AgentSpec {
             resource_id: Some(ResourceId { urn: AGENT.into() }),
@@ -1133,7 +1132,8 @@ mod tests {
     #[tokio::test]
     async fn unreadable_rules_mean_no_pins_and_the_run_starts() {
         // Each breaks a run that had pins.
-        let broken: [(fn() -> World, &str); 4] = [
+        type Build = fn() -> World;
+        let broken: [(Build, &str); 4] = [
             // An attached policy that the catalog no longer has.
             (|| attached(PERMITS_ANOTHER), "DELETE FROM policies"),
             // An older policy that the catalog no longer has at its version.
