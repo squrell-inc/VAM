@@ -277,8 +277,8 @@ pub fn memory_facts(records: &[Record], run_id: &str) -> crate::receipt::MemoryF
 }
 
 /// The saves, forgets and replaced facts in one `remember` result (MS-R13, ME-R113): each exact
-/// `(Remembered|Forgot) f_<ULID> (personal|space)` or `), replaced f_<ULID> (personal|space)`, in
-/// the order they appear. An answer that names similar facts wrote nothing, whatever they say. The broker's result
+/// `(Remembered|Forgot) f_<ULID> (personal|space|about_you)` or
+/// `), replaced f_<ULID> (personal|space|about_you)`, in the order they appear. An answer that names similar facts wrote nothing, whatever they say. The broker's result
 /// is fenced and JSON-wrapped, so the answer is found inside the text; a pin, an unpin, a refusal
 /// and `..., already saved)` do not match. Never the fact's text.
 fn written(text: &str) -> Vec<crate::receipt::MemoryWrite> {
@@ -319,6 +319,7 @@ fn written(text: &str) -> Vec<crate::receipt::MemoryWrite> {
         let scope = match rest.get(26..) {
             Some(tail) if tail.starts_with(" (personal)") => "personal",
             Some(tail) if tail.starts_with(" (space)") => "space",
+            Some(tail) if tail.starts_with(" (about_you)") => "about_you",
             _ => continue,
         };
         found.push(crate::receipt::MemoryWrite {
@@ -2897,6 +2898,75 @@ mod tests {
             format!("Remembered {ID1}, replaced {ID2}"),
         ] {
             assert!(writes_of(&other).is_empty(), "{other}");
+        }
+    }
+
+    #[test]
+    fn writes_name_about_you() {
+        let write =
+            |id: &str, action: &str| (id.to_string(), action.to_string(), "about_you".to_string());
+        assert_eq!(
+            writes_of(&format!("Remembered {ID1} (about_you)")),
+            [write(ID1, "saved")]
+        );
+        assert_eq!(
+            writes_of(&format!("Forgot {ID1} (about_you)")),
+            [write(ID1, "forgotten")]
+        );
+        for other in [
+            format!("Pinned {ID1} (about_you)"),
+            format!("Remembered {ID1} (about_you, already saved)"),
+        ] {
+            assert!(writes_of(&other).is_empty(), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_share_lists_both_scopes() {
+        let write = |id: &str, action: &str, scope: &str| {
+            (id.to_string(), action.to_string(), scope.to_string())
+        };
+        assert_eq!(
+            writes_of(&format!(
+                "Remembered {ID1} (about_you), replaced {ID2} (personal)"
+            )),
+            [
+                write(ID1, "saved", "about_you"),
+                write(ID2, "replaced", "personal")
+            ]
+        );
+        assert_eq!(
+            writes_of(&format!(
+                "Remembered {ID1} (personal), replaced {ID2} (about_you)"
+            )),
+            [
+                write(ID1, "saved", "personal"),
+                write(ID2, "replaced", "about_you")
+            ]
+        );
+        // The shared fact was there already, and two facts went.
+        assert_eq!(
+            writes_of(&format!(
+                "Remembered {ID1} (about_you, already saved), replaced {ID2} (personal), \
+                 replaced {ID1} (about_you)"
+            )),
+            [
+                write(ID2, "replaced", "personal"),
+                write(ID1, "replaced", "about_you")
+            ]
+        );
+    }
+
+    #[test]
+    fn forgetting_a_shared_fact_drops_the_persons_snapshots() {
+        for answer in [
+            format!("Forgot {ID1} (about_you)"),
+            format!("Remembered {ID1} (about_you, already saved), replaced {ID2} (personal)"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (store, dirs) = crate::suspend::tests::waiting_runs(root.path());
+            assert_eq!(forget_answered(&store, "alice", &answer), 1, "{answer}");
+            assert!(!dirs[0].exists() && dirs[1].exists());
         }
     }
 
