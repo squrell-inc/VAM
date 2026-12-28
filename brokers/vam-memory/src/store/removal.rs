@@ -444,7 +444,8 @@ impl Store {
     /// transaction with the new fact and the key (ME-R104, ME-R106, ME-R305). The first is the one
     /// the call named: a live fact of its scope, or one that an earlier call removed without an
     /// answer (ME-R108). Any further one is a live copy that goes with it. `call_scope` is the
-    /// scope the call named; the key is stored under it. Returns the id that stands and the
+    /// scope the call named; the key is stored under it. A further one may be a copy that an
+    /// earlier call removed with the first and could not say so. Returns the id that stands and the
     /// answer; `None`, and nothing changes, when a fact is not as it is named.
     pub fn replace(
         &self,
@@ -463,7 +464,7 @@ impl Store {
         let done = self.with_conn(tenant, |conn| {
             let tx = conn.transaction()?;
             let mut going: Vec<Going> = Vec::new();
-            for (i, o) in old.iter().enumerate() {
+            for o in old {
                 match going_with(&tx, o.id, asker, &ts)? {
                     // The fact leads the list. It goes only out of the scope it was found in.
                     Some(with) if with.first().is_some_and(|g| g.scope_key == o.scope.key()) => {
@@ -473,7 +474,7 @@ impl Store {
                             }
                         }
                     }
-                    None if i == 0 && is_unconfirmed(&tx, o.scope, o.id)? => {}
+                    None if is_unconfirmed(&tx, o.scope, o.id)? => {}
                     _ => return Ok(None),
                 }
             }
@@ -506,11 +507,13 @@ impl Store {
             return Ok(None);
         };
         tracing::info!(tenant, fact_id = %id, replaced = named.id, "memory event appended: replaced");
-        if !going.iter().any(|g| g.fact_id == named.id) {
-            going.push(Going {
-                fact_id: named.id.to_string(),
-                scope_key: named.scope.key(),
-            });
+        for o in old {
+            if !going.iter().any(|g| g.fact_id == o.id) {
+                going.push(Going {
+                    fact_id: o.id.to_string(),
+                    scope_key: o.scope.key(),
+                });
+            }
         }
         self.confirm(tenant, &going)?;
         Ok(Some((id, answer)))
@@ -524,6 +527,28 @@ impl Store {
         fact_id: &str,
     ) -> Result<bool, MemoryError> {
         self.with_conn(tenant, |conn| is_unconfirmed(conn, scope, fact_id))
+    }
+
+    /// The facts of `scope` that went in the same replace as `fact_id` and that nobody was told
+    /// of: the events of one replace carry one time.
+    pub fn unconfirmed_copies(
+        &self,
+        tenant: &str,
+        scope: &Scope,
+        fact_id: &str,
+    ) -> Result<Vec<String>, MemoryError> {
+        self.with_conn(tenant, |conn| {
+            let mut st = conn.prepare(
+                "SELECT u.fact_id FROM unconfirmed u \
+                 JOIN events e ON e.fact_id = u.fact_id AND e.kind = 'retired' \
+                 WHERE u.scope_key = ?1 AND u.message = 0 AND u.fact_id <> ?2 \
+                 AND e.why = 'replaced' AND e.recorded = (SELECT recorded FROM events \
+                 WHERE fact_id = ?2 AND kind = 'retired' AND why = 'replaced') \
+                 ORDER BY e.rowid",
+            )?;
+            let rows = st.query_map(params![scope.key(), fact_id], |r| r.get(0))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
     }
 
     /// A person asked to forget something in this run (ME-R110): none of their messages of it stay.

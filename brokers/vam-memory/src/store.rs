@@ -2018,8 +2018,8 @@ mod tests {
         conn.execute_batch("PRAGMA user_version = 5").unwrap();
         let key = personal().key();
         for (rowid, id, key, scope, text, pinned) in [
-            (3, "f_c", key.as_str(), "personal", "tea in the morning", 1),
-            (7, "f_a", key.as_str(), "personal", "tea at night", 0),
+            (3, "f_c", key.as_str(), "personal", "tea at dawn", 1),
+            (7, "f_a", key.as_str(), "personal", "tea at dusk", 0),
             (9, "f_b", "space:sp1", "space", "tea for the team", 0),
         ] {
             conn.execute(
@@ -2107,7 +2107,7 @@ mod tests {
         assert_eq!(before.len(), 4);
         let (s, _) = store(d.path());
         assert_eq!(s.with_conn("acme", |c| Ok(dump(c))).unwrap(), before);
-        // A tie in a search is still broken by the order of the rows.
+        // The two texts tie in a search; the tie is still broken by the order of the rows.
         let found = s.search("acme", &personal(), "tea", 5).unwrap();
         let ids: Vec<&str> = found.iter().map(|f| f.id.as_str()).collect();
         assert_eq!(ids, ["f_a", "f_c"]);
@@ -2251,6 +2251,53 @@ mod tests {
         assert!(a.contains("(about_you, already saved)"), "{a}");
         assert!(a.ends_with(&format!("replaced {old} (personal)")), "{a}");
         assert!(removal_tests::files_with(d.path(), "Otterriver").is_empty());
+    }
+
+    #[test]
+    fn an_unfinished_share_is_not_answered_from_its_key() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let old = save_as(&s, "a1", "Berth at Otterriver", "personal", "run1");
+        let who = crate::testkit::person("u1", "a1", "sp1");
+        let args = serde_json::json!({"text": "Berth at Otterriver",
+            "category": "preference", "scope": "about_you"});
+        let share = || {
+            let call = crate::testkit::call(&who, &args, "run2", "k1");
+            crate::remember::remember(&s, &crate::rules::Rules::default(), &call)
+        };
+        s.fail_rewrite.store(true, Ordering::SeqCst);
+        for _ in 0..2 {
+            let e = share().unwrap_err();
+            assert!(e.message.starts_with("memory_unavailable:"), "{e:?}");
+        }
+        s.fail_rewrite.store(false, Ordering::SeqCst);
+        let a = share().unwrap();
+        assert!(a.ends_with(&format!("replaced {old} (personal)")), "{a}");
+        assert!(!live(&s, &old));
+        // It was said, so the id is gone like any other.
+        let e = run_as(&s, "a1", move_args("Berth at Ibisfloor", &old), "run3").unwrap_err();
+        assert!(e.message.starts_with("memory_not_found:"), "{e:?}");
+    }
+
+    #[test]
+    fn an_unfinished_share_that_removed_two_names_both() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        // An earlier unsaid removal of the same list is not taken for a copy.
+        let apart = save_as(&s, "a1", "Lunch at noon", "personal", "run1");
+        let named = save_as(&s, "a1", "Berth at Otterriver", "personal", "run1");
+        let copy = save_as(&s, "a1", "Desk at Egretcorner", "personal", "run1");
+        s.fail_rewrite.store(true, Ordering::SeqCst);
+        run_as(&s, "a1", serde_json::json!({ "forget": apart }), "run2").unwrap_err();
+        clock.advance(Duration::seconds(1));
+        let args = move_args("Desk at Egretcorner", &named);
+        run_as(&s, "a1", args.clone(), "run2").unwrap_err();
+        s.fail_rewrite.store(false, Ordering::SeqCst);
+        let a = run_as(&s, "a1", args, "run2").unwrap();
+        let end = format!(
+            "(about_you, already saved), replaced {named} (personal), replaced {copy} (personal)"
+        );
+        assert!(a.ends_with(&end), "{a}");
     }
 
     #[test]

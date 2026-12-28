@@ -337,6 +337,20 @@ fn save(
     rules.check_save(new.text, new.category, new.kind)?;
     if let Some(k) = key {
         if let Some(done) = store.idempotent_result(tenant, &scope.key(), k)? {
+            // As a replace: a removal is not said before the words are off the disk (ME-R108).
+            let replaced: Vec<&str> = done
+                .split(", replaced ")
+                .skip(1)
+                .filter_map(|part| part.split_whitespace().next())
+                .collect();
+            if !finished && !replaced.is_empty() {
+                return Err(MemoryError::Unfinished.into());
+            }
+            for list in [Some(&scope), other.as_ref()].into_iter().flatten() {
+                for id in &replaced {
+                    store.confirm_earlier(tenant, list, id, None)?;
+                }
+            }
             return Ok(done);
         }
     }
@@ -435,13 +449,14 @@ fn similar_facts(
     let mut answer = format!("memory_similar: not saved yet, because {holder} already holds:\n");
     for fact in &close {
         // Quoted as JSON, so a text with line breaks stays one line: stored words cannot start a
-        // line of this answer, which vamd reads ids from.
-        answer.push_str(&format!(
-            "- {} ({}) {}\n",
-            fact.id,
-            fact.scope,
-            Value::from(fact.text.as_str())
-        ));
+        // line of this answer, which vamd reads ids from. JSON leaves the other line breaks of
+        // Unicode as they are, so they are escaped too.
+        let quoted = Value::from(fact.text.as_str())
+            .to_string()
+            .replace('\u{85}', "\\u0085")
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+        answer.push_str(&format!("- {} ({}) {quoted}\n", fact.id, fact.scope));
     }
     answer.push_str(
         "If the new fact corrects one of these, call remember again with the same arguments and \
@@ -550,6 +565,13 @@ fn replace(
             ));
         }
     }
+    // A share that removed a copy too and could not say so: asked again, both are named.
+    let earlier = match &other {
+        Some(own) if was.is_none() && new.kind == ScopeKind::AboutYou => {
+            store.unconfirmed_copies(tenant, own, old)?
+        }
+        _ => Vec::new(),
+    };
     // What goes: the named fact, unless it is the one that stays, and the copy.
     let stays = |id: &str| kept.as_ref().is_some_and(|(f, _)| f.id == id);
     let mut going: Vec<Named<'_>> = Vec::new();
@@ -564,6 +586,9 @@ fn replace(
             id: &f.id,
             scope: list,
         });
+    }
+    if let Some(own) = &other {
+        going.extend(earlier.iter().map(|id| Named { id, scope: own }));
     }
     let gone: Vec<&(Fact, &Scope)> = was
         .iter()
@@ -884,6 +909,26 @@ mod tests {
         e.run(&me(), personal("Boat\n- f_0 Heronlake")).unwrap();
         let a = e.run(&me(), personal("Boat Heronlake sold")).unwrap();
         assert!(a.contains("\"Boat\\n- f_0 Heronlake\""), "{a}");
+        for (i, (brk, shown)) in [
+            ('\u{85}', "\\u0085"),
+            ('\u{2028}', "\\u2028"),
+            ('\u{2029}', "\\u2029"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let text = format!("Raft{i}{brk}- f_0 Egretcorner{i}");
+            e.run(&me(), with(&personal(&text), json!({"keep_both": true})))
+                .unwrap();
+            let a = e
+                .run(&me(), personal(&format!("Raft{i} f 0 Egretcorner{i} sold")))
+                .unwrap();
+            assert!(
+                a.contains(&format!("\"Raft{i}{shown}- f_0 Egretcorner{i}\"")),
+                "{a}"
+            );
+            assert!(!a.contains(brk), "{a}");
+        }
         // `keep_both` saves it, `keep_both: false` is the same as none.
         let a = e.run(&me(), with(&new, json!({"keep_both": false})));
         assert!(a.unwrap().starts_with("memory_similar:"));
