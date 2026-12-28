@@ -11,6 +11,7 @@ mod data;
 mod look;
 mod menu;
 mod pieces;
+mod pop_ups;
 mod print;
 mod render;
 mod rows;

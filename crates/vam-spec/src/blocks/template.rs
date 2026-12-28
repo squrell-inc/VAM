@@ -38,7 +38,9 @@ templates! {
     BANNER => "banner", BANNER_TITLE => "banner_title", COUNT => "count",
     PAGE_NAV => "page_nav", NAV => "nav", NAV_ITEM => "nav_item", NAV_LETTER => "nav_letter",
     NAV_MORE => "nav_more", NAV_REST => "nav_rest", SCREEN => "screen",
-    SCREEN_TITLE => "screen_title",
+    SCREEN_TITLE => "screen_title", NONE => "none", ROW_IS => "row_is", OPENER => "opener",
+    DIALOG => "dialog", DIALOG_BOX => "dialog_box", DETAIL_BOX => "detail_box", MENU => "menu",
+    FILTER => "filter", FILTER_CHOICES => "filter_choices", FILTER_CHOICE => "filter_choice",
 }
 
 /// Escapes text for HTML text and double-quoted attribute values.

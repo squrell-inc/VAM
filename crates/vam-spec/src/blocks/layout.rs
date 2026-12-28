@@ -35,7 +35,7 @@ pub fn warnings(program: &Program) -> Vec<String> {
     let form = reader.form.map(|at| {
         format!(
             "The Form at page.blocks:{}:{} stands before the Table or List that people come for: \
-             put that first and the form beside it, with {SIDE_COLUMN}.",
+             put that first and the form beside it, with {SIDE_COLUMN}, or in a Dialog.",
             at.line, at.col
         )
     });
@@ -58,10 +58,12 @@ impl<'a> Reader<'a> {
         match &expr.kind {
             ExprKind::List(items) => items.iter().for_each(|item| self.walk(item)),
             ExprKind::Comp(call) if self.is_closed(call) => {}
+            // A pop-up is as narrow as it is, and nothing of it stands in the page (AL-R351).
+            ExprKind::Comp(call) if matches!(call.name.as_str(), "Dialog" | "Detail" | "Menu") => {}
             ExprKind::Comp(call) => {
                 if matches!(
                     call.name.as_str(),
-                    "Page" | "Screen" | "Tab" | "Section" | "Card" | "Column"
+                    "Page" | "Screen" | "Tab" | "Section" | "Card" | "Column" | "Filter"
                 ) {
                     self.look_at(expr, call);
                 }
@@ -95,7 +97,7 @@ impl<'a> Reader<'a> {
             .map(|child| match &self.behind(child).kind {
                 ExprKind::Comp(call) if self.is_closed(call) => 0,
                 ExprKind::Comp(call) => match call.name.as_str() {
-                    "Column" => self.boxes(call),
+                    "Column" | "Filter" => self.boxes(call),
                     "Section" | "Card" | "Table" | "List" | "Form" | "BarChart" | "LineChart"
                     | "PieChart" => 1,
                     // Its parts stand side by side, or only one of them shows.
@@ -115,7 +117,7 @@ impl<'a> Reader<'a> {
                 ExprKind::Comp(call) if self.is_closed(call) => {}
                 ExprKind::Comp(call) => match call.name.as_str() {
                     "Form" | "Table" | "List" => found.push(child),
-                    "Section" | "Card" | "Column" => self.forms_and_lists(call, found),
+                    "Section" | "Card" | "Column" | "Filter" => self.forms_and_lists(call, found),
                     _ => {}
                 },
                 _ => {}
@@ -124,7 +126,7 @@ impl<'a> Reader<'a> {
     }
 
     fn children(&self, call: &'a Call) -> &'a [Expr] {
-        // `Page`, `Section`, `Screen` and `Tab` have their name first.
+        // `Page`, `Section`, `Screen` and `Tab` have their name first, and `Filter` its field.
         let place = usize::from(!matches!(call.name.as_str(), "Column" | "Card"));
         let children = call.pos.get(place).or_else(|| named(call, "children"));
         match children.map(|list| &self.behind(list).kind) {
@@ -267,11 +269,29 @@ root = Page("T", [Nav(screens: [Screen("A", [t]), other])])
         assert!(said[0].starts_with("The Screen at page.blocks:2:9 has 4 boxes"));
     }
 
+    /// AL-R351: nothing of a pop-up stands in the page.
+    #[test]
+    fn a_form_in_a_dialog_brings_no_warning() {
+        for fine in [
+            "Dialog(\"New\", [f, t]), t",
+            "Dialog(\"New\", [Section(\"S\", [f, t])]), t",
+            "Table(data.rows, [Col(\"A\", item.a)], detail: Detail(item.a, [Section(\"S\", [f])])), t",
+        ] {
+            assert!(!form(fine), "{fine}");
+        }
+        let long = "Dialog(\"New\", [t, t, t, t]), Dialog(\"B\", [Column([t, t, t, t])])";
+        assert_eq!(stack(long), None);
+        assert_eq!(
+            stack(&format!("{long}, Menu([Button(\"Go\", \"add\")]), t, t, t")),
+            None
+        );
+    }
+
     /// AL-R262, the second cause.
     #[test]
     fn a_form_before_its_list_warns() {
         let program = format!("root = Page(\"T\", [f, t])\n{PARTS}");
-        assert_eq!(said(&program), ["The Form at page.blocks:5:5 stands before the Table or List that people come for: put that first and the form beside it, with Grid([Column([...], span: 2), Column([...], span: 1)], cols: 3)."]);
+        assert_eq!(said(&program), ["The Form at page.blocks:5:5 stands before the Table or List that people come for: put that first and the form beside it, with Grid([Column([...], span: 2), Column([...], span: 1)], cols: 3), or in a Dialog."]);
         for warns in [
             "f, l",
             "Text(\"x\"), Section(\"New\", [Text(\"x\"), f]), b, Card([l])",
@@ -298,6 +318,12 @@ root = Page("T", [Nav(screens: [Screen("A", [t]), other])])
         ] {
             assert!(!form(fine), "{fine}");
         }
+        // A Filter is its children.
+        assert!(form("f, Filter(\"a\", [t])") && form("Filter(\"a\", [f, t])"));
+        assert_eq!(
+            stack("Filter(\"a\", [t, t]), t, t").unwrap(),
+            "The Page at page.blocks:1:8 has 4 boxes"
+        );
         // One sentence for each cause, the stack first.
         let both = said(&format!("root = Page(\"T\", [f, t, f, t, l])\n{PARTS}"));
         assert_eq!(both.len(), 2, "{both:?}");

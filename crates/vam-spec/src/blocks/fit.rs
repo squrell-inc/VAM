@@ -172,6 +172,8 @@ impl<'a> Counter<'a> {
                     screens.first().into_iter().for_each(|s| self.walk(s));
                 }
             }
+            // A widget shows no pop-up and no button that opens one (AL-R351).
+            ExprKind::Comp(call) if matches!(call.name.as_str(), "Dialog" | "Detail" | "Menu") => {}
             ExprKind::Comp(call) => {
                 self.count(call);
                 let named = call.named.iter().map(|n| &n.value);
@@ -401,6 +403,20 @@ first = Screen("A", [Stat("Open", 1), List(data.rows, Text("x"))])
         let named = r#"root = Page("T", [Nav(screens: [Screen("A", [Stat("Open", 1)]), Screen("B", [Form("go", [Input("a", "A")])])])])"#;
         assert_eq!(found(named).form_fields, None);
         assert_eq!(found(named).main_numbers, 1);
+    }
+
+    /// AL-R351: a `Filter` is its children, and nothing of a pop-up counts.
+    #[test]
+    fn pop_ups_do_not_count_for_the_size() {
+        let long = r#"Form("add", [Input("a", "A"), Input("b", "B"), Input("c", "C")])"#;
+        let found = found(&format!(
+            r#"root = Page("T", [Dialog("New", [{long}, Stat("A", 1), Table(data.rows, [Col("A", item.a)])]), Menu([Button("Go", "go")]), Filter("a", [Table(data.rows, [Col("A", item.a), Col("B", item.b)], detail: Detail(item.a, [{long}, Stat("B", 1)]))])])"#
+        ));
+        let want = Contents {
+            table_columns: Some(2),
+            ..Contents::default()
+        };
+        assert_eq!(found, want);
     }
 
     #[test]

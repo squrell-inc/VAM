@@ -26,6 +26,7 @@ const SERIES: &[&str] = &["s0", "s1", "s2", "s3", "s4", "s5"];
 const COLS: &[&str] = &["cols-1", "cols-2", "cols-3", "cols-4"];
 const ICON: &[&str] = &["icon"];
 const AXES: &[&str] = &["axis", "axisline", "grid-line"];
+const BOX: &[&str] = &["box-head", "box-title", "box-body"];
 const FIELD: &[&str] = &["field", "label"];
 /// A button, its question ("Are you sure?") and the line for an error.
 const SUBMIT: &[&str] = &[
@@ -114,6 +115,10 @@ pub(super) fn classes(piece: &str) -> Option<Vec<&'static [&'static str]>> {
         "Card" => &[&["card", "card-head", "card-body", "section-title"]],
         "Icon" => &[ICON, &["size-small", "size-large"]],
         "Avatar" => &[&["avatar", "initials", "said"], SERIES],
+        "Dialog" => &[BOX, &["dialog", "opens", "bform", "btn", "quiet"]],
+        "Detail" => &[BOX, &["detail", "opener", "btn", "quiet"]],
+        "Menu" => &[&["menu", "opens", "bform", "btn", "quiet"]],
+        "Filter" => &[&["filter", "filterbar", "pick"], EMPTY],
         "Banner" => &[ICON, &["banner", "banner-title", "banner-text"]],
         _ => return None,
     };

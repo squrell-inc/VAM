@@ -13,7 +13,8 @@ use super::parse::parse_inner;
 use super::style::style_of;
 use super::svg;
 use super::template::{self as t, fill, h, Slot};
-use super::{ask, Checked, TONES};
+use super::{ask, Checked, Kind, TONES};
+use pop_ups::row_is;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use vam_page::{
@@ -22,6 +23,7 @@ use vam_page::{
 };
 
 mod pieces;
+mod pop_ups;
 
 /// The host CSS, emitted as the page CSS.
 pub const HOST_CSS: &str = include_str!("../../../../spec/page/blocks/blocks.css");
@@ -100,6 +102,15 @@ struct R<'a> {
     icons: BTreeMap<&'static str, &'static str>,
     /// A `Table` or `List` was drawn, on this page or this screen of it (AL-R243).
     listed: bool,
+    kind: Kind,
+    /// The boxes that buttons and rows open. They stand at the end of the page, or of the `Filter`
+    /// they are in: hidden parts can't hide them there, and a row's text stays its own (AL-R320).
+    boxes: String,
+    /// The `Filter` around what is being drawn, in an app.
+    filter: Option<pop_ups::Filtering>,
+    /// The items of a `Menu` are being drawn, which are quiet.
+    in_menu: bool,
+    crowded: Vec<CrowdedFilter>,
 }
 
 /// One child of a list of children, as drawn.
@@ -209,6 +220,14 @@ pub struct Drawn {
     /// The most rows each `Table` and `List` shows, when the page was too big with all of them
     /// (AL-R110).
     pub row_limit: Option<usize>,
+    pub crowded: Vec<CrowdedFilter>,
+}
+
+/// A `Filter` whose field has more values than it has choices (AL-R330).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrowdedFilter {
+    pub field: String,
+    pub values: usize,
 }
 
 /// Why one drawing gave no page.
@@ -241,12 +260,13 @@ pub fn draw(
     files: &dyn FileSource,
     print_css: Option<&str>,
 ) -> Result<Drawn, Vec<Issue>> {
-    let once = |limit| draw_once(checked, snapshot, theme, files, print_css, limit);
+    let once = |limit| draw_with(checked, snapshot, theme, files, print_css, limit, false);
     let (first, longest) = match once(None) {
-        Ok(page) => {
+        Ok((page, crowded)) => {
             return Ok(Drawn {
                 page,
                 row_limit: None,
+                crowded,
             })
         }
         Err(Refused::TooBig { issues, longest }) => (issues, longest),
@@ -258,10 +278,11 @@ pub fn draw(
     while low < high {
         let limit = low + (high - low) / 2;
         match once(Some(limit)) {
-            Ok(page) => {
+            Ok((page, crowded)) => {
                 best = Some(Drawn {
                     page,
                     row_limit: Some(limit),
+                    crowded,
                 });
                 low = limit + 1;
             }
@@ -298,7 +319,7 @@ pub fn draw_once(
     print_css: Option<&str>,
     row_limit: Option<usize>,
 ) -> Result<CleanPage, Refused> {
-    draw_with(checked, snapshot, theme, files, print_css, row_limit, false)
+    draw_with(checked, snapshot, theme, files, print_css, row_limit, false).map(|(page, _)| page)
 }
 
 /// The files that a page too big to show uses with all its rows, checked as those of any page. So
@@ -310,7 +331,7 @@ pub fn files_of_all_rows(
     theme: &Theme,
     files: &dyn FileSource,
 ) -> Result<Vec<String>, Refused> {
-    let page = draw_with(checked, snapshot, theme, files, None, None, true)?;
+    let (page, _) = draw_with(checked, snapshot, theme, files, None, None, true)?;
     Ok(page.assets.into_iter().map(|a| a.path).collect())
 }
 
@@ -322,7 +343,7 @@ fn draw_with(
     print_css: Option<&str>,
     row_limit: Option<usize>,
     whole: bool,
-) -> Result<CleanPage, Refused> {
+) -> Result<(CleanPage, Vec<CrowdedFilter>), Refused> {
     let cat = catalog().map_err(|e| {
         Refused::Other(vec![Issue::new(
             Severity::Error,
@@ -361,6 +382,11 @@ fn draw_with(
         longest: 0,
         icons: BTreeMap::new(),
         listed: false,
+        kind: checked.kind,
+        boxes: String::new(),
+        filter: None,
+        in_menu: false,
+        crowded: Vec::new(),
     };
     let Some(root) = r.stmts.get("root").copied() else {
         return Err(Refused::Other(vec![Issue::new(
@@ -400,7 +426,7 @@ fn draw_with(
         ..CleanOptions::default()
     };
     let list: Vec<_> = match clean(ENTRY, &mem, &opts) {
-        Ok(page) => return Ok(page),
+        Ok(page) => return Ok((page, r.crowded)),
         Err(list) => list.into_iter().filter(|i| !i.kind.is_warning()).collect(),
     };
     // The cap on CSS is a `TooLarge` too, and fewer rows don't help there.
@@ -756,6 +782,7 @@ impl<'a> R<'a> {
             .unwrap_or_default();
         let body = joined(&kids);
         let head = self.titled(t::PAGE_TITLE, &title, &a, sc);
+        let boxes = std::mem::take(&mut self.boxes);
         let icons = self.icon_shapes();
         // A menu is the only child, and it stands beside the title in a wide app.
         let has_menu = kids.iter().any(|k| k.name == "Nav");
@@ -766,6 +793,7 @@ impl<'a> R<'a> {
                 ("sub", h(&sub)),
                 ("updated", h(&updated)),
                 ("body", h(&body)),
+                ("boxes", h(&boxes)),
                 ("icons", h(&icons)),
             ],
         );
@@ -811,15 +839,15 @@ impl<'a> R<'a> {
         Some(self.int(Some(&n.value), 1, 1, 4))
     }
 
-    /// Whether a part of a `Row` keeps its own width: a button, a link, a badge, an icon, an
-    /// avatar, or a `Row` that shows only these.
+    /// Whether a part of a `Row` keeps its own width: a button, also one that opens something, a
+    /// link, a badge, an icon, an avatar, or a `Row` that shows only these.
     fn is_fixed(&mut self, e: &'a Expr, sc: Scope<'a>) -> bool {
         let e = self.deref(e);
         let ExprKind::Comp(call) = &e.kind else {
             return false;
         };
         match call.name.as_str() {
-            "Button" | "Ask" | "Link" | "Badge" | "Icon" | "Avatar" => true,
+            "Button" | "Ask" | "Link" | "Badge" | "Icon" | "Avatar" | "Dialog" | "Menu" => true,
             "Row" => {
                 let Some(list) = call.pos.first().or_else(|| {
                     let named = call.named.iter().find(|n| n.name == "children");
@@ -1137,6 +1165,9 @@ impl<'a> R<'a> {
             "Icon" => self.icon_piece(a, sc, &cls),
             "Avatar" => self.avatar(a, sc, &cls),
             "Banner" => self.banner(a, sc, &cls),
+            "Dialog" => self.dialog(a, sc, &cls),
+            "Menu" => self.menu(a, sc, &cls),
+            "Filter" => self.filter(a, sc, &cls),
             _ => String::new(),
         }
     }
@@ -1281,9 +1312,11 @@ impl<'a> R<'a> {
         }
     }
 
-    /// The rows a list of `total` shows: its own `limit`, or less when the page is too big.
+    /// The rows a list of `total` shows: its own `limit`, or less when the page is too big. In a
+    /// `Filter` it is as high as it can be, because a choice finds only rows of the page (AL-R333).
     fn row_limit(&mut self, a: &Args<'a>, total: usize) -> usize {
-        let own = self.int(a.get("limit"), 50, 1, MAX_ROWS as i64) as usize;
+        let usual = if self.filter.is_some() { MAX_ROWS } else { 50 };
+        let own = self.int(a.get("limit"), usual as i64, 1, MAX_ROWS as i64) as usize;
         let limit = own.min(self.row_limit);
         self.longest = self.longest.max(limit.min(total));
         limit
@@ -1322,6 +1355,19 @@ impl<'a> R<'a> {
         )
     }
 
+    /// The last line of a list whose rows are cut.
+    fn more(&self, total: usize, limit: usize) -> String {
+        if total <= limit {
+            return String::new();
+        }
+        let left = total - limit;
+        let text = match self.filter {
+            Some(_) => self.loc.more_unfiltered(left),
+            None => self.loc.more(left),
+        };
+        fill(t::MORE, &[("text", t::t(&text))])
+    }
+
     fn table(&mut self, a: &Args<'a>, sc: Scope<'a>, cls: &str) -> String {
         let first = !std::mem::replace(&mut self.listed, true);
         let rows = self.rows(a.get("rows"), sc).filter(|r| !r.is_empty());
@@ -1329,6 +1375,8 @@ impl<'a> R<'a> {
             return self.empty(a, sc, "Table", cls, first);
         };
         let limit = self.row_limit(a, rows.len());
+        let picked = self.picked_by(rows);
+        let detail = a.get("detail");
         // Columns: (label, value expr, align).
         let mut cols: Vec<(String, Option<&'a Expr>, String)> = Vec::new();
         if let Some(list) = a.get("columns") {
@@ -1374,8 +1422,8 @@ impl<'a> R<'a> {
         for row in rows.iter().take(limit) {
             let rs = Scope { item: Some(row) };
             let mut cells = String::new();
-            for (_, v, al) in &cols {
-                let inner = match v {
+            for (i, (_, v, al)) in cols.iter().enumerate() {
+                let mut inner = match v {
                     Some(v) => {
                         let d = self.deref(v);
                         if matches!(d.kind, ExprKind::Comp(_)) {
@@ -1386,6 +1434,9 @@ impl<'a> R<'a> {
                     }
                     None => String::new(),
                 };
+                if let Some(detail) = detail.filter(|_| i == 0) {
+                    inner = self.opener(detail, rs, &inner);
+                }
                 cells.push_str(&fill(t::TD, &[("align", t::t(al)), ("body", h(&inner))]));
             }
             if !actions.is_empty() {
@@ -1395,7 +1446,8 @@ impl<'a> R<'a> {
                 }
                 cells.push_str(&fill(t::TD_ACTIONS, &[("body", h(&btns))]));
             }
-            body.push_str(&fill(t::TR, &[("cells", h(&cells))]));
+            let is = row_is(picked.as_deref(), row);
+            body.push_str(&fill(t::TR, &[("is", h(&is)), ("cells", h(&cells))]));
         }
         let search = if self.flag(a.get("search"), false, sc) {
             fill(
@@ -1410,14 +1462,7 @@ impl<'a> R<'a> {
         } else {
             ""
         };
-        let more = if rows.len() > limit {
-            fill(
-                t::MORE,
-                &[("text", t::t(&self.loc.more(rows.len() - limit)))],
-            )
-        } else {
-            String::new()
-        };
+        let more = self.more(rows.len(), limit);
         fill(
             t::TABLE,
             &[
@@ -1427,6 +1472,7 @@ impl<'a> R<'a> {
                 ("sort", h(sort)),
                 ("head", h(&head)),
                 ("rows", h(&body)),
+                ("none", h(&self.none(picked.is_some()))),
                 ("more", h(&more)),
             ],
         )
@@ -1439,24 +1485,28 @@ impl<'a> R<'a> {
             return self.empty(a, sc, "List", cls, first);
         };
         let limit = self.row_limit(a, rows.len());
+        let picked = self.picked_by(rows);
+        let detail = a.get("detail");
         let Some(tpl) = a.get("template") else {
             return String::new();
         };
         let mut items = String::new();
         for row in rows.iter().take(limit) {
-            let body = self.node(tpl, Scope { item: Some(row) }, "");
+            let rs = Scope { item: Some(row) };
+            let body = self.node(tpl, rs, "");
             if !body.is_empty() {
-                items.push_str(&fill(t::LIST_ITEM, &[("body", h(&body))]));
+                let opener = detail.map(|detail| self.opener(detail, rs, ""));
+                items.push_str(&fill(
+                    t::LIST_ITEM,
+                    &[
+                        ("is", h(&row_is(picked.as_deref(), row))),
+                        ("body", h(&body)),
+                        ("opener", h(&opener.unwrap_or_default())),
+                    ],
+                ));
             }
         }
-        let more = if rows.len() > limit {
-            fill(
-                t::MORE,
-                &[("text", t::t(&self.loc.more(rows.len() - limit)))],
-            )
-        } else {
-            String::new()
-        };
+        let more = self.more(rows.len(), limit);
         let cols = match self.int(a.get("cols"), 1, 1, 4) {
             1 => String::new(),
             n => format!(" vam-b-lgrid vam-b-cols-{n}"),
@@ -1467,6 +1517,7 @@ impl<'a> R<'a> {
                 ("cls", t::t(cls)),
                 ("cols", t::t(&cols)),
                 ("items", h(&items)),
+                ("none", h(&self.none(picked.is_some()))),
                 ("more", h(&more)),
             ],
         )
@@ -1688,7 +1739,7 @@ impl<'a> R<'a> {
     /// `danger`, which the locked company colour leaves alone (AL-R241); its question is not quiet.
     fn submit(&mut self, a: &Args<'a>, label: &str, sc: Scope<'a>) -> String {
         let sure = self.token(a.get("tone"), &["accent", "neutral", "danger"], "accent");
-        let quiet = self.flag(a.get("quiet"), false, sc);
+        let quiet = self.in_menu || self.flag(a.get("quiet"), false, sc);
         let (tone, cls) = match sure.as_str() {
             "danger" if quiet => ("danger", " vam-b-quiet"),
             _ if quiet => ("neutral", " vam-b-quiet"),
@@ -1758,11 +1809,17 @@ impl<'a> R<'a> {
                 format!(" data-vam-ask=\"{text}\"{}", name.unwrap_or_default())
             };
         let tone = self.token(a.get("tone"), &["accent", "neutral", "danger"], "accent");
+        let (tone, quiet) = match tone.as_str() {
+            "danger" if self.in_menu => ("danger", " vam-b-quiet"),
+            _ if self.in_menu => ("neutral", " vam-b-quiet"),
+            own => (own, ""),
+        };
         fill(
             t::ASK,
             &[
                 ("cls", t::t(cls)),
-                ("tone", t::t(&tone)),
+                ("quiet", t::t(quiet)),
+                ("tone", t::t(tone)),
                 ("ask", h(&words)),
                 ("label", t::t(&label)),
             ],
@@ -1939,42 +1996,11 @@ impl<'a> R<'a> {
                         ],
                     ));
                 }
-                let mut pairs: Vec<(String, String)> = Vec::new();
-                if let Some(o) = a.get("options") {
-                    let o = self.deref(o);
-                    match &o.kind {
-                        ExprKind::List(items) => {
-                            for it in items {
-                                let s = self.text(it, sc);
-                                pairs.push((s.clone(), s));
-                            }
-                        }
-                        ExprKind::Path { root, parts } => {
-                            if let Some(Value::Array(list)) = self.path_val(*root, parts, sc) {
-                                for v in list {
-                                    match v {
-                                        Value::Object(m) => {
-                                            let val = m
-                                                .get("value")
-                                                .map(format::plain)
-                                                .unwrap_or_default();
-                                            let lab = m
-                                                .get("label")
-                                                .map(format::plain)
-                                                .unwrap_or_else(|| val.clone());
-                                            pairs.push((val, lab));
-                                        }
-                                        other => {
-                                            let s = format::plain(other);
-                                            pairs.push((s.clone(), s));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+                let pairs: Vec<(String, String)> = self
+                    .options(&a, sc)
+                    .iter()
+                    .map(|(value, label)| (format::plain(value), format::plain(label)))
+                    .collect();
                 for (v, l) in pairs.iter().take(500) {
                     let sel = if selected.as_deref() == Some(v.as_str()) {
                         " selected"
@@ -1997,6 +2023,36 @@ impl<'a> R<'a> {
                 )
             }
             _ => String::new(),
+        }
+    }
+
+    /// The `options` of a piece, each with its label.
+    fn options(&mut self, a: &Args<'a>, sc: Scope<'a>) -> Vec<(Value, Value)> {
+        let Some(options) = a.get("options") else {
+            return Vec::new();
+        };
+        let options = self.deref(options);
+        let both = |v: &Value| (v.clone(), v.clone());
+        match &options.kind {
+            ExprKind::List(items) => items
+                .iter()
+                .map(|it| both(&Value::String(self.text(it, sc))))
+                .collect(),
+            ExprKind::Path { root, parts } => match self.path_val(*root, parts, sc) {
+                Some(Value::Array(list)) => list
+                    .iter()
+                    .map(|v| match v {
+                        Value::Object(m) => {
+                            let value = m.get("value").cloned().unwrap_or_else(|| "".into());
+                            let label = m.get("label").unwrap_or(&value).clone();
+                            (value, label)
+                        }
+                        other => both(other),
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
         }
     }
 

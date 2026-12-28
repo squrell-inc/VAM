@@ -1,8 +1,8 @@
-# Proves: AL-R260, AL-R263
+# Proves: AL-R260, AL-R263, AL-R360, AL-R361
 id: an-agent-reads-the-guide-for-the-new-pieces
 title: An agent reads the guide for the new pieces and the recipes
 description: >
-  An agent loads the pages skill, which tells it to read pieces.md and recipes.md before it writes an app. It reads both from the folder of the skill. The first has the menu, the icons and an example, the second three pages to start from.
+  An agent loads the pages skill, which tells it to read pieces.md and recipes.md before it writes an app. It reads both from the folder of the skill. The first has the menu, the icons and an example, and the pop-ups, the second four pages to start from.
 tags: [chat, apps]
 needs: process
 given:
@@ -26,6 +26,9 @@ then:
   - expect: { thread: { role: tool, contains: "Nav([Screen(name, [children]; icon, count, actions), ...])" } }
   - expect: { thread: { role: tool, contains: "| 5 to 8 views | `Nav` |" } }
   - expect: { thread: { role: tool, contains: "`layout-dashboard`" } }
+  - expect: { thread: { role: tool, contains: "Dialog(title, [children]; label, icon)" } }
+  - expect: { thread: { role: tool, contains: "Filter(\"status\", [children]; options)" } }
+  - expect: { thread: { role: tool, contains: "work = Filter(\"state\", [table])" } }
 guards:
   - vam:crates/vam-orchestrator/src/pages_skill.rs
   - vam:crates/vam-orchestrator/skills/vam-pages/SKILLS.head.md

@@ -455,8 +455,8 @@ mod tests {
                 pages += 1;
             }
         }
-        // Card, chart, app; to-do; menu; three recipes.
-        assert_eq!(pages, 8);
+        // Card, chart, app; to-do; menu; four recipes.
+        assert_eq!(pages, 9);
     }
 
     /// AL-R263
@@ -465,7 +465,7 @@ mod tests {
         let names: Vec<&str> = (RECIPES_MD.lines())
             .filter_map(|line| line.strip_prefix("## "))
             .collect();
-        assert_eq!(names, ["numbers", "records", "form"]);
+        assert_eq!(names, ["numbers", "records", "form", "work list"]);
         let example: serde_json::Value =
             serde_json::from_str(fence_after(APPS_MD, "`apps/todo/page.json`")).unwrap();
         for name in names {
