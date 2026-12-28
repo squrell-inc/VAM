@@ -344,7 +344,8 @@ pub fn forget_answered(store: &crate::SqliteWorkflowStore, person: &str, answer:
 }
 
 /// ME-R108: the service took the fact out of its answers but could not finish removing its words,
-/// or no answer came back (`None`) and it may have. The saved machines go now: the call that
+/// or no answer came back (`None`) and it may have. A save to About you counts too: without
+/// `replaces` it can move a personal fact (ME-R314). The saved machines go now: the call that
 /// finishes it may never come. Returns how many went.
 pub fn forget_unfinished(
     store: &crate::SqliteWorkflowStore,
@@ -355,7 +356,17 @@ pub fn forget_unfinished(
     let removes = ["forget", "replaces"]
         .iter()
         .any(|name| args.fields.contains_key(*name));
-    if !removes || error.is_some_and(|e| !e.starts_with("memory_unavailable:")) {
+    // Read as the service reads it: a `text`, and the scope trimmed.
+    let null = |v: &prost_types::Value| {
+        matches!(v.kind, None | Some(prost_types::value::Kind::NullValue(_)))
+    };
+    let shares = args.fields.get("text").is_some_and(|v| !null(v))
+        && matches!(
+            args.fields.get("scope").and_then(|v| v.kind.as_ref()),
+            Some(prost_types::value::Kind::StringValue(s))
+                if s.trim() == crate::security::about_you::SCOPE
+        );
+    if !(removes || shares) || error.is_some_and(|e| !e.starts_with("memory_unavailable:")) {
         return 0;
     }
     drop_snapshots(store, person)
@@ -2967,6 +2978,37 @@ mod tests {
             let (store, dirs) = crate::suspend::tests::waiting_runs(root.path());
             assert_eq!(forget_answered(&store, "alice", &answer), 1, "{answer}");
             assert!(!dirs[0].exists() && dirs[1].exists());
+        }
+    }
+
+    #[test]
+    fn an_unfinished_share_drops_the_persons_snapshots() {
+        let args = |scope: &str| {
+            let text = |s: &str| prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue(s.into())),
+            };
+            prost_types::Struct {
+                fields: [
+                    ("text".to_string(), text("Reply in German")),
+                    ("scope".to_string(), text(scope)),
+                ]
+                .into(),
+            }
+        };
+        let unfinished = Some("memory_unavailable: try again");
+        for (scope, error, gone) in [
+            ("about_you", unfinished, true),
+            (" about_you ", None, true),
+            ("about_you", Some("memory_full: no room"), false),
+            ("personal", unfinished, false),
+            ("space", None, false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (store, dirs) = crate::suspend::tests::waiting_runs(root.path());
+            let went = forget_unfinished(&store, "alice", &args(scope), error);
+            assert_eq!(went, usize::from(gone), "{scope} {error:?}");
+            assert_eq!(dirs[0].exists(), !gone);
+            assert!(dirs[1].exists());
         }
     }
 
