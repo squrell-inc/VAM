@@ -22,7 +22,9 @@ use crate::security::permissions_mode_tests::{
     catalog, context, context_of, draft_ver, flag_the_run, lease, mcp_plan, permissions,
     release_ver, setup, AGENT, RUN, SESSION,
 };
-use crate::security::{compose_policy, resolve_session_policy, SessionSecurityContext};
+use crate::security::{
+    compose_policy, resolve_session_policy, SessionSecurityContext, REMEMBER_LOCKED_REASON,
+};
 
 const REMEMBER: &str = "builtin:remember";
 
@@ -1029,4 +1031,147 @@ async fn an_approved_share_covers_no_other_run() {
     let (mut w, _memory) = shared(Allow, &share(), &similar()).await;
     resume_in_a_new_session(&mut w);
     assert_runs(&remember_as(&w, &keep_both(), "call-2"));
+}
+
+#[test]
+fn forgetting_a_shared_fact_after_flagged_text_asks() {
+    for args in [
+        json!({ "forget": FACT }),
+        json!({"forget": FACT, "scope": "about_you"}),
+        json!({ "pin": FACT }),
+        json!({ "unpin": FACT }),
+    ] {
+        // No share card, from a run that read nothing flagged.
+        let w = allowing();
+        assert_runs(&remember(&w, &args));
+        assert_eq!(cards(&w), 0, "{args}");
+
+        // After flagged text, the card of MS-R8.
+        let w = allowing();
+        flag_the_run(&w.store);
+        let response = remember(&w, &args);
+        let id = card(&w, &response);
+        assert_eq!(card_reason(&w, &id), REMEMBER_LOCKED_REASON, "{args}");
+        assert_eq!(share_cards(&w), 0, "{args}");
+        approve(&w, &id);
+        assert_runs(&remember(&w, &args));
+    }
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Log {
+    type Writer = Log;
+    fn make_writer(&'a self) -> Log {
+        self.clone()
+    }
+}
+
+/// The tables with a value that holds `words`.
+fn tables_holding(w: &World, words: &str) -> Vec<String> {
+    let connection = w.store.connection.lock().unwrap();
+    let mut names = connection
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap();
+    let names: Vec<String> = names
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    names
+        .into_iter()
+        .filter(|table| {
+            let mut all = connection
+                .prepare(&format!("SELECT * FROM \"{table}\""))
+                .unwrap();
+            let columns = all.column_count();
+            let mut rows = all.query([]).unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                for column in 0..columns {
+                    let holds = match row.get_ref(column).unwrap() {
+                        rusqlite::types::ValueRef::Text(bytes)
+                        | rusqlite::types::ValueRef::Blob(bytes) => {
+                            String::from_utf8_lossy(bytes).contains(words)
+                        }
+                        _ => false,
+                    };
+                    if holds {
+                        return true;
+                    }
+                }
+            }
+            false
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_share_card_logs_ids_only() {
+    const WORDS: &str = "Quokka-8131";
+    const STORED: &str = "Stored-quokka-2207";
+    let log = Log::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(log.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let fact = with(share(), json!({ "text": WORDS }));
+    let retry = with(fact.clone(), json!({"keep_both": true}));
+    let similar = format!("{}\n- {OTHER} (about_you) \"{STORED}\"", similar());
+
+    let mut w = under(AskRule);
+    let chunks = tempfile::tempdir().unwrap();
+    // Bodies are captured: arguments go into `tool.invoked`, except a share's.
+    w.ctx.configure_pep_telemetry(
+        vam_telemetry::TelemetryCapture::RedactedFull,
+        vam_storage::ChunkStore::new(vam_storage::Drive9Layout::new(chunks.path().join("drive9"))),
+    );
+    let memory = memory(&w);
+    flag_the_run(&w.store);
+    allow_the_share(&w, &fact, "call-1");
+    send(&w, &memory, &fact, "call-1", &similar).await;
+    asks_to_share(&w, &remember_as(&w, &retry, "call-2"));
+
+    let invoked: Vec<String> = w
+        .store
+        .read_outbox_for_run(RUN, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event_type == crate::trajectory::EVENT_TOOL_INVOKED)
+        .map(|e| e.payload)
+        .collect();
+    assert!(!invoked.is_empty());
+    for payload in invoked {
+        assert!(!payload.contains("args_preview"), "{payload}");
+        assert!(!payload.contains("args_cas"), "{payload}");
+    }
+    // The cards hold the words, as any card does, and no event, decision or ledger row does.
+    assert_eq!(tables_holding(&w, WORDS), ["approvals", "hitl_pending"]);
+    // The answer's words are the call's result, which the effect journal keeps to answer the
+    // same call again.
+    assert_eq!(tables_holding(&w, STORED), ["effect_journal"]);
+    let lines = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+    assert!(!lines.contains(WORDS), "{lines}");
+    assert!(!lines.contains(STORED), "{lines}");
+
+    // Control: capture is on, so the arguments of another save are kept.
+    assert_asks(&remember_as(&w, &personal(), "call-3"));
+    assert!(w
+        .store
+        .read_outbox_for_run(RUN, 0)
+        .unwrap()
+        .iter()
+        .any(|e| e.payload.contains("args_preview")));
 }

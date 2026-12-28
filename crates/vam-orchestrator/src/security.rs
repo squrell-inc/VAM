@@ -1479,9 +1479,10 @@ impl SessionSecurityContext {
 
         let redacted_args = crate::pep_capture::redact_json_value(canonical_args_json.clone());
         // `choose_route` arguments carry the model's why line, which vamd never keeps (TR-R11):
-        // not even with body capture on.
+        // not even with body capture on. Nor the words of a fact shared to About you (ME-R316).
         let redacted_for_event = if self.telemetry_capture.persist_bodies()
             && tool_name != vam_spec::triage::CHOOSE_ROUTE_TOOL
+            && !about_you::names_about_you(&catalog_entry, &canonical_args_json)
         {
             Some(redacted_args)
         } else {
