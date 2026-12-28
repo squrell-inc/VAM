@@ -61,14 +61,14 @@ pub struct ProcessMode {
     pub state_root: PathBuf,
     /// Loopback stand-ins for the connectors' provider hosts (empty unless the seam is set).
     pub connector_endpoints: ConnectorEndpoints,
-    /// Canonical https marketplace URL -> `file://` bare repository (empty unless the seam is set).
+    /// Canonical https marketplace URL -> `file://` or loopback bare repository (empty unless the seam is set).
     pub marketplace_urls: std::collections::BTreeMap<String, String>,
     /// Seconds between two rounds of the copies of app data.
     pub copies_every_secs: Option<u64>,
 }
 
 /// Parses the marketplace seam: each key a canonical marketplace URL, each value an absolute
-/// `file://` URL with no host, query or fragment.
+/// `file://` URL with no host, or an `http://127.0.0.1:<port>` URL; no query or fragment.
 pub fn parse_marketplace_urls(
     raw: &str,
 ) -> Result<std::collections::BTreeMap<String, String>, Refusal> {
@@ -88,15 +88,27 @@ pub fn parse_marketplace_urls(
             )));
         }
         let f = url::Url::parse(v).map_err(|_| bad(format!("{v:?}: not a URL")))?;
-        if f.scheme() != "file"
-            || !f.host_str().unwrap_or("").is_empty()
+        let place_ok = match f.scheme() {
+            "file" => f.host_str().unwrap_or("").is_empty(),
+            // The runner's own server, for a repository that asks for an access key.
+            "http" => {
+                f.host_str() == Some("127.0.0.1")
+                    && f.port().is_some()
+                    && f.username().is_empty()
+                    && f.password().is_none()
+            }
+            _ => false,
+        };
+        if !place_ok
             || f.query().is_some()
             || f.fragment().is_some()
             || !f.path().starts_with('/')
             || v.contains("..")
             || v.contains('%')
         {
-            return Err(bad(format!("{v:?}: must be file:///absolute/path")));
+            return Err(bad(format!(
+                "{v:?}: must be file:///absolute/path or http://127.0.0.1:<port>/path"
+            )));
         }
     }
     Ok(map)
@@ -1050,6 +1062,9 @@ mod tests {
                 .map(String::as_str),
             Some("file:///tmp/run/marketplaces/m/bare.git")
         );
+        // A repository that asks for a key is served over loopback http.
+        let http = r#"{"https://github.com/a/b":"http://127.0.0.1:9/m/bare.git"}"#;
+        assert!(Env::ok().set(ENV_MARKETPLACE_URLS, http).go().is_ok());
         // Not set: nothing is mapped.
         assert!(Env::ok().go().unwrap().unwrap().marketplace_urls.is_empty());
         // Without process mode the variable is refused, not ignored.
@@ -1070,6 +1085,9 @@ mod tests {
             r#"{"https://github.com/a/b":"file://host/x/bare.git"}"#,
             r#"{"https://github.com/a/b":"file:///x/../etc/bare.git"}"#,
             r#"{"https://github.com/a/b":"/x/bare.git"}"#,
+            r#"{"https://github.com/a/b":"http://127.0.0.1/x/bare.git"}"#,
+            r#"{"https://github.com/a/b":"http://k:v@127.0.0.1:9/x/bare.git"}"#,
+            r#"{"https://github.com/a/b":"http://example.test:9/x/bare.git"}"#,
         ] {
             assert!(
                 matches!(

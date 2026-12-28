@@ -10,12 +10,16 @@
 //! refused listing (a connector in an Unverified marketplace, a URN under a reserved domain, a
 //! package that fails its check) and 409 for a moved or missing tag or a clash with existing
 //! catalog content.
+//!
+//! A marketplace with a saved access key is private (PM1): `accessKey` on POST and PUT, never in an
+//! answer. A 400 that is about the key begins with `accessKey: `.
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
+use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -146,14 +150,13 @@ async fn install(
         parse(&body, "{ ref? }")?
     };
     let cfg = marketplace::config()?;
-    let _guard = marketplace::lock_marketplace(&id).await;
     let (store, mid, lid, by) = (
         state.store.clone(),
         id.clone(),
         listing.clone(),
         auth.owner_user_id().to_string(),
     );
-    let done = tokio::task::spawn_blocking(move || {
+    let done = marketplace::locked_blocking(&id, move || {
         marketplace::import::install_blocking(
             &store,
             cfg,
@@ -190,13 +193,17 @@ async fn install(
 struct AddRequest {
     url: String,
     publisher_domain: Option<String>,
+    access_key: Option<SecretString>,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct PutRequest {
-    enabled: bool,
+    enabled: Option<bool>,
+    access_key: Option<SecretString>,
 }
+
+const PUT_SHAPE: &str = "{ enabled, accessKey } with at least one of them";
 
 fn parse<T: serde::de::DeserializeOwned>(body: &str, shape: &str) -> Result<T, OrchestratorError> {
     // A fixed message: a serde error can quote the value it rejected.
@@ -226,14 +233,13 @@ async fn list_marketplaces(
         .pdp
         .authorize(&auth, "ListMarketplaces", USERS_ADMIN_SCOPE)?;
     let rows = state.store.marketplaces()?;
-    let git = marketplace::config()
-        .map(|c| c.fetcher.git_bin.is_some())
-        .unwrap_or(false);
+    let fetcher = marketplace::config().ok().map(|c| &c.fetcher);
     Ok(json_http_response(
         StatusCode::OK,
         json!({
             "marketplaces": rows.iter().map(marketplace::marketplace_view).collect::<Vec<_>>(),
-            "gitAvailable": git,
+            "gitAvailable": fetcher.is_some_and(|f| f.git_bin.is_some()),
+            "privateAllowed": fetcher.is_some_and(|f| f.private.allowed),
         })
         .to_string(),
     ))
@@ -260,6 +266,7 @@ async fn add_marketplace(
             &req.url,
             req.publisher_domain.as_deref().unwrap_or(""),
             &by,
+            req.access_key.as_ref().map(|k| k.expose_secret().as_str()),
         )
     })
     .await
@@ -282,16 +289,23 @@ async fn put_marketplace(
         .pdp
         .authorize(&auth, "PutMarketplace", USERS_ADMIN_SCOPE)?;
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
-    known(&id)?;
-    let req: PutRequest = parse(&body, "{ enabled }")?;
-    let _guard = marketplace::lock_marketplace(&id).await;
-    if !state.store.set_marketplace_enabled(&id, req.enabled)? {
-        return Err(OrchestratorError::NotFound(format!("marketplace `{id}`")).into());
+    let req: PutRequest = parse(&body, PUT_SHAPE)?;
+    if req.enabled.is_none() && req.access_key.is_none() {
+        return Err(OrchestratorError::InvalidContract(format!("body must be {PUT_SHAPE}")).into());
     }
-    let row = state
-        .store
-        .marketplace(&id)?
-        .ok_or_else(|| OrchestratorError::NotFound(format!("marketplace `{id}`")))?;
+    known(&id)?;
+    let cfg = marketplace::config()?;
+    let (store, mid, by) = (
+        state.store.clone(),
+        id.clone(),
+        auth.owner_user_id().to_string(),
+    );
+    let row = marketplace::locked_blocking(&id, move || {
+        let key = req.access_key.as_ref().map(|k| k.expose_secret().as_str());
+        marketplace::put_blocking(&store, cfg, &mid, req.enabled, key, &by)
+    })
+    .await
+    .map_err(blocking_failed)??;
     Ok(json_http_response(
         StatusCode::OK,
         json!({ "marketplace": marketplace::marketplace_view(&row) }).to_string(),
@@ -311,11 +325,16 @@ async fn delete_marketplace(
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     known(&id)?;
     let cfg = marketplace::config()?;
-    let _guard = marketplace::lock_marketplace(&id).await;
-    let (store, mid) = (state.store.clone(), id.clone());
-    tokio::task::spawn_blocking(move || marketplace::delete_blocking(&store, cfg, &mid))
-        .await
-        .map_err(blocking_failed)??;
+    let (store, mid, by) = (
+        state.store.clone(),
+        id.clone(),
+        auth.owner_user_id().to_string(),
+    );
+    marketplace::locked_blocking(&id, move || {
+        marketplace::delete_blocking(&store, cfg, &mid, &by)
+    })
+    .await
+    .map_err(blocking_failed)??;
     Ok(json_http_response(
         StatusCode::OK,
         json!({ "id": id, "removed": true }).to_string(),
@@ -335,12 +354,12 @@ async fn refresh_marketplace(
     let _idempotency = require_idempotency_key(&headers).map_err(ApiError::from)?;
     known(&id)?;
     let cfg = marketplace::config()?;
-    let _guard = marketplace::lock_marketplace(&id).await;
     let (store, mid) = (state.store.clone(), id.clone());
-    let done =
-        tokio::task::spawn_blocking(move || marketplace::refresh_blocking(&store, cfg, &mid))
-            .await
-            .map_err(blocking_failed)??;
+    let done = marketplace::locked_blocking(&id, move || {
+        marketplace::refresh_blocking(&store, cfg, &mid)
+    })
+    .await
+    .map_err(blocking_failed)??;
     if let Some(why) = done.refused {
         return Err(ApiError {
             denials: Vec::new(),

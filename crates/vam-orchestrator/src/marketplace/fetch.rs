@@ -6,7 +6,8 @@
 //!
 //! - the environment is cleared; `HOME` is an empty directory of vamd's own (no `.netrc`,
 //!   no credential files); `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`,
-//!   `GIT_TERMINAL_PROMPT=0`; nothing is passed through from vamd's environment;
+//!   `GIT_TERMINAL_PROMPT=0`; nothing is passed through from vamd's environment; the access key of a
+//!   private marketplace is added there, for a read of github.com only ([`super::private`]);
 //! - every call carries `core.hooksPath=/dev/null`, `protocol.allow=never` with
 //!   `protocol.https.allow=always`, `http.followRedirects=false`, `fetch.fsckObjects=true`, no
 //!   submodule recursion, and (for https) `http.proxy` set to the guard proxy, which dials public
@@ -19,8 +20,9 @@
 //! - each call has a wall-clock timeout, an output cap, and (for a fetch) a cap on how far the
 //!   cache may grow; a call that exceeds one is killed together with its child processes.
 //!
-//! The `file://` transport exists only in test builds and in a `process-guest` vamd, where the
-//! runner's repositories are mapped to the https URL the node is told about.
+//! The `file://` and loopback `http://` transports exist only in test builds and in a
+//! `process-guest` vamd, where the runner's repositories are mapped to the https URL the node is
+//! told about.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -33,6 +35,7 @@ use std::time::{Duration, Instant};
 use vam_spec::marketplace::check_git_ref;
 use vam_spec::package::MAX_PACKAGE_FILE_BYTES;
 
+use super::private::{Login, PrivateRepos};
 use super::url::{check_host_public_system, MarketplaceUrl, UrlError};
 
 /// Where a repository is read from.
@@ -43,6 +46,10 @@ pub enum Remote {
     /// A local bare repository standing in for an https URL (tests and process-guest nodes).
     #[cfg(any(test, feature = "process-guest"))]
     File { url: String },
+    /// A repository served over loopback `http`, standing in for a private https one (tests and
+    /// process-guest nodes).
+    #[cfg(any(test, feature = "process-guest"))]
+    Loopback { url: String, host: String },
 }
 
 impl Remote {
@@ -51,11 +58,15 @@ impl Remote {
     pub fn for_url(u: &MarketplaceUrl) -> Remote {
         #[cfg(test)]
         if let Some(file) = TEST_SEAM.with(|m| m.borrow().get(&u.canonical).cloned()) {
-            return Remote::File { url: file };
+            return Remote::stand_in(file, u);
+        }
+        #[cfg(test)]
+        if let Some(file) = TEST_SEAM_ALL.lock().unwrap().get(&u.canonical).cloned() {
+            return Remote::stand_in(file, u);
         }
         #[cfg(feature = "process-guest")]
         if let Some(file) = crate::process_mode::map_marketplace_url(&u.canonical) {
-            return Remote::File { url: file };
+            return Remote::stand_in(file, u);
         }
         Remote::Https {
             url: u.canonical.clone(),
@@ -63,11 +74,62 @@ impl Remote {
         }
     }
 
+    #[cfg(any(test, feature = "process-guest"))]
+    fn stand_in(url: String, u: &MarketplaceUrl) -> Remote {
+        if url.starts_with("http://") {
+            Remote::Loopback {
+                url,
+                host: u.host.clone(),
+            }
+        } else {
+            Remote::File { url }
+        }
+    }
+
     fn url(&self) -> &str {
         match self {
             Remote::Https { url, .. } => url,
             #[cfg(any(test, feature = "process-guest"))]
-            Remote::File { url } => url,
+            Remote::File { url } | Remote::Loopback { url, .. } => url,
+        }
+    }
+
+    /// The host of the marketplace's own address, also when another place stands in for it.
+    fn host(&self) -> Option<&str> {
+        match self {
+            Remote::Https { host, .. } => Some(host),
+            #[cfg(any(test, feature = "process-guest"))]
+            Remote::Loopback { host, .. } => Some(host),
+            #[cfg(any(test, feature = "process-guest"))]
+            Remote::File { .. } => None,
+        }
+    }
+
+    /// Where a login header for this remote may go: scheme, host and port.
+    fn origin(&self) -> String {
+        let rest = self.url().split_once("://").map_or("", |(_, r)| r);
+        let authority = rest.split('/').next().unwrap_or_default();
+        match self {
+            Remote::Https { .. } => format!("https://{authority}"),
+            #[cfg(any(test, feature = "process-guest"))]
+            _ => format!("http://{authority}"),
+        }
+    }
+}
+
+/// One repository to read, and how to log in to it.
+#[derive(Clone, Copy)]
+pub struct Source<'a> {
+    pub remote: &'a Remote,
+    pub login: Login<'a>,
+}
+
+impl<'a> From<&'a Remote> for Source<'a> {
+    /// A read without a login.
+    fn from(remote: &'a Remote) -> Self {
+        Self {
+            remote,
+            login: Login::Nobody,
         }
     }
 }
@@ -78,6 +140,11 @@ thread_local! {
     pub(crate) static TEST_SEAM: std::cell::RefCell<BTreeMap<String, String>> =
         const { std::cell::RefCell::new(BTreeMap::new()) };
 }
+
+/// The same for work that runs on another thread, as a route's does. Each test uses its own URL.
+#[cfg(test)]
+pub(crate) static TEST_SEAM_ALL: std::sync::Mutex<BTreeMap<String, String>> =
+    std::sync::Mutex::new(BTreeMap::new());
 
 /// Why a read of a marketplace failed. The text is shown to the admin (and kept as `lastError`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -92,6 +159,12 @@ pub enum FetchError {
     TooLarge(String),
     #[error("git failed: {0}")]
     Git(String),
+    /// The host answered 401, 403 or 404 to a read with an access key.
+    #[error("GitHub refused the access key. It may be wrong, expired, or not allowed to read this repo.")]
+    KeyRefused,
+    /// The host answered 401, 403 or 404 to a read without one.
+    #[error("This repo doesn't exist, or it is private.")]
+    Hidden,
     #[error("{0}")]
     Invalid(String),
     #[error("{0}")]
@@ -176,6 +249,9 @@ pub fn tag_ref(tag: &str) -> String {
     format!("refs/vam/t/{hex}")
 }
 
+/// How much of what Git complains about is kept.
+const MAX_STDERR: usize = 16 * 1024;
+
 pub const HEAD_REF: &str = "refs/vam/head";
 
 /// Arguments Git is given in front of every subcommand.
@@ -211,6 +287,8 @@ pub(crate) fn config_args(remote: Option<&Remote>, proxy: Option<&str>) -> Vec<S
         }
         #[cfg(any(test, feature = "process-guest"))]
         Some(Remote::File { .. }) => a.push("protocol.file.allow=always".into()),
+        #[cfg(any(test, feature = "process-guest"))]
+        Some(Remote::Loopback { .. }) => a.push("protocol.http.allow=always".into()),
         None => {}
     }
     a.into_iter().flat_map(|v| ["-c".to_string(), v]).collect()
@@ -231,6 +309,8 @@ pub(crate) fn child_env(
         Some(Remote::Https { .. }) => "https",
         #[cfg(any(test, feature = "process-guest"))]
         Some(Remote::File { .. }) => "file",
+        #[cfg(any(test, feature = "process-guest"))]
+        Some(Remote::Loopback { .. }) => "http",
         None => "none",
     };
     [
@@ -273,7 +353,7 @@ pub(crate) fn dir_size(path: &Path) -> u64 {
 
 struct Call<'a> {
     git_dir: Option<&'a Path>,
-    remote: Option<&'a Remote>,
+    source: Option<Source<'a>>,
     args: Vec<OsString>,
     timeout: Duration,
     what: &'static str,
@@ -299,6 +379,35 @@ pub struct Fetcher {
     /// `<state dir>/marketplaces`.
     pub root: PathBuf,
     pub limits: Limits,
+    /// Whether, and with what, a saved access key is opened.
+    pub private: PrivateRepos,
+    /// Tests: another guard proxy and certificate authority for https.
+    #[cfg(test)]
+    pub(crate) test_net: Option<std::sync::Arc<TestNet>>,
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct TestNet {
+    /// The address of the guard proxy, with a live token.
+    pub proxy_url: String,
+    pub ca_file: PathBuf,
+}
+
+/// Whether Git's messages say that the host itself answered 401, 403 or 404. A 403 of the guard
+/// proxy reads `from proxy after CONNECT` or `CONNECT tunnel failed` and isn't one.
+pub(super) fn host_refused(stderr: &str) -> bool {
+    stderr
+        .lines()
+        .filter(|l| l.starts_with("fatal: ") || l.starts_with("error: "))
+        .any(|l| {
+            l.contains("could not read Username for ")
+                || l.contains("Authentication failed for ")
+                || (l.starts_with("fatal: repository '") && l.trim_end().ends_with("' not found"))
+                || ["401", "403", "404"]
+                    .iter()
+                    .any(|s| l.contains(&format!("The requested URL returned error: {s}")))
+        })
 }
 
 impl Fetcher {
@@ -307,6 +416,9 @@ impl Fetcher {
             git_bin,
             root,
             limits,
+            private: PrivateRepos::default(),
+            #[cfg(test)]
+            test_net: None,
         }
     }
 
@@ -353,7 +465,7 @@ impl Fetcher {
                 .map(|g| Some(g.lease()))
                 .map_err(FetchError::Io),
             #[cfg(any(test, feature = "process-guest"))]
-            Remote::File { .. } => Ok(None),
+            Remote::File { .. } | Remote::Loopback { .. } => Ok(None),
         }
     }
 
@@ -370,15 +482,32 @@ impl Fetcher {
     fn run(&self, call: Call<'_>) -> Result<Vec<u8>, FetchError> {
         let git = self.git_bin.clone().ok_or(FetchError::GitMissing)?;
         let (home, tmp) = (self.home()?, self.tmp()?);
-        let proxy = match call.remote {
+        let remote = call.source.map(|s| s.remote);
+        // The one place that opens a key: for one call to the network, and never for the cache.
+        let key = match call.source {
+            Some(s) => s
+                .login
+                .key(&self.private, s.remote.host(), || self.version())?,
+            None => None,
+        };
+        let proxy = match remote {
             Some(r) => self.proxy_for(r)?,
             None => None,
         };
         let mut cmd = Command::new(&git);
         cmd.current_dir(&home)
             .env_clear()
-            .envs(child_env(&git, &home, &tmp, call.remote))
-            .args(config_args(call.remote, proxy.as_ref().map(|l| l.url())));
+            .envs(child_env(&git, &home, &tmp, remote))
+            .args(config_args(remote, proxy.as_ref().map(|l| l.url())));
+        if let (Some(k), Some(r)) = (&key, remote) {
+            cmd.envs(k.git_env(&r.origin()));
+        }
+        #[cfg(test)]
+        if let (Some(net), Some(Remote::Https { .. })) = (&self.test_net, remote) {
+            cmd.arg("-c").arg(format!("http.proxy={}", net.proxy_url));
+            cmd.arg("-c")
+                .arg(format!("http.sslCAInfo={}", net.ca_file.display()));
+        }
         if let Some(d) = call.git_dir {
             cmd.arg("--git-dir").arg(d);
         }
@@ -430,7 +559,8 @@ impl Fetcher {
             .take()
             .map(|p| Box::new(p) as Box<dyn Read + Send>);
         let out_t = out_pipe.map(|p| read_capped(p, call.max_stdout, Some(overflow.clone())));
-        let err_t = err_pipe.map(|p| read_capped(p, 16 * 1024, None));
+        let err_cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let err_t = err_pipe.map(|p| read_capped(p, MAX_STDERR, Some(err_cut.clone())));
         let started = Instant::now();
         let mut last_size_check = Instant::now();
         let mut verdict: Option<FetchError> = None;
@@ -493,12 +623,44 @@ impl Fetcher {
             return Err(v);
         }
         match status {
-            Some(s) if s.success() => Ok(stdout),
-            _ => Err(FetchError::Git(
-                self.scrub(&String::from_utf8_lossy(&stderr))
-                    .replace(proxy.as_ref().map_or("\u{0}", |l| l.token()), "***"),
-            )),
+            Some(s) if s.success() => Ok(match &key {
+                Some(k) => k
+                    .remove_from(&String::from_utf8_lossy(&stdout), false)
+                    .into_bytes(),
+                None => stdout,
+            }),
+            _ => {
+                let mut text = String::from_utf8_lossy(&stderr).into_owned();
+                // Before anything shortens the text: half a key is a leak too.
+                if let Some(k) = &key {
+                    let cut = err_cut.load(std::sync::atomic::Ordering::SeqCst);
+                    text = k.remove_from(&text, cut);
+                }
+                let over_http = remote.is_some_and(|r| r.host().is_some());
+                Err(match (over_http && host_refused(&text), &key) {
+                    (true, Some(_)) => FetchError::KeyRefused,
+                    (true, None) => FetchError::Hidden,
+                    (false, _) => FetchError::Git(
+                        self.scrub(&text)
+                            .replace(proxy.as_ref().map_or("\u{0}", |l| l.token()), "***"),
+                    ),
+                })
+            }
         }
+    }
+
+    /// What `git --version` prints.
+    fn version(&self) -> Result<String, FetchError> {
+        let out = self.run(Call {
+            git_dir: None,
+            source: None,
+            args: vec!["--version".into()],
+            timeout: self.limits.local,
+            what: "version",
+            max_stdout: 4096,
+            watch: None,
+        })?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
     // ---- reads of a remote -----------------------------------------------------------------
@@ -509,30 +671,31 @@ impl Fetcher {
         match remote {
             Remote::Https { host, .. } => Ok(check_host_public_system(host)?),
             #[cfg(any(test, feature = "process-guest"))]
-            Remote::File { .. } => Ok(()),
+            Remote::File { .. } | Remote::Loopback { .. } => Ok(()),
         }
     }
 
     /// `git ls-remote`: the default branch head and the tags (peeled to commits).
-    pub fn ls_remote(&self, remote: &Remote) -> Result<RemoteRefs, FetchError> {
-        self.ls_remote_at(remote, None)
+    pub fn ls_remote<'a>(&self, from: impl Into<Source<'a>>) -> Result<RemoteRefs, FetchError> {
+        self.ls_remote_at(from, None)
     }
 
     /// [`Fetcher::ls_remote`] with the index read from the head of branch `index_ref` instead of
     /// the default branch (`RemoteRefs::head` is then that branch's head).
-    pub fn ls_remote_at(
+    pub fn ls_remote_at<'a>(
         &self,
-        remote: &Remote,
+        from: impl Into<Source<'a>>,
         index_ref: Option<&str>,
     ) -> Result<RemoteRefs, FetchError> {
+        let from = from.into();
         let head_name = head_ref_name(index_ref)?;
         let out = self.run(Call {
             git_dir: None,
-            remote: Some(remote),
+            source: Some(from),
             args: vec![
                 "ls-remote".into(),
                 "--".into(),
-                remote.url().into(),
+                from.remote.url().into(),
                 head_name.clone().into(),
                 "refs/tags/*".into(),
             ],
@@ -550,14 +713,18 @@ impl Fetcher {
 
     /// `git ls-remote` of the tags only (peeled to commits): no branch is asked for, so none has to
     /// exist.
-    pub fn ls_remote_tags(&self, remote: &Remote) -> Result<BTreeMap<String, String>, FetchError> {
+    pub fn ls_remote_tags<'a>(
+        &self,
+        from: impl Into<Source<'a>>,
+    ) -> Result<BTreeMap<String, String>, FetchError> {
+        let from = from.into();
         let out = self.run(Call {
             git_dir: None,
-            remote: Some(remote),
+            source: Some(from),
             args: vec![
                 "ls-remote".into(),
                 "--".into(),
-                remote.url().into(),
+                from.remote.url().into(),
                 "refs/tags/*".into(),
             ],
             timeout: self.limits.ls_remote,
@@ -579,7 +746,7 @@ impl Fetcher {
         }
         self.run(Call {
             git_dir: None,
-            remote: None,
+            source: None,
             args: vec![
                 "init".into(),
                 "--bare".into(),
@@ -598,34 +765,44 @@ impl Fetcher {
 
     /// Fetches the remote's `HEAD` into `refs/vam/head` and each tag into its own ref, shallow
     /// (depth 1), with no other tags and no submodules. Tags are validated first.
-    pub fn fetch(&self, id: &str, remote: &Remote, tags: &[String]) -> Result<(), FetchError> {
-        self.fetch_at(id, remote, None, tags)
+    pub fn fetch<'a>(
+        &self,
+        id: &str,
+        from: impl Into<Source<'a>>,
+        tags: &[String],
+    ) -> Result<(), FetchError> {
+        self.fetch_at(id, from, None, tags)
     }
 
     /// [`Fetcher::fetch`] with `refs/vam/head` taken from branch `index_ref` instead of `HEAD`.
     /// Only the index is read from the branch; artifacts still come from tags.
-    pub fn fetch_at(
+    pub fn fetch_at<'a>(
         &self,
         id: &str,
-        remote: &Remote,
+        from: impl Into<Source<'a>>,
         index_ref: Option<&str>,
         tags: &[String],
     ) -> Result<(), FetchError> {
         let head_name = head_ref_name(index_ref)?;
-        self.fetch_refs(id, remote, Some(&head_name), tags)
+        self.fetch_refs(id, from.into(), Some(&head_name), tags)
     }
 
     /// Fetches only `tags`, each into its own ref: the index ref is not touched, so a remote whose
     /// `HEAD` does not resolve (or whose index branch is gone) still serves the tags a listing is
     /// pinned to.
-    pub fn fetch_tags(&self, id: &str, remote: &Remote, tags: &[String]) -> Result<(), FetchError> {
-        self.fetch_refs(id, remote, None, tags)
+    pub fn fetch_tags<'a>(
+        &self,
+        id: &str,
+        from: impl Into<Source<'a>>,
+        tags: &[String],
+    ) -> Result<(), FetchError> {
+        self.fetch_refs(id, from.into(), None, tags)
     }
 
     fn fetch_refs(
         &self,
         id: &str,
-        remote: &Remote,
+        from: Source<'_>,
         head_name: Option<&str>,
         tags: &[String],
     ) -> Result<(), FetchError> {
@@ -640,7 +817,7 @@ impl Fetcher {
             "--depth=1".into(),
             "--force".into(),
             "--".into(),
-            remote.url().into(),
+            from.remote.url().into(),
         ];
         if let Some(head_name) = head_name {
             args.push(format!("+{head_name}:{HEAD_REF}").into());
@@ -650,7 +827,7 @@ impl Fetcher {
         }
         self.run(Call {
             git_dir: Some(&dir),
-            remote: Some(remote),
+            source: Some(from),
             args,
             timeout: self.limits.fetch,
             what: "fetch",
@@ -672,7 +849,7 @@ impl Fetcher {
         let dir = self.cache_dir(id)?;
         self.run(Call {
             git_dir: Some(&dir),
-            remote: None,
+            source: None,
             args,
             timeout: self.limits.local,
             what,

@@ -1155,7 +1155,7 @@ const SAME: &str = "\
     delegations denials effect_journal gap_notes hitl_grants hitl_pending host_secrets \
     hsp_broker_approvals hsp_broker_tools image_releases mcp_connections mcp_session_fence_keys \
     models node_connector_client_revisions node_connector_clients node_copies_settings node_enabled_connectors \
-    node_marketplace_installs node_marketplace_tags node_marketplaces node_notify_settings \
+    node_marketplace_installs node_marketplace_keys node_marketplace_tags node_marketplaces node_notify_settings \
     node_operator_settings node_restores node_sharing_settings node_theme node_theme_fonts node_voice \
     notification_deliveries notification_migrations notification_prefs notifications paused_marks \
     playbooks policies receipt_effects_marker requests run_checkpoint_grants run_checkpoints \

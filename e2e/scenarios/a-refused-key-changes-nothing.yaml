@@ -1,0 +1,38 @@
+id: a-refused-key-changes-nothing
+title: A refused key changes nothing
+description: >
+  Adding a private repo is refused for a member, without a key, and with an empty key, a key of the older kind, a repo on another host and a key that GitHub refuses; nothing is added. Once the repo is added, replacing the key is refused for the same reasons and the old key goes on reading. No refused key is left on the node.
+tags: [connectors]
+needs: process
+nodeEnv: { VAMD_PRIVATE_MARKETPLACES: "on" }
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - marketplace-squrell
+  - marketplace-private
+when:
+  - identity-request: { as: member, credential: key, method: post, path: /v1/marketplaces, status: 403, body: { accessKey: 7 } }
+  - marketplace-add: { piece: marketplace-private, as: admin, refused: true, status: 400, contains: '"message":"could not read the marketplace: This repo doesn''t exist, or it is private."' }
+  - marketplace-add: { piece: marketplace-private, key: empty, as: admin, refused: true, status: 400, contains: '"message":"accessKey: must not be empty"' }
+  - marketplace-add: { piece: marketplace-private, key: classic, as: admin, refused: true, status: 400, contains: '"message":"accessKey: must be a fine-grained GitHub key, which starts with github_pat_"' }
+  - marketplace-add: { piece: marketplace-private, key: right, url: "https://gitlab.com/acme-example/vam-agents", as: admin, refused: true, status: 400, contains: '"message":"accessKey: only a repo on github.com can be private"' }
+  - marketplace-add: { piece: marketplace-private, key: wrong, as: admin, refused: true, status: 400, contains: '"message":"accessKey: GitHub refused the access key. It may be wrong, expired, or not allowed to read this repo."' }
+  - expect: { marketplaces: { marketplace: marketplace-private, as: admin, listed: false } }
+  - marketplace-add: { piece: marketplace-private, key: right, as: admin }
+  - expect: { marketplaces: { marketplace: marketplace-private, as: admin, fields: { private: true, accessKeyAddedAt: { present: true } } } }
+  - identity-request: { as: member, credential: key, method: put, path: "/v1/marketplaces/{{marketplace:marketplace-private}}", status: 403, body: { accessKey: 7 } }
+  - marketplace-put: { marketplace: marketplace-private, as: admin, refused: true, status: 400, contains: '"message":"body must be { enabled, accessKey } with at least one of them"' }
+  - marketplace-put: { marketplace: marketplace-private, key: classic, as: admin, refused: true, status: 400, contains: '"message":"accessKey: must be a fine-grained GitHub key, which starts with github_pat_"' }
+  - marketplace-put: { marketplace: marketplace-private, key: wrong, enabled: false, as: admin, refused: true, status: 400, contains: '"message":"accessKey: GitHub refused the access key. It may be wrong, expired, or not allowed to read this repo."' }
+  - marketplace-put: { marketplace: marketplace-squrell, key: wrong, as: admin, refused: true, status: 409, contains: '"message":"The Squrell marketplace can''t have an access key."' }
+then:
+  - marketplace-refresh: { marketplace: marketplace-private, as: admin }
+  - expect: { marketplaces: { marketplace: marketplace-private, as: admin, fields: { private: true, accessKeyAddedAt: { present: true }, enabled: true }, absent: [lastError] } }
+  - marketplace-install: { marketplace: marketplace-private, listing: open-notes, as: admin }
+  - expect: { secret-absent: { secret: marketplace-private, node: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/marketplaces.rs
+  - vam:crates/vam-orchestrator/src/marketplace/mod.rs
+  - vam:crates/vam-orchestrator/src/marketplace/fetch.rs
+  - vam:crates/vam-orchestrator/src/marketplace/store.rs
+status: active
