@@ -1,6 +1,6 @@
 //! Which saved facts a new one may be about (ME-R101 to ME-R103). With the org's embedding model
 //! two texts are compared by meaning, otherwise by the words they share. The facts compared are
-//! those of one scope; the caller picks them.
+//! those of the lists the caller picks: one scope, or both of a person's own.
 
 use std::collections::HashSet;
 
@@ -24,10 +24,12 @@ const COMMON: &[&str] = &[
     "was", "we", "were", "when", "which", "who", "will", "with", "would", "you", "your",
 ];
 
-/// A live fact of the scope, with its vector when the configured model made one.
+/// A live fact of a list, with that list's scope and its vector when the configured model made
+/// one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
     pub id: String,
+    pub scope: String,
     pub text: String,
     pub vector: Option<Vec<f32>>,
 }
@@ -35,11 +37,7 @@ pub struct Candidate {
 /// The candidates similar to `text`, closest first, at most [`MAX_NAMED`]. The two ways to compare
 /// have no common scale, so what was found by meaning comes before what was found by words. `vector` is the text's
 /// own when the model answered. A candidate without a vector is judged by its words.
-pub fn closest(
-    text: &str,
-    vector: Option<&[f32]>,
-    candidates: Vec<Candidate>,
-) -> Vec<(String, String)> {
+pub fn closest(text: &str, vector: Option<&[f32]>, candidates: Vec<Candidate>) -> Vec<Candidate> {
     let words = content_words(text);
     let mut close: Vec<(bool, f32, Candidate)> = candidates
         .into_iter()
@@ -57,7 +55,7 @@ pub fn closest(
             .then_with(|| b.2.id.cmp(&a.2.id))
     });
     close.truncate(MAX_NAMED);
-    close.into_iter().map(|(_, _, c)| (c.id, c.text)).collect()
+    close.into_iter().map(|(_, _, c)| c).collect()
 }
 
 fn content_words(text: &str) -> HashSet<String> {
@@ -100,6 +98,7 @@ mod tests {
     fn fact(id: &str, text: &str, vector: Option<Vec<f32>>) -> Candidate {
         Candidate {
             id: id.into(),
+            scope: "personal".into(),
             text: text.into(),
             vector,
         }
@@ -155,7 +154,7 @@ mod tests {
                 fact("f_neither", "tea", None),
             ],
         );
-        let ids: Vec<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
+        let ids: Vec<&str> = found.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["f_nearest", "f_near", "f_words"]);
     }
 
@@ -173,7 +172,7 @@ mod tests {
             None,
             all.iter().map(|(id, t)| fact(id, t, None)).collect(),
         );
-        let ids: Vec<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
+        let ids: Vec<&str> = found.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["f_3", "f_2", "f_4"]);
     }
 

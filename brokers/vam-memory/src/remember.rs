@@ -16,7 +16,7 @@ use crate::gate::{self, Caller, ScopeKind};
 use crate::rules::Rules;
 use crate::similar;
 use crate::store::{
-    valid_tenant, Asker, Correction, Fact, Idem, NewFact, PinOutcome, Scope, Store, EPISODE,
+    valid_tenant, Asker, Correction, Fact, Idem, Named, NewFact, PinOutcome, Scope, Store, EPISODE,
 };
 
 /// One `remember` Invoke: the host-stamped caller, the model's arguments, the request's run id
@@ -223,7 +223,7 @@ fn run_action(
                 Over::Replace(old) => {
                     replace(store, rules, call, &new, &old, key, embedding, finished)
                 }
-                over => save(store, rules, call, &new, &over, key, embedding),
+                over => save(store, rules, call, &new, &over, key, embedding, finished),
             }
         }
         Action::Forget(id) => by_id(store, rules, call, key, &id, Op::Forget, finished),
@@ -301,6 +301,21 @@ fn check_cap(
     Ok(())
 }
 
+/// The person's other list (ME-R303): the one of `personal` and `about_you` that `kind` does not
+/// name. None for a Space, and while About you is off.
+fn other_list(caller: &Caller, rules: &Rules, kind: ScopeKind) -> Result<Option<Scope>, ToolError> {
+    let other = match kind {
+        ScopeKind::Personal => ScopeKind::AboutYou,
+        ScopeKind::AboutYou => ScopeKind::Personal,
+        ScopeKind::Space => return Ok(None),
+    };
+    if !rules.about_you_on() {
+        return Ok(None);
+    }
+    gate::scope_for(caller, other).map(Some)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn save(
     store: &Store,
     rules: &Rules,
@@ -309,16 +324,40 @@ fn save(
     over: &Over,
     key: Option<&str>,
     embedding: Option<&Embedding<'_>>,
+    finished: bool,
 ) -> Result<String, ToolError> {
     let tenant = call.caller.tenant.as_str();
     let scope = gate::scope_for(call.caller, new.kind)?;
+    let other = other_list(call.caller, rules, new.kind)?;
     let pin = new.pin.unwrap_or(false);
-    store.retire_unused(tenant, &scope)?;
+    for list in [Some(&scope), other.as_ref()].into_iter().flatten() {
+        store.retire_unused(tenant, list)?;
+    }
     gate::refuse_secret(new.text)?;
     rules.check_save(new.text, new.category, new.kind)?;
     if let Some(k) = key {
         if let Some(done) = store.idempotent_result(tenant, &scope.key(), k)? {
             return Ok(done);
+        }
+    }
+    // ME-R304: the words are live in the person's other list, so one copy stays. This comes before
+    // `keep_both` and before anything is compared.
+    if let Some(other) = &other {
+        if let Some(live) = store.find_live_by_text(tenant, other, new.text)? {
+            // A share of a personal fact moves it, as if `replaces` named it.
+            if new.kind == ScopeKind::AboutYou {
+                return replace(store, rules, call, new, &live.id, key, embedding, finished);
+            }
+            let answer = format!("Remembered {} ({}, already saved)", live.id, other.kind());
+            if pin && !live.pinned {
+                check_pinned_cap(store, rules, tenant, other, 0)?;
+                let idem = key.map(|k| Idem {
+                    key: k,
+                    result: &answer,
+                });
+                store.set_pinned_under(tenant, &live.id, true, Some(&scope.key()), idem)?;
+            }
+            return Ok(answer);
         }
     }
     // MB-R9: an exact duplicate answers its own id; `pin: true` pins an unpinned one.
@@ -338,7 +377,8 @@ fn save(
     let mut vector = None;
     if matches!(over, Over::Ask) {
         vector = embedding.and_then(|e| embed::embed_new(store, tenant, &scope, e, new.text));
-        if let Some(answer) = similar_facts(store, tenant, &scope, new, embedding, &vector)? {
+        let lists = (&scope, other.as_ref());
+        if let Some(answer) = similar_facts(store, tenant, lists, new, embedding, &vector)? {
             return Ok(answer);
         }
     }
@@ -363,12 +403,13 @@ fn save(
     Ok(format!("Remembered {} ({})", fact.id, fact.scope))
 }
 
-/// ME-R101 to ME-R103: the answer when the scope holds facts like the new one. A normal answer, not
-/// an error; it names no key, so the next call is a new one.
+/// ME-R101 to ME-R103, ME-R303: the answer when the scope, or for a person's own lists either of
+/// them, holds facts like the new one. A normal answer, not an error; it names no key, so the next
+/// call is a new one.
 fn similar_facts(
     store: &Store,
     tenant: &str,
-    scope: &Scope,
+    (scope, other): (&Scope, Option<&Scope>),
     new: &Saving<'_>,
     embedding: Option<&Embedding<'_>>,
     vector: &Option<Vec<f32>>,
@@ -376,7 +417,7 @@ fn similar_facts(
     let model = embedding
         .map(Embedding::config)
         .map(|c| (c.record_id.as_str(), c.dims));
-    let facts = store.facts_to_compare(tenant, scope, model)?;
+    let facts = store.facts_to_compare(tenant, scope, other, model)?;
     let close = similar::closest(new.text, vector.as_deref(), facts);
     if close.is_empty() {
         return Ok(None);
@@ -386,13 +427,21 @@ fn similar_facts(
         count = close.len(),
         "memory save stopped: similar facts"
     );
-    let mut answer = format!(
-        "memory_similar: not saved yet, because {} memory already holds:\n",
-        scope.kind()
-    );
-    for (id, text) in &close {
-        // Quoted as JSON, so a text with line breaks stays one line.
-        answer.push_str(&format!("- {id} {}\n", Value::from(text.as_str())));
+    // A person's own facts may be in two lists, so each line names its own.
+    let holder = match new.kind {
+        ScopeKind::Space => "space memory",
+        ScopeKind::Personal | ScopeKind::AboutYou => "memory",
+    };
+    let mut answer = format!("memory_similar: not saved yet, because {holder} already holds:\n");
+    for fact in &close {
+        // Quoted as JSON, so a text with line breaks stays one line: stored words cannot start a
+        // line of this answer, which vamd reads ids from.
+        answer.push_str(&format!(
+            "- {} ({}) {}\n",
+            fact.id,
+            fact.scope,
+            Value::from(fact.text.as_str())
+        ));
     }
     answer.push_str(
         "If the new fact corrects one of these, call remember again with the same arguments and \
@@ -401,7 +450,9 @@ fn similar_facts(
     Ok(Some(answer))
 }
 
-/// ME-R104 to ME-R106: save the new fact and make `old` gone, in one step.
+/// ME-R104 to ME-R106 and ME-R305: save the new fact and make `old` gone, in one step. `old` is in
+/// the scope the call names or, for a person's own facts, in their other list: that is how a fact
+/// is shared and how sharing stops.
 #[allow(clippy::too_many_arguments)]
 fn replace(
     store: &Store,
@@ -416,68 +467,144 @@ fn replace(
     let caller = call.caller;
     let tenant = caller.tenant.as_str();
     let scope = gate::scope_for(caller, new.kind)?;
+    let other = other_list(caller, rules, new.kind)?;
+    let lists: Vec<&Scope> = [Some(&scope), other.as_ref()]
+        .into_iter()
+        .flatten()
+        .collect();
     // As a forget: it goes on while words of an earlier removal are on the disk, and says so.
-    finished &= store.retire_unused(tenant, &scope).is_ok();
+    for list in &lists {
+        finished &= store.retire_unused(tenant, list).is_ok();
+    }
     gate::refuse_secret(new.text)?;
     rules.check_save(new.text, new.category, new.kind)?;
     if let Some(k) = key.filter(|_| finished) {
         if let Some(done) = store.idempotent_result(tenant, &scope.key(), k)? {
             // The first call may have ended before it could answer. Now it is said (ME-R108).
-            store.confirm_earlier(tenant, &scope, old, None)?;
+            for list in &lists {
+                store.confirm_earlier(tenant, list, old, None)?;
+            }
             return Ok(done);
         }
     }
-    let was = store.live_in_scope(tenant, &scope, old)?;
-    match &was {
-        Some(f) if f.lobe == EPISODE => {
+    let mut was: Option<(Fact, &Scope)> = None;
+    for list in &lists {
+        if let Some(f) = store.live_in_scope(tenant, list, old)? {
+            was = Some((f, list));
+            break;
+        }
+    }
+    let old_scope = match &was {
+        Some((f, _)) if f.lobe == EPISODE => {
             return Err(ToolError::bad_request(
                 "`replaces` names a message, not a fact: forget it and save the fact",
             ))
         }
-        Some(_) => {}
+        Some((_, list)) => *list,
         None if !finished => return Err(MemoryError::Unfinished.into()),
-        None if store.is_unconfirmed(tenant, &scope, old)? => {}
-        None => return Err(not_replaceable(store, caller, new.kind, old)?),
+        None => {
+            let mut found = None;
+            for list in &lists {
+                if store.is_unconfirmed(tenant, list, old)? {
+                    found = Some(*list);
+                    break;
+                }
+            }
+            match found {
+                Some(list) => list,
+                None => return Err(not_replaceable(store, rules, caller, new.kind, old)?),
+            }
+        }
+    };
+    // The live facts that hold the new text already, in the caller's own lists only.
+    let mut held: Vec<(Fact, &Scope)> = Vec::new();
+    for list in &lists {
+        if let Some(f) = store.find_live_by_text(tenant, list, new.text)? {
+            held.push((f, list));
+        }
     }
+    // Which of them stays. A share ends with one copy in About you (ME-R305). Otherwise a live
+    // fact stays where it is, a shared one first (ME-R106), unless the call names it in its own
+    // scope, which changes nothing.
+    let kept: Option<(Fact, &Scope)> = if new.kind == ScopeKind::AboutYou {
+        held.iter().find(|(_, list)| **list == scope).cloned()
+    } else {
+        let itself = held.iter().find(|(f, list)| f.id == old && **list == scope);
+        let shared = held
+            .iter()
+            .filter(|(f, _)| f.id != old)
+            .max_by_key(|(_, list)| matches!(list, Scope::AboutYou { .. }));
+        itself.or(shared).cloned()
+    };
+    // A share takes the person's own copy of the words along.
+    let copy: Option<(Fact, &Scope)> = held
+        .iter()
+        .find(|(f, list)| new.kind == ScopeKind::AboutYou && f.id != old && **list != scope)
+        .cloned();
+    if let Some((f, list)) = &kept {
+        if f.id == old && copy.is_none() {
+            return Ok(format!(
+                "Remembered {} ({}, already saved)",
+                f.id,
+                list.kind()
+            ));
+        }
+    }
+    // What goes: the named fact, unless it is the one that stays, and the copy.
+    let stays = |id: &str| kept.as_ref().is_some_and(|(f, _)| f.id == id);
+    let mut going: Vec<Named<'_>> = Vec::new();
+    if !stays(old) {
+        going.push(Named {
+            id: old,
+            scope: old_scope,
+        });
+    }
+    if let Some((f, list)) = &copy {
+        going.push(Named {
+            id: &f.id,
+            scope: list,
+        });
+    }
+    let gone: Vec<&(Fact, &Scope)> = was
+        .iter()
+        .filter(|(f, _)| !stays(&f.id))
+        .chain(copy.iter())
+        .collect();
+    let pins_freed = |from: &Scope| {
+        let freed = gone.iter().filter(|(f, l)| f.pinned && **l == *from);
+        freed.count() as u32
+    };
+    // The pin of an earlier copy carries over, unless the call says otherwise.
+    let pin = new.pin.unwrap_or(gone.iter().any(|(f, _)| f.pinned));
     let asker = Asker {
         user: &caller.user,
         run: "",
     };
-    let was_pinned = was.as_ref().is_some_and(|f| f.pinned);
-    let pin = new.pin.unwrap_or(was_pinned);
-    // ME-R106: the new text is there already, so that fact stays. It takes over the pin as a new
-    // one would.
-    if let Some(kept) = store.find_live_by_text(tenant, &scope, new.text)? {
-        if kept.id == old {
-            return Ok(format!(
-                "Remembered {} ({}, already saved)",
-                kept.id,
-                scope.kind()
-            ));
-        }
-        let pin = pin && !kept.pinned;
+    if let Some((live, list)) = &kept {
+        let pin = pin && !live.pinned;
         if pin {
-            check_pinned_cap(store, rules, tenant, &scope, u32::from(was_pinned))?;
+            check_pinned_cap(store, rules, tenant, list, pins_freed(list))?;
         }
         let correction = Correction::Kept {
-            id: &kept.id,
-            scope: &scope,
+            id: &live.id,
+            scope: list,
             pin,
         };
-        return match store.replace(tenant, old, correction, asker, key)? {
+        return match store.replace(tenant, &scope, &going, correction, asker, key)? {
             Some((_, answer)) => Ok(answer),
             None => Err(ToolError::not_found()),
         };
     }
-    if was.is_none() {
-        // An earlier call removed it already, so there is one more fact now.
+    // The cap of a list that grows (ME-R305): no fact of this list goes, because an earlier call
+    // removed the named one, or it is in the other list.
+    if !gone.iter().any(|(_, l)| **l == scope) {
         check_cap(store, rules, tenant, &scope, new.kind)?;
     }
     if pin {
-        check_pinned_cap(store, rules, tenant, &scope, u32::from(was_pinned))?;
+        check_pinned_cap(store, rules, tenant, &scope, pins_freed(&scope))?;
     }
-    let fact = new.fact(call, scope, pin);
-    let done = store.replace(tenant, old, Correction::New(&fact), asker, key)?;
+    let fact = new.fact(call, scope.clone(), pin);
+    let done = store.replace(tenant, &scope, &going, Correction::New(&fact), asker, key)?;
     let Some((id, answer)) = done else {
         return Err(ToolError::not_found());
     };
@@ -488,19 +615,24 @@ fn replace(
 }
 
 /// ME-R105: why `replaces` names nothing that this call can replace. A fact out of the caller's
-/// reach answers like one that never was.
+/// reach answers like one that never was. From a Space, or to one, a fact is never moved.
 fn not_replaceable(
     store: &Store,
+    rules: &Rules,
     caller: &Caller,
     kind: ScopeKind,
     id: &str,
 ) -> Result<ToolError, ToolError> {
     let c = gate::candidates(caller)?;
-    let other = match kind {
-        ScopeKind::Personal | ScopeKind::AboutYou => c.space,
-        ScopeKind::Space => c.personal.filter(|_| caller.app_id.is_empty()),
+    let own = |scope: Option<Scope>| scope.filter(|_| caller.app_id.is_empty());
+    let others = match kind {
+        ScopeKind::Personal | ScopeKind::AboutYou => vec![c.space],
+        ScopeKind::Space => vec![
+            own(c.personal),
+            own(c.about_you).filter(|_| rules.about_you_on()),
+        ],
     };
-    if let Some(other) = other {
+    for other in others.into_iter().flatten() {
         if store.live_in_scope(&caller.tenant, &other, id)?.is_some() {
             return Ok(ToolError::bad_request(&format!(
                 "`replaces` names something in {} memory: a fact is replaced in its own scope",
@@ -739,7 +871,7 @@ mod tests {
         let a = e.run(&me(), new.clone()).unwrap();
         assert!(a.starts_with("memory_similar:"), "{a}");
         assert!(
-            a.contains(&format!("- {old} \"Reports go to Arun\"")),
+            a.contains(&format!("- {old} (personal) \"Reports go to Arun\"")),
             "{a}"
         );
         assert!(
@@ -1982,5 +2114,234 @@ mod tests {
             assert!(a.ends_with(" (personal)"), "{a}");
             e.run(&other, json!({ "forget": id_of(&a) })).unwrap();
         }
+    }
+
+    /// Each line of a `memory_similar:` answer that names a fact, without its `- `.
+    fn named(answer: &str) -> Vec<&str> {
+        answer
+            .lines()
+            .filter_map(|l| l.strip_prefix("- "))
+            .collect()
+    }
+
+    #[test]
+    fn both_lists_are_compared() {
+        let e = env();
+        let own = id_of(&e.run(&me(), personal("Sales reports go to Arun")).unwrap());
+        let shared = id_of(
+            &e.run(&me(), about_you("Lunch with Meera on Monday"))
+                .unwrap(),
+        );
+        // A save to either list finds the fact of the other, and each line names its own list.
+        let a = e
+            .run(&me(), about_you("Sales reports go to Meera"))
+            .unwrap();
+        assert_eq!(
+            named(&a),
+            [format!("{own} (personal) \"Sales reports go to Arun\"")],
+            "{a}"
+        );
+        let a = e
+            .run(&me(), personal("Lunch with Meera on Friday"))
+            .unwrap();
+        assert_eq!(
+            named(&a),
+            [format!(
+                "{shared} (about_you) \"Lunch with Meera on Monday\""
+            )],
+            "{a}"
+        );
+        assert!(a.starts_with("memory_similar: not saved yet, because memory already holds:\n"));
+        // Another agent of the person is compared with About you, not with this one's list.
+        let other = person("u1", "a2", "sp1");
+        let a = e
+            .run(&other, personal("Lunch with Meera on Friday"))
+            .unwrap();
+        assert!(a.starts_with("memory_similar:"), "{a}");
+    }
+
+    #[test]
+    fn three_facts_are_named_in_all() {
+        let e = env();
+        for (i, scope) in ["personal", "about_you", "personal", "about_you", "personal"]
+            .iter()
+            .enumerate()
+        {
+            let args = save_args(&format!("alpha beta gamma {i}x"), "preference", scope);
+            e.run(&me(), with(&args, json!({"keep_both": true})))
+                .unwrap();
+        }
+        let a = e.run(&me(), about_you("alpha beta gamma")).unwrap();
+        assert_eq!(named(&a).len(), 3, "{a}");
+        // Stored words cannot start a line that names a fact.
+        let text = "delta eps\n- f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal) \"x\"";
+        e.run(&me(), personal(text)).unwrap();
+        let a = e.run(&me(), personal("delta eps zeta")).unwrap();
+        assert_eq!(named(&a).len(), 1, "{a}");
+    }
+
+    #[test]
+    fn a_space_save_compares_the_space_only() {
+        let e = env();
+        e.run(&me(), personal("Sales reports go to Arun")).unwrap();
+        e.run(
+            &me(),
+            with(
+                &about_you("Tax reports go to Arun"),
+                json!({"keep_both": true}),
+            ),
+        )
+        .unwrap();
+        let a = e.run(&me(), space("Sales reports go to Arun")).unwrap();
+        assert!(a.ends_with(" (space)"), "{a}");
+        let a = e.run(&me(), space("Sales reports go to Ravi")).unwrap();
+        assert!(a.starts_with("memory_similar: not saved yet, because space memory"));
+        assert_eq!(named(&a).len(), 1, "{a}");
+    }
+
+    #[test]
+    fn another_agents_personal_facts_are_never_compared() {
+        let e = env();
+        e.run(&me(), personal("Sales reports go to Arun")).unwrap();
+        for other in [person("u1", "a2", "sp1"), person("u2", "a1", "sp1")] {
+            for args in [
+                personal("Sales reports go to Meera"),
+                about_you("Sales reports go to Arun"),
+            ] {
+                let a = e.run(&other, args).unwrap();
+                assert!(
+                    a.starts_with("Remembered f_") && !a.contains("replaced"),
+                    "{a}"
+                );
+                e.run(&other, json!({ "forget": id_of(&a) })).unwrap();
+            }
+        }
+        // Nor is another person's About you.
+        e.run(&me(), about_you("Lunch with Meera on Monday"))
+            .unwrap();
+        let a = e
+            .run(
+                &person("u2", "a1", "sp1"),
+                personal("Lunch with Meera on Monday"),
+            )
+            .unwrap();
+        assert!(a.ends_with(" (personal)") && !a.contains("already"), "{a}");
+    }
+
+    fn about_mine() -> Scope {
+        Scope::AboutYou {
+            user_id: "u1".into(),
+            agent_urn: "a1".into(),
+        }
+    }
+
+    /// How many live facts the two lists of `me()` hold: (personal, about you).
+    fn lists(e: &Env) -> (u32, u32) {
+        let n = |s: &Scope| e.store.count_live("acme", s).unwrap().0;
+        (n(&mine()), n(&about_mine()))
+    }
+
+    #[test]
+    fn a_personal_save_of_a_shared_text_adds_nothing() {
+        let e = env();
+        let shared = id_of(&e.run(&me(), about_you("Reply in German")).unwrap());
+        for args in [
+            personal("Reply in German"),
+            with(&personal("Reply in German"), json!({"keep_both": true})),
+        ] {
+            let a = e.run(&person("u1", "a2", "sp1"), args).unwrap();
+            assert_eq!(a, format!("Remembered {shared} (about_you, already saved)"));
+        }
+        assert_eq!(lists(&e), (0, 1));
+    }
+
+    #[test]
+    fn a_personal_save_with_a_pin_pins_the_shared_text() {
+        let e = env();
+        let shared = id_of(&e.run(&me(), about_you("Reply in German")).unwrap());
+        let args = with(&personal("Reply in German"), json!({"pin": true}));
+        let a = e.run_keyed(&me(), args.clone(), "k1").unwrap();
+        assert_eq!(a, format!("Remembered {shared} (about_you, already saved)"));
+        assert!(e.store.get("acme", &shared).unwrap().unwrap().pinned);
+        // The same call again answers the same, and the key is under the scope that it names.
+        assert_eq!(e.run_keyed(&me(), args, "k1").unwrap(), a);
+        let under = |s: &Scope| e.store.idempotent_result("acme", &s.key(), "k1").unwrap();
+        assert!(under(&mine()).is_some() && under(&about_mine()).is_none());
+        // Within the cap of the list the fact is in.
+        let mut full = capped(5, 1);
+        full.rules.max_facts.about_you = 5;
+        full.run(&me(), with(&about_you("alpha one"), json!({"pin": true})))
+            .unwrap();
+        full.run(&me(), about_you("beta two")).unwrap();
+        refused(
+            &full,
+            &me(),
+            with(&personal("beta two"), json!({"pin": true})),
+            "memory_full:",
+        );
+    }
+
+    #[test]
+    fn sharing_the_exact_text_moves_the_fact() {
+        let e = env();
+        let args = with(&personal("Reply in German"), json!({"pin": true}));
+        let own = id_of(&e.run(&me(), args).unwrap());
+        let a = e.run(&me(), about_you("Reply in German")).unwrap();
+        let new = id_of(&a);
+        assert_eq!(
+            a,
+            format!("Remembered {new} (about_you), replaced {own} (personal)")
+        );
+        assert_eq!(lists(&e), (0, 1));
+        assert!(e.store.get("acme", &new).unwrap().unwrap().pinned);
+    }
+
+    #[test]
+    fn a_text_in_both_lists_ends_in_about_you() {
+        let e = env();
+        // Saved on each side by two agents, so both hold it.
+        let shared = id_of(&e.run(&me(), about_you("Reply in German")).unwrap());
+        let own = e
+            .store
+            .save_fact(
+                "acme",
+                &NewFact {
+                    scope: mine(),
+                    text: "Reply in German".into(),
+                    category: "preference".into(),
+                    lobe: "profile".into(),
+                    run_id: None,
+                    thread_id: None,
+                    pin: true,
+                },
+            )
+            .unwrap();
+        let a = e.run(&me(), about_you("Reply in German")).unwrap();
+        assert_eq!(
+            a,
+            format!(
+                "Remembered {shared} (about_you, already saved), replaced {} (personal)",
+                own.id
+            )
+        );
+        assert_eq!(lists(&e), (0, 1));
+        assert!(e.store.get("acme", &shared).unwrap().unwrap().pinned);
+    }
+
+    #[test]
+    fn an_exact_text_comes_before_keep_both() {
+        let e = env();
+        let own = id_of(&e.run(&me(), personal("Reply in German")).unwrap());
+        let both = json!({"keep_both": true});
+        let a = e
+            .run(&me(), with(&about_you("Reply in German"), both.clone()))
+            .unwrap();
+        assert!(a.ends_with(&format!("replaced {own} (personal)")), "{a}");
+        assert_eq!(lists(&e), (0, 1));
+        let a = e
+            .run(&me(), with(&personal("Reply in German"), both))
+            .unwrap();
+        assert!(a.ends_with("(about_you, already saved)"), "{a}");
+        assert_eq!(lists(&e), (0, 1));
     }
 }

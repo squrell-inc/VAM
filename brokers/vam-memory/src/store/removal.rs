@@ -307,6 +307,13 @@ pub(crate) fn owes_work(path: &std::path::Path) -> Result<bool, MemoryError> {
     Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM upkeep)", [], |r| r.get(0))?)
 }
 
+/// A fact that a replace makes gone, with the scope the caller found it in.
+#[derive(Debug, Clone, Copy)]
+pub struct Named<'a> {
+    pub id: &'a str,
+    pub scope: &'a Scope,
+}
+
 /// What takes the place of a fact (ME-R104, ME-R106).
 #[derive(Debug, Clone, Copy)]
 pub enum Correction<'a> {
@@ -433,46 +440,64 @@ impl Store {
         Ok(going.len())
     }
 
-    /// Make `old` gone because `asker` said that `correction` is right, in one transaction with the
-    /// new fact and the key (ME-R104, ME-R106). `old` is a live fact of the same scope, or one that
-    /// an earlier call removed without an answer (ME-R108). Returns the id that stands and the
-    /// answer; `None`, and nothing changes, when `old` is neither.
+    /// Make the `old` facts gone because `asker` said that `correction` is right, in one
+    /// transaction with the new fact and the key (ME-R104, ME-R106, ME-R305). The first is the one
+    /// the call named: a live fact of its scope, or one that an earlier call removed without an
+    /// answer (ME-R108). Any further one is a live copy that goes with it. `call_scope` is the
+    /// scope the call named; the key is stored under it. Returns the id that stands and the
+    /// answer; `None`, and nothing changes, when a fact is not as it is named.
     pub fn replace(
         &self,
         tenant: &str,
-        old: &str,
+        call_scope: &Scope,
+        old: &[Named<'_>],
         correction: Correction<'_>,
         asker: Asker<'_>,
         idem_key: Option<&str>,
     ) -> Result<Option<(String, String)>, MemoryError> {
         let now = self.clock.now();
         let ts = fmt_ts(now);
-        let scope = match correction {
-            Correction::New(new) => &new.scope,
-            Correction::Kept { scope, .. } => scope,
+        let Some(named) = old.first() else {
+            return Ok(None);
         };
         let done = self.with_conn(tenant, |conn| {
             let tx = conn.transaction()?;
-            let going = match going_with(&tx, old, asker, &ts)? {
-                Some(going) => going,
-                None if is_unconfirmed(&tx, scope, old)? => vec![],
-                None => return Ok(None),
-            };
+            let mut going: Vec<Going> = Vec::new();
+            for (i, o) in old.iter().enumerate() {
+                match going_with(&tx, o.id, asker, &ts)? {
+                    // The fact leads the list. It goes only out of the scope it was found in.
+                    Some(with) if with.first().is_some_and(|g| g.scope_key == o.scope.key()) => {
+                        for g in with {
+                            if !going.contains(&g) {
+                                going.push(g);
+                            }
+                        }
+                    }
+                    None if i == 0 && is_unconfirmed(&tx, o.scope, o.id)? => {}
+                    _ => return Ok(None),
+                }
+            }
             remove_in_tx(&tx, &self.writer(tenant, now), &going, "replaced")?;
-            let (id, note) = match correction {
-                Correction::New(new) => (self.add_in_tx(&tx, tenant, new, now)?.0, ""),
-                Correction::Kept { id, pin, .. } => {
+            let (id, kind, note) = match correction {
+                Correction::New(new) => (
+                    self.add_in_tx(&tx, tenant, new, now)?.0,
+                    new.scope.kind(),
+                    "",
+                ),
+                Correction::Kept { id, scope, pin } => {
                     if pin {
                         super::pin_in_tx(&tx, tenant, id, true, &self.next_ulid(now)?, &ts)?;
                     }
-                    (id.to_string(), ", already saved")
+                    (id.to_string(), scope.kind(), ", already saved")
                 }
             };
-            let kind = scope.kind();
-            let answer = format!("Remembered {id} ({kind}{note}), replaced {old} ({kind})");
+            let mut answer = format!("Remembered {id} ({kind}{note})");
+            for o in old {
+                answer.push_str(&format!(", replaced {} ({})", o.id, o.scope.kind()));
+            }
             if let Some(key) = idem_key {
-                let event = removal_event(&tx, old)?;
-                record_idem(&tx, &scope.key(), key, &answer, &event, &ts)?;
+                let event = removal_event(&tx, named.id)?;
+                record_idem(&tx, &call_scope.key(), key, &answer, &event, &ts)?;
             }
             tx.commit()?;
             Ok(Some((going, id, answer)))
@@ -480,11 +505,11 @@ impl Store {
         let Some((mut going, id, answer)) = done else {
             return Ok(None);
         };
-        tracing::info!(tenant, fact_id = %id, replaced = old, "memory event appended: replaced");
-        if going.is_empty() {
+        tracing::info!(tenant, fact_id = %id, replaced = named.id, "memory event appended: replaced");
+        if !going.iter().any(|g| g.fact_id == named.id) {
             going.push(Going {
-                fact_id: old.to_string(),
-                scope_key: scope.key(),
+                fact_id: named.id.to_string(),
+                scope_key: named.scope.key(),
             });
         }
         self.confirm(tenant, &going)?;

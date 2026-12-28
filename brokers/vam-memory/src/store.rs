@@ -23,7 +23,7 @@ mod episode;
 pub use episode::{EPISODE_CAP, SNIPPET_CHARS};
 mod removal;
 pub(crate) use removal::{finish, owes_work, rewrite_all};
-pub use removal::{Asker, Correction};
+pub use removal::{Asker, Correction, Named};
 mod vectors;
 pub use vectors::{PendingText, VectorIndex, VectorRow};
 
@@ -558,6 +558,19 @@ impl Store {
         pinned: bool,
         idem: Option<Idem<'_>>,
     ) -> Result<PinOutcome, MemoryError> {
+        self.set_pinned_under(tenant, fact_id, pinned, None, idem)
+    }
+
+    /// [`Store::set_pinned_keyed`] with the key stored under `under` instead of the fact's scope:
+    /// the scope a call names, when the fact it pins is in the person's other list (ME-R304).
+    pub fn set_pinned_under(
+        &self,
+        tenant: &str,
+        fact_id: &str,
+        pinned: bool,
+        under: Option<&str>,
+        idem: Option<Idem<'_>>,
+    ) -> Result<PinOutcome, MemoryError> {
         let now = self.clock.now();
         let ts = fmt_ts(now);
         let event_id = self.next_ulid(now)?;
@@ -568,7 +581,7 @@ impl Store {
                 return Ok(outcome);
             }
             if let Some(i) = &idem {
-                record_idem(&tx, &key, i.key, i.result, &event_id, &ts)?;
+                record_idem(&tx, under.unwrap_or(&key), i.key, i.result, &event_id, &ts)?;
             }
             tx.commit()?;
             Ok(PinOutcome::Changed)
