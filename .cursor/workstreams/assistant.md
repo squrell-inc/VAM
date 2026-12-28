@@ -711,7 +711,7 @@ offered `remember` schema, not only its name. `crates/vam-runtime/src/memory.rs`
 |---|---|---|---|---|---|---|---|---|---|
 | 0 | scenarios, one piece | none (S1 to S7 red, right reason) | vam | Sonnet low | 60 min | none | `CI: scenarios=S1..S7` (ids above) | [x] | #598 |
 | 1 | ME-3.1 to ME-3.6 | none yet: the tool doesn't list the scope | vam | Sonnet high: the approval gate, where a wrong "yes" shares a fact unasked, and what reaches a prompt. Reviewer Sonnet high | 150 min | 0 | `remember-asks-after-the-run-reads-flagged-text`, `always-allow-and-always-deny-are-remembered`, `a-pinned-fact-is-in-the-next-threads-prompt`, `the-pinned-brief-rides-in-the-second-system-message`, `a-shared-app-brief-holds-only-space-facts`, `app-memory-is-off-by-default-and-read-only-when-on`, `a-stopped-memory-broker-means-no-brief-and-the-run-goes-on` | [x] | #602 |
-| 2 | ME-3.7 to ME-3.12, in that order | S1 to S7 | vam | Sonnet medium: a migration, two crates. Reviewer Sonnet high for `gate.rs` and every SQL with a scope key | 180 min | 1 | S1 to S7, the eight of ME1, and the others with the memory service that the spec names | [ ] | |
+| 2 | ME-3.7 to ME-3.12, in that order | S1 to S7 | vam | Sonnet medium: a migration, two crates. Reviewer Sonnet high for `gate.rs` and every SQL with a scope key | 180 min | 1 | S1 to S7, the eight of ME1, and the others with the memory service that the spec names | [x] | #603 |
 | 3 | ME-3.13, ME-3.14 | none | vam | Sonnet low | 45 min | 2 | S1, `the-assistant-recalls-a-personal-preference-in-a-new-thread` | [ ] | |
 
 **Where a requirement is complete.** Wave 1: R309, and all code and units of R307, R308, R313, R317, which are set to `met` in wave 2 with their scenarios. Wave 2: R300 to R306, R310, R312,
