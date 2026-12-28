@@ -1220,6 +1220,9 @@ mod tests {
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
         let asks = world(&[(MEMORY, PermissionDecision::Ask)]);
+        // Another test may have cached the call site as unwatched: reach it once, then ask anew.
+        assert!(left_out(&asks.store));
+        tracing::callsite::rebuild_interest_cache();
         let unread = attached(PERMITS_ANOTHER);
         sql(&unread, "DELETE FROM policies", []);
         for w in [asks, unread] {
@@ -1227,9 +1230,9 @@ mod tests {
             assert!(left_out(&w.store));
             assert_eq!(w.store.read_outbox_for_run(RUN, 0).unwrap().len(), before);
         }
-        // A cause, never a rule, a policy's name or an error that quotes one. (Another test may
-        // have cached the call site as unwatched, so only the absence is asserted.)
+        // A cause, never a rule, a policy's name or an error that quotes one.
         let lines = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+        assert!(lines.contains("pinned facts"), "{lines}");
         for line in lines.lines().filter(|l| l.contains("pinned facts")) {
             assert!(line.contains(RUN), "{line}");
             assert!(!line.contains("quokka"), "{line}");

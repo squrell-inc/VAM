@@ -1839,8 +1839,9 @@ impl SessionSecurityContext {
                     || share != about_you::Share::No
                 {
                     // Cedar's generic suspend would stamp an "always" choice on the card. The
-                    // `ask_person` gate below (for a share, the share gate) owns this call: it refuses with no card, or
-                    // registers its own card with no "always". Cedar did not deny it with the
+                    // `ask_person` gate below (for a share, the share gate) owns this call: it
+                    // refuses with no card, or registers its own card with no "always". Cedar did
+                    // not deny it with the
                     // person's approval assumed (this branch), so the gate never allows what
                     // Cedar refused.
                     outcome = DecisionOutcome::Allow {

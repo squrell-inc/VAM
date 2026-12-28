@@ -350,8 +350,12 @@ fn ids_named(answer: &str) -> Vec<&str> {
 fn quoted(text: &str) -> String {
     let json = Value::String(text.to_string()).to_string();
     let mut out = String::with_capacity(json.len());
+    let mut previous = ' ';
     for c in json.chars() {
-        if breaks_turns_or_hides(c) {
+        // Scripts and emoji need these, one after a letter or sign. A row of them is hidden text.
+        let row = joins(c) && joins(previous) && !(previous == '\u{fe0f}' && c == '\u{200d}');
+        previous = c;
+        if row || breaks_turns_or_hides(c) {
             let mut units = [0u16; 2];
             for unit in c.encode_utf16(&mut units) {
                 out.push_str(&format!("\\u{unit:04x}"));
@@ -361,6 +365,11 @@ fn quoted(text: &str) -> String {
         }
     }
     out
+}
+
+/// The joiners and the two selectors between a sign's text and emoji form.
+fn joins(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}')
 }
 
 fn breaks_turns_or_hides(c: char) -> bool {
@@ -374,7 +383,10 @@ fn breaks_turns_or_hides(c: char) -> bool {
         | '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
         | '\u{2066}'..='\u{206f}'
         // Characters that take no room on the screen, the tag characters among them.
-        | '\u{200b}' | '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}'
+        | '\u{ad}' | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+        | '\u{180b}'..='\u{180f}' | '\u{200b}' | '\u{2060}'..='\u{2064}' | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0d}' | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}'
+        | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}'
     )
 }
 
@@ -405,7 +417,8 @@ fn message(text: &str, args: &Value, flagged: bool) -> String {
 impl SessionSecurityContext {
     /// A share (ME-R307): the call runs on an unused Allow of a share card for these arguments,
     /// or as the one retry of an allowed share while the run has read no flagged text and no
-    /// `askEveryTime` rule holds (ME-R308). Otherwise it waits for the person on such a card, with no field to edit and no "Always".
+    /// `askEveryTime` rule holds (ME-R308). Otherwise it waits for the person on such a card, with
+    /// no field to edit and no "Always".
     /// A grant or a pass does not say which card gave it, so neither is counted. Runs only on an
     /// allowed outcome, so it never allows what Cedar refused.
     #[allow(clippy::too_many_arguments)]

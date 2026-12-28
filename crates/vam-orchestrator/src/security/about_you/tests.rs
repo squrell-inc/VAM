@@ -421,6 +421,12 @@ fn words_with_line_breaks_stay_in_their_quotes() {
         "\u{2069}",
         "\u{200b}",
         "\u{e0041}",
+        "\u{e0100}",
+        "\u{fe00}",
+        "\u{ad}",
+        "\u{3164}",
+        "\u{200d}\u{200d}",
+        "\u{fe0f}\u{fe0e}\u{fe0f}",
     ];
     let plain = message_of(share()).lines().count();
     for mark in breaking {
@@ -436,9 +442,12 @@ fn words_with_line_breaks_stay_in_their_quotes() {
         assert_eq!(serde_json::from_str::<String>(line).expect("quoted"), text);
     }
     // Words of any script are shown as they are.
-    let message = message_of(with(share(), json!({"text": "Grüße, नमस्ते 👩\u{200d}💻"})));
+    let message = message_of(with(
+        share(),
+        json!({"text": "Grüße, नमस्ते 👩\u{200d}💻 ❤\u{fe0f}\u{200d}🔥"}),
+    ));
     assert!(
-        message.contains("\"Grüße, नमस्ते 👩\u{200d}💻\""),
+        message.contains("\"Grüße, नमस्ते 👩\u{200d}💻 ❤\u{fe0f}\u{200d}🔥\""),
         "{message}"
     );
 }
