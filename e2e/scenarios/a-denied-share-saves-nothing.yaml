@@ -1,0 +1,50 @@
+# Proves: ME-R307
+id: a-denied-share-saves-nothing
+title: A share that the person denies saves nothing
+description: >
+  An agent saves a fact as About you and the person denies the card. The run goes on. Neither that agent nor another agent of the person finds the words, and no file of the memory service holds them.
+tags: [chat, permissions]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers
+  - agent-with-every-tool-and-memory
+when:
+  - chat: { text: "e2e-step:share Please share how I like to be answered", agent: agent-that-remembers }
+  - expect: { approval: pending, tool: remember, fields: { alwaysOffered: false, lockedReason: "a fact for all your agents is confirmed each time", approvalMessage: { contains: "Curlewmarkerdune" } } }
+  - deny: latest
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_", absent: true } }
+  - chat: { text: "e2e-step:own How should you answer?", agent: agent-that-remembers }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "\"facts\":" } }
+  - expect: { thread: { role: tool, contains: "Curlewmarkerdune", absent: true } }
+  - chat: { text: "e2e-step:other How should you answer?", agent: agent-with-every-tool-and-memory }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "\"facts\":" } }
+  - expect: { thread: { role: tool, contains: "Curlewmarkerdune", absent: true } }
+  - broker-files-lack: { broker: vam.memory, text: Curlewmarkerdune }
+guards:
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:brokers/vam-memory/src/remember.rs
+  - vam:brokers/vam-memory/src/store.rs
+mock:
+  - when: { step: share, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Reply in German Curlewmarkerdune", category: preference, scope: about_you }
+  - when: { step: share }
+    reply: { text: Done. }
+  - when: { step: own, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "Reply in German" }, unoffered: true } }
+  - when: { step: own }
+    reply: { text: Looked. }
+  - when: { step: other, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "Reply in German" }, unoffered: true } }
+  - when: { step: other }
+    reply: { text: Looked. }
+status: pending
+expectFail: { step: when.1, class: product }
