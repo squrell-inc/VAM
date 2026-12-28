@@ -1,0 +1,41 @@
+{
+ "format": "blocks/1",
+ "actions": {
+  "add_task": {
+   "input": {
+    "what": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "start_week": {
+   "input": {}
+  },
+  "export": {
+   "input": {}
+  },
+  "skip": {
+   "input": {}
+  },
+  "clear": {
+   "input": {}
+  },
+  "approve": {
+   "input": {
+    "id": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "delete": {
+   "input": {
+    "id": {
+     "type": "string",
+     "required": true
+    }
+   }
+  }
+ }
+}

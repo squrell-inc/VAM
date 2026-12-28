@@ -2,6 +2,7 @@ use super::*;
 use crate::mcp_registry::McpOauthMetadata;
 use crate::pins::NewPin;
 use serde_json::json;
+use vam_spec::widget_size::WidgetSize;
 
 fn store() -> SqliteWorkflowStore {
     SqliteWorkflowStore::in_memory().unwrap()
@@ -11,7 +12,7 @@ fn card_pin(s: &SqliteWorkflowStore, tool: &str, args: Option<&str>) -> PinRow {
     s.insert_pin(&NewPin {
         user_id: "local",
         kind: "tool_card",
-        size: "m",
+        size: WidgetSize::MEDIUM,
         run_id: Some("run-1"),
         call_id: Some("call-1"),
         tool: Some(tool),
@@ -27,7 +28,7 @@ fn page_pin(s: &SqliteWorkflowStore) -> PinRow {
     s.insert_pin(&NewPin {
         user_id: "local",
         kind: "inbox",
-        size: "s",
+        size: WidgetSize::SMALL,
         ..Default::default()
     })
     .unwrap()
@@ -306,7 +307,7 @@ fn the_stored_call_follows_a_page_delete() {
         .insert_pin(&NewPin {
             user_id: "local",
             kind: "page",
-            size: "m",
+            size: WidgetSize::MEDIUM,
             page_id: Some("pg_x"),
             ..Default::default()
         })

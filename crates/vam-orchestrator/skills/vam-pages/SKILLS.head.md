@@ -42,22 +42,46 @@ in your workspace, then publish them with `page_publish`. The app draws the page
 - Writing files in your workspace and publishing a page change nothing outside, so you do not need
   to ask first. Still ask before any other action that changes something.
 
+## Sizes
+
+Every card and app has a `size` on the person's dashboard: columns by rows.
+
+| `size` | Fits |
+|---|---|
+| `1x1` | One number |
+| `2x1` | A chart, or 3 to 4 lines |
+| `2x2` | A longer list, a short form, or a table of up to 3 columns |
+| `4x2` | A table of up to 8 columns, or a small app |
+| `4x3` | A bigger app. It about fills a laptop screen |
+
+- Pick the size from what the person looks at, not from how much data there is.
+- Put the main number and the main button first. A small widget shows only the top.
+- Use `1x1` for one number only. Never put a table, list, chart or form in it.
+- If an app is too big for a dashboard, say so and suggest opening it from the sidebar.
+- Never use a size outside this list.
+
+A `1x1` can be 155 px wide, and on a phone every other size is about 300 px wide. If `warnings` in
+the answer says that the page does not fit, change the size or the page and publish once more. An
+update without `size` keeps the old one, and the person's own choice always stays.
+
 ## Making a card
 
 1. Pick a folder, for example `cards/sales-week/`. Use the same folder to update it later.
 2. Write `cards/<name>/snapshot.json`: one JSON object with every value the card shows, totals
    and counts already worked out (Blocks has no arithmetic). Lists are arrays of flat objects.
 3. Write `cards/<name>/page.blocks` with the Blocks guide below. Read values only as
-   `data.<field>` from the snapshot, and `item.<field>` inside a list.
+   `data.<field>` from the snapshot, and `item.<field>` inside a list. For boxes, icons, people, a
+   message strip or a small line under a number, first read `/mnt/drive9/skills/vam-pages/pieces.md`.
 4. In your next step call `page_publish` with `path: "cards/<name>/page.blocks"`, `kind: "card"`,
-   a short `title`, `size` (`s`, `m` or `l`; `m` for most cards, `l` for a table or chart) and a
-   `refresh` note: where the data came from and how to fetch it again.
+   a short `title`, its `size` (see Sizes) and a `refresh` note: where the data came from and how
+   to fetch it again.
 5. Reply in one line: the card is ready and they can press **Pin** to keep it on their dashboard.
 
 ## Refreshing a pinned card
 
 When a run asks you to refresh a pinned page, you get its title, path and refresh note: fetch the
-data again, rewrite `snapshot.json`, and publish the same path.
+data again, rewrite `snapshot.json`, and publish the same path without
+`size`.
 
 ## Making a document or a deck
 
@@ -70,5 +94,11 @@ next step call `page_publish` with that path, `kind: "document"` or `kind: "deck
 
 An app is one folder with `page.json`, `page.blocks`, a handler and a data folder. Offer it first.
 Once the person says yes, read `/mnt/drive9/skills/vam-pages/apps.md` with `read_file` before you
-write any of it, and follow it.
+write any of it, and follow it. Then, also before you write:
+
+1. Read `/mnt/drive9/skills/vam-pages/recipes.md`, choose the closest of its apps and change it to fit.
+2. Read `/mnt/drive9/skills/vam-pages/pieces.md`: a menu, boxes, icons, people and buttons beside the title.
+
+If `warnings` in the answer says that boxes stand under one another, or that a form stands before a
+list, change the layout and publish once more. If the warning stays, leave it and do not publish again.
 

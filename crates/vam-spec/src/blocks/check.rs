@@ -9,7 +9,7 @@ use super::lex::MAX_STRING_CHARS;
 use super::model::{Call, Expr, ExprKind, PathRoot, Stmt};
 use super::parse::{parse_inner, valid_name};
 use super::schema::{nearest, num_type, stype};
-use super::Kind;
+use super::{ask, Kind};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -17,9 +17,19 @@ use vam_page::{FileSource, ReadError};
 
 pub(crate) const MAX_COLS: usize = 12;
 pub(crate) const MAX_ROW_ACTIONS: usize = 3;
+pub(crate) const MAX_ACTIONS: usize = 3;
 pub(crate) const MAX_FIELDS: usize = 32;
 pub(crate) const MAX_TABS: usize = 8;
+/// The screens of a menu (AL-R210).
+pub(crate) const MAX_SCREENS: usize = 8;
 pub(crate) const MAX_SERIES: usize = 6;
+/// The items of a `Menu` (AL-R311).
+pub(crate) const MAX_MENU_ITEMS: usize = 8;
+/// The choices of a `Filter`, without "All" (AL-R330).
+pub const MAX_CHOICES: usize = 8;
+/// What stands beside a title: a `Dialog` and a `Menu` too (AL-R246).
+const BESIDE_A_TITLE: &[&str] = &["Button", "Link", "Ask", "Dialog", "Menu"];
+const IN_A_ROW_OF_BUTTONS: &[&str] = &["Button", "Ask", "Menu"];
 
 /// The caps of grammar.md section 12 that depend on the page kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,9 +72,11 @@ impl Limits {
 struct Ctx {
     /// The row schema inside a Table, List or chart ({} when unknown).
     item: Option<Rc<Value>>,
-    item_src: String,
     parent: String,
     in_form: bool,
+    /// The box this is in, at any depth: `Dialog` or `Detail`.
+    in_box: Option<&'static str>,
+    in_filter: bool,
 }
 
 impl Ctx {
@@ -96,6 +108,8 @@ pub(crate) struct Checker<'a> {
     stack: Vec<String>,
     html_bytes: usize,
     html_cache: HashMap<(u32, u32), Vec<super::html::HtmlProblem>>,
+    /// The row schema of each `Table` and `List` of the `Filter` being checked.
+    filtered: Option<Vec<Rc<Value>>>,
     aborted: bool,
 }
 
@@ -182,6 +196,7 @@ impl<'a> Checker<'a> {
             stack: Vec::new(),
             html_bytes: 0,
             html_cache: HashMap::new(),
+            filtered: None,
             aborted: false,
         }
     }
@@ -533,12 +548,21 @@ impl<'a> Checker<'a> {
                 let t = self.cat.gaps.clone();
                 self.t_enum(e, &t, path)
             }
+            PropType::Icon => self.t_icon(e, path, ctx),
             PropType::TonMap => self.t_tonemap(e, path),
             PropType::Children => self.t_children(e, path, ctx, &[], self.lim.children, "children"),
             PropType::Cols => self.t_children(e, path, ctx, &["Col"], MAX_COLS, "columns"),
             PropType::Tabs => {
                 self.t_children(e, path, &ctx.parent("Tabs"), &["Tab"], MAX_TABS, "tabs")
             }
+            PropType::Screens => self.t_children(
+                e,
+                path,
+                &ctx.parent("Nav"),
+                &["Screen"],
+                MAX_SCREENS,
+                "screens",
+            ),
             PropType::Fields => {
                 let fc: Vec<&str> = self
                     .cat
@@ -557,10 +581,35 @@ impl<'a> Checker<'a> {
                 e,
                 path,
                 &ctx.parent("TableActions"),
-                &["Button"],
+                IN_A_ROW_OF_BUTTONS,
                 MAX_ROW_ACTIONS,
                 "row actions",
             ),
+            PropType::Actions => self.t_children(
+                e,
+                path,
+                &ctx.parent("Actions"),
+                BESIDE_A_TITLE,
+                MAX_ACTIONS,
+                "actions",
+            ),
+            PropType::MenuItems => self.t_children(
+                e,
+                path,
+                &ctx.parent("Menu"),
+                &["Button", "Link", "Ask"],
+                MAX_MENU_ITEMS,
+                "menu items",
+            ),
+            PropType::Detail => match &e.kind {
+                ExprKind::Comp(c) if c.name == "Detail" => self.check_comp(e, path, ctx),
+                _ => self.wrong(
+                    e,
+                    path,
+                    "a Detail(title, [...])",
+                    "write detail: Detail(item.name, [...])",
+                ),
+            },
             PropType::Template => match &e.kind {
                 ExprKind::Comp(_) => self.check_comp(e, path, ctx),
                 _ => self.wrong(e, path, "one component (the row template)", ""),
@@ -635,10 +684,29 @@ impl<'a> Checker<'a> {
                 path,
                 (e.line, e.col),
                 format!("{} items; limit {cap}", items.len()),
-                "split it into more than one group",
+                match what {
+                    "actions" => "keep the most important ones, and put the others in the page",
+                    "screens" => "put screens that belong together in one, with Tabs",
+                    "menu items" => "keep the rare ones here, and put the others in the page",
+                    _ => "split it into more than one group",
+                },
             );
         }
-        if items.is_empty() && matches!(what, "children" | "columns" | "fields" | "tabs") {
+        if what == "screens" && items.len() < 2 {
+            self.err(
+                Code::WrongType,
+                path,
+                (e.line, e.col),
+                format!("a Nav holds 2 to {cap} screens, found {}", items.len()),
+                "add a Screen, or leave the Nav out and put the parts in the Page",
+            );
+        }
+        if items.is_empty()
+            && matches!(
+                what,
+                "children" | "columns" | "fields" | "tabs" | "actions" | "menu items"
+            )
+        {
             self.err(
                 Code::WrongType,
                 path,
@@ -646,6 +714,9 @@ impl<'a> Checker<'a> {
                 "the list is empty",
                 "add at least one item",
             );
+        }
+        if what == "children" && ctx.parent == "Page" && self.kind == Kind::App {
+            self.nav_alone(items, path);
         }
         for (i, it) in items.iter().enumerate() {
             if self.aborted {
@@ -660,7 +731,11 @@ impl<'a> Checker<'a> {
             } else {
                 (it, p.clone(), Vec::new())
             };
+            // In a row its own refusal is more helpful (AL-R310).
+            let dialog_in_row =
+                ctx.item.is_some() && matches!(&it2.kind, ExprKind::Comp(c) if c.name == "Dialog");
             if !only.is_empty()
+                && !dialog_in_row
                 && !matches!(&it2.kind, ExprKind::Comp(c) if only.contains(&c.name.as_str()))
             {
                 let want = only.join(" or ");
@@ -682,9 +757,30 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Nothing stands beside a `Nav`, and there is only one (AL-R210).
+    fn nav_alone(&mut self, items: &[Expr], path: &str) {
+        let is_nav = |it: &Expr| {
+            let it = self.deref_quiet(it);
+            it.is_some_and(|it| matches!(&it.kind, ExprKind::Comp(c) if c.name == "Nav"))
+        };
+        let Some(nav) = items.iter().position(is_nav) else {
+            return;
+        };
+        let Some((i, beside)) = items.iter().enumerate().find(|(i, _)| *i != nav) else {
+            return;
+        };
+        self.err(
+            Code::NotAllowedHere,
+            &format!("{path}/{i}"),
+            (beside.line, beside.col),
+            "a Nav stands alone in its Page",
+            "put this in a Screen of the Nav",
+        );
+    }
+
     fn t_cell(&mut self, e: &Expr, path: &str, ctx: &Ctx) {
         if let ExprKind::Comp(c) = &e.kind {
-            if !self.cat.cell_components.contains(&c.name) {
+            if c.name != "Dialog" && !self.cat.cell_components.contains(&c.name) {
                 self.err(
                     Code::NotAllowedHere,
                     path,
@@ -893,6 +989,56 @@ impl<'a> Checker<'a> {
             (e.line, e.col),
             format!("\"{v}\" is not one of {}", opts.join(", ")),
             near.map(|n| format!("use \"{n}\"")).unwrap_or_default(),
+        );
+    }
+
+    /// An icon by name, or a value of the data that holds one. What the data holds is never judged:
+    /// a page opens without an icon that doesn't exist (AL-R232).
+    fn t_icon(&mut self, e: &Expr, path: &str, ctx: &Ctx) {
+        let name = match &e.kind {
+            ExprKind::Path { root, parts } => {
+                self.resolve(*root, parts, e, path, ctx);
+                return;
+            }
+            ExprKind::Str(s) if s.contains(['{', '}']) => {
+                self.check_interp(e, s, path, ctx);
+                return;
+            }
+            ExprKind::Str(s) => s,
+            _ => {
+                self.wrong(e, path, "an icon name like \"home\", or a data path", "");
+                return;
+            }
+        };
+        let cat = self.cat;
+        if cat.icons.contains(name) {
+            return;
+        }
+        let low = name.trim().to_lowercase().replace([' ', '_'], "-");
+        let mut near: Vec<String> = cat.icon_hints.get(&low).cloned().into_iter().collect();
+        // A name of several words, like "user-group": what its words mean alone comes next.
+        let words = low.split('-').filter_map(|word| {
+            let own = cat.icons.iter().find(|icon| *icon == word);
+            own.or_else(|| cat.icon_hints.get(word)).cloned()
+        });
+        let close = nearest(&low, cat.icons.iter().map(String::as_str), 3);
+        for close in words.chain(close) {
+            if !near.contains(&close) {
+                near.push(close);
+            }
+        }
+        let fix = if near.is_empty() {
+            format!("icons: {}", cat.icons.join(", "))
+        } else {
+            let near: Vec<String> = near.iter().map(|n| format!("\"{n}\"")).collect();
+            format!("use {}", near.join(" or "))
+        };
+        self.err(
+            Code::BadToken,
+            path,
+            (e.line, e.col),
+            format!("there is no icon \"{name}\""),
+            fix,
         );
     }
 
@@ -1683,7 +1829,11 @@ impl<'a> Checker<'a> {
                     "{name} needs '{}' before the children list",
                     spec.positional[0]
                 ),
-                format!("write {name}(\"Title\", [...]){alt}"),
+                if name == "Filter" {
+                    "write Filter(\"field\", [...])".to_string()
+                } else {
+                    format!("write {name}(\"Title\", [...]){alt}")
+                },
             );
             pos.insert(0, &placeholder);
         }
@@ -1788,16 +1938,27 @@ impl<'a> Checker<'a> {
         }
         let is_rows = matches!(name, "Table" | "List");
         let is_chart = matches!(name, "BarChart" | "LineChart" | "PieChart");
-        let sub = ctx.parent(name);
+        let mut sub = ctx.parent(name);
+        match name {
+            "Dialog" => sub.in_box = Some("Dialog"),
+            "Detail" => sub.in_box = Some("Detail"),
+            "Filter" => sub.in_filter = true,
+            _ => {}
+        }
+        // The lists of an outer Filter wait: one in another is refused, but still looked at.
+        let outer = (name == "Filter").then(|| self.filtered.replace(Vec::new()));
         for (pn, v, _) in &given {
             let Some(ps) = all.iter().find(|p| p.name == *pn) else {
                 continue;
             };
             let p = format!("{path}/{pn}");
-            if is_rows && matches!(pn.as_str(), "columns" | "template" | "actions") {
+            if is_rows && matches!(pn.as_str(), "columns" | "template" | "actions" | "detail") {
                 continue;
             }
             if is_chart && pn != "rows" {
+                continue;
+            }
+            if name == "Stat" && matches!(pn.as_str(), "trend" | "trendBy") {
                 continue;
             }
             if pn == "when" {
@@ -1808,6 +1969,16 @@ impl<'a> Checker<'a> {
         }
         if (is_rows || is_chart) && given.iter().any(|(g, _, _)| g == "rows") {
             self.row_scope(spec, &given, &all, path, ctx);
+        }
+        if let Some(outer) = outer {
+            let lists = std::mem::replace(&mut self.filtered, outer).unwrap_or_default();
+            self.filter(&given, &lists, path, at);
+        }
+        if name == "Stat" {
+            self.trend(&given, path, at, ctx);
+        }
+        if given.iter().any(|(g, _, _)| g == "actions") {
+            self.title_for_actions(name, &given, path, at);
         }
         if is_chart {
             let y = given.iter().find(|(g, _, _)| g == "y").map(|(_, v, _)| *v);
@@ -1834,9 +2005,184 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        if name == "Ask" {
+            self.ask_words(&given, path);
+        }
         if matches!(name, "Form" | "Button") && given.iter().any(|(g, _, _)| g == "action") {
             self.note_action(&given, path);
             self.check_action(name, &given, path, ctx);
+        }
+    }
+
+    /// A `Filter` has at most eight choices, and a list inside with its field (AL-R330, R334).
+    fn filter(
+        &mut self,
+        given: &[(String, &Expr, (u32, u32))],
+        lists: &[Rc<Value>],
+        path: &str,
+        at: (u32, u32),
+    ) {
+        let get = |k: &str| given.iter().find(|(g, _, _)| g == k).map(|(_, v, _)| *v);
+        if let Some(options) = get("options").and_then(|v| self.deref_quiet(v)) {
+            if let ExprKind::List(items) = &options.kind {
+                if items.len() > MAX_CHOICES {
+                    self.err(
+                        Code::TooMany,
+                        &format!("{path}/options"),
+                        (options.line, options.col),
+                        format!("{} options; limit {MAX_CHOICES}", items.len()),
+                        "keep the most used ones: rows with the others stand under All",
+                    );
+                }
+            }
+        }
+        if get("children").is_none() {
+            return;
+        }
+        if lists.is_empty() {
+            self.err(
+                Code::WrongType,
+                path,
+                at,
+                "a Filter needs a Table or a List inside, and has none",
+                "put the Table or List that it filters in its children",
+            );
+            return;
+        }
+        let Some(field) = get("field").and_then(|v| self.deref_quiet(v)) else {
+            return;
+        };
+        let known = |list: &Rc<Value>| {
+            let props = list.get("properties").and_then(Value::as_object);
+            props.is_some_and(|props| !props.is_empty())
+        };
+        let Some(name) = is_str(field) else { return };
+        let has = |list: &Rc<Value>| list["properties"].get(name).is_some();
+        if lists.iter().all(|list| known(list) && !has(list)) {
+            // One list tells it as any unknown field. Several show the fields of them all.
+            let all: serde_json::Map<String, Value> = lists
+                .iter()
+                .filter_map(|list| list["properties"].as_object().cloned())
+                .flatten()
+                .collect();
+            let ctx = Ctx {
+                item: Some(Rc::new(serde_json::json!({ "properties": all }))),
+                ..Ctx::default()
+            };
+            self.t_field(field, &format!("{path}/field"), &ctx, false);
+        }
+    }
+
+    /// The written part of the text and the name of an `Ask` (TD-R51). What the data adds is
+    /// checked when the page is drawn, and the button is switched off then.
+    fn ask_words(&mut self, given: &[(String, &Expr, (u32, u32))], path: &str) {
+        for (prop, max) in [("text", ask::MAX_TEXT), ("name", ask::MAX_NAME)] {
+            let Some((_, v, _)) = given.iter().find(|(g, _, _)| g == prop) else {
+                continue;
+            };
+            let Some(v) = self.deref_quiet(v) else {
+                continue;
+            };
+            let (at, words, filled) = match &v.kind {
+                ExprKind::Str(s) => {
+                    let (words, filled) = ask::written(s);
+                    ((v.line, v.col), words, filled)
+                }
+                ExprKind::Raw(s) => ((v.line, v.col), s.clone(), false),
+                _ => continue,
+            };
+            let fault = match ask::fault(&words, max) {
+                // A value may still fill it.
+                Some(ask::Fault::Empty) if filled => continue,
+                Some(fault) => fault,
+                None => continue,
+            };
+            self.err(
+                Code::BadString,
+                &format!("{path}/{prop}"),
+                at,
+                format!("the {prop} of an Ask {}", fault.text(max)),
+                "write one short line, such as \"start {item.id}\"",
+            );
+        }
+    }
+
+    /// `trend` and `trendBy` of a `Stat`: a list and its number field, both or neither (AL-R240).
+    fn trend(
+        &mut self,
+        given: &[(String, &Expr, (u32, u32))],
+        path: &str,
+        at: (u32, u32),
+        ctx: &Ctx,
+    ) {
+        let get = |k: &str| given.iter().find(|(g, _, _)| g == k).map(|(_, v, _)| *v);
+        let (rows, by) = match (get("trend"), get("trendBy")) {
+            (None, None) => return,
+            (Some(rows), Some(by)) => (rows, by),
+            (rows, _) => {
+                let (has, lacks) = if rows.is_some() {
+                    ("trend", "trendBy")
+                } else {
+                    ("trendBy", "trend")
+                };
+                self.err(
+                    Code::MissingProp,
+                    path,
+                    at,
+                    format!("Stat has '{has}' and needs '{lacks}' too"),
+                    "write trend: data.rows, trendBy: \"field\"",
+                );
+                return;
+            }
+        };
+        let rows_path = format!("{path}/trend");
+        if ctx.item.is_some() {
+            self.err(
+                Code::NestedRows,
+                &rows_path,
+                (rows.line, rows.col),
+                "a trend inside a row is not in blocks/1",
+                "leave trend and trendBy out of the row template",
+            );
+            return;
+        }
+        self.check_expr(rows, &PropType::Source, &rows_path, ctx);
+        let rctx = self.rows_ctx(Some(rows), &rows_path, ctx);
+        self.check_expr(by, &PropType::FieldNum, &format!("{path}/trendBy"), &rctx);
+    }
+
+    /// `actions` stand beside a title that is there and that does not open a folded part
+    /// (AL-R246). A `Page` and a `Section` always have a title.
+    fn title_for_actions(
+        &mut self,
+        name: &str,
+        given: &[(String, &Expr, (u32, u32))],
+        path: &str,
+        at: (u32, u32),
+    ) {
+        let get = |k: &str| given.iter().find(|(g, _, _)| g == k);
+        if name == "Card" && get("title").is_none() {
+            self.err(
+                Code::MissingProp,
+                path,
+                at,
+                "Card has 'actions' and needs a 'title' for them to stand beside",
+                "add title: \"...\"",
+            );
+        }
+        let folds = name == "Section"
+            && get("collapsed")
+                .and_then(|(_, v, _)| self.deref_quiet(v))
+                .is_some_and(|v| matches!(v.kind, ExprKind::Bool(true)));
+        if folds {
+            let loc = get("actions").map_or(at, |(_, _, loc)| *loc);
+            self.err(
+                Code::NotAllowedHere,
+                &format!("{path}/actions"),
+                loc,
+                "a collapsed Section has no actions: its title opens it",
+                "remove collapsed, or put the buttons in its children",
+            );
         }
     }
 
@@ -1860,6 +2206,33 @@ impl<'a> Checker<'a> {
                     at,
                     "Tab is only allowed inside Tabs([...])",
                     "write Tabs([Tab(\"Label\", [...])])",
+                );
+            }
+            Some(Placement::Menu) if self.kind == Kind::Card => {
+                self.err(
+                    Code::NotAllowedHere,
+                    path,
+                    at,
+                    "Nav is only allowed in an app: a card has no menu",
+                    "use Tabs, or publish it as an app",
+                );
+            }
+            Some(Placement::Menu) if ctx.parent != "Page" => {
+                self.err(
+                    Code::NotAllowedHere,
+                    path,
+                    at,
+                    "Nav is only allowed as the only child of Page",
+                    "write root = Page(\"Title\", [Nav([...])]), or use Tabs here",
+                );
+            }
+            Some(Placement::Screens) if ctx.parent != "Nav" => {
+                self.err(
+                    Code::NotAllowedHere,
+                    path,
+                    at,
+                    "Screen is only allowed inside Nav([...])",
+                    "write Nav([Screen(\"Name\", [...]), Screen(\"Name\", [...])])",
                 );
             }
             Some(Placement::Columns) if ctx.parent != "Table.columns" => {
@@ -1899,7 +2272,177 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
+            Some(Placement::App) if self.kind == Kind::Card => {
+                self.err(
+                    Code::NotAllowedHere,
+                    path,
+                    at,
+                    format!("{name} is only allowed in an app: a card opens no chat"),
+                    "remove it, or publish the page as an app",
+                );
+            }
+            Some(Placement::PopUp) if self.kind == Kind::Card => {
+                self.no_pop_up_in_a_card(name, path, at);
+            }
+            Some(Placement::PopUp | Placement::Filter) if ctx.in_box.is_some() => {
+                let outer = ctx.in_box.unwrap_or_default();
+                self.err(
+                    Code::NotAllowedHere,
+                    path,
+                    at,
+                    format!("a {name} cannot be inside a {outer}"),
+                    if name == "Filter" {
+                        "put the Filter around a list in the page"
+                    } else {
+                        "one pop-up opens no other: put its parts here"
+                    },
+                );
+            }
+            Some(Placement::PopUp) if name == "Dialog" && ctx.item.is_some() => {
+                self.err(
+                    Code::NotAllowedHere,
+                    path,
+                    at,
+                    "a Dialog cannot be inside a row",
+                    "give the Table or List detail: Detail(item.name, [Form(...)]), which each row opens",
+                );
+            }
+            Some(Placement::Filter) if ctx.item.is_some() => {
+                self.err(
+                    Code::NotAllowedHere,
+                    path,
+                    at,
+                    "a Filter cannot be inside a row",
+                    "put the Filter around the Table or List",
+                );
+            }
+            Some(Placement::Filter) if ctx.in_filter => {
+                self.err(
+                    Code::NotAllowedHere,
+                    path,
+                    at,
+                    "a Filter cannot be inside a Filter",
+                    "put them beside each other, or use search: true on the Table",
+                );
+            }
+            Some(Placement::Detail) if ctx.parent != "detail" => {
+                self.err(
+                    Code::NotAllowedHere,
+                    path,
+                    at,
+                    "Detail is only allowed as the detail of a Table or a List",
+                    "write Table(data.rows, [...], detail: Detail(item.name, [...]))",
+                );
+            }
             _ => {}
+        }
+    }
+
+    fn no_pop_up_in_a_card(&mut self, what: &str, path: &str, at: (u32, u32)) {
+        self.err(
+            Code::NotAllowedHere,
+            path,
+            at,
+            format!("{what} is only allowed in an app: a card opens nothing"),
+            "put its parts in the page, or publish it as an app",
+        );
+    }
+
+    /// The `detail` of a list: what a row opens (AL-R320, R322).
+    fn detail(
+        &mut self,
+        list: &str,
+        given: &[(String, &Expr, (u32, u32))],
+        detail: (&Expr, (u32, u32)),
+        path: &str,
+        rctx: &Ctx,
+    ) {
+        let (v, at) = detail;
+        let p = format!("{path}/detail");
+        if self.kind == Kind::Card {
+            self.no_pop_up_in_a_card("detail", &p, at);
+            return;
+        }
+        if let Some(outer) = rctx.in_box {
+            self.err(
+                Code::NotAllowedHere,
+                &p,
+                at,
+                format!("a {list} in a {outer} cannot have rows that open"),
+                "remove detail, or put the list in the page",
+            );
+            return;
+        }
+        self.check_expr(v, &PropType::Detail, &p, &rctx.parent("detail"));
+        if list == "Table" {
+            self.no_link_first(given, path);
+        }
+    }
+
+    /// The first cell of a row that opens is a button, so it holds no `Link` (AL-R320).
+    fn no_link_first(&mut self, given: &[(String, &Expr, (u32, u32))], path: &str) {
+        let columns = given.iter().find(|(g, _, _)| g == "columns");
+        let Some(ExprKind::List(columns)) = columns
+            .and_then(|(_, v, _)| self.deref_quiet(v))
+            .map(|e| &e.kind)
+        else {
+            return;
+        };
+        let first = columns.first().and_then(|col| self.deref_quiet(col));
+        let Some(ExprKind::Comp(col)) = first.map(|e| &e.kind) else {
+            return;
+        };
+        let named = col.named.iter().find(|n| n.name == "value");
+        let value = col.pos.get(1).or_else(|| named.map(|n| &n.value));
+        let Some(value) = value.and_then(|v| self.deref_quiet(v)) else {
+            return;
+        };
+        if matches!(&value.kind, ExprKind::Comp(c) if c.name == "Link") {
+            self.err(
+                Code::NotAllowedHere,
+                &format!("{path}/columns/0"),
+                (value.line, value.col),
+                "the first column opens the row, so it cannot hold a Link",
+                "put the Link in the Detail, or in another column",
+            );
+        }
+    }
+
+    /// The scope of a row of `src`: what `item` is in it.
+    fn rows_ctx(&mut self, src: Option<&Expr>, path: &str, ctx: &Ctx) -> Ctx {
+        let src2 = src.and_then(|s| self.deref_quiet(s));
+        let mut item_schema = Value::Object(Default::default());
+        if let Some(s2) = src2 {
+            if let ExprKind::Path {
+                root: PathRoot::Data,
+                parts,
+            } = &s2.kind
+            {
+                let src_name = ptxt(PathRoot::Data, parts);
+                if self.schema.is_some() {
+                    let t = self.resolve(PathRoot::Data, parts, s2, path, ctx);
+                    if let Some(t) = t {
+                        if stype(&t).as_deref() == Some("array") {
+                            item_schema = t.get("items").cloned().unwrap_or(Value::Null);
+                            let empty = item_schema.as_object().is_none_or(|o| o.is_empty());
+                            if empty {
+                                item_schema = Value::Object(Default::default());
+                                self.warn(
+                                    Code::Unchecked,
+                                    path,
+                                    (s2.line, s2.col),
+                                    format!("{src_name} has no item schema (empty list in the sample?); item.* not checked"),
+                                    "",
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ctx {
+            item: Some(Rc::new(item_schema)),
+            ..ctx.clone()
         }
     }
 
@@ -1916,44 +2459,11 @@ impl<'a> Checker<'a> {
             .iter()
             .find(|(g, _, _)| g == "rows")
             .map(|(_, v, _)| *v);
-        let src2 = src.and_then(|s| self.deref_quiet(s));
-        let mut item_schema = Value::Object(Default::default());
-        let mut src_name = "rows".to_string();
-        if let Some(s2) = src2 {
-            if let ExprKind::Path {
-                root: PathRoot::Data,
-                parts,
-            } = &s2.kind
-            {
-                src_name = ptxt(PathRoot::Data, parts);
-                if self.schema.is_some() {
-                    let t = self.resolve(PathRoot::Data, parts, s2, &format!("{path}/rows"), ctx);
-                    if let Some(t) = t {
-                        if stype(&t).as_deref() == Some("array") {
-                            item_schema = t.get("items").cloned().unwrap_or(Value::Null);
-                            let empty = item_schema.as_object().is_none_or(|o| o.is_empty());
-                            if empty {
-                                item_schema = Value::Object(Default::default());
-                                self.warn(
-                                    Code::Unchecked,
-                                    &format!("{path}/rows"),
-                                    (s2.line, s2.col),
-                                    format!("{src_name} has no item schema (empty list in the sample?); item.* not checked"),
-                                    "",
-                                );
-                            }
-                        }
-                    }
-                }
-            }
+        let rctx = self.rows_ctx(src, &format!("{path}/rows"), ctx);
+        if let (Some(lists), "Table" | "List", Some(row)) = (&mut self.filtered, name, &rctx.item) {
+            lists.push(row.clone());
         }
-        let rctx = Ctx {
-            item: Some(Rc::new(item_schema)),
-            item_src: src_name,
-            ..ctx.clone()
-        };
-        let _ = &rctx.item_src;
-        for (pn, v, _) in given {
+        for (pn, v, loc) in given {
             let p = format!("{path}/{pn}");
             match pn.as_str() {
                 "columns" => self.t_children(
@@ -1968,10 +2478,11 @@ impl<'a> Checker<'a> {
                     v,
                     &p,
                     &rctx.parent("TableActions"),
-                    &["Button"],
+                    IN_A_ROW_OF_BUTTONS,
                     MAX_ROW_ACTIONS,
                     "row actions",
                 ),
+                "detail" => self.detail(name, given, (*v, *loc), path, &rctx),
                 "template" => match &v.kind {
                     ExprKind::Ref(_) => {
                         self.check_expr(v, &PropType::Template, &p, &rctx.parent("List"))

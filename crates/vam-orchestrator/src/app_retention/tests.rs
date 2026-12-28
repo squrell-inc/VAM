@@ -1151,7 +1151,7 @@ const SAME: &str = "\
     agent_access agent_access_policy agent_access_replays agent_admins agents api_keys \
     app_create_keys app_limits app_space_creates app_surfaces approvals apps attempts \
     background_jobs catalog_origins change_proposals connector_code_exchanges \
-    connector_connections connector_releases contact_link_failures contacts data_copy_sets data_set_daily_job \
+    connector_connections connector_releases contact_link_failures contacts dashboards data_copy_sets data_set_daily_job \
     delegations denials effect_journal gap_notes hitl_grants hitl_pending host_secrets \
     hsp_broker_approvals hsp_broker_tools image_releases mcp_connections mcp_session_fence_keys \
     models node_connector_client_revisions node_connector_clients node_copies_settings node_enabled_connectors \

@@ -25,8 +25,8 @@ when:
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: styled }, fields: { pages.0.title: Styled, pages.1.title: Plain } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.1.pageId, as: plain } }
 then:
-  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{plain}}", status: 200, contains: "@media print", lacks: "landscape", fields: { version.clean.css: { matches: "(?s)@media print \\{[^}]*vam-b-tablist[^}]*display: none" } } }
-  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{styled}}", status: 200, fields: { version.clean.css: { matches: "(?s)@media print \\{[^}]*vam-b-tablist[^}]*display: none.*@media print \\{\\s*@page \\{[^}]*landscape" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{plain}}", status: 200, contains: "@media print", lacks: "landscape", fields: { version.clean.css: { matches: "(?s)@media print\\{[^}]*vam-b-tablist[^}]*display:none" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{styled}}", status: 200, fields: { version.clean.css: { matches: "(?s)@media print\\{[^}]*vam-b-tablist[^}]*display:none.*@media print\\{@page\\{[^}]*landscape" } } }
 guards:
   - vam:crates/vam-orchestrator/src/page_publish.rs
   - vam:crates/vam-orchestrator/src/app_manifest.rs

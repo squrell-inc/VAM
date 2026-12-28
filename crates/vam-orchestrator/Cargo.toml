@@ -52,7 +52,7 @@ regex = "1.10"
 reqwest = { workspace = true, features = ["blocking", "json"] }
 url = "2.5.8"
 tower = "0.5"
-tower-http = { version = "0.6", features = ["trace"] }
+tower-http = { version = "0.6", features = ["trace", "compression-gzip"] }
 vam-core = { path = "../vam-core" }
 vam-inference = { path = "../vam-inference" }
 vam-network = { path = "../vam-network" }

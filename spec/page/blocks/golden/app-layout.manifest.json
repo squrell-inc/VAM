@@ -1,0 +1,22 @@
+{
+ "format": "blocks/1",
+ "actions": {
+  "take_next": {
+   "input": {}
+  },
+  "remind": {
+   "input": {}
+  },
+  "close_done": {
+   "input": {}
+  },
+  "take": {
+   "input": {
+    "id": {
+     "type": "string",
+     "required": true
+    }
+   }
+  }
+ }
+}

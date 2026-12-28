@@ -1,0 +1,55 @@
+# Proves: AH-R306
+id: an-update-without-a-size-keeps-it
+title: An update without a size keeps the size the page has
+description: >
+  A run publishes a card with size 4x2 and then again without a size. The second answer still says 4x2, and a new pin starts at 4 by 2.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-that-publishes-pages
+when:
+  - chat: "e2e-step:write-snapshot Write the data"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-card Write the card", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish the card", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-plain Publish it again", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread-records: { kind: message, role: tool, min: 2, fields: { message.role: tool } } }
+  - expect: { event: outbox.card, fields: { data.source: page, data.version: 2, data.size: l } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=card", status: 200, fields: { pages.0.currentVersion: 2, pages.0.size: l }, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pins", status: 201, body: { kind: page, pageId: "{{pg}}" }, fields: { cols: 4, rows: 2 }, remember: { field: pinId, as: pin } }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pins/{{pin}}", status: 204 }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/pages.rs
+mock:
+  - when: { step: write-snapshot, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: cards/tickets/snapshot.json
+          content: |
+            { "open": 7 }
+  - when: { step: write-card, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: cards/tickets/page.blocks
+          content: |
+            root = Page("Open tickets", [Stat("Open", data.open)])
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: cards/tickets/page.blocks, kind: card, title: Tickets, size: 4x2 } } }
+  - when: { step: publish-plain, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: cards/tickets/page.blocks, kind: card, title: Tickets } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

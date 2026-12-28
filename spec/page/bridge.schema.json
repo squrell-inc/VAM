@@ -2,18 +2,20 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://vam.dev/spec/page/bridge.schema.json",
   "title": "VAM page bridge v1",
-  "description": "Every message between the app and the page frame (design 4.4). `x-direction` is frame-to-app or app-to-frame; `x-rate` is the most messages per second the receiver accepts (`once` means one per load). New app-to-frame messages may be added within v1; the frame ignores a message it does not know.",
+  "description": "Every message between the app and the page frame (design 4.4). `x-direction` is frame-to-app or app-to-frame; `x-rate` is the most messages per second the receiver accepts (`once` means one per load). New app-to-frame messages may be added within v1; the frame ignores a message it does not know. The app brings its own copy of the runtime, so a new frame-to-app message may be added too (`ask`).",
   "oneOf": [
     { "$ref": "#/$defs/ready" },
     { "$ref": "#/$defs/size" },
     { "$ref": "#/$defs/scroll" },
     { "$ref": "#/$defs/open" },
     { "$ref": "#/$defs/action" },
+    { "$ref": "#/$defs/ask" },
     { "$ref": "#/$defs/init" },
     { "$ref": "#/$defs/print" },
     { "$ref": "#/$defs/result" },
     { "$ref": "#/$defs/slide" },
-    { "$ref": "#/$defs/render" }
+    { "$ref": "#/$defs/render" },
+    { "$ref": "#/$defs/look" }
   ],
   "$defs": {
     "name": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]{0,63}$" },
@@ -53,7 +55,8 @@
         "vam": { "const": "bridge" },
         "v": { "const": 1 },
         "type": { "const": "scroll" },
-        "y": { "type": "integer", "minimum": 0, "description": "px from the frame top" }
+        "y": { "type": "integer", "minimum": 0, "description": "px from the frame top" },
+        "screen": { "type": ["string", "null"], "description": "Name of the shown screen, null when the page has none any more. Without it the app keeps the screen it knew" }
       }
     },
     "open": {
@@ -96,6 +99,20 @@
             "scrollY": { "type": "integer", "minimum": 0 }
           }
         }
+      }
+    },
+    "ask": {
+      "x-direction": "frame-to-app",
+      "x-rate": 1,
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vam", "v", "type", "text"],
+      "properties": {
+        "vam": { "const": "bridge" },
+        "v": { "const": 1 },
+        "type": { "const": "ask" },
+        "text": { "type": "string", "maxLength": 200, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u180e\\u200b\\u200e\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff\\ufff9-\\ufffb\\udb40]+$", "description": "What the app puts in the box of a new chat; the person sends it" },
+        "name": { "type": "string", "maxLength": 100, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u061c\\u180e\\u200b\\u200e\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff\\ufff9-\\ufffb\\udb40]+$", "description": "The name of that chat, never part of the message" }
       }
     },
     "init": {
@@ -175,6 +192,22 @@
         "body": { "type": "string", "maxLength": 1048576, "description": "The new clean body HTML, at most 1 MiB of UTF-8 (the frame checks the byte length)." },
         "clickId": { "type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", "description": "The press this render answers; frees it as an ok result does." },
         "message": { "type": "string", "maxLength": 1024, "description": "Shown in the new body's message box of the pressed form, else the page's first one." }
+      }
+    },
+    "look": {
+      "x-direction": "app-to-frame",
+      "x-rate": 5,
+      "description": "The person's light or dark, contrast and spacing changed: the frame marks its document and changes nothing else (AL-R611). Only for a page drawn from Blocks. The frame ignores a bad one.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vam", "v", "type", "mode", "contrast", "spacing"],
+      "properties": {
+        "vam": { "const": "bridge" },
+        "v": { "const": 1 },
+        "type": { "const": "look" },
+        "mode": { "enum": ["light", "dark"] },
+        "contrast": { "enum": ["normal", "high"] },
+        "spacing": { "enum": ["normal", "compact"] }
       }
     }
   }

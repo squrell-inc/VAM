@@ -1699,6 +1699,9 @@ export interface paths {
          *     `?dataVersion=n`, owner only, draws an app with an older version of its data (see
          *     `GET /v1/pages/{id}/data`) and adds `data`. Nothing is started, stored or changed.
          *
+         *     With `Accept-Encoding: gzip` a body of 1 KB or more comes packed (`Content-Encoding: gzip`,
+         *     `Vary: Accept-Encoding`). Without it the bytes are as before.
+         *
          */
         get: {
             parameters: {
@@ -2579,7 +2582,8 @@ export interface paths {
          *     is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) or a refusal over unusable data (`app_data_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time in a Space, up to 4 wait in order (each at most 15 s once it is next), and the next gets 429 `app_busy`.
          *     Only the owner of the Space may call, an org admin included (403 `owner_only`). Every error
          *     body is the VamError shape plus `errorCode`. The call row keeps the input's hash and size,
-         *     never the input. String input for a number, integer or boolean field is converted first.
+         *     never the input. String input for a number, integer or boolean field is converted first. With
+         *     `Accept-Encoding: gzip` a body of 1 KB or more comes packed (`Content-Encoding: gzip`).
          *
          */
         post: {
@@ -3172,6 +3176,312 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/dashboards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the caller's named dashboards
+         * @description In order. The main dashboard, id `main`, is not in the list: everybody has it. Nobody else
+         *     sees a person's dashboards. Scope `runs:write`; an App key is refused (403).
+         *
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The named dashboards. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            dashboards: components["schemas"]["Dashboard"][];
+                        };
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        /**
+         * Add a named dashboard
+         * @description At the end of the list. The name is saved without spaces at its ends and with one space for
+         *     each run of them. Scope `runs:write`.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["DashboardName"];
+                };
+            };
+            responses: {
+                /** @description The dashboard. */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Dashboard"];
+                    };
+                };
+                /** @description A name with less than 1 or more than 60 characters, or with a control character. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `name_taken`: another dashboard of the caller has the name, capital letters aside, or it is Main or Sidebar. `too_many`: the caller has 20. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/dashboards/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the order of the named dashboards
+         * @description `{dashboardIds}` must name each of the caller's named dashboards exactly once. Anything
+         *     else is 400 `order_mismatch` and nothing changes. Scope `runs:write`.
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        dashboardIds: string[];
+                    };
+                };
+            };
+            responses: {
+                /** @description Stored. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `order_mismatch`, or a body that is not a list of ids. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/dashboards/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a named dashboard
+         * @description Its pins move to the end of the main dashboard in their order, in the same step. The
+         *     sidebar does not change. Scope `runs:write`.
+         *
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Deleted. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such dashboard, or the caller does not own it. `main` is not one. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        /**
+         * Rename a named dashboard
+         * @description The rules for the name are those of `POST /v1/dashboards`. Scope `runs:write`.
+         */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["DashboardName"];
+                };
+            };
+            responses: {
+                /** @description The dashboard. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Dashboard"];
+                    };
+                };
+                /** @description No name, or a bad one. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description No such dashboard, or the caller does not own it. `main` is not one. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `name_taken`. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        trace?: never;
+    };
     "/v1/pins": {
         parameters: {
             query?: never;
@@ -3238,9 +3548,14 @@ export interface paths {
         /**
          * Pin a page, a skill tool card or the Inbox
          * @description `{kind: "page", pageId}`, `{kind: "tool_card", runId, callId}` or `{kind: "inbox"}`, with an
-         *     optional `size`. A page pin takes the page's size, else `m`; a tool card pin `m`; the Inbox
-         *     `s`; the request's `size` wins. The pin goes after the caller's last pin. A tool card pin
-         *     copies the call's arguments from the run's thread log. Scope `runs:write`.
+         *     optional size: `cols` (1 to 4) with `rows` (1 to 3), or an old `size`. A page pin takes the
+         *     page's size, else 2 by 1; a tool card pin 2 by 1; the Inbox 1 by 1; the request's own
+         *     size wins. A tool card pin copies the call's arguments from the run's thread log.
+         *
+         *     Where it goes: with neither `dashboardId` nor `sidebar` it is on the main dashboard, and an
+         *     app is also in the sidebar. With one of the two it is only there. It goes to the end, or to
+         *     `position` and `sidebarPosition`, where the pins at or after that number move one on.
+         *     Scope `runs:write`.
          *
          */
         post: {
@@ -3265,7 +3580,7 @@ export interface paths {
                         "application/json": components["schemas"]["Pin"];
                     };
                 };
-                /** @description Unknown `kind`, bad `size` or a missing field. */
+                /** @description Unknown `kind`, a bad size, `cols` or `rows` alone, a missing field, no place at all, a bad place number, `sidebarPosition` without `sidebar: true`, or `sidebar: true` for anything but an app. Nothing is saved. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -3286,14 +3601,14 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description A page or run the caller does not own, or a `callId` with no stored card event. */
+                /** @description A page, run or dashboard the caller does not own, or a `callId` with no stored card event. */
                 404: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content?: never;
                 };
-                /** @description `already_pinned`: the page or the Inbox is already pinned. */
+                /** @description `already_pinned`: the page or the Inbox is already pinned, wherever it is. */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -3318,8 +3633,10 @@ export interface paths {
         get?: never;
         /**
          * Set the board order
-         * @description `{pinIds}` must name every one of the caller's pins exactly once; the first is position 0.
-         *     Anything else is 400 `order_mismatch` and nothing changes. Scope `runs:write`.
+         * @description `{pinIds}` must name every one of the caller's pins exactly once, also those on other
+         *     dashboards and on none; the first is position 0. With `list: "sidebar"` it must name every
+         *     pin in the sidebar exactly once, and stores only the order of the sidebar. Anything else is
+         *     400 `order_mismatch` and nothing changes. Scope `runs:write`.
          *
          */
         put: {
@@ -3333,6 +3650,11 @@ export interface paths {
                 content: {
                     "application/json": {
                         pinIds: string[];
+                        /**
+                         * @description Orders the sidebar in place of the board.
+                         * @enum {string}
+                         */
+                        list?: "sidebar";
                     };
                 };
             };
@@ -3344,7 +3666,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description `order_mismatch`, or a body that is not a list of ids. */
+                /** @description `order_mismatch`, another `list`, or a body that is not a list of ids. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -3432,8 +3754,16 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Resize a pin
-         * @description `{size}` of `s`, `m` or `l`. Scope `runs:write`.
+         * Resize or move a pin
+         * @description `{cols, rows}`, any whole numbers from 1 to 4 and from 1 to 3, or `{size}` with an old
+         *     name. `cols` with `rows` counts when both are sent. Only this route and the pin's own
+         *     `POST` write its size: a new version of the page never does.
+         *
+         *     `dashboardId` and `sidebar` change where it is; what is not named stays. A pin that comes
+         *     to another dashboard or into the sidebar goes to the end there. A size and places in one
+         *     body are saved together, or not at all. It never unpins: no place left is 400.
+         *     Scope `runs:write`.
+         *
          */
         patch: {
             parameters: {
@@ -3447,8 +3777,19 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
-                        /** @enum {string} */
-                        size: "s" | "m" | "l";
+                        /** @description Columns wide. Always sent with `rows`. */
+                        cols?: number;
+                        /** @description Rows tall. Always sent with `cols`. */
+                        rows?: number;
+                        /**
+                         * @description An old name: `s` is 1 by 1, `m` 2 by 1, `l` 2 by 2. `cols` with `rows` counts when both are sent.
+                         * @enum {string}
+                         */
+                        size?: "s" | "m" | "l";
+                        /** @description `main` or the id of a named dashboard. `null`: on no dashboard, which only an app in the sidebar can be. */
+                        dashboardId?: string | null;
+                        /** @description Whether it is in the sidebar. `true` only for an app. */
+                        sidebar?: boolean;
                     };
                 };
             };
@@ -3462,7 +3803,7 @@ export interface paths {
                         "application/json": components["schemas"]["Pin"];
                     };
                 };
-                /** @description `size` is not s, m or l. */
+                /** @description Neither a size nor a place, a bad size, `cols` or `rows` alone, no place left, or `sidebar: true` for anything but an app. Nothing is saved. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -3483,7 +3824,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description No such pin, or the caller does not own it. */
+                /** @description No such pin or dashboard, or the caller does not own it. */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -17577,6 +17918,17 @@ export interface components {
              * @default EUR
              */
             currency: string;
+            /**
+             * @description The look of the company's apps. Without one, apps have the saved colours.
+             * @enum {string}
+             */
+            look?: "clean" | "paper" | "soft" | "slate" | "bold";
+            /**
+             * @description How much apps move.
+             * @default normal
+             * @enum {string}
+             */
+            motion: "normal" | "calm" | "none";
         };
         NodeTheme: {
             tokens: components["schemas"]["ThemeTokens"];
@@ -17584,6 +17936,13 @@ export interface components {
             locked: ("logo" | "brand")[];
             locale: string;
             currency: string;
+            /**
+             * @description Absent when no look is saved.
+             * @enum {string}
+             */
+            look?: "clean" | "paper" | "soft" | "slate" | "bold";
+            /** @enum {string} */
+            motion: "normal" | "calm" | "none";
             fonts: components["schemas"]["ThemeFont"][];
             /** @description The bundled font families. */
             bundledFonts: string[];
@@ -17631,6 +17990,15 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
         };
+        Dashboard: {
+            /** @description `db_` and 26 characters. */
+            dashboardId: string;
+            name: string;
+            position: number;
+        };
+        DashboardName: {
+            name: string;
+        };
         PinCreate: {
             /** @enum {string} */
             kind: "page" | "tool_card" | "inbox";
@@ -17640,8 +18008,23 @@ export interface components {
             runId?: string;
             /** @description Kind `tool_card`: the card event's call id. */
             callId?: string;
-            /** @enum {string} */
+            /** @description Columns wide. Always sent with `rows`. */
+            cols?: number;
+            /** @description Rows tall. Always sent with `cols`. */
+            rows?: number;
+            /**
+             * @description An old name: `s` is 1 by 1, `m` 2 by 1, `l` 2 by 2. `cols` with `rows` counts when both are sent.
+             * @enum {string}
+             */
             size?: "s" | "m" | "l";
+            /** @description `main` or the id of a named dashboard. `null`: on no dashboard, which only an app in the sidebar can be. */
+            dashboardId?: string | null;
+            /** @description Whether it is in the sidebar. `true` only for an app. */
+            sidebar?: boolean;
+            /** @description The number to stand at in the line of all pins; the end when absent, `null` or past it. */
+            position?: number | null;
+            /** @description The same in the sidebar. Needs `sidebar: true`. */
+            sidebarPosition?: number | null;
         };
         StoredCall: {
             /** @enum {string} */
@@ -17669,9 +18052,23 @@ export interface components {
             pinId: string;
             /** @enum {string} */
             kind: "page" | "tool_card" | "inbox";
-            /** @enum {string} */
+            /** @description Columns wide. */
+            cols: number;
+            /** @description Rows tall. */
+            rows: number;
+            /**
+             * @description The nearest old name, for an app that knows no other: `s` for 1 by 1, `m` for any other size of 1 row, `l` for 2 or 3 rows.
+             * @enum {string}
+             */
             size: "s" | "m" | "l";
+            /** @description Its place in one line over all of the caller's pins. A dashboard shows its own in that order. */
             position: number;
+            /** @description `main`, the id of a named dashboard, or `null` for an app that is only in the sidebar. */
+            dashboardId: string | null;
+            /** @description Whether it is in the sidebar. Always `false` for anything but an app. */
+            sidebar: boolean;
+            /** @description Its place in the sidebar, `null` when it is not there. */
+            sidebarPosition: number | null;
             /** @description Unix seconds. */
             pinnedAt: number;
             /** @description Unix seconds: the last refresh, else the page's update, else the pin. */

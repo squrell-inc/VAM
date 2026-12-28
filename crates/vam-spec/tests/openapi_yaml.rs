@@ -484,3 +484,81 @@ fn openapi_has_person_authors_and_request_ends() {
         release.contains("builtin:request_reply") && release.contains("builtin:request_decline")
     );
 }
+
+/// AH-R301 to AH-R303 (`app-home/3-widget-sizes.md` in Squrell-App).
+#[test]
+fn openapi_has_pin_columns_and_rows() {
+    let spec: serde_json::Value = serde_json::to_value(load()).unwrap();
+    let limits = |properties: &serde_json::Value| {
+        for (name, most) in [("cols", 4), ("rows", 3)] {
+            assert_eq!(properties[name]["type"], "integer", "{name}");
+            assert_eq!(properties[name]["minimum"], 1, "{name}");
+            assert_eq!(properties[name]["maximum"], most, "{name}");
+        }
+        assert_eq!(
+            properties["size"]["enum"],
+            serde_json::json!(["s", "m", "l"])
+        );
+    };
+    let schemas = &spec["components"]["schemas"];
+    limits(&schemas["Pin"]["properties"]);
+    for field in ["cols", "rows", "size"] {
+        let required = schemas["Pin"]["required"].as_array().unwrap();
+        assert!(required.iter().any(|r| r == field), "{field}");
+    }
+    limits(&schemas["PinCreate"]["properties"]);
+    assert_eq!(
+        schemas["PinCreate"]["required"],
+        serde_json::json!(["kind"])
+    );
+    let patch = &spec["paths"]["/v1/pins/{id}"]["patch"]["requestBody"]["content"]
+        ["application/json"]["schema"];
+    limits(&patch["properties"]);
+    assert!(patch["required"].is_null(), "either form of a size will do");
+}
+
+/// AH-R401 to AH-R409 (`app-home/4-named-dashboards.md` in Squrell-App).
+#[test]
+fn openapi_has_dashboards() {
+    let spec: serde_json::Value = serde_json::to_value(load()).unwrap();
+    let paths = &spec["paths"];
+    for (path, method, answers) in [
+        ("/v1/dashboards", "get", &["200", "401", "403"][..]),
+        ("/v1/dashboards", "post", &["201", "400", "403", "409"]),
+        ("/v1/dashboards/order", "put", &["204", "400", "403"]),
+        (
+            "/v1/dashboards/{id}",
+            "patch",
+            &["200", "400", "403", "404", "409"],
+        ),
+        ("/v1/dashboards/{id}", "delete", &["204", "403", "404"]),
+    ] {
+        for answer in answers {
+            let known = &paths[path][method]["responses"][answer];
+            assert!(known.is_object(), "{method} {path} {answer}");
+        }
+    }
+    let schemas = &spec["components"]["schemas"];
+    assert_eq!(
+        schemas["Dashboard"]["required"],
+        serde_json::json!(["dashboardId", "name", "position"])
+    );
+    let pin = &schemas["Pin"];
+    for field in ["dashboardId", "sidebar", "sidebarPosition"] {
+        assert!(pin["properties"][field].is_object(), "Pin.{field}");
+        let required = pin["required"].as_array().unwrap();
+        assert!(required.iter().any(|r| r == field), "{field}");
+    }
+    let body = |path: &str, method: &str| {
+        paths[path][method]["requestBody"]["content"]["application/json"]["schema"]["properties"]
+            .clone()
+    };
+    for field in ["dashboardId", "sidebar", "position", "sidebarPosition"] {
+        let known = &schemas["PinCreate"]["properties"][field];
+        assert!(known.is_object(), "PinCreate.{field}");
+    }
+    let patch = body("/v1/pins/{id}", "patch");
+    assert!(patch["dashboardId"].is_object() && patch["sidebar"].is_object());
+    let list = &body("/v1/pins/order", "put")["list"];
+    assert_eq!(list["enum"], serde_json::json!(["sidebar"]));
+}

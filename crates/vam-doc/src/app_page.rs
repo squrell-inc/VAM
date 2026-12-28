@@ -150,6 +150,18 @@ mod tests {
         assert!(text.contains("count"), "{text}");
     }
 
+    /// AL-R111: a test of an app draws with the cap that opening it has.
+    #[test]
+    fn try_app_draws_a_page_over_5000_elements() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows: Vec<Value> = (0..200).map(|i| json!({"a": format!("Row {i}")})).collect();
+        let table = r#"Table(data.rows, [Col("A", item.a), Col("B", item.a), Col("C", item.a)], limit: 200, actions: [Button("Add", "add")])"#;
+        let page = format!("root = Page(\"T\", [{}])", [table; 4].join(", "));
+        // 4 tables of 200 rows, 9 elements a row.
+        let request = request(dir.path(), &page, json!({ "rows": rows }));
+        assert_eq!(draw(&request), AppPageExport::Ok);
+    }
+
     #[test]
     fn an_image_is_read_only_when_a_publish_would_pin_it() {
         let dir = tempfile::tempdir().unwrap();

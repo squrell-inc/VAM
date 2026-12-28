@@ -1,6 +1,6 @@
 //! Blocks (`blocks/1`): the short program an agent writes for a card or app page, and its checker.
 //!
-//! [`check`] parses a program, checks it against the 29-component catalog, `page.json` and the
+//! [`check`] parses a program, checks it against the component catalog, `page.json` and the
 //! snapshot shape, and returns a [`Checked`] program or the [`Issue`]s found (made for one repair
 //! round). It does no I/O of its own and evaluates nothing as script: files come only through the
 //! caller's [`FileSource`]. Spec: `spec/features/page-protocol/3-blocks-compiler.md`; grammar:
@@ -8,17 +8,22 @@
 //! through `vam_page::clean`.
 
 mod app;
+mod ask;
 mod catalog;
 mod check;
+pub mod fit;
 mod format;
 mod html;
+mod icons;
 mod issue;
+pub mod layout;
 mod lex;
 mod model;
 mod parse;
 mod print;
 mod render;
 mod schema;
+mod style;
 mod svg;
 mod template;
 
@@ -29,12 +34,15 @@ pub use app::{check_app_page, draw_app_page};
 pub use catalog::{
     catalog, catalog_digest, parse_catalog, Catalog, Component, PropSpec, PropType, CATALOG_JSON,
 };
-pub use check::Limits;
+pub use check::{Limits, MAX_CHOICES};
 pub use issue::{Code, Failed, Issue, Severity, MAX_ISSUES};
 pub use model::{Call, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};
 pub use parse::parse;
 pub use print::{print_css, PrintCssError, MAX_PRINT_CSS_BYTES};
-pub use render::{render, render_with_print, Theme, HOST_CSS};
+pub use render::{
+    draw, draw_once, files_of_all_rows, render, render_with_print, CrowdedFilter, Drawn, Refused,
+    Theme, HOST_CSS,
+};
 pub use schema::infer_schema;
 pub use vam_page::FileSource;
 
