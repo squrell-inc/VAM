@@ -65,7 +65,7 @@ Status: met
 both lists of the caller, and name up to three in all, closest first, each as `- f_<id> (<scope>) "<text>"`. A save to
 `space` is compared with that Space only, as before. (Amends ME-R101, ME-R102.)
 Proves: one-card-covers-the-retry-after-a-similar-fact, an-about-you-fact-never-reaches-another-member; Unit: vam-memory::remember::{both_lists_are_compared, three_facts_are_named_in_all, a_space_save_compares_the_space_only, another_agents_personal_facts_are_never_compared}
-Status: pending
+Status: met
 
 **ME-R304** WHEN the exact text of a save without `replaces` is already live in the caller's other list THE SYSTEM SHALL
 keep one copy, before it looks at `keep_both` or at similar facts. A `personal` save of an About you text answers `Remembered
@@ -123,7 +123,7 @@ SYSTEM SHALL let one more call of that run through without a card, if text, cate
 `keep_both` or a `replaces` with an id from that answer. If the run has read flagged text by then, or under an `askEveryTime`
 rule, that call shows its own share card. (Amends MS-R8, MS-R19.)
 Proves: one-card-covers-the-retry-after-a-similar-fact, always-allow-does-not-skip-the-share-card; Unit: vam-orchestrator::security::{a_share_the_policy_asks_for_asks_once, a_share_after_flagged_text_asks_once, an_approved_share_covers_one_retry, a_second_retry_asks_again, a_share_that_was_saved_covers_nothing, an_id_the_answer_did_not_name_asks_again, other_words_category_or_pin_ask_again, a_retry_after_flagged_text_asks_again, a_retry_under_ask_every_time_asks_again, an_approved_share_covers_no_other_run}
-Status: pending
+Status: met
 
 **ME-R309** WHEN no person is present, or the run is in a shared App, THE SYSTEM SHALL show no share card; the service
 refuses the call (ME-R300). WHEN vamd can't read what it needs for the card, or can't write it, THE SYSTEM SHALL not run the
