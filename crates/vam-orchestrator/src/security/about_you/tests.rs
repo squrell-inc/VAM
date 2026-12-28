@@ -11,11 +11,12 @@ use vam_spec::v1::{
 
 use super::*;
 use crate::choice_use::tests::{
-    assert_asks, assert_refused, assert_runs, card, card_reason, count, save, sql, text, world,
-    World,
+    approve, assert_asks, assert_refused, assert_runs, card, card_reason, count, save, sql, text,
+    world, World,
 };
 use crate::security::permissions_mode_tests::{
-    context, draft_ver, lease, permissions, release_ver, setup, AGENT, RUN, SESSION,
+    catalog, context, context_of, draft_ver, lease, mcp_plan, permissions, release_ver, setup,
+    AGENT, RUN, SESSION,
 };
 use crate::security::{compose_policy, resolve_session_policy, SessionSecurityContext};
 
@@ -555,4 +556,160 @@ fn a_share_card_that_cannot_be_written_stops_the_call() {
     let w = allowing();
     let response = remember(&w, &with(share(), json!({"text": 7})));
     assert_denied_with_no_card(&w, &response);
+}
+
+/// A decision on a card, as the person makes it.
+fn decide(w: &World, id: &str, decision: &str, amended: Option<&Value>) {
+    let amended = amended.map(Value::to_string);
+    w.store
+        .decide_approval(
+            &ResourceId {
+                urn: id.to_string(),
+            },
+            &ResourceId {
+                urn: format!("urn:vam:token:local.vam.dev/acme/{id}"),
+            },
+            decision,
+            "reviewer",
+            crate::users::LOCAL_USER_ID,
+            Some("no"),
+            amended.as_deref(),
+            None,
+            None,
+        )
+        .expect("decide");
+}
+
+/// The call asks on a share card, and the person allows it.
+#[track_caller]
+fn allow_the_share(w: &World, args: &Value, call_id: &str) -> String {
+    let id = card(w, &remember_as(w, args, call_id));
+    assert_eq!(card_reason(w, &id), LOCKED_REASON);
+    approve(w, &id);
+    id
+}
+
+#[test]
+fn a_card_edited_into_a_share_asks_again() {
+    // The policy's own card for a personal save, edited into a share.
+    let w = under(AskRule);
+    let id = card(&w, &remember(&w, &personal()));
+    decide(&w, &id, "AMENDED", Some(&share()));
+    asks_to_share(&w, &remember(&w, &share()));
+
+    // The card of a memory change after flagged text, edited into a share.
+    let w = allowing();
+    w.store
+        .append_outbox_event(RUN, crate::host_tools::EVENT_VENDOR_TEXT_FLAGGED, "{}")
+        .unwrap();
+    let id = card(&w, &remember(&w, &personal()));
+    decide(&w, &id, "AMENDED", Some(&share()));
+    asks_to_share(&w, &remember(&w, &share()));
+
+    // Another card's Allow for the very same arguments, and a share card that was not allowed as
+    // it was asked.
+    for change in [
+        "UPDATE approvals SET locked_reason = 'another card'",
+        "UPDATE approvals SET decision = 'AMENDED'",
+        "UPDATE approvals SET decision = 'REJECTED'",
+        "UPDATE approvals SET decision = 'EXPIRED'",
+        "UPDATE approvals SET decision = NULL",
+        "UPDATE approvals SET tool_name = 'another_tool'",
+    ] {
+        let w = allowing();
+        allow_the_share(&w, &share(), "call-1");
+        sql(&w, change, []);
+        let response = remember(&w, &share());
+        assert_asks(&response);
+    }
+}
+
+#[test]
+fn the_same_share_later_asks_again() {
+    let w = allowing();
+    allow_the_share(&w, &share(), "call-1");
+    assert_runs(&remember_as(&w, &share(), "call-1"));
+    // The same words again, later in the run.
+    allow_the_share(&w, &share(), "call-2");
+    assert_runs(&remember_as(&w, &share(), "call-2"));
+    asks_to_share(&w, &remember_as(&w, &share(), "call-3"));
+
+    // A call with no id runs on an Allow once.
+    let w = allowing();
+    allow_the_share(&w, &share(), "");
+    assert_runs(&remember_as(&w, &share(), ""));
+    asks_to_share(&w, &remember_as(&w, &share(), ""));
+
+    // An Allow that cannot be marked as used runs nothing.
+    for how in ["ABORT, 'no'", "IGNORE"] {
+        let w = allowing();
+        allow_the_share(&w, &share(), "call-1");
+        sql(
+            &w,
+            &format!(
+                "CREATE TRIGGER stuck BEFORE UPDATE OF share_used_by ON approvals \
+                 BEGIN SELECT RAISE({how}); END"
+            ),
+            [],
+        );
+        let response = remember(&w, &share());
+        assert_eq!(response.disposition, Disposition::Denied as i32, "{how}");
+        assert!(response.capability_token.is_none());
+    }
+}
+
+/// Carries the run on in a new session, as a resume does: the grants come along.
+fn resume_in_a_new_session(w: &mut World) {
+    const NEXT: &str = "sess-resumed";
+    w.store
+        .create_session(NEXT, None, "vm2", "ws", "storage-default")
+        .expect("session");
+    sql(
+        w,
+        "UPDATE runs SET session_id = ?1 WHERE run_id = ?2",
+        [NEXT, RUN],
+    );
+    w.store
+        .record_tool_catalog(NEXT, &catalog())
+        .expect("catalog");
+    crate::session_targets::assemble_session_targets(&w.store, NEXT, &catalog(), &mcp_plan())
+        .expect("targets");
+    w.store
+        .copy_session_hitl_grants(SESSION, NEXT)
+        .expect("grants");
+    w.ctx = context_of(&w.store, NEXT);
+}
+
+#[test]
+fn an_allowed_share_runs_once_after_a_restart() {
+    for rule in [Allow, AskRule, PermissionDecision::AskEveryTime] {
+        let mut w = under(rule);
+        let id = allow_the_share(&w, &share(), "call-1");
+        // The resumed call is made from the card's own arguments.
+        let requested = text(
+            &w,
+            "SELECT requested_args_json FROM approvals WHERE request_id = ?1",
+            [id.as_str()],
+        )
+        .expect("arguments");
+        let args: Value = serde_json::from_str(&requested).expect("json");
+        resume_in_a_new_session(&mut w);
+        assert_runs(&remember_as(&w, &args, "call-1"));
+        // vamd stops between the check and the send: the same call passes, with no second card.
+        w.ctx = context_of(&w.store, "sess-resumed");
+        assert_runs(&remember_as(&w, &args, "call-1"));
+        assert_eq!(share_cards(&w), 1, "{rule:?}");
+        // Once it was sent, the journal answers and nothing runs again.
+        w.store
+            .effect_mark_sent(RUN, "call-1", 1)
+            .expect("sent mark");
+        let response = remember_as(&w, &args, "call-1");
+        assert_eq!(
+            response.disposition,
+            Disposition::Replayed as i32,
+            "{rule:?}: {response:?}"
+        );
+        assert!(response.capability_token.is_none());
+        assert_eq!(share_cards(&w), 1);
+    }
 }

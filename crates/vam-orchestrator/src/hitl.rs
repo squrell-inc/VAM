@@ -193,6 +193,9 @@ pub fn initialize_hitl_schema(connection: &Connection) -> Result<(), Orchestrato
     // `NULL`: a grant for the session. Anything else: a pass for one call, holding the saved
     // choice that was in force when it was made (`''`: overrides none). See `choice_use`.
     crate::spaces::add_column_if_missing(connection, "hitl_grants", "pass_over", "TEXT")?;
+    // The Allow of a share card runs one call (ME-R317): the id of the call that used it, `NULL`
+    // while it is unused. See `security::about_you`.
+    crate::spaces::add_column_if_missing(connection, "approvals", "share_used_by", "TEXT")?;
     Ok(())
 }
 

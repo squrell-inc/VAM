@@ -4,6 +4,7 @@
 //! unasked. A share asks on its own card, whatever the policy says short of a deny, and no saved
 //! choice answers it. Whatever cannot be told refuses the call.
 
+use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
 use vam_security::DecisionOutcome;
 use vam_spec::v1::{CallerContext, ResourceId, ToolIntentRequest};
@@ -131,6 +132,61 @@ pub(crate) fn stamp_share(
     Ok(())
 }
 
+/// The approvals that may answer a share: share cards of this run that a person allowed as they
+/// were asked. Never another card's approval, and never an edited one. `?1` is the run, `?2` the
+/// tool and `?3` [`LOCKED_REASON`].
+const ALLOWED: &str = "run_id = ?1 AND tool_name = ?2 AND locked_reason = ?3 \
+                       AND kind = 'tool_call' AND decision = 'APPROVED'";
+
+/// Uses up the Allow of a share card for exactly these arguments, if this run has one (ME-R317).
+/// `true`: the call runs. The call that used an Allow passes again under its own call id, so that
+/// a restart between this check and the send does not ask twice; once the call was sent, the
+/// effect journal answers it and this is not asked. A call with no id passes once.
+fn use_allow(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    tool: &str,
+    args_digest: &str,
+    call_id: &str,
+) -> Result<bool, ToolFailure> {
+    let fault = |why: &dyn std::fmt::Display| {
+        ToolFailure::fault(format!("the share's approval could not be used: {why}"))
+    };
+    let connection = store.connection.lock().map_err(|e| fault(&e))?;
+    let find = |used: &str| {
+        connection
+            .query_row(
+                &format!(
+                    "SELECT request_id FROM approvals \
+                     WHERE {ALLOWED} AND args_digest = ?4 AND {used} LIMIT 1"
+                ),
+                params![run_id, tool, LOCKED_REASON, args_digest, call_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| fault(&e))
+    };
+    if !call_id.is_empty() && find("share_used_by = ?5")?.is_some() {
+        return Ok(true);
+    }
+    // `?5` is named so that both reads take the same parameters.
+    let Some(request_id) = find("share_used_by IS NULL AND ?5 IS NOT NULL")? else {
+        return Ok(false);
+    };
+    let used = connection
+        .execute(
+            "UPDATE approvals SET share_used_by = ?2 \
+             WHERE request_id = ?1 AND share_used_by IS NULL",
+            params![request_id, call_id],
+        )
+        .map_err(|e| fault(&e))?;
+    if used != 1 {
+        return Err(fault(&"it was not marked as used"));
+    }
+    tracing::info!(run_id, request_id, "an allowed share runs");
+    Ok(true)
+}
+
 /// `text` as a JSON string, with the characters that JSON leaves alone and that break or turn a
 /// line, or that do not show at all, escaped too. The words cannot pass for words of the card,
 /// and nothing in them is unseen.
@@ -186,8 +242,10 @@ fn message(text: &str, args: &Value) -> String {
 }
 
 impl SessionSecurityContext {
-    /// A share (ME-R307): the call waits for the person on its own card, with no field to edit
-    /// and no "Always". Runs only on an allowed outcome, so it never allows what Cedar refused.
+    /// A share (ME-R307): the call runs on an unused Allow of a share card for these arguments,
+    /// and otherwise waits for the person on such a card, with no field to edit and no "Always".
+    /// A grant or a pass does not say which card gave it, so neither is counted. Runs only on an
+    /// allowed outcome, so it never allows what Cedar refused.
     pub(crate) fn gate_share(
         &self,
         store: &SqliteWorkflowStore,
@@ -198,12 +256,15 @@ impl SessionSecurityContext {
         allowed: DecisionOutcome,
         refuse_park: Option<&str>,
     ) -> Gated {
-        match share {
+        let run_id = match share {
             Share::No => return Ok(allowed),
             Share::CantTell(failure) => return Err(failure),
-            Share::Asks { .. } => {}
-        }
+            Share::Asks { run_id } => run_id,
+        };
         let tool = request.tool_name.as_str();
+        if use_allow(store, &run_id, tool, args_digest, &request.call_id)? {
+            return Ok(allowed);
+        }
         let Some(text) = args.get("text").and_then(Value::as_str) else {
             return Err(ToolFailure::refused(format!(
                 "{tool}: `text` must be a string"
