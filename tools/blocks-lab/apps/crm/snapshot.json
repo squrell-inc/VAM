@@ -1,0 +1,6 @@
+{"contact_count": 5, "won_this_month": 1, "contacts": [
+ {"id": 1, "name": "Mira Shah", "email": "mira@example.com", "company": "Harbour Books", "stage": "Qualified"},
+ {"id": 2, "name": "Tom Hale", "email": "tom@example.com", "company": "Elm Bakery", "stage": "Lead"},
+ {"id": 3, "name": "Lucy Tan", "email": "lucy@example.com", "company": "Studio Nord", "stage": "Won"},
+ {"id": 4, "name": "Jonas Berg", "email": "jonas@example.com", "company": "Berg Tools", "stage": "Lead"},
+ {"id": 5, "name": "Ana Costa", "email": "ana@example.com", "company": "Costa Travel", "stage": "Lost"}]}

@@ -1,0 +1,20 @@
+/* The house design: the same for every app. One place decides colour, letters, sizes and corners.
+   An app's design.css may only use these names, so apps differ but still belong together. */
+:root {
+  --h-main: var(--vam-brand);
+  --h-deep: color-mix(in oklab, var(--vam-brand) 62%, #000);
+  --h-soft: color-mix(in oklab, var(--vam-brand) 13%, #fff);
+  --h-ground: color-mix(in oklab, var(--vam-brand) 4%, #f8f6f3);
+  --h-paper: #fff;
+  --h-ink: #1b1917;
+  --h-quiet: #6b655f;
+  --h-t1: clamp(2.5rem, 7cqi, 3.75rem); --h-t2: 2rem; --h-t3: 1.375rem; --h-t4: 1rem; --h-t5: .875rem; --h-t6: .8125rem;
+  --h-r1: 10px; --h-r2: 20px; --h-r3: 99px;
+  --b-canvas: var(--h-ground); --b-round: 20px; --b-ctl: 12px; --b-edge: color-mix(in oklab, var(--h-ink) 10%, transparent);
+  --b-pad: 22px; --b-shadow: 0 1px 2px #0000000a, 0 12px 32px -20px #00000033;
+}
+.vam-b-title { font-size: var(--h-t2); letter-spacing: -.03em; }
+.vam-b-section, .vam-b-stat { border-color: transparent; }
+.vam-b-stat-value { letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.vam-b-btn[data-tone=accent] { border-radius: var(--h-r3); }
+.vam-b-form input, .vam-b-form select { min-height: 42px; }

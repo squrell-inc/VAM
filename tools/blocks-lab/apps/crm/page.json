@@ -1,0 +1,11 @@
+{
+  "v": 1, "format": "blocks/1", "page": "page.blocks",
+  "handler": { "command": ["python3", "handler.py"] },
+  "actions": {
+    "add_contact": { "description": "Adds a contact", "askFirst": false, "input": {
+      "name": { "type": "string", "required": true }, "email": { "type": "string", "required": true },
+      "company": { "type": "string" }, "stage": { "type": "string", "required": true, "enum": ["Lead", "Qualified", "Won", "Lost"] } } },
+    "mark_won": { "description": "Marks a deal as won", "askFirst": false, "input": { "id": { "type": "integer", "required": true } } }
+  },
+  "snapshot": "data/snapshot.json", "dataFolder": "data"
+}

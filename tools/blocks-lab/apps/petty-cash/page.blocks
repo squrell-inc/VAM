@@ -1,0 +1,27 @@
+root = Page("Petty cash", [stats, main])
+stats = Row([
+  Stat("Balance", money(data.balance)),
+  Stat("This month", money(data.month_spend)),
+], gap: "large")
+main = Grid([
+  Column([table_sec], span: 2),
+  Column([new, spend], span: 1),
+], cols: 3, gap: "large")
+table_sec = Section("Expenses", [table])
+table = Table(data.expenses, [
+  Col("Date", date(item.date)),
+  Col("What for", item.note),
+  Col("Category", item.category),
+  Col("Amount", money(item.amount)),
+  Col("Status", Badge(item.status, tone: {pending: "warning", approved: "success", _: "muted"})),
+], actions: [
+  Button("Approve", "approve", values: {id: item.id}, when: item.status == "pending", tone: "accent"),
+], empty: "No expenses yet")
+new = Section("New expense", [add])
+add = Form("add_expense", [
+  Input("note", "What for", required: true, maxLength: 200),
+  Number("amount", "Amount", required: true, min: 0, step: 0.01),
+  Select("category", "Category", data.categories, required: true),
+], submit: "Add")
+spend = Section("Spend by category", [chart])
+chart = BarChart(data.by_category, "name", "total", horizontal: true)

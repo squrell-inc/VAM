@@ -1,0 +1,21 @@
+/* CRM: people are cards, numbers are one quiet line, the form is a soft panel. */
+.vam-b-page > [data-block=Row] { display: flex; gap: 32px; }
+.vam-b-page > [data-block=Row] > [data-block=Stat] { display: flex; align-items: baseline; gap: 10px; flex: none; padding: 0; background: none; box-shadow: none; }
+.vam-b-page > [data-block=Row] .vam-b-stat-value { order: -1; font-size: var(--h-t2); color: var(--h-deep); }
+[data-block=Section]:has([data-block=Table]) { background: none; box-shadow: none; padding: 0; }
+.vam-b-scroll { overflow: visible; margin-inline: 0; width: auto; max-width: none; }
+.vam-b-tablewrap { margin-inline: 0; }
+[data-block=Table], [data-block=Table] tbody { display: block; }
+[data-block=Table] thead { display: none; }
+[data-block=Table] tbody { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; }
+[data-block=Table] tr { display: grid; align-content: start; gap: 3px; padding: 20px; border-radius: var(--h-r2); background: var(--h-paper); box-shadow: var(--b-shadow); transition: transform .2s; }
+[data-block=Table] tr:hover { transform: translateY(-3px); }
+[data-block=Table] td { display: block; padding: 0; border: 0; background: none; }
+[data-block=Table] td:nth-child(1) { font-size: var(--h-t3); font-weight: 650; letter-spacing: -.02em; }
+[data-block=Table] td:nth-child(2) { color: var(--h-quiet); font-size: var(--h-t5); }
+[data-block=Table] td:nth-child(3) { font-size: var(--h-t5); }
+[data-block=Table] td:nth-child(4) { margin-top: 12px; }
+[data-block=Table] td:nth-child(5) { margin-top: 6px; text-align: start; }
+[data-block=Table] td:nth-child(5) form { justify-content: start; }
+[data-block=Section]:has([data-block=Form]) { background: var(--h-soft); box-shadow: none; }
+[data-block=Form] .vam-b-btn { width: 100%; }

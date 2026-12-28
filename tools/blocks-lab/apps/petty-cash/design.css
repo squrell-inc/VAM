@@ -1,0 +1,25 @@
+/* Petty cash: what is left is the hero, the form is a dark till at the side. */
+.vam-b-page > [data-block=Row] { display: grid; grid-template-columns: 2fr 1fr; gap: 24px; align-items: stretch; }
+.vam-b-page > [data-block=Row] > [data-block=Stat] { align-content: end; padding: 26px 28px; }
+.vam-b-page > [data-block=Row] > :first-child {
+  min-height: 180px; color: var(--h-paper);
+  background: radial-gradient(circle at 92% -10%, color-mix(in oklab, var(--h-main) 45%, orange), transparent 50%), linear-gradient(130deg, var(--h-deep), var(--h-main));
+}
+.vam-b-page > [data-block=Row] > :first-child .vam-b-stat-label { color: inherit; }
+.vam-b-page > [data-block=Row] > :first-child .vam-b-stat-value { color: inherit; font-size: var(--h-t1); line-height: 1; }
+[data-block=Table] thead { display: none; }
+[data-block=Table] td { padding-block: 14px; }
+[data-block=Table] td:nth-child(1) { color: var(--h-quiet); font-size: var(--h-t6); white-space: nowrap; }
+[data-block=Table] td:nth-child(2) { font-weight: 650; }
+[data-block=Table] td:nth-child(3) { color: var(--h-quiet); }
+[data-block=Table] td:nth-child(4) { font-weight: 650; text-align: end; font-variant-numeric: tabular-nums; }
+[data-block=Section]:has([data-block=Form]) { background: var(--h-ink); color: var(--h-paper); }
+[data-block=Form] .vam-b-label { color: inherit; }
+[data-block=Form] :is(input, select) { background: color-mix(in oklab, var(--h-ink) 86%, white); color: var(--h-paper); border-color: transparent; }
+[data-block=Form] .vam-b-btn { width: 100%; }
+@container (max-width: 620px) {
+  .vam-b-page > [data-block=Row] { grid-template-columns: 1fr; gap: 14px; }
+  [data-block=Table] tr { display: grid; grid-template-columns: 1fr auto; padding: 12px 22px; border-bottom: 1px solid var(--b-edge); }
+  [data-block=Table] td { border: 0; padding: 2px 0; }
+  [data-block=Table] td:nth-child(2) { order: -2; } [data-block=Table] td:nth-child(4) { order: -1; }
+}

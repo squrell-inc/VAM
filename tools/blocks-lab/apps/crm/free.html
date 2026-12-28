@@ -1,0 +1,17 @@
+<title>Mini CRM</title>
+<style>
+body{background:#101426}.app{max-width:1120px;margin:0 auto;padding:28px;font-family:var(--vam-font-body),system-ui,sans-serif;color:#e8ebff}
+h1{font-size:30px;letter-spacing:-.03em;margin:0;color:#fff}header{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;margin-bottom:26px}
+.nums{display:flex;gap:10px}.nums span{background:#1d2340;border-radius:99px;padding:8px 16px;font-size:13px}.nums b{color:#8ff0d2;margin-right:5px}
+.main{display:grid;grid-template-columns:2fr 1fr;gap:22px}.people{display:grid;gap:10px;align-content:start}
+.p{display:grid;grid-template-columns:46px 1fr auto auto;gap:14px;align-items:center;background:#181d36;border-radius:16px;padding:14px 16px}
+.av{width:46px;height:46px;border-radius:50%;display:grid;place-content:center;font-weight:700;color:#101426;background:linear-gradient(135deg,#8ff0d2,#7aa8ff)}
+.p strong{display:block;color:#fff}.p em{font-style:normal;font-size:13px;color:#99a1cc}.stage{font-size:12px;border:1px solid #39426e;border-radius:99px;padding:4px 11px}
+button{border:0;border-radius:10px;padding:9px 14px;font:600 13px var(--vam-font-body),system-ui,sans-serif;background:#8ff0d2;color:#101426;cursor:pointer}
+.new{background:linear-gradient(160deg,#2a3266,#181d36);border-radius:20px;padding:22px;align-self:start}.new h2{margin:0 0 6px;font-size:17px;color:#fff}.new label{display:block;font-size:12px;margin:12px 0 5px;color:#b9c0e8}
+.new input,.new select{width:100%;border:1px solid #39426e;border-radius:10px;padding:10px 12px;background:#101426;color:#fff;font:14px var(--vam-font-body),system-ui,sans-serif}.new button{width:100%;margin-top:18px}
+@media(max-width:700px){.app{padding:14px}.main{grid-template-columns:1fr}.p{grid-template-columns:46px 1fr auto}.p form{grid-column:2}}
+</style>
+<main class="app"><header><h1>People we talk to</h1><div class="nums"><span><b>{{number data.contact_count}}</b>contacts</span><span><b>{{number data.won_this_month}}</b>won this month</span></div></header>
+<div class="main"><section class="people">{{#each data.contacts}}<div class="p"><div class="av">{{initials item.name}}</div><div><strong>{{item.name}}</strong><em>{{item.company}} · {{item.email}}</em></div><span class="stage">{{item.stage}}</span>{{#if item.stage != "Won"}}<form data-vam-action="mark_won"><input type="hidden" name="id" value="{{item.id}}"><button>Won</button></form>{{/if}}</div>{{/each}}</section>
+<form class="new" data-vam-action="add_contact"><h2>New contact</h2><label for="n">Name</label><input id="n" name="name" required><label for="e">Email</label><input id="e" name="email" required><label for="c">Company</label><input id="c" name="company"><label for="s">Stage</label><select id="s" name="stage"><option>Lead</option><option>Qualified</option><option>Won</option><option>Lost</option></select><button>Add</button></form></div></main>
