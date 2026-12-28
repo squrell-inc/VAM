@@ -334,13 +334,37 @@ pub fn resolve_session_policy(
     principal_urn: Option<&str>,
 ) -> Result<ResolvedSessionPolicy, OrchestratorError> {
     let session = crate::policy_legacy::load_session_agent(store, session_id, principal_urn)?;
+    resolve_policy_of(store, session_id, principal_urn, &session)
+}
+
+/// The same rules, read with nothing recorded: for a question asked before the session's start
+/// (ME-R313). A broken pin is an error here and is recorded where the session starts.
+pub(crate) fn resolve_session_policy_quietly(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    principal_urn: Option<&str>,
+) -> Result<ResolvedSessionPolicy, OrchestratorError> {
+    let mut session = crate::policy_legacy::load_session_agent(store, session_id, principal_urn)?;
+    session.quiet = true;
+    resolve_policy_of(store, session_id, principal_urn, &session)
+}
+
+fn resolve_policy_of(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    principal_urn: Option<&str>,
+    session: &crate::policy_legacy::SessionAgent,
+) -> Result<ResolvedSessionPolicy, OrchestratorError> {
     match session.agent.as_ref().and_then(|a| a.permissions.as_ref()) {
         Some(permissions) => {
-            resolve_permissions_session_policy(store, session_id, &session, permissions)
+            resolve_permissions_session_policy(store, session_id, session, permissions)
         }
-        None => {
-            crate::policy_legacy::resolve_legacy_session_policy(store, session_id, principal_urn)
-        }
+        None => crate::policy_legacy::resolve_legacy_policy_of(
+            store,
+            session_id,
+            principal_urn,
+            session,
+        ),
     }
 }
 
@@ -489,7 +513,8 @@ fn load_advanced_policy(
     let pin = recorded.or_else(|| pin_of(policy_ref));
     let fail = |message: String| {
         eprintln!("[orchestrator] ERROR session {session_id} advanced policy '{urn}': {message}");
-        if let Ok(Some(run_id)) = store.find_run_id_for_session(session_id) {
+        let run = store.find_run_id_for_session(session_id);
+        if let (false, Ok(Some(run_id))) = (session.quiet, run) {
             let payload = serde_json::json!({
                 "message": message,
                 "kind": "PinViolation",
@@ -3782,6 +3807,14 @@ fn load_playbook_pep_view(
         steps,
         guards: spec.guards,
     }))
+}
+
+/// The `context.playbook` of a call, as the gate gives it to the policy.
+pub(crate) fn playbook_attribute(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) -> Result<Option<serde_json::Value>, OrchestratorError> {
+    Ok(load_playbook_pep_view(store, session_id)?.map(|view| playbook_context_json(&view.steps)))
 }
 
 fn playbook_context_json(steps: &[PlaybookStepRecord]) -> serde_json::Value {
@@ -8908,6 +8941,7 @@ mod advanced_policy_mode_tests {
 
     fn session(mode: ResolveMode, pins: Vec<ResourceRef>) -> SessionAgent {
         SessionAgent {
+            quiet: false,
             agent: None,
             draft_run: true,
             resolve_owner: "alice".to_string(),

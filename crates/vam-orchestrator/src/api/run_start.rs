@@ -1045,21 +1045,6 @@ pub async fn start_run(
         }
     }
 
-    // Phase 5: host-initiated OnRequest hooks before session / VM boot.
-    let on_request = crate::hsp_hooks::HspHookDispatcher::new(state.store.as_ref())
-        .dispatch_on_request(&run_id, &session_id, Some(spec.clone()))
-        .await
-        .map_err(ApiError::from)?;
-    if on_request.aborted {
-        let _ = state.store.update_run_state(&run_id, "FAILED");
-        return Err(OrchestratorError::Hsp(
-            on_request
-                .abort_reason
-                .unwrap_or_else(|| "on_request hook aborted run".into()),
-        )
-        .into());
-    }
-
     // The machine this run boots: the agent version's image and a VM size inside the operator's
     // caps (VAM image I2). An image the node does not hold fails the run now, before any VM.
     let run_image = match crate::node_base::resolve_run_image(&state.store, &agent) {
@@ -1081,6 +1066,34 @@ pub async fn start_run(
         let _ = state.store.update_run_state(&run_id, "FAILED");
         return Err(e.into());
     }
+
+    // Phase 5: host-initiated OnRequest hooks before VM boot. The session exists, so the run's
+    // rules can be read: pinned facts reach a prompt only where the run could call `memory`
+    // without a card (ME-R313).
+    let left_out = crate::hook_context::brokers_left_out(&state.store, &run_id, &session_id);
+    let hooked = crate::hsp_hooks::HspHookDispatcher::new(state.store.as_ref())
+        .leaving_out(left_out)
+        .dispatch_on_request(&run_id, &session_id, Some(spec.clone()))
+        .await;
+    let on_request = match hooked {
+        Ok(on_request) if !on_request.aborted => on_request,
+        failed => {
+            let _ = state.store.update_run_state(&run_id, "FAILED");
+            // The session never boots; left open it would keep the Space busy.
+            let _ = state
+                .store
+                .update_observed_state(&session_id, crate::session::ObservedState::Failed);
+            let error = match failed {
+                Ok(aborted) => OrchestratorError::Hsp(
+                    aborted
+                        .abort_reason
+                        .unwrap_or_else(|| "on_request hook aborted run".into()),
+                ),
+                Err(error) => error,
+            };
+            return Err(error.into());
+        }
+    };
     // The run's session is in the store: a waiting app call now finds it and joins it.
     drop(app_gate);
 
