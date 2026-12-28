@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: assistant
-current_phase: ME1
+current_phase: ME4
 design: design/memory-every-agent.md, design/own-assistant.md, design/teams-connector.md
 spec: spec/features/memory/, spec/features/assistant/ (and the same folders in vam-marketplace)
 ```
@@ -32,6 +32,7 @@ As in the designs. Phases and their order are in the designs too.
 | TM5 | Prepared threads: an agent opens a thread with its question, and it waits for the person | VAM | verified 2026-12-28 (#594, #597), not released |
 | TM3 | Send in Teams after a card whose words can be edited. Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has TM-R250 to R252 | vam-marketplace, VAM, Squrell-App | built 2026-12-28 (vam-marketplace #56, #599, Squrell-App #171), not released |
 | ME3 | About you: a list that a person shares with all their agents, after a card, and pins only for agents that may use memory | VAM | verified 2026-12-28 (#598, #602, #603, #604), not released |
+| ME4 | Memories with your message: up to three saved facts that fit the person's message go to the model beside it, as data. Behind a switch that is off | VAM | planned |
 
 ### Phase ME2: All eight listings may search and save memory
 
@@ -786,6 +787,213 @@ Setup: a node with this version, vamd and the memory service together (`vam upgr
 8. Let the second person ask the same agent about you. **See:** nothing of yours.
 
 **Report:** pass, or the step number with the text you saw.
+
+### Phase ME4: Memories with your message
+
+**Spec (the authority):** `spec/features/memory/12-memories-with-the-message.md`, ME-R400 to ME-R417, 18 requirements.
+**Breakdown:** 2026-12-28, read against `7baf80f1`. Nothing was run. **Status:** breakdown, awaits the owner's approval.
+Paths: `mem/` is `brokers/vam-memory/src/`, `orch/` is `crates/vam-orchestrator/src/`, `inf/` is `crates/vam-inference/src/`.
+
+**The order is the service, then the parts in vamd that nothing calls yet, then the search with its switch.** A run can only turn the switch
+on in the wave that has all of its checks. Two rules, ME-R402 and R405, hold for `ingest` whatever the switch says.
+
+#### Scenario delta
+
+The spec's eight, all new, layer `process`, `needs: process`. All also have `org-admin` and `memory-broker`, unless the table says otherwise.
+
+| # | Scenario | Proves | Given | Why |
+|---|---|---|---|---|
+| S1 | `a-fitting-memory-comes-with-the-message` | ME-R401, R410, R411, R412, R415 | `agent-that-remembers-with-shell-and-guarded-edit` (it may read a file) | The main case, in each model request |
+| S2 | `with-the-switch-off-no-memory-comes-with-the-message` | ME-R400 | `agent-that-remembers` | It ships off |
+| S3 | `a-message-that-fits-nothing-gets-no-note` | ME-R404, R406 | `agent-that-remembers` | Pins, messages and one shared word don't count |
+| S4 | `a-memory-with-the-message-is-found-by-meaning` | ME-R406, R407 | `mock-embedding-key`, `agent-that-remembers`, `memory-broker-embedding` last | The search with a model |
+| S5 | `a-memory-with-the-message-never-reaches-another-member` | ME-R403 | `org-administrator`, `org-member`, `agent-that-remembers` | The security case |
+| S6 | `a-run-that-waited-gets-the-same-note` | ME-R413 | S1's agent, `org-member` for the event stream | One search for each run |
+| S7 | `a-fact-forgotten-in-the-run-leaves-the-note` | ME-R414 | `agent-that-remembers` | Forgotten means gone at once |
+| S8 | `a-stopped-memory-service-sends-the-message-alone` | ME-R408, R415 | `agent-that-remembers` | A service that is down stops nothing |
+
+Nothing is changed or retired. By unit only: ME-R402, R405, R409, R416, R417.
+
+#### Wave 0: the scenarios, red for the right reason
+
+All eight land as `status: pending` with `expectFail: { step, class: product }`. A harness switch that doesn't exist is refused at the start of
+the run (`crates/vam-spec/src/harness.rs:798`), and the runner calls that `product`. So each is red at its **first chat with the switch on**.
+That is the right reason only for today, so the last column names what keeps it red if the switch alone were there.
+
+| # | Fails today at | Still red with only the switch, at |
+|---|---|---|
+| S1 | the last chat | the first request without the fact, so the answer isn't the one for both requests |
+| S2 | a control chat in `when`, before the last one: the same message with the switch on shows the fact (question 1) | the control's `outcome: shown` |
+| S3 | the last chat | the event `memory.suggested` with `outcome: none` |
+| S4 | the last chat | the note with the fact |
+| S5 | a control chat of the first member, who gets both facts | the control's `shown`, then the other member's `none` |
+| S6 | the chat that waits | the first request without the fact, so no card comes |
+| S7 | the last chat | the id for `forget` stands only in the note |
+| S8 | the chat after `stop-broker` | the event with `outcome: unavailable` |
+
+S2 passes today without its control, and `then` can't help, because it only says what is absent. The control stays in `when`, so `then` is the spec's.
+
+**Runner.** One gap: `check` refuses an event name it doesn't know. Add `memory.suggested` to `PLANNED_EVENTS` (`crates/vam-e2e/src/events.rs:66`); wave 3 moves
+it to `KNOWN_EVENTS`. The rest is there: `stop-broker`; `chat: { harness, as, agent, space }`; `create-space`; `event: .., absent: true`; `thread-records` with
+`absent: true`; `receipt` fields. `approve` finds the run that waits, also when a later run was started; `expect: { of: N }` reads it after that. `expect: event`
+can't count, `stream-expect: { count: 1 }` can: open the stream before the run, as `org-member`, with `data.runId` of that run. If the builder finds another
+gap, it reports it and adds no step on its own.
+
+**Details that decide right or wrong**
+
+- **The step label is part of the message.** `e2e-step:gets-the-car` adds five words to what is searched. Use one word that is in no fact. S4 has a cosine of 0.50
+  with one word, 0.46 with two and 0.43 with three; the bar is 0.45. Its message is
+  embedded again when it is kept, so the number of calls must tell the search from that. No fact holds the words `e2e` or `step`.
+- **Mock rules.** The note is the last message, so `stepStart`, `lastRole: tool`, `toolName` and `contains` don't hold. Use `step`, `anyContains` and `afterTool` or
+  `notAfterTool`, which look before the last message. `anyContains` takes one text: `personal): Client updates` stands only in the note's line, never in a tool answer.
+  "No note" is the rule `anyContains: "[Harness note: saved facts"` with an answer that must not come. Pins are in the system prompt, where `anyContains` doesn't look.
+- **Every save is proved** with `Remembered f_` and no `memory_similar:`. Two facts in one scenario share less than half of their words.
+- S1: the first request is `notAfterTool: read_file`, the second `afterTool: read_file`, both with the fact. Its last answer says that both had it.
+- S5: the second fact is shared, so it needs a card. Both members use the same agent. S6: the better fact shares three words with the message and none with the first fact. It is saved with the same agent in the new workspace.
+- S7: `forget: "{{last:f_}}"` reads the id from the note. The second request may hold the id, so look for the words.
+
+#### Items
+
+Commands: with the settings of `scripts/ci/local.sh` (one shared `target`). Then `scripts/ci/local.sh --fast --base origin/feat/assistant --scenarios <the wave's>`.
+New code: `mem/suggest.rs`, `orch/suggested_memories.rs`, `bench/memory/src/suggest.rs`.
+
+**ME-4.1 The export (ME-R403, the service).** `mem/tools.rs` :10, `tool_specs` :163; `mem/manifest.rs` :40 with the label; `mem/broker.rs` `run_once` :133; the four
+pieces `e2e/world/memory-broker*.yaml`. The stamp checks are those of `ingest` (`mem/ingest.rs` `locked_gate` :36), with their own words.
+- In the two embedding pieces `suggest` has `requiredSecrets`, like the other tools; `manifest_json` :15 must do it too.
+- `run_once` calls `mark_asked`, which writes. `suggest` skips it (question 3). A file that is being cleaned still answers `at_work`.
+- `cargo test -p vam-memory --lib -- the_scope_comes_from_the_stamp no_person_or_an_app_is_refused no_fit_is_an_empty_list equals_the_e2e_piece_manifest suggest_is_host_only`
+
+**ME-4.2 Which facts (ME-R404).** A query of its own beside `facts_to_compare` (`mem/store/vectors.rs:213`), which has no date, no pin and no age. Conditions: the
+scope keys of the stamp, live, no message, not pinned, `COALESCE(last_used, recorded)` inside the retention days (as `remove_unused`, `mem/store.rs:608`).
+- Never `retire_unused`, `finish_removals` or `mark_used`: they write. `date` is the first ten characters of `valid_from`, as in `mem/recall.rs:174`.
+- About you only with `about_you_on` (`mem/rules.rs:125`).
+- `cargo test -p vam-memory --lib -- pinned_space_and_messages_stay_out about_you_off_is_not_suggested an_expired_fact_stays_out suggest_writes_nothing being_shown_is_not_use`
+
+**ME-4.3 A password in plain words (ME-R405).** `mem/gate.rs` beside `refuse_secret` :158, a second function that calls it. `ingest` (:118) and `suggest` use the new one,
+`remember` (`mem/remember.rs:336`, :494) keeps the old one.
+- The check sees the whole text, before the cut to 1,000 characters (characters, not bytes). `ingest` checks its 4,000 first, as today.
+- `api key` is two words. "Right after" allows spaces after `:` or `=`. Test the spec's four sentences word for word, and German ones with `ist`.
+- `cargo test -p vam-memory --lib -- a_password_in_plain_words_is_a_secret talk_about_passwords_is_not a_secret_is_neither_compared_nor_embedded a_secret_behind_the_cut_still_refuses a_long_text_is_cut a_password_in_plain_words_is_refused`
+
+**ME-4.4 What fits (ME-R406).** All in `mem/suggest.rs`, with its numbers. Shape: `similar::closest` (`mem/similar.rs:40`). Its `COMMON` and `content_words` are private: open
+them to the crate, change nothing else there (the words without a final `s` are compared in `suggest.rs`).
+- `cargo test -p vam-memory --lib -- the_meaning_bar the_word_bar a_fact_without_a_vector_is_judged_by_words a_failed_model_falls_back_to_words at_most_three_closest_first`
+
+**ME-4.5 The model, without the lock (ME-R407; ME-R416, the service).** `Embedder::embed` (`mem/embed/mod.rs:189`) gets a limit for each call; the others pass `TIMEOUT` :30.
+`suggest` reads under the lock (`one_at_a_time`, `mem/broker.rs:86`), lets go, embeds, takes the lock, checks `at_work` again and reads which facts still live.
+- The mutex isn't re-entrant, and `run_once` takes it for all exports today. Take it out for this one export only.
+- The tokens go out with `usage::attach`, also when it falls back to words.
+- `cargo test -p vam-memory --lib -- only_the_text_is_embedded nothing_to_compare_embeds_nothing a_slow_model_falls_back_to_words a_fact_forgotten_meanwhile_is_left_out other_calls_go_on_while_suggest_waits no_words_are_logged`
+
+**ME-4.6 The free test (ME-R417).** A command in `bench/memory/src/main.rs` :45, `bench/memory/suggest/set.json`, and the service's own function, not a copy.
+- **Commit the list before the first run.** If it doesn't pass, the bar gets stricter, never the list. Report the printed scores in the pull request.
+- The crate has only a binary, so `--lib` finds nothing.
+- `cargo test -p vam-memory-bench --bin vam-memory-bench -- the_set_is_complete the_word_search_passes_the_line`
+
+**ME-4.7 Only typed words (ME-R402).** `orch/own_words.rs` :30: after the request's frame, cut the lines for tags at the end, then the app line, the `[Attachment: ..]` lines and the
+content in front. `memory_ingest.rs` :183 has it at once; `build_steer_request` :200 needs the last part, for a text without a run's frame.
+- The lines for tags: move that part of `typed_prompt` (`orch/read_threads/view.rs:688`) and use it in both. Only ids of `run_mentions`; what can't be read leaves nothing.
+- The text is written in Squrell App, `src/components/dashboard/DashboardChatView.tsx:1055-1083`; the two files the spec names read it. Put copies of real messages in the tests:
+  one file, two files, a file without text (only its line), a cut one (`...[truncated]`), only files and no words.
+- The end is the **last** line that names one of the files, so a file that holds such a line is cut whole. The name in it is the file's name, not its path.
+- `Text::Given` has no caller (only the test at `memory_ingest.rs:691`). It may go.
+- `cargo test -p vam-orchestrator --lib -- lines_for_tagged_people_are_cut the_app_line_and_files_in_front_are_cut a_file_that_holds_an_end_line_is_cut_whole an_unclosed_file_leaves_nothing the_same_text_further_down_stays memory_gets_typed_words_only a_steer_with_a_file_is_kept_without_it`
+
+**ME-4.8 The note in a request (ME-R411).** `inf/broker.rs`: a source beside `LedgerNoteSource` :137, and a step beside the board note's :1629, on the lanes `Main` and `Note`, also on a resample.
+- Place: before the guest's todo note if the last message is one (`is_recitation_note`), else at the end; then the board note, as today.
+- Don't change `context_hint`: a resample keeps its label. The number of notes at the end goes to the provider in `WireOptions` (`inf/wire.rs:131`), set by the host only.
+- `inf/provider.rs`: the Anthropic body skips one note, by the lane (:1583); the OpenRouter body skips none (:1362). Both skip what the host counted. The board note alone must keep its place.
+- The positions of kept thinking (`replays`, :1698) are worked out after the notes are in, and the fallback's copy (:1813) is made after them too. Keep it so.
+- `cargo test -p vam-inference --lib -- the_memory_note_is_added_after_the_observer memories_come_before_the_plan_note memories_come_before_the_guests_todo_note a_resample_carries_the_same_memory_note no_memory_note_on_side_lanes an_unreadable_memory_note_sends_the_request_unchanged the_moving_mark_sits_before_both_notes the_openrouter_mark_sits_before_both_notes`
+
+**ME-4.9 The column (ME-R413, its table).** `orch/hook_context.rs`: `initialize_schema` :42 with `add_column_if_missing` (`orch/spaces.rs:369`), `save_row` :99 as an upsert that names its own column.
+- A row with lines and no pins has an empty `text`; `load_row` :119 already reads that as none.
+- `cargo test -p vam-orchestrator --lib -- an_earlier_table_gets_the_column pins_and_suggestions_do_not_overwrite_each_other the_lines_go_when_the_run_ends`
+
+**ME-4.10 The switch (ME-R400).** `crates/vam-spec/src/harness.rs`: `Context` :221, its default :243, the entry for a switch that is left out :668. The base digest must not move.
+- `cargo test -p vam-spec --lib -- suggest_memories_is_off_and_left_out_by_default`
+
+**ME-4.11 Who gets a search, and with which words (ME-R401, R402; ME-R403, vamd's half).** `gated_caller` (`orch/memory_ingest.rs:226`), shared. `brokers_left_out` (`orch/hook_context.rs:240`) is asked
+once in `orch/api/run_start.rs:1100` and answers both the pins and the search.
+- The words come from `crate::api::extract_prompt_from_inputs` and the stored spec; the function of the same name in `run_context` has a default text that nobody said.
+- A steer that became a run has no source (`merged_task`, `orch/inbox.rs:488`). Its text can be several messages in one: the shapes are cut only at the very start and end.
+- An approval without `suggest` isn't a search: no call and no event.
+- `cargo test -p vam-orchestrator --lib -- only_a_persons_message_starts_a_search a_queued_message_searches_when_it_starts a_steer_that_became_a_run_searches an_agent_that_may_not_use_memory_gets_no_search unreadable_rows_mean_no_search only_the_persons_words_are_searched an_empty_text_is_not_searched an_older_approval_means_no_call`
+
+**ME-4.12 The call, its time and its answer (ME-R407, vamd's half; ME-R408, R409).** Start it after `dispatch_on_request` (`orch/api/run_start.rs:1103`), take it in `run_lifecycle` (`orch/api/mod.rs:3163`) just
+before `dispatch_run_prompt` :3305. The call has the shape of `answer_recall` (`orch/memory_tool.rs:1065`): key, `invoke_admitted`, `absorb_usage`, `redact_key`.
+- One clock from the start of the search, dialing included, not a new 1.5 seconds when the machine is ready.
+- `memory_refused:` and `memory_scope_refused:` are `refused`; every other error or wrong answer is `unavailable`.
+- `cargo test -p vam-orchestrator --lib -- the_embedding_is_recorded_for_the_run the_start_answers_before_the_search a_machine_that_is_ready_waits_no_longer_than_the_limit a_late_answer_is_dropped every_failure_sends_the_message_alone a_wrong_answer_is_dropped lines_fit_1_kb_and_are_never_cut a_fact_stays_on_one_line`
+
+**ME-4.13 The note (ME-R410, R412, R413).** The stored thing is the lines; the note is made from them for each request, in the source given to the broker beside :1104 in `orch/brokers.rs`. `fence_block`
+(`orch/hook_context.rs:136`) writes `vam:hook:<broker>`: use the same id rule with the source `vam:memory`.
+- Resumed runs go through `restore` and never through `run_lifecycle`, so they need no code, only the test.
+- `cargo test -p vam-orchestrator --lib -- the_note_has_the_fixed_text a_fact_cannot_close_the_fence the_same_lines_give_the_same_bytes the_note_is_in_no_record_and_no_guest_input a_restarted_run_gets_the_same_note lines_that_cannot_be_written_are_not_used`
+
+**ME-4.14 Forgetting (ME-R414).** Where the saved machines are dropped today: `forget_answered` and `forget_unfinished` (`orch/memory_tool.rs:338`, :350; called in `orch/host_tools.rs:4648`, :4555). One lock covers "note the
+removal and clean the rows" and "check the ids and write the lines". Runs by `owner_user_id`, all rows of that person.
+- An unfinished removal names its id only in `forget` or `replaces`. For the third case see question 4.
+- `cargo test -p vam-orchestrator --lib -- a_forgotten_fact_leaves_the_persons_notes an_unfinished_forget_counts_too a_fact_forgotten_during_the_search_is_not_written another_persons_note_stays`
+
+**ME-4.15 Event, receipt, logs (ME-R415; ME-R416, vamd).** The event after the lines are stored. `MemoryFacts` (`orch/receipt.rs:384`) and its block :1299, beside `brief`; `brief_facts` (`orch/hook_context.rs:391`) shows how ids are
+read back. Move the event name in `crates/vam-e2e/src/events.rs`. S1 to S8 become `active`.
+- `cargo test -p vam-orchestrator --lib -- the_memory_block_lists_suggested_ids a_run_with_only_suggested_has_the_block only_stored_lines_count_as_shown no_words_are_logged`
+
+**ME-4.16 Docs and spec rows (ME-R400 to R417, the spec's "Docs and trackers to change").** The six pages, `design/harness.md` :163, the rows in `4-`, `5-`, `6-`, `8-`, `9-` and `10-*.md`, in `assistant/5-prepared-threads.md` and in `ledger-views/2-host-plan-note.md`.
+- The page about memory states the rules of ME-R402 and R405 for kept messages too. Accept: read in review; `scripts/ci/local.sh --fast` green.
+
+#### Waves
+
+| Wave | Items | Turns green | Repo | Model | Budget | Depends on | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 | scenarios, one planned event name | none (S1 to S8 red, right reason) | vam | Sonnet low: known steps and pieces. Reviewer Sonnet medium | 60 min | none | `CI: scenarios=S1..S8` (ids above) | [ ] | |
+| 1 | ME-4.1 to ME-4.6 | none: nobody calls `suggest` | vam | Sonnet medium: one crate and its benchmark, after patterns that exist. Reviewer Sonnet high for the scope keys and the lock | 150 min | 0 | `recall-is-never-offered-to-the-model`, `ingest-is-never-offered-to-the-model`, `a-message-with-a-secret-is-not-kept`, `a-similar-fact-is-found-by-meaning`, `recall-finds-a-fact-by-meaning-with-the-org-embedding-model`, `recall-falls-back-to-keywords-when-the-embedder-is-down`, `node-init-installs-and-registers-the-memory-broker`, `node-init-installs-the-memory-broker-with-an-embedding-model` | [ ] | |
+| 2 | ME-4.7 to ME-4.9 | none: the note has no source yet | vam | Sonnet medium: two crates and a column, all specified. Reviewer Sonnet high: whose words may leave vamd | 120 min | 1 | `the-host-plan-note-reaches-the-model-when-the-switch-is-on`, `todo-is-recited-each-turn-when-enabled`, `the-assistant-recalls-what-the-person-said-in-an-earlier-thread`, `the-assistant-recalls-what-the-person-said-mid-task`, `an-answered-thread-gives-its-question-once`, `the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread`, `a-pinned-fact-is-in-the-next-threads-prompt`, `claude-thinking-survives-a-real-tool-loop` | [ ] | |
+| 3 | ME-4.10 to ME-4.15, in that order | S1 to S8 | vam | Sonnet high, security-critical: who gets whose facts, and a race that could bring a forgotten fact back. Reviewer Sonnet high | 180 min | 2 | S1 to S8, wave 2's, `a-stopped-memory-broker-means-no-brief-and-the-run-goes-on`, `a-shared-app-run-cannot-reach-personal-memory`, `a-shared-pin-is-only-in-the-prompt-of-agents-that-may-use-memory`, and the others with the memory service | [ ] | |
+| 4 | ME-4.16 | none | vam | Sonnet low: docs and tables. Reviewer Sonnet medium | 45 min | 3 | S1, S2 | [ ] | |
+
+**Where a requirement is complete.** Wave 1: R405, R417. Wave 3: all others (R403, R404, R406, R407 and R416 have service units in wave 1; R402, R411 and R413 have units in wave 2). They are set to `met`
+with their scenarios or last units.
+
+- `lane=yes` in no wave: no VM path changes. The guest reads the harness, so its image is built anew at the release.
+- One commit for each item. If wave 1 gets tight, open the pull request after ME-4.5; the free test is then wave 1b and still comes before wave 3. If wave 3 gets tight, don't merge a part of it: the switch without ME-4.14 would show a forgotten fact.
+- The orchestrator reads ME-4.2's query, ME-4.7, the gates of ME-4.11 and the lock of ME-4.14 itself before a merge.
+
+#### Open questions
+
+| # | Question | Default |
+|---|---|---|
+| 1 | S2 passes before anything is built, because it only says what is absent | A control chat with the switch on stands before the last chat, in `when`. S5 gets one too. `then` stays as in the spec |
+| 2 | The release notes say that nothing changes while the switch is off, but ME-R402 and R405 also hold for `ingest`, which has no switch | Build as specified. Wave 4 adds one line to the release notes that states the two rules for kept messages |
+| 3 | Each call to the service first marks runs in which a forget could not be written down. That is a write, and ME-R404 says that `suggest` writes nothing | `suggest` skips it. The next other call does it |
+| 4 | A share without `replaces` whose answer is lost may have moved a personal fact, and no id is known (ME-R414) | Also take out the line with the same text as the share |
+| 5 | The machine doesn't start, or the run is stopped, so nobody takes the answer | No lines are stored, and the event says `late` |
+
+None changes a route, a locked decision or what the spec asks. Question 2 adds a line to an approved spec, so the owner should see it.
+
+#### Risks and traps
+
+**Other open work.** TM6 is in Squrell App and vam-marketplace, so it shares no file. If TM6 changes how the app writes files or the app line into a message, ME-4.7's tests need the new form. ME5 depends only on ME3 and will
+touch `mem/broker.rs`, `mem/tools.rs`, `mem/manifest.rs`, the four pieces and `hosted/memory.md`: don't run it beside wave 1. Other branches were not looked for on the remote.
+
+- **A search that overtakes the pins.** Started before `dispatch_on_request`, it holds the service's lock and with it the start's answer.
+- **`gated_caller` says nothing about `memory` rules.** Both checks are needed: the person's run, and ME-R313's answer. `brokers_left_out` also returns "nothing to leave out" when there is no memory service.
+- **The pins' row.** `apply` writes at the start, the lines come later. Any `INSERT OR REPLACE` that is left loses one of them.
+- **Logs.** An error of the service or `Debug` of a request can hold words. Log a cause, never the error.
+- **`orch/ledger_note.rs` may import no memory path** (its test at :174), so nothing of ME4 goes there.
+- **Tests that change:** the tool counts in `mem/tools.rs` and `mem/manifest.rs`, every `Embedder` in `mem/embed/`, `memory_ingest.rs:584-711`, and the receipt's memory tests from `orch/receipt.rs:2022`.
+
+#### Phase close
+
+To be written after wave 4: requirements met, scenarios green, reviews, what was not run (a real model or embedding provider: ME7; a microVM), and the release notes with one registration of the service for ME1, ME3 and ME4.
+
+**For ME5 to ME7**
+
+- ME5: a fact deleted or changed through a route must leave the notes of running runs too. Call the function of ME-4.14.
+- ME7: the bar by meaning, the cost and the wait, `thinking_dropped`, the owner's choice 5, and which profiles turn the switch on. The scores that the free test printed: _in wave 1_.
+
+**Team checklist: ME4:** _in wave 4. The switch is off, so it needs a chat started with the harness input._
 
 ## Progress log
 
