@@ -4,7 +4,7 @@ code: AL (AL3 uses AL-R300 to AL-R399)
 lane: feat/app-look
 phase: AL3 (size M)
 title: Filter and pop-ups
-status: approved
+status: verified
 approved_by: Roshan
 approved_at: 2026-12-28 01:54 IST
 design: design/app-look-components.md (approved by Roshan, 2026-12-27 11:16 IST); https://claude.ai/artifact/7Z4MBeCcVpP1z2BnA1HtoX
@@ -56,13 +56,13 @@ VAM scenarios are `e2e/scenarios/<name>.yaml`. New ones there: `an-app-with-pop-
 ### Opening and closing
 
 **AL-R300** WHEN you press the button of a `Dialog` or a row with a `Detail` THE SYSTEM SHALL open its box, with no trip to VAM. The fixed script opens it. A `Dialog` always stands over the app, and the page behind it can't be pressed. A panel does the same while the app's frame is under 1,000 px wide. From 1,000 px on it stands beside the list at the right, the app makes room for it, and it covers nothing. One box is open at a time: opening another closes the first. When the width crosses 1,000 px while a panel is open, the panel moves beside or over and keeps its text. A `Menu` is opened by the browser, as "More" is today.
-Scenario: `a-dialog-opens-a-form-and-sends-it`; `a-row-opens-beside-its-list`. Status: pending
+Scenario: `a-dialog-opens-a-form-and-sends-it`; `a-row-opens-beside-its-list`. Status: met
 
 **AL-R301** THE SYSTEM SHALL mark these parts with five new attributes: `data-vam-open` (the box that a button opens), `data-vam-close`, `data-vam-pick` (the filter of a choice), `data-vam-is` (the value of a row) and `data-vam-none` (the line "Nothing here"). Only VAM's Blocks renderer writes them. WHEN an agent writes one in its own HTML (an `Html` block, a document, a deck) THE SYSTEM SHALL refuse it, as TD-R52 does for `data-vam-ask`. This extends PP-R7 and PP-R13.
-Scenario: unit `only_a_drawn_page_may_open_boxes` (`vam-page`), `an_html_block_cannot_open_a_box`. Status: pending
+Scenario: unit `only_a_drawn_page_may_open_boxes` (`vam-page`), `an_html_block_cannot_open_a_box`. Status: met
 
 **AL-R302** WHILE a box is open THE SYSTEM SHALL close it with its x and with Escape. A box over the app also closes with a press beside it, but not when it is a changed box. Escape closes an open question or menu first. When a `Dialog` opens, its first field has the focus; in a panel, the panel itself. When it closes, the focus goes back to the button that opened it, also after new data. After new data the button is found by its text and place, not by its id, because ids shift. If it is gone, nothing gets the focus.
-Scenario: `a-dialog-keeps-your-text-while-new-data-waits`; `a-row-opens-beside-its-list` (keyboard only); unit in `runtime.test.ts`. Status: pending
+Scenario: `a-dialog-keeps-your-text-while-new-data-waits`; `a-row-opens-beside-its-list` (keyboard only); unit in `runtime.test.ts`. Status: met
 
 **AL-R303** WHEN a press inside a box is answered THE SYSTEM SHALL do this:
 
@@ -73,16 +73,16 @@ Scenario: `a-dialog-keeps-your-text-while-new-data-waits`; `a-row-opens-beside-i
 | A `result` that failed | The box stays open with its text, and the reason stands in the form |
 
 This holds for every press inside, also one behind "Are you sure?". An answer closes only the box it was pressed in, and only if that box was not closed since; otherwise it closes nothing. It still does so after more than 30 seconds. Today the script forgets a press after 30 seconds, and an outside action can wait longer for your yes.
-Scenario: `a-dialog-opens-a-form-and-sends-it` (first a failure, then a success); unit in `runtime.test.ts` (a message, a late answer, a box opened again since). Status: pending
+Scenario: `a-dialog-opens-a-form-and-sends-it` (first a failure, then a success); unit in `runtime.test.ts` (a message, a late answer, a box opened again since). Status: met
 
 **AL-R304** WHILE a pop-up is open THE SYSTEM SHALL keep back a `render` that doesn't answer a press from inside the open box. It keeps only the newest, frees the press of that `render` at once, and swaps it in when the last pop-up closes. One exception: a `render`, or a `result` that is ok, for a press in the app **beside** an open panel closes the panel, unless it is a changed box. So the new page comes in at once, also when the app has to read it first. Otherwise the press would seem to do nothing. This changes PL-R9, PL-R12 and CO-R122, which swap at once. Without it a failed press would lose the text too, because the app reads the page again after it. A `dialog` or popover that an agent drew in its own HTML SHALL never keep data back. A new version, a changed theme and Reload still build the app again, which closes the box and drops its text, as for every form today.
-Scenario: `a-dialog-keeps-your-text-while-new-data-waits`; `a-panel-shows-new-data-when-it-closes` (also a press in the list beside it, with and without typed text); unit in `runtime.test.ts` (two answers, only the newest; a document with an open `dialog`). Status: pending
+Scenario: `a-dialog-keeps-your-text-while-new-data-waits`; `a-panel-shows-new-data-when-it-closes` (also a press in the list beside it, with and without typed text); unit in `runtime.test.ts` (two answers, only the newest; a document with an open `dialog`). Status: met
 
 **AL-R305** WHEN you choose another screen or tab, or close a section, and the open panel belongs to a row there, THE SYSTEM SHALL close the panel. The same when a `Filter` or a `search` leaves out its row, unless it is a changed box. Otherwise it would stand there for a row that nobody sees, and keep new data back.
-Scenario: `a-panel-closes-when-you-leave-its-screen`. Status: pending
+Scenario: `a-panel-closes-when-you-leave-its-screen`. Status: met
 
 **AL-R306** THE SYSTEM SHALL show each pop-up whole and inside the visible part of the app at every width, with no sideways scroll of the page. A box with more content scrolls inside. A panel takes the whole width while the app is under 520 px wide. Every colour comes from `--b-*` (R201). A `Dialog` and a `Menu` grow in 0.25 seconds and a panel slides in, with the times of R251 and nothing at all under R252.
-Scenario: `pop-ups-fit-every-width` (1200, 1000, 999, 900, 390 and 320 px, also with a question in a panel and in a menu); `nothing-moves-when-the-device-asks-for-none`; `text-in-the-new-look-is-easy-to-read`. Status: pending
+Scenario: `pop-ups-fit-every-width` (1200, 1000, 999, 900, 390 and 320 px, also with a question in a panel and in a menu); `nothing-moves-when-the-device-asks-for-none`; `text-is-easy-to-read-in-every-look`. Status: met
 
 ### Dialog and Menu
 
@@ -99,59 +99,59 @@ Where the new pieces may stand, in an app. Anything else is refused with `not_al
 The nearest of these places decides, at any depth: a `Card` in a `List` row takes no `Dialog`, also not in its `actions`. All three take `when` and `span`. A `Filter` holds what a `Section` holds, except a `Filter`. A `Detail` stands only in `detail:` and takes neither. `Dialog` and `Menu` are fixed parts of a `Row` (R244). In `actions` they count toward today's limit of three, and a collapsed `Section` still takes no `actions` (R246). `Ask` counts as a `Button`: it may stand in `actions`, a `Menu`, a `Dialog` and a `Detail`, and a press closes the pop-up. This changes R244, R246, BK-R37 and BK-R38.
 
 **AL-R310** WHEN an app has `Dialog(title, [...]; label, icon)` THE SYSTEM SHALL draw a main button with `label`, or the title without one, and a box with the title, an x and the children. The children are those of a `Section`, except `Nav`, `Dialog`, `Menu`, `Filter`, and a `Table` or `List` with `detail`. In a row the refusal says to use `detail` with a `Form`.
-Scenario: `an-app-with-pop-ups-is-published-and-opens`; unit `a_dialog_stands_where_the_table_says`, `a_dialog_holds_no_other_pop_up`. Status: pending
+Scenario: `an-app-with-pop-ups-is-published-and-opens`; unit `a_dialog_stands_where_the_table_says`, `a_dialog_holds_no_other_pop_up`. Status: met
 
 **AL-R311** WHEN an app has `Menu([...]; label)` with 1 to 8 of `Button`, `Link` and `Ask` THE SYSTEM SHALL draw a grey button with `label`, or "More" in the language of the page, and a list of quiet items. More than eight is `too_many`, and an empty list `wrong_type`. An item keeps its `confirm`, `when`, `icon` and `tone`. If `when` hides every item, there is no button. A press on an item closes the menu, and an error then shows under the app, as today (AL-R122).
-Scenario: `a-menu-opens-under-its-button` (a press, and one with a question); unit `a_menu_holds_one_to_eight_items`, `a_menu_without_items_has_no_button`. Status: pending
+Scenario: `a-menu-opens-under-its-button` (a press, and one with a question); unit `a_menu_holds_one_to_eight_items`, `a_menu_without_items_has_no_button`. Status: met
 
 **AL-R312** WHERE the browser knows `position-area` THE SYSTEM SHALL open a `Menu` right under its button, or above it when there is no room below. In an older browser it opens in the middle. `position-area` is newer than R203 allows. So R203 gets one exception: a newer feature may stand inside `@supports` when the page works without it.
-Scenario: `a-menu-opens-under-its-button` (1200 and 390 px); unit `the_style_uses_only_known_features`. Status: pending
+Scenario: `a-menu-opens-under-its-button` (1200 and 390 px); unit `the_style_uses_only_known_features`. Status: met
 
 ### Detail
 
 **AL-R320** WHEN a `Table` has `detail: Detail(title, [...])` THE SYSTEM SHALL make the content of the first cell of each row a button that opens the row's panel, with a small "›". A press elsewhere on the row opens it too, but not on a button, link or field, and not while text is selected. If the first cell is empty, the button is named after the title of the panel. A `Link` in the first column is refused, with the fix to put it in the panel. The panels are drawn after the table, and the "›" and the name of an empty cell are not text of the cell (style and `aria-label`), so sort and search still read only what the row shows.
-Scenario: `a-row-opens-beside-its-list`; unit `a_link_cannot_be_the_first_cell_of_a_row_that_opens`, `a_panel_stands_outside_its_table`, `a_cell_that_opens_keeps_its_text`. Status: pending
+Scenario: `a-row-opens-beside-its-list`; unit `a_link_cannot_be_the_first_cell_of_a_row_that_opens`, `a_panel_stands_outside_its_table`, `a_cell_that_opens_keeps_its_text`. Status: met
 
 **AL-R321** WHEN a `List` has `detail` THE SYSTEM SHALL draw a "›" button at the right of each item, named after the title of its panel. A press elsewhere on the item opens it too, as in R320.
-Scenario: `a-list-item-opens-its-details`; unit `a_list_item_has_one_opener`. Status: pending
+Scenario: `a-list-item-opens-its-details`; unit `a_list_item_has_one_opener`. Status: met
 
 **AL-R322** WHILE a `Detail` is checked and drawn THE SYSTEM SHALL let its title and children read `item` (this extends BK-R48), and allow what a `List` row allows, with `Form`. A `Table`, a `List` or a chart in it is refused (`nested_rows`, as in a row today), and so is a `Dialog`, `Menu` or `Filter` (`not_allowed_here`). Only rows that are drawn get a panel. The panels count toward the limits of AL-R110, so an app with many of them may show fewer rows.
-Scenario: unit `a_detail_reads_its_row`, `a_detail_holds_no_rows_and_no_pop_ups`, `many_panels_bring_a_shared_limit`. Status: pending
+Scenario: unit `a_detail_reads_its_row`, `a_detail_holds_no_rows_and_no_pop_ups`, `many_panels_bring_a_shared_limit`. Status: met
 
 ### Filter
 
 **AL-R330** WHEN an app has `Filter(field, [...]; options)` THE SYSTEM SHALL draw a row of round choices above its children: "All" first and chosen, then `options`, in the form that `Select` takes, or without them the values in all of today's rows, before any limit: lists in the order of the program, rows in the order of the data. At most eight, plus All. More `options` are refused (`too_many`). With more values in the data, the first eight show, rows with the others stand only under All, and `page_publish` adds a warning to `warnings`, before the notes from Blocks:
 `Filter "customer" has 23 values today and shows the first 8. Set options, or filter by a field with fewer values.`
 An empty value gets no choice. Yes and no show in the language of the page, and a number as its text. Without any value and without `options`, no row of choices is drawn. The choices work with the keyboard.
-Scenario: `a-filter-and-a-search-work-together`; `an-agent-hears-that-a-filter-has-too-many-values`; unit `a_filter_shows_the_values_of_today` (two lists, one of them cut), `an_empty_value_has_no_choice`. Status: pending
+Scenario: `a-filter-and-a-search-work-together`; `an-agent-hears-that-a-filter-has-too-many-values`; unit `a_filter_shows_the_values_of_today` (two lists, one of them cut), `an_empty_value_has_no_choice`. Status: met
 
 **AL-R331** WHEN you choose a value THE SYSTEM SHALL show, in every `Table` and `List` inside the `Filter` whose rows have the field, only the rows with that value. Numbers, charts and other lists don't change. A row shows only if the choice and the `search` of its table both allow it, whichever you used first. If they leave nothing, that list says "Nothing here" in the language of the page.
-Scenario: `a-filter-and-a-search-work-together`; unit in `runtime.test.ts`. Status: pending
+Scenario: `a-filter-and-a-search-work-together`; unit in `runtime.test.ts`. Status: met
 
 **AL-R332** WHEN new data is swapped in THE SYSTEM SHALL keep your choice by its value, as it keeps an open tab (CO-R118). If the value is gone, it goes back to All. Today's rule for tabs takes the one at the same place when the number of tabs is equal. That rule SHALL not hold for a `Filter`, and a `Filter` that comes or goes SHALL not change which tab is open.
-Scenario: `a-filter-keeps-your-choice-after-a-press`; unit in `runtime.test.ts` (a value gone and another new). Status: pending
+Scenario: `a-filter-keeps-your-choice-after-a-press`; unit in `runtime.test.ts` (a value gone and another new). Status: met
 
 **AL-R333** WHILE a `Table` or `List` stands in a `Filter` and has no `limit` THE SYSTEM SHALL show up to 200 rows, not 50, because a choice finds only rows that are in the page. If its rows are cut, by a limit or by AL-R110, its last line says "and 40 more, not in this filter", in the language of the page. In a card both stay as without a `Filter`, because no choices show there.
-Scenario: unit `a_filtered_list_shows_200_rows`, `a_cut_list_says_that_the_filter_misses_rows`, `a_card_keeps_fifty_rows`. Status: pending
+Scenario: unit `a_filtered_list_shows_200_rows`, `a_cut_list_says_that_the_filter_misses_rows`, `a_card_keeps_fifty_rows`. Status: met
 
 **AL-R334** WHEN a `Filter` has no `Table` or `List` inside, at any depth, THE SYSTEM SHALL refuse it (`wrong_type`). WHEN none of them has the field, THE SYSTEM SHALL refuse it as any unknown field, with the closest names (`bad_path`). Lists without a known shape are not checked, as today.
-Scenario: unit `a_filter_needs_a_list_with_its_field`. Status: pending
+Scenario: unit `a_filter_needs_a_list_with_its_field`. Status: met
 
 ### Cards, widgets and paper
 
 **AL-R340** WHEN a card has a `Dialog`, a `Menu` or `detail` THE SYSTEM SHALL refuse it with `not_allowed_here`, the place and the fix to publish it as an app. A `Filter` is allowed, and only its children show.
-Scenario: `a-card-with-a-pop-up-is-refused-with-a-fix`; unit `a_card_shows_a_filter_without_its_choices`. Status: pending
+Scenario: `a-card-with-a-pop-up-is-refused-with-a-fix`; unit `a_card_shows_a_filter_without_its_choices`. Status: met
 
 **AL-R341** WHILE an app is a widget (R220) THE SYSTEM SHALL show no choices of a `Filter`, no `Dialog` or `Menu` button and no "›", and open nothing when a row is pressed.
-Scenario: `a-widget-shows-no-pop-ups`. Status: pending
+Scenario: `a-widget-shows-no-pop-ups`. Status: met
 
 **AL-R342** WHEN an app is printed THE SYSTEM SHALL leave out boxes, menus, their buttons, the choices and the "›", and give an open panel no space. In the browser, rows that a choice leaves out are not printed. The Mac app prints all rows. Both are as with `search` today.
-Scenario: `an-app-with-pop-ups-prints-its-list` (with an open panel, and with a choice). Status: pending
+Scenario: `an-app-with-pop-ups-prints-its-list` (with an open panel, and with a choice). Status: met
 
 ### Size and checks
 
 **AL-R350** WHEN VAM draws a page with every piece THE SYSTEM SHALL send at most 32 KB of `css`, counted before packing. This changes the 24 KB of AL-R104. The 8 KB for a small widget stays, and a page without the new pieces gets none of their own rules. The build writes the measured size of the whole style into this file, for AL4.
-Scenario: unit `the_style_stays_small`. Status: pending
+Scenario: unit `the_style_stays_small`. Status: met
 
 **AL-R351** THE SYSTEM SHALL look inside the new pieces wherever VAM checks a page today:
 
@@ -162,15 +162,15 @@ Scenario: unit `the_style_stays_small`. Status: pending
 | Size on the dashboard (AH-R309) | A `Filter` counts as its children. `Dialog`, `Menu` and `Detail` count as nothing |
 | An app that takes no presses (shared, older version, data not there) | The buttons inside do what those outside do today. Opening and filtering still work |
 
-Scenario: `an-app-that-is-shared-still-opens-its-rows`; unit `an_action_in_a_pop_up_counts`, `a_form_in_a_dialog_brings_no_warning`, `pop_ups_do_not_count_for_the_size`. Status: pending
+Scenario: `an-app-that-is-shared-still-opens-its-rows`; unit `an_action_in_a_pop_up_counts`, `a_form_in_a_dialog_brings_no_warning`, `pop_ups_do_not_count_for_the_size`. Status: met
 
 ### The agents' guide
 
 **AL-R360** WHEN VAM seeds the `vam-pages` skill THE SYSTEM SHALL add the four pieces and `detail` to `pieces.md`, still at most 8 KB: `Dialog` for "new", `detail` for one row, `Menu` for the rare buttons, `Filter` for a field with few values. The sentence that a button in `actions` can't open a form goes. The test of AL-R261 covers the new names. This extends R260.
-Scenario: `an-agent-reads-the-guide-for-the-new-pieces`; unit `the_guide_names_everything_in_the_catalog`, `vam_pages_stays_within_its_size`. Status: pending
+Scenario: `an-agent-reads-the-guide-for-the-new-pieces`; unit `the_guide_names_everything_in_the_catalog`, `vam_pages_stays_within_its_size`. Status: met
 
 **AL-R361** WHEN VAM seeds the `vam-pages` skill THE SYSTEM SHALL add a fourth recipe to `recipes.md`, still at most 8 KB: **work list**, a `Filter` around a `Table` with `detail`, and a `Dialog` in `actions`. It passes the check, brings no layout warning, and is drawn at 1000 and 390 px without sideways scroll. This extends R263.
-Scenario: unit `every_recipe_passes_the_check`; `an-app-uses-the-width-and-stacks-when-narrow` (also draws this recipe). Status: pending
+Scenario: unit `every_recipe_passes_the_check`; `an-app-uses-the-width-and-stacks-when-narrow` (also draws this recipe). Status: met
 
 ## Measured for this spec
 
@@ -258,3 +258,11 @@ Approved by Roshan with this spec, 2026-12-28 01:54 IST, all as recommended, poi
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-28 | Measured | A | build | AL3 | The whole style, with every piece on one page, is 27,145 of 32,768 bytes, so AL4 has about 5.5 KB. `card-small` still has 8,125 of 8,192 bytes. |
+| 2026-12-28 | R306 | A | build | AL3 | `text-is-easy-to-read-in-every-look` (AL6) took the place of the test named here. |
+| 2026-12-28 | R301, R304 | A | build | AL3 | Our own pop-ups are known by `data-vam-close` and by the classes of VAM's menus and questions, outside an `Html` block. A box that anything else opens, such as a `popovertarget` in an `Html` block, is closed at once, because its x would not work. |
+| 2026-12-28 | R302 | A | build | AL3 | Tabs and the search of a list in a box are not fields, so they don't make a changed box and are not set back. |
+| 2026-12-28 | R303 | A | build | AL3 | A failed answer after more than 30 seconds shows its reason, but doesn't put the old text back over what was typed since. |
+| 2026-12-28 | R330 | A | build | AL3 | `options` that come from the data can't be counted when the page is checked. The first eight show, with the same warning. |
+| 2026-12-28 | R341 | A | build | AL3 | `a-widget-shows-no-pop-ups` is in `e2e/dashboard.spec.ts`, where the widgets are. |
+| 2026-12-28 | Waves | A | build | AL3 | One pull request in each repo holds all waves. New golden pages: `app-pop-ups` and `app-work-list`. |

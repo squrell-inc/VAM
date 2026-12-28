@@ -150,7 +150,7 @@
     const was = view.screen;
     if (!showScreen(attr(el, 'data-vam-go'))) return;
     endLaunch();
-    leaveRow(false);
+    screens().filter(isHidden).forEach(leaveRow);
     if (!fixed()) return;
     const popup = view.menu ? closest(el, '[popover]') : null;
     if (popup) { try { hidePopover(popup); } catch (e) { /* it is closed already */ } }
@@ -173,7 +173,7 @@
     if (isHidden(target)) show(target);
     else hide(target);
     syncToggle(button);
-    leaveRow(false);
+    if (isHidden(target)) leaveRow(target);
   }
 
   /* Sort (PP-R13): number when every cell is one, else text; same header again reverses. */
@@ -226,7 +226,7 @@
       if (all.length > 0 && all.every(isHidden)) show(line);
       else hide(line);
     });
-    leaveRow(true);
+    leaveRow(null);
   }
   function pick(radio) {
     const scope = byId(D, attr(radio, 'data-vam-pick'));
@@ -241,12 +241,16 @@
   let held = null; // the newest `render` that waits for the pop-ups to close
   const drawn = new WeakMap(); // the fields of a box as they were drawn
   const isOpen = (el) => { try { return hasAttr(el, 'open') || matches(el, ':popover-open'); } catch (e) { return hasAttr(el, 'open'); } };
-  const popUps = () => list(dQsa(D, '.vam-b-page dialog,.vam-b-page [popover]')).filter((el) => isOpen(el) && !closest(el, '.vam-b-html'));
+  const isBox = (el) => localName(el) === 'dialog' && !!qs(el, '[data-vam-close]'); // only VAM can write that mark
+  const popUps = () => list(dQsa(D, 'dialog,.vam-b-menu,.vam-b-confirm,.vam-b-morelist')).filter((el) => isOpen(el)
+    && (localName(el) !== 'dialog' || isBox(el)) && !closest(el, '.vam-b-html'));
   const isPanel = (box) => hasAttr(box, 'popover');
   const isOver = (box) => hasAttr(box, 'open');
   const live = (turn) => !!turn && turn === current && isOpen(turn.box);
   /* The open box that holds `el`, or null */
   const turnOf = (el) => (live(current) && contains(current.box, el) ? current : null);
+  /* What the person fills in: not the tabs in a box, and not the search of a list there */
+  const isField = (c) => !hasAttr(c, 'data-vam-filter') && (attr(c, 'type') !== 'radio' || !!closest(c, 'form'));
   const isChanged = (box) => (drawn.get(box) || []).some(([c, was]) => JSON.stringify(readControl(c)) !== JSON.stringify(was));
   function shut(el) {
     try {
@@ -264,25 +268,25 @@
     if (!box || !showModal || isOpen(box) || hasAttr(root, 'data-vam-widget')) return;
     popUps().forEach(shut);
     endLaunch();
-    if (!drawn.has(box)) drawn.set(box, list(qsa(box, CONTROLS)).map((c) => [c, readControl(c)]));
+    if (!drawn.has(box)) drawn.set(box, list(qsa(box, CONTROLS)).filter(isField).map((c) => [c, readControl(c)]));
     current = { box, opener };
     put(box);
     const field = isPanel(box) ? null : list(qsa(box, 'input,select,textarea')).find((c) => attr(c, 'type') !== 'hidden');
     focusEl(field || box);
   }
-  /* Close the open box, and give the focus back to its button, unless it is somewhere else by now */
+  /* Close the open box, and give the focus back to its button */
   function closeBox() {
     if (!current) return;
     const { box, opener } = current;
-    const el = activeOf(D);
-    const inside = !isEl(el) || el === bodyOf(D) || contains(box, el);
     current = null;
     popUps().forEach((p) => { if (p === box || contains(box, p)) shut(p); });
-    if (inside) focusEl(opener, { preventScroll: true });
+    focusEl(opener, { preventScroll: true });
   }
-  /* A panel whose row nobody sees any more closes. One with typed text stays when only a choice or a search hid the row. */
-  function leaveRow(filtered) {
-    if (!live(current) || !isPanel(current.box) || visible(current.opener) || (filtered && isChanged(current.box))) return;
+  /* A panel whose row nobody sees any more closes (AL-R305). `part` is the screen, the tabs or the section that was
+     left. Without it a choice or a search hid the row, and then a panel with typed text stays. */
+  function leaveRow(part) {
+    if (!live(current) || !isPanel(current.box) || visible(current.opener)) return;
+    if (part ? !contains(part, current.opener) : isChanged(current.box)) return;
     closeBox();
     letIn();
   }
@@ -296,7 +300,9 @@
   function onToggle(e) {
     const el = e.target;
     if (current && !isOpen(current.box)) closeBox();
-    if (isEl(el) && localName(el) === 'details') leaveRow(false);
+    // An agent's own button can name a box of ours. Only our marks open one, else nothing could close it.
+    if (isEl(el) && isBox(el) && isOpen(el) && !(current && el === current.box)) shut(el);
+    if (isEl(el) && localName(el) === 'details' && !hasAttr(el, 'open')) leaveRow(el);
     letIn();
   }
   /* The app became wider or narrower than 1,000 px: a panel moves, and keeps its text and the focus */
@@ -773,7 +779,8 @@
       preventDefault(e);
       if (e.isTrusted === true && !hasAttr(el, 'disabled')) {
         ask(el);
-        popUps().forEach(shut);
+        shutMenus();
+        if (turnOf(el)) { closeBox(); letIn(); }
       }
     } else if (localName(el) === 'a') {
       preventDefault(e);
@@ -800,7 +807,7 @@
     if (!isEl(t)) return;
     if (hasAttr(t, 'data-vam-filter')) applyFilter(t);
     else if (hasAttr(t, 'data-vam-pick')) pick(t);
-    else if (attr(t, 'type') === 'radio') leaveRow(false); // a tab
+    else if (attr(t, 'type') === 'radio') leaveRow(parentOf(t)); // a tab
   }
   function onKey(e) {
     const t = e.target;

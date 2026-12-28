@@ -417,3 +417,5 @@ card with a snapshot; the card contains a chart:
 | 2026-12-27 | BK-R70, BK-R71 | B | Roshan, 2026-12-27 (AL2 spec, `spec/features/app-look/2-look-and-layout.md`) | AL2 | A menu follows the width of the app (AL-R214), and a tab may show a count (AL-R242). |
 | 2026-12-27 | BK-R70 | B | Roshan, 2026-12-27 (AL2 spec, `spec/features/app-look/2-look-and-layout.md`) | AL2 | A grid with a wide part is one column under 760 px (AL-R245), and a row gives buttons their own width (AL-R244). |
 | 2026-12-27 | BK-R74 | B | Roshan, 2026-12-27 (AL2 spec, `spec/features/app-look/2-look-and-layout.md`) | AL2 | Icon names are kept too (AL-R231). |
+| 2026-12-28 | BK-R37, BK-R38 | B | Roshan, 2026-12-28 (AL3 spec, `spec/features/app-look/3-filter-and-pop-ups.md`) | AL3 | Four more pieces, `Filter`, `Detail`, `Menu` and `Dialog`, and where they may stand (AL-R310, R311, R320, R330). |
+| 2026-12-28 | BK-R48, BK-R79 | B | Roshan, 2026-12-28 (AL3 spec, `spec/features/app-look/3-filter-and-pop-ups.md`) | AL3 | `item` may also stand in `detail`, and rows inside a `Detail` are refused too (AL-R322). |
