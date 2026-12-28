@@ -1079,9 +1079,16 @@ fn teams_route(method: &str, path: &str) -> bool {
     )
 }
 
+/// The words of a message posted to a Teams chat or channel, as the request carries them.
+fn teams_message_text(method: &str, path: &str, body: &str) -> Option<String> {
+    let posts = method == "POST" && teams_route(method, path) && !path.ends_with("/members");
+    let body: Value = serde_json::from_str(body).ok().filter(|_| posts)?;
+    Some(body.pointer("/body/content")?.as_str()?.to_string())
+}
+
 /// The Graph mock: messages (list, `$search`, by id), calendarView, findMeetingTimes, draft, send,
 /// events and sendMail (which can be held), the Teams addresses of [`teams_route`] (which can be
-/// refused with 403), 404 for the rest. It logs the method and a
+/// refused with 403), 404 for the rest. It logs the method, the words of a Teams message and a
 /// `bearer=` tag (`current`, `stale`, `placeholder`, `unknown` or `none`), never a token value.
 fn graph(out: TcpStream, req: Req, state: &Arc<Mutex<State>>, login: &Arc<Mutex<State>>) {
     let path = req.path.split('?').next().unwrap_or_default().to_string();
@@ -1113,6 +1120,16 @@ fn graph(out: TcpStream, req: Req, state: &Arc<Mutex<State>>, login: &Arc<Mutex<
         });
     if tag != "current" {
         return respond(out, 401, "application/json", r#"{"error":"unauthorized"}"#);
+    }
+    if let Some(text) = teams_message_text(&req.method, &path, &req.body) {
+        if let Some(l) = state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .log
+            .last_mut()
+        {
+            l.fields.insert(format!("text={text}"));
+        }
     }
     let query = req.path.split_once('?').map(|x| x.1).unwrap_or_default();
     if req.method == "GET" && path == "/v1.0/me/messages" && query.contains("$search=") {
@@ -4390,6 +4407,28 @@ mod tests {
         }
         let mail = send(m.graph_addr, "GET", "/v1.0/me/messages");
         assert!(mail.starts_with("HTTP/1.1 200"), "{mail}");
+    }
+
+    #[test]
+    fn a_teams_messages_words_are_read_from_the_post_alone() {
+        let body = r#"{"body":{"contentType":"text","content":"Hello\nAna"}}"#;
+        let text = |method, path| teams_message_text(method, path, body);
+        for path in [
+            "/v1.0/chats/19:a/messages",
+            "/v1.0/teams/t/channels/c/messages",
+            "/v1.0/teams/t/channels/c/messages/1/replies",
+        ] {
+            assert_eq!(text("POST", path).as_deref(), Some("Hello\nAna"), "{path}");
+        }
+        assert_eq!(text("GET", "/v1.0/chats/19:a/messages"), None);
+        assert_eq!(text("POST", "/v1.0/chats/19:a/members"), None);
+        assert_eq!(text("POST", "/v1.0/me/sendMail"), None);
+        for odd in ["", "[]", r#"{"body":{}}"#] {
+            assert_eq!(
+                teams_message_text("POST", "/v1.0/chats/19:a/messages", odd),
+                None
+            );
+        }
     }
 
     #[test]

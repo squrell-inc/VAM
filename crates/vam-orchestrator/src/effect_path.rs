@@ -773,6 +773,36 @@ pub fn write_done_text(tool: &str, status: u16) -> String {
     )
 }
 
+/// What the model is told when a resumed call is answered from a confirmed write of a tool that can
+/// write more than once: the first write went through, and whether the rest did is not known.
+pub fn write_begun_text(tool: &str) -> String {
+    format!(
+        "Outcome unknown: {tool} had begun to write before the task was interrupted, and it can \
+         write more than once. It may or may not have finished. Check with a read before doing it \
+         again."
+    )
+}
+
+/// True when a tool declares more than one address to write to. A path prefix covers many.
+fn writes_to_many(store: &SqliteWorkflowStore, session_id: &str, tool: &str) -> bool {
+    let shapes = match store.tool_egress(session_id, tool) {
+        Ok(row) => row.map(|row| row.shapes).unwrap_or_default(),
+        // Not readable: "Done" can't be promised.
+        Err(_) => return true,
+    };
+    let mut addresses = std::collections::HashSet::new();
+    for shape in &shapes {
+        if shape.methods.iter().all(|m| vam_network::is_read_method(m)) {
+            continue;
+        }
+        if !shape.path_prefixes.is_empty() {
+            return true;
+        }
+        addresses.extend(shape.paths.iter().map(|path| (&shape.host, path)));
+    }
+    addresses.len() > 1
+}
+
 /// One journaled write of a code tool, reserved where the host attaches the member's token.
 ///
 /// Created by [`reserve_write`] (the row is `intended`, and the run counts a call in flight so a
@@ -790,6 +820,8 @@ pub struct WriteCall {
     class: EffectClass,
     key: String,
     generation: u64,
+    /// The tool can write to more than one address, so one confirmed write doesn't end the call.
+    many: bool,
     phase: AtomicU8,
 }
 
@@ -848,6 +880,7 @@ pub fn reserve_write(
         tracing::error!(run_id, tool, call_id, row_tool = %row.tool, "effect journal: row is for another tool");
         return Err(WriteRefusal::Unavailable);
     }
+    let many = writes_to_many(store, session_id, tool);
     let reserved = |call_id: String, key: String| {
         inflight_enter(store, &run_id);
         WriteCall {
@@ -858,6 +891,7 @@ pub fn reserve_write(
             class: row.class,
             key,
             generation,
+            many,
             phase: AtomicU8::new(OPEN),
         }
     };
@@ -958,7 +992,11 @@ impl WriteCall {
 
     fn settle_confirmed(&self, status: u16) {
         let response = ExecuteHostToolResponse {
-            text_result: write_done_text(&self.tool, status),
+            text_result: if self.many {
+                format!("tool_error: {}", write_begun_text(&self.tool))
+            } else {
+                write_done_text(&self.tool, status)
+            },
             artifact_relpath: String::new(),
             artifact_bytes: Vec::new(),
             extra_artifacts: Vec::new(),

@@ -1,0 +1,24 @@
+piece: skill-teams-send-with-a-card
+kind: skill
+# Published by a step: it needs a node that knows ask cards and open slots.
+deferred: true
+files:
+  probe.py: m365-probe/probe.py
+  send.py: teams-send/send.py
+  jigs/send_approval.json: teams-send/jigs/send_approval.json
+body:
+  spec:
+    resourceId: { urn: "urn:vam:skill:local.vam.dev/e2e/{{name}}" }
+    version: { major: 1, minor: 0, patch: 0 }
+    description: Sends a Teams chat message as the member, after a card whose words can be edited
+    requiresConnector: "urn:vam:connector:hub.squrell.cloud/squrell/microsoft-365"
+    tools:
+      - name: teams_probe_send
+        description: Sends one message to one Teams chat
+        inputSchemaJson: "{\"type\":\"object\",\"required\":[\"to\",\"toName\",\"message\"],\"additionalProperties\":false,\"properties\":{\"to\":{\"type\":\"string\"},\"toName\":{\"type\":\"string\"},\"message\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":4000}}}"
+        sideEffect: SIDE_EFFECT_CLASS_MUTABLE_EXTERNAL
+        approvalRequired: true
+        ui: { ask: send_approval }
+        localExec: { command: python3, entrypoint: ./send.py }
+        egress:
+          - { binding: graph, host: graph.microsoft.com, methods: [POST], paths: ["/v1.0/chats/{id}/messages"] }
