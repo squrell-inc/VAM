@@ -150,7 +150,7 @@ lines. (Amends MS-R9, MS-R10.)
 Use scope about_you for what helps all their agents. They are asked first.
 ```
 Proves: Unit: vam-runtime::instruction::{the_personal_line_names_shared_facts, the_share_line_follows_the_offered_scope}, vam-runtime::memory::the_personal_description_names_shared_facts
-Status: pending
+Status: met
 
 **ME-R312** WHEN the service answers `OnRequest` outside an App THE SYSTEM SHALL gather the pinned About you facts too. They
 join the personal and Space pins in one list, newest first, within the same 1024 bytes; their line says `about_you`. (Amends

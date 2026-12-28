@@ -16,6 +16,8 @@ proves:
   - deleting-a-space-erases-it-at-once
   - an-app-over-its-space-rate-is-refused-with-a-typed-reason
   - an-app-reports-runs-tokens-and-cost-per-space
+  - a-shared-app-run-cannot-reach-personal-memory
+  - app-memory-is-off-by-default-and-read-only-when-on
 ---
 
 An **App** lets a product you build use one of your agents for its own customers. Your backend
@@ -88,6 +90,10 @@ await vam.decide(approval.requestId, "approve");
 
 The App acts as its owner. It reads data through its own secrets and connected accounts, never
 as the customer, so point it at data that every customer may see, or at your own API.
+
+## Memory in an App
+
+A run of an App never reads or saves anyone's personal memory or [About you](/hosted/memory/#about-you) list. It can use Space memory only when the [memory broker](/hosted/memory/)'s rules set `shared_app_memory: true` and the App's `memory` switch allows it; the switch is off until the owner sets it. With the switch off the run gets no pinned facts either.
 
 ## Limits
 

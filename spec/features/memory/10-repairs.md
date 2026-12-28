@@ -227,3 +227,5 @@ Unit only: use by schedules (e2e has no clock for the service), files of an earl
 | 2026-12-27 | Scenarios | A | the build | wave 2 | A world piece with a model record of its own, so counts another scenario reads stay right. |
 | 2026-12-27 | ME-R108 | A | the build | wave 3 | vamd drops the saved machines also when the answer to a forget or replace is lost: the removal may have begun. |
 | 2026-12-27 | ME-R114, ME-R115 | A | the build | wave 3 | For a Space that is gone, `before` is the time of the call, so a save that was still on its way goes too. An emptied Space keeps `created_at`. |
+| 2026-12-27 | ME-R101, ME-R102 | B | Roshan (ME3 spec) | ME3 | A save to `personal` or `about_you` is compared with both lists, each fact named with its scope (ME-R303). |
+| 2026-12-27 | ME-R104, ME-R105, ME-R106 | B | Roshan (ME3 spec) | ME3 | `replaces` also works across `personal` and `about_you`, each id with its own scope (ME-R305). |

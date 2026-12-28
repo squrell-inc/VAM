@@ -37,6 +37,9 @@ proves:
   - crates/vam-security/src/permissions.rs::host_specificity_table
   - crates/vam-security/src/vendor_text.rs::closing_marker_cannot_escape
   - crates/vam-security/src/vendor_text.rs::fenced_body_reads_back_a_fence_without_the_nonce
+  - a-denied-share-saves-nothing
+  - always-allow-does-not-skip-the-share-card
+  - one-card-covers-the-retry-after-a-similar-fact
 ---
 
 Permissions are data on the agent. The host reads them, resolves them to one decision per tool call
@@ -190,7 +193,8 @@ Other once only cards say `an attached policy asks every time`, `a card refresh 
 `a page button asks every time`, `the agent's rule: asks every time`, `a question is asked each time`, `a change the agent proposes is
 decided each time`, `a request to a colleague is approved each time`, `an answer to a colleague is
 approved each time`, `a background job is approved each time`, `a memory change after flagged web or
-tool text is confirmed each time`, `an identical call that may already have taken effect is confirmed
+tool text is confirmed each time`, `a fact for all your agents is confirmed
+each time`, `an identical call that may already have taken effect is confirmed
 each time`, `legacy policy`, or the name of the skill or connection that asks. A card with nothing more
 exact to say carries `released version: approvals are once only`. It is about that one card, not the
 agent.
@@ -233,6 +237,10 @@ writes `vam.v1.permission.choice_reset` to the audit ledger ([Event catalog](/te
   `askEveryTime` tool asks again.
 * If an approved call fails, trying it again may need a new answer.
 * A saved "Always deny" answers only an ask. If a new version allows the tool, that rule wins.
+
+## Sharing a fact with all your agents
+
+A `remember` save to [About you](/hosted/memory/#sharing-asks-first) has a card of its own, whatever the rules say short of a deny. It offers only Allow once and Deny. No saved choice (also "Always deny"), no "Allow for this run" and no other approval answers it (`always-allow-does-not-skip-the-share-card`). One Allow runs one call, and can cover one retry after `memory_similar:` (`one-card-covers-the-retry-after-a-similar-fact`).
 
 ## Ask every time
 
