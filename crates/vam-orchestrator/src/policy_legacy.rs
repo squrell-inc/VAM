@@ -41,6 +41,8 @@ pub(crate) struct SessionAgent {
     pub mode: ResolveMode,
     /// The run's spec, when it has one.
     pub run_spec: Option<RunSpec>,
+    /// Resolve the policy without recording a broken pin: the session's start records it.
+    pub quiet: bool,
 }
 
 /// Load the session's run spec. A stored spec that does not parse is corrupt
@@ -124,6 +126,7 @@ pub(crate) fn load_session_agent(
 
     let Some(urn) = agent_urn.as_deref() else {
         return Ok(SessionAgent {
+            quiet: false,
             agent: None,
             draft_run: false,
             resolve_owner: session_owner,
@@ -142,6 +145,7 @@ pub(crate) fn load_session_agent(
         require_no_draft_pins(spec, mode)?;
         let agent = store.get_agent_at_version_admitted(urn, version, &resolve_owner, false)?;
         return Ok(SessionAgent {
+            quiet: false,
             agent: Some(agent),
             draft_run,
             resolve_owner,
@@ -160,6 +164,7 @@ pub(crate) fn load_session_agent(
         Err(e) => return Err(e),
     };
     Ok(SessionAgent {
+        quiet: false,
         agent,
         draft_run: false,
         resolve_owner: session_owner,
@@ -251,6 +256,7 @@ fn fail_closed(
     policy_urn: &str,
     pin: &PolicyPin,
     failure: &PinFailure,
+    quiet: bool,
 ) -> OrchestratorError {
     let message = pin_failure_message(policy_urn, pin, failure);
     eprintln!(
@@ -271,14 +277,14 @@ fn fail_closed(
     })
     .to_string();
     match store.find_run_id_for_session(session_id) {
-        Ok(Some(run_id)) => {
+        Ok(Some(run_id)) if !quiet => {
             if let Err(e) = store.append_outbox_event(&run_id, EVENT_POLICY_RESOLUTION, &payload) {
                 eprintln!(
                     "[orchestrator] failed to record policy pin violation on run {run_id}: {e}"
                 );
             }
         }
-        Ok(None) => {}
+        Ok(_) => {}
         Err(e) => eprintln!("[orchestrator] failed to find run for session {session_id}: {e}"),
     }
     OrchestratorError::CorruptState(format!("policy pin violation: {message}"))
@@ -306,6 +312,7 @@ fn load_pinned_policy(
             policy_urn,
             pin,
             &PinFailure::MissingVersion,
+            session.quiet,
         ));
     }
     let record =
@@ -320,6 +327,7 @@ fn load_pinned_policy(
                     policy_urn,
                     pin,
                     &PinFailure::MissingVersion,
+                    session.quiet,
                 ))
             }
             Err(e) => return Err(e),
@@ -333,6 +341,7 @@ fn load_pinned_policy(
             policy_urn,
             pin,
             &PinFailure::DigestMismatch { actual },
+            session.quiet,
         ));
     }
     Ok(record.cedar)
@@ -341,13 +350,24 @@ fn load_pinned_policy(
 /// Resolve Cedar source for a session whose agent declares `capability_policy`
 /// (or none): catalog row, else builtins-only, plus HITL and playbook overlays.
 /// In-flight sessions do not hot-reload; policy is fixed at broker spawn time.
+#[cfg(test)]
 pub(crate) fn resolve_legacy_session_policy(
     store: &SqliteWorkflowStore,
     session_id: &str,
     principal_urn: Option<&str>,
 ) -> Result<ResolvedSessionPolicy, OrchestratorError> {
-    let agent_urn = session_agent_urn(store, session_id, principal_urn)?;
     let session = load_session_agent(store, session_id, principal_urn)?;
+    resolve_legacy_policy_of(store, session_id, principal_urn, &session)
+}
+
+/// [`resolve_legacy_session_policy`] for an agent already loaded.
+pub(crate) fn resolve_legacy_policy_of(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    principal_urn: Option<&str>,
+    session: &SessionAgent,
+) -> Result<ResolvedSessionPolicy, OrchestratorError> {
+    let agent_urn = session_agent_urn(store, session_id, principal_urn)?;
     let agent = session.agent.as_ref();
 
     let monitored = agent.map(monitored_tools_from_agent).unwrap_or_default();
@@ -358,7 +378,7 @@ pub(crate) fn resolve_legacy_session_policy(
         (Some(urn), Some(agent)) => {
             match policy_pin(agent, session.run_spec.as_ref(), urn) {
                 Some(pin) => (
-                    load_pinned_policy(store, &session, session_id, urn, &pin)?,
+                    load_pinned_policy(store, session, session_id, urn, &pin)?,
                     PolicyResolutionKind::Catalog,
                     None,
                 ),
@@ -370,7 +390,7 @@ pub(crate) fn resolve_legacy_session_policy(
                             .as_ref()
                             .and_then(|cp| cp.policy_ref.as_ref())
                             .is_some_and(|r| r.version.is_none());
-                    resolve_unpinned_policy(store, &session, urn, floats_by_design)?
+                    resolve_unpinned_policy(store, session, urn, floats_by_design)?
                 }
             }
         }
@@ -715,6 +735,7 @@ mod tests {
             .publish_policy_draft_with_owner(POLICY, &marker("d"), LOCAL_USER_ID)
             .expect("draft only");
         let session = |mode| SessionAgent {
+            quiet: false,
             agent: None,
             draft_run: true,
             resolve_owner: LOCAL_USER_ID.to_string(),

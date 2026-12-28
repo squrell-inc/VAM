@@ -129,7 +129,7 @@ Status: pending
 refuses the call (ME-R300). WHEN vamd can't read what it needs for the card, or can't write it, THE SYSTEM SHALL not run the
 call.
 Proves: Unit: vam-orchestrator::security::{a_share_in_a_schedule_or_app_shows_no_card, a_share_card_that_cannot_be_written_stops_the_call, an_unreadable_run_never_shares}
-Status: pending
+Status: met
 
 ### Reading and records
 

@@ -23,6 +23,8 @@ use vam_spec::validation::{TRY_APP_NEEDS, TRY_APP_TOOL};
 use vam_storage::ChunkStore;
 use vam_telemetry::TelemetryCapture;
 
+pub(crate) mod about_you;
+
 const WORKSPACE_MOUNT: &str = "/mnt/drive9/workspace";
 const SKILLS_MOUNT: &str = "/mnt/drive9/skills";
 /// The session catalog entry of the memory broker's `remember` export: the adapter id
@@ -332,13 +334,37 @@ pub fn resolve_session_policy(
     principal_urn: Option<&str>,
 ) -> Result<ResolvedSessionPolicy, OrchestratorError> {
     let session = crate::policy_legacy::load_session_agent(store, session_id, principal_urn)?;
+    resolve_policy_of(store, session_id, principal_urn, &session)
+}
+
+/// The same rules, read with nothing recorded: for a question asked before the session's start
+/// (ME-R313). A broken pin is an error here and is recorded where the session starts.
+pub(crate) fn resolve_session_policy_quietly(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    principal_urn: Option<&str>,
+) -> Result<ResolvedSessionPolicy, OrchestratorError> {
+    let mut session = crate::policy_legacy::load_session_agent(store, session_id, principal_urn)?;
+    session.quiet = true;
+    resolve_policy_of(store, session_id, principal_urn, &session)
+}
+
+fn resolve_policy_of(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    principal_urn: Option<&str>,
+    session: &crate::policy_legacy::SessionAgent,
+) -> Result<ResolvedSessionPolicy, OrchestratorError> {
     match session.agent.as_ref().and_then(|a| a.permissions.as_ref()) {
         Some(permissions) => {
-            resolve_permissions_session_policy(store, session_id, &session, permissions)
+            resolve_permissions_session_policy(store, session_id, session, permissions)
         }
-        None => {
-            crate::policy_legacy::resolve_legacy_session_policy(store, session_id, principal_urn)
-        }
+        None => crate::policy_legacy::resolve_legacy_policy_of(
+            store,
+            session_id,
+            principal_urn,
+            session,
+        ),
     }
 }
 
@@ -487,7 +513,8 @@ fn load_advanced_policy(
     let pin = recorded.or_else(|| pin_of(policy_ref));
     let fail = |message: String| {
         eprintln!("[orchestrator] ERROR session {session_id} advanced policy '{urn}': {message}");
-        if let Ok(Some(run_id)) = store.find_run_id_for_session(session_id) {
+        let run = store.find_run_id_for_session(session_id);
+        if let (false, Ok(Some(run_id))) = (session.quiet, run) {
             let payload = serde_json::json!({
                 "message": message,
                 "kind": "PinViolation",
@@ -1477,9 +1504,10 @@ impl SessionSecurityContext {
 
         let redacted_args = crate::pep_capture::redact_json_value(canonical_args_json.clone());
         // `choose_route` arguments carry the model's why line, which vamd never keeps (TR-R11):
-        // not even with body capture on.
+        // not even with body capture on. Nor the words of a fact shared to About you (ME-R316).
         let redacted_for_event = if self.telemetry_capture.persist_bodies()
             && tool_name != vam_spec::triage::CHOOSE_ROUTE_TOOL
+            && !about_you::names_about_you(&catalog_entry, &canonical_args_json)
         {
             Some(redacted_args)
         } else {
@@ -1661,6 +1689,15 @@ impl SessionSecurityContext {
             entities,
         };
 
+        // A save to About you that asks the person has a card of its own (ME-R307).
+        let share = about_you::share_of(
+            store,
+            &self.session_id,
+            run_id,
+            &catalog_entry,
+            &canonical_args_json,
+        );
+
         // The waiting call's own answer, and whether a saved choice may answer the ask. A saved
         // "Always deny" is decided before the grants, so an earlier "Allow once" of the same
         // call does not beat it; only a pass made over that very choice does.
@@ -1668,6 +1705,7 @@ impl SessionSecurityContext {
             self.pdp.as_ref(),
             target_row.as_ref(),
             &catalog_entry,
+            &canonical_args_json,
             &eval_request,
         );
         // A bound step's approved arguments are needed again where the step runs, so for the
@@ -1798,10 +1836,12 @@ impl SessionSecurityContext {
                     || tool_name == crate::background::TOOL
                     || tool_name == crate::use_app::TOOL
                     || crate::request_reply::is_reply_tool(&tool_name)
+                    || share != about_you::Share::No
                 {
                     // Cedar's generic suspend would stamp an "always" choice on the card. The
-                    // `ask_person` gate below owns this call: it refuses with no card, or
-                    // registers its own card with no "always". Cedar did not deny it with the
+                    // `ask_person` gate below (for a share, the share gate) owns this call: it
+                    // refuses with no card, or registers its own card with no "always". Cedar did
+                    // not deny it with the
                     // person's approval assumed (this branch), so the gate never allows what
                     // Cedar refused.
                     outcome = DecisionOutcome::Allow {
@@ -2086,21 +2126,49 @@ impl SessionSecurityContext {
         // the scan flagged, the person confirms each memory change (MS-R8). It only adds a step;
         // it never allows what Cedar refused. Matched by the catalog entry's adapter id, never by
         // the bare name, so another tool called `remember` is not gated here.
+        // A share (ME-R307) takes this gate's place: it asks on its own card in every run. A
+        // playbook guard that denies it is asked first, so no card is written for a denied call.
         if outcome.is_allowed() && catalog_entry.entrypoint == REMEMBER_ENTRYPOINT {
-            outcome = decided(
-                self.gate_remember_after_flagged_text(
-                    store,
-                    &request,
-                    &canonical_args_json,
-                    &computed_digest,
-                    run_id,
-                    outcome,
-                    held,
-                ),
-                &mut fault,
-            );
-            if !outcome.is_allowed() {
-                decided_by = crate::run_facts::decided_by::GATE;
+            match guard_denial
+                .as_ref()
+                .filter(|_| share != about_you::Share::No)
+            {
+                Some(reason) => {
+                    decided_by = crate::run_facts::decided_by::PLAYBOOK_GUARD;
+                    fault = guard_fault;
+                    outcome = DecisionOutcome::Deny {
+                        diagnostic_message: reason.clone(),
+                        matching_policies: vec![],
+                    };
+                }
+                None => {
+                    outcome = decided(
+                        match share {
+                            about_you::Share::No => self.gate_remember_after_flagged_text(
+                                store,
+                                &request,
+                                &canonical_args_json,
+                                &computed_digest,
+                                run_id,
+                                outcome,
+                                held,
+                            ),
+                            share => self.gate_share(
+                                store,
+                                &request,
+                                share,
+                                &canonical_args_json,
+                                &computed_digest,
+                                outcome,
+                                approvals_refused.as_deref(),
+                            ),
+                        },
+                        &mut fault,
+                    );
+                    if !outcome.is_allowed() {
+                        decided_by = crate::run_facts::decided_by::GATE;
+                    }
+                }
             }
         }
 
@@ -3740,6 +3808,14 @@ fn load_playbook_pep_view(
         steps,
         guards: spec.guards,
     }))
+}
+
+/// The `context.playbook` of a call, as the gate gives it to the policy.
+pub(crate) fn playbook_attribute(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) -> Result<Option<serde_json::Value>, OrchestratorError> {
+    Ok(load_playbook_pep_view(store, session_id)?.map(|view| playbook_context_json(&view.steps)))
 }
 
 fn playbook_context_json(steps: &[PlaybookStepRecord]) -> serde_json::Value {
@@ -8866,6 +8942,7 @@ mod advanced_policy_mode_tests {
 
     fn session(mode: ResolveMode, pins: Vec<ResourceRef>) -> SessionAgent {
         SessionAgent {
+            quiet: false,
             agent: None,
             draft_run: true,
             resolve_owner: "alice".to_string(),

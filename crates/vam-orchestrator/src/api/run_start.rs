@@ -378,6 +378,27 @@ pub fn check_mentions(
     crate::mentions::validate(store, &caller.owner_user_id, &ids, max)
 }
 
+/// A run and its session while the `OnRequest` hooks are asked. If they fail, or the caller goes
+/// away and the start is dropped, both are marked failed: a session that never boots would keep
+/// the Space busy.
+struct Unstarted<'a> {
+    store: &'a SqliteWorkflowStore,
+    run_id: &'a str,
+    session_id: &'a str,
+    armed: bool,
+}
+
+impl Drop for Unstarted<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.store.update_run_state(self.run_id, "FAILED");
+            let _ = self
+                .store
+                .update_observed_state(self.session_id, crate::session::ObservedState::Failed);
+        }
+    }
+}
+
 /// Starts a run for `caller` from `req`, or hands the message to the live run / the queue.
 pub async fn start_run(
     state: &AppState,
@@ -1045,21 +1066,6 @@ pub async fn start_run(
         }
     }
 
-    // Phase 5: host-initiated OnRequest hooks before session / VM boot.
-    let on_request = crate::hsp_hooks::HspHookDispatcher::new(state.store.as_ref())
-        .dispatch_on_request(&run_id, &session_id, Some(spec.clone()))
-        .await
-        .map_err(ApiError::from)?;
-    if on_request.aborted {
-        let _ = state.store.update_run_state(&run_id, "FAILED");
-        return Err(OrchestratorError::Hsp(
-            on_request
-                .abort_reason
-                .unwrap_or_else(|| "on_request hook aborted run".into()),
-        )
-        .into());
-    }
-
     // The machine this run boots: the agent version's image and a VM size inside the operator's
     // caps (VAM image I2). An image the node does not hold fails the run now, before any VM.
     let run_image = match crate::node_base::resolve_run_image(&state.store, &agent) {
@@ -1081,6 +1087,37 @@ pub async fn start_run(
         let _ = state.store.update_run_state(&run_id, "FAILED");
         return Err(e.into());
     }
+
+    // Phase 5: host-initiated OnRequest hooks before VM boot. The session exists, so the run's
+    // rules can be read: pinned facts reach a prompt only where the run could call `memory`
+    // without a card (ME-R313).
+    let mut unstarted = Unstarted {
+        store: &state.store,
+        run_id: &run_id,
+        session_id: &session_id,
+        armed: true,
+    };
+    let left_out = crate::hook_context::brokers_left_out(&state.store, &run_id, &session_id);
+    let hooked = crate::hsp_hooks::HspHookDispatcher::new(state.store.as_ref())
+        .leaving_out(left_out)
+        .dispatch_on_request(&run_id, &session_id, Some(spec.clone()))
+        .await;
+    let on_request = match hooked {
+        Ok(on_request) if !on_request.aborted => on_request,
+        failed => {
+            let error = match failed {
+                Ok(aborted) => OrchestratorError::Hsp(
+                    aborted
+                        .abort_reason
+                        .unwrap_or_else(|| "on_request hook aborted run".into()),
+                ),
+                Err(error) => error,
+            };
+            return Err(error.into());
+        }
+    };
+    unstarted.armed = false;
+    drop(unstarted);
     // The run's session is in the store: a waiting app call now finds it and joins it.
     drop(app_gate);
 
@@ -1253,6 +1290,40 @@ mod tests {
         let ada = store.create_user("ada", "ada").unwrap().user_id;
         let bob = store.create_user("bob", "bob").unwrap().user_id;
         (store, me, ada, bob)
+    }
+
+    #[test]
+    fn a_start_that_is_dropped_leaves_nothing_open() {
+        const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-1";
+        for (armed, run, session) in [(true, "FAILED", "FAILED"), (false, "PENDING", "CREATING")] {
+            let store = SqliteWorkflowStore::in_memory().unwrap();
+            store.initialize_catalog_schema().unwrap();
+            let urn = RUN.to_string();
+            store.create_run(&ResourceId { urn }).unwrap();
+            store.update_run_state(RUN, "PENDING").unwrap();
+            let ada = store.create_user("ada", "ada").unwrap().user_id;
+            store
+                .create_session_with_owner("sess-1", None, "vm-1", "ws-1", "default", &ada)
+                .unwrap();
+            drop(super::Unstarted {
+                store: &store,
+                run_id: RUN,
+                session_id: "sess-1",
+                armed,
+            });
+            assert_eq!(store.get_run_state(RUN).unwrap(), run);
+            let now: String = store
+                .connection
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT observed_state FROM sessions WHERE session_id = 'sess-1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(now, session);
+        }
     }
 
     #[test]
