@@ -34,7 +34,7 @@ async function draw(view) {
 const place = (f, a) => { f.screen = a.at?.split("?")[0]; $("at").textContent = a.at ?? ""; };
 function show(f, a) {
   place(f, a);
-  const old = f.url; f.url = URL.createObjectURL(new Blob([buildFrameDocument(a.page, theme(a.look), [])], { type: "text/html" })); f.el.src = f.url; if (old) URL.revokeObjectURL(old);
+  const old = f.url; f.url = URL.createObjectURL(new Blob([buildFrameDocument(a.page, theme(a.look), [], { launch: true })], { type: "text/html" })); f.el.src = f.url; if (old) URL.revokeObjectURL(old);
 }
 addEventListener("message", async (e) => {
   const hit = [...frames].find(([, f]) => f.el.contentWindow === e.source); if (!hit || e.data?.vam !== "bridge") return;

@@ -18,3 +18,14 @@
 .vam-b-stat-value { letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
 .vam-b-btn[data-tone=accent] { border-radius: var(--h-r3); }
 .vam-b-form input, .vam-b-form select { min-height: 42px; }
+/* Motion. One pace for all apps, and three ready effects: `class: "fx-rise"`. `:opening` parts play when a screen opens. */
+:root { --h-fast: .18s; --h-slow: .6s; --h-ease: cubic-bezier(.2, .8, .2, 1); }
+.fx-lift { transition: transform var(--h-fast) var(--h-ease); }
+.fx-lift:hover { transform: translateY(-4px); }
+/* The title and the menu stand still when the screen changes. */
+:root[data-vam-launch] .vam-b-page > :not(.x, .x .x) { animation: none; }
+:root[data-vam-launch] .fx-rise { animation: h-rise var(--h-slow) var(--h-ease) backwards; }
+:root[data-vam-launch] .fx-draw svg { animation: h-draw calc(var(--h-slow) * 2) var(--h-ease) backwards; }
+@keyframes h-rise { from { opacity: 0; transform: translateY(18px); } }
+@keyframes h-draw { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }

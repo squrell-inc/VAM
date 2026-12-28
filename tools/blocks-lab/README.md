@@ -19,7 +19,8 @@ Run `./start.sh`, then open http://localhost:4810. It needs Rust and Node 20.11 
 | `parts/*.blocks`, `parts/*.html` | Own blocks: `PersonCard(p) = Card(...)`, or HTML with holes |
 | `queries.sql` or `queries/` | Questions, read only. `-- name: people :page 25`. A screen loads the ones it uses, as `data.people` |
 | `actions.sql` or `actions/` | Buttons. `-- name: add_note (person: integer, what: text) "Note saved"` |
-| `logic/*.js` | Buttons that SQL can't say. `app.all`, `one`, `run`, `stop`, `go` |
+| `logic/*.js` | Buttons that SQL can't say, and data to work out for a screen: `// name: outlook () :read`, then `data.outlook`. `core/sdk.d.ts` lists all of `app` |
+| `logic/lib.js` | Functions that all logic files share |
 | `tables.sql` | Tables, and allowed steps: `-- moves: deal.stage Lead > Offer` |
 | `design/app.css` | The look. It may `@import` other files of the folder |
 
@@ -27,10 +28,13 @@ Built in for moving: `Menu([a, b])`, `Go(label, screen, id: ...)`, `Back()`, `Pa
 
 In the design everything is a class: a name (`.table`), a column (`.last-talk`), an own block (`.personcard`), a `class:` (`.stage-won`) and a piece of VAM (`.Stat-value`). `rules.mjs` holds the house rules.
 
+Motion: `class: "fx-rise"`, `fx-draw` and `fx-lift` are ready. For your own, start a rule with `:opening`: it plays when a screen opens, not after a press. Use `--h-fast`, `--h-slow` and `--h-ease`.
+
 ## Good to know
 
 - Save a file, here or in an editor, and the page draws again. "Reset data" starts again.
 - To press as an agent: `curl -XPOST localhost:4810/api/press -H 'origin: http://localhost:4810' -H 'content-type: application/json' -d '{"app":"harbour","by":"agent","name":"add_note","values":{"person":1,"what":"Hello"}}'`
+- After a change to `tables.sql`, press "Reset data". The core can't change a table that is there already.
 - Known gap: an agent's press clears the text you are typing. AL3 plans to fix this in the app's own page script.
 - Tests: `node --test`. This branch changes `vam-spec` for the names and `class:`, and its golden pages are not updated.
 - `public/frame.js` is generated from the Squrell App and is not updated by itself.

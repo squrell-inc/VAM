@@ -46,6 +46,8 @@ pub struct Action {
     /// JavaScript in `logic/`, else SQL in `actions/`.
     pub js: bool,
     pub ask: bool,
+    /// `:read`: gives data to a screen and is no button.
+    pub read: bool,
     pub message: String,
 }
 
@@ -57,6 +59,8 @@ pub struct App {
     pub parts: BTreeMap<String, Part>,
     pub queries: BTreeMap<String, Query>,
     pub actions: BTreeMap<String, Action>,
+    /// `logic/lib.js`: functions that every logic file may use.
+    pub lib: String,
 }
 
 fn files(dir: &Path, ends: &str) -> Vec<PathBuf> {
@@ -176,21 +180,29 @@ impl App {
             }
         }
         let mut actions = BTreeMap::new();
-        let how = Regex::new(r#"^\((.*?)\)\s*(:ask)?\s*(?:"(.*)")?$"#).unwrap();
+        let how = Regex::new(r#"^\((.*?)\)\s*(:ask|:read)?\s*(?:"(.*)")?$"#).unwrap();
         let sql_files = either(dir, "actions").into_iter().map(|f| (f, false));
         for (f, js) in sql_files.chain(files(&dir.join("logic"), ".js").into_iter().map(|f| (f, true))) {
+            if f.ends_with("logic/lib.js") {
+                continue;
+            }
             for (name, h, body) in named(&text(&f)?, &f.display().to_string())? {
                 let c = how.captures(&h).ok_or_else(|| format!("action {name}: write (id: integer) \"Message\""))?;
                 if name == "back" || name.starts_with("go_") {
                     return Err(format!("action {name}: 'back' and names that start with go_ are for moving"));
                 }
                 actions.insert(name, Action {
-                    params: params(&c[1])?, body, js, ask: c.get(2).is_some(),
+                    params: params(&c[1])?, body, js, ask: c.get(2).is_some_and(|m| m.as_str() == ":ask"),
+                    read: c.get(2).is_some_and(|m| m.as_str() == ":read"),
                     message: c.get(3).map_or("Saved", |m| m.as_str()).into(),
                 });
             }
         }
-        Ok(App { dir: dir.into(), layout, menu, screens, parts, queries, actions })
+        if let Some((name, _)) = actions.iter().find(|(n, a)| a.read && (!a.js || queries.contains_key(*n))) {
+            return Err(format!("{name}: :read is for logic/, and its name may not be a question's name"));
+        }
+        let lib = fs::read_to_string(dir.join("logic/lib.js")).unwrap_or_default();
+        Ok(App { dir: dir.into(), layout, menu, screens, parts, queries, actions, lib })
     }
 
     /// The `page.json` that VAM's checker reads today, made from the folder.
@@ -206,7 +218,7 @@ impl App {
         for s in self.screens.values() {
             actions.insert(format!("go_{}", s.name), json!({ "description": format!("Opens {}", s.name), "askFirst": false, "input": input(&s.params) }));
         }
-        for (name, a) in &self.actions {
+        for (name, a) in self.actions.iter().filter(|(_, a)| !a.read) {
             actions.insert(name.clone(), json!({ "description": name, "askFirst": a.ask, "input": input(&a.params) }));
         }
         json!({ "v": 1, "format": "blocks/1", "page": "page.blocks", "handler": { "command": ["core"] },

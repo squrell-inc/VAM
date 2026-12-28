@@ -1,4 +1,5 @@
 <!-- StageBar(stages) -->
 <ol>
-{% for s in stages %}<li class="stage-{{ s.stage|lower }}" style="flex-grow: {{ [s.n, 60]|max }}"><b>{{ s.stage }}</b><span>€{{ (s.value / 1000)|round|int }}k in {{ s.n }} deals</span></li>
+{% for s in stages %}<li class="stage-{{ s.stage|lower }}" style="flex-grow: {{ [s.n, 60]|max }}">
+<form data-vam-action="go_deals"><input type="hidden" name="stage" value="{{ s.stage }}"><button type="submit"><b>{{ s.stage }}</b><span>€{{ (s.value / 1000)|round|int }}k in {{ s.n }} deals</span></button></form></li>
 {% endfor %}</ol>

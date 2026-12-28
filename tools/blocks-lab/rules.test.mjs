@@ -14,3 +14,7 @@ test("values are escaped, and a missing field is named", () => {
   assert.equal(fill("{{#each data.r}}{{item.n}}{{/each}}", { r: [{ n: "<b>" }] }), "&#60;b&#62;");
   assert.throws(() => fill("{{data.x}}", {}), /no field data.x/);
 });
+test("motion is short and ends", () => {
+  for (const css of ["a{animation: x 1s infinite}", "a{animation: x 3s}", "a{transition: all 12.5s}"]) assert.equal(designProblems(css).length > 0, true, css);
+  assert.deepEqual(designProblems("a{animation: x 1.2s ease backwards; transition: transform .25s}"), []);
+});

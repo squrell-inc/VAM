@@ -5,9 +5,14 @@
 .dealcard.stage-won { border-inline-start-color: var(--h-deep); }
 .stagebar {
   & ol { display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; }
-  & li { display: grid; gap: 2px; flex-basis: 0; min-width: 110px; padding: 16px; border-radius: var(--h-r1); background: var(--h-soft); }
+  & li { display: grid; gap: 2px; flex-basis: 0; min-width: 110px; border-radius: var(--h-r1); background: var(--h-soft); transition: transform var(--h-fast) var(--h-ease); }
+  & li:hover { transform: translateY(-3px); }
+  & form, & button { width: 100%; }
+  & button { display: grid; gap: 2px; padding: 16px; border: 0; background: none; color: inherit; text-align: start; cursor: pointer; }
   & span { font-size: var(--h-t6); }
   & .stage-offer { background: var(--h-main); color: var(--h-paper); }
   & .stage-won { background: var(--h-deep); color: var(--h-paper); }
 }
 @container (max-width: 700px) { .stagebar ol { display: grid; } }
+:opening .stagebar li { animation: slide var(--h-slow) var(--h-ease) backwards; }
+@keyframes slide { from { opacity: 0; transform: translateX(-16px); } }

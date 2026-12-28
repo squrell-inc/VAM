@@ -11,3 +11,7 @@ order by case stage when 'Lead' then 1 when 'Offer' then 2 when 'Won' then 3 els
 -- name: totals :one
 select sum(case when stage = 'Won' then value end) as won, sum(case when stage in ('Lead','Offer') then value end) as open,
   (select count(*) from person) as people from deal
+
+-- name: won_by_month :many
+select substr(closed, 1, 7) as month, sum(value) as won from deal
+where stage = 'Won' and closed >= date('now', 'start of month', '-' || (:months - 1) || ' months') group by month order by month

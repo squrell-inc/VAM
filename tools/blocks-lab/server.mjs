@@ -125,7 +125,7 @@ http.createServer(async (req, res) => {
         return send(200, { text: read(b.app, b.file) });
       }
       if (req.method === "POST" && url.pathname === "/api/press" && onCore(b.app)) {
-        const out = await core(b.app, { type: "press", name: b.name, values: b.values ?? {} });
+        const out = await core(b.app, { type: "press", name: b.name, values: b.values ?? {}, by: b.by === "agent" ? "agent" : "person" });
         // An agent pressed: the open page draws itself again and keeps what the person is typing.
         if (b.by === "agent") tell("pressed");
         return send(out.error ? 409 : 200, out);

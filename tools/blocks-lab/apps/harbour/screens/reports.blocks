@@ -1,0 +1,14 @@
+route reports(months: integer = 12)
+
+screen = Column([choose, charts, more])
+choose = Row([Text("Show", tone: "muted"), Go("6 months", reports, months: 6), Go("12 months", reports, months: 12)])
+charts = Grid([
+  Section("Won in the last {data.here.months} months", [LineChart(data.won_by_month, "month", "won", area: true)], span: 2, class: "fx-rise fx-draw"),
+  Section("Deals by stage", [PieChart(data.stages, "stage", "n", donut: true)], class: "fx-rise"),
+], cols: 3)
+more = Grid([ahead, busy], cols: 2)
+ahead = Section("What may still come", [
+  Text("{data.outlook.text}", tone: "muted"),
+  BarChart(data.outlook.rows, "stage", ["likely", "rest"], names: ["Likely", "Not likely"], stacked: true, horizontal: true),
+], class: "fx-rise")
+busy = Section("When we talk to people", [HeatMap(data.busy)], class: "fx-rise")

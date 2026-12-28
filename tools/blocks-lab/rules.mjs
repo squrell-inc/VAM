@@ -4,6 +4,8 @@ export function designProblems(css) {
   const plain = css.replace(/\/\*[\s\S]*?\*\//g, " ");
   const out = [];
   const find = (re, why) => { const m = re.exec(plain); if (m) out.push(`design.css: ${m[0].trim().slice(0, 60)}: ${why}`); };
+  find(/\binfinite\b/i, "motion plays once; nothing may move for ever");
+  find(/\b(?:animation|transition)[\w-]*\s*:[^;}]*?(?<![\w.-])(?:0*[2-9]|\d{2,})(?:\.\d+)?s\b/i, "motion takes less than 2 seconds");
   find(/@(import|font-face|namespace|layer)\b/i, "not allowed here");
   find(/url\(/i, "no pictures from CSS; use Image");
   find(/<\/?style/i, "not allowed here");

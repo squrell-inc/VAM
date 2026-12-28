@@ -195,7 +195,7 @@ pub fn questions_used(program: &str, app: &App) -> Result<BTreeSet<String>, Stri
     for c in Regex::new(r"\bdata\.(\w+)|\u{a7}data\.(\w+)").unwrap().captures_iter(program) {
         let name = c.get(1).or(c.get(2)).unwrap().as_str();
         let base = name.strip_suffix("_page").unwrap_or(name);
-        if app.queries.contains_key(base) {
+        if app.queries.contains_key(base) || app.actions.get(base).is_some_and(|a| a.read) {
             out.insert(base.to_string());
         } else if name != "here" {
             return Err(format!("data.{name}: there is no question named {name}. There is: {}", app.queries.keys().cloned().collect::<Vec<_>>().join(", ")));

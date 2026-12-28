@@ -10,8 +10,8 @@ function open(from) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lab-")), app = path.join(dir, "app");
   fs.cpSync(path.join(here, "apps", from), app, { recursive: true });
   let session = {};
-  const press = (name, values = {}) => {
-    const input = JSON.stringify({ app, db: path.join(dir, "app.db"), session, event: name ? { type: "press", name, values } : { type: "open" } });
+  const press = (name, values = {}, by) => {
+    const input = JSON.stringify({ app, db: path.join(dir, "app.db"), session, event: name ? { type: "press", name, values, by } : { type: "open" } });
     const out = JSON.parse(spawnSync(CORE, { input, encoding: "utf8" }).stdout);
     if (out.session) session = out.session;
     return out;
@@ -66,4 +66,20 @@ test("a question can't change data", () => {
 test("a small app is one page file", () => {
   const { press } = open("todo");
   assert.equal(press("add", { title: "New one" }).data.todos.length, 4);
+});
+test("a :read function works out data, can't change it, and is no button", () => {
+  const { app, press } = open("harbour");
+  assert.match(press("go_reports").data.outlook.text, /^About €[\d,]+ of €[\d,]+/);
+  assert.equal(press("outlook").error !== undefined, true);
+  fs.writeFileSync(path.join(app, "logic/reports.js"), `// name: outlook () :read
+function outlook() { app.run("delete from talk"); }
+// name: busy () :read
+function busy() { return []; }`);
+  assert.match(press("go_reports").error, /readonly|read-only/);
+});
+test("logic knows who pressed, and shares lib.js", () => {
+  const { app, press } = open("harbour");
+  fs.writeFileSync(path.join(app, "logic/who.js"), "// name: who ()\nfunction who() { return app.by + euro(1234); }");
+  assert.equal(press("who", {}, "agent").message, "agent€1,234");
+  assert.equal(press("who").message, "person€1,234");
 });

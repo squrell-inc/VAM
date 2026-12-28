@@ -112,12 +112,23 @@ impl Store {
         Ok(())
     }
 
+    /// Data that logic works out for a screen. While it runs, the database takes no change.
+    pub fn work_out(&self, app: &App, name: &str, at: &Place) -> Result<Value, String> {
+        let a = &app.actions[name];
+        let given = at.params.iter().filter(|(k, _)| a.params.iter().any(|p| &p.name == *k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let values = typed(&a.params, &given, name)?;
+        self.0.execute_batch("pragma query_only = on").map_err(text)?;
+        let out = crate::logic::run(&self.0, name, &format!("{}\n{}", app.lib, a.body), &values, "screen");
+        self.0.execute_batch("pragma query_only = off").map_err(text)?;
+        Ok(out?["message"].clone())
+    }
+
     /// Gives the message, and the place to open when the logic names one.
-    pub fn act(&self, app: &App, name: &str, values: &Map<String, Value>) -> Result<(String, Value), String> {
-        let a = app.actions.get(name).ok_or_else(|| format!("no action named {name}"))?;
+    pub fn act(&self, app: &App, name: &str, values: &Map<String, Value>, by: &str) -> Result<(String, Value), String> {
+        let a = app.actions.get(name).filter(|a| !a.read).ok_or_else(|| format!("no action named {name}"))?;
         let values = typed(&a.params, values, name)?;
         self.0.execute_batch("begin immediate").map_err(text)?;
-        let done = if a.js { crate::logic::run(&self.0, name, &a.body, &values) } else { self.sql(name, &a.body, &values).map(|_| Value::Null) };
+        let done = if a.js { crate::logic::run(&self.0, name, &format!("{}\n{}", app.lib, a.body), &values, by) } else { self.sql(name, &a.body, &values).map(|_| Value::Null) };
         self.0.execute_batch(if done.is_ok() { "commit" } else { "rollback" }).map_err(text)?;
         let done = done?;
         let message = done["message"].as_str().unwrap_or(&a.message).to_string();

@@ -1,0 +1,4 @@
+<!-- HeatMap(weeks) -->
+<svg viewBox="0 0 {{ weeks|length * 14 }} 98" role="img" aria-label="Talks on each day of the last {{ weeks|length }} weeks">
+{% for week in weeks %}{% set x = loop.index0 * 14 %}{% for day in week %}<rect class="heat-{{ day.level }}" x="{{ x }}" y="{{ loop.index0 * 14 }}" width="11" height="11" rx="3"><title>{{ day.at }}: {{ day.n }} talks</title></rect>{% endfor %}
+{% endfor %}</svg>

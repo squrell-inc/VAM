@@ -46,7 +46,7 @@ fn run(req: &Value) -> Result<Value, String> {
         } else if let Some(screen) = name.strip_prefix("go_") {
             here.go(screen, values, &app)?;
         } else {
-            let (said, go) = db.act(&app, name, values)?;
+            let (said, go) = db.act(&app, name, values, event["by"].as_str().unwrap_or("person"))?;
             message = json!(said);
             if let Some(screen) = go["screen"].as_str() {
                 here.go(screen, go["values"].as_object().unwrap_or(&empty), &app)?;
@@ -59,7 +59,12 @@ fn run(req: &Value) -> Result<Value, String> {
     let mut data = Map::new();
     data.insert("here".into(), here.for_page());
     for name in parts::questions_used(&program.text, &app)? {
-        db.ask(&app.queries[&name], &place, &mut data)?;
+        match app.queries.get(&name) {
+            Some(q) => db.ask(q, &place, &mut data)?,
+            None => {
+                data.insert(name.clone(), db.work_out(&app, &name, &place)?);
+            }
+        }
     }
     let data = Value::Object(data);
     let manifest = app.manifest();
