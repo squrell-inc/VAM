@@ -50,6 +50,7 @@
   --b-few: calc(var(--b-mid) * 0.75);
   --b-cell: calc(var(--b-sp) * 1.25);
   --b-line: 1px;
+  --b-frame: var(--b-line) solid var(--b-edge);
   --b-pad: var(--b-mid);
   --b-out: 0px;
   --b-shadow: var(--vam-shadow, 0 1px 2px #0000000d, 0 4px 16px -8px #0000001f);
@@ -272,6 +273,54 @@ summary.vam-b-section-title { cursor: pointer; }
 
 .vam-b-html { display: block; }
 
+/* The choices of a Filter: radio buttons that look like round marks. */
+.vam-b-filter { display: flex; flex-direction: column; gap: var(--b-mid); }
+.vam-b-filterbar { display: flex; flex-wrap: wrap; gap: 6px; }
+.vam-b-pick { position: relative; padding: 4px 12px; border: 1px solid var(--b-edge); border-radius: var(--b-pill); background: var(--b-raised); color: var(--b-soft); font-size: 0.8125rem; font-weight: 600; cursor: pointer; }
+.vam-b-pick input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.vam-b-pick:has(:checked) { border-color: transparent; background: color-mix(in srgb, var(--b-brand) var(--b-tint), var(--b-raised)); color: color-mix(in srgb, var(--b-brand) var(--b-deep), var(--b-ink)); }
+.vam-b-pick:has(:focus-visible) { outline: 3px solid var(--b-ring); outline-offset: 1px; }
+.vam-b-filter .vam-b-scroll > .vam-b-empty { padding: var(--b-cell) var(--b-mid); }
+
+/* A row that opens. Its sign is style, so sort and search don't read it (AL-R320). */
+.vam-b-btn.vam-b-opener { min-height: 0; padding: 0; border: 0; background: none; color: inherit; font-size: inherit; text-align: inherit; }
+.vam-b-opener::after { content: "\203A"; color: var(--b-soft); }
+.vam-b-item:has(> .vam-b-opener) { display: flex; gap: var(--b-sp); align-items: center; }
+.vam-b-item:has(> .vam-b-opener) > :first-child { flex: 1; min-width: 0; }
+.vam-b-item > .vam-b-btn.vam-b-opener { flex: none; min-width: 28px; min-height: 28px; font-size: 1.25rem; }
+:root:not([data-vam-widget]) tr:has(.vam-b-opener), :root:not([data-vam-widget]) .vam-b-item:has(> .vam-b-opener) { cursor: pointer; }
+
+/* The boxes of a Dialog and a Detail. The script opens them: over the app, or a Detail beside its list in an app
+ * of 1,000 px, which makes room for it (AL-R300). Their parts measure the box, and have no frames in it. */
+.vam-b-dialog, .vam-b-detail { padding: 0 var(--b-page) var(--b-page); border: var(--b-frame); background: var(--b-raised); color: var(--b-ink); box-shadow: var(--b-lift); }
+.vam-b-dialog { width: min(30rem, 100% - 24px); max-width: none; max-height: calc(100% - 24px); border-radius: var(--b-wide); }
+.vam-b-detail { inset: 0 0 0 auto; width: 100%; max-width: 380px; height: 100%; max-height: none; margin: 0; border-width: 0 0 0 1px; }
+.vam-b-dialog::backdrop, .vam-b-detail:modal::backdrop { background: var(--b-dim); }
+.vam-b-dialog:focus, .vam-b-detail:focus { outline: none; }
+.vam-b-box-head { position: sticky; top: 0; z-index: 1; display: flex; gap: var(--b-sp); align-items: flex-start; justify-content: space-between; padding: var(--b-page) 0 var(--b-few); background: var(--b-raised); }
+.vam-b-box-head > .vam-b-btn { flex: none; margin: -6px -10px 0 0; padding: 0 12px; font-size: 1.25rem; }
+.vam-b-box-title { min-width: 0; margin: 0; font-size: 1.125rem; }
+.vam-b-box-body { container-type: inline-size; display: flex; flex-direction: column; gap: var(--b-mid); --b-face: none; --b-line: 0px; --b-pad: 0px; --b-out: 0px; --b-shadow: none; --b-over: none; --b-up: 0px; }
+@media (max-width: 519.98px) {
+  .vam-b-detail { max-width: none; border: 0; }
+}
+@media screen and (min-width: 1000px) {
+  body:has(.vam-b-detail:popover-open) { margin-right: 380px; }
+}
+
+/* The list of a Menu, under its button. An older browser shows it in the middle (AL-R312). */
+.vam-b-menu { min-width: 160px; max-width: calc(100% - 24px); max-height: calc(100% - 24px); padding: 6px; border: var(--b-frame); border-radius: var(--b-wide); background: var(--b-raised); color: var(--b-ink); box-shadow: var(--b-lift); white-space: normal; }
+.vam-b-menu > * { display: flex; margin: 0; }
+.vam-b-menu > * > .vam-b-btn, .vam-b-menu > .vam-b-link, .vam-b-menu > .vam-b-link-off { flex: 1; justify-content: flex-start; min-height: 36px; padding: 6px 12px; text-align: left; }
+.vam-b-menu > * > .vam-b-btn[data-tone=neutral], .vam-b-menu > .vam-b-link { align-items: center; color: var(--b-ink); font-weight: 600; text-decoration: none; }
+@supports (position-area: bottom) {
+  .vam-b-menu { inset: auto; margin: 4px 0; position-area: bottom span-left; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; }
+}
+/* A widget opens nothing and has no choices (AL-R341). */
+:root[data-vam-widget] .vam-b-filterbar, :root[data-vam-widget] .vam-b-opens, :root[data-vam-widget] .vam-b-item > .vam-b-opener { display: none; }
+:root[data-vam-widget] .vam-b-opener { pointer-events: none; }
+:root[data-vam-widget] .vam-b-opener::after { content: none; }
+
 /* The menu of an app and its screens. In a widget and on paper there is no menu: the screens stand under the
  * title, and on paper each one after the first starts on a new sheet (AL-R220, R223). */
 .vam-b-page:has(.vam-b-shell) { display: block; max-width: none; }
@@ -398,6 +447,8 @@ summary.vam-b-section-title { cursor: pointer; }
   .vam-b-btn:not([data-tone=neutral], :focus-visible):hover { outline: 3px solid color-mix(in srgb, var(--b-tone) 35%, transparent); }
   .vam-b-btn.vam-b-quiet:hover { background: var(--b-hover); }
   .vam-b-btn.vam-b-quiet:not(:focus-visible):hover { outline: 0; }
+  .vam-b-btn.vam-b-opener:hover { background: none; }
+  .vam-b-pick:hover { color: var(--b-ink); }
   .vam-b-card:hover, .vam-b-stat:hover { box-shadow: var(--b-over); }
 }
 @media screen and (prefers-reduced-motion: no-preference) {
@@ -406,6 +457,8 @@ summary.vam-b-section-title { cursor: pointer; }
   .vam-b-btn:active { transform: scale(0.96); }
   .vam-b-card, .vam-b-stat { transition: transform var(--b-lift-time) var(--b-ease), box-shadow var(--b-lift-time); }
   .vam-b-confirm:popover-open, .vam-b-morelist:popover-open { animation: vam-b-pop var(--b-open-time) var(--b-ease); }
+  .vam-b-dialog[open], .vam-b-menu:popover-open { animation: vam-b-pop var(--b-open-time) var(--b-ease); }
+  .vam-b-detail[open], .vam-b-detail:popover-open { animation: vam-b-slide var(--b-open-time) var(--b-ease); }
   /* The launch, once in an app: all of it ends within a second. The app sets the mark (AL-R250). */
   :root[data-vam-launch] .vam-b-page > :not(.vam-b-shell), :root[data-vam-launch] .vam-b-screen > * { animation: vam-b-rise var(--b-launch) var(--b-ease) backwards; }
   :root[data-vam-launch] .vam-b-page > :nth-child(2), :root[data-vam-launch] .vam-b-screen > :nth-child(2) { animation-delay: var(--b-step); }
@@ -418,6 +471,7 @@ summary.vam-b-section-title { cursor: pointer; }
   .vam-b-card:hover, .vam-b-stat:hover { transform: translateY(var(--b-up)); }
 }
 @keyframes vam-b-pop { from { opacity: 0; transform: scale(0.96); } }
+@keyframes vam-b-slide { from { opacity: 0; transform: translateX(24px); } }
 @keyframes vam-b-rise { from { opacity: 0; transform: translateY(12px); } }
 @keyframes vam-b-draw { from { clip-path: inset(-4px 100% -4px 0); } to { clip-path: inset(-4px -4px -4px 0); } }
 @keyframes vam-b-grow { from { transform: scaleY(0); transform-origin: 0 100%; } to { transform-origin: 0 100%; } }
@@ -427,4 +481,11 @@ summary.vam-b-section-title { cursor: pointer; }
 @media print {
   button, .vam-b-btn, input[type=button], input[type=submit], input[type=reset],
   .vam-b-bform, .vam-b-formactions, .vam-b-tablist, .vam-b-search, .vam-b-actions, .vam-b-acts { display: none; }
+}
+/* The parts of pop-ups and filters, apart from the rule above because that one is in every page (AL-R342). The
+ * button that opens a row prints as what it holds. */
+@media only print {
+  .vam-b-dialog, .vam-b-detail, .vam-b-menu, .vam-b-filterbar, .vam-b-item > .vam-b-opener { display: none; }
+  td > .vam-b-btn.vam-b-opener { display: inline-flex; }
+  .vam-b-opener::after { content: none; }
 }

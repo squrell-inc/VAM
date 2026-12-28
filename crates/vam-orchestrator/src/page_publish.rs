@@ -725,6 +725,8 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
 
 /// Where the rows warning stands in the stored report (AL-R113).
 const ROWS_PATH: &str = "/rows";
+/// Where the warning about a `Filter` stands there (AL-R330).
+const FILTER_PATH: &str = "/filter";
 
 /// A page to draw once more before it is published, to see whether today's data fits.
 struct Trial {
@@ -750,9 +752,10 @@ impl FileSource for GivenFiles {
 }
 
 impl Trial {
-    /// The shared limit the page gets with this data, if it needs one. A page that can't be drawn
-    /// gives none: that is not the publish's to say.
-    fn row_limit(&self, files: &dyn FileSource) -> Option<usize> {
+    /// What only a drawing with today's data shows, each with its place in the report: lists that
+    /// are cut because the page is too big (AL-R113), then each `Filter` with too many values
+    /// (AL-R330). A page that can't be drawn says nothing: that is not the publish's to say.
+    fn warnings(&self, files: &dyn FileSource) -> Vec<(String, String)> {
         let scoped = Scoped {
             inner: files,
             root: self.root.clone(),
@@ -764,24 +767,41 @@ impl Trial {
             Some(css) => draw(Some(css)).or_else(|_| draw(None)),
             None => draw(None),
         };
-        drawn.ok()?.row_limit
+        let Ok(drawn) = drawn else {
+            return Vec::new();
+        };
+        let rows = drawn.row_limit.map(|most| {
+            format!(
+                "With today's data this page is too big. Each table and list shows at most {most} \
+                 rows. Set a lower limit, or show totals."
+            )
+        });
+        let filters = drawn.crowded.iter().map(|filter| {
+            format!(
+                "Filter \"{}\" has {} values today and shows the first {}. Set options, or filter \
+                 by a field with fewer values.",
+                filter.field,
+                filter.values,
+                vam_spec::blocks::MAX_CHOICES
+            )
+        });
+        rows.map(|text| (ROWS_PATH.to_string(), text))
+            .into_iter()
+            .chain(filters.map(|text| (FILTER_PATH.to_string(), text)))
+            .collect()
     }
 }
 
-/// The warning for a page whose lists are cut with today's data (AL-R113). The drawing and the
-/// search have `budget`; when they fail or run out of it, there is no warning.
-async fn rows_warning(
+/// The warnings of [`Trial::warnings`]. The drawing and the search for a limit have `budget`; when
+/// they fail or run out of it, there are none.
+async fn data_warnings(
     trial: Trial,
     files: HashMap<String, Vec<u8>>,
     budget: Duration,
-) -> Option<String> {
+) -> Vec<(String, String)> {
     let files = GivenFiles(files);
-    let limit = guarded(budget, move || Ok::<_, ()>(trial.row_limit(&files))).await;
-    let most = limit.ok()?.ok()??;
-    Some(format!(
-        "With today's data this page is too big. Each table and list shows at most {most} rows. \
-         Set a lower limit, or show totals."
-    ))
+    let said = guarded(budget, move || Ok::<_, ()>(trial.warnings(&files))).await;
+    said.ok().and_then(Result::ok).unwrap_or_default()
 }
 
 /// Where a fit warning stands in the stored report (AH-R310).
@@ -794,7 +814,7 @@ const LAYOUT_PATH: &str = "/layout";
 fn prepare_app(
     read: Read<AppOut>,
     judged_at: Option<WidgetSize>,
-    rows: Option<String>,
+    from_data: Vec<(String, String)>,
 ) -> Prepared {
     let AppOut {
         pinned,
@@ -812,7 +832,7 @@ fn prepare_app(
     warnings.extend(settings_warnings);
     let fit = judged_at.and_then(|size| fit::warning(&contents, size));
     warnings.extend(fit.map(|text| (FIT_PATH.to_string(), text)));
-    warnings.extend(rows.map(|text| (ROWS_PATH.to_string(), text)));
+    warnings.extend(from_data);
     warnings.extend(blocks_warnings);
     let report: Vec<Value> = warnings
         .iter()
@@ -1132,19 +1152,19 @@ pub async fn run(
         (!is_card_refresh(store, run_id)).then(|| size.unwrap_or(crate::pins::DEFAULT_SIZE));
     let prepared = if args.kind == "card" {
         let mut read = read_with(&layout, source, &args.path, blocks_job(&args.path)).await?;
-        let rows = match (read.value.trial.take(), judged_at) {
-            (Some(trial), Some(_)) => rows_warning(trial, read.files.clone(), CHECK_BUDGET).await,
-            _ => None,
+        let from_data = match (read.value.trial.take(), judged_at) {
+            (Some(trial), Some(_)) => data_warnings(trial, read.files.clone(), CHECK_BUDGET).await,
+            _ => Vec::new(),
         };
-        prepare_blocks(read, judged_at, rows)?
+        prepare_blocks(read, judged_at, from_data)?
     } else if args.kind == "app" {
         let mut read = read_with(&layout, source, &args.path, app_job(&args.path)).await?;
         // A refresh of a pinned card hears nothing about its rows, so nothing is drawn for it.
-        let rows = match (read.value.trial.take(), judged_at) {
-            (Some(trial), Some(_)) => rows_warning(trial, read.files.clone(), CHECK_BUDGET).await,
-            _ => None,
+        let from_data = match (read.value.trial.take(), judged_at) {
+            (Some(trial), Some(_)) => data_warnings(trial, read.files.clone(), CHECK_BUDGET).await,
+            _ => Vec::new(),
         };
-        prepare_app(read, judged_at, rows)
+        prepare_app(read, judged_at, from_data)
     } else {
         let read = read_with(&layout, source, &args.path, clean_job(&args.path)).await?;
         prepare_document(read, &args.path)?
@@ -1863,16 +1883,16 @@ fn file_of(read: &HashMap<String, Vec<u8>>, path: &str) -> Result<Vec<u8>, Publi
 fn prepare_blocks(
     read: Read<BlocksOut>,
     judged_at: Option<WidgetSize>,
-    rows: Option<String>,
+    from_data: Vec<(String, String)>,
 ) -> Result<Prepared, PublishError> {
     let Read {
         value: mut out,
         files,
     } = read;
     let fit = judged_at.and_then(|size| fit::warning(&out.contents, size));
-    let said: Vec<(&str, String)> = (fit.map(|text| (FIT_PATH, text)).into_iter())
-        .chain(rows.map(|text| (ROWS_PATH, text)))
-        .collect();
+    let mut said: Vec<(String, String)> = Vec::new();
+    said.extend(fit.map(|text| (FIT_PATH.to_string(), text)));
+    said.extend(from_data);
     if let Some(notes) = out.report["warnings"].as_array_mut() {
         let own = said
             .iter()
@@ -3611,10 +3631,10 @@ more = Card([Text("More")])
                 root: "apps/c/".into(),
             }
         };
-        let said = rows_warning(trial(), HashMap::new(), CHECK_BUDGET).await;
-        assert!(said.is_some());
-        let said = rows_warning(trial(), HashMap::new(), Duration::ZERO).await;
-        assert_eq!(said, None);
+        let said = data_warnings(trial(), HashMap::new(), CHECK_BUDGET).await;
+        assert_eq!(said.len(), 1);
+        let said = data_warnings(trial(), HashMap::new(), Duration::ZERO).await;
+        assert!(said.is_empty());
     }
 
     /// AL-R113, AH-R308.

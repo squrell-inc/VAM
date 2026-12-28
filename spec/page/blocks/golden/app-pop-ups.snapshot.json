@@ -1,0 +1,326 @@
+{
+ "updated": "2026-12-08T09:30:00Z",
+ "waiting": 15,
+ "spent": 4210,
+ "requests": [
+  {
+   "id": "r1",
+   "what": "Desk lamps",
+   "who": "Priya Nair",
+   "status": "waiting",
+   "price": 35.0,
+   "by": "2027-01-01",
+   "why": "The old ones are worn out, and Tom needs them for the next shift."
+  },
+  {
+   "id": "r2",
+   "what": "Printer paper",
+   "who": "Tom Hale",
+   "status": "waiting",
+   "price": 58.5,
+   "by": "2027-01-02",
+   "why": "The old ones are worn out, and Marta needs them for the next shift."
+  },
+  {
+   "id": "r3",
+   "what": "Safety boots",
+   "who": "Marta Silva",
+   "status": "approved",
+   "price": 82.0,
+   "by": "2027-01-03",
+   "why": "The old ones are worn out, and Asha needs them for the next shift."
+  },
+  {
+   "id": "r4",
+   "what": "Harbour map",
+   "who": "Asha Rao",
+   "status": "waiting",
+   "price": 105.5,
+   "by": "2027-01-04",
+   "why": "The old ones are worn out, and Priya needs them for the next shift."
+  },
+  {
+   "id": "r5",
+   "what": "Drill bits",
+   "who": "Priya Nair",
+   "status": "refused",
+   "price": 129.0,
+   "by": "2027-01-05",
+   "why": "The old ones are worn out, and Tom needs them for the next shift."
+  },
+  {
+   "id": "r6",
+   "what": "Rain jackets",
+   "who": "Tom Hale",
+   "status": "approved",
+   "price": 152.5,
+   "by": "2027-01-06",
+   "why": "The old ones are worn out, and Marta needs them for the next shift."
+  },
+  {
+   "id": "r7",
+   "what": "First aid box",
+   "who": "Marta Silva",
+   "status": "waiting",
+   "price": 176.0,
+   "by": "2027-01-07",
+   "why": "The old ones are worn out, and Asha needs them for the next shift."
+  },
+  {
+   "id": "r8",
+   "what": "Cable drum",
+   "who": "Asha Rao",
+   "status": "waiting",
+   "price": 199.5,
+   "by": "2027-01-08",
+   "why": "The old ones are worn out, and Priya needs them for the next shift."
+  },
+  {
+   "id": "r9",
+   "what": "Paint for the gate",
+   "who": "Priya Nair",
+   "status": "approved",
+   "price": 223.0,
+   "by": "2027-01-09",
+   "why": "The old ones are worn out, and Tom needs them for the next shift."
+  },
+  {
+   "id": "r10",
+   "what": "Office chairs",
+   "who": "Tom Hale",
+   "status": "waiting",
+   "price": 246.5,
+   "by": "2027-01-10",
+   "why": "The old ones are worn out, and Marta needs them for the next shift."
+  },
+  {
+   "id": "r11",
+   "what": "Ear protection",
+   "who": "Marta Silva",
+   "status": "refused",
+   "price": 270.0,
+   "by": "2027-01-11",
+   "why": "The old ones are worn out, and Asha needs them for the next shift."
+  },
+  {
+   "id": "r12",
+   "what": "Coffee machine",
+   "who": "Asha Rao",
+   "status": "approved",
+   "price": 293.5,
+   "by": "2027-01-12",
+   "why": "The old ones are worn out, and Priya needs them for the next shift."
+  },
+  {
+   "id": "r13",
+   "what": "Ladder",
+   "who": "Priya Nair",
+   "status": "waiting",
+   "price": 317.0,
+   "by": "2027-01-13",
+   "why": "The old ones are worn out, and Tom needs them for the next shift."
+  },
+  {
+   "id": "r14",
+   "what": "Work gloves",
+   "who": "Tom Hale",
+   "status": "waiting",
+   "price": 340.5,
+   "by": "2027-01-14",
+   "why": "The old ones are worn out, and Marta needs them for the next shift."
+  },
+  {
+   "id": "r15",
+   "what": "Label printer",
+   "who": "Marta Silva",
+   "status": "approved",
+   "price": 364.0,
+   "by": "2027-01-15",
+   "why": "The old ones are worn out, and Asha needs them for the next shift."
+  },
+  {
+   "id": "r16",
+   "what": "Fire blanket",
+   "who": "Asha Rao",
+   "status": "waiting",
+   "price": 387.5,
+   "by": "2027-01-16",
+   "why": "The old ones are worn out, and Priya needs them for the next shift."
+  },
+  {
+   "id": "r17",
+   "what": "Tool chest",
+   "who": "Priya Nair",
+   "status": "refused",
+   "price": 411.0,
+   "by": "2027-01-17",
+   "why": "The old ones are worn out, and Tom needs them for the next shift."
+  },
+  {
+   "id": "r18",
+   "what": "Rope, 40 m",
+   "who": "Tom Hale",
+   "status": "approved",
+   "price": 434.5,
+   "by": "2027-01-18",
+   "why": "The old ones are worn out, and Marta needs them for the next shift."
+  },
+  {
+   "id": "r19",
+   "what": "Floor mats",
+   "who": "Marta Silva",
+   "status": "waiting",
+   "price": 458.0,
+   "by": "2027-01-19",
+   "why": "The old ones are worn out, and Asha needs them for the next shift."
+  },
+  {
+   "id": "r20",
+   "what": "Radio batteries",
+   "who": "Asha Rao",
+   "status": "waiting",
+   "price": 481.5,
+   "by": "2027-01-20",
+   "why": "The old ones are worn out, and Priya needs them for the next shift."
+  },
+  {
+   "id": "r21",
+   "what": "Whiteboard",
+   "who": "Priya Nair",
+   "status": "approved",
+   "price": 505.0,
+   "by": "2027-01-21",
+   "why": "The old ones are worn out, and Tom needs them for the next shift."
+  },
+  {
+   "id": "r22",
+   "what": "Extension leads",
+   "who": "Tom Hale",
+   "status": "waiting",
+   "price": 528.5,
+   "by": "2027-01-22",
+   "why": "The old ones are worn out, and Marta needs them for the next shift."
+  },
+  {
+   "id": "r23",
+   "what": "Storage shelves",
+   "who": "Marta Silva",
+   "status": "refused",
+   "price": 552.0,
+   "by": "2027-01-23",
+   "why": "The old ones are worn out, and Asha needs them for the next shift."
+  },
+  {
+   "id": "r24",
+   "what": "Spare keys",
+   "who": "Asha Rao",
+   "status": "approved",
+   "price": 575.5,
+   "by": "2027-01-24",
+   "why": "The old ones are worn out, and Priya needs them for the next shift."
+  },
+  {
+   "id": "r25",
+   "what": "Hard hats",
+   "who": "Priya Nair",
+   "status": "waiting",
+   "price": 599.0,
+   "by": "2027-01-25",
+   "why": "The old ones are worn out, and Tom needs them for the next shift."
+  },
+  {
+   "id": "r26",
+   "what": "Flood light",
+   "who": "Tom Hale",
+   "status": "waiting",
+   "price": 622.5,
+   "by": "2027-01-26",
+   "why": "The old ones are worn out, and Marta needs them for the next shift."
+  },
+  {
+   "id": "r27",
+   "what": "Dust masks",
+   "who": "Marta Silva",
+   "status": "approved",
+   "price": 646.0,
+   "by": "2027-01-27",
+   "why": "The old ones are worn out, and Asha needs them for the next shift."
+  },
+  {
+   "id": "r28",
+   "what": "Bicycle pump",
+   "who": "Asha Rao",
+   "status": "waiting",
+   "price": 669.5,
+   "by": "2027-01-01",
+   "why": "The old ones are worn out, and Priya needs them for the next shift."
+  },
+  {
+   "id": "r29",
+   "what": "Name badges",
+   "who": "Priya Nair",
+   "status": "refused",
+   "price": 693.0,
+   "by": "2027-01-02",
+   "why": "The old ones are worn out, and Tom needs them for the next shift."
+  },
+  {
+   "id": "r30",
+   "what": "Water filter",
+   "who": "Tom Hale",
+   "status": "approved",
+   "price": 716.5,
+   "by": "2027-01-03",
+   "why": "The old ones are worn out, and Marta needs them for the next shift."
+  }
+ ],
+ "delivered": [
+  {
+   "id": "d1",
+   "what": "Desk fans",
+   "status": "approved",
+   "on": "2026-12-01"
+  },
+  {
+   "id": "d2",
+   "what": "Mooring lines",
+   "status": "approved",
+   "on": "2026-12-02"
+  },
+  {
+   "id": "d3",
+   "what": "Old radios",
+   "status": "refused",
+   "on": "2026-12-03"
+  }
+ ],
+ "suppliers": [
+  {
+   "id": "s1",
+   "name": "Nordlicht Supplies",
+   "town": "Kiel"
+  },
+  {
+   "id": "s2",
+   "name": "Hansen & Sons",
+   "town": "Aarhus"
+  },
+  {
+   "id": "s3",
+   "name": "Quay Tools",
+   "town": "Hull"
+  }
+ ],
+ "earlier": [
+  {
+   "id": "e1",
+   "name": "Baltic Paper",
+   "town": "Gdansk"
+  },
+  {
+   "id": "e2",
+   "name": "Dockside Prints",
+   "town": "Leith"
+  }
+ ]
+}

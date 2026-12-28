@@ -34,13 +34,14 @@ pub use app::{check_app_page, draw_app_page};
 pub use catalog::{
     catalog, catalog_digest, parse_catalog, Catalog, Component, PropSpec, PropType, CATALOG_JSON,
 };
-pub use check::Limits;
+pub use check::{Limits, MAX_CHOICES};
 pub use issue::{Code, Failed, Issue, Severity, MAX_ISSUES};
 pub use model::{Call, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};
 pub use parse::parse;
 pub use print::{print_css, PrintCssError, MAX_PRINT_CSS_BYTES};
 pub use render::{
-    draw, draw_once, files_of_all_rows, render, render_with_print, Drawn, Refused, Theme, HOST_CSS,
+    draw, draw_once, files_of_all_rows, render, render_with_print, CrowdedFilter, Drawn, Refused,
+    Theme, HOST_CSS,
 };
 pub use schema::infer_schema;
 pub use vam_page::FileSource;

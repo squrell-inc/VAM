@@ -290,7 +290,7 @@ fn the_space_follows_the_theme() {
 /// AL-R203: nothing newer than `popover` (Safari 17). A new feature is looked up and added here.
 #[test]
 fn the_style_uses_only_known_features() {
-    const AT_RULES: &[&str] = &["media", "container", "keyframes"];
+    const AT_RULES: &[&str] = &["media", "container", "keyframes", "supports"];
     const FUNCTIONS: &[&str] = &[
         "var",
         "calc",
@@ -303,6 +303,7 @@ fn the_style_uses_only_known_features() {
         "scaleY",
         "translateY",
         "inset",
+        "translateX",
     ];
     const PSEUDO: &[&str] = &[
         ":root",
@@ -316,6 +317,10 @@ fn the_style_uses_only_known_features() {
         ":hover",
         ":active",
         ":focus-visible",
+        ":focus",
+        // Safari 15.6.
+        ":modal",
+        "::after",
         ":popover-open",
         "::backdrop",
         "::placeholder",
@@ -332,7 +337,20 @@ fn the_style_uses_only_known_features() {
     for at in sheet.split('@').skip(1) {
         assert!(AT_RULES.contains(&word(at).as_str()), "@{}", word(at));
     }
+    // A newer one only where the page works without it (AL-R312).
+    let newer: HashSet<String> = flat(HOST_CSS)
+        .iter()
+        .filter(|r| r.head.starts_with("@supports"))
+        .flat_map(|r| r.body.iter().map(|(n, _)| n.clone()))
+        .filter(|n| n.starts_with("position-"))
+        .collect();
+    assert_eq!(newer.len(), 2, "{newer:?}");
     for rule in flat(HOST_CSS) {
+        let safe = rule.head.starts_with("@supports");
+        let known = |(n, v): &(String, String)| {
+            !newer.contains(n) && !v.contains("anchor") && !n.contains("anchor")
+        };
+        assert!(safe || rule.body.iter().all(known), "{rule:?}");
         let mut s = rule.selector.as_str();
         while let Some(at) = s.find(':') {
             let colons = if s[at..].starts_with("::") { "::" } else { ":" };
@@ -393,10 +411,13 @@ fn movement_comes_only_with_its_piece() {
     let css = |body: &str| css_of(&format!("root = Page(\"T\", [{body}])"), Kind::App);
     let text = css("Text(\"a\")");
     assert!(text.contains("@keyframes vam-b-rise"), "{text}");
-    for other in ["vam-b-pop", "vam-b-draw", "vam-b-grow"] {
+    for other in ["vam-b-pop", "vam-b-draw", "vam-b-grow", "vam-b-slide"] {
         assert!(!text.contains(other), "{other}");
     }
     assert!(css("Button(\"Go\", \"go\")").contains("@keyframes vam-b-pop"));
+    assert!(css("Dialog(\"D\", [Text(\"a\")])").contains("@keyframes vam-b-pop"));
+    let panel = "List(data.rows, Text(item.note), detail: Detail(item.note, [Text(\"a\")]))";
+    assert!(css(panel).contains("@keyframes vam-b-slide"));
     assert!(css("Progress(4)").contains("@keyframes vam-b-draw"));
     assert!(css("BarChart(data.rows, \"note\", \"amount\")").contains("@keyframes vam-b-grow"));
 }

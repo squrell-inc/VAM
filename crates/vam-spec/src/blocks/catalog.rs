@@ -37,6 +37,10 @@ pub enum PropType {
     Buttons,
     /// The 1 to 3 buttons and links beside a title (AL-R246).
     Actions,
+    /// The 1 to 8 buttons and links of a `Menu` (AL-R311).
+    MenuItems,
+    /// The `Detail` that a row of a list opens (AL-R320).
+    Detail,
     Template,
     Cell,
     Series,
@@ -84,6 +88,8 @@ impl PropType {
             "fields" => PropType::Fields,
             "buttons" => PropType::Buttons,
             "actions" => PropType::Actions,
+            "menuitems" => PropType::MenuItems,
+            "detail" => PropType::Detail,
             "template" => PropType::Template,
             "cell" => PropType::Cell,
             "series" => PropType::Series,
@@ -124,6 +130,12 @@ pub enum Placement {
     NotInRow,
     /// Anywhere in an app, never in a card.
     App,
+    /// `Dialog` and `Menu`: in an app, outside a pop-up (AL-R310, R311).
+    PopUp,
+    /// Outside a row, a pop-up and another `Filter` (AL-R330).
+    Filter,
+    /// Only as the `detail` of a `Table` or a `List`.
+    Detail,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -280,6 +292,9 @@ pub fn parse_catalog(json: &str) -> Result<Catalog, String> {
             Some("not_in_form") => Some(Placement::NotInForm),
             Some("not_in_row") => Some(Placement::NotInRow),
             Some("app") => Some(Placement::App),
+            Some("pop_up") => Some(Placement::PopUp),
+            Some("filter") => Some(Placement::Filter),
+            Some("detail") => Some(Placement::Detail),
             Some(o) => return Err(format!("{name}: unknown placement '{o}'")),
         };
         let props = c
