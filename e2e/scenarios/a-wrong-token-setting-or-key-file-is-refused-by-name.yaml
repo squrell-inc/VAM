@@ -1,0 +1,62 @@
+id: a-wrong-token-setting-or-key-file-is-refused-by-name
+title: A wrong setting of a token type or a wrong key file is refused by its name, and the saved secret stays
+description: >
+  A client id and secret are saved, for the organization and for a shared app. Then each of the three routes that save a secret gets wrong settings and wrong key files. Each is refused with 400 and a message that begins with the field's path, or with `value:`, and doesn't repeat what was typed. The saved secrets are unchanged, and the next call still works.
+tags: [egress]
+needs: process
+given:
+  - org-admin
+  - org-publisher
+  - mock-key-service
+  - mock-token-service
+  - client-secret
+  - agent-with-key-sender
+  - shared-app-key-sender
+when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Fclient", status: 200, body: {"value": "app-secret-e2e", "kind": "egress", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "client_credentials", "clientId": "app", "tokenUrl": "https://login.keybank.example/token"}}, fields: { auth.type: client_credentials } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/secrets", status: 400, body: {"bindingId": "keybank/client", "kind": 2, "scope": 1, "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "client_credentials", "clientId": "typed-in-e2e x", "tokenUrl": "https://login.keybank.example/token"}}, contains: "auth.clientId:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/secrets", status: 400, body: {"bindingId": "keybank/client", "kind": 2, "scope": 1, "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "client_credentials", "clientId": "x"}}, contains: "auth.tokenUrl:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/secrets", status: 400, body: {"bindingId": "keybank/client", "kind": 2, "scope": 1, "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "client_credentials", "clientId": "x", "tokenUrl": "http://typed-in-e2e.example/token"}}, contains: "auth.tokenUrl:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/secrets", status: 400, body: {"bindingId": "keybank/client", "kind": 2, "scope": 1, "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "client_credentials", "clientId": "x", "tokenUrl": "https://login.keybank.example/token", "scopes": ["typed-in-e2e x"]}}, contains: "auth.scopes:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/secrets", status: 400, body: {"bindingId": "keybank/client", "kind": 2, "scope": 1, "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "google_service_account"}}, contains: "auth.scopes:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/secrets", status: 400, body: {"bindingId": "keybank/client", "kind": 2, "scope": 1, "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "bearer", "clientId": "typed-in-e2e"}}, contains: "auth.clientId:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/secrets", status: 400, body: {"bindingId": "keybank/client", "kind": 2, "scope": 1, "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "google_service_account", "scopes": ["x"]}}, contains: "value:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/secrets", status: 400, body: {"bindingId": "keybank/client", "kind": 2, "scope": 1, "value": "{\"type\": \"service_account\", \"client_email\": \"typed-in-e2e@x.example\", \"private_key\": \"-----BEGIN PRIVATE KEY-----\\ntyped-in-e2e\\n-----END PRIVATE KEY-----\\n\"}", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "google_service_account", "scopes": ["x"]}}, contains: "value:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/org/secrets", status: 400, body: {"bindingId": "keybank/client", "kind": 2, "scope": 1, "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "client_credentials", "clientId": "typed-in-e2e x", "tokenUrl": "https://login.keybank.example/token"}}, contains: "auth.clientId:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/org/secrets", status: 400, body: {"bindingId": "keybank/client", "kind": 2, "scope": 1, "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "client_credentials", "clientId": "x"}}, contains: "auth.tokenUrl:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/org/secrets", status: 400, body: {"bindingId": "keybank/client", "kind": 2, "scope": 1, "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "client_credentials", "clientId": "x", "tokenUrl": "http://typed-in-e2e.example/token"}}, contains: "auth.tokenUrl:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/org/secrets", status: 400, body: {"bindingId": "keybank/client", "kind": 2, "scope": 1, "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "client_credentials", "clientId": "x", "tokenUrl": "https://login.keybank.example/token", "scopes": ["typed-in-e2e x"]}}, contains: "auth.scopes:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/org/secrets", status: 400, body: {"bindingId": "keybank/client", "kind": 2, "scope": 1, "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "google_service_account"}}, contains: "auth.scopes:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/org/secrets", status: 400, body: {"bindingId": "keybank/client", "kind": 2, "scope": 1, "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "bearer", "clientId": "typed-in-e2e"}}, contains: "auth.clientId:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/org/secrets", status: 400, body: {"bindingId": "keybank/client", "kind": 2, "scope": 1, "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "google_service_account", "scopes": ["x"]}}, contains: "value:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/org/secrets", status: 400, body: {"bindingId": "keybank/client", "kind": 2, "scope": 1, "value": "{\"type\": \"service_account\", \"client_email\": \"typed-in-e2e@x.example\", \"private_key\": \"-----BEGIN PRIVATE KEY-----\\ntyped-in-e2e\\n-----END PRIVATE KEY-----\\n\"}", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "google_service_account", "scopes": ["x"]}}, contains: "value:", lacks: typed-in-e2e }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Fclient", status: 400, body: {"kind": "egress", "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "client_credentials", "clientId": "typed-in-e2e x", "tokenUrl": "https://login.keybank.example/token"}}, contains: "auth.clientId:", lacks: typed-in-e2e }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Fclient", status: 400, body: {"kind": "egress", "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "client_credentials", "clientId": "x"}}, contains: "auth.tokenUrl:", lacks: typed-in-e2e }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Fclient", status: 400, body: {"kind": "egress", "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "client_credentials", "clientId": "x", "tokenUrl": "http://typed-in-e2e.example/token"}}, contains: "auth.tokenUrl:", lacks: typed-in-e2e }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Fclient", status: 400, body: {"kind": "egress", "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "client_credentials", "clientId": "x", "tokenUrl": "https://login.keybank.example/token", "scopes": ["typed-in-e2e x"]}}, contains: "auth.scopes:", lacks: typed-in-e2e }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Fclient", status: 400, body: {"kind": "egress", "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "google_service_account"}}, contains: "auth.scopes:", lacks: typed-in-e2e }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Fclient", status: 400, body: {"kind": "egress", "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "bearer", "clientId": "typed-in-e2e"}}, contains: "auth.clientId:", lacks: typed-in-e2e }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Fclient", status: 400, body: {"kind": "egress", "value": "typed-in-e2e", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "google_service_account", "scopes": ["x"]}}, contains: "value:", lacks: typed-in-e2e }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Fclient", status: 400, body: {"kind": "egress", "value": "{\"type\": \"service_account\", \"client_email\": \"typed-in-e2e@x.example\", \"private_key\": \"-----BEGIN PRIVATE KEY-----\\ntyped-in-e2e\\n-----END PRIVATE KEY-----\\n\"}", "allowedDestinations": ["api.keybank.example"], "auth": {"type": "google_service_account", "scopes": ["x"]}}, contains: "value:", lacks: typed-in-e2e }
+  - identity-request: { as: org-admin, credential: key, method: get, path: "/v1/secrets/keybank%2Fclient", status: 200, fields: { auth.type: client_credentials, auth.clientId: vam-e2e, auth.tokenUrl: "https://login.keybank.example/token" } }
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/keybank%2Fclient", status: 200, fields: { auth.type: client_credentials, auth.clientId: app, auth.tokenUrl: "https://login.keybank.example/token", kind: egress } }
+  - chat: { text: "e2e-step:after Read the balance", agent: agent-with-key-sender }
+then:
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-key-service, path: "/v1/after", count: 1, has: ["authorization=bearer:token-1"] } }
+  - expect: { mock-requests: { piece: mock-token-service, path: "*", count: 1, has: ["secret=client-secret"] } }
+guards:
+  - vam:crates/vam-spec/src/secret_auth.rs
+  - vam:crates/vam-orchestrator/src/secrets.rs
+  - vam:crates/vam-orchestrator/src/secrets/tokens.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/api/org_secrets_admin.rs
+  - vam:crates/vam-orchestrator/src/api/apps.rs
+mock:
+  - when: { step: after, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: after, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { path: /v1/after, headers: [[Authorization, "Bearer vamsec_keybank_client"]] } } }
+  - when: { step: after, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-a-wrong-token-setting-or-key-file-is-refused-by-name } } }
+status: active

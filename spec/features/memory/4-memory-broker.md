@@ -291,6 +291,12 @@ Status: met
 | 2026-12-07 | MB-R12 | A | orchestrator 2026-12-07 | n/a | Unknown argument keys on `remember` are ignored (ids in arguments are never read); only wrong types of known keys are `memory_bad_request:`. |
 | 2026-12-07 | MB-R13, MB-R20 | A | orchestrator 2026-12-07 | n/a | Idempotency results live in an `idempotency(scope_key, key, result, event_id, recorded)` table written in the event's transaction; not derived, untouched by rebuild; pruned with M10. |
 | 2026-12-07 | build note | A | orchestrator 2026-12-07 | n/a | The broker runs one call at a time (one mutex) so a check and its write cannot interleave. The e2e mock gains `unoffered: true` (test only) so S8 can send a call the model was never offered. |
+| 2026-12-27 | MB-R1, MB-R4, MB-R9 to MB-R12, MB-R14, MB-R20, MB-R21, MB-R24, MB-R28 | B | Roshan (ME1 spec) | ME1 | `replaces`, `keep_both` and `memory_similar:`; a gone fact's words are removed and its event loses hash and category; schedule and report reads count as use; a fourth tool, `erase` (ME-R100 to ME-R117, `spec/features/memory/10-repairs.md`). |
+| 2026-12-27 | MB-R6, MB-R9, MB-R20 | B | Roshan (ME3 spec) | ME3 | About you is a third scope, one list per person with no agent in its key; it is never reached from a shared App, and a write needs a person present (ME-R300, ME-R304). |
+| 2026-12-27 | MB-R3, MB-R8, MB-R10, MB-R19 | B | Roshan (ME3 spec) | ME3 | Optional rules key `max_facts.about_you` (0 to 10000, default 100); 0 turns the list off (ME-R301). |
+| 2026-12-27 | MB-R14 | B | Roshan (ME3 spec) | ME3 | `remember` offers and explains the scope `about_you` while it is on (ME-R302). |
+| 2026-12-27 | MB-R11 | B | Roshan (ME3 spec) | ME3 | Any agent of the person may forget, pin or unpin an About you fact (ME-R306). |
+| 2026-12-27 | MB-R15, MB-R22, MB-R23 | B | Roshan (ME3 spec) | ME3 | A `personal` recall ranks the About you facts with the agent's own, and each fact carries its `scope` (ME-R310). |
 
 ## Open questions (each with a recommended answer)
 

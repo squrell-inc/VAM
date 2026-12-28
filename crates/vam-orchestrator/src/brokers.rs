@@ -596,10 +596,18 @@ impl Port52Dispatch for Port52Session {
                 // An earlier mark for this call id (an approval wait, then the intent again) no
                 // longer stands; the check below marks it again if it refreshes.
                 self.intent_refreshes.clear(&call_id);
+                // The run that makes the call: checked above to be this session's own.
+                let run_id = req
+                    .lease
+                    .as_ref()
+                    .and_then(|l| l.run_id.as_ref())
+                    .map(|r| r.urn.clone())
+                    .filter(|urn| !urn.is_empty());
                 let (gate, refreshed) = crate::connector_park::precheck(
                     &self.store,
                     &self.vault,
                     &self.checkpoint_session,
+                    run_id.as_deref(),
                     &tool_name,
                 )
                 .await;
@@ -614,6 +622,7 @@ impl Port52Dispatch for Port52Session {
                     &tool_name,
                     &call_id,
                     generation,
+                    run_id,
                     &resp,
                 );
                 port52_typed_reply(&env, "RequestToolAuthorizationResponse", &resp)
@@ -755,6 +764,7 @@ pub async fn spawn_session_brokers(
     // Fails closed for a session that belongs to a run: no brokers without the
     // run's agent. Only a session with no run may be `Unresolved`.
     let identity = resolve_session_identity(&store, &session_id, &workspace_id)?;
+    let vault = Arc::new(vault.for_session());
     if matches!(identity, AgentIdentity::Unresolved) {
         eprintln!(
             "[orchestrator] WARN session {session_id} workspace={workspace_id} has unresolved agent identity; using builtins-only"
@@ -1315,6 +1325,14 @@ pub async fn spawn_session_brokers(
                     Vec::new()
                 })
         };
+        let live_bindings = (!app_session).then(|| {
+            crate::secrets::live_egress_bindings(
+                vault_clone_54.clone(),
+                session_owner_54.clone(),
+                egress_bindings.clone(),
+            )
+        });
+        // The sites a session may reach are fixed here. A secret saved later opens none (CH-R141).
         let allowed_domains = crate::secrets::broker_allowed_domains(&egress_bindings);
         let authorizer = if app_session {
             SessionEgressAuthorizer::deny_all()
@@ -1372,6 +1390,8 @@ pub async fn spawn_session_brokers(
             )
             .with_intent_refreshes(intent_refreshes_54),
         );
+        let signatures = vault_clone_54.signatures().clone();
+        let sent_tokens = vault_clone_54.sent_tokens().clone();
         let secret_provider = Arc::new(
             crate::secrets::VaultSecretProvider::new(vault_clone_54)
                 .with_caller(session_owner_54)
@@ -1426,7 +1446,12 @@ pub async fn spawn_session_brokers(
             .with_decision_callback(egress_cb)
             .with_connection_tokens(connection_source)
             .with_passthrough_hosts(installed_passthrough_hosts())
-            .with_max_egress_bytes(installed_egress_max_bytes());
+            .with_max_egress_bytes(installed_egress_max_bytes())
+            .with_signatures(signatures)
+            .with_sent_tokens(sent_tokens);
+        if let Some(read) = live_bindings {
+            gate = gate.with_live_bindings(read);
+        }
         // TEST ONLY (process-guest builds): `graph.microsoft.com` is answered by the runner's
         // loopback Graph mock. The code does not exist in any other build.
         #[cfg(feature = "process-guest")]

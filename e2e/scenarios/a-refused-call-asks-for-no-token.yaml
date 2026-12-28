@@ -1,0 +1,40 @@
+id: a-refused-call-asks-for-no-token
+title: A call that is refused asks for no token
+description: >
+  The agent's skill writes a client secret's stand-in in another header, and then sends it in the right header to a website that isn't the secret's. Both calls are refused with the reason, and neither the token address nor any service saw a request.
+tags: [egress]
+needs: process
+given:
+  - mock-key-service
+  - mock-aws-service
+  - mock-token-service
+  - client-secret
+  - agent-with-key-sender
+when:
+  - chat: { text: "e2e-step:header Read the balance", agent: agent-with-key-sender }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Authorization: Bearer vamsec_keybank_client" } }
+  - chat: { text: "e2e-step:website Read the other balance", agent: agent-with-key-sender }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "shelf.objects.example" } }
+  - expect: { mock-requests: { piece: mock-token-service, path: "*", count: 0 } }
+  - expect: { mock-requests: { piece: mock-key-service, path: "*", count: 0 } }
+  - expect: { mock-requests: { piece: mock-aws-service, path: "*", count: 0 } }
+  - expect: { secret-absent: { secret: client-secret } }
+guards:
+  - vam:crates/vam-network/src/typed_secrets.rs
+mock:
+  - when: { step: header, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: header, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { path: /v1/header, headers: [[X-Token, "Bearer vamsec_keybank_client"]] } } }
+  - when: { step: header, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-a-refused-call-asks-for-no-token } } }
+  - when: { step: website, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: website, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { path: /v1/website, headers: [[Authorization, "Bearer vamsec_keybank_client"]], host: shelf.objects.example } } }
+  - when: { step: website, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-a-refused-call-asks-for-no-token } } }
+status: active

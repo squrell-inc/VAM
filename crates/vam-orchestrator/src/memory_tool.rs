@@ -126,6 +126,7 @@ pub fn catalog_entry() -> ToolCatalogEntry {
         side_effect: vam_spec::v1::SideEffectClass::ReadOnly as i32,
         skill_name: String::new(),
         approval_required: false,
+        brings_outside_words: false,
     }
 }
 
@@ -275,18 +276,27 @@ pub fn memory_facts(records: &[Record], run_id: &str) -> crate::receipt::MemoryF
     facts
 }
 
-/// The saves and forgets in one `remember` result (MS-R13): each exact
-/// `(Remembered|Forgot) f_<ULID> (personal|space)`, in the order they appear. The broker's result
+/// The saves, forgets and replaced facts in one `remember` result (MS-R13, ME-R113): each exact
+/// `(Remembered|Forgot) f_<ULID> (personal|space|about_you)` or
+/// `), replaced f_<ULID> (personal|space|about_you)`, in the order they appear. An answer that names similar facts wrote nothing, whatever they say. The broker's result
 /// is fenced and JSON-wrapped, so the answer is found inside the text; a pin, an unpin, a refusal
 /// and `..., already saved)` do not match. Never the fact's text.
 fn written(text: &str) -> Vec<crate::receipt::MemoryWrite> {
     let mut found = Vec::new();
+    if text.contains("memory_similar:") {
+        return found;
+    }
     for (at, _) in text.match_indices("f_") {
         let head = &text[..at];
         let (action, before) = if let Some(b) = head.strip_suffix("Remembered ") {
             ("saved", b)
         } else if let Some(b) = head.strip_suffix("Forgot ") {
             ("forgotten", b)
+        } else if let Some(b) = head
+            .strip_suffix(", replaced ")
+            .filter(|b| b.ends_with(')'))
+        {
+            ("replaced", b)
         } else {
             continue;
         };
@@ -309,6 +319,7 @@ fn written(text: &str) -> Vec<crate::receipt::MemoryWrite> {
         let scope = match rest.get(26..) {
             Some(tail) if tail.starts_with(" (personal)") => "personal",
             Some(tail) if tail.starts_with(" (space)") => "space",
+            Some(tail) if tail.starts_with(" (about_you)") => "about_you",
             _ => continue,
         };
         found.push(crate::receipt::MemoryWrite {
@@ -320,25 +331,61 @@ fn written(text: &str) -> Vec<crate::receipt::MemoryWrite> {
     found
 }
 
-/// SU-R11: a `remember` call answered a forget for `person`. A saved machine holds what the guest
+/// SU-R11, ME-R113: a `remember` call answered a forget or a replace for `person`. A saved machine holds what the guest
 /// had in memory, the forgotten fact included, so every snapshot of that person's suspended runs
 /// goes (their runs then resume on a fresh machine). Returns how many went; `0` for an answer that
-/// forgot nothing.
+/// removed nothing.
 pub fn forget_answered(store: &crate::SqliteWorkflowStore, person: &str, answer: &str) -> usize {
-    if !written(answer).iter().any(|w| w.action == "forgotten") {
+    let removed = |action: &str| matches!(action, "forgotten" | "replaced");
+    if !written(answer).iter().any(|w| removed(&w.action)) {
         return 0;
     }
+    drop_snapshots(store, person)
+}
+
+/// ME-R108: the service took the fact out of its answers but could not finish removing its words,
+/// or no answer came back (`None`) and it may have. A save to About you counts too: without
+/// `replaces` it can move a personal fact (ME-R314). The saved machines go now: the call that
+/// finishes it may never come. Returns how many went.
+pub fn forget_unfinished(
+    store: &crate::SqliteWorkflowStore,
+    person: &str,
+    args: &prost_types::Struct,
+    error: Option<&str>,
+) -> usize {
+    let removes = ["forget", "replaces"]
+        .iter()
+        .any(|name| args.fields.contains_key(*name));
+    // Read as the service reads it: a `text`, and the scope trimmed.
+    let null = |v: &prost_types::Value| {
+        matches!(v.kind, None | Some(prost_types::value::Kind::NullValue(_)))
+    };
+    let shares = args.fields.get("text").is_some_and(|v| !null(v))
+        && matches!(
+            args.fields.get("scope").and_then(|v| v.kind.as_ref()),
+            Some(prost_types::value::Kind::StringValue(s))
+                if s.trim() == crate::security::about_you::SCOPE
+        );
+    if !(removes || shares) || error.is_some_and(|e| !e.starts_with("memory_unavailable:")) {
+        return 0;
+    }
+    drop_snapshots(store, person)
+}
+
+fn drop_snapshots(store: &crate::SqliteWorkflowStore, person: &str) -> usize {
     match crate::suspend::drop_for_person(store, person) {
         Ok(dropped) => {
             if dropped > 0 {
                 tracing::info!(
-                    "[suspend] a memory forget was answered: dropped {dropped} snapshot(s) of the person's runs"
+                    "[suspend] a memory was removed: dropped {dropped} snapshot(s) of the person's runs"
                 );
             }
             dropped
         }
         Err(e) => {
-            tracing::warn!("[suspend] could not drop the snapshots after a memory forget: {e}");
+            tracing::warn!(
+                "[suspend] could not drop the snapshots after a memory was removed: {e}"
+            );
             0
         }
     }
@@ -2577,6 +2624,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_answer_with_scopes_passes_unchanged() {
+        const SCOPED: &str = concat!(
+            r#"{"facts":[{"category":"preference","date":"2026-01-02","id":"f_1","#,
+            r#""pinned":true,"scope":"about_you","text":"Reply in German"},"#,
+            r#"{"category":"fact","date":"2026-01-01","id":"f_2","pinned":false,"#,
+            r#""scope":"personal","text":"Lunch at noon"}],"more":false}"#,
+        );
+        let (store, _seen, _dir) =
+            memory_world(|_| Ok(ok_answer(serde_json::from_str(SCOPED).unwrap())));
+        add_run(&store, "r1", None);
+        set_space(&store, "r1", "sp_1");
+        assert_eq!(recall(&store, "r1", "personal").await.unwrap(), SCOPED);
+    }
+
+    #[tokio::test]
     async fn a_broker_typed_error_passes_unwrapped() {
         for message in [
             "memory_scope_refused: personal memory is not available in a shared app (locked rule)",
@@ -2809,6 +2871,156 @@ mod tests {
 
     const ID1: &str = "f_01HZZZZZZZZZZZZZZZZZZZZZZZ";
     const ID2: &str = "f_01J0000000000000000000000A";
+
+    /// The receipt's writes of one `remember` answer, as (id, action, scope).
+    fn writes_of(answer: &str) -> Vec<(String, String, String)> {
+        let records = thread("r1", &[("c1", "remember", "{}", &fenced(answer))]);
+        let writes = memory_facts(&records, "r1").writes;
+        writes
+            .into_iter()
+            .map(|w| (w.id, w.action, w.scope))
+            .collect()
+    }
+
+    #[test]
+    fn a_replace_lists_both_ids() {
+        let write = |id: &str, action: &str, scope: &str| {
+            (id.to_string(), action.to_string(), scope.to_string())
+        };
+        assert_eq!(
+            writes_of(&format!(
+                "Remembered {ID1} (personal), replaced {ID2} (personal)"
+            )),
+            [
+                write(ID1, "saved", "personal"),
+                write(ID2, "replaced", "personal")
+            ]
+        );
+        // The fact that holds the text was there before.
+        assert_eq!(
+            writes_of(&format!(
+                "Remembered {ID1} (space, already saved), replaced {ID2} (space)"
+            )),
+            [write(ID2, "replaced", "space")]
+        );
+        for other in [
+            format!("replaced {ID2} (space)"),
+            format!("It was, replaced {ID2} (space)"),
+            format!("Remembered {ID1}, replaced {ID2}"),
+        ] {
+            assert!(writes_of(&other).is_empty(), "{other}");
+        }
+    }
+
+    #[test]
+    fn writes_name_about_you() {
+        let write =
+            |id: &str, action: &str| (id.to_string(), action.to_string(), "about_you".to_string());
+        assert_eq!(
+            writes_of(&format!("Remembered {ID1} (about_you)")),
+            [write(ID1, "saved")]
+        );
+        assert_eq!(
+            writes_of(&format!("Forgot {ID1} (about_you)")),
+            [write(ID1, "forgotten")]
+        );
+        for other in [
+            format!("Pinned {ID1} (about_you)"),
+            format!("Remembered {ID1} (about_you, already saved)"),
+        ] {
+            assert!(writes_of(&other).is_empty(), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_share_lists_both_scopes() {
+        let write = |id: &str, action: &str, scope: &str| {
+            (id.to_string(), action.to_string(), scope.to_string())
+        };
+        assert_eq!(
+            writes_of(&format!(
+                "Remembered {ID1} (about_you), replaced {ID2} (personal)"
+            )),
+            [
+                write(ID1, "saved", "about_you"),
+                write(ID2, "replaced", "personal")
+            ]
+        );
+        assert_eq!(
+            writes_of(&format!(
+                "Remembered {ID1} (personal), replaced {ID2} (about_you)"
+            )),
+            [
+                write(ID1, "saved", "personal"),
+                write(ID2, "replaced", "about_you")
+            ]
+        );
+        // The shared fact was there already, and two facts went.
+        assert_eq!(
+            writes_of(&format!(
+                "Remembered {ID1} (about_you, already saved), replaced {ID2} (personal), \
+                 replaced {ID1} (about_you)"
+            )),
+            [
+                write(ID2, "replaced", "personal"),
+                write(ID1, "replaced", "about_you")
+            ]
+        );
+    }
+
+    #[test]
+    fn forgetting_a_shared_fact_drops_the_persons_snapshots() {
+        for answer in [
+            format!("Forgot {ID1} (about_you)"),
+            format!("Remembered {ID1} (about_you, already saved), replaced {ID2} (personal)"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (store, dirs) = crate::suspend::tests::waiting_runs(root.path());
+            assert_eq!(forget_answered(&store, "alice", &answer), 1, "{answer}");
+            assert!(!dirs[0].exists() && dirs[1].exists());
+        }
+    }
+
+    #[test]
+    fn an_unfinished_share_drops_the_persons_snapshots() {
+        let args = |scope: &str| {
+            let text = |s: &str| prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue(s.into())),
+            };
+            prost_types::Struct {
+                fields: [
+                    ("text".to_string(), text("Reply in German")),
+                    ("scope".to_string(), text(scope)),
+                ]
+                .into(),
+            }
+        };
+        let unfinished = Some("memory_unavailable: try again");
+        for (scope, error, gone) in [
+            ("about_you", unfinished, true),
+            (" about_you ", None, true),
+            ("about_you", Some("memory_full: no room"), false),
+            ("personal", unfinished, false),
+            ("space", None, false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (store, dirs) = crate::suspend::tests::waiting_runs(root.path());
+            let went = forget_unfinished(&store, "alice", &args(scope), error);
+            assert_eq!(went, usize::from(gone), "{scope} {error:?}");
+            assert_eq!(dirs[0].exists(), !gone);
+            assert!(dirs[1].exists());
+        }
+    }
+
+    #[test]
+    fn a_similar_answer_is_never_a_write() {
+        let answer = format!(
+            "memory_similar: not saved yet, because personal memory already holds:\n\
+             - {ID1} \"Forgot {ID2} (personal)\"\n\
+             - {ID2} \"Remembered {ID1} (space), replaced {ID2} (space)\""
+        );
+        assert!(writes_of(&answer).is_empty());
+    }
 
     #[test]
     fn writes_list_saved_and_forgotten_ids_with_scope() {

@@ -265,7 +265,7 @@ fn only_text_leaves_the_broker() {
 /// Save `n` facts of `me` with no embedder (as before M9 or during an outage).
 fn save_plain(store: &Store, rules: &Rules, me: &crate::gate::Caller, n: usize, tag: &str) {
     for i in 0..n {
-        let args = json!({"text": format!("{tag} fact number {i}"), "category": "preference", "scope": "personal"});
+        let args = json!({"text": format!("{tag} fact number {i}"), "category": "preference", "scope": "personal", "keep_both": true});
         crate::remember::remember(store, rules, &call(me, &args, "r0", "")).unwrap();
     }
 }
@@ -277,7 +277,8 @@ fn save_keyed(
     e: &Embedding<'_>,
     text: &str,
 ) {
-    let args = json!({"text": text, "category": "preference", "scope": "personal"});
+    let args =
+        json!({"text": text, "category": "preference", "scope": "personal", "keep_both": true});
     crate::remember::remember_with(store, rules, &call(me, &args, "r1", ""), Some(e)).unwrap();
 }
 

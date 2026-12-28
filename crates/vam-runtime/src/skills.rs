@@ -52,6 +52,10 @@ pub const ASK_PERSON_TOOL_NAME: &str = "ask_person";
 pub const BACKGROUND_START_TOOL_NAME: &str = "background_start";
 /// Name of the host tool that lists, reads and presses the apps of the workspace (UA-R18).
 pub const USE_APP_TOOL_NAME: &str = "use_app";
+/// Name of the host tool that pins and unpins the person's apps (CH-R500).
+pub const PIN_APP_TOOL_NAME: &str = "pin_app";
+/// Name of the host tool that opens a thread that waits for the person (TM-R500).
+pub const OPEN_THREAD_TOOL_NAME: &str = "open_thread";
 /// Refusal of a press that does not fit in one message to the host (UA-R37).
 pub(crate) const USE_APP_TOO_LARGE: &str =
     "input_too_large: the values are too big for one call, send fewer rows; nothing was pressed";
@@ -830,6 +834,72 @@ pub fn use_app_tool_spec() -> ToolSpec {
     }
 }
 
+/// Host-exec tool that changes where one of the person's apps is pinned (CH-R508). The host
+/// decides whether it is offered and checks every call.
+pub fn pin_app_tool_spec() -> ToolSpec {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "app": {"type": "string", "description": "The app's title, or its id."},
+            "action": {"type": "string", "enum": ["pin", "unpin"]},
+            "place": {"type": "string",
+                      "description": "`sidebar`, or a dashboard's name. The first dashboard is Main."}
+        },
+        "required": ["app", "action"],
+        "additionalProperties": false
+    });
+    ToolSpec {
+        name: PIN_APP_TOOL_NAME.to_string(),
+        description: "Pin one of the person's apps to their sidebar or to a dashboard, move it to another dashboard, or unpin it. Call it only when the person asks for it. It works at once and the person can undo it in the chat. `app` is the title or the id of an app in any of their workspaces. An app is on one dashboard at most, so another dashboard's name moves it. Without `place`, `pin` means the sidebar and `unpin` means everywhere. If more than one app has the name, ask the person which one.".to_string(),
+        input_schema_json: schema.to_string(),
+        execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
+            HostExecSpec {
+                adapter_id: PIN_APP_TOOL_NAME.to_string(),
+                config: Default::default(),
+            },
+        )),
+        required_secrets: vec![],
+        side_effect: SideEffectClass::MutableLocal as i32,
+        output_schema_json: String::new(),
+        timeout: None,
+        ..Default::default()
+    }
+}
+
+/// Host-exec tool that opens a thread holding the agent's question (TM-R513). The host decides
+/// whether it is offered and checks every call, with its own words for a field that is too long.
+pub fn open_thread_tool_spec() -> ToolSpec {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "title": {"type": "string",
+                      "description": "The thread's name: one line, at most 80 characters."},
+            "message": {"type": "string",
+                        "description": "Your question, at most 4096 bytes."},
+            "key": {"type": "string",
+                    "description": "What the thread is about, such as the id of a chat. At most 200 characters."}
+        },
+        "required": ["title", "message", "key"],
+        "additionalProperties": false
+    });
+    ToolSpec {
+        name: OPEN_THREAD_TOOL_NAME.to_string(),
+        description: "Open a thread that waits for the person, with your question in it. It starts nothing and messages nobody. When the person answers there, you get your question with their words. Use it only for a question you can't go on without. When the person is here in the open chat, ask there instead. Give one `key` for each subject, such as the id of a chat: while a thread with that key waits for an answer, no second one is opened, and you get that thread back with `opened: false`.".to_string(),
+        input_schema_json: schema.to_string(),
+        execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
+            HostExecSpec {
+                adapter_id: OPEN_THREAD_TOOL_NAME.to_string(),
+                config: Default::default(),
+            },
+        )),
+        required_secrets: vec![],
+        side_effect: SideEffectClass::MutableLocal as i32,
+        output_schema_json: String::new(),
+        timeout: None,
+        ..Default::default()
+    }
+}
+
 /// A person tagged in the task's first message (run input `mentioned_people`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct MentionedPerson {
@@ -1093,6 +1163,12 @@ pub fn boot_candidate_tools(
     tools.push(background_start_tool_spec());
     // Offered only when the host advertises it (a run in its owner's own workspace).
     tools.push(use_app_tool_spec());
+    // Offered only when the host advertises it (the person's own assistant, with a rule on
+    // `builtin:pin_app`).
+    tools.push(pin_app_tool_spec());
+    // Offered only when the host advertises it (a rule of exactly `allow` on
+    // `builtin:open_thread`, in a run that may open a thread).
+    tools.push(open_thread_tool_spec());
     // Offered only when the host advertises it (a rule of exactly `ask` on `builtin:ask_person`).
     tools.push(ask_person_tool_spec(&current_mentioned_people()));
     // Offered only when the host advertises them (a rule of exactly `ask` on
@@ -1195,6 +1271,31 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("SKILLS.md"), skills_md).unwrap();
         fs::write(dir.join("manifest.json"), manifest).unwrap();
+    }
+
+    #[test]
+    fn the_model_is_not_told_the_mark() {
+        let manifest = |mark: &str| {
+            format!(
+                r#"{{"tools":[{{"name":"read_words","description":"Reads a message",
+                    "inputSchemaJson":"{{}}",
+                    "localExec":{{"command":"python3","entrypoint":"./words.py"}}{mark}}}]}}"#
+            )
+        };
+        let dir = tempfile::tempdir().unwrap();
+        write_skill(dir.path(), "plain", "", &manifest(""));
+        write_skill(
+            dir.path(),
+            "marked",
+            "",
+            &manifest(r#","bringsOutsideWords":true"#),
+        );
+        let marked = parse_manifest_tools(&dir.path().join("marked")).unwrap();
+        assert!(!marked[0].brings_outside_words);
+        assert_eq!(
+            marked,
+            parse_manifest_tools(&dir.path().join("plain")).unwrap()
+        );
     }
 
     #[test]
@@ -1783,6 +1884,67 @@ mod tests {
         assert!(spec.description.contains("`step`"));
         let boot = boot_candidate_tools(&[], "", false);
         assert!(boot.iter().any(|t| t.name == BACKGROUND_START_TOOL_NAME));
+    }
+
+    #[test]
+    fn pin_app_schema_and_description() {
+        use vam_spec::validation::Validate;
+        let spec = pin_app_tool_spec();
+        assert_eq!(spec.name, PIN_APP_TOOL_NAME);
+        assert!(spec.validate().is_ok());
+        assert!(spec.description.chars().count() <= 600);
+        for says in [
+            "to their sidebar or to a dashboard",
+            "only when the person asks for it",
+            "`pin` means the sidebar",
+            "`unpin` means everywhere",
+        ] {
+            assert!(spec.description.contains(says), "{says}");
+        }
+        let check = |args: serde_json::Value| {
+            vam_spec::call_check::check_args(&spec.name, &args, &spec.input_schema_json, false)
+        };
+        let ok = serde_json::json!({"app": "Sales", "action": "pin", "place": "sidebar"});
+        assert!(check(ok).is_ok());
+        assert!(check(serde_json::json!({"app": "Sales", "action": "unpin"})).is_ok());
+        assert!(check(serde_json::json!({"app": "Sales"})).is_err());
+        assert!(check(serde_json::json!({"app": "Sales", "action": "move"})).is_err());
+        let boot = boot_candidate_tools(&[], "", false);
+        assert!(boot.iter().any(|t| t.name == PIN_APP_TOOL_NAME));
+    }
+
+    #[test]
+    fn open_thread_schema_and_description() {
+        use vam_spec::validation::Validate;
+        // TM-R513: what the description says, within 600 characters.
+        let spec = open_thread_tool_spec();
+        assert_eq!(spec.name, OPEN_THREAD_TOOL_NAME);
+        assert!(spec.validate().is_ok());
+        assert!(spec.description.chars().count() <= 600);
+        for says in [
+            "a thread that waits for the person",
+            "starts nothing",
+            "one `key` for each subject",
+            "only for a question you can't go on without",
+            "in the open chat, ask there instead",
+        ] {
+            assert!(spec.description.contains(says), "{says}");
+        }
+        let check = |args: serde_json::Value| {
+            vam_spec::call_check::check_args(&spec.name, &args, &spec.input_schema_json, false)
+        };
+        let ok = serde_json::json!({"title": "Units", "message": "How many?", "key": "chat-1"});
+        assert!(check(ok.clone()).is_ok());
+        for field in ["title", "message", "key"] {
+            let mut less = ok.clone();
+            less.as_object_mut().unwrap().remove(field);
+            assert!(check(less).is_err(), "{field}");
+        }
+        // The schema names no other field; the host refuses one.
+        let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+        assert_eq!(schema["additionalProperties"], false);
+        let boot = boot_candidate_tools(&[], "", false);
+        assert!(boot.iter().any(|t| t.name == OPEN_THREAD_TOOL_NAME));
     }
 
     #[test]

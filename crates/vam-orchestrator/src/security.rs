@@ -23,6 +23,8 @@ use vam_spec::validation::{TRY_APP_NEEDS, TRY_APP_TOOL};
 use vam_storage::ChunkStore;
 use vam_telemetry::TelemetryCapture;
 
+pub(crate) mod about_you;
+
 const WORKSPACE_MOUNT: &str = "/mnt/drive9/workspace";
 const SKILLS_MOUNT: &str = "/mnt/drive9/skills";
 /// The session catalog entry of the memory broker's `remember` export: the adapter id
@@ -332,13 +334,37 @@ pub fn resolve_session_policy(
     principal_urn: Option<&str>,
 ) -> Result<ResolvedSessionPolicy, OrchestratorError> {
     let session = crate::policy_legacy::load_session_agent(store, session_id, principal_urn)?;
+    resolve_policy_of(store, session_id, principal_urn, &session)
+}
+
+/// The same rules, read with nothing recorded: for a question asked before the session's start
+/// (ME-R313). A broken pin is an error here and is recorded where the session starts.
+pub(crate) fn resolve_session_policy_quietly(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    principal_urn: Option<&str>,
+) -> Result<ResolvedSessionPolicy, OrchestratorError> {
+    let mut session = crate::policy_legacy::load_session_agent(store, session_id, principal_urn)?;
+    session.quiet = true;
+    resolve_policy_of(store, session_id, principal_urn, &session)
+}
+
+fn resolve_policy_of(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    principal_urn: Option<&str>,
+    session: &crate::policy_legacy::SessionAgent,
+) -> Result<ResolvedSessionPolicy, OrchestratorError> {
     match session.agent.as_ref().and_then(|a| a.permissions.as_ref()) {
         Some(permissions) => {
-            resolve_permissions_session_policy(store, session_id, &session, permissions)
+            resolve_permissions_session_policy(store, session_id, session, permissions)
         }
-        None => {
-            crate::policy_legacy::resolve_legacy_session_policy(store, session_id, principal_urn)
-        }
+        None => crate::policy_legacy::resolve_legacy_policy_of(
+            store,
+            session_id,
+            principal_urn,
+            session,
+        ),
     }
 }
 
@@ -487,7 +513,8 @@ fn load_advanced_policy(
     let pin = recorded.or_else(|| pin_of(policy_ref));
     let fail = |message: String| {
         eprintln!("[orchestrator] ERROR session {session_id} advanced policy '{urn}': {message}");
-        if let Ok(Some(run_id)) = store.find_run_id_for_session(session_id) {
+        let run = store.find_run_id_for_session(session_id);
+        if let (false, Ok(Some(run_id))) = (session.quiet, run) {
             let payload = serde_json::json!({
                 "message": message,
                 "kind": "PinViolation",
@@ -1477,9 +1504,10 @@ impl SessionSecurityContext {
 
         let redacted_args = crate::pep_capture::redact_json_value(canonical_args_json.clone());
         // `choose_route` arguments carry the model's why line, which vamd never keeps (TR-R11):
-        // not even with body capture on.
+        // not even with body capture on. Nor the words of a fact shared to About you (ME-R316).
         let redacted_for_event = if self.telemetry_capture.persist_bodies()
             && tool_name != vam_spec::triage::CHOOSE_ROUTE_TOOL
+            && !about_you::names_about_you(&catalog_entry, &canonical_args_json)
         {
             Some(redacted_args)
         } else {
@@ -1661,6 +1689,15 @@ impl SessionSecurityContext {
             entities,
         };
 
+        // A save to About you that asks the person has a card of its own (ME-R307).
+        let share = about_you::share_of(
+            store,
+            &self.session_id,
+            run_id,
+            &catalog_entry,
+            &canonical_args_json,
+        );
+
         // The waiting call's own answer, and whether a saved choice may answer the ask. A saved
         // "Always deny" is decided before the grants, so an earlier "Allow once" of the same
         // call does not beat it; only a pass made over that very choice does.
@@ -1668,6 +1705,7 @@ impl SessionSecurityContext {
             self.pdp.as_ref(),
             target_row.as_ref(),
             &catalog_entry,
+            &canonical_args_json,
             &eval_request,
         );
         // A bound step's approved arguments are needed again where the step runs, so for the
@@ -1798,10 +1836,12 @@ impl SessionSecurityContext {
                     || tool_name == crate::background::TOOL
                     || tool_name == crate::use_app::TOOL
                     || crate::request_reply::is_reply_tool(&tool_name)
+                    || share != about_you::Share::No
                 {
                     // Cedar's generic suspend would stamp an "always" choice on the card. The
-                    // `ask_person` gate below owns this call: it refuses with no card, or
-                    // registers its own card with no "always". Cedar did not deny it with the
+                    // `ask_person` gate below (for a share, the share gate) owns this call: it
+                    // refuses with no card, or registers its own card with no "always". Cedar did
+                    // not deny it with the
                     // person's approval assumed (this branch), so the gate never allows what
                     // Cedar refused.
                     outcome = DecisionOutcome::Allow {
@@ -2086,21 +2126,49 @@ impl SessionSecurityContext {
         // the scan flagged, the person confirms each memory change (MS-R8). It only adds a step;
         // it never allows what Cedar refused. Matched by the catalog entry's adapter id, never by
         // the bare name, so another tool called `remember` is not gated here.
+        // A share (ME-R307) takes this gate's place: it asks on its own card in every run. A
+        // playbook guard that denies it is asked first, so no card is written for a denied call.
         if outcome.is_allowed() && catalog_entry.entrypoint == REMEMBER_ENTRYPOINT {
-            outcome = decided(
-                self.gate_remember_after_flagged_text(
-                    store,
-                    &request,
-                    &canonical_args_json,
-                    &computed_digest,
-                    run_id,
-                    outcome,
-                    held,
-                ),
-                &mut fault,
-            );
-            if !outcome.is_allowed() {
-                decided_by = crate::run_facts::decided_by::GATE;
+            match guard_denial
+                .as_ref()
+                .filter(|_| share != about_you::Share::No)
+            {
+                Some(reason) => {
+                    decided_by = crate::run_facts::decided_by::PLAYBOOK_GUARD;
+                    fault = guard_fault;
+                    outcome = DecisionOutcome::Deny {
+                        diagnostic_message: reason.clone(),
+                        matching_policies: vec![],
+                    };
+                }
+                None => {
+                    outcome = decided(
+                        match share {
+                            about_you::Share::No => self.gate_remember_after_flagged_text(
+                                store,
+                                &request,
+                                &canonical_args_json,
+                                &computed_digest,
+                                run_id,
+                                outcome,
+                                held,
+                            ),
+                            share => self.gate_share(
+                                store,
+                                &request,
+                                share,
+                                &canonical_args_json,
+                                &computed_digest,
+                                outcome,
+                                approvals_refused.as_deref(),
+                            ),
+                        },
+                        &mut fault,
+                    );
+                    if !outcome.is_allowed() {
+                        decided_by = crate::run_facts::decided_by::GATE;
+                    }
+                }
             }
         }
 
@@ -2181,6 +2249,17 @@ impl SessionSecurityContext {
             if let Err(failure) = self.refuse_or_keep_route(store, &canonical_args_json) {
                 decided_by = crate::run_facts::decided_by::GATE;
                 outcome = decided(Err(failure), &mut fault);
+            }
+        }
+
+        // A tool that brings other people's words: every gate and guard allowed the call, so saved
+        // choices pause in the run and its chat before the machine is answered (TM-R21). A pause
+        // that can't be written stops the call (TM-R22).
+        if catalog_entry.brings_outside_words && outcome.is_allowed() {
+            if let Err(e) = crate::whose_words::pause_for_outside_words(store, &self.session_id) {
+                decided_by = crate::run_facts::decided_by::HOST_ERROR;
+                let why = format!("saved choices could not be paused: {e}");
+                outcome = decided(Err(ToolFailure::fault(why)), &mut fault);
             }
         }
 
@@ -3421,6 +3500,7 @@ impl SessionSecurityContext {
             .unwrap_or("");
         let args = request.arguments.clone().unwrap_or_default();
         let now = unix_timestamp();
+        let _one_at_a_time = crate::chores::one_at_a_time();
         let checked = crate::change_proposal::plan(
             store,
             &self.session_id,
@@ -3728,6 +3808,14 @@ fn load_playbook_pep_view(
         steps,
         guards: spec.guards,
     }))
+}
+
+/// The `context.playbook` of a call, as the gate gives it to the policy.
+pub(crate) fn playbook_attribute(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) -> Result<Option<serde_json::Value>, OrchestratorError> {
+    Ok(load_playbook_pep_view(store, session_id)?.map(|view| playbook_context_json(&view.steps)))
 }
 
 fn playbook_context_json(steps: &[PlaybookStepRecord]) -> serde_json::Value {
@@ -4150,6 +4238,7 @@ mod advertise_tests {
                     side_effect: 0,
                     skill_name: String::new(),
                     approval_required: false,
+                    brings_outside_words: false,
                 },
                 ToolCatalogEntry {
                     tool_name: "check_env".to_string(),
@@ -4159,6 +4248,7 @@ mod advertise_tests {
                     side_effect: 0,
                     skill_name: String::new(),
                     approval_required: false,
+                    brings_outside_words: false,
                 },
             ],
         );
@@ -4193,6 +4283,7 @@ mod advertise_tests {
                 side_effect: 1,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
         );
 
@@ -4253,6 +4344,7 @@ mod advertise_tests {
                     side_effect: 1,
                     skill_name: String::new(),
                     approval_required: false,
+                    brings_outside_words: false,
                 },
                 ToolCatalogEntry {
                     tool_name: "jira_create_issue".to_string(),
@@ -4262,6 +4354,7 @@ mod advertise_tests {
                     side_effect: 3,
                     skill_name: String::new(),
                     approval_required: false,
+                    brings_outside_words: false,
                 },
                 ToolCatalogEntry {
                     tool_name: "jira_transition_issue".to_string(),
@@ -4271,6 +4364,7 @@ mod advertise_tests {
                     side_effect: 3,
                     skill_name: String::new(),
                     approval_required: false,
+                    brings_outside_words: false,
                 },
             ],
         );
@@ -4322,6 +4416,7 @@ mod advertise_tests {
                 side_effect: 3,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
         );
 
@@ -4419,6 +4514,7 @@ mod advertise_tests {
                     side_effect: 0,
                     skill_name: String::new(),
                     approval_required: false,
+                    brings_outside_words: false,
                 },
                 ToolCatalogEntry {
                     tool_name: "evil_tool".to_string(),
@@ -4428,6 +4524,7 @@ mod advertise_tests {
                     side_effect: 0,
                     skill_name: String::new(),
                     approval_required: false,
+                    brings_outside_words: false,
                 },
             ],
         );
@@ -4458,6 +4555,7 @@ mod advertise_tests {
                 side_effect: 1,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
         );
 
@@ -4488,6 +4586,7 @@ permit (
                 side_effect: 3,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
         );
 
@@ -4681,6 +4780,7 @@ mod hitl_policy_tests {
                 side_effect: 3,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
             run_id,
         );
@@ -4720,6 +4820,7 @@ mod hitl_policy_tests {
                 side_effect: 3,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
             run_id,
         );
@@ -4837,6 +4938,7 @@ forbid (
                 side_effect: 3,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
             run_id,
         );
@@ -4985,6 +5087,7 @@ forbid (
                 side_effect: 2,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
             run_id,
         );
@@ -5035,6 +5138,7 @@ forbid (
                 side_effect: 2,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             }],
             run_id,
         );
@@ -5140,6 +5244,7 @@ forbid (
             side_effect: 2,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         catalog.push(ToolCatalogEntry {
             tool_name: "run_step".to_string(),
@@ -5149,6 +5254,7 @@ forbid (
             side_effect: 2,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         catalog.push(ToolCatalogEntry {
             tool_name: "check_playbook_finish".to_string(),
@@ -5158,6 +5264,7 @@ forbid (
             side_effect: 1,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         store
             .record_tool_catalog(session_id, &catalog)
@@ -5707,6 +5814,7 @@ mod run_metering_tests {
                     side_effect: 1,
                     skill_name: String::new(),
                     approval_required: false,
+                    brings_outside_words: false,
                 }],
             )
             .expect("catalog");
@@ -5881,6 +5989,7 @@ permit (
             side_effect,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         }
     }
 
@@ -6619,6 +6728,7 @@ pub(crate) mod permissions_mode_tests {
             side_effect,
             skill_name: skill.to_string(),
             approval_required: ask,
+            brings_outside_words: false,
         }
     }
 
@@ -8832,6 +8942,7 @@ mod advanced_policy_mode_tests {
 
     fn session(mode: ResolveMode, pins: Vec<ResourceRef>) -> SessionAgent {
         SessionAgent {
+            quiet: false,
             agent: None,
             draft_run: true,
             resolve_owner: "alice".to_string(),
@@ -9241,6 +9352,7 @@ mod route_tests {
             side_effect: vam_spec::v1::SideEffectClass::ReadOnly as i32,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         store
             .record_tool_catalog(SESSION, &catalog)
@@ -9901,6 +10013,243 @@ pub(crate) mod tests {
         };
         let stopped = ctx.handle_tool_intent_request(&store, call);
         assert_fault("the token", &stopped, 13);
+    }
+}
+
+/// The pause of a tool that brings other people's words, at the call (TM-R21 to R23).
+#[cfg(test)]
+mod outside_words_tests {
+    use super::permissions_mode_tests::{call, lease, MCP_TOOL, RUN, SESSION};
+    use super::*;
+    use crate::choice_use::tests::{
+        approve, assert_asks, assert_runs, card, card_reason, last_record, recorded, save, sql,
+        text, world, write, World, FILE_A, WRITE,
+    };
+    use vam_spec::v1::tool_intent_response::Disposition;
+    use vam_spec::v1::PermissionDecision::{self, Allow, Ask, Deny};
+
+    /// A skill tool that only reads, so the rules by side effect allow it.
+    const READ: &str = "jira_search";
+    const READ_TARGET: &str = "skill:jira/jira_search";
+    const ISSUE_TARGET: &str = "mcp:mcp.atlassian.com/create_issue";
+    const OTHERS: &str =
+        "other people's words are in this chat: asks every time, a new chat starts clean";
+
+    fn mark(w: &World, tool: &str) {
+        sql(
+            w,
+            "UPDATE session_tool_catalog SET brings_outside_words = 1 \
+             WHERE session_id = ?1 AND tool_name = ?2",
+            [SESSION, tool],
+        );
+    }
+
+    /// A screened run in the owner's chat, where `read` brings other people's words.
+    fn marked(rules: &[(&str, PermissionDecision)]) -> World {
+        let w = world(rules);
+        mark(&w, READ);
+        w
+    }
+
+    /// The causes in the run's row and the chat's; `None`: no row.
+    fn causes(w: &World) -> (Option<String>, Option<String>) {
+        (
+            text(
+                w,
+                "SELECT (SELECT cause FROM paused_marks WHERE kind = 'run' AND key1 = ?1)",
+                [RUN],
+            ),
+            text(
+                w,
+                "SELECT (SELECT cause FROM paused_marks WHERE kind = 'chat')",
+                [],
+            ),
+        )
+    }
+
+    /// As the screened run starts.
+    fn clear() -> (Option<String>, Option<String>) {
+        (Some(String::new()), None)
+    }
+
+    fn paused() -> (Option<String>, Option<String>) {
+        (Some("others".into()), Some("others".into()))
+    }
+
+    fn request(tool: &str, call_id: &str) -> ToolIntentRequest {
+        ToolIntentRequest {
+            lease: Some(lease()),
+            tool_name: tool.to_string(),
+            arguments: None,
+            arguments_digest: None,
+            script_digest: None,
+            call_id: call_id.to_string(),
+        }
+    }
+
+    fn send(w: &World, request: ToolIntentRequest) -> ToolIntentResponse {
+        w.ctx.handle_tool_intent_request(&w.store, request)
+    }
+
+    #[track_caller]
+    fn assert_stopped(response: &ToolIntentResponse) {
+        assert_eq!(
+            response.disposition,
+            Disposition::Denied as i32,
+            "{response:?}"
+        );
+        assert!(response.capability_token.is_none(), "{response:?}");
+    }
+
+    /// Refused as a fault of VAM's own.
+    #[track_caller]
+    fn assert_fault(response: &ToolIntentResponse) {
+        assert_stopped(response);
+        let error = response.error.as_ref().expect("an error");
+        assert_eq!(
+            *error,
+            tool_failure::check_fault(READ, "as a fault is answered"),
+        );
+    }
+
+    #[test]
+    fn the_pause_is_there_before_the_answer() {
+        let w = marked(&[(WRITE, Ask), (READ_TARGET, Ask)]);
+        save(&w, WRITE, "allow");
+        save(&w, READ_TARGET, "allow");
+        assert_runs(&write(&w, FILE_A));
+        assert_eq!(causes(&w), clear());
+        // The marked call itself is decided without the pause: its saved choice answers it.
+        assert_runs(&call(&w.ctx, &w.store, READ));
+        assert_eq!(causes(&w), paused());
+        // Every call decided after it is decided with the pause.
+        let asked = assert_asks(&write(&w, FILE_A));
+        assert_eq!(card_reason(&w, &asked), OTHERS);
+
+        // It is there before the token is made: a call that then gets none has paused already.
+        let mut w = marked(&[]);
+        w.ctx.mint = |_, _| {
+            Err(vam_security::SecurityError::TokenSerialization(
+                "disk full".into(),
+            ))
+        };
+        assert_stopped(&call(&w.ctx, &w.store, READ));
+        assert_eq!(causes(&w), paused());
+
+        // And before the journal: the same for a call whose row can't be written.
+        let w = world(&[(ISSUE_TARGET, Allow)]);
+        mark(&w, MCP_TOOL);
+        sql(
+            &w,
+            "CREATE TRIGGER no_journal BEFORE INSERT ON effect_journal \
+             BEGIN SELECT RAISE(ABORT, 'no'); END",
+            [],
+        );
+        assert_stopped(&send(&w, request(MCP_TOOL, "c1")));
+        assert_eq!(causes(&w), paused());
+    }
+
+    #[test]
+    fn a_marked_tool_does_not_run_without_its_pause() {
+        for broken in [
+            "CREATE TRIGGER no_marks BEFORE INSERT ON paused_marks \
+             BEGIN SELECT RAISE(ABORT, 'no'); END",
+            // The chat can't be found out.
+            "UPDATE runs SET spec_json = '{' || spec_json",
+        ] {
+            let w = marked(&[(WRITE, Allow)]);
+            sql(&w, broken, []);
+            // A tool without the mark still runs: what stops the other is its pause.
+            assert_runs(&write(&w, FILE_A));
+            assert_fault(&call(&w.ctx, &w.store, READ));
+            assert_eq!(
+                last_record(&w),
+                recorded("denied", "host_error", false),
+                "{broken}"
+            );
+            assert_eq!(causes(&w), clear(), "{broken}");
+        }
+    }
+
+    #[test]
+    fn a_failed_pause_leaves_no_trace() {
+        // The run's row is written first and the chat's second.
+        const NO_CHAT: &str = "CREATE TRIGGER no_chat BEFORE INSERT ON paused_marks \
+                               WHEN NEW.kind = 'chat' BEGIN SELECT RAISE(ABORT, 'no'); END";
+        for screened in [true, false] {
+            let w = marked(&[(WRITE, Ask)]);
+            save(&w, WRITE, "allow");
+            if !screened {
+                sql(&w, "DELETE FROM paused_marks", []);
+            }
+            let before = causes(&w);
+            sql(&w, NO_CHAT, []);
+            assert_fault(&call(&w.ctx, &w.store, READ));
+            assert_eq!(causes(&w), before, "{screened}");
+            // Nothing waits in memory: the next check writes nothing from it.
+            sql(&w, "DROP TRIGGER no_chat", []);
+            if screened {
+                assert_runs(&write(&w, FILE_A));
+                assert_eq!(causes(&w), clear());
+            }
+        }
+    }
+
+    #[test]
+    fn only_an_allowed_call_pauses() {
+        // Refused by the rules.
+        let w = marked(&[(READ_TARGET, Deny)]);
+        assert_stopped(&call(&w.ctx, &w.store, READ));
+        assert_eq!(causes(&w), clear());
+
+        // Refused by a saved "Always deny".
+        let w = marked(&[(READ_TARGET, Ask)]);
+        save(&w, READ_TARGET, "deny");
+        assert_stopped(&call(&w.ctx, &w.store, READ));
+        assert_eq!(causes(&w), clear());
+
+        // Waiting for a card, then allowed.
+        let w = marked(&[(READ_TARGET, Ask)]);
+        let asked = card(&w, &call(&w.ctx, &w.store, READ));
+        assert_eq!(causes(&w), clear());
+        approve(&w, &asked);
+        assert_runs(&call(&w.ctx, &w.store, READ));
+        assert_eq!(causes(&w), paused());
+
+        // Refused for its connector, or waiting for a sign-in.
+        for gate in [
+            crate::connector_park::ConnectorGate::Refuse(
+                "not enabled".into(),
+                crate::connector_park::RefuseKind::Unknown,
+            ),
+            crate::connector_park::ConnectorGate::Park {
+                connector_id: "microsoft-365".into(),
+                name: "Microsoft 365".into(),
+                reconnect: false,
+            },
+        ] {
+            let w = marked(&[]);
+            let response =
+                w.ctx
+                    .handle_tool_intent_request_gated(&w.store, request(READ, "c1"), gate);
+            assert_ne!(
+                response.disposition,
+                Disposition::Authorized as i32,
+                "{response:?}"
+            );
+            assert_eq!(causes(&w), clear());
+        }
+
+        // Answered with its old answer again.
+        let w = world(&[(ISSUE_TARGET, Allow)]);
+        mark(&w, MCP_TOOL);
+        assert_runs(&send(&w, request(MCP_TOOL, "c1")));
+        assert_eq!(causes(&w), paused());
+        sql(&w, "UPDATE effect_journal SET state = 'confirmed'", []);
+        sql(&w, "DELETE FROM paused_marks", []);
+        let again = send(&w, request(MCP_TOOL, "c1"));
+        assert_eq!(again.disposition, Disposition::Replayed as i32, "{again:?}");
+        assert_eq!(causes(&w), (None, None));
     }
 }
 

@@ -784,6 +784,39 @@ fn change_proposal_card_takes_host_fields_and_a_capped_reason() {
     assert!(check_result("vam.change_proposal", &ok, &json!({"decision": "always"})).is_err());
 }
 
+/// CH-R112.
+#[test]
+fn the_new_card_fields_are_optional() {
+    let old = json!({
+        "change": "SET_SECRET", "title": "t", "target": "bank/api", "risk": "medium", "effect": "e"
+    });
+    assert!(check_data("vam.change_proposal", &old).is_ok());
+    let fields = json!({
+        "form": "secret", "website": "api.bank.example", "forWhom": "me",
+        "auth": { "type": "bearer" }, "agentName": "Ada's assistant", "wordsNote": "n"
+    });
+    for (name, value) in fields.as_object().unwrap() {
+        let mut card = old.clone();
+        card[name] = value.clone();
+        assert!(check_data("vam.change_proposal", &card).is_ok(), "{name}");
+    }
+    for (name, value) in [("form", json!("enable")), ("forWhom", json!("team"))] {
+        let mut card = old.clone();
+        card[name] = value;
+        assert!(check_data("vam.change_proposal", &card).is_err(), "{name}");
+    }
+    // Each new line of the built-in card is bound to its field, so an older card looks the same.
+    let ir = builtin("vam.change_proposal").unwrap().ir();
+    for (node, field) in [
+        ("agent", "/agentName"),
+        ("website", "/website"),
+        ("for", "/forWhom"),
+        ("words", "/wordsNote"),
+    ] {
+        assert_eq!(ir["nodes"][node]["visible"]["$data"], field, "{node}");
+    }
+}
+
 #[test]
 fn fix_card_takes_the_denial_text_and_answers_approve_or_deny() {
     let ok = json!({

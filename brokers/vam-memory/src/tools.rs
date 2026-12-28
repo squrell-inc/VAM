@@ -1,5 +1,5 @@
-//! The three tools, with the side effects the manifest declares. The `remember` description and
-//! input schema are built from the rules in force (MB-R14); `recall` and `ingest` are fixed.
+//! The four tools, with the side effects the manifest declares. The `remember` description and
+//! input schema are built from the rules in force (MB-R14); the others are fixed.
 
 use serde_json::json;
 use vam_spec::v1::tool_spec::ExecutionProvider;
@@ -10,6 +10,7 @@ use crate::rules::{Rules, MAX_TEXT_CHARS};
 pub const REMEMBER: &str = "remember";
 pub const RECALL: &str = "recall";
 pub const INGEST: &str = "ingest";
+pub const ERASE: &str = "erase";
 
 const ADAPTER_ID: &str = "broker-memory";
 
@@ -59,12 +60,28 @@ pub fn remember_description(rules: &Rules) -> String {
             "- scope `personal` is for this user and this agent only; scope `space` is shared \
              by everyone in this Space.\n",
         );
+    } else if rules.about_you_on() {
+        d.push_str(
+            "- scope `personal` is for this user and this agent only; Space memory is off.\n",
+        );
     } else {
         d.push_str("- scope is `personal` (this user and this agent only); Space memory is off.\n");
     }
+    // ME-R302: said only while the scope is offered.
+    if rules.about_you_on() {
+        d.push_str(
+            "- scope `about_you` is shared with all of this user's agents: use it for a fact \
+             that helps all of them, such as how they like to be answered. The user is asked \
+             first. Look in memory first. A correction keeps the scope of the fact it corrects, \
+             unless the user wants otherwise.\n",
+        );
+    }
     d.push_str(
         "\nForms, exactly one per call:\n\
-         - Save: {text, category, scope, pin?: true}. Answers `Remembered f_<id> (<scope>)`; `(<scope>, already saved)` when the same text was already saved.\n\
+         - Save: {text, category, scope, pin?: true}. Answers `Remembered f_<id> (<scope>)`; `(<scope>, already saved)` when the same text was already saved. \
+         `memory_similar:` means it was not saved, because facts like it exist: read them and call again with one of the next two forms.\n\
+         - Correct a fact: {text, category, scope, replaces: id}. Use it when the user changes or corrects something you kept. The old fact is deleted. Answers `Remembered f_<id> (<scope>), replaced f_<id> (<scope>)`.\n\
+         - Keep both: {text, category, scope, keep_both: true}, when the new fact and the similar one are both true.\n\
          - Forget: {forget: id}. Answers `Forgot f_<id> (<scope>)`.\n\
          - Pin: {pin: id}. Answers `Pinned f_<id> (<scope>)`.\n\
          - Unpin: {unpin: id}. Answers `Unpinned f_<id> (<scope>)`.\n\
@@ -83,11 +100,13 @@ pub fn remember_schema(rules: &Rules) -> serde_json::Value {
     if !rules.may.is_empty() {
         category["enum"] = json!(rules.may);
     }
-    let scopes: Vec<&str> = if rules.space_memory {
-        vec!["personal", "space"]
-    } else {
-        vec!["personal"]
-    };
+    let mut scopes = vec!["personal"];
+    if rules.about_you_on() {
+        scopes.push("about_you");
+    }
+    if rules.space_memory {
+        scopes.push("space");
+    }
     json!({
         "type": "object",
         "properties": {
@@ -95,6 +114,8 @@ pub fn remember_schema(rules: &Rules) -> serde_json::Value {
             "category": category,
             "scope": {"type": "string", "enum": scopes, "description": "Who the fact is for. Required with text."},
             "pin": {"type": ["boolean", "string"], "description": "With text: true keeps the new fact always in view. Alone: the id of a fact to pin."},
+            "replaces": {"type": "string", "description": "With text: the id of the fact that the new one corrects. That fact is deleted."},
+            "keep_both": {"type": "boolean", "description": "With text: true saves the fact beside a similar one."},
             "forget": {"type": "string", "description": "The id of a fact to forget."},
             "unpin": {"type": "string", "description": "The id of a fact to unpin."}
         },
@@ -127,7 +148,18 @@ fn ingest_schema() -> serde_json::Value {
     })
 }
 
-/// The three tool specs, in manifest order.
+fn erase_schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "before": {"type": "integer", "description": "Facts saved up to this time go, in Unix milliseconds."}
+        },
+        "required": ["before"],
+        "additionalProperties": false
+    })
+}
+
+/// The four tool specs, in manifest order.
 pub fn tool_specs(rules: &Rules) -> Vec<ToolSpec> {
     vec![
         spec(
@@ -148,6 +180,12 @@ pub fn tool_specs(rules: &Rules) -> Vec<ToolSpec> {
             &ingest_schema().to_string(),
             SideEffectClass::MutableLocal,
         ),
+        spec(
+            ERASE,
+            "Erase the facts of a deleted Space. Only the host calls this.",
+            &erase_schema().to_string(),
+            SideEffectClass::MutableLocal,
+        ),
     ]
 }
 
@@ -166,6 +204,22 @@ mod tests {
     }
 
     #[test]
+    fn the_description_names_replaces_and_keep_both() {
+        let spec = remember_spec(&Rules::default());
+        for form in [
+            "replaces: id",
+            "keep_both: true",
+            "`memory_similar:`",
+            ", replaced f_",
+        ] {
+            assert!(spec.description.contains(form), "{form}");
+        }
+        let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+        assert_eq!(schema["properties"]["replaces"]["type"], "string");
+        assert_eq!(schema["properties"]["keep_both"]["type"], "boolean");
+    }
+
+    #[test]
     fn remember_description_follows_the_rules_file() {
         // The defaults.
         let d = Rules::default();
@@ -180,7 +234,7 @@ mod tests {
         assert_eq!(schema["properties"]["category"]["enum"], json!(d.may));
         assert_eq!(
             schema["properties"]["scope"]["enum"],
-            json!(["personal", "space"])
+            json!(["personal", "about_you", "space"])
         );
         assert_eq!(schema["properties"]["text"]["maxLength"], 300);
         assert!(spec.description.contains("300 characters"));
@@ -199,7 +253,10 @@ mod tests {
             schema["properties"]["category"]["enum"],
             json!(["likes", "dislikes"])
         );
-        assert_eq!(schema["properties"]["scope"]["enum"], json!(["personal"]));
+        assert_eq!(
+            schema["properties"]["scope"]["enum"],
+            json!(["personal", "about_you"])
+        );
         // The forget, pin and unpin forms are described and in the schema.
         for form in ["{forget: id}", "{pin: id}", "{unpin: id}"] {
             assert!(spec.description.contains(form), "{form}");
@@ -223,5 +280,44 @@ mod tests {
             .unwrap();
         assert_eq!(recall.side_effect, SideEffectClass::ReadOnly as i32);
         assert!(recall.input_schema_json.contains("\"query\""));
+    }
+
+    #[test]
+    fn about_you_is_offered_and_explained() {
+        let spec = remember_spec(&Rules::default());
+        let schema: serde_json::Value = serde_json::from_str(&spec.input_schema_json).unwrap();
+        assert!(schema["properties"]["scope"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("about_you")));
+        for said in [
+            "scope `about_you`",
+            "helps all of them, such as how they like to be answered",
+            "The user is asked first",
+            "Look in memory first",
+            "A correction keeps the scope of the fact it corrects",
+        ] {
+            assert!(spec.description.contains(said), "{said}");
+        }
+        // `recall` takes no such scope.
+        let recall = tool_specs(&Rules::default())
+            .into_iter()
+            .find(|t| t.name == RECALL)
+            .unwrap();
+        assert!(!recall.input_schema_json.contains("about_you"));
+    }
+
+    #[test]
+    fn about_you_off_is_not_named() {
+        for space_memory in [true, false] {
+            let mut rules = Rules {
+                space_memory,
+                ..Rules::default()
+            };
+            rules.max_facts.about_you = 0;
+            let spec = remember_spec(&rules);
+            assert!(!spec.description.contains("about_you"));
+            assert!(!spec.input_schema_json.contains("about_you"));
+        }
     }
 }

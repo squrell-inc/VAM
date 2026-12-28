@@ -1,0 +1,22 @@
+piece: agent-that-opens-threads
+kind: agent
+release: true
+requires: [schedule-broker]
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Assistant that opens threads with a question
+    description: Assistant offered open_thread, the schedule reads, schedule_create and schedule_run_now (both ask first) and delegate_run (asks first)
+    role: Tester
+    systemInstructions: Open a thread with open_thread when you need an answer to go on. Make a schedule or hand work off when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:open_thread", decision: allow }
+          - { target: "builtin:schedule_list", decision: allow }
+          - { target: "builtin:schedule_get", decision: allow }
+          - { target: "builtin:schedule_create", decision: ask }
+          - { target: "builtin:schedule_run_now", decision: ask }
+          - { target: "builtin:delegate_run", decision: ask }

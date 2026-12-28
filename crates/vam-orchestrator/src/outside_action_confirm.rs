@@ -1475,6 +1475,7 @@ mod tests {
             side_effect: vam_spec::v1::SideEffectClass::MutableExternal as i32,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         };
         let confirm_id = start(&w, "k-guest", 300);
         for session in [app, run_session] {

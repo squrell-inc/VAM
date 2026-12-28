@@ -794,6 +794,7 @@ pub fn outbox_line(ev: &serde_json::Value) -> Option<String> {
     let d = ev.get("payload").or_else(|| ev.get("data"))?;
     match ty {
         "outbox.message" => Some(format!("[vam] agent: {}", d.get("text")?.as_str()?)),
+        "outbox.card" if d["source"] == "pin" => pin_line(d),
         "outbox.card" => Some(format!(
             "[vam] card {}: {}",
             d.get("jig")?.as_str()?,
@@ -801,6 +802,23 @@ pub fn outbox_line(ev: &serde_json::Value) -> Option<String> {
         )),
         _ => None,
     }
+}
+
+/// What the assistant did to an app's pin: where the app is now.
+fn pin_line(card: &serde_json::Value) -> Option<String> {
+    let title = crate::cmd::access::clean(card["title"].as_str()?);
+    let after = &card["after"];
+    if after.is_null() {
+        return Some(format!("[vam] unpinned {title}"));
+    }
+    let mut places = Vec::new();
+    if let Some(name) = after["dashboardName"].as_str() {
+        places.push(format!("dashboard {}", crate::cmd::access::clean(name)));
+    }
+    if after["sidebar"] == true {
+        places.push("sidebar".to_string());
+    }
+    Some(format!("[vam] {title} is pinned to: {}", places.join(", ")))
 }
 
 fn outbox_lines(body: &str) -> Vec<String> {

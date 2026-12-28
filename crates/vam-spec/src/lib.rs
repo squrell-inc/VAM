@@ -37,6 +37,7 @@ pub mod playbook_inputs;
 pub mod receipt;
 pub mod runtime_requirement;
 pub mod schema_format;
+pub mod secret_auth;
 pub mod skill_cards;
 pub mod skill_egress;
 pub mod skill_entrypoint;

@@ -7,7 +7,7 @@ pub mod asking;
 pub mod reaping;
 pub mod removing;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 
@@ -285,6 +285,11 @@ pub(crate) fn erase_space_rows_except(
     }
     conn.execute(
         "UPDATE pages SET origin_thread_id = '', refresh_thread_id = NULL WHERE space_id = ?1",
+        params![space_id],
+    )?;
+    // The questions of threads that wait for the person go with their threads (TM-R512).
+    conn.execute(
+        "DELETE FROM prepared_threads WHERE space_id = ?1",
         params![space_id],
     )?;
     conn.execute("DELETE FROM threads WHERE space_id = ?1", params![space_id])?;

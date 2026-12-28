@@ -1,0 +1,33 @@
+{
+  "urn": "urn:vam:connector:connectors.community.example/community/company-key-for-an-mcp-server",
+  "version": "1.0.0",
+  "displayName": "Shared MCP",
+  "publisher": "Community Tools Ltd",
+  "description": "Refused.",
+  "icon": "company-key-for-an-mcp-server",
+  "provider": {
+    "kind": "client_credentials",
+    "tokenUrl": "https://login.keybank.example/oauth/token",
+    "scopes": [
+      "read"
+    ]
+  },
+  "connection": {
+    "holder": "org",
+    "multiAccount": false,
+    "label": "none"
+  },
+  "mcp": {
+    "url": "https://mcp.bugwatch.example/mcp",
+    "tools": [
+      {
+        "remote": "list_issues",
+        "sideEffect": "READ_ONLY"
+      },
+      {
+        "remote": "get_issue",
+        "sideEffect": "READ_ONLY"
+      }
+    ]
+  }
+}

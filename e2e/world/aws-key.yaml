@@ -1,0 +1,7 @@
+piece: aws-key
+kind: secret
+# Never sent: it signs each request to the pretend AWS service.
+egress:
+  bindingId: shelf/aws
+  allowedDestinations: [shelf.objects.example]
+auth: { type: aws, accessKeyId: AKIAMADEUPFORTESTS01, region: eu-west-1, service: s3 }

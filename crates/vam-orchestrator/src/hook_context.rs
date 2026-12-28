@@ -19,7 +19,12 @@
 use prost_types::{value::Kind, Struct};
 use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
+use vam_security::app_limit::AppLimitedPdp;
 use vam_security::vendor_text::{fence, FenceNonce, VendorTextKind};
+use vam_security::{
+    CedarPolicyEngine, DecisionOutcome, EvaluationContext, EvaluationRequest, PolicyDecisionPoint,
+    PolicyMode,
+};
 
 use crate::error::OrchestratorError;
 use crate::hsp_hooks::HookBlock;
@@ -225,6 +230,136 @@ pub fn restore(store: &SqliteWorkflowStore, run_id: &str, inputs: &mut Struct) {
             },
         );
     }
+}
+
+// ---- who may be given pins -------------------------------------------------------------------
+
+/// The brokers whose `OnRequest` hook is not called for this run (ME-R313): `vam.memory`, whose
+/// brief holds pinned facts, unless the run could call `memory` without a card. Asked once, at the
+/// start; a resumed run keeps the row it has ([`restore`]). Rules that cannot be read mean no pins.
+pub(crate) fn brokers_left_out(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    session_id: &str,
+) -> Vec<&'static str> {
+    // With no memory broker there is nothing to leave out.
+    if matches!(store.list_enabled_hsp_broker_ids(), Ok(on) if on.iter().all(|id| id != BRIEF_BROKER))
+    {
+        return Vec::new();
+    }
+    let cause = match why_not_memory(store, run_id, session_id) {
+        Ok(None) => return Vec::new(),
+        Ok(Some(cause)) => cause,
+        // The error can quote a policy, so only the cause is logged.
+        Err(_) => "the rules could not be read",
+    };
+    tracing::info!(run_id, cause, "no pinned facts for this run");
+    vec![BRIEF_BROKER]
+}
+
+/// Could this run call `memory` without a card? `None`: it could. Otherwise, why not.
+///
+/// Answered by what would decide a real call: the session's policy, with attached and older
+/// policies, the session's row of the tool, and a shared App's limit and switches. Saved choices
+/// are not read, and only a plain allow counts: what would ask for approval is no.
+fn why_not_memory(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    session_id: &str,
+) -> Result<Option<&'static str>, OrchestratorError> {
+    let entry = crate::memory_tool::catalog_entry();
+    let catalog = [(entry.tool_name.clone(), entry.side_effect)];
+    let mut gates = Vec::new();
+    if let Some(app_id) = store.run_shared_app_id(run_id)? {
+        let (spec_json, _, _) = store.get_run_spec_context(run_id)?;
+        let spec = spec_json
+            .and_then(|json| {
+                vam_spec::encoding::json_to_proto::<vam_spec::v1::RunSpec>("vam.v1.RunSpec", &json)
+                    .ok()
+            })
+            .ok_or_else(|| OrchestratorError::CorruptState("run spec not read".to_string()))?;
+        if memory_read_is_off(&spec)? {
+            return Ok(Some("the App's memory switch is off"));
+        }
+        gates = crate::brokers::switch_gates_from_spec(run_id, &app_id, &spec, &catalog)?;
+    }
+    gates.extend(crate::brokers::app_limit_for_session(store, session_id)?);
+
+    let identity = crate::manager::resolve_session_identity(store, session_id, "")?;
+    let Some(principal) = identity.as_resolved() else {
+        return Ok(Some("the run has no agent"));
+    };
+    let resolved =
+        crate::security::resolve_session_policy_quietly(store, session_id, Some(principal))?;
+    let entities = if resolved.mode == crate::security::SessionPolicyMode::Permissions {
+        let session = crate::policy_legacy::load_session_agent(store, session_id, None)?;
+        let provenance = crate::security::run_provenance(store, session_id, &session);
+        let permissions = session.agent.as_ref().and_then(|a| a.permissions.as_ref());
+        let (rows, _) = crate::session_targets::targets_for_agent(
+            permissions,
+            &provenance,
+            std::slice::from_ref(&entry),
+            &[],
+        );
+        let Some(row) = rows.first() else {
+            return Ok(Some("the tool has no permission row"));
+        };
+        vec![row.entity()]
+    } else {
+        Vec::new()
+    };
+
+    let mut pdp: std::sync::Arc<dyn PolicyDecisionPoint> = std::sync::Arc::new(
+        CedarPolicyEngine::from_default_schema(&resolved.cedar, PolicyMode::Enforce, 1)
+            .map_err(|e| OrchestratorError::Core(format!("Cedar PDP compile failed: {e}")))?,
+    );
+    for gate in gates {
+        pdp = std::sync::Arc::new(AppLimitedPdp::new(pdp, gate));
+    }
+    // The context of the run's first call, with no approval.
+    let mut context = EvaluationContext {
+        side_effect: Some(entry.side_effect as i64),
+        iteration: Some(1),
+        spend_micro_amount: Some(0),
+        token_count: Some(0),
+        restored_from_snapshot: Some(false),
+        session_lineage_depth: Some(0),
+        lifecycle_generation: Some(1),
+        ..Default::default()
+    };
+    if let Some(steps) = crate::security::playbook_attribute(store, session_id)? {
+        context
+            .custom_attributes
+            .insert("playbook".to_string(), steps);
+    }
+    let outcome = pdp.evaluate(&EvaluationRequest {
+        principal: format!("Agent::\"{principal}\""),
+        action: "Action::\"ExecuteTool\"".to_string(),
+        resource: format!("Tool::\"{}\"", entry.tool_name),
+        context,
+        entities,
+    });
+    Ok((!matches!(outcome, DecisionOutcome::Allow { .. }))
+        .then_some("its rules do not allow `memory` without a card"))
+}
+
+/// A shared App run whose stamped memory switch is `off` (AS-R29).
+fn memory_read_is_off(spec: &vam_spec::v1::RunSpec) -> Result<bool, OrchestratorError> {
+    let Some(record) = spec
+        .inputs
+        .as_ref()
+        .and_then(|i| i.fields.get(crate::app_surface::INPUT_KEY))
+    else {
+        return Ok(false);
+    };
+    let unread = || OrchestratorError::CorruptState("App switches not read".to_string());
+    let Some(Kind::StructValue(record)) = &record.kind else {
+        return Err(unread());
+    };
+    let (surface, _) =
+        crate::app_surface::Surface::from_record(&vam_spec::harness::struct_to_json(record))
+            .map_err(|_| unread())?;
+    Ok(!surface.memory_read)
 }
 
 // ---- brief event and receipt -----------------------------------------------------------------
@@ -706,5 +841,401 @@ mod tests {
             &mut facts,
         );
         assert_eq!(facts.brief, vec![ID_A.to_string()]);
+    }
+
+    // -- pins (ME-R313): every answer is held against what the gate does with a real call --------
+
+    use std::sync::Arc;
+
+    use vam_spec::v1::{
+        tool_intent_response::Disposition, AgentPermissions, AgentSpec, CapabilityManifest,
+        PermissionDecision, ResourceRef, RunSpec, ToolDefault, ToolIntentRequest,
+    };
+
+    use crate::choice_use::tests::{save, sql, text, world, World};
+    use crate::security::permissions_mode_tests::{
+        catalog, context, lease, mcp_plan, permissions, release_ver, AGENT, RUN, SESSION,
+    };
+
+    const MEMORY: &str = "builtin:memory";
+    const POLICY: &str = "urn:vam:policy:local.vam.dev/vam/pins-quokka";
+    const FORBIDS_MEMORY: &str =
+        r#"forbid (principal, action == Action::"ExecuteTool", resource == Tool::"memory");"#;
+    const PERMITS_MEMORY: &str =
+        r#"permit (principal, action == Action::"ExecuteTool", resource == Tool::"memory");"#;
+    const PERMITS_ANOTHER: &str =
+        r#"permit (principal, action == Action::"ExecuteTool", resource == Tool::"echo");"#;
+
+    /// The memory broker, approved, so that there is a hook to leave out.
+    fn with_memory(store: &SqliteWorkflowStore) {
+        store
+            .upsert_hsp_broker_approval(&CapabilityManifest {
+                broker_id: BRIEF_BROKER.into(),
+                trust_tier: 2,
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    fn left_out(store: &SqliteWorkflowStore) -> bool {
+        with_memory(store);
+        let brokers = brokers_left_out(store, RUN, SESSION);
+        assert!(
+            brokers.is_empty() || brokers == [BRIEF_BROKER],
+            "{brokers:?}"
+        );
+        !brokers.is_empty()
+    }
+
+    /// What the gate does with a call of `memory`: it runs without a card, or not.
+    fn memory_runs(w: &World) -> bool {
+        sql(
+            w,
+            "UPDATE attempts SET state = ?1",
+            [crate::error::AttemptState::Running.as_str()],
+        );
+        let arguments = vam_spec::encoding::json_to_proto::<Struct>(
+            "google.protobuf.Struct",
+            r#"{"kind":"personal","query":"a"}"#,
+        )
+        .unwrap();
+        let response = w.ctx.handle_tool_intent_request(
+            &w.store,
+            ToolIntentRequest {
+                lease: Some(lease()),
+                tool_name: "memory".to_string(),
+                arguments: Some(arguments),
+                arguments_digest: None,
+                script_digest: Some(vam_spec::v1::Digest {
+                    algorithm: 1,
+                    hex_hash: crate::memory_tool::catalog_entry().digest,
+                }),
+                call_id: String::new(),
+            },
+        );
+        response.disposition == Disposition::Authorized as i32
+            && response.capability_token.is_some()
+    }
+
+    /// The pins follow the gate: they are given exactly where a call of `memory` runs.
+    #[track_caller]
+    fn assert_pins(w: &World, given: bool) {
+        assert_eq!(!left_out(&w.store), given, "pins");
+        assert_eq!(memory_runs(w), given, "the gate");
+    }
+
+    fn older_policy(urn: &str) -> ResourceRef {
+        ResourceRef {
+            resource_id: Some(ResourceId { urn: urn.into() }),
+            ..Default::default()
+        }
+    }
+
+    /// A run of `agent`, with `policy` released in the catalog.
+    fn run_of(agent: AgentSpec, policy: Option<&str>) -> World {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        store
+            .create_session(SESSION, None, "vm", "ws", "storage-default")
+            .unwrap();
+        if let Some(cedar) = policy {
+            store
+                .publish_policy_draft_with_owner(POLICY, cedar, crate::users::LOCAL_USER_ID)
+                .unwrap();
+            store.release_policy(POLICY, &release_ver()).unwrap();
+        }
+        store
+            .publish_agent_draft_with_owner(&agent, crate::users::LOCAL_USER_ID)
+            .unwrap();
+        store.release_agent(AGENT, &release_ver()).unwrap();
+        let spec = RunSpec {
+            run_id: Some(ResourceId { urn: RUN.into() }),
+            agent_ref: Some(ResourceRef {
+                resource_id: Some(ResourceId { urn: AGENT.into() }),
+                version: Some(release_ver()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        store
+            .persist_run_spec_with_owner(
+                RUN,
+                &vam_spec::encoding::proto_to_json("vam.v1.RunSpec", &spec).unwrap(),
+                Some(SESSION),
+                AGENT,
+                None,
+                "User::\"local\"",
+                crate::users::LOCAL_USER_ID,
+            )
+            .unwrap();
+        store.issue_lease(&lease()).unwrap();
+        store.record_tool_catalog(SESSION, &catalog()).unwrap();
+        crate::session_targets::assemble_session_targets(&store, SESSION, &catalog(), &mcp_plan())
+            .unwrap();
+        let ctx = context(&store);
+        World {
+            store: Arc::new(store),
+            ctx,
+        }
+    }
+
+    fn agent_with(permissions: Option<AgentPermissions>, policy: Option<&str>) -> AgentSpec {
+        let capability_policy = permissions
+            .is_none()
+            .then(|| vam_spec::v1::CapabilityPolicyRef {
+                security_profile_name: "restricted-egress".to_string(),
+                policy_ref: policy.map(older_policy),
+            });
+        AgentSpec {
+            resource_id: Some(ResourceId { urn: AGENT.into() }),
+            display_name: "Pins agent".to_string(),
+            description: "test".to_string(),
+            role: "assistant".to_string(),
+            instruction_source: Some(
+                vam_spec::v1::agent_spec::InstructionSource::SystemInstructions("x".to_string()),
+            ),
+            permissions,
+            capability_policy,
+            allow_any_playbook: true,
+            ..Default::default()
+        }
+    }
+
+    /// An agent whose own rules allow `memory`, with the attached policy `cedar`.
+    fn attached(cedar: &str) -> World {
+        let mut rules = permissions(&[(MEMORY, PermissionDecision::Allow)]);
+        rules.advanced = vec![older_policy(POLICY)];
+        run_of(agent_with(Some(rules), None), Some(cedar))
+    }
+
+    fn by_default(default: ToolDefault, rules: &[(&str, PermissionDecision)]) -> World {
+        let mut own = permissions(rules);
+        own.tools.as_mut().unwrap().default = default as i32;
+        run_of(agent_with(Some(own), None), None)
+    }
+
+    #[test]
+    fn pins_follow_the_memory_rule() {
+        assert_pins(&world(&[(MEMORY, PermissionDecision::Allow)]), true);
+        // Reading is allowed by default for a tool that only reads.
+        assert_pins(&world(&[]), true);
+        assert_pins(&world(&[(MEMORY, PermissionDecision::Deny)]), false);
+        assert_pins(&by_default(ToolDefault::Deny, &[]), false);
+        let allowed = [(MEMORY, PermissionDecision::Allow)];
+        assert_pins(&by_default(ToolDefault::Deny, &allowed), true);
+        // With no memory broker there is no hook to leave out.
+        let w = world(&[(MEMORY, PermissionDecision::Deny)]);
+        assert!(brokers_left_out(&w.store, RUN, SESSION).is_empty());
+    }
+
+    #[test]
+    fn an_ask_rule_means_no_pins() {
+        for rule in [PermissionDecision::Ask, PermissionDecision::AskEveryTime] {
+            assert_pins(&world(&[(MEMORY, rule)]), false);
+        }
+        assert_pins(&by_default(ToolDefault::Ask, &[]), false);
+        // A saved "Always allow" answers the card, not the question of the pins.
+        let w = world(&[(MEMORY, PermissionDecision::Ask)]);
+        let target = text(
+            &w,
+            "SELECT target FROM session_tool_targets \
+             WHERE session_id = ?1 AND tool_name = 'memory'",
+            [SESSION],
+        )
+        .unwrap();
+        save(&w, &target, "allow");
+        assert!(memory_runs(&w));
+        assert!(left_out(&w.store));
+    }
+
+    #[test]
+    fn an_attached_policy_can_take_the_pins_away() {
+        assert_pins(&attached(PERMITS_ANOTHER), true);
+        assert_pins(&attached(FORBIDS_MEMORY), false);
+    }
+
+    #[test]
+    fn an_app_with_memory_off_gets_no_pins() {
+        use crate::app_surface::{Surface, Tools};
+        const APP: &str = "app_abcdefghijklmnopqrstuvwxyz";
+
+        let app = |surface: Surface| {
+            let w = world(&[(MEMORY, PermissionDecision::Allow)]);
+            sql(
+                &w,
+                "INSERT INTO apps (app_id, owner_user_id, name, kind, agent_urn, created_at) \
+                 VALUES (?1, 'local', 'App', 'shared', 'urn:agent:a', 1)",
+                [APP],
+            );
+            let stamp = serde_json::json!({ "surface": surface.record(false) }).to_string();
+            sql(
+                &w,
+                "UPDATE runs SET app_id = ?1, \
+                 spec_json = json_set(spec_json, '$.inputs', json(?2)) WHERE run_id = ?3",
+                [APP, stamp.as_str(), RUN],
+            );
+            w
+        };
+        let read = Surface::preset("assistant").unwrap();
+        assert!(read.memory_read);
+        assert!(!left_out(&app(read.clone()).store));
+        let mut off = read.clone();
+        off.memory_read = false;
+        assert!(left_out(&app(off).store));
+        // Switches that cannot be read.
+        let unread = app(read.clone());
+        sql(
+            &unread,
+            "UPDATE runs SET spec_json = json_set(spec_json, '$.inputs.surface', 'x') \
+             WHERE run_id = ?1",
+            [RUN],
+        );
+        assert!(left_out(&unread.store));
+        // Another switch that forbids the tool.
+        let mut none = read.clone();
+        none.tools = Tools::Named(Vec::new());
+        assert!(left_out(&app(none).store));
+        // And the App's limit.
+        let w = app(read);
+        assert!(!left_out(&w.store));
+        let limit = format!(
+            r#"forbid (principal in App::"{APP}", action == Action::"ExecuteTool", resource == Tool::"memory");"#
+        );
+        w.store
+            .set_app_limit("local", APP, false, Some(&limit))
+            .unwrap();
+        assert!(left_out(&w.store));
+    }
+
+    #[test]
+    fn an_agent_with_no_rules_of_its_own_gets_what_its_policy_says() {
+        // The built-in policy does not name `memory`.
+        assert_pins(&run_of(agent_with(None, None), None), false);
+        assert_pins(
+            &run_of(agent_with(None, Some(POLICY)), Some(PERMITS_MEMORY)),
+            true,
+        );
+        assert_pins(
+            &run_of(agent_with(None, Some(POLICY)), Some(PERMITS_ANOTHER)),
+            false,
+        );
+    }
+
+    fn policy_events(store: &SqliteWorkflowStore) -> usize {
+        store
+            .read_outbox_for_run(RUN, 0)
+            .unwrap()
+            .iter()
+            .filter(|e| e.event_type == crate::security::EVENT_POLICY_RESOLUTION)
+            .count()
+    }
+
+    #[tokio::test]
+    async fn unreadable_rules_mean_no_pins_and_the_run_starts() {
+        // Each breaks a run that had pins.
+        type Build = fn() -> World;
+        let broken: [(Build, &str); 4] = [
+            // An attached policy that the catalog no longer has.
+            (|| attached(PERMITS_ANOTHER), "DELETE FROM policies"),
+            // An older policy that the catalog no longer has at its version.
+            (
+                || run_of(agent_with(None, Some(POLICY)), Some(PERMITS_MEMORY)),
+                "UPDATE runs SET spec_json = json_set(spec_json, '$.resolvedRefs', json('[{\"resourceId\":{\"urn\":\"urn:vam:policy:local.vam.dev/vam/pins-quokka\"},\"version\":{\"major\":9},\"digest\":{\"hexHash\":\"ab12\"}}]'))",
+            ),
+            (
+                || world(&[(MEMORY, PermissionDecision::Allow)]),
+                "UPDATE runs SET spec_json = '{'",
+            ),
+            (
+                || world(&[(MEMORY, PermissionDecision::Allow)]),
+                "DROP TABLE agents",
+            ),
+        ];
+        for (n, (build, statement)) in broken.into_iter().enumerate() {
+            let w = build();
+            assert!(!left_out(&w.store), "{n}: pins before");
+            sql(&w, statement, []);
+            assert!(left_out(&w.store), "{n}");
+            // Nothing is recorded: the run fails, if it does, where it failed before.
+            assert_eq!(policy_events(&w.store), 0, "{n}");
+        }
+        // Control: the start of the session does record the broken pin.
+        let w = attached(PERMITS_ANOTHER);
+        sql(&w, "DELETE FROM policies", []);
+        assert!(crate::security::resolve_session_policy(&w.store, SESSION, Some(AGENT)).is_err());
+        assert_eq!(policy_events(&w.store), 1);
+        // The hooks go on: the run is not stopped by rules that cannot be read for pins.
+        let left_out = brokers_left_out(&w.store, RUN, SESSION);
+        let hooked = crate::hsp_hooks::HspHookDispatcher::new(&w.store)
+            .leaving_out(left_out)
+            .dispatch_on_request(RUN, SESSION, None)
+            .await
+            .unwrap();
+        assert!(!hooked.aborted);
+    }
+
+    #[test]
+    fn a_resumed_run_keeps_its_pins() {
+        let w = world(&[(MEMORY, PermissionDecision::Ask)]);
+        let first = apply(
+            &w.store,
+            RUN,
+            None,
+            &[hb("vam.memory", "Reply in German", &[ID_A])],
+        );
+        let text = string_field(&first, FIELD).unwrap();
+        // A start would leave the broker out now; a resume asks nothing and keeps the row.
+        assert!(left_out(&w.store));
+        let mut resumed = Struct::default();
+        restore(&w.store, RUN, &mut resumed);
+        assert_eq!(string_field(&Some(resumed), FIELD), Some(text));
+    }
+
+    #[derive(Clone, Default)]
+    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Log {
+        type Writer = Log;
+        fn make_writer(&'a self) -> Log {
+            self.clone()
+        }
+    }
+
+    #[test]
+    fn pins_left_out_are_logged_without_words() {
+        let log = Log::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(log.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let asks = world(&[(MEMORY, PermissionDecision::Ask)]);
+        // Another test may have cached the call site as unwatched: reach it once, then ask anew.
+        assert!(left_out(&asks.store));
+        tracing::callsite::rebuild_interest_cache();
+        let unread = attached(PERMITS_ANOTHER);
+        sql(&unread, "DELETE FROM policies", []);
+        for w in [asks, unread] {
+            let before = w.store.read_outbox_for_run(RUN, 0).unwrap().len();
+            assert!(left_out(&w.store));
+            assert_eq!(w.store.read_outbox_for_run(RUN, 0).unwrap().len(), before);
+        }
+        // A cause, never a rule, a policy's name or an error that quotes one.
+        let lines = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+        assert!(lines.contains("pinned facts"), "{lines}");
+        for line in lines.lines().filter(|l| l.contains("pinned facts")) {
+            assert!(line.contains(RUN), "{line}");
+            assert!(!line.contains("quokka"), "{line}");
+        }
     }
 }

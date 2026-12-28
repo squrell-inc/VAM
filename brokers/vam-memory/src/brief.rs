@@ -44,6 +44,9 @@ fn readable_scopes(caller: &Caller, rules: &Rules) -> Result<Vec<Scope>, ()> {
     // A shared-App run (`app_id` set) never gets personal facts, whatever the rules say.
     if caller.app_id.is_empty() {
         scopes.push(gate::scope_for(caller, ScopeKind::Personal).map_err(|_| ())?);
+        if rules.about_you_on() {
+            scopes.push(gate::scope_for(caller, ScopeKind::AboutYou).map_err(|_| ())?);
+        }
     }
     if !caller.space.is_empty()
         && rules.space_memory
@@ -492,7 +495,7 @@ mod tests {
         assert_eq!(build(&f.store, &Rules::default(), &me), Brief::Empty);
         // A forgotten pin is gone too.
         let p = f.save(personal(), "Pinned then forgotten", true);
-        f.store.retire("acme", &p.id, "forgotten").unwrap();
+        f.store.retire("acme", &p.id).unwrap();
         assert_eq!(build(&f.store, &Rules::default(), &me), Brief::Empty);
         let r = Brief::Empty.into_response();
         assert_eq!(r.disposition, HookDisposition::Ok as i32);
@@ -578,5 +581,72 @@ mod tests {
         // No caller context at all.
         let none = Caller::from_context(None);
         assert_eq!(build(&f.store, &Rules::default(), &none), Brief::Degraded);
+    }
+
+    fn about_you() -> Scope {
+        Scope::AboutYou {
+            user_id: "u1".into(),
+            agent_urn: "a1".into(),
+        }
+    }
+
+    #[test]
+    fn about_you_pins_join_the_list() {
+        let f = fixture();
+        let own = f.save(personal(), "own tea", true);
+        f.next_day();
+        let shared = f.save(about_you(), "reply in German", true);
+        f.save(about_you(), "not pinned", false);
+        f.next_day();
+        let team = f.save(space(), "standup at ten", true);
+        // Told to another agent of the person, seen by this one.
+        let b = block(build(
+            &f.store,
+            &Rules::default(),
+            &person("u1", "a2", "sp1"),
+        ));
+        assert_eq!(labels(&b), [team.id.clone(), shared.id.clone()]);
+        let b = block(build(
+            &f.store,
+            &Rules::default(),
+            &person("u1", "a1", "sp1"),
+        ));
+        assert_eq!(labels(&b), [team.id, shared.id.clone(), own.id]);
+        let line = format!("- {} (2026-01-02, about_you): reply in German", shared.id);
+        assert!(b.content.contains(&line), "{}", b.content);
+        assert!(b.content.len() <= MAX_BYTES);
+        // Another person gets none of it.
+        let b = block(build(
+            &f.store,
+            &Rules::default(),
+            &person("u2", "a1", "sp1"),
+        ));
+        assert_eq!(labels(&b).len(), 1);
+    }
+
+    #[test]
+    fn about_you_off_has_no_pins() {
+        let f = fixture();
+        f.save(about_you(), "reply in German", true);
+        let mut rules = Rules::default();
+        rules.max_facts.about_you = 0;
+        let got = build(&f.store, &rules, &person("u1", "a1", ""));
+        assert_eq!(got, Brief::Empty);
+    }
+
+    #[test]
+    fn an_app_never_gets_about_you_pins() {
+        let f = fixture();
+        f.save(about_you(), "reply in German", true);
+        let team = f.save(space(), "standup at ten", true);
+        let rules = Rules {
+            shared_app_memory: true,
+            ..Rules::default()
+        };
+        let mut app = person("u1", "a1", "sp1");
+        app.app_id = "app_1".into();
+        let b = block(build(&f.store, &rules, &app));
+        assert_eq!(labels(&b), [team.id]);
+        assert!(!b.content.contains("German"), "{}", b.content);
     }
 }

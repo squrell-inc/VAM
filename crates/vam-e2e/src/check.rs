@@ -86,6 +86,13 @@ pub fn check(root: &Path) -> Vec<CheckError> {
                 "`egress` belongs only to a `secret` piece".to_string(),
             ));
         }
+        if w.auth.is_some() && w.kind != PieceKind::Secret {
+            errors.push(CheckError::new(
+                &p,
+                "piece-body",
+                "`auth` belongs only to a `secret` piece".to_string(),
+            ));
+        }
         if let Some(e) = &w.egress {
             if e.binding_id.trim().is_empty() || e.allowed_destinations.is_empty() {
                 errors.push(CheckError::new(
@@ -164,12 +171,15 @@ pub fn check(root: &Path) -> Vec<CheckError> {
                             | "ticketdesk"
                             | "declared"
                             | "object-storage"
+                            | "key-service"
+                            | "aws-service"
+                            | "token-service"
                     )
                 ) {
                     errors.push(CheckError::new(
                         &p,
                         "piece-body",
-                        "a mock-provider piece needs `provider: microsoft-login`, `microsoft-graph`, `linear-server`, `filebox`, `ticketdesk`, `declared` or `object-storage`",
+                        "a mock-provider piece needs `provider: microsoft-login`, `microsoft-graph`, `linear-server`, `filebox`, `ticketdesk`, `declared`, `object-storage`, `key-service`, `aws-service` or `token-service`",
                     ));
                 }
                 if w.provider.as_deref() == Some("declared") {
@@ -434,6 +444,12 @@ fn check_scenario(
             .is_some_and(|w| w.kind == PieceKind::MockProvider)
         {
             mock_aliases.insert(alias.to_string());
+            // Its signatures or tokens.
+            if cat.piece(piece).is_some_and(|w| {
+                matches!(w.provider.as_deref(), Some("aws-service" | "token-service"))
+            }) {
+                secret_aliases.insert(alias.to_string());
+            }
             if cat
                 .piece(piece)
                 .is_some_and(|w| w.provider.as_deref() == Some("filebox"))
@@ -1049,6 +1065,23 @@ fn check_scenario(
                     ));
                 }
             }
+            Step::BrokerFilesLack(n) => {
+                if n.text.len() < 8 {
+                    errors.push(CheckError::new(
+                        p,
+                        "broker-files-lack",
+                        format!("{pos}: `text` has at least 8 bytes, or other data may hold it"),
+                    ));
+                }
+                let within = n.within.as_deref().map(crate::engine::parse_duration);
+                if within == Some(None) {
+                    errors.push(CheckError::new(
+                        p,
+                        "broker-files-lack",
+                        format!("{pos}: `within` is a time such as `120s`"),
+                    ));
+                }
+            }
             Step::NotificationMark(m) => {
                 for msg in crate::engine::notifications::check_mark(m, &org_aliases) {
                     errors.push(CheckError::new(
@@ -1269,6 +1302,13 @@ fn check_scenario(
                 refer_org(errors, p, &pos, &org_aliases, x.as_.as_deref());
                 check_connector_id(errors, p, &pos, &x.id);
                 refer_mock(errors, p, &pos, &mock_aliases, x.piece.as_deref());
+                if x.stored_scopes.is_some() && (x.id != "microsoft-365" || x.refused) {
+                    errors.push(CheckError::new(
+                        p,
+                        "connector-connect",
+                        format!("{pos}: `storedScopes` is for an accepted `microsoft-365` sign-in"),
+                    ));
+                }
                 if let Some(k) = &x.api_key {
                     if !key_aliases.contains(&k.piece) {
                         errors.push(CheckError::new(
@@ -1309,11 +1349,11 @@ fn check_scenario(
                     ));
                 }
                 if let Some(a) = x.absent.as_deref() {
-                    if !holder_aliases.contains(a) {
+                    if !holder_aliases.contains(a) && !secret_aliases.contains(a) {
                         errors.push(CheckError::new(
                             p,
                             "refs",
-                            format!("{pos}: `api-call.absent` names `{a}`, which is not a filebox, ticketdesk, declared or linear-server mock-provider piece in `given`"),
+                            format!("{pos}: `api-call.absent` names `{a}`, which is not a secret piece, or a filebox, ticketdesk, declared or linear-server mock-provider piece in `given`"),
                         ));
                     }
                 }

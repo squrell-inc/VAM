@@ -436,7 +436,7 @@ fn compute_args_digest(args: Option<&Struct>) -> String {
     format!("{:x}", Sha256::digest(json.as_bytes()))
 }
 
-fn collect_secret_values(
+pub(crate) fn collect_secret_values(
     vault: Option<&SecretsVault>,
     caller_user_id: &str,
     requirements: &[vam_spec::v1::SecretRequirement],
@@ -446,15 +446,7 @@ fn collect_secret_values(
     };
     requirements
         .iter()
-        .filter_map(|req| {
-            if caller_user_id.is_empty() {
-                vault.decrypt_secret(&req.name).ok()
-            } else {
-                vault
-                    .decrypt_secret_for_caller(caller_user_id, &req.name)
-                    .ok()
-            }
-        })
+        .flat_map(|req| vault.hidden_texts_for_caller(caller_user_id, &req.name))
         .map(|s| s.expose_secret().to_string())
         .collect()
 }
@@ -862,7 +854,24 @@ impl SessionSecurityContext {
             &run_id,
             Some(&self.agent_urn),
             None,
-        ) {
+        )
+        .map_err(|err| err.to_string())
+        .and_then(|mut caller| {
+            // A save to About you is sent with "a person is present" read as strictly as the
+            // card was decided (ME-R309), or not at all.
+            let json = vam_spec::canonical_args_json(request.arguments.as_ref())
+                .map_err(|err| err.to_string())?;
+            crate::security::about_you::stamp_share(
+                store,
+                &self.session_id,
+                &run_id,
+                &catalog_entry,
+                &json,
+                &mut caller,
+            )
+            .map_err(|err| err.to_string())?;
+            Ok(caller)
+        }) {
             Ok(caller) => caller,
             Err(err) => {
                 let why = format!("the caller could not be stamped: {err}");
@@ -1271,6 +1280,54 @@ impl SessionSecurityContext {
                 extra_artifacts: Vec::new(),
                 error: None,
             };
+        } else if adapter_id == crate::pin_app::TOOL && tool_name != crate::pin_app::TOOL {
+            // The adapter is reserved to the tool that the agent's rule names.
+            return tool_error_response("this tool may not use the pin_app adapter");
+        } else if tool_name == crate::pin_app::TOOL {
+            // Who may call is checked again here. The run is the session's own, whatever the
+            // lease says.
+            let outcome = crate::pin_app::run(store, &self.session_id, &request.call_id, &args);
+            crate::trajectory::emit_guest_tool_outcome(
+                store,
+                &run_id,
+                &serde_json::json!({
+                    "tool_name": tool_name,
+                    "exit_code": i32::from(outcome.is_err()),
+                    "host": true,
+                }),
+                outcome.is_err(),
+            );
+            match outcome {
+                Ok(text) => HostToolOutput {
+                    text,
+                    artifact: None,
+                },
+                Err(refusal) => return tool_error_response(refusal),
+            }
+        } else if adapter_id == crate::open_thread::TOOL && tool_name != crate::open_thread::TOOL {
+            // The adapter is reserved to the tool that the agent's rule names.
+            return tool_error_response("this tool may not use the open_thread adapter");
+        } else if tool_name == crate::open_thread::TOOL {
+            // Who may call is checked again here. The run is the session's own, whatever the
+            // lease says.
+            let outcome = crate::open_thread::run(store, &self.session_id, &args);
+            crate::trajectory::emit_guest_tool_outcome(
+                store,
+                &run_id,
+                &serde_json::json!({
+                    "tool_name": tool_name,
+                    "exit_code": i32::from(outcome.is_err()),
+                    "host": true,
+                }),
+                outcome.is_err(),
+            );
+            match outcome {
+                Ok(text) => HostToolOutput {
+                    text,
+                    artifact: None,
+                },
+                Err(refusal) => return tool_error_response(refusal),
+            }
         } else if adapter_id == crate::ask_person::TOOL || tool_name == crate::ask_person::TOOL {
             // Reached only after the asker allowed the exact text on the card. Run, asker and
             // recipient checks come from the leased run and the host's rows, never from the
@@ -1387,6 +1444,7 @@ impl SessionSecurityContext {
                         max_output_bytes,
                         session_id: &self.session_id,
                         run_id: &run_id,
+                        call_id: &claims.call_id,
                         caller: &caller,
                         required_secrets: &required_secrets,
                         journal: journal_slot.as_ref(),
@@ -1609,10 +1667,11 @@ impl SessionSecurityContext {
             if let Ok(Some(approval)) = store.get_hsp_broker_approval(&broker_id) {
                 for binding in &approval.manifest.secret_bindings {
                     if let Some(vault) = vault {
-                        if let Ok(value) =
-                            vault.decrypt_secret_for_caller(caller_user_id, &binding.vault_key)
-                        {
-                            secret_values.push(value.expose_secret().to_string());
+                        let texts =
+                            vault.hidden_texts_for_caller(caller_user_id, &binding.vault_key);
+                        if !texts.is_empty() {
+                            let texts = texts.iter().map(|text| text.expose_secret().to_string());
+                            secret_values.extend(texts);
                             emit(&binding.vault_key, &broker_id);
                         }
                     }
@@ -3253,6 +3312,7 @@ fn mcp_connection_secret_values(
             {
                 let value = value.expose_secret().to_string();
                 if !values.contains(&value) {
+                    values.extend(basic_password(&value));
                     values.push(value);
                 }
             }
@@ -4169,6 +4229,19 @@ fn exchange_and_store_mcp_tokens(
     Ok(())
 }
 
+/// The password in a `Basic` header: a server may repeat it by itself, not as it was sent. One of
+/// under four characters is left out, because it would remove parts of ordinary words.
+fn basic_password(header_value: &str) -> Option<String> {
+    use base64::Engine as _;
+    let sent = header_value.strip_prefix("Basic ")?;
+    let pair = base64::engine::general_purpose::STANDARD
+        .decode(sent)
+        .ok()?;
+    let pair = String::from_utf8(pair).ok()?;
+    let (_, password) = pair.split_once(':')?;
+    Some(password.to_string()).filter(|password| password.chars().count() >= 4)
+}
+
 fn mcp_header_secret_values(
     headers: &[(String, secrecy::SecretString)],
     oauth: bool,
@@ -4177,6 +4250,7 @@ fn mcp_header_secret_values(
     for (name, value) in headers {
         let header_value = value.expose_secret();
         values.push(header_value.to_string());
+        values.extend(basic_password(header_value));
         if oauth
             && name.eq_ignore_ascii_case("Authorization")
             && header_value
@@ -4241,6 +4315,8 @@ struct HostedCall<'a> {
     /// The session making the call: its bound run is the one a flag pauses.
     session_id: &'a str,
     run_id: &'a str,
+    /// The id the intent bound this call's token to.
+    call_id: &'a str,
     caller: &'a vam_spec::v1::CallerContext,
     required_secrets: &'a [vam_spec::v1::SecretRequirement],
     /// The journal row of this call; `sent` is written through it before the broker is called.
@@ -4475,6 +4551,16 @@ async fn invoke_hosted_tool(
         }
     }
 
+    // ME-R108: for a failed `remember` that removes something. `None` is a lost answer.
+    let drop_after_unfinished_forget = |error: Option<&str>| {
+        if broker_id == crate::memory_tool::MEMORY_BROKER
+            && call.export_tool_name == crate::memory_tool::REMEMBER_TOOL
+        {
+            let person = &call.caller.user_id;
+            crate::memory_tool::forget_unfinished(store, person, call.args, error);
+        }
+    };
+
     // A non-read call is sent once: no reconnect-and-resend (a lost answer is `unknown`).
     let once = call
         .journal
@@ -4496,6 +4582,9 @@ async fn invoke_hosted_tool(
             res
         }
         Err((err, fate)) => {
+            if fate == crate::hsp::InvokeFate::Lost {
+                drop_after_unfinished_forget(None);
+            }
             let category = if err.to_string().contains("timed out") {
                 "timeout"
             } else {
@@ -4536,6 +4625,7 @@ async fn invoke_hosted_tool(
             if let Some(journal) = call.journal {
                 journal.settle_failed(&error.message);
             }
+            drop_after_unfinished_forget(Some(&error.message));
             return Err(HspFailure::Broker {
                 text: error.message.clone(),
                 lost: false,
@@ -4551,13 +4641,23 @@ async fn invoke_hosted_tool(
         // MEB-R17: the broker's `usage` never reaches the model; it is recorded against the
         // run, priced from the record the approved label names.
         crate::memory_embedding::absorb_usage(store, &approval.manifest, call.run_id, &mut output);
-        // SU-R11: an answered forget drops the saved machines of the person's parked runs.
+        // SU-R11, ME-R113: an answered forget or replace drops the saved machines of the person's parked runs.
         if call.export_tool_name == crate::memory_tool::REMEMBER_TOOL {
             if let Some(answer) = &output {
+                let answer = struct_to_value(answer);
                 crate::memory_tool::forget_answered(
                     store,
                     &call.caller.user_id,
-                    &struct_to_value(answer).to_string(),
+                    &answer.to_string(),
+                );
+                // ME-R308: a share that found a similar fact covers one retry.
+                crate::security::about_you::note_answer(
+                    store,
+                    call.run_id,
+                    call.tool_name,
+                    call.args,
+                    call.call_id,
+                    &answer,
                 );
             }
         }
@@ -5172,6 +5272,7 @@ permit (
             side_effect: 1,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         store
             .record_tool_catalog(session_id, &catalog)
@@ -5763,6 +5864,24 @@ permit (
                 ),
                 artifact: None,
             })
+        }
+    }
+
+    /// A user name and password for an MCP server (KT-R406) go as one Base64 text.
+    #[test]
+    fn a_repeated_password_of_an_mcp_server_is_removed() {
+        // "ada:hunter2 pass"
+        let sent = "Basic YWRhOmh1bnRlcjIgcGFzcw==";
+        let headers = [("Authorization".to_string(), sent.to_string().into())];
+        let secrets = mcp_header_secret_values(&headers, false);
+        let text = redact_secrets(format!("ada, hunter2 pass, {sent}"), &secrets);
+        assert!(text.starts_with("ada, ***"), "{text}");
+        assert!(
+            !text.contains("hunter2") && !text.contains("YWRh"),
+            "{text}"
+        );
+        for other in ["Bearer abc", "Basic %%", "Basic YWRh", "Basic YWRhOmFiYw=="] {
+            assert_eq!(basic_password(other), None);
         }
     }
 
@@ -7326,6 +7445,7 @@ permit (
                 side_effect: 1,
                 skill_name: String::new(),
                 approval_required: false,
+                brings_outside_words: false,
             });
         }
         store
@@ -9683,6 +9803,7 @@ mod effect_journal_tests {
             side_effect: 3,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         store
             .record_tool_catalog(SESSION, &catalog)
@@ -9707,12 +9828,23 @@ mod effect_journal_tests {
         adapter_id: &str,
         call_id: &str,
     ) -> vam_spec::v1::ToolIntentResponse {
+        intent_with(ctx, store, tool, adapter_id, call_id, args("Q4 plan"))
+    }
+
+    fn intent_with(
+        ctx: &SessionSecurityContext,
+        store: &SqliteWorkflowStore,
+        tool: &str,
+        adapter_id: &str,
+        call_id: &str,
+        args: Struct,
+    ) -> vam_spec::v1::ToolIntentResponse {
         ctx.handle_tool_intent_request(
             store,
             ToolIntentRequest {
                 lease: Some(lease()),
                 tool_name: tool.to_string(),
-                arguments: Some(args("Q4 plan")),
+                arguments: Some(args),
                 arguments_digest: None,
                 script_digest: Some(vam_spec::v1::Digest {
                     algorithm: 1,
@@ -9731,6 +9863,18 @@ mod effect_journal_tests {
         call_id: &str,
         token: SignedEnvelope,
     ) -> ExecuteHostToolResponse {
+        execute_with(ctx, store, registry, tool, call_id, token, args("Q4 plan")).await
+    }
+
+    async fn execute_with(
+        ctx: &SessionSecurityContext,
+        store: &SqliteWorkflowStore,
+        registry: &HostToolRegistry,
+        tool: &str,
+        call_id: &str,
+        token: SignedEnvelope,
+        args: Struct,
+    ) -> ExecuteHostToolResponse {
         ctx.handle_execute_host_tool(
             store,
             None,
@@ -9739,7 +9883,7 @@ mod effect_journal_tests {
             ExecuteHostToolRequest {
                 lease: Some(lease()),
                 tool_name: tool.to_string(),
-                arguments: Some(args("Q4 plan")),
+                arguments: Some(args),
                 capability_token: Some(token),
                 call_id: call_id.to_string(),
             },
@@ -9967,6 +10111,97 @@ mod effect_journal_tests {
         )
         .await;
         (store, out)
+    }
+
+    /// ME-R108, ME-R113: the call that removes a fact drops the person's saved machines, also when
+    /// the service could not finish and when its answer is lost.
+    #[tokio::test]
+    async fn a_removing_call_drops_the_snapshots_whatever_comes_back() {
+        let text = |key: &str, value: &str| Struct {
+            fields: [(
+                key.to_string(),
+                prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue(value.into())),
+                },
+            )]
+            .into(),
+        };
+        let done = |output: Option<Struct>, error: Option<&str>| {
+            Ok(InvokeResponse {
+                result: Some(vam_spec::v1::ToolResult {
+                    output,
+                    error: error.map(|message| vam_spec::v1::ErrorStatus {
+                        message: message.into(),
+                        ..Default::default()
+                    }),
+                }),
+                ..Default::default()
+            })
+        };
+        let forgot = "Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)";
+        for (arg, reply, dropped) in [
+            ("forget", done(Some(text("result", forgot)), None), true),
+            (
+                "replaces",
+                done(None, Some("memory_unavailable: try again")),
+                true,
+            ),
+            ("forget", Err(tonic::Status::unavailable("gone")), true),
+            ("text", Err(tonic::Status::unavailable("gone")), false),
+            (
+                "forget",
+                done(None, Some("memory_not_found: no such fact")),
+                false,
+            ),
+        ] {
+            let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+            let adapter = vam_spec::validation::hosted_adapter_id("vam.memory", "remember");
+            seed(&store, "remember", &adapter);
+            let manifest = vam_spec::v1::CapabilityManifest {
+                broker_id: "vam.memory".into(),
+                trust_tier: 2,
+                tools: vec![vam_spec::v1::ToolExport {
+                    tool_name: "remember".into(),
+                    side_effect: 2,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            store.upsert_hsp_broker_approval(&manifest).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let answer = reply.clone();
+            let broker = crate::hsp_echo::ScriptedInvokeBroker::new(move |_| answer.clone());
+            let (sock, _task) =
+                crate::hsp_echo::spawn_scripted_invoke_unix(dir.path().join("b.sock"), broker)
+                    .unwrap();
+            store
+                .set_hsp_broker_endpoint("vam.memory", &crate::hsp::HspEndpoint::Unix(sock))
+                .unwrap();
+            bound_chat(&store);
+            {
+                let conn = store.connection.lock().unwrap();
+                conn.execute_batch(
+                    "PRAGMA foreign_keys = OFF;
+                     UPDATE runs SET owner_user_id = 'alice';
+                     UPDATE sessions SET owner_user_id = 'alice';
+                     INSERT INTO run_suspend (run_id, state, golden_key, workspace_head, vm_size,
+                         dir, expires_at, created_at)
+                     SELECT run_id, 'SUSPENDED', '', '', '', '', 9999999999, 1 FROM runs;",
+                )
+                .unwrap();
+            }
+            let ctx = ctx("remember");
+            let args = text(arg, "f_1");
+            let resp = intent_with(&ctx, &store, "remember", &adapter, "c", args.clone());
+            let token = resp.capability_token.unwrap();
+            let registry = HostToolRegistry::with_test_adapters();
+            let out = execute_with(&ctx, &store, &registry, "remember", "c", token, args).await;
+            let conn = store.connection.lock().unwrap();
+            let left: i64 = conn
+                .query_row("SELECT COUNT(*) FROM run_suspend", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(left == 0, dropped, "{arg} {reply:?}: {out:?}");
+        }
     }
 
     #[tokio::test]
@@ -11104,6 +11339,7 @@ when { context has hitl_approved && context.hitl_approved == true };
             side_effect: 3,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         store.record_tool_catalog(SESSION, &catalog).unwrap();
         store
@@ -11266,6 +11502,7 @@ mod effect_reconcile_tests {
             side_effect: 3,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         store.record_tool_catalog(SESSION, &catalog).unwrap();
         store
@@ -11710,6 +11947,7 @@ mod reauth_park_tests {
             side_effect: 3,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
         store.record_tool_catalog(SESSION, &catalog).unwrap();
         store
@@ -12294,6 +12532,7 @@ mod connection_write_tests {
                 side_effect: *side_effect,
                 skill_name: "m365-mail".to_string(),
                 approval_required: false,
+                brings_outside_words: false,
             });
         }
         store
@@ -12486,6 +12725,67 @@ mod connection_write_tests {
         assert_eq!(store.run_decisions(&run()).unwrap().len(), decisions);
         assert_eq!(replayed_events(&store), 1);
         assert_eq!(store.effects_for_run(&run()).unwrap().rows.len(), 1);
+    }
+
+    #[test]
+    fn a_tool_that_can_write_twice_is_not_called_done() {
+        let chats = shape("POST", "/v1.0/chats");
+        let messages = shape("POST", "/v1.0/chats/{id}/messages");
+        let read = shape("GET", "/v1.0/me/chats");
+        let both = Shape {
+            paths: [chats.paths.clone(), messages.paths.clone()].concat(),
+            ..chats.clone()
+        };
+        let prefix = Shape {
+            paths: vec![],
+            path_prefixes: vec!["/v1.0/chats".into()],
+            ..chats.clone()
+        };
+        let update = Shape {
+            methods: vec!["PATCH".into()],
+            ..messages.clone()
+        };
+        let unknown = "tool_error: Outcome unknown: teams_send had begun to write before the task \
+                       was interrupted, and it can write more than once. It may or may not have \
+                       finished. Check with a read before doing it again.";
+        for (shapes, many) in [
+            (vec![chats.clone(), messages.clone()], true),
+            (vec![both], true),
+            (vec![prefix], true),
+            // One address to write to, however many it reads or ways it writes there.
+            (vec![read.clone(), messages.clone()], false),
+            (vec![messages.clone(), update], false),
+        ] {
+            let (store, ctx) = world(&[("teams_send", 3, messages.clone(), None)]);
+            store
+                .record_tool_egress(
+                    SESSION,
+                    &[ToolEgressRow {
+                        tool: "teams_send".into(),
+                        requires_connector: Some(URN.into()),
+                        shapes: shapes.clone(),
+                        effect_class: None,
+                    }],
+                )
+                .unwrap();
+            intent(&ctx, &store, "teams_send", "call-1");
+            let mut ticket = reserve_write(&store, SESSION, "teams_send", "call-1", 1)
+                .unwrap()
+                .unwrap();
+            ticket.commit_send().unwrap();
+            ticket.answered(201);
+            drop(ticket);
+            // The far end took the write, so the row says so, and nothing is sent again.
+            assert_eq!(state(&store, "call-1"), EffectState::Confirmed);
+            let again = intent(&ctx, &store, "teams_send", "call-1");
+            assert_eq!(again.disposition, D::Replayed as i32, "{again:?}");
+            let text = again.replayed.unwrap().text_result;
+            if many {
+                assert_eq!(text, unknown, "{shapes:?}");
+            } else {
+                assert!(text.starts_with("Done: teams_send"), "{shapes:?}: {text}");
+            }
+        }
     }
 
     #[test]

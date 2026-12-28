@@ -1,0 +1,7 @@
+piece: shared-app-key-sender
+kind: app
+# A shared App owned by the publisher on the agent that calls the Keybank service.
+requires: [org-publisher, agent-with-key-sender]
+agent: agent-with-key-sender
+body:
+  name: "{{name}}"

@@ -105,6 +105,9 @@ message ToolSpec {
   // Held back by tool search (TS2): sent in the request but not shown to the model until a
   // tool message references it. Unset: shown as always.
   bool deferred = 16;
+  // The tool's answer may hold other people's words: once a call is allowed, saved tool choices
+  // pause in its chat. Only for local_exec and host_exec. JSON `bringsOutsideWords`.
+  bool brings_outside_words = 17;
 }
 
 // Names of the skill's cards for one tool. Empty means no card.
@@ -122,6 +125,7 @@ message ToolEgress {
   repeated string path_prefixes = 4;      // Each starts with "/" ("/" for the whole host); admits the prefix and everything beneath it
   // Exact paths (each starts with "/", no trailing "/"): the request path must equal one of these
   // after the usual decoding, so "/v1.0/me/events" does not admit "/v1.0/me/events/x/forward".
+  // One to three whole segments may be "{id}" (never the first or last): each takes any one segment.
   // Declare a write (POST, PUT, PATCH, DELETE) this way. At least one of path_prefixes or paths.
   repeated string paths = 5;
 }

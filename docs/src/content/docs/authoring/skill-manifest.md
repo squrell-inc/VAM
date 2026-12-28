@@ -124,6 +124,9 @@ Each item in the `tools` list represents a discrete capability exposed to the LL
   - `MUTABLE_LOCAL`: Mutates local workspace files inside the microVM.
   - `MUTABLE_EXTERNAL`: Mutates third-party state outside the VM (e.g. `jira_transition_issue`, `jira_create_issue`). Triggers HITL review when enforced by Cedar policies.
 - **`approvalRequired`** *(optional, default `false`)*: Source rule of `ask` for **this tool only**. JSON name `approvalRequired` (`approval_required` on the protobuf field). A skill can set it only on tools that skill declares; it has no syntax to name another skill's tool, and it cannot turn the rule off for anyone else (tighten-only). The session catalog records `skill_name` (the manifest `name`) and `approval_required` from each tool.
+- **`bringsOutsideWords`** *(optional, default `false`)*: The tool's answer may hold words that someone other than the member wrote, such as messages, mail or meeting text. Once a call is allowed, saved tool choices [pause in that chat](/security/permissions/#when-choices-pause), so later asks get a card. It is allowed on `localExec` and `hostExec` tools, not on a tool of an MCP server or a broker. The model is not told about it.
+  - Set it on every tool that returns such words.
+  - With a [connector](#skills-that-need-a-connector), also set it on every tool whose declared addresses return messages, even if the tool only sends. While a call is open, any program on the agent's machine can use that call's addresses.
 - **`timeout`**: Maximum execution duration before the runner kills the subprocess (e.g. `"30s"`, `"15s"`).
 
 ### Deprecated: `policy`
@@ -235,19 +238,56 @@ A skill that acts as the member in a service the org's admin connected (Microsof
 }]
 ```
 
-The tool sends the connector's **placeholder** (`vamsec_<connector id>_<binding>`, for example `vamsec_ticketdesk_api`) through the guest's egress proxy and never holds a credential. The node swaps in the member's credential only when the request carries that connector's placeholder in the one place the binding allows, goes to one of the connector's binding hosts, and fits the tool's declared shape (method and path); any other request is refused with the declared shape in the message. What the node attaches, and where, is set by the connector's binding (`value` and `inject` in the connector file), not by the tool:
+The tool sends the connector's **placeholder** (`vamsec_<connector id>_<binding>`, for example `vamsec_ticketdesk_api`) through the guest's egress proxy and never holds a credential. The node swaps in the member's credential only when the request carries that connector's placeholder in the one place the binding allows, goes to one of the connector's binding hosts, and fits the tool's declared shape (method and path); any other request is refused with the declared shape in the message. A request that carries the placeholder can't have a header that asks for another method (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`): the node refuses it. What the node attaches, and where, is set by the connector's binding (`value` and `inject` in the connector file), not by the tool:
 
 | Binding | The credential | The placeholder goes |
 |---|---|---|
 | `value: access_token`, `inject: bearer` | the member's OAuth access token | as the whole `Authorization` value, bare or after `Bearer ` |
 | `value: api_key`, `inject: bearer` | the API key the member entered | as the whole `Authorization` value, bare or after `Bearer ` |
 | `value: api_key`, `inject: header` | the API key the member entered | as the whole value of the header the binding names (`headerName`), after the binding's `prefix` if it has one |
+| none (`provider.kind: basic`) | the user name and password the member entered | as the whole `Authorization` value, bare or after `Basic ` |
+| none (`client_credentials`, `google_service_account`) | a short-lived token that the node gets with the company's key | as the whole `Authorization` value, bare or after `Bearer ` |
+| none (`aws`) | a signature made with the company's key | alone as the whole `Authorization` value |
 
-With `inject: header` the connector file names the header (`headerName`, for example `X-Api-Key`) and may give a fixed `prefix` (`Token `). The tool writes `<prefix><placeholder>` (or just the placeholder) in that header, and the node sends `<prefix><key>`. The placeholder is refused anywhere else: in the URL, in the body, in any other header (`Authorization` included), or next to other text in the named header, with the words "only valid as the `<header>` value". The guest never picks the header: a request cannot move the key to another one.
+With `inject: header` the connector file names the header (`headerName`, for example `X-Api-Key`) and may give a fixed `prefix` (`Token `). The tool writes `<prefix><placeholder>` (or just the placeholder) in that header, and the node sends `<prefix><key>`. The placeholder is refused anywhere else: in the URL, in the body, in any other header, or next to other text in the named header, with the words "only valid as the `<header>` value". The guest never picks the header: a request cannot move the key to another one.
 
-A connector refuses these `headerName` values when it is checked (`vam connector validate`) and again at import: the headers the node's egress filter strips before a request leaves (`Host`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Trailers`, `Transfer-Encoding`, `Upgrade`, `Content-Length`, `X-Target-Url`, `Proxy-Authenticate`, `Proxy-Authorization`, `Proxy-Connection`, and every other `Proxy-*` name), `Cookie`, and `Authorization` (a key there is `inject: bearer`). Names are compared without regard to letter case. A key is never sent as a query parameter (`inject: query` is refused in a listing).
+A connector refuses these `headerName` values when it is checked (`vam connector validate`) and again at import: the headers the node's egress filter strips before a request leaves (`Host`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Trailers`, `Transfer-Encoding`, `Upgrade`, `Content-Length`, `X-Target-Url`, `Proxy-Authenticate`, `Proxy-Authorization`, `Proxy-Connection`, and every other `Proxy-*` name), and `Cookie`. `Authorization` is allowed, for a service that wants its own word there (`Token `) or none. Names are compared without regard to letter case. A key is never sent as a query parameter (`inject: query` is refused in a listing).
 
 An API key is entered by the member at Connect, stored on the node pinned to the connector's hosts, and used only for that member's own calls. Where the key goes is part of the connector's capability summary: an update that moves it (for example from `Authorization` to a named header) resets the admin's Enable, as a changed host does.
+
+**Open slots in exact paths.** `egress[].paths` lists exact paths, matched whole. Where a part of the path is an id that is only known at run time, write `{id}`:
+
+```json
+"egress": [{
+  "binding": "api",
+  "host": "{subdomain}.ticketdesk.example",
+  "methods": ["POST"],
+  "paths": ["/api/v2/tickets/{id}/comments"]
+}]
+```
+
+- `{id}` stands for one whole part of the path, so a request needs the same number of parts, with every other part equal.
+- The part it takes is 1 to 512 ASCII letters, digits and `- _ . ~ : @ =` after percent-decoding once, and starts with a letter or a digit.
+- A path has one to three slots. The first and the last part are never a slot, and no other braces are allowed.
+- `pathPrefixes` has no slots.
+
+**The key types of a connector.** `provider.kind` in the connector file says which key the service wants. A file never holds a key, a client id or an access key id.
+
+```json
+"provider": { "kind": "basic", "fields": [ { "name": "username", "label": "Email" }, { "name": "password", "label": "API token" } ] }
+"provider": { "kind": "client_credentials", "tokenUrl": "https://{subdomain}.bank.com/oauth/token", "scopes": ["read"] }
+"provider": { "kind": "google_service_account", "scopes": ["https://www.googleapis.com/auth/devstorage.read_only"] }
+"provider": { "kind": "aws", "region": "eu-west-1", "service": "dynamodb" }
+```
+
+| Kind | Who enters the key | `connection.holder` |
+|---|---|---|
+| `api_key`, `basic` | each member, their own | `user` |
+| `client_credentials`, `google_service_account`, `aws` | an org admin, one **company key** for everyone who may use the agent | `org` |
+
+A binding of the four kinds shown has only `name`, `placeholder` and `hosts`, because the kind decides where the key goes. The three company kinds work with `bindings`, not with `mcp`. `basic` works with both. For an `api_key` connector with an MCP server, `mcp.auth` names the header: `{ "headerName": "X-Api-Key", "prefix": "Token " }`, `prefix` optional; without it the key is a bearer. A listing with one of these parts needs `requiresNode` with a release that knows them.
+
+**Where a company key works.** Only in a released agent, or in an org admin's own draft, and not in shared Apps. The skill must be one that the agent was released with. A member who puts the skill in a draft agent of their own gets "uses a company key, which works only in released agents". So whoever releases an agent with such a skill decides who works through the company's account: see [Agent access](/orchestrator/agent-access/#company-keys).
 
 **A company host.** For a connector that asks the admin for a company address, the host in `egress[].host` may be written `{subdomain}.<suffix>`, where `<suffix>` is the connector's own. The node fills it with the address the admin entered when the session boots. A templated host with another suffix, or on a tool that names no connector, is dropped.
 

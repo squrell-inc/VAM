@@ -1,0 +1,7 @@
+piece: typed-key-header
+kind: secret
+# Sent as `X-Token: Token <value>`. The name ends in `api-url`, which without a key type means an address.
+egress:
+  bindingId: keybank/api-url
+  allowedDestinations: [api.keybank.example]
+auth: { type: header, headerName: X-Token, prefix: "Token " }

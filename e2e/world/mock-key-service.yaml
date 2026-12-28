@@ -1,0 +1,9 @@
+piece: mock-key-service
+kind: mock-provider
+# A runner-hosted loopback stand-in for a service (fictional `api.keybank.example`) that takes a key
+# in any header. It logs which header held which key and in what form (`authorization=bearer:<alias>`,
+# `authorization=basic <user name>:<alias>`, `x-token=after 'Token':<alias>`, `x-token=plain:<alias>`,
+# `<header>=stand-in`, or `no-key`), never a value. Every answer is 200 and repeats all the headers it
+# got, so a key that isn't removed from the answer reaches the chat. It is compressed for
+# `Accept-Encoding: deflate`, and a part of it for `Range: bytes=a-b`.
+provider: key-service

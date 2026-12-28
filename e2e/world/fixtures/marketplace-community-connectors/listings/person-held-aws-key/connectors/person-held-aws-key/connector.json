@@ -1,0 +1,27 @@
+{
+  "urn": "urn:vam:connector:connectors.community.example/community/person-held-aws-key",
+  "version": "1.0.0",
+  "displayName": "Own AWS key",
+  "publisher": "Community Tools Ltd",
+  "description": "Refused.",
+  "icon": "person-held-aws-key",
+  "provider": {
+    "kind": "aws",
+    "region": "eu-west-1",
+    "service": "s3"
+  },
+  "connection": {
+    "holder": "user",
+    "multiAccount": false,
+    "label": "none"
+  },
+  "bindings": [
+    {
+      "name": "api",
+      "placeholder": "vamsec_person-held-aws-key_api",
+      "hosts": [
+        "shelf.objects.example"
+      ]
+    }
+  ]
+}

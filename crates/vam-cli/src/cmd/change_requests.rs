@@ -79,12 +79,26 @@ pub fn format_list(body: &str) -> String {
     out.extend(lines.next().map(str::to_string));
     for (line, r) in lines.zip(&rows) {
         out.push(line.to_string());
+        out.extend(for_site_line(r));
         let reason = clean(text(r, "agentReason"));
         if !reason.is_empty() {
             out.push(format!("    the agent says: {reason}"));
         }
     }
     out.join("\n")
+}
+
+/// The website of a secret that an agent asks for, and who can use the secret.
+pub fn for_site_line(card: &Value) -> Option<String> {
+    let website = clean(text(card, "website"));
+    if website.is_empty() {
+        return None;
+    }
+    let who = match text(card, "forWhom") {
+        "everyone" => "everyone",
+        _ => "only you",
+    };
+    Some(format!("    for {website}, {who}"))
 }
 
 /// The decided row, then the host's sentence on what happened (a denial's fix carries one).

@@ -259,9 +259,14 @@ fn openapi_answers_fix_cards_through_change_requests() {
     for field in ["request", "note", "existing", "next"] {
         assert!(schema["properties"][field].is_mapping(), "missing {field}");
     }
+    assert_eq!(
+        schema["properties"]["request"]["$ref"].as_str(),
+        Some("#/components/schemas/ChangeRequest")
+    );
+    let request = &doc["components"]["schemas"]["ChangeRequest"];
     for field in ["id", "source", "state"] {
         assert!(
-            schema["properties"]["request"]["properties"][field].is_mapping(),
+            request["properties"][field].is_mapping(),
             "missing request.{field}"
         );
     }

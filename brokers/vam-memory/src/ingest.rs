@@ -3,7 +3,7 @@
 //!
 //! Order of every call, each refusal before any write and no idempotency key recorded on one: the
 //! locked gate (here, not in `gate.rs`: no rules file loosens it), the `episode_memory` switch,
-//! the arguments, the length, the secret check, the idempotency replay, the episode cap, then the
+//! the mark of a run in which the person had something forgotten (ME-R110), the arguments, the length, the secret check, the idempotency replay, the episode cap, then the
 //! write. The scope is always the caller's personal one; there is no scope argument. The text and
 //! `said_at` are never logged. The caller serialises calls, so the cap check and the write after
 //! it cannot interleave with another call.
@@ -15,7 +15,7 @@ use crate::embed::{self, Embedding};
 use crate::error::ToolError;
 use crate::gate::{self, Caller, ScopeKind};
 use crate::rules::Rules;
-use crate::store::{valid_tenant, Store, EPISODE_CAP};
+use crate::store::{valid_tenant, Asker, Store, EPISODE_CAP};
 
 /// An episode is at most this many characters, trimmed (MEI-R10). Locked.
 pub const MAX_EPISODE_CHARS: usize = 4000;
@@ -98,6 +98,16 @@ pub fn ingest_with(
     locked_gate(caller)?;
     if !rules.episode_memory {
         return Err(ToolError::refused("episode memory is off (rules file)"));
+    }
+    let asker = Asker {
+        user: &caller.user,
+        run: call.run_id,
+    };
+    store.finish_removals(&caller.tenant)?;
+    if store.keeps_no_message(&caller.tenant, asker)? {
+        return Err(ToolError::refused(
+            "something was forgotten, so the messages of this run are not kept (locked rule)",
+        ));
     }
     let (text, said_at) = parse(call.args, store.clock().now())?;
     if text.chars().count() > MAX_EPISODE_CHARS {
@@ -582,7 +592,7 @@ mod tests {
         let id = e.store.search("acme", &mine(), "last", 1).unwrap()[0]
             .id
             .clone();
-        assert!(e.store.retire("acme", &id, "forgotten").unwrap());
+        assert!(e.store.retire("acme", &id).unwrap());
         assert!(e.ingest("room again").is_ok());
     }
 
@@ -596,8 +606,7 @@ mod tests {
             ..env()
         };
         let save = |text: &str, pin: bool| {
-            let a =
-                json!({"text": text, "category": "preference", "scope": "personal", "pin": pin});
+            let a = json!({"text": text, "category": "preference", "scope": "personal", "pin": pin, "keep_both": true});
             remember(
                 &e.store,
                 &e.rules,
@@ -667,12 +676,127 @@ mod tests {
                 .id
                 .clone();
             let _ = e.store.episode_snippet("acme", &id, "quokka");
-            e.store.retire("acme", &id, "forgotten").unwrap();
+            e.store.retire("acme", &id).unwrap();
         });
         let log = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
         assert!(log.contains("memory event appended"), "nothing was logged");
         for word in ["quokka", "marmalade", "wombat", "numbat", "2025-12-31"] {
             assert!(!log.contains(word), "{word} leaked into the log: {log}");
         }
+    }
+
+    // ---- a run in which something was forgotten (ME-R110) ----
+
+    impl Env {
+        fn forget_in(&self, id: &str, run: &str) -> Result<String, ToolError> {
+            let args = json!({ "forget": id });
+            remember(
+                &self.store,
+                &self.rules,
+                &crate::testkit::call(&me(), &args, run, ""),
+            )
+        }
+    }
+
+    #[test]
+    fn a_run_that_forgot_keeps_no_message() {
+        let e = env();
+        let fact = id_of(
+            &e.ingest_as(&me(), args("I bank at Pelican"), "run0", "")
+                .unwrap(),
+        );
+        // One message of the run came before the forget, one comes after it.
+        let before = id_of(
+            &e.ingest_as(&me(), args("About Pelican"), "run1", "")
+                .unwrap(),
+        );
+        assert!(e.forget_in(&fact, "run1").unwrap().starts_with("Forgot"));
+        assert!(e.store.get("acme", &before).unwrap().is_none());
+        let err = e
+            .ingest_as(
+                &me(),
+                args("Forget that I bank there"),
+                "run1",
+                "ingest:run1",
+            )
+            .unwrap_err();
+        starts(&err, "memory_refused:");
+        // No key is kept for a refusal, and other runs and people go on.
+        assert_eq!(e.rows("idempotency"), 0);
+        assert!(e.ingest_as(&me(), args("hello"), "run2", "").is_ok());
+        let other = person("u2", "a1", "sp1");
+        assert!(e.ingest_as(&other, args("hello"), "run1", "").is_ok());
+    }
+
+    #[test]
+    fn a_forget_that_finds_nothing_still_counts() {
+        let e = env();
+        for (run, id) in [
+            ("run1", json!("f_unknown")),
+            ("run2", json!(7)),
+            ("run3", json!("")),
+        ] {
+            let before = id_of(&e.ingest_as(&me(), args("About Pelican"), run, "").unwrap());
+            let (caller, call_args) = (me(), json!({ "forget": id }));
+            let call = crate::testkit::call(&caller, &call_args, run, "");
+            assert!(remember(&e.store, &e.rules, &call).is_err());
+            assert!(e.store.get("acme", &before).unwrap().is_none(), "{run}");
+            let err = e.ingest_as(&me(), args("late"), run, "").unwrap_err();
+            starts(&err, "memory_refused:");
+        }
+        // A run with no person marks nothing: nobody asked.
+        let mut nobody = me();
+        nobody.run_source = "broker:vam.schedule".into();
+        let call_args = json!({"forget": "f_unknown"});
+        let call = crate::testkit::call(&nobody, &call_args, "run9", "");
+        assert!(remember(&e.store, &e.rules, &call).is_err());
+        assert!(e.ingest_as(&me(), args("hello"), "run9", "").is_ok());
+    }
+
+    #[test]
+    fn the_mark_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let rules = Rules::default();
+        let e = Env {
+            store: test_store(dir.path()).0,
+            _dir: tempfile::tempdir().unwrap(),
+            rules: rules.clone(),
+        };
+        let fact = id_of(
+            &e.ingest_as(&me(), args("I bank at Pelican"), "run0", "")
+                .unwrap(),
+        );
+        e.forget_in(&fact, "run1").unwrap();
+        drop(e);
+        let e = Env {
+            store: test_store(dir.path()).0,
+            _dir: tempfile::tempdir().unwrap(),
+            rules,
+        };
+        let err = e.ingest_as(&me(), args("late"), "run1", "").unwrap_err();
+        starts(&err, "memory_refused:");
+    }
+
+    #[test]
+    fn a_refused_message_is_not_embedded() {
+        use crate::embed::testing::{config, Fake};
+        let e = env();
+        assert!(e.forget_in("f_unknown", "run1").is_err());
+        let (cfg, fake) = (config(64), Fake::new(64));
+        let embedding = Embedding::new(&cfg, &fake, Some("a-key"));
+        let send = |run: &str| {
+            let (caller, args) = (me(), args("Pelican words"));
+            let call = IngestCall {
+                caller: &caller,
+                args: &args,
+                run_id: run,
+                idempotency_key: "",
+            };
+            ingest_with(&e.store, &e.rules, &call, Some(&embedding))
+        };
+        starts(&send("run1").unwrap_err(), "memory_refused:");
+        assert_eq!(fake.request_count(), 0);
+        send("run2").unwrap();
+        assert_eq!(fake.request_count(), 1);
     }
 }

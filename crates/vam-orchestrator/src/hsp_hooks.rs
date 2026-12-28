@@ -118,6 +118,8 @@ struct Participant {
 pub struct HspHookDispatcher<'a> {
     store: &'a SqliteWorkflowStore,
     timeouts: HookTimeouts,
+    /// Brokers whose `OnRequest` hook is not called.
+    left_out: Vec<&'static str>,
 }
 
 impl<'a> HspHookDispatcher<'a> {
@@ -125,7 +127,15 @@ impl<'a> HspHookDispatcher<'a> {
         Self {
             store,
             timeouts: HookTimeouts::default(),
+            left_out: Vec::new(),
         }
+    }
+
+    /// Don't call the `OnRequest` hook of `brokers` (ME-R313). Their other hooks are called, and
+    /// a broker that depends on one of them still is.
+    pub fn leaving_out(mut self, brokers: Vec<&'static str>) -> Self {
+        self.left_out = brokers;
+        self
     }
 
     pub fn with_timeouts(mut self, timeouts: HookTimeouts) -> Self {
@@ -466,6 +476,9 @@ impl<'a> HspHookDispatcher<'a> {
                 continue;
             };
             if !approval.enabled {
+                continue;
+            }
+            if phase == HookPhase::OnRequest && self.left_out.contains(&broker_id.as_str()) {
                 continue;
             }
             let Some(endpoint) = self.store.get_hsp_broker_endpoint(&broker_id)? else {
@@ -1291,5 +1304,50 @@ mod tests {
                 .await
                 .aborted
         );
+    }
+
+    #[tokio::test]
+    async fn other_brokers_are_still_asked() {
+        const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-1";
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for (broker_id, content) in [("vam.memory", "pinned"), ("vam.other", "other")] {
+            broker(
+                &store,
+                dir.path(),
+                broker_id,
+                2,
+                true,
+                ScriptedHookBehavior::Blocks(vec![block(content)]),
+            )
+            .await;
+        }
+        // A broker that depends on the one left out is still called.
+        let mut other = manifest("vam.other", 2, true);
+        other.depends_on = vec!["vam.memory".to_string()];
+        store.upsert_hsp_broker_approval(&other).unwrap();
+        run(&store, RUN);
+
+        let result = HspHookDispatcher::new(&store)
+            .leaving_out(vec!["vam.memory"])
+            .dispatch_on_request(RUN, "sess-1", None)
+            .await
+            .unwrap();
+        assert!(!result.aborted, "{:?}", result.abort_reason);
+        let got: Vec<&str> = result
+            .injected_context
+            .iter()
+            .map(|b| b.broker_id.as_str())
+            .collect();
+        assert_eq!(got, ["vam.other"]);
+        // Nothing was asked of the broker that was left out, so nothing is recorded for it.
+        assert!(store
+            .read_outbox_for_run(RUN, 0)
+            .unwrap()
+            .iter()
+            .all(|e| !e.payload.contains("vam.memory")));
+
+        // Control: both are asked when none is left out.
+        assert_eq!(on_request(&store, RUN).await.injected_context.len(), 2);
     }
 }

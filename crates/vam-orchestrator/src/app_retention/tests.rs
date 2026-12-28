@@ -140,7 +140,7 @@ impl EndAppSession for NoMachines {
 
 /// A shared agent's workspace with a chat, a background copy and three apps: `bills` has data,
 /// `empty` has a data folder without files, and `plain` has none.
-struct World {
+pub(crate) struct World {
     node: Node,
     app: String,
     bills: String,
@@ -168,7 +168,7 @@ fn head_files() -> Files {
 }
 
 impl World {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let world = Self::unmoved();
         world.move_all();
         world.add_version(&world.bills, &files(&[("a", b"newer data")]));
@@ -271,12 +271,12 @@ impl World {
         self.manifests().write_head(space, &name).unwrap();
     }
 
-    fn sql(&self, sql: &str) {
+    pub(crate) fn sql(&self, sql: &str) {
         let conn = self.store.connection.lock().unwrap();
         conn.execute_batch(sql).unwrap();
     }
 
-    fn count(&self, sql: &str) -> i64 {
+    pub(crate) fn count(&self, sql: &str) -> i64 {
         let conn = self.store.connection.lock().unwrap();
         conn.query_row(sql, [], |r| r.get(0)).unwrap()
     }
@@ -285,7 +285,7 @@ impl World {
         Remover::new(&self.node.lab.store, &self.node.lab.layout)
     }
 
-    fn remove(&self, kind: SpaceRemovalKind) -> Result<Removed, Stopped> {
+    pub(crate) fn remove(&self, kind: SpaceRemovalKind) -> Result<Removed, Stopped> {
         self.remove_watched(kind, &|_| {})
     }
 
@@ -1154,11 +1154,11 @@ const SAME: &str = "\
     connector_connections connector_releases contact_link_failures contacts dashboards data_copy_sets data_set_daily_job \
     delegations denials effect_journal gap_notes hitl_grants hitl_pending host_secrets \
     hsp_broker_approvals hsp_broker_tools image_releases mcp_connections mcp_session_fence_keys \
-    models node_connector_client_revisions node_connector_clients node_copies_settings node_enabled_connectors \
-    node_marketplace_installs node_marketplace_keys node_marketplace_tags node_marketplaces node_notify_settings \
+     memory_erasures models node_connector_client_revisions node_connector_clients node_copies_settings node_enabled_connectors \
+     node_marketplace_installs node_marketplace_keys node_marketplace_tags node_marketplaces node_notify_settings \
     node_operator_settings node_restores node_sharing_settings node_theme node_theme_fonts node_voice \
     notification_deliveries notification_migrations notification_prefs notifications paused_marks \
-    playbooks policies receipt_effects_marker requests run_checkpoint_grants run_checkpoints \
+    playbooks policies prepared_threads receipt_effects_marker requests run_checkpoint_grants run_checkpoints \
     run_context_urls run_decisions run_hook_context run_images run_inbox run_isolation \
     run_metering run_models run_plans run_playbook run_playbook_steps run_receipts run_requests \
     run_reservations run_resume run_routes run_sources run_stop_marks run_suspend \

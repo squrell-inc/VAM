@@ -102,6 +102,9 @@ async fn run_react_loop(
     let review_brief = crate::review::brief_from_inputs(inputs);
     // The agents `delegate_run` offers this task (a hint in its schema; the host decides).
     crate::skills::set_delegate_agents(crate::skills::delegate_agents_from_inputs(inputs));
+    // Whether this task may ask its person for a secret or an account (CH-R100).
+    let chores = crate::outbox::chores_from_inputs(inputs, harness.human.propose_change);
+    crate::outbox::set_chores(chores);
     // The people tagged in the first message (a hint in `ask_person`'s schema; the host decides).
     crate::skills::set_mentioned_people(crate::skills::mentioned_people_from_inputs(inputs));
     // The memory kinds the host offers this task (`memory_kinds`; absent means `run`).
@@ -156,7 +159,7 @@ async fn run_react_loop(
         Ok(names) => crate::outbox::allowed_for(
             names,
             harness.human.jig,
-            harness.human.propose_change,
+            harness.human.propose_change || chores.offered,
             harness.loop_.triage,
             harness.tools.note_gap,
         ),

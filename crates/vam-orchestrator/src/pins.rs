@@ -284,7 +284,7 @@ fn pins_in(conn: &Connection, user: &str) -> Result<Vec<PinRow>, OrchestratorErr
 }
 
 /// The user's pin whose `column` (`pin_id` or `page_id`) is `id`.
-fn pin_where(
+pub(crate) fn pin_where(
     conn: &Connection,
     column: &str,
     user: &str,
@@ -461,7 +461,9 @@ fn move_in(
     pin_where(tx, "pin_id", user, &pin.pin_id)
 }
 
-fn place_page_in(
+/// [`SqliteWorkflowStore::place_page`] inside the caller's transaction, so that `pin_app` saves the
+/// change together with its event (CH-R505).
+pub(crate) fn place_page_in(
     tx: &Connection,
     user: &str,
     page_id: &str,

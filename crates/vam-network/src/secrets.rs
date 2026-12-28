@@ -1,18 +1,77 @@
 use crate::error::VamNetworkError;
 use secrecy::{ExposeSecret, SecretString};
 use sha2::Digest;
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
+use vam_security::secret_forms::SecretRedactor;
+use vam_spec::secret_auth::SecretAuth;
 use vam_spec::v1::{EgressRequest, EgressResponse, SecretBinding};
 use zeroize::Zeroize;
 
+/// What the stored row of a secret says beside its value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SecretRow {
+    /// The key type, or `None` when the secret's name decides where it goes.
+    pub auth: Option<SecretAuth>,
+    /// The websites this value may be sent to. Empty: none.
+    pub allowed_destinations: Vec<String>,
+}
+
+/// A short-lived token that VAM got with a secret, for one request.
+#[derive(Debug, Clone)]
+pub struct SecretToken {
+    /// Names the token to the provider it came from.
+    pub id: u64,
+    pub value: SecretString,
+    /// The texts of the secret it was made with that must not come back in an answer.
+    pub made_with: Vec<SecretString>,
+}
+
+/// A token that may still have to be fetched. Dropping it doesn't stop the fetch, which others may
+/// be waiting for.
+pub type TokenWait = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<SecretToken, VamNetworkError>> + Send>,
+>;
+
 pub trait SecretProvider: Send + Sync + std::fmt::Debug {
-    fn get_secret(&self, secret_ref: &str) -> Result<SecretString, VamNetworkError>;
+    /// The key type of the row that is in use now, without reading its value. `None` also when
+    /// there is no such row.
+    fn secret_auth(&self, secret_ref: &str) -> Result<Option<SecretAuth>, VamNetworkError>;
+
+    /// The value together with the row it is stored in: one read, so a value never comes with
+    /// another row's type or websites. `accept` judges the row before the value is given out, and
+    /// its refusal is the answer.
+    fn read_secret(
+        &self,
+        secret_ref: &str,
+        accept: &dyn Fn(&SecretRow) -> Result<(), VamNetworkError>,
+    ) -> Result<(SecretString, SecretRow), VamNetworkError>;
+
+    /// The token of a secret whose key type sends one ([`SecretAuth::is_token`]). `accept` judges
+    /// the row before anything is asked of the token address. If the row changes while the token
+    /// is fetched, the wait ends with a refusal.
+    fn token(
+        &self,
+        secret_ref: &str,
+        _accept: &dyn Fn(&SecretRow) -> Result<(), VamNetworkError>,
+    ) -> Result<TokenWait, VamNetworkError> {
+        Err(VamNetworkError::SecretNotFound {
+            key: secret_ref.to_string(),
+        })
+    }
+
+    /// The service answered 401 to a call with this token.
+    fn token_refused(&self, _token: &SecretToken) {}
+
+    /// The value for a use that sends it nowhere.
+    fn get_secret(&self, secret_ref: &str) -> Result<SecretString, VamNetworkError> {
+        Ok(self.read_secret(secret_ref, &|_| Ok(()))?.0)
+    }
 }
 
 #[derive(Debug)]
 pub struct InMemorySecretProvider {
-    secrets: Mutex<HashMap<String, SecretString>>,
+    secrets: Mutex<HashMap<String, (SecretString, SecretRow)>>,
 }
 
 impl Default for InMemorySecretProvider {
@@ -28,24 +87,42 @@ impl InMemorySecretProvider {
         }
     }
 
+    /// A secret whose name decides where it goes, for any website.
     pub fn insert(&self, key: &str, secret: &str) {
-        self.secrets
-            .lock()
-            .unwrap()
-            .insert(key.to_string(), SecretString::new(secret.to_string()));
+        let row = SecretRow {
+            auth: None,
+            allowed_destinations: vec!["*".to_string()],
+        };
+        self.insert_row(key, secret, row);
+    }
+
+    pub fn insert_row(&self, key: &str, secret: &str, row: SecretRow) {
+        self.secrets.lock().unwrap().insert(
+            key.to_string(),
+            (SecretString::new(secret.to_string()), row),
+        );
     }
 }
 
 impl SecretProvider for InMemorySecretProvider {
-    fn get_secret(&self, secret_ref: &str) -> Result<SecretString, VamNetworkError> {
-        self.secrets
-            .lock()
-            .unwrap()
+    fn secret_auth(&self, secret_ref: &str) -> Result<Option<SecretAuth>, VamNetworkError> {
+        let secrets = self.secrets.lock().unwrap();
+        Ok(secrets
             .get(secret_ref)
-            .cloned()
-            .ok_or_else(|| VamNetworkError::SecretNotFound {
-                key: secret_ref.to_string(),
-            })
+            .and_then(|(_, row)| row.auth.clone()))
+    }
+
+    fn read_secret(
+        &self,
+        secret_ref: &str,
+        accept: &dyn Fn(&SecretRow) -> Result<(), VamNetworkError>,
+    ) -> Result<(SecretString, SecretRow), VamNetworkError> {
+        let found = self.secrets.lock().unwrap().get(secret_ref).cloned();
+        let (value, row) = found.ok_or_else(|| VamNetworkError::SecretNotFound {
+            key: secret_ref.to_string(),
+        })?;
+        accept(&row)?;
+        Ok((value, row))
     }
 }
 
@@ -82,7 +159,7 @@ fn push_labeled_field(message: &mut Vec<u8>, label: &[u8], value: &[u8]) {
 }
 
 /// HMAC-SHA256. Key copies are zeroized before return. Accepts any key length.
-fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     const BLOCK: usize = 64;
     let mut key_block = [0u8; BLOCK];
     if key.len() > BLOCK {
@@ -120,7 +197,7 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     out
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -134,6 +211,8 @@ fn hex_encode(bytes: &[u8]) -> String {
 #[derive(Debug, Default)]
 pub struct SecretInjectionPlan {
     pub url_substituted: Vec<usize>,
+    /// The websites of the row that each value in `url_substituted` came from, in the same order.
+    pub url_destinations: Vec<Vec<String>>,
     /// The URL's host as the guest wrote it, placeholders still in. Errors and logs name this
     /// host, never the one after substitution (ES-R3).
     pub display_host: Option<String>,
@@ -181,14 +260,48 @@ fn scan_header_occurrences(request: &EgressRequest, placeholder: &str) -> Vec<St
         .collect()
 }
 
-fn is_destination_allowed(binding: &SecretBinding, destination_host: &str) -> bool {
-    if binding.allowed_destinations.is_empty() {
-        return false;
-    }
-    binding
-        .allowed_destinations
+fn destinations_allow(destinations: &[String], destination_host: &str) -> bool {
+    destinations
         .iter()
         .any(|pattern| pattern == "*" || crate::policy::match_domain(pattern, destination_host))
+}
+
+fn is_destination_allowed(binding: &SecretBinding, destination_host: &str) -> bool {
+    destinations_allow(&binding.allowed_destinations, destination_host)
+}
+
+/// Refuses a value for a host that isn't one of `destinations`.
+pub(crate) fn check_destination(
+    destinations: &[String],
+    placeholder: &str,
+    destination_host: &str,
+) -> Result<(), VamNetworkError> {
+    if destinations_allow(destinations, destination_host) {
+        return Ok(());
+    }
+    Err(VamNetworkError::EgressForbidden {
+        reason: format!(
+            "Confused-deputy blocked: placeholder '{}' cannot be transmitted to host '{}'",
+            placeholder, destination_host
+        ),
+    })
+}
+
+/// Refuses a row whose key type isn't the one the place in the request was chosen for: it was
+/// saved again while the request was on its way (KT-R114).
+pub(crate) fn check_type_unchanged(
+    row: &SecretRow,
+    chosen_for: Option<&SecretAuth>,
+    placeholder: &str,
+) -> Result<(), VamNetworkError> {
+    if row.auth.as_ref() == chosen_for {
+        return Ok(());
+    }
+    Err(VamNetworkError::EgressForbidden {
+        reason: format!(
+            "secret_changed: '{placeholder}' was saved again with another key type during this request. Send it again"
+        ),
+    })
 }
 
 /// True when `host` is a destination of any binding that has a placeholder, whether or not a
@@ -302,10 +415,13 @@ pub fn phase1_substitute_url_secrets(
             });
         }
 
-        let secret = provider.get_secret(&binding.secret_ref)?;
+        let (secret, row) = provider.read_secret(&binding.secret_ref, &|row| {
+            check_type_unchanged(row, None, placeholder)
+        })?;
         let secret_val = secret.expose_secret().trim();
         request.url = request.url.replace(placeholder, secret_val);
         plan.url_substituted.push(idx);
+        plan.url_destinations.push(row.allowed_destinations);
     }
 
     request.url = normalize_effective_url(&request.url);
@@ -346,13 +462,11 @@ pub fn phase2_inject_secrets(
             continue;
         }
 
-        if !is_destination_allowed(binding, destination_host) {
-            return Err(VamNetworkError::EgressForbidden {
-                reason: format!(
-                    "Confused-deputy blocked: placeholder '{}' cannot be transmitted to host '{}'",
-                    placeholder, destination_host
-                ),
-            });
+        check_destination(&binding.allowed_destinations, placeholder, destination_host)?;
+        // The value that phase 1 put in the URL also goes only to the websites of its own row.
+        if let Some(at) = plan.url_substituted.iter().position(|sent| *sent == idx) {
+            let of_row = plan.url_destinations.get(at).map_or(&[][..], Vec::as_slice);
+            check_destination(of_row, placeholder, destination_host)?;
         }
 
         let site = binding
@@ -365,7 +479,12 @@ pub fn phase2_inject_secrets(
                 ),
             })?;
 
-        let secret = provider.get_secret(&binding.secret_ref)?;
+        // The bindings are as old as the session, but the row is the one in use now: a value goes
+        // only to the websites of its own row (KT-R118).
+        let (secret, _) = provider.read_secret(&binding.secret_ref, &|row| {
+            check_type_unchanged(row, None, placeholder)?;
+            check_destination(&row.allowed_destinations, placeholder, destination_host)
+        })?;
         let secret_val = secret.expose_secret();
 
         match vam_spec::v1::InjectionSiteType::try_from(site.r#type).map_err(|_| {
@@ -458,34 +577,113 @@ pub fn inject_secrets(
 /// Scrubs a secret out of response bodies and headers to prevent leakages back to the guest:
 /// the raw value, its encoded forms (base64, hex, percent, JSON-escaped), the value split
 /// across whitespace and any run of 12 or more of its bytes (see
-/// `vam_security::secret_forms`). Each run becomes the binding's placeholder.
+/// `vam_security::secret_forms`), and for a user name and password their whole encoded pair. Each
+/// run becomes the binding's placeholder.
 pub fn scrub_response(
     response: &mut EgressResponse,
     bindings: &[SecretBinding],
     provider: &dyn SecretProvider,
 ) {
     for binding in bindings {
-        if let Ok(secret) = provider.get_secret(&binding.secret_ref) {
+        if let Ok((secret, row)) = provider.read_secret(&binding.secret_ref, &|_| Ok(())) {
             let secret_val = secret.expose_secret();
             if secret_val.is_empty() {
                 continue;
             }
-            let redactor = vam_security::secret_forms::SecretRedactor::with_replacement(
-                &[secret_val.as_bytes()],
-                &binding.placeholder,
-            );
-
-            // Scrub headers
-            for val in response.headers.values_mut() {
-                if let std::borrow::Cow::Owned(scrubbed) = redactor.redact_str(val) {
-                    *val = scrubbed;
+            let redactor = match &row.auth {
+                Some(SecretAuth::Basic { username }) => {
+                    SecretRedactor::for_basic(username, secret_val, &binding.placeholder)
                 }
-            }
+                auth => {
+                    let texts = SecretAuth::hidden_texts(auth.as_ref(), secret_val);
+                    SecretRedactor::with_replacement(&texts, &binding.placeholder)
+                }
+            };
+            redact_answer(response, &redactor);
+        }
+    }
+}
 
-            // Scrub body, as bytes: a binary body keeps every byte outside the runs.
-            if let std::borrow::Cow::Owned(scrubbed) = redactor.redact_bytes(&response.body) {
-                response.body = scrubbed;
-            }
+/// Takes what `redactor` finds out of an answer. In the body of a 206 answer, which is a part of
+/// something, stars of the same length cover it, so that every position stays right.
+pub fn redact_answer(response: &mut EgressResponse, redactor: &SecretRedactor) {
+    for val in response.headers.values_mut() {
+        if let std::borrow::Cow::Owned(scrubbed) = redactor.redact_str(val) {
+            *val = scrubbed;
+        }
+    }
+    // As bytes: a binary body keeps every byte outside the runs.
+    if response.status_code == 206 {
+        redactor.cover_bytes(&mut response.body);
+    } else if let std::borrow::Cow::Owned(scrubbed) = redactor.redact_bytes(&response.body) {
+        response.body = scrubbed;
+    }
+}
+
+/// The tokens a session sent, so that an answer can be cleaned of them and of the secrets they were
+/// made with, also after a token ended or its secret was changed or deleted (KT-R223). Copies share
+/// one memory: every way a request leaves the session has one.
+#[derive(Clone, Default)]
+pub struct SentTokens(Arc<Mutex<HashMap<String, VecDeque<SecretToken>>>>);
+
+/// How many tokens of one secret are kept.
+const TOKENS_KEPT: usize = 4;
+
+impl std::fmt::Debug for SentTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SentTokens").finish_non_exhaustive()
+    }
+}
+
+impl SentTokens {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, VecDeque<SecretToken>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Call it before the request with the token leaves.
+    pub fn remember(&self, secret_ref: &str, token: &SecretToken) {
+        let mut all = self.lock();
+        let sent = all.entry(secret_ref.to_string()).or_default();
+        sent.retain(|earlier| earlier.id != token.id);
+        sent.push_back(token.clone());
+        if sent.len() > TOKENS_KEPT {
+            sent.pop_front();
+        }
+    }
+
+    /// For each secret, what removes its tokens and the secrets behind them from a text.
+    /// `replacement` gets the secret's name.
+    pub fn redactors(&self, replacement: impl Fn(&str) -> String) -> Vec<SecretRedactor> {
+        let all = self.lock();
+        let of_secret = |(secret_ref, sent): (&String, &VecDeque<SecretToken>)| {
+            let mut texts = sent
+                .iter()
+                .flat_map(|token| std::iter::once(&token.value).chain(&token.made_with))
+                .map(|text| text.expose_secret().as_bytes())
+                .collect::<Vec<_>>();
+            texts.sort_unstable();
+            texts.dedup();
+            SecretRedactor::with_replacement(&texts, &replacement(secret_ref))
+        };
+        all.iter().map(of_secret).collect()
+    }
+
+    /// `text` with `***` in place of each remembered token and secret.
+    pub fn redact_str(&self, mut text: String) -> String {
+        for redactor in self.redactors(|_| "***".to_string()) {
+            text = redactor.redact_str(&text).into_owned();
+        }
+        text
+    }
+
+    /// Puts the stand-in in place of each remembered token and secret in an answer.
+    pub(crate) fn scrub(&self, response: &mut EgressResponse, bindings: &[SecretBinding]) {
+        let stand_in = |secret_ref: &str| {
+            let of_secret = bindings.iter().find(|b| b.secret_ref == secret_ref);
+            of_secret.map_or("***".to_string(), |b| b.placeholder.clone())
+        };
+        for redactor in self.redactors(stand_in) {
+            redact_answer(response, &redactor);
         }
     }
 }

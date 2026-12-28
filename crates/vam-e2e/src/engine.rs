@@ -3386,6 +3386,7 @@ impl Engine {
             Step::DamageAppData(d) => self.damage_app_data(d),
             Step::CleanUpAfter(c) => self.clean_up_after(c),
             Step::NodeFilesLack(n) => self.node_files_lack(n),
+            Step::BrokerFilesLack(n) => self.broker_files_lack(n),
             Step::SpaceOfApp(a) => self.space_of_app(a),
             Step::CopiesKey(k) => self.copies_key(k),
             Step::CopiesSettings(c) => self.copies_settings(c),
@@ -4206,7 +4207,13 @@ impl Engine {
     /// A `secret` piece: an org secret with a random value made here and kept in memory. The
     /// value carries characters that percent and JSON encodings change.
     fn put_secret_piece(&mut self, alias: &str, name: &str, wp: &WorldPiece) -> Result<(), Fail> {
-        let value = format!("tok-{}/+=&\"z", secret_hex(12));
+        let kind_of_key = wp.auth.as_ref().and_then(|auth| auth["type"].as_str());
+        let value = if kind_of_key == Some("google_service_account") {
+            crate::token_service::new_key_file()
+                .map_err(|e| Fail::new(Class::Harness, "a new Google key file", e))?
+        } else {
+            format!("tok-{}/+=&\"z", secret_hex(12))
+        };
         // Two spellings of an egress secret: `egress: {bindingId, allowedDestinations}` (the
         // binding id is used as written) or `secretKind: egress` with `bindingSuffix` and
         // `allowedDestinations` (the binding id is the run-unique name plus the suffix).
@@ -4237,6 +4244,18 @@ impl Engine {
                 )
             }
         };
+        if let Some(username) = wp.auth.as_ref().and_then(|auth| auth["username"].as_str()) {
+            use base64::Engine as _;
+            let pair = format!("{username}:{value}");
+            let pair = base64::engine::general_purpose::STANDARD.encode(pair);
+            let companion = format!("{alias}#pair");
+            self.ctx.secrets.insert(companion, Secret(pair));
+        }
+        self.tell_key_service(alias, &value);
+        if wp.deferred {
+            self.ctx.secrets.insert(alias.to_string(), Secret(value));
+            return Ok(());
+        }
         let scope = match wp.scope.as_deref() {
             None | Some("org") => 1,
             Some("user") => 2,
@@ -4260,6 +4279,7 @@ impl Engine {
                     "kind": kind,
                     "scope": scope,
                     "allowedDestinations": destinations,
+                    "auth": wp.auth,
                 }),
             )
             .map_err(conn)?;

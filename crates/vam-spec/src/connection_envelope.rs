@@ -11,8 +11,10 @@
 //! Path rules (open question 3): one percent-decode per segment, dot segments and `//` refused,
 //! query and fragment ignored, case-sensitive, host exact (no port other than 443, no
 //! subdomain, no trailing dot), https only, no userinfo. Both kinds of path go through the same
-//! [`normalize_path`]; an exact path also refuses a trailing slash on the request.
+//! [`normalize_path`]; an exact path also refuses a trailing slash on the request. An exact path
+//! may leave whole segments open (`{id}`, [`exact_admits`]).
 
+use crate::skill_egress::{slot_takes, valid_exact_path, SLOT};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -25,7 +27,7 @@ pub struct Shape {
     pub methods: Vec<String>,
     pub path_prefixes: Vec<String>,
     /// Exact paths: the request path must equal one of these (no trailing slash, nothing
-    /// beneath). Rows stored before this field existed read as empty.
+    /// beneath), where an open slot `{id}` stands for one segment. Rows stored before this field existed read as empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
 }
@@ -39,9 +41,62 @@ pub struct BindingSpec {
     pub name: String,
     pub placeholder: String,
     pub hosts: Vec<String>,
-    /// `Some` for an `inject: header` binding: the one header that carries the credential. `None`
-    /// for a bearer binding, whose one placeholder site is `Authorization`.
-    pub header: Option<HeaderInject>,
+    pub place: KeyPlace,
+}
+
+/// The one place of a request where a binding's placeholder may stand. Read from the connector
+/// file ([`KeyPlace::of`]), never from a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyPlace {
+    /// `Authorization`: the placeholder alone, or after `Bearer`.
+    Bearer,
+    /// The header that the binding names.
+    Header(HeaderInject),
+    /// `Authorization`: the placeholder alone, or after `Basic`.
+    Basic,
+    /// `Authorization`: the placeholder alone. The node signs the request.
+    Signature,
+}
+
+impl KeyPlace {
+    pub fn of(provider: &crate::connector::Provider, b: &crate::connector::Binding) -> Self {
+        use crate::connector::Provider;
+        match provider {
+            Provider::Oauth2(_) | Provider::ApiKey(_) => {
+                HeaderInject::of(b).map_or(Self::Bearer, Self::Header)
+            }
+            Provider::Basic(_) => Self::Basic,
+            Provider::ClientCredentials(_) | Provider::GoogleServiceAccount(_) => Self::Bearer,
+            Provider::Aws(_) => Self::Signature,
+        }
+    }
+
+    /// The header that carries the placeholder.
+    pub fn header_name(&self) -> &str {
+        match self {
+            Self::Header(h) => &h.name,
+            _ => "Authorization",
+        }
+    }
+
+    /// Whether `value` is the placeholder, alone or after what stands before it in this place.
+    fn accepts(&self, value: &str, placeholder: &str) -> bool {
+        let value = value.trim();
+        if value == placeholder {
+            return true;
+        }
+        let after_word = |word: &str| {
+            value.split_once(' ').is_some_and(|(first, rest)| {
+                first.eq_ignore_ascii_case(word) && rest.trim() == placeholder
+            })
+        };
+        match self {
+            Self::Bearer => after_word("Bearer"),
+            Self::Basic => after_word("Basic"),
+            Self::Header(h) => value == format!("{}{placeholder}", h.prefix),
+            Self::Signature => false,
+        }
+    }
 }
 
 /// Where an `inject: header` binding puts its credential. Read from the connector file's binding
@@ -77,6 +132,8 @@ pub struct ActiveCall {
     /// The lifecycle generation of the lease the call was authorized under (the effect journal
     /// records the generation a write left from).
     pub generation: u64,
+    /// The run the call belongs to, when the host knows it.
+    pub run_id: Option<String>,
     deadline: Instant,
 }
 
@@ -94,8 +151,15 @@ impl ActiveCall {
             requires_connector,
             shapes,
             generation: 0,
+            run_id: None,
             deadline: Instant::now() + ttl,
         }
+    }
+
+    /// Records the run the call belongs to.
+    pub fn with_run(mut self, run_id: Option<String>) -> Self {
+        self.run_id = run_id;
+        self
     }
 
     /// Records the lease generation the call was authorized under.
@@ -141,6 +205,8 @@ pub struct ConnectionRequest<'a> {
     pub method: &'a str,
     pub url: &'a str,
     pub headers: &'a HashMap<String, String>,
+    /// The header lines beyond the first of their name, which the map has no room for.
+    pub repeated: &'a [(String, String)],
     pub body: &'a [u8],
 }
 
@@ -156,6 +222,10 @@ pub struct ConnectionGrant {
     pub method: String,
     /// The lease generation of the active call.
     pub generation: u64,
+    /// The run of the active call.
+    pub run_id: Option<String>,
+    /// The header that carries the placeholder, and then the credential. It leaves once.
+    pub header: String,
 }
 
 /// A request method that cannot change anything at the far end. Every other method is a write
@@ -210,7 +280,7 @@ impl Envelope {
             .find(|b| b.connector == connector && b.name == name)
     }
 
-    /// See the module docs. Order: placeholder site, target form, window, tool declaration,
+    /// See the module docs. Order: method override, placeholder site, target form, window, tool declaration,
     /// binding and connector, host, method, path.
     pub fn screen(
         &self,
@@ -230,20 +300,19 @@ impl Envelope {
         let window = self.window.current();
         let tool = window.as_ref().map(|c| c.tool.as_str());
 
-        match &spec.header {
-            None if !placeholder_only_in_authorization(req, &spec.placeholder) => {
-                return Err(self.refuse_form(
-                    tool,
-                    "the placeholder is only valid as the Authorization value",
-                ));
-            }
-            Some(h) if !placeholder_only_in_header(req, &spec.placeholder, h) => {
-                return Err(self.refuse_form(
-                    tool,
-                    &format!("the placeholder is only valid as the `{}` value", h.name),
-                ));
-            }
-            _ => {}
+        if overrides_method(req) {
+            return Err(self.refuse_form(tool, "a header that changes the method"));
+        }
+
+        if !placeholder_in_place(req, &spec.placeholder, &spec.place) {
+            let name = match &spec.place {
+                KeyPlace::Header(h) => format!("`{}`", h.name),
+                _ => "Authorization".into(),
+            };
+            return Err(self.refuse_form(
+                tool,
+                &format!("the placeholder is only valid as the {name} value"),
+            ));
         }
         let target = match Target::parse(req.url) {
             Ok(t) => t,
@@ -300,6 +369,8 @@ impl Envelope {
             host: target.host,
             method,
             generation: call.generation,
+            run_id: call.run_id,
+            header: spec.place.header_name().to_string(),
         }))
     }
 
@@ -378,41 +449,25 @@ fn carries(req: &ConnectionRequest<'_>, placeholder: &str) -> bool {
     req.url.contains(placeholder)
         || req.headers.values().any(|v| v.contains(placeholder))
         || req.headers.keys().any(|k| k.contains(placeholder))
+        || repeats(req, placeholder)
         || contains_bytes(req.body, placeholder.as_bytes())
+}
+
+/// The placeholder is in a header line beyond the first of its name.
+fn repeats(req: &ConnectionRequest<'_>, placeholder: &str) -> bool {
+    req.repeated
+        .iter()
+        .any(|(name, value)| name.contains(placeholder) || value.contains(placeholder))
 }
 
 fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
 }
 
-/// The placeholder is in no URL, no body, no header name, and no header but `Authorization`;
-/// and every `Authorization` header (any letter case) is exactly the placeholder, bare or as a
-/// `Bearer` credential.
-fn placeholder_only_in_authorization(req: &ConnectionRequest<'_>, placeholder: &str) -> bool {
-    if req.url.contains(placeholder)
-        || contains_bytes(req.body, placeholder.as_bytes())
-        || req.headers.keys().any(|k| k.contains(placeholder))
-    {
-        return false;
-    }
-    let mut seen = false;
-    for (name, value) in req.headers {
-        if name.eq_ignore_ascii_case("authorization") {
-            if !authorization_is(value, placeholder) {
-                return false;
-            }
-            seen = true;
-        } else if value.contains(placeholder) {
-            return false;
-        }
-    }
-    seen
-}
-
 /// Puts `<prefix><value>` in the one header `name`, after removing every letter case of that name
 /// from `headers`, and touches no other header. Refused, with nothing changed, when `name` is not an
-/// RFC 9110 header name or is one an injected key must never land in (`Host`, `Authorization`,
-/// `Cookie`, `Proxy-*`, the framing headers), or when `prefix` or `value` holds a control character.
+/// RFC 9110 header name or is one an injected key must never land in (`Host`, `Cookie`,
+/// `Proxy-*`, the framing headers), or when `prefix` or `value` holds a control character.
 /// The gate (`vam_network::connection::set_header`) and `vam connector test` both inject through this.
 pub fn inject_header(
     headers: &mut HashMap<String, String>,
@@ -434,27 +489,25 @@ pub fn inject_header(
     Ok(())
 }
 
-/// The placeholder of a header binding is in no URL, no body, no header name, and no header but
-/// the one the binding names; and every header of that name (any letter case) is exactly the
-/// placeholder, bare or after the binding's prefix. `Authorization` is not that header, so a
-/// placeholder there is refused like one in any other header.
-fn placeholder_only_in_header(
-    req: &ConnectionRequest<'_>,
-    placeholder: &str,
-    header: &HeaderInject,
-) -> bool {
+/// The placeholder is in no URL, no body, no header name, no repeated line and no header but the
+/// one of its place; that header has one line; and every header of that name in the map (any letter
+/// case) is exactly the placeholder, alone or after what stands before it there.
+fn placeholder_in_place(req: &ConnectionRequest<'_>, placeholder: &str, place: &KeyPlace) -> bool {
     if req.url.contains(placeholder)
         || contains_bytes(req.body, placeholder.as_bytes())
         || req.headers.keys().any(|k| k.contains(placeholder))
+        || repeats(req, placeholder)
+        || req
+            .repeated
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(place.header_name()))
     {
         return false;
     }
-    let prefixed = format!("{}{placeholder}", header.prefix);
     let mut seen = false;
     for (name, value) in req.headers {
-        if name.eq_ignore_ascii_case(&header.name) {
-            let v = value.trim();
-            if v != placeholder && v != prefixed {
+        if name.eq_ignore_ascii_case(place.header_name()) {
+            if !place.accepts(value, placeholder) {
                 return false;
             }
             seen = true;
@@ -465,15 +518,20 @@ fn placeholder_only_in_header(
     seen
 }
 
-fn authorization_is(value: &str, placeholder: &str) -> bool {
-    let v = value.trim();
-    if v == placeholder {
-        return true;
-    }
-    match v.split_once(' ') {
-        Some((scheme, rest)) => scheme.eq_ignore_ascii_case("bearer") && rest.trim() == placeholder,
-        None => false,
-    }
+/// Headers that ask the far end to act on another method than the one that was checked.
+const METHOD_OVERRIDES: [&str; 3] = [
+    "x-http-method-override",
+    "x-http-method",
+    "x-method-override",
+];
+
+fn overrides_method(req: &ConnectionRequest<'_>) -> bool {
+    let repeated = req.repeated.iter().map(|(name, _)| name);
+    req.headers.keys().chain(repeated).any(|name| {
+        METHOD_OVERRIDES
+            .iter()
+            .any(|o| name.trim().eq_ignore_ascii_case(o))
+    })
 }
 
 /// The parts of a request URL the envelope trusts, read from the raw string (the `url` crate
@@ -597,7 +655,14 @@ pub fn prefix_admits(prefix: &str, segments: &[String]) -> bool {
 /// `segments` are the once-decoded segments from [`normalize_path`], so the dot-segment,
 /// encoded-slash and double-encoding refusals have already applied. A declared path that is not in
 /// the form publish accepts (root, trailing slash, empty or dot segment) admits nothing.
+///
+/// A declared `{id}` segment takes any one segment that [`slot_takes`]; every other segment must
+/// be equal, and so must the number of segments. A declared path with a brace is held to the whole
+/// publish rule first, so a stored path whose slots break it admits nothing.
 pub fn exact_admits(exact: &str, raw_path: &str, segments: &[String]) -> bool {
+    if exact.contains(['{', '}']) && !valid_exact_path(exact) {
+        return false;
+    }
     if !exact.starts_with('/') || exact.len() < 2 || exact.ends_with('/') || raw_path.ends_with('/')
     {
         return false;
@@ -606,7 +671,14 @@ pub fn exact_admits(exact: &str, raw_path: &str, segments: &[String]) -> bool {
     if want.iter().any(|s| s.is_empty() || *s == "." || *s == "..") {
         return false;
     }
-    want.len() == segments.len() && want.iter().zip(segments).all(|(a, b)| *a == b.as_str())
+    want.len() == segments.len()
+        && want.iter().zip(segments).all(|(a, b)| {
+            if *a == SLOT {
+                slot_takes(b)
+            } else {
+                *a == b.as_str()
+            }
+        })
 }
 
 #[cfg(test)]
@@ -646,7 +718,7 @@ mod tests {
                 name: "graph".into(),
                 placeholder: PH.into(),
                 hosts: vec!["graph.microsoft.com".into()],
-                header: None,
+                place: KeyPlace::Bearer,
             }],
             window,
         )
@@ -676,6 +748,7 @@ mod tests {
         e.screen(&ConnectionRequest {
             method,
             url,
+            repeated: &[],
             headers: h,
             body,
         })
@@ -692,6 +765,45 @@ mod tests {
         assert!(r.text.len() <= 200, "{}", r.text.len());
         assert!(!r.text.contains(PH));
         r
+    }
+
+    #[test]
+    fn a_method_override_is_refused() {
+        let e = envelope(Some(read_call()));
+        let url = "https://graph.microsoft.com/v1.0/me/messages";
+        for name in [
+            "X-HTTP-Method-Override",
+            "x-http-method-override",
+            "X-HTTP-METHOD-OVERRIDE",
+            "X-HTTP-Method",
+            "x-http-method",
+            "X-Method-Override",
+            "x-method-override",
+        ] {
+            // The same method as the request's own is refused too.
+            for value in ["DELETE", "GET", ""] {
+                let mut h = headers(PH);
+                h.insert(name.into(), value.into());
+                let r = refused(screen(&e, "GET", url, &h, b""));
+                assert!(r.text.contains("changes the method"), "{name}: {}", r.text);
+                assert_eq!(r.rule, "tool:m365_probe_search egress");
+                // Without a placeholder it is not a connection request.
+                h.remove("Authorization");
+                assert_eq!(screen(&e, "GET", url, &h, b""), Ok(None), "{name}");
+            }
+            let repeated = [(name.to_string(), "DELETE".to_string())];
+            refused(e.screen(&ConnectionRequest {
+                method: "GET",
+                url,
+                repeated: &repeated,
+                headers: &headers(PH),
+                body: b"",
+            }));
+        }
+        // A name that only looks like one is a plain header.
+        let mut h = headers(PH);
+        h.insert("X-HTTP-Method-Overrides".into(), "DELETE".into());
+        assert!(screen(&e, "GET", url, &h, b"").unwrap().is_some());
     }
 
     #[test]
@@ -732,6 +844,7 @@ mod tests {
             may_carry_placeholder(&ConnectionRequest {
                 method: "GET",
                 url,
+                repeated: &[],
                 headers: h,
                 body,
             })
@@ -996,6 +1109,188 @@ mod tests {
         assert!(!exact_admits("a/b", "/a/b", &segs("/a/b")));
     }
 
+    const SLOTTED: [&str; 3] = [
+        "/v1.0/chats/{id}/messages",
+        "/v1.0/teams/{id}/channels/{id}/messages",
+        "/v1.0/teams/{id}/channels/{id}/messages/{id}/replies",
+    ];
+
+    /// Whether a tool that declared `paths` may POST to `request` (path and query).
+    fn admits(paths: &[&str], request: &str) -> bool {
+        let mut shape = exact_shape(&["POST"], "/");
+        shape.paths = paths.iter().map(|p| p.to_string()).collect();
+        let e = envelope(Some(ActiveCall::new(
+            "c9",
+            "t",
+            Some(URN.into()),
+            vec![shape],
+            Duration::from_secs(60),
+        )));
+        let url = format!("https://graph.microsoft.com{request}");
+        match screen(&e, "POST", &url, &headers(PH), b"") {
+            Ok(grant) => {
+                assert!(grant.is_some(), "{request}");
+                // What is sent upstream is what was judged.
+                let sent = url::Url::parse(&url).unwrap();
+                assert!(request.starts_with(sent.path()), "{request}: {sent}");
+                true
+            }
+            Err(refusal) => {
+                assert!(refusal.text.contains("declared shape"), "{}", refusal.text);
+                false
+            }
+        }
+    }
+
+    /// The address `declared` with `ids` in its slots, in order.
+    fn filled(declared: &str, ids: &[&str]) -> String {
+        let mut ids = ids.iter();
+        let parts: Vec<&str> = declared
+            .split('/')
+            .map(|p| if p == SLOT { ids.next().unwrap() } else { p })
+            .collect();
+        parts.join("/")
+    }
+
+    /// TM-R11: every row of the spec's table, for each slot.
+    #[test]
+    fn a_slot_takes_exactly_one_part() {
+        const REAL: &str = "19:abc@thread.v2";
+        let longest = "a".repeat(512);
+        let longest_encoded = "%61".repeat(512);
+        let good = [
+            REAL,
+            "19%3Aabc%40thread.v2",
+            "a",
+            "7",
+            "AbZ09-_.~:@=",
+            "a%2eb",
+            longest.as_str(),
+            longest_encoded.as_str(),
+        ];
+        let too_long = "a".repeat(513);
+        let bad = [
+            "",
+            "a%2Fb",
+            "a%2fmembers",
+            "a%5Cb",
+            "a\\b",
+            "a%252Fb",
+            "a%2541",
+            "a%3Fb",
+            "a%23b",
+            "a%00",
+            "a$b",
+            "a%24b",
+            ".",
+            "..",
+            "%2e",
+            "%2E%2e",
+            ".%2e",
+            ".a",
+            "-a",
+            ":a",
+            "%3Aabc",
+            "=",
+            "a%20b",
+            "a b",
+            "a+b",
+            "a;b",
+            "a,b",
+            "a'b",
+            "a(1)",
+            "a*",
+            "a!",
+            "a&b",
+            "a|b",
+            "a{b",
+            "%7Bid%7D",
+            "{id}",
+            "caf%C3%A9",
+            "a%ff",
+            "a%4",
+            too_long.as_str(),
+        ];
+        for declared in SLOTTED {
+            let slots = declared.split('/').filter(|p| *p == SLOT).count();
+            for slot in 0..slots {
+                let with = |part: &str| {
+                    let mut ids = vec![REAL; slots];
+                    ids[slot] = part;
+                    filled(declared, &ids)
+                };
+                for part in good {
+                    assert!(admits(&[declared], &with(part)), "{declared} {slot} {part}");
+                }
+                for part in bad {
+                    assert!(
+                        !admits(&[declared], &with(part)),
+                        "{declared} {slot} {part:?}"
+                    );
+                }
+            }
+
+            let whole = filled(declared, &vec![REAL; slots]);
+            assert!(admits(&[declared], &format!("{whole}?$top=5")), "{whole}");
+            assert!(admits(&[declared], &format!("{whole}#x")), "{whole}");
+            // Nothing beside it: one part more, one fewer, another fixed part, a trailing slash.
+            let (above, last) = whole.rsplit_once('/').unwrap();
+            for other in [
+                format!("{whole}/"),
+                format!("{whole}/1"),
+                above.to_string(),
+                format!("{above}/members"),
+                format!("{above}/{REAL}/{last}"),
+                format!("{above}//{last}"),
+                format!("/{whole}"),
+                whole.replace("/v1.0/", "/beta/"),
+                whole.replace("/messages", "/Messages"),
+            ] {
+                assert!(!admits(&[declared], &other), "{declared} {other}");
+            }
+        }
+        for other in [
+            "/v1.0/chats/19:abc/members",
+            "/v1.0/chats/a/b/messages",
+            "/v1.0/chats/19:abc/messages/1",
+            "/v1.0/chats/messages",
+            "/v1.0/chats//messages",
+            "/v1.0/chats/19:abc/messages/",
+        ] {
+            assert!(!admits(&SLOTTED, other), "{other}");
+        }
+    }
+
+    /// TM-R12: whatever a stored row holds.
+    #[test]
+    fn a_bad_stored_slot_admits_nothing() {
+        for (stored, request) in [
+            ("/{id}/messages", "/me/messages"),
+            ("/v1.0/me/{id}", "/v1.0/me/sendMail"),
+            ("/v1.0/me/{id}", "/v1.0/me/%7Bid%7D"),
+            ("/a/{id}/{id}/{id}/{id}/b", "/a/1/2/3/4/b"),
+            (
+                "/v1.0/chats/a{id}/messages",
+                "/v1.0/chats/a%7Bid%7D/messages",
+            ),
+            (
+                "/v1.0/chats/{chat}/messages",
+                "/v1.0/chats/%7Bchat%7D/messages",
+            ),
+            ("/v1.0/chats/{id}/{x}", "/v1.0/chats/1/%7Bx%7D"),
+            ("/v1.0/chats/{id}/messages?x", "/v1.0/chats/1/messages"),
+        ] {
+            let segments = normalize_path(request).unwrap();
+            assert!(!exact_admits(stored, request, &segments), "{stored}");
+            assert!(!admits(&[stored], request), "{stored} {request}");
+        }
+        // A bad entry takes nothing from the good one beside it.
+        assert!(admits(
+            &["/v1.0/me/{id}", SLOTTED[0]],
+            "/v1.0/chats/1/messages"
+        ));
+    }
+
     #[test]
     fn no_window_undeclared_tool_and_other_skill_are_refused() {
         let url = "https://graph.microsoft.com/v1.0/me/messages";
@@ -1149,7 +1444,7 @@ mod tests {
         }
     }
 
-    fn key_envelope(header: Option<HeaderInject>) -> Envelope {
+    fn key_envelope(place: KeyPlace) -> Envelope {
         let window = Arc::new(CallWindow::new());
         window.open(ActiveCall::new(
             "c1",
@@ -1164,14 +1459,14 @@ mod tests {
                 name: "api".into(),
                 placeholder: KPH.into(),
                 hosts: vec!["api.notesdesk.example".into()],
-                header,
+                place,
             }],
             window,
         )
     }
 
-    fn named(name: &str, prefix: &str) -> Option<HeaderInject> {
-        Some(HeaderInject {
+    fn named(name: &str, prefix: &str) -> KeyPlace {
+        KeyPlace::Header(HeaderInject {
             name: name.into(),
             prefix: prefix.into(),
         })
@@ -1281,7 +1576,7 @@ mod tests {
 
     #[test]
     fn a_bearer_binding_is_unchanged_and_never_takes_a_named_header() {
-        let e = key_envelope(None);
+        let e = key_envelope(KeyPlace::Bearer);
         let bearer = pairs(&[("Authorization", &format!("Bearer {KPH}"))]);
         assert!(screen(&e, "GET", KURL, &bearer, b"").unwrap().is_some());
         // The same words as ever.
@@ -1334,23 +1629,100 @@ mod tests {
             }
             serde_json::from_value::<crate::connector::Binding>(v).unwrap()
         };
-        assert_eq!(HeaderInject::of(&file(serde_json::json!({}))), None);
+        let place = |b: &crate::connector::Binding| {
+            let provider = serde_json::json!({ "kind": "api_key", "fields": [] });
+            KeyPlace::of(&serde_json::from_value(provider).unwrap(), b)
+        };
+        assert_eq!(place(&file(serde_json::json!({}))), KeyPlace::Bearer);
         assert_eq!(
-            HeaderInject::of(&file(
+            place(&file(
                 serde_json::json!({ "inject": "header", "headerName": "X-Api-Key" })
             )),
             named("X-Api-Key", "")
         );
         assert_eq!(
-            HeaderInject::of(&file(serde_json::json!({
+            place(&file(serde_json::json!({
                 "inject": "header", "headerName": "X-Token", "prefix": "Token "
             }))),
             named("X-Token", "Token ")
         );
         // A header name on a bearer binding is ignored here (the file validator refuses it).
         assert_eq!(
-            HeaderInject::of(&file(serde_json::json!({ "headerName": "X-Api-Key" }))),
-            None
+            place(&file(serde_json::json!({ "headerName": "X-Api-Key" }))),
+            KeyPlace::Bearer
         );
+    }
+
+    #[test]
+    fn the_kind_decides_the_words_before_the_placeholder() {
+        let taken = |place: KeyPlace, value: &str| {
+            let e = key_envelope(place);
+            screen(&e, "GET", KURL, &pairs(&[("Authorization", value)]), b"").is_ok()
+        };
+        for (place, word) in [
+            (KeyPlace::Bearer, "Bearer"),
+            (KeyPlace::Basic, "Basic"),
+            (KeyPlace::Signature, ""),
+        ] {
+            assert!(taken(place.clone(), KPH), "{place:?} alone");
+            for other in ["Bearer", "Basic", "AWS4-HMAC-SHA256"] {
+                let line = format!("{other} {KPH}");
+                assert_eq!(taken(place.clone(), &line), other == word, "{line}");
+            }
+        }
+    }
+
+    /// KT-R408: the service's own word in `Authorization`.
+    #[test]
+    fn a_key_in_authorization_with_its_own_word() {
+        for (prefix, taken) in [
+            ("Token ", vec![KPH.to_string(), format!("Token {KPH}")]),
+            ("", vec![KPH.to_string()]),
+        ] {
+            crate::connector::check_header_name("Authorization").unwrap();
+            let e = key_envelope(named("Authorization", prefix));
+            for line in taken {
+                let h = pairs(&[("authorization", &line)]);
+                assert!(screen(&e, "GET", KURL, &h, b"").unwrap().is_some());
+            }
+            for h in [
+                pairs(&[("Authorization", &format!("Bearer {KPH}"))]),
+                pairs(&[("X-Api-Key", KPH)]),
+                pairs(&[("Authorization", KPH), ("X-Api-Key", KPH)]),
+            ] {
+                refused_site(&e, KURL, &h, b"", "only valid as the `Authorization` value");
+            }
+            let mut headers = pairs(&[("authorization", KPH), ("X-Keep", "1")]);
+            inject_header(&mut headers, "Authorization", prefix, "KEY").unwrap();
+            assert_eq!(headers["Authorization"], format!("{prefix}KEY"));
+            assert_eq!(headers.len(), 2);
+        }
+        let mut headers = HashMap::new();
+        assert!(inject_header(&mut headers, "Cookie", "", "KEY").is_err());
+    }
+
+    #[test]
+    fn a_placeholder_in_a_repeated_header_line_is_refused() {
+        for place in [KeyPlace::Bearer, KeyPlace::Basic, named("X-Api-Key", "")] {
+            let name = place.header_name().to_string();
+            let e = key_envelope(place);
+            for (headers, repeated) in [
+                (pairs(&[(&name, KPH)]), vec![(name.clone(), KPH.into())]),
+                (pairs(&[(&name, "other")]), vec![(name.clone(), KPH.into())]),
+                (
+                    pairs(&[(&name, KPH)]),
+                    vec![("x-other".to_string(), format!("a {KPH}"))],
+                ),
+            ] {
+                let request = ConnectionRequest {
+                    method: "GET",
+                    url: KURL,
+                    headers: &headers,
+                    repeated: &repeated,
+                    body: b"",
+                };
+                e.screen(&request).expect_err("must be refused");
+            }
+        }
     }
 }

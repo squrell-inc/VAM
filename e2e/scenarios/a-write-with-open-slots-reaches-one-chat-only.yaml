@@ -1,0 +1,56 @@
+id: a-write-with-open-slots-reaches-one-chat-only
+title: A write to an address with open slots reaches one chat and nothing beside it
+description: >
+  A tool may write to any one chat. Its message to a chat goes out; the same tool told to reach the
+  chat's members, or to slip a slash into the open part, is refused and Graph sees neither.
+tags: [connectors, egress]
+needs: process
+given:
+  - org-member
+  - org-administrator
+  - mock-microsoft-login
+  - mock-microsoft-graph
+  - agent-with-m365-teams-probe
+when:
+  - publish-skill: { piece: skill-m365-teams-probe }
+  - connector-node: { id: microsoft-365, enabled: true, consent: { tenant: 11111111-1111-4111-8111-111111111111 }, as: org-administrator }
+  - connector-connect: { id: microsoft-365, piece: mock-microsoft-login, tenant: 11111111-1111-4111-8111-111111111111, upn: member@e2e.example, as: org-member }
+  - chat: { text: "e2e-step:post Write to the chat", as: org-member }
+then:
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-microsoft-graph, path: "/v1.0/chats/19:abc@thread.v2/messages", method: POST, count: 1, has: [bearer=current] } }
+  - chat: { text: "e2e-step:members Add somebody to the chat", as: org-member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: declared shape } }
+  - chat: { text: "e2e-step:slash Write past the open part", as: org-member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: declared shape } }
+  - expect: { event: egress.decided, fields: { data.disposition: DENY } }
+  - expect: { mock-requests: { piece: mock-microsoft-graph, path: "*", method: POST, count: 1 } }
+  - expect: { mock-requests: { piece: mock-microsoft-graph, path: "*", count: 1 } }
+guards:
+  - vam:crates/vam-orchestrator/src/connectors.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/connection_egress.rs
+  - vam:crates/vam-spec/src/connection_envelope.rs
+  - vam:crates/vam-spec/src/skill_egress.rs
+mock:
+  - when: { step: post, toolName: teams_probe_post }
+    reply: { text: Done. }
+  - when: { step: post, toolName: load_skill }
+    reply: { toolCall: { name: teams_probe_post, args: { method: POST, path: "/v1.0/chats/19:abc@thread.v2/messages", body: { body: { content: Hello } } } } }
+  - when: { step: post, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-m365-teams-probe-a-write-with-open-slots-reaches-one-chat-only } } }
+  - when: { step: members, toolName: teams_probe_post }
+    reply: { text: Done. }
+  - when: { step: members, toolName: load_skill }
+    reply: { toolCall: { name: teams_probe_post, args: { method: POST, path: "/v1.0/chats/19:abc@thread.v2/members", body: { body: { content: Hello } } } } }
+  - when: { step: members, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-m365-teams-probe-a-write-with-open-slots-reaches-one-chat-only } } }
+  - when: { step: slash, toolName: teams_probe_post }
+    reply: { text: Done. }
+  - when: { step: slash, toolName: load_skill }
+    reply: { toolCall: { name: teams_probe_post, args: { method: POST, path: "/v1.0/chats/19:abc%2Fmembers/messages", body: { body: { content: Hello } } } } }
+  - when: { step: slash, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-m365-teams-probe-a-write-with-open-slots-reaches-one-chat-only } } }
+status: active

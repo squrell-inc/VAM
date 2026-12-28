@@ -1,0 +1,18 @@
+piece: agent-that-answers-colleagues-and-opens-threads
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Assistant that answers colleagues and opens threads
+    description: Assistant offered write_file and request_reply (each asks the person first) and open_thread
+    role: Tester
+    systemInstructions: Write files when asked. Open a thread with open_thread when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:write_file", decision: ask }
+          - { target: "builtin:request_reply", decision: ask }
+          - { target: "builtin:open_thread", decision: allow }

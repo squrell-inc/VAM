@@ -1,0 +1,56 @@
+id: a-chore-that-is-not-allowed-gets-its-reason
+title: A request for a secret that isn't allowed is refused with its reason, and makes no card
+description: >
+  The assistant asks for a secret in five wrong ways: an address with a path, the name of a model's key, a name that exists already, a name whose stand-in belongs to another secret, and a key written into the header name. Each is refused with its reason, the key is not repeated in the answer, and no card is made.
+tags: [chat, approval, members]
+needs: process
+given:
+  - { piece: org-member, as: member }
+  - typed-key-bearer
+  - assistant-that-does-chores
+when:
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:assistant-that-does-chores}}" } }
+  - chat: { text: "e2e-step:path Set up my bank", agent: assistant-that-does-chores, as: member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:model Set up my bank", agent: assistant-that-does-chores, as: member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:taken Set up my bank", agent: assistant-that-does-chores, as: member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:stand-in Set up my bank", agent: assistant-that-does-chores, as: member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:key Set up my bank", agent: assistant-that-does-chores, as: member }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 0, thread: { role: tool, contains: "Give one website, like api.bank.com." } }
+  - expect: { of: 1, thread: { role: tool, contains: "This name is kept for VAM. Choose another name." } }
+  - expect: { of: 2, thread: { role: tool, contains: "Choose another name. Changing a secret is done in Settings." } }
+  - expect: { of: 3, thread: { role: tool, contains: "Choose another name. Changing a secret is done in Settings." } }
+  - expect: { of: 4, thread: { role: tool, contains: "Never put a key here. The person types it on the card." } }
+  - expect: { of: 4, thread-records: { kind: message, role: tool, contains: "abcdefghijklmnop1234567890", absent: true } }
+  - identity-request: { as: member, credential: key, path: /v1/approvals, status: 200, lacks: propose_change }
+guards:
+  - vam:crates/vam-orchestrator/src/chores.rs
+  - vam:crates/vam-orchestrator/src/change_proposal.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+mock:
+  - when: { step: path, toolName: propose_change }
+    reply: { text: Understood. }
+  - when: { step: path, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: SET_SECRET, target: keybank/new, website: "https://api.keybank.example/v1", reason: "To read your balance" } } }
+  - when: { step: model, toolName: propose_change }
+    reply: { text: Understood. }
+  - when: { step: model, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: SET_SECRET, target: anthropic/api-key, website: api.keybank.example, reason: "To read your balance" } } }
+  - when: { step: taken, toolName: propose_change }
+    reply: { text: Understood. }
+  - when: { step: taken, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: SET_SECRET, target: keybank/bearer, website: api.keybank.example, reason: "To read your balance" } } }
+  - when: { step: stand-in, toolName: propose_change }
+    reply: { text: Understood. }
+  - when: { step: stand-in, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: SET_SECRET, target: keybank-bearer, website: api.keybank.example, reason: "To read your balance" } } }
+  - when: { step: key, toolName: propose_change }
+    reply: { text: Understood. }
+  - when: { step: key, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: SET_SECRET, target: keybank/new, website: api.keybank.example, auth: { type: header, headerName: "Bearer abcdefghijklmnop1234567890" }, reason: "To read your balance" } } }
+status: active

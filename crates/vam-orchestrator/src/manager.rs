@@ -327,6 +327,9 @@ async fn prepare_suspended_boot(
         if let Err(why) = crate::suspend::check_follow_up(row, workspace_id, agent) {
             return fall_back(why);
         }
+        if let Err(why) = crate::suspend::check_kept_skills(store, &row.run_id, session_id) {
+            return fall_back(why);
+        }
     }
     // No master key: the snapshot files cannot be read.
     let Some(config) = store.suspend_config() else {
@@ -2303,6 +2306,8 @@ async fn handle_create_session(
     let seed_label = seed_label(&store, &session_id, &workspace_id);
     let seed_dir_for_materialize = resolve_seed_dir(&seed_label);
 
+    // Which skill each folder holds: a company's key works only through some skills (KT-R427).
+    let mut staged_skills = std::collections::HashMap::new();
     let catalog_skills = {
         let session_dir = workspace_manager.layout().session_dir(&session_id);
         let overlay_root = session_dir.join("catalog-skills");
@@ -2378,6 +2383,10 @@ async fn handle_create_session(
                     &resolve_owner,
                     resolve_mode,
                 )?;
+                staged_skills =
+                    crate::skill_package_resolve::staged_skills(&agent, |urn, version| {
+                        crate::skill_package_resolve::has_package(&store, urn, version)
+                    });
                 // A skill that needs a company-address connector learns its host from a file
                 // next to its manifest (CN-6.5). It must be written here, into the staged tree
                 // `materialize` builds the guest's skills drive from, not after it. The names
@@ -2553,6 +2562,11 @@ async fn handle_create_session(
             builtins.push(crate::background::catalog_entry());
             // `use_app`: decided like any built-in, and only in the owner's own workspace.
             crate::session::gate_use_app(&mut builtins, &store_catalog, &session_id_catalog);
+            // `pin_app`: only for the person's own assistant with a rule for exactly this tool.
+            crate::session::gate_pin_app(&mut builtins, &store_catalog, &session_id_catalog);
+            // `open_thread`: only for an agent with a rule for exactly this tool, in a run the
+            // person or their schedule started, or the report of a hand-off.
+            crate::session::gate_open_thread(&mut builtins, &store_catalog, &session_id_catalog);
             // `delegate_run`: only for an agent whose policy names `builtin:delegate_run` with
             // allow or ask (owner decision 3), whatever the run's source.
             if crate::delegation::session_opted_in(&store_catalog, &session_id_catalog)
@@ -2606,6 +2620,7 @@ async fn handle_create_session(
                         side_effect: vam_spec::v1::SideEffectClass::MutableLocal as i32,
                         skill_name: String::new(),
                         approval_required: false,
+                        brings_outside_words: false,
                     });
                 }
                 if bound || offers {
@@ -2623,6 +2638,7 @@ async fn handle_create_session(
                             side_effect,
                             skill_name: String::new(),
                             approval_required: false,
+                            brings_outside_words: false,
                         });
                     }
                 }
@@ -2635,8 +2651,10 @@ async fn handle_create_session(
             // node's company address when each call's window opens (`connection_egress::record_intent`,
             // CN-6.4), so a run that waits for the member to connect, or for the admin to enter the
             // address, and then resumes in this session is judged against the address as it is then.
-            let shapes = crate::connection_egress::parse_skill_shapes(&skills_dir);
+            let found = crate::connection_egress::shapes_by_folder(&skills_dir);
+            let shapes: Vec<_> = found.iter().map(|(_, row)| row.clone()).collect();
             store_catalog.record_tool_egress(&session_id_catalog, &shapes)?;
+            store_catalog.record_tool_skills(&session_id_catalog, &found, &staged_skills)?;
             // Guest tool name -> permission target, kept for the life of the
             // session and stamped on approvals (AX-5.3b).
             crate::session_targets::assemble_session_targets(

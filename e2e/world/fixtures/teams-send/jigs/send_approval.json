@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "catalog": "vam/1",
+  "root": "root",
+  "state": { "message": "" },
+  "nodes": {
+    "root": {
+      "type": "Stack",
+      "props": { "gap": "medium" },
+      "children": ["to", "words", "channel", "row"]
+    },
+    "to": { "type": "KeyValue", "props": { "label": "To", "value": { "$data": "/toName" } } },
+    "words": { "type": "TextArea", "props": { "label": "Message", "value": { "$state": "message" } } },
+    "channel": { "type": "Text", "props": { "text": "In a channel, everybody who can open it can read this, guests too." } },
+    "row": {
+      "type": "Stack",
+      "props": { "direction": "horizontal", "gap": "small" },
+      "children": ["ok", "no"]
+    },
+    "ok": {
+      "type": "Button",
+      "props": {
+        "label": "Send",
+        "tone": "success",
+        "action": { "event": "submit", "with": ["message"], "set": { "decision": "approve" } }
+      }
+    },
+    "no": {
+      "type": "Button",
+      "props": {
+        "label": "Deny",
+        "tone": "danger",
+        "action": { "event": "submit", "with": [], "set": { "decision": "deny" } }
+      }
+    }
+  }
+}

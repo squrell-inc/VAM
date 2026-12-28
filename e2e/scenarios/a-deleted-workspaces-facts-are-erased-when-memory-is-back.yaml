@@ -1,0 +1,40 @@
+# Proves: ME-R114, ME-R115
+id: a-deleted-workspaces-facts-are-erased-when-memory-is-back
+title: The facts of a deleted workspace are erased, also when the memory service was down at that moment
+description: >
+  A run in a Space of a shared App saves a Space fact with a marker word. The memory service is stopped and the Space is deleted: the delete succeeds. The service starts again, and within two minutes none of its files holds the marker word.
+tags: [apps, workspace, chat]
+needs: process
+given:
+  - org-publisher
+  - agent-that-remembers
+  - memory-broker-shared-app-memory
+  - shared-app-that-remembers
+when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-that-remembers}}/surface", status: 200, body: { memory: read_write } }
+  - identity-request: { as: shared-app-that-remembers, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-that-remembers}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:save Please remember where invoices go", app: shared-app-that-remembers, space: "{{sp}}", wait: true }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - broker-files-lack: { broker: vam.memory, text: Ibismarkerdesk, present: true }
+  - stop-broker: { broker: vam.memory }
+  - identity-request: { as: shared-app-that-remembers, credential: app-key, method: delete, path: "/v1/apps/{{app:shared-app-that-remembers}}/spaces/{{sp}}", status: 200, fields: { deleted: true } }
+  - broker-files-lack: { broker: vam.memory, text: Ibismarkerdesk, present: true }
+  - start-broker: { broker: vam.memory }
+then:
+  - broker-files-lack: { broker: vam.memory, text: Ibismarkerdesk, within: 120s }
+guards:
+  - vam:brokers/vam-memory/src/broker.rs
+  - vam:brokers/vam-memory/src/store.rs
+  - vam:crates/vam-orchestrator/src/app_retention.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Invoices go to Ibismarkerdesk", category: preference, scope: space }
+  - when: { step: save, lastRole: tool, contains: "Remembered f_" }
+    reply: { text: Saved. }
+  - when: { step: save }
+    reply: { text: Not saved. }
+status: active

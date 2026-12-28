@@ -1,0 +1,7 @@
+piece: typed-key-bearer
+kind: secret
+# Sent as `Authorization: Bearer <value>`.
+egress:
+  bindingId: keybank/bearer
+  allowedDestinations: [api.keybank.example]
+auth: { type: bearer }

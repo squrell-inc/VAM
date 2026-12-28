@@ -498,9 +498,21 @@ impl Embedder for MockEmbedder {
 
 // ---- saving a text's vector --------------------------------------------------------------
 
-/// MEB-R8 and MEB-R9: after a text was saved (committed exactly as before), embed it together with
-/// up to [`PENDING_BATCH`] pending texts of the same scope key in one request and store the
-/// vectors. A failure of any step changes nothing that was saved and leaves the text pending.
+/// MEB-R9: one request for `text` and up to [`PENDING_BATCH`] pending texts of the same scope key.
+/// The pending ones are stored; the vector of `text` is returned. `None` when any step failed: the
+/// log says why in a word, and nothing that was saved changes.
+pub fn embed_new(
+    store: &Store,
+    tenant: &str,
+    scope: &Scope,
+    embedding: &Embedding<'_>,
+    text: &str,
+) -> Option<Vec<f32>> {
+    embed_text(store, tenant, scope, embedding, None, text)
+}
+
+/// MEB-R8: [`embed_new`] for a text that was saved (committed exactly as before) as `fact_id`, and
+/// store its vector too. After a failure the text stays pending.
 pub fn embed_saved(
     store: &Store,
     tenant: &str,
@@ -509,39 +521,61 @@ pub fn embed_saved(
     fact_id: &str,
     text: &str,
 ) {
+    if let Some(vector) = embed_text(store, tenant, scope, embedding, Some(fact_id), text) {
+        store_saved(store, tenant, scope, embedding, fact_id, text, vector);
+    }
+}
+
+/// Store the vector of a text that was embedded before it was saved.
+pub fn store_saved(
+    store: &Store,
+    tenant: &str,
+    scope: &Scope,
+    embedding: &Embedding<'_>,
+    fact_id: &str,
+    text: &str,
+    vector: Vec<f32>,
+) {
+    let (ids, texts) = ([fact_id.to_string()], [text.to_string()]);
+    let cfg = embedding.config();
+    store_vectors(store, tenant, &scope.key(), cfg, &ids, &texts, vec![vector]);
+}
+
+fn embed_text(
+    store: &Store,
+    tenant: &str,
+    scope: &Scope,
+    embedding: &Embedding<'_>,
+    saved_as: Option<&str>,
+    text: &str,
+) -> Option<Vec<f32>> {
     if !embedding.has_key() {
         tracing::info!(reason = Reason::NoKey.word(), "memory embedding skipped");
-        return;
+        return None;
     }
     let cfg = embedding.config();
     let scope_key = scope.key();
-    let mut ids = vec![fact_id.to_string()];
-    let mut texts = vec![text.to_string()];
-    match store.pending(
-        tenant,
-        &scope_key,
-        &cfg.record_id,
-        cfg.dims,
-        PENDING_BATCH + 1,
-    ) {
-        Ok(pending) => {
-            for p in pending.into_iter().filter(|p| p.fact_id != fact_id) {
-                if ids.len() > PENDING_BATCH {
-                    break;
-                }
-                ids.push(p.fact_id);
-                texts.push(p.text);
-            }
-        }
-        Err(_) => {
-            tracing::info!(reason = Reason::Failed.word(), "memory embedding skipped");
-            return;
-        }
-    }
-    let Ok(vectors) = embedding.embed(&texts) else {
-        return;
+    let limit = PENDING_BATCH + 1;
+    let Ok(pending) = store.pending(tenant, &scope_key, &cfg.record_id, cfg.dims, limit) else {
+        tracing::info!(reason = Reason::Failed.word(), "memory embedding skipped");
+        return None;
     };
-    store_vectors(store, tenant, &scope_key, cfg, &ids, &texts, vectors);
+    let mut ids = Vec::new();
+    let mut texts = vec![text.to_string()];
+    for p in pending
+        .into_iter()
+        .filter(|p| Some(p.fact_id.as_str()) != saved_as)
+        .take(PENDING_BATCH)
+    {
+        ids.push(p.fact_id);
+        texts.push(p.text);
+    }
+    let mut vectors = embedding.embed(&texts).ok()?;
+    let vector = vectors.remove(0);
+    if !ids.is_empty() {
+        store_vectors(store, tenant, &scope_key, cfg, &ids, &texts[1..], vectors);
+    }
+    Some(vector)
 }
 
 /// Store accepted vectors, one row per text. A store error is logged as a word and changes nothing

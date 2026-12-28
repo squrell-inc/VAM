@@ -749,6 +749,23 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
 - A `secret` piece with an `egress:` block (`egress-token`) is an egress secret instead: it takes
   `bindingId` (fixed, not run-unique, because the guest's placeholder is `vamsec_` plus the id
   with `/` and `-` as `_` and a mock script must write it) and `allowedDestinations`.
+- A `secret` piece may carry `auth` (`{ type: bearer }`, `{ type: header, headerName, prefix }` or
+  `{ type: basic, username }`), its key type; the pieces `typed-key-*` do. For `basic`, `secret-absent` also looks for the
+  base64 text of `username:value`. With `deferred: true` the piece only makes a value, and an `identity-request`
+  body writes it as `{{value:<alias>}}` (another save of the same secret).
+- `mock-provider` with `provider: key-service` (`mock-key-service`) stands in for `api.keybank.example`: it takes a key
+  in any header, logs only the header and the form it saw (`authorization=bearer:<alias>`), never a value, and
+  repeats the request's headers in its answer, compressed for `Accept-Encoding: deflate` and in part for
+  `Range: bytes=a-b`. The tool `keybank_call` unpacks an answer, and joins the parts with `parts: 8`.
+- `mock-provider` with `provider: aws-service` (`mock-aws-service`) stands in for AWS at `shelf.objects.example`: it works
+  each signature out again with its own code (`src/aws_service.rs`), logs `signed-by=<alias>` or `signed-by=nobody`, and
+  answers a wrong one with a 403 that repeats it. `secret-absent` with the piece's name looks for every signature it got.
+- `mock-provider` with `provider: token-service` (`mock-token-service`) stands in for three token addresses:
+  `login.keybank.example`, `oauth2.googleapis.com` and `tokens.elsewhere.example` (the `token_uri` of a key file, which
+  VAM must not use). It checks the client secret, or the signature and claims, with its own code (`src/token_service.rs`),
+  logs at `/<host>/token` how VAM signed in and with which piece, never a value, and gives a new token that
+  `mock-key-service` logs as `token-1`, `token-2` and so on. `hold` holds its answers. A `secret` piece with
+  `auth: { type: google_service_account }` (`google-key-file`) gets a key file with a new RSA key at each run.
 - The fake origin `oversize.e2e.test` and the `egress_probe` adapter exist only in a `process-guest`
   `vamd` started with `VAMD_E2E_MOCK_SCRIPTS`: a default `vamd` does not compile them in
   (`scripts/e2e/check-vamd-build.sh` checks for `oversize.e2e.test`). The origin echoes the
@@ -927,6 +944,9 @@ count. Duplicates are counted here, never by the journal under test.
 - `node-files-lack: { text }` fails as `product` if VAM's database or any file below the node's
   drive9 and snapshot folders holds the text. Records of runs (`<state>/spool`) don't count. With
   `present: true` one file must hold it: use that before a delete, to show that the search works.
+- `broker-files-lack: { broker, text, present, within }` does the same for a service's state folder
+  (`{{dir}}/state` of its piece), whatever its files are called, also while the service is stopped.
+  `within: 120s` waits for it; without it the files are read once.
 - `mock-object-storage` (kind `mock-provider`, `provider: object-storage`) is a pretend S3 storage at
   `https://storage.example`, empty at the start of each scenario. It checks signatures and conditions.
   Set `nodeEnv: { VAMD_PROCESS_COPIES_EVERY_SECS: "1" }` so that a round starts every second.
@@ -1269,7 +1289,16 @@ host; the listener names the host in the log. One declared piece per scenario.
   the provider replace its key (the old one is `bearer=stale` from then on) and types the new one. The connection is removed
   at cleanup with `DELETE /v1/connectors/{id}/connection`. A key is entered by the member only; no scenario types one as an admin.
 - `api-call.absent` takes the alias of any piece that holds a secret under its alias (filebox, ticketdesk, declared,
-  linear-server): no form of it is in the answer body.
+  linear-server, and `secret` pieces): no form of it is in the answer body. Not for a Google key file, whose `type` is also
+  a word of the listings: check `lacks: PRIVATE KEY` with an `identity-request`.
+- The other key types of connectors: `ledger-connector` (`basic`), `bank-connector` (`client_credentials`, token address
+  `login.keybank.example`), `cloudstore-connector` (`google_service_account`) and `shelf-connector` (`aws`), each with a skill
+  of one reading tool that takes a `path`, and an assistant. The first three reach `mock-key-service`, the last
+  `mock-aws-service`; both repeat what they got. `headed-bugwatch-connector` and `paired-bugwatch-connector` reach
+  `mock-linear-server` with the key in `X-Api-Key` and as a password (`x-api-key`, `basic=<user name>` in its log). Six listings
+  with one mistake each are refused. A scenario enters these keys with an `identity-request` and a deferred `secret` piece
+  (`{{value:new-client-secret}}`, `{{value:company-google-key}}`). The marketplace cleanup removes them. Overlay
+  `marketplace-community-connectors-bank-update/` is the tag `bank-connector-v1.1.0`: its token address moved.
 - Fixture `marketplace-community-connectors` also lists `notesdesk-connector` (connector `notesdesk`: `provider: { kind:
   api_key, fields: [{ name: key, label: "Notesdesk API key" }] }`, binding `api` / `vamsec_notesdesk_api`, `value:
   api_key`, `inject: bearer`, host `api.notesdesk.example`; skill `notesdesk-notes` in python3 with `note_search` (GET, prefix
@@ -1305,7 +1334,9 @@ path outside its shape). The world pieces `marketplace-connector-kit` (fixture `
 ### Skills that call Microsoft Graph as the member
 
 - `mock-provider` with `provider: microsoft-graph` serves `GET /v1.0/me/messages` (two fixed messages, with senders) and
-  `POST /v1.0/me/sendMail` (202), and 404 for the rest. It answers 401 unless the bearer is the login mock's current
+  `POST /v1.0/me/sendMail` (202), the Teams addresses (`GET /v1.0/chats`, `GET` and `POST`
+  `/v1.0/chats/{id}/messages` and `…/members`, `POST /v1.0/teams/{id}/channels/{id}/messages` and
+  `…/messages/{id}/replies`), and 404 for the rest. It answers 401 unless the bearer is the login mock's current
   access token. It logs `method=<verb>` and `bearer=current|stale|placeholder|unknown|none` per request, never a value.
   The login mock tracks the token a connect or a refresh made current; a token handed over with `expiresIn: 0` is
   stale from the start.
@@ -1313,6 +1344,11 @@ path outside its shape). The world pieces `marketplace-connector-kit` (fixture `
   `$search`) answers N messages of a real mailbox's size, at most `$top` (default 10): 152-character ids, sender
   `Sender <i> <sender<i>@e2e.example>`, subject `Mailbox message <i>`, a 255-character preview, newest first. Use it
   where the size of a result matters (a card that must be trimmed to fit).
+- `mock-provider: { piece, refuseTeams: true }` (Graph only, alone in its step): from then on the Teams addresses
+  (`/v1.0/chats…`, `/v1.0/teams/…`) answer 403 with Graph's "Missing scope permissions" body; mail answers as before.
+- `connector-connect` takes `storedScopes: [..]` (`microsoft-365`, not with `refused`): after the node accepts the
+  sign-in, the runner writes the list as that connection's `scopes_json` in the node's `vamd.db`, as a sign-in made
+  under an older connector file has it. Exactly one row changes, else class `env`.
 - `connector-connect` takes `expiresIn` (seconds, `microsoft-365`): sent as `expiresIn` in the connection body.
   `expect: { secret-absent: { secret: microsoft-365 } }` judges the connection's access and refresh tokens.
 - `mock-requests` takes `method` and `path: "*"` (any path), and `count: 0` passes when nothing was seen. `with: <field>`
@@ -1493,6 +1529,7 @@ publishes, with a warning, and the capability summary sets `writesByPrefix` on t
 `POST /v1.0/me/findMeetingTimes`, `POST /v1.0/me/messages` (a draft, id `d1`), `POST …/messages/{id}/send`,
 `POST /v1.0/me/events` and `POST …/events/{id}/forward`, all logged with `method=` and `bearer=`. The send and forward routes
 are accepted on purpose, so a refusal comes from the envelope and not from a missing route.
+A message posted to a Teams chat or channel is logged with `text=<its words>` too.
 `mock-provider: { piece, hold: true }` makes `sendMail` log the request and then wait; `hold: false` releases it.
 
 ### Streams

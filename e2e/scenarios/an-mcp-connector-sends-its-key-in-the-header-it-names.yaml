@@ -1,0 +1,59 @@
+id: an-mcp-connector-sends-its-key-in-the-header-it-names
+title: An MCP connector sends its key in the header that its file names
+description: >
+  One connector says that its MCP server wants the key in X-Api-Key. The member enters the key, and the server sees it there and no Authorization at all. After disconnecting, the server sees nothing more. A second connector takes a user name and password, and the same server sees both in the Authorization header. No form of the key is in a chat or a listing.
+tags: [connectors, egress, members]
+needs: process
+given:
+  - org-admin
+  - org-member
+  - org-administrator
+  - mock-linear-server
+  - agent-plain
+  - marketplace-community-connectors
+when:
+  - marketplace-add: { piece: marketplace-community-connectors, as: org-admin }
+  - marketplace-refresh: { marketplace: marketplace-community-connectors, as: org-admin }
+  - marketplace-install: { marketplace: marketplace-community-connectors, listing: headed-bugwatch-connector, as: org-admin }
+  - marketplace-install: { marketplace: marketplace-community-connectors, listing: paired-bugwatch-connector, as: org-admin }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/headed-bugwatch/node, status: 200, body: { enabled: true } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/paired-bugwatch/node, status: 200, body: { enabled: true } }
+  - identity-request: { as: org-member, credential: key, method: put, path: /v1/connectors/headed-bugwatch/connection, status: 200, body: { apiKey: "{{value:mock-linear-server}}" } }
+  - expect: { connectors: { id: headed-bugwatch, as: org-member, fields: { state: connected, mcp.auth.headerName: X-Api-Key } } }
+  - chat: { text: "e2e-step:headed Read my issues", as: org-member }
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-linear-server, path: "/mcp", with: tool=list_issues, count: 1, has: [x-api-key], lacks: [authorization, authorization-wrong] } }
+  - expect: { secret-absent: { secret: mock-linear-server } }
+  - api-call: { method: DELETE, path: /v1/connectors/headed-bugwatch/connection, as: org-member }
+  - expect: { connectors: { id: headed-bugwatch, as: org-member, fields: { state: connect } } }
+  - chat: { text: "e2e-step:headed Read my issues after disconnecting", as: org-member }
+  - expect: { run: failed }
+  - expect: { mock-requests: { piece: mock-linear-server, path: "/mcp", with: tool=list_issues, count: 1 } }
+  - identity-request: { as: org-member, credential: key, method: put, path: /v1/connectors/paired-bugwatch/connection, status: 200, body: { username: ada@bugwatch.example, password: "{{value:mock-linear-server}}" } }
+  - expect: { connectors: { id: paired-bugwatch, as: org-member, fields: { state: connected } } }
+  - api-call: { path: /v1/connectors, as: org-administrator, absent: mock-linear-server }
+  - api-call: { path: /v1/connectors, as: org-member, absent: mock-linear-server }
+  - api-call: { path: /v1/mcp/connections, as: org-administrator, absent: mock-linear-server }
+  - api-call: { path: /v1/mcp/connections, as: org-member, absent: mock-linear-server }
+  - chat: { text: "e2e-step:paired Read my issues", as: org-member }
+then:
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-linear-server, path: "/mcp", with: "basic=ada@bugwatch.example", has: [tool=list_issues], lacks: [x-api-key, authorization, authorization-wrong] } }
+  - expect: { secret-absent: { secret: mock-linear-server } }
+guards:
+  - vam:crates/vam-spec/src/connector.rs
+  - vam:crates/vam-spec/src/connector_listing.rs
+  - vam:crates/vam-orchestrator/src/api/connectors.rs
+  - vam:crates/vam-orchestrator/src/connectors.rs
+  - vam:crates/vam-orchestrator/src/api/mcp_connections.rs
+  - vam:crates/vam-orchestrator/src/mcp_registry.rs
+mock:
+  - when: { step: headed, toolName: headed_bugwatch__list_issues }
+    reply: { text: Read. }
+  - when: { step: headed, stepStart: true }
+    reply: { toolCall: { name: headed_bugwatch__list_issues, args: {} } }
+  - when: { step: paired, toolName: paired_bugwatch__list_issues }
+    reply: { text: Read. }
+  - when: { step: paired, stepStart: true }
+    reply: { toolCall: { name: paired_bugwatch__list_issues, args: {} } }
+status: active

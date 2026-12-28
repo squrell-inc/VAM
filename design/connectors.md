@@ -15,6 +15,7 @@ earlier design, `main` is the fact. Nothing in a tracker is edited by this
 doc; amendments to other designs are listed in §12. Tracker slug proposed:
 `connectors`, item prefix `CN`. **Owner, 2026-11-18:** D28 to D32 (admin-supplied
 clients, company addresses, marketplace REST connectors) and the phases in §13.4.
+**Owner, 2026-12-26:** D26 amended and D33 added (key types and company keys).
 
 ## Decision record
 
@@ -43,13 +44,14 @@ clients, company addresses, marketplace REST connectors) and the phases in §13.
 | D23 | Marketplace for 0.1.0 (owner, 2026-11-09) | A temporary **Git marketplace**: a public Git repo with a `marketplace.json` index of listings. Squrell's is `squrell-inc/vam-marketplace` (public). Each node keeps a list of trusted marketplace URLs: the Squrell one preconfigured, others added by an org admin. Amended 2026-12-26 (owner): an added marketplace may also be a private github.com repo, read with a read-only access key, when the node allows it (`VAMD_PRIVATE_MARKETPLACES`, off by default); see [Private marketplaces](private-marketplaces.md). The OCI hub (§9.3) later replaces Git as the source without changing the app page. |
 | D24 | Code vs data (owner, 2026-11-09) | The `vam` repo holds code: the MCP engine, OAuth profiles, attach modes, brokers, the marketplace machinery, and the built-in connector files. Marketplace repos hold data: skills, playbooks, agents, and connector definitions once they are installable (D26). |
 | D25 | Trust in 0.1.0 (owner, 2026-11-09) | Listings from non-Squrell marketplaces may install skills, playbooks and agents: read-only, an "Unverified" badge, a capability summary before install. Connectors come only built into `vamd` until Phase 5. Amended 2026-11-09 (owner, Phase 5 folded into Phase 4): a non-Squrell listing may also carry a connector within the limits of D26. |
-| D26 | Installable connectors (owner, 2026-11-09) | Phase 5 makes a connector its own catalog kind (`urn:vam:connector`), installable from any trusted marketplace, so developers ship connectors without a Squrell release. A connector from a non-Squrell marketplace needs the admin's explicit approval of its capability summary (publisher, OAuth app, hosts, scopes, MCP server), shows "Unverified", cannot use a Squrell-reserved id, and an upgrade that widens any of these waits for re-approval. **Amended 2026-11-09 (owner): folded into Phase 4.** Connectors ship as files in marketplace listings, imported with the listing like skills, playbooks and agents, read-only with their origin, and returned by `GET /v1/connectors` beside the built-ins. The admin sees the connector's capabilities (publisher, client id, hosts, scopes, MCP server) before enabling, and again when an update changes them, which needs Enable again. Squrell-reserved ids (`microsoft-365`, `linear`) and unknown profiles are refused. Community connector files are limited to remote MCP with discovery, API-key providers, and the existing OAuth profiles with the publisher's own public client id. No bring-your-own client; a generic OAuth profile is a small follow-up later. |
+| D26 | Installable connectors (owner, 2026-11-09) | Phase 5 makes a connector its own catalog kind (`urn:vam:connector`), installable from any trusted marketplace, so developers ship connectors without a Squrell release. A connector from a non-Squrell marketplace needs the admin's explicit approval of its capability summary (publisher, OAuth app, hosts, scopes, MCP server), shows "Unverified", cannot use a Squrell-reserved id, and an upgrade that widens any of these waits for re-approval. **Amended 2026-11-09 (owner): folded into Phase 4.** Connectors ship as files in marketplace listings, imported with the listing like skills, playbooks and agents, read-only with their origin, and returned by `GET /v1/connectors` beside the built-ins. The admin sees the connector's capabilities (publisher, client id, hosts, scopes, MCP server) before enabling, and again when an update changes them, which needs Enable again. Squrell-reserved ids (`microsoft-365`, `linear`) and unknown profiles are refused. Community connector files are limited to remote MCP with discovery, API-key providers, and the existing OAuth profiles with the publisher's own public client id. No bring-your-own client; a generic OAuth profile is a small follow-up later. **Amended 2026-12-26 (owner, `design/chores.md`, choice 8):** community connector files may also use the new key types, with the same admin approval as before: user name and password, client id and secret, Google service account, and AWS. The admin also sees the key type and the token address. |
 | D27 | The org's own catalog (owner, 2026-11-09) | Unchanged. Publishers keep creating drafts and releasing at the org's registry domain, visible to the whole org unless the agent's access policy restricts it (amended 2026-11-27, `design/agent-access.md` A2); marketplace installs land in the same catalog beside them, read-only, with their origin (§9.2). |
 | D28 | Admin-supplied client (owner, 2026-11-18) | A connector may say the org admin supplies the OAuth client (`client: "org"`). At Enable the admin enters the client id, and the client secret when the connector asks for one (`clientSecret: "org_vault"`). The secret is an org-scope `connection` vault row pinned to the token endpoint host: never returned by any route, never sent to the app, never a guest binding. Only an org admin (`users:admin`) writes it. Amends D3 for providers where Squrell has no app and no dynamic registration exists (Box, Salesforce, Zendesk). §13. |
 | D29 | The node exchanges the code when a secret is involved (owner, 2026-11-18) | For a connector with `clientSecret: "org_vault"` the app still runs the browser sign-in with PKCE, then hands the one-time code, the PKCE verifier and the redirect URI to `vamd`. `vamd` exchanges them at the token endpoint pinned at Enable, with the secret from the vault. Without a secret the app keeps exchanging the code itself, as today. Amends "`vamd` never sees the authorization code" (`runtime/tools.md`) for this case only; that page changes when the phase ships. §13. |
 | D30 | Company address (owner, 2026-11-18) | A connector may declare one company-address parameter (`{subdomain}`) under a fixed suffix (`zendesk.com`). The admin enters it once at Enable; it must be one DNS label. It is filled into the sign-in endpoints, the MCP URL and binding hosts once, at Enable; after that every host is exact and the existing pinning applies unchanged. §13. |
 | D31 | REST connectors from marketplaces (owner, 2026-11-18) | A marketplace connector may declare REST `bindings`: exact hosts (after D30), each binding used only by tools whose declared egress shape covers the request (§11 Q8). The admin sees the hosts before Enable. §13. |
 | D32 | First proofs (owner, 2026-11-18) | Box (remote MCP, admin-supplied client with a secret) proves D28–D29; Zendesk (REST with skills, company address, admin-supplied client without a secret) proves D30–D31. The Box listing lives on a branch of `squrell-inc/vam-marketplace` until its phase is released; the team builds and tests it. |
+| D33 | Who holds a connection (owner, 2026-12-26, `design/chores.md`, choice 7) | A person, or for three key types the company: client id and secret, Google service account, and AWS. An admin enters that key once, and everyone allowed to use the connector works through it. The service sees the company, and VAM's receipt shows who it was. Who may use it follows the agent's access rules. All other types stay with each person. Built in phase KT4 of `feat/chores`. |
 
 ## 1. The problem
 
@@ -203,7 +205,7 @@ interface Connector {
 
   provider: OAuth2Provider | ApiKeyProvider;
   connection: {
-    holder: "user" | "org";                // version one: "user"
+    holder: "user" | "org";                // "org" only for the company key types (D33)
     multiAccount: boolean;                 // version one: false (one account per user per node)
     label: string;                         // how the tile learns "alice@contoso.com"
   };
@@ -332,7 +334,7 @@ Three ways to attach a credential; each connector declares one:
 | Mode | How | Examples | Status |
 |---|---|---|---|
 | **Swap** | replace a placeholder with a token | Microsoft Graph, GitHub, Slack, Zendesk | the egress proxy does this today for static secrets (`crates/vam-network/src/secrets.rs` `phase2_inject_secrets`); refresh-before-swap is new |
-| **Sign** | compute a signature over the request with a key the guest never sees | AWS APIs (SigV4), HMAC APIs | later |
+| **Sign** | compute a signature over the request with a key the guest never sees | AWS APIs (SigV4), HMAC APIs | AWS first: for secrets in KT3 and for connectors in KT4 (`design/chores.md`); HMAC APIs later |
 | **Speak** | the host runs the protocol | Postgres, MySQL, SSH, SMTP | parked (§7) |
 
 MCP connectors use none of the three: `vamd` is the client
@@ -675,7 +677,8 @@ this work:
 2. Where connector settings live (timezone, default calendar): on the
    connection row seems right.
 3. Org-held connections (a shared mailbox, a database): grant to agents, to
-   groups of people, or both?
+   groups of people, or both? **Answered for company keys (owner, 2026-12-26, D33):**
+   it follows the agent's access rules. A shared mailbox stays open.
 4. Who may run a Squrell relay and where (region)?
 5. (Withdrawn.)
 6. Can partner hubs sign releases themselves, or does Squrell countersign?

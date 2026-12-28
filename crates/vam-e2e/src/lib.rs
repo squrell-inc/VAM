@@ -3,6 +3,7 @@
 //! This crate never depends on `vam-orchestrator`, `vam-core` or `vam-runtime` (S5).
 
 pub mod api;
+pub mod aws_service;
 pub mod bench;
 pub mod bench_card;
 pub mod bench_slice;
@@ -26,6 +27,7 @@ pub mod run_cmd;
 pub mod runner;
 pub mod scenario;
 pub mod terminal;
+pub mod token_service;
 pub mod usage;
 pub mod vamd;
 pub mod vmm_probe;

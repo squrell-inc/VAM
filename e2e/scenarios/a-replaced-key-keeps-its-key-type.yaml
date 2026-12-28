@@ -1,0 +1,41 @@
+id: a-replaced-key-keeps-its-key-type
+title: A replaced key keeps its key type, and the open chat sends the new key
+description: >
+  A user name and password are saved for a service, and the agent's skill calls it. The password is then replaced by a request that names no key type, as an older app sends it. The secret is still listed with its type and user name. The next message in the same chat sends the new password in the same form, and never the old one.
+tags: [egress]
+needs: process
+given:
+  - org-admin
+  - mock-key-service
+  - typed-key-basic
+  - new-key-value
+  - agent-with-key-sender
+when:
+  - chat: { text: "e2e-step:first Read the balance", agent: agent-with-key-sender }
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-key-service, path: /v1/first, count: 1, has: ["authorization=basic ada@keybank.example:typed-key-basic"] } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/secrets, status: 200, body: { bindingId: keybank/login, value: "{{value:new-key-value}}", kind: 2, scope: 1, allowedDestinations: [api.keybank.example] }, fields: { secret.auth.type: basic, secret.auth.username: ada@keybank.example } }
+  - identity-request: { as: org-admin, credential: key, method: get, path: "/v1/secrets/keybank%2Flogin", status: 200, fields: { auth.type: basic, auth.username: ada@keybank.example } }
+  - chat: { text: "e2e-step:second Read the balance again", agent: agent-with-key-sender, thread: continue }
+then:
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-key-service, path: /v1/second, count: 1, has: ["authorization=basic ada@keybank.example:new-key-value"] } }
+  - expect: { secret-absent: { secret: typed-key-basic } }
+  - expect: { secret-absent: { secret: new-key-value } }
+guards:
+  - vam:crates/vam-network/src/typed_secrets.rs
+  - vam:crates/vam-orchestrator/src/secrets.rs
+mock:
+  - when: { step: first, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: first, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { path: /v1/first, headers: [[Authorization, vamsec_keybank_login]] } } }
+  - when: { step: first, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-a-replaced-key-keeps-its-key-type } } }
+  - when: { step: second, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: second, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { path: /v1/second, headers: [[Authorization, vamsec_keybank_login]] } } }
+  - when: { step: second, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-a-replaced-key-keeps-its-key-type } } }
+status: active

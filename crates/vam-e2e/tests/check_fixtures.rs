@@ -989,3 +989,16 @@ fn cli_exit_code_and_placeholders_are_checked() {
     let f = declared_fx(Some(TEST_FILE), &mk("\"{nobody.userId}\"", "exit: ok"));
     f.expect_error("step-alias", "nobody");
 }
+
+#[test]
+fn stored_scopes_are_for_an_accepted_microsoft_sign_in() {
+    let step = |extra: &str| {
+        format!("  - connector-connect: {{ {extra}, storedScopes: [openid], as: org-admin }}\n")
+    };
+    let f = declared_fx(Some(TEST_FILE), &step("id: microsoft-365"));
+    assert_eq!(f.errors(), Vec::<String>::new());
+    let f = declared_fx(Some(TEST_FILE), &step("id: notesdesk"));
+    f.expect_error("connector-connect", "`storedScopes`");
+    let f = declared_fx(Some(TEST_FILE), &step("id: microsoft-365, refused: true"));
+    f.expect_error("connector-connect", "`storedScopes`");
+}

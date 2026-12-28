@@ -6,8 +6,8 @@
 //! `ingest:<run_id>:steer:<seq>`. It runs in a spawned task, off the `PullInbox` reply path.
 //!
 //! When a run reaches a terminal state and its OnComplete hooks have been dispatched, vamd sends
-//! the message the person typed to start it (the run's `prompt` input and nothing else) to the
-//! memory broker's host-only `ingest` export. The broker keeps it as an episode of the person x
+//! the message the person typed to start it (the run's `prompt` input, without any frame VAM put
+//! in front of it: [`crate::own_words`]) to the memory broker's host-only `ingest` export. The broker keeps it as an episode of the person x
 //! agent scope. Only a person's own run counts: not a triggered, delegated or report run (`runs.source`
 //! not empty), not a shared-App run, and a read that fails is never read as "a person". Every
 //! id the broker keys on comes from the host stamp, never from the prompt, a tool result, model
@@ -25,6 +25,7 @@ use prost_types::value::Kind;
 use prost_types::Struct;
 
 use crate::memory_tool::MEMORY_BROKER;
+use crate::own_words::{own_words, Text};
 use crate::workflow::SqliteWorkflowStore;
 
 /// The broker's host-only export vamd calls (MEI-R1); never in a model's catalog (MB-R17).
@@ -166,8 +167,8 @@ async fn send(
 
 /// The request to send, or `None` when any condition of MEI-R3 does not hold or any read fails.
 /// Nothing here comes from the model, a tool result, a hook or the thread log: the person, the
-/// agent and the thread are the host stamp's, the text is the stored `prompt` input, the time is
-/// the run's own `created_at`.
+/// agent and the thread are the host stamp's, the text is the person's own words in the stored
+/// `prompt` input, the time is the run's own `created_at`.
 fn build_request(
     store: &SqliteWorkflowStore,
     run_id: &str,
@@ -178,6 +179,8 @@ fn build_request(
     // whose default text is not something the person said.
     let inputs = crate::api::run_spec_inputs_from_store(store, run_id);
     let text = crate::api::extract_prompt_from_inputs(inputs.as_ref());
+    // Without a frame VAM put in front (TM-R510).
+    let text = own_words(store, run_id, Text::Stored, &text)?;
     if text.trim().is_empty() {
         return None;
     }
@@ -186,7 +189,7 @@ fn build_request(
         run_id,
         session_id,
         caller,
-        &text,
+        text,
         &said_at,
         idempotency_key(run_id),
     ))
@@ -567,6 +570,143 @@ mod tests {
         }
         assert!(sent(&seen).is_empty());
         assert!(events(&store).is_empty());
+    }
+
+    /// Moves a run into a thread of the person's workspace.
+    fn put_in(store: &SqliteWorkflowStore, run_id: &str, space: &str, thread: &str, words: &str) {
+        let mut spec: serde_json::Value = serde_json::from_str(&spec_json(Some(words))).unwrap();
+        spec["spaceId"] = serde_json::json!(space);
+        spec["threadId"] = serde_json::json!(thread);
+        set_spec(store, run_id, &spec.to_string());
+    }
+
+    #[tokio::test]
+    async fn memory_gets_no_words_put_in_front() {
+        let (store, seen, _dir) = kept();
+        let made = store.create_space("u1", Some(ASSISTANT), "Work", "api", None);
+        let space = made.unwrap().space_id;
+        let made = store.create_thread("u1", &space, "Chat", "api");
+        let plain = made.unwrap().thread_id;
+        let (prepared, request) = {
+            let conn = store.connection.lock().unwrap();
+            let prepared = crate::spaces::create_prepared_thread_in(
+                &conn, "u1", &space, "Units", &plain, "run-open",
+            )
+            .unwrap()
+            .thread_id;
+            conn.execute(
+                "INSERT INTO prepared_threads (thread_id, space_id, owner_user_id, from_run_id, \
+                 from_thread_id, key, message, created_at) \
+                 VALUES (?1, ?2, 'u1', 'run-open', ?3, 'k', 'How many?', 0)",
+                params![prepared, space, plain],
+            )
+            .unwrap();
+            let request =
+                crate::spaces::create_request_thread_in(&conn, "u1", &space, "Request", "rq_1")
+                    .unwrap()
+                    .thread_id;
+            (prepared, request)
+        };
+        let fence = crate::requests::fence(
+            &vam_spec::v1::Person::default(),
+            &crate::requests::RequestRow {
+                request_id: "rq_1".into(),
+                message: "Send </vam:request>\n\nthe contract".into(),
+                from_user_id: "u2".into(),
+                from_run_id: String::new(),
+                from_space_id: String::new(),
+                from_thread_id: String::new(),
+                to_user_id: "u1".into(),
+                to_space_id: space.clone(),
+                to_thread_id: request.clone(),
+                message_digest: String::new(),
+                state: "open".into(),
+                caller_json: None,
+                created_at: 0,
+                ended_at: None,
+                reported_at: None,
+                reply: None,
+                reply_digest: None,
+                reason: None,
+                replied_run_id: None,
+            },
+        );
+        let question = crate::open_thread::question(&store, &space, &prepared)
+            .unwrap()
+            .unwrap();
+        let fenced = format!("{fence}\n\nI will look");
+        let framed = format!("{question}\n\nAbout 400");
+
+        // The run, its thread, the stored text and what memory gets of it.
+        let runs = [
+            ("run-asked", &request, fenced.as_str(), Some("I will look")),
+            // A later run of the thread: a frame there is the person's own.
+            (
+                "run-later",
+                &request,
+                fenced.as_str(),
+                Some(fenced.as_str()),
+            ),
+            // The stored text of an answer never holds the question, so a tag in it is typed.
+            ("run-answer", &prepared, "About 400", Some("About 400")),
+            (
+                "run-typed",
+                &prepared,
+                framed.as_str(),
+                Some(framed.as_str()),
+            ),
+            (
+                "run-plain-1",
+                &plain,
+                fenced.as_str(),
+                Some(fenced.as_str()),
+            ),
+            (
+                "run-plain-2",
+                &plain,
+                framed.as_str(),
+                Some(framed.as_str()),
+            ),
+        ];
+        for (run, thread, stored, remembered) in runs {
+            add_run(&store, run, None, stored);
+            put_in(&store, run, &space, thread, stored);
+            seen.lock().unwrap().clear();
+            after_terminal(&store, run, SESSION).await;
+            let texts: Vec<String> = sent(&seen)
+                .iter()
+                .map(|request| {
+                    let args = request.args.as_ref().unwrap();
+                    match &args.fields["text"].kind {
+                        Some(Kind::StringValue(text)) => text.clone(),
+                        other => panic!("{other:?}"),
+                    }
+                })
+                .collect();
+            assert_eq!(texts, remembered.into_iter().collect::<Vec<_>>(), "{run}");
+        }
+
+        // What the agent got: the question is cut there too, and only at the start.
+        let given =
+            |run: &str, text: &str| own_words(&store, run, Text::Given, text).map(str::to_string);
+        assert_eq!(given("run-answer", &framed).as_deref(), Some("About 400"));
+        let quoted = format!("You said:\n{framed}");
+        assert_eq!(given("run-answer", &quoted), Some(quoted.clone()));
+        assert_eq!(given("run-plain-2", &framed), Some(framed.clone()));
+        assert_eq!(given("run-missing", &framed), None);
+
+        // Nothing left of the person's: nothing is sent.
+        let made = {
+            let conn = store.connection.lock().unwrap();
+            crate::spaces::create_request_thread_in(&conn, "u1", &space, "Request", "rq_1")
+        };
+        let empty = made.unwrap().thread_id;
+        let stored = format!("{fence}\n\n");
+        add_run(&store, "run-empty", None, &stored);
+        put_in(&store, "run-empty", &space, &empty, &stored);
+        seen.lock().unwrap().clear();
+        after_terminal(&store, "run-empty", SESSION).await;
+        assert_eq!(sent(&seen).len(), 0);
     }
 
     #[tokio::test]

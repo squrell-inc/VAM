@@ -67,6 +67,7 @@ fn test_live_sqlite_agent_flow() {
             side_effect: 1,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         },
         vam_orchestrator::ToolCatalogEntry {
             tool_name: "insert_fact".to_string(),
@@ -76,6 +77,7 @@ fn test_live_sqlite_agent_flow() {
             side_effect: 2,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         },
     ];
     store.record_tool_catalog(&session_id, &catalog).unwrap();
@@ -177,6 +179,7 @@ fn test_live_chaos_agent_flow() {
             side_effect: 0, // SideEffect::None (Pure)
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         },
         vam_orchestrator::ToolCatalogEntry {
             tool_name: "check_env".to_string(),
@@ -186,6 +189,7 @@ fn test_live_chaos_agent_flow() {
             side_effect: 0,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         },
         vam_orchestrator::ToolCatalogEntry {
             tool_name: "external_mutation".to_string(),
@@ -195,6 +199,7 @@ fn test_live_chaos_agent_flow() {
             side_effect: 3, // SideEffect::MutableExternal
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         },
     ];
     store.record_tool_catalog(&session_id, &catalog).unwrap();
@@ -263,6 +268,7 @@ fn test_live_jira_agent_flow() {
             side_effect: 1,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         },
         vam_orchestrator::ToolCatalogEntry {
             tool_name: "jira_create_issue".to_string(),
@@ -272,6 +278,7 @@ fn test_live_jira_agent_flow() {
             side_effect: 3,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         },
     ];
     store.record_tool_catalog(&session_id, &catalog).unwrap();
@@ -353,6 +360,7 @@ fn test_live_sqlite_hitl_overlay_flow() {
         side_effect: 2,
         skill_name: String::new(),
         approval_required: false,
+        brings_outside_words: false,
     }];
     store.record_tool_catalog(&session_id, &catalog).unwrap();
 

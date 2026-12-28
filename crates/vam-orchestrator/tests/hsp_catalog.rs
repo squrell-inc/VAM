@@ -85,6 +85,7 @@ fn hosted_entry(tool_name: &str, broker_id: &str) -> ToolCatalogEntry {
         side_effect: 0,
         skill_name: String::new(),
         approval_required: false,
+        brings_outside_words: false,
     }
 }
 
@@ -155,6 +156,7 @@ fn merge_rejects_hosted_skill_name_collision() {
         side_effect: 1,
         skill_name: String::new(),
         approval_required: false,
+        brings_outside_words: false,
     }];
     let hosted = vec![hosted_entry("calculator", "echo")];
     assert!(merge_tool_catalog(builtins, skills, hosted).is_err());
