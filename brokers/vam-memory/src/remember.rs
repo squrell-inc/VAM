@@ -143,8 +143,9 @@ fn parse(args: &Value) -> Result<Action, ToolError> {
         .filter(|c| !c.is_empty())
         .ok_or_else(|| ToolError::bad_request("a fact needs a `category`"))?;
     let scope = scope.ok_or_else(|| ToolError::bad_request("a fact needs a `scope`"))?;
-    let scope = ScopeKind::parse(scope.trim())
-        .ok_or_else(|| ToolError::bad_request("`scope` must be `personal` or `space`"))?;
+    let scope = ScopeKind::parse(scope.trim()).ok_or_else(|| {
+        ToolError::bad_request("`scope` must be `personal`, `about_you` or `space`")
+    })?;
     Ok(Action::Save {
         text,
         category,
@@ -290,6 +291,7 @@ fn check_cap(
     let (cap, name) = match kind {
         ScopeKind::Personal => (rules.max_facts.personal, "max_facts.personal"),
         ScopeKind::Space => (rules.max_facts.space, "max_facts.space"),
+        ScopeKind::AboutYou => (rules.max_facts.about_you, "max_facts.about_you"),
     };
     if live >= cap {
         return Err(ToolError::full(&format!(
@@ -495,7 +497,7 @@ fn not_replaceable(
 ) -> Result<ToolError, ToolError> {
     let c = gate::candidates(caller)?;
     let other = match kind {
-        ScopeKind::Personal => c.space,
+        ScopeKind::Personal | ScopeKind::AboutYou => c.space,
         ScopeKind::Space => c.personal.filter(|_| caller.app_id.is_empty()),
     };
     if let Some(other) = other {
@@ -544,11 +546,17 @@ fn by_id(
     let tenant = caller.tenant.as_str();
     let c = gate::candidates(caller)?;
     let in_app = !caller.app_id.is_empty();
-    // In a shared app the personal scope is looked at only to refuse; nothing in it is touched.
-    let reachable: Vec<&Scope> = [c.personal.as_ref().filter(|_| !in_app), c.space.as_ref()]
-        .into_iter()
-        .flatten()
-        .collect();
+    // In a shared app the person's own lists are looked at only to refuse; nothing in them is
+    // touched. While About you is off only a forget reaches it (ME-R301).
+    let shared_list = !in_app && (rules.about_you_on() || op == Op::Forget);
+    let reachable: Vec<&Scope> = [
+        c.personal.as_ref().filter(|_| !in_app),
+        c.about_you.as_ref().filter(|_| shared_list),
+        c.space.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     for scope in &reachable {
         match store.retire_unused(tenant, scope) {
             Err(e) if op != Op::Forget => return Err(e.into()),
@@ -574,7 +582,7 @@ fn by_id(
         }
     }
     if found.is_none() && in_app {
-        if let Some(p) = &c.personal {
+        for p in [&c.personal, &c.about_you].into_iter().flatten() {
             if store.live_in_scope(tenant, p, id)?.is_some() {
                 return Err(ToolError::scope_refused(
                     "personal memory is not available in a shared app (locked rule)",
@@ -712,6 +720,7 @@ mod tests {
             personal,
             space: personal,
             pinned,
+            about_you: 100,
         };
         let rules = Rules {
             max_facts,
@@ -1311,6 +1320,7 @@ mod tests {
                 personal: 2,
                 space: 1,
                 pinned: 1,
+                about_you: 100,
             },
             ..Rules::default()
         }
@@ -1878,5 +1888,99 @@ mod tests {
         .unwrap();
         assert_eq!(fake.request_count(), before);
         assert!(emb.usage().is_empty());
+    }
+
+    fn about_you(text: &str) -> Value {
+        save_args(text, "preference", "about_you")
+    }
+
+    fn about_you_off(mut e: Env) -> Env {
+        e.rules.max_facts.about_you = 0;
+        e
+    }
+
+    #[test]
+    fn about_you_passes_the_same_checks() {
+        let e = env();
+        let key = "sk-live1234567890abcdefghij";
+        let long = "x".repeat(301);
+        for (args, code) in [
+            (about_you(&format!("My key is {key}")), "memory_refused:"),
+            (about_you(&long), "memory_refused:"),
+            (
+                save_args("I am ill", "health", "about_you"),
+                "memory_refused:",
+            ),
+            (
+                save_args("A thing", "gossip", "about_you"),
+                "memory_refused:",
+            ),
+        ] {
+            refused(&e, &me(), args, code);
+        }
+        assert_eq!(e.events(), 0);
+        let a = e.run(&me(), about_you("Reply in German")).unwrap();
+        assert!(a.ends_with(" (about_you)"), "{a}");
+    }
+
+    #[test]
+    fn about_you_has_its_own_caps() {
+        let mut e = capped(1, 1);
+        e.rules.max_facts.about_you = 2;
+        e.run(&me(), with(&personal("alpha one"), json!({"pin": true})))
+            .unwrap();
+        // The personal list and its pins are full; About you has its own room and its own pin.
+        let first = id_of(
+            &e.run(&me(), with(&about_you("beta two"), json!({"pin": true})))
+                .unwrap(),
+        );
+        let second = id_of(&e.run(&me(), about_you("gamma three")).unwrap());
+        refused(&e, &me(), about_you("delta four"), "memory_full:");
+        let full = refused(&e, &me(), json!({ "pin": second }), "memory_full:");
+        assert!(full.contains("max_facts.pinned"), "{full}");
+        let full = refused(&e, &me(), about_you("epsilon five"), "memory_full:");
+        assert!(full.contains("max_facts.about_you is 2"), "{full}");
+        e.run(&me(), json!({ "unpin": first })).unwrap();
+        e.run(&me(), json!({ "pin": second })).unwrap();
+    }
+
+    #[test]
+    fn about_you_off_refuses_a_save() {
+        let e = about_you_off(env());
+        let why = refused(&e, &me(), about_you("Reply in German"), "memory_refused:");
+        assert!(why.contains("max_facts.about_you"), "{why}");
+        assert_eq!(e.events(), 0);
+    }
+
+    #[test]
+    fn about_you_off_still_forgets_and_nothing_else() {
+        let e = env();
+        let id = id_of(&e.run(&me(), about_you("Reply in German")).unwrap());
+        let e = about_you_off(e);
+        for args in [
+            json!({ "pin": id }),
+            json!({ "unpin": id }),
+            with(&personal("Reply in French"), json!({ "replaces": id })),
+        ] {
+            refused(&e, &me(), args, "memory_not_found:");
+        }
+        assert!(e.store.get("acme", &id).unwrap().is_some());
+        let a = e.run(&me(), json!({ "forget": id })).unwrap();
+        assert_eq!(a, format!("Forgot {id} (about_you)"));
+        assert!(e.store.get("acme", &id).unwrap().is_none());
+    }
+
+    #[test]
+    fn about_you_off_is_not_compared() {
+        let e = env();
+        e.run(&me(), about_you("Reply in German")).unwrap();
+        let e = about_you_off(e);
+        // Neither the exact words nor words like them.
+        for text in ["Reply in German", "Always reply in German please"] {
+            let other = person("u1", "a2", "sp1");
+            let a = e.run(&other, personal(text)).unwrap();
+            assert!(a.ends_with(" (personal)"), "{a}");
+            e.run(&other, json!({ "forget": id_of(&a) })).unwrap();
+        }
     }
 }

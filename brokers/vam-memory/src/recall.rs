@@ -36,7 +36,9 @@ fn parse(args: &Value) -> Result<Parsed, ToolError> {
         return Err(ToolError::bad_request("the arguments must be an object"));
     }
     let scope = match args.get("scope") {
+        // ME-R310: `about_you` is read with `personal`, never asked for by name.
         Some(Value::String(s)) => ScopeKind::parse(s.trim())
+            .filter(|k| *k != ScopeKind::AboutYou)
             .ok_or_else(|| ToolError::bad_request("`scope` must be `personal` or `space`"))?,
         Some(Value::Null) | None => return Err(ToolError::bad_request("`scope` is missing")),
         Some(_) => return Err(ToolError::bad_request("`scope` must be a string")),
@@ -665,6 +667,7 @@ mod tests {
                 personal: 50,
                 space: 50,
                 pinned: 10,
+                about_you: 100,
             },
             ..Rules::default()
         };

@@ -16,7 +16,12 @@ pub struct MaxFacts {
     pub personal: u32,
     pub space: u32,
     pub pinned: u32,
+    /// The cap of the About you list (ME-R301); 0 turns the list off. The key is optional.
+    pub about_you: u32,
 }
+
+/// `max_facts.about_you` when a file has no key, and in the defaults.
+const ABOUT_YOU_DEFAULT: u32 = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Rules {
@@ -48,6 +53,7 @@ impl Default for Rules {
                 personal: 200,
                 space: 200,
                 pinned: 10,
+                about_you: ABOUT_YOU_DEFAULT,
             },
             episode_memory: true,
         }
@@ -78,6 +84,8 @@ struct RawMax {
     personal: i64,
     space: i64,
     pinned: i64,
+    #[serde(default)]
+    about_you: Option<i64>,
 }
 
 impl Rules {
@@ -105,7 +113,17 @@ impl Rules {
         if scope == ScopeKind::Space && !self.space_memory {
             return Err(ToolError::refused("space_memory is false: no Space facts"));
         }
+        if scope == ScopeKind::AboutYou && !self.about_you_on() {
+            return Err(ToolError::refused(
+                "max_facts.about_you is 0: About you is off",
+            ));
+        }
         Ok(())
+    }
+
+    /// Whether the About you list is offered, compared, searched and briefed (ME-R301).
+    pub fn about_you_on(&self) -> bool {
+        self.max_facts.about_you > 0
     }
 
     /// Load the rules: `None` or a missing file gives the defaults; anything else is the file alone.
@@ -177,6 +195,10 @@ impl Rules {
                 personal: range("personal", raw.max_facts.personal, 1, 10000)?,
                 space: range("space", raw.max_facts.space, 1, 10000)?,
                 pinned: range("pinned", raw.max_facts.pinned, 1, 10000)?,
+                about_you: match raw.max_facts.about_you {
+                    Some(v) => range("about_you", v, 0, 10000)?,
+                    None => ABOUT_YOU_DEFAULT,
+                },
             },
             episode_memory: raw.episode_memory.unwrap_or(true),
         })
@@ -348,5 +370,37 @@ mod tests {
         let p = t.path().join("rules.yaml");
         std::fs::write(&p, "version: 1\n").unwrap();
         assert!(Rules::load(Some(&p)).is_err());
+    }
+
+    fn with_max(max: &str) -> Result<Rules, MemoryError> {
+        let text = FULL.replace("pinned: 2", &format!("pinned: 2{max}"));
+        Rules::parse(Path::new("r.yaml"), &text)
+    }
+
+    #[test]
+    fn about_you_defaults_to_100() {
+        assert_eq!(Rules::default().max_facts.about_you, 100);
+        // A file of an earlier version has no key.
+        assert_eq!(with_max("").unwrap().max_facts.about_you, 100);
+        assert_eq!(with_max(", about_you: 7").unwrap().max_facts.about_you, 7);
+    }
+
+    #[test]
+    fn about_you_takes_zero_and_the_others_do_not() {
+        let off = with_max(", about_you: 0").unwrap();
+        assert!(!off.about_you_on());
+        assert!(with_max(", about_you: 10000").unwrap().about_you_on());
+        for bad in ["-1", "10001"] {
+            let e = with_max(&format!(", about_you: {bad}")).unwrap_err();
+            assert!(e.to_string().contains("about_you"), "{e}");
+        }
+        for (from, to) in [
+            ("personal: 5", "personal: 0"),
+            ("space: 6", "space: 0"),
+            ("pinned: 2", "pinned: 0"),
+        ] {
+            let text = FULL.replace(from, to);
+            assert!(Rules::parse(Path::new("r.yaml"), &text).is_err(), "{to}");
+        }
     }
 }

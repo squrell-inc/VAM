@@ -109,14 +109,63 @@ CREATE INDEX fact_vectors_scope ON fact_vectors (scope_key, record_id, dims);
 "#,
     // 5 (ME1): what removing a fact for good needs. Not derived: a rebuild leaves it alone.
     removal::MIGRATION,
+    // 6 (ME3): `facts` can hold the scope `about_you` (ME-R315). Its CHECK cannot be altered, so
+    // the table is built anew, in `rowid` order (it breaks ties in a search), with its indexes.
+    r#"
+CREATE TABLE facts_new (
+    id          TEXT PRIMARY KEY,
+    tenant      TEXT NOT NULL,
+    scope_key   TEXT NOT NULL,
+    scope       TEXT NOT NULL CHECK (scope IN ('personal','space','about_you')),
+    user_id     TEXT,
+    agent_urn   TEXT,
+    space_id    TEXT,
+    text        TEXT NOT NULL,
+    category    TEXT NOT NULL,
+    lobe        TEXT NOT NULL,
+    pinned      INTEGER NOT NULL DEFAULT 0,
+    source      TEXT NOT NULL,
+    run_id      TEXT,
+    thread_id   TEXT,
+    valid_from  TEXT NOT NULL,
+    recorded    TEXT NOT NULL,
+    last_used   TEXT,
+    strength    REAL,
+    retired_at  TEXT,
+    retired_why TEXT
+);
+INSERT INTO facts_new (rowid, id, tenant, scope_key, scope, user_id, agent_urn, space_id, text,
+    category, lobe, pinned, source, run_id, thread_id, valid_from, recorded, last_used, strength,
+    retired_at, retired_why)
+SELECT rowid, id, tenant, scope_key, scope, user_id, agent_urn, space_id, text,
+    category, lobe, pinned, source, run_id, thread_id, valid_from, recorded, last_used, strength,
+    retired_at, retired_why
+FROM facts ORDER BY rowid;
+DROP TABLE facts;
+ALTER TABLE facts_new RENAME TO facts;
+CREATE INDEX facts_scope ON facts (scope_key, retired_at);
+CREATE INDEX facts_lobe ON facts (scope_key, lobe, retired_at);
+CREATE INDEX facts_run ON facts (run_id);
+"#,
 ];
 
-/// The caller's memory scope: (user, agent) for personal, the Space for space. The tenant is
-/// separate: it picks the database file.
+/// The caller's memory scope: (user, agent) for personal, the user for About you, the Space for
+/// space. The tenant is separate: it picks the database file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
-    Personal { user_id: String, agent_urn: String },
-    Space { space_id: String },
+    Personal {
+        user_id: String,
+        agent_urn: String,
+    },
+    Space {
+        space_id: String,
+    },
+    /// The person's one list for all their agents (ME-R300). `agent_urn` is the agent that was
+    /// told: it is stored with a fact and is not part of the key.
+    AboutYou {
+        user_id: String,
+        agent_urn: String,
+    },
 }
 
 impl Scope {
@@ -128,6 +177,9 @@ impl Scope {
                 format!("personal:{}:{user_id}:{agent_urn}", user_id.len())
             }
             Scope::Space { space_id } => format!("space:{space_id}"),
+            Scope::AboutYou { user_id, .. } => {
+                format!("about_you:{}:{user_id}", user_id.len())
+            }
         }
     }
 
@@ -135,6 +187,7 @@ impl Scope {
         match self {
             Scope::Personal { .. } => "personal",
             Scope::Space { .. } => "space",
+            Scope::AboutYou { .. } => "about_you",
         }
     }
 }
@@ -378,7 +431,7 @@ impl Store {
         let added_id = self.next_ulid(now)?;
         let scope_key = new.scope.key();
         let (user_id, agent_urn, space_id) = match &new.scope {
-            Scope::Personal { user_id, agent_urn } => {
+            Scope::Personal { user_id, agent_urn } | Scope::AboutYou { user_id, agent_urn } => {
                 (Some(user_id.as_str()), Some(agent_urn.as_str()), None)
             }
             Scope::Space { space_id } => (None, None, Some(space_id.as_str())),
@@ -1644,7 +1697,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(v as usize, MIGRATIONS.len());
-        assert_eq!(MIGRATIONS.len(), 5);
+        assert_eq!(MIGRATIONS.len(), 6);
         let n: i64 = s
             .with_conn("acme", |c| {
                 Ok(c.query_row(
@@ -1924,5 +1977,169 @@ mod tests {
                 .len()
                 == 1
         );
+    }
+
+    /// A tenant file as version 5 left it: two personal facts (one pinned, with a vector) and a
+    /// Space fact, with a gap in the rowids.
+    fn version_5_file(dir: &Path) {
+        std::fs::create_dir_all(dir.join("tenants")).unwrap();
+        let conn = Connection::open(tenant_db_path(dir, "acme")).unwrap();
+        for sql in &MIGRATIONS[..5] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch("PRAGMA user_version = 5").unwrap();
+        let key = personal().key();
+        for (rowid, id, key, scope, text, pinned) in [
+            (3, "f_c", key.as_str(), "personal", "tea in the morning", 1),
+            (7, "f_a", key.as_str(), "personal", "tea at night", 0),
+            (9, "f_b", "space:sp1", "space", "tea for the team", 0),
+        ] {
+            conn.execute(
+                "INSERT INTO facts (rowid, id, tenant, scope_key, scope, text, category, lobe, \
+                 pinned, source, valid_from, recorded) VALUES (?1, ?2, 'acme', ?3, ?4, ?5, \
+                 'preference', 'profile', ?6, 'said', '2025-12-31T00:00:00.000Z', \
+                 '2025-12-31T00:00:00.000Z')",
+                params![rowid, id, key, scope, text, pinned],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO fact_texts VALUES (?1, ?2)", [id, text])
+                .unwrap();
+            conn.execute(
+                "INSERT INTO facts_fts (text, fact_id) VALUES (?1, ?2)",
+                [text, id],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO fact_vectors VALUES ('f_c', ?1, 'm1', 2, 'h', 'at', x'0000803f00000000')",
+            [&key],
+        )
+        .unwrap();
+    }
+
+    /// Every row of `facts` with its rowid, and every vector row.
+    fn dump(conn: &Connection) -> Vec<String> {
+        let mut out = Vec::new();
+        for sql in [
+            "SELECT rowid, * FROM facts ORDER BY rowid",
+            "SELECT * FROM fact_vectors ORDER BY fact_id",
+        ] {
+            let mut st = conn.prepare(sql).unwrap();
+            let n = st.column_count();
+            let mut rows = st.query([]).unwrap();
+            while let Some(r) = rows.next().unwrap() {
+                let row: Vec<String> = (0..n)
+                    .map(|i| format!("{:?}", r.get::<_, rusqlite::types::Value>(i).unwrap()))
+                    .collect();
+                out.push(row.join("|"));
+            }
+        }
+        out
+    }
+
+    fn about_you(text: &str, pin: bool) -> NewFact {
+        NewFact {
+            scope: Scope::AboutYou {
+                user_id: "u1".into(),
+                agent_urn: "vam:agent:a1".into(),
+            },
+            ..new_fact(text, pin)
+        }
+    }
+
+    #[test]
+    fn an_earlier_file_takes_the_new_scope() {
+        let d = tempfile::tempdir().unwrap();
+        version_5_file(d.path());
+        let (s, _) = store(d.path());
+        let f = s
+            .save_fact("acme", &about_you("reply in German", false))
+            .unwrap();
+        assert_eq!(f.scope, "about_you");
+        for index in ["facts_scope", "facts_lobe", "facts_run"] {
+            let n: i64 = s
+                .with_conn("acme", |c| {
+                    Ok(c.query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' \
+                         AND name = ?1 AND tbl_name = 'facts'",
+                        [index],
+                        |r| r.get(0),
+                    )?)
+                })
+                .unwrap();
+            assert_eq!(n, 1, "{index}");
+        }
+    }
+
+    #[test]
+    fn the_change_keeps_facts_pins_vectors_and_order() {
+        let d = tempfile::tempdir().unwrap();
+        version_5_file(d.path());
+        let before = dump(&Connection::open(tenant_db_path(d.path(), "acme")).unwrap());
+        assert_eq!(before.len(), 4);
+        let (s, _) = store(d.path());
+        assert_eq!(s.with_conn("acme", |c| Ok(dump(c))).unwrap(), before);
+        // A tie in a search is still broken by the order of the rows.
+        let found = s.search("acme", &personal(), "tea", 5).unwrap();
+        let ids: Vec<&str> = found.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, ["f_a", "f_c"]);
+        let pins = s.live_pinned("acme", &personal()).unwrap();
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[0].id, "f_c");
+    }
+
+    #[test]
+    fn a_crash_during_the_change_leaves_the_old_file() {
+        let d = tempfile::tempdir().unwrap();
+        version_5_file(d.path());
+        let path = tenant_db_path(d.path(), "acme");
+        let before = dump(&Connection::open(&path).unwrap());
+        // The change, up to but not including its commit. A cache of one page makes SQLite write
+        // to the file before then, so the copy is what a killed process leaves: file and journal.
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA cache_size = 1; PRAGMA secure_delete = ON; BEGIN;")
+            .unwrap();
+        conn.execute_batch(MIGRATIONS[5]).unwrap();
+        conn.execute_batch("PRAGMA user_version = 6").unwrap();
+        let crashed = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(crashed.path().join("tenants")).unwrap();
+        let copy = tenant_db_path(crashed.path(), "acme");
+        std::fs::copy(&path, &copy).unwrap();
+        let journal = |p: &Path| PathBuf::from(format!("{}-journal", p.display()));
+        std::fs::copy(journal(&path), journal(&copy)).unwrap();
+        drop(conn);
+        let old = Connection::open(&copy).unwrap();
+        let version: u32 = old
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 5);
+        assert_eq!(dump(&old), before);
+        drop(old);
+        // The next start makes the change.
+        let (s, _) = store(crashed.path());
+        assert_eq!(s.with_conn("acme", |c| Ok(dump(c))).unwrap(), before);
+        s.save_fact("acme", &about_you("reply in German", false))
+            .unwrap();
+    }
+
+    #[test]
+    fn no_file_holds_the_words_after_a_shared_fact_is_forgotten() {
+        use super::removal_tests::files_with;
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let f = s
+            .save_fact("acme", &about_you("Berth at Otterriver", true))
+            .unwrap();
+        s.save_fact("acme", &about_you("Lunch at Egretcorner", false))
+            .unwrap();
+        assert!(!files_with(d.path(), "Otterriver").is_empty());
+        assert!(s.forget("acme", &f.id, Asker::default(), None).unwrap());
+        for word in [
+            "Otterriver",
+            "otterriver",
+            &sha256_hex("Berth at Otterriver"),
+        ] {
+            assert!(files_with(d.path(), word).is_empty(), "{word}");
+        }
     }
 }
