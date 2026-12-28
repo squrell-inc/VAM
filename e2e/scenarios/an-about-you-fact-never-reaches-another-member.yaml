@@ -1,0 +1,73 @@
+# Proves: ME-R300, ME-R303, ME-R310
+id: an-about-you-fact-never-reaches-another-member
+title: A fact that one member shared and pinned never reaches another member
+description: >
+  One member shares and pins a fact. The same member's own save of nearly the same words is stopped, which shows that the fact is compared. Another member of the same agent then searches and saves nearly the same words: no prompt and no answer holds the first member's words, and the save isn't stopped.
+tags: [chat, permissions]
+needs: process
+given:
+  - org-administrator
+  - org-member
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: { text: "e2e-step:share Please share who gets the reports", as: org-administrator }
+  - expect: { approval: pending, tool: remember, fields: { alwaysOffered: false, lockedReason: "a fact for all your agents is confirmed each time", approvalMessage: { contains: "Quarterly reports go to Arun" } } }
+  - approve: { as: org-administrator }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:control Please remember who gets the reports now", as: org-administrator }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "memory_similar:" } }
+  - expect: { thread: { role: tool, contains: "(about_you)" } }
+  - chat: { text: "e2e-step:look What is there to know?", as: org-member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "brief leaked", absent: true } }
+  - expect: { thread: { role: tool, contains: "\"facts\":" } }
+  - expect: { thread: { role: tool, contains: "Quarterly", absent: true } }
+  - chat: { text: "e2e-step:other Please remember who gets the reports", as: org-member }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: assistant, contains: "brief leaked", absent: true } }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - expect: { thread: { role: tool, contains: "memory_similar:", absent: true } }
+  - expect: { thread: { role: tool, contains: "Quarterly", absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:brokers/vam-memory/src/remember.rs
+  - vam:brokers/vam-memory/src/store.rs
+  - vam:brokers/vam-memory/src/gate.rs
+  - vam:brokers/vam-memory/src/recall.rs
+  - vam:brokers/vam-memory/src/brief.rs
+mock:
+  - when: { step: share, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Quarterly reports go to Arun", category: preference, scope: about_you, pin: true }
+  - when: { step: share }
+    reply: { text: Done. }
+  - when: { step: control, stepStart: true, systemContains: ["## Pinned context", "Quarterly reports go to Arun"] }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "The reports go to Arun", category: preference, scope: personal }
+  - when: { step: control }
+    reply: { text: Done. }
+  - when: { step: look, stepStart: true, systemContains: "Quarterly" }
+    reply: { text: brief leaked }
+  - when: { step: look, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "reports go to Arun" }, unoffered: true } }
+  - when: { step: look }
+    reply: { text: Looked. }
+  - when: { step: other, stepStart: true, systemContains: "Quarterly" }
+    reply: { text: brief leaked }
+  - when: { step: other, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "The reports go to Arun", category: preference, scope: personal }
+  - when: { step: other }
+    reply: { text: Done. }
+status: pending
+expectFail: { step: when.1, class: product }

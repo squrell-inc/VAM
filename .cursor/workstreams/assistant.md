@@ -30,6 +30,7 @@ As in the designs. Phases and their order are in the designs too.
 | TM1 | Teams permissions, open slots in an allowed address, and the pause for other people's words | VAM | verified 2026-12-27 (#587, #589, #593), not released |
 | TM2 | Read Teams: the skill `m365-teams`, the mark on mail reads, "Sign in again". Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has the connector's text (TM-R150) | vam-marketplace, VAM, Squrell-App | verified 2026-12-27 (vam-marketplace #55, #595, Squrell-App #169), not released |
 | TM5 | Prepared threads: an agent opens a thread with its question, and it waits for the person | VAM | verified 2026-12-28 (#594, #597), not released |
+| ME3 | About you: a list that a person shares with all their agents, after a card, and pins only for agents that may use memory | VAM | building, plan approved 2026-12-28 |
 
 ### Phase ME2: All eight listings may search and save memory
 
@@ -549,6 +550,212 @@ published listings don't have the rule before TM6.
 3. Answer in the thread. **See:** the agent knows what it asked. Until TM6 the app shows the question as part of your message.
 4. Send a second message there. **See:** the question isn't repeated.
 5. Upgrade the workspace while another such thread waits, then answer it. **See:** the answer runs in that same thread.
+
+**Report:** pass, or the step number with the text you saw.
+
+### Phase ME3: About you
+
+**Spec (the authority):** `spec/features/memory/11-about-you.md`, ME-R300 to ME-R317, 18 requirements.
+**Breakdown:** 2026-12-27, read against `8e8200c8` (ME1 and TM1 are in). Nothing was run. **Status:** approved by the owner 2026-12-28, all default answers.
+Paths: `mem/` is `brokers/vam-memory/src/`, `orch/` is `crates/vam-orchestrator/src/`.
+
+**The order is vamd first, then the service.** The card is there before any service knows `about_you`, so no commit of the lane can
+share a fact without it. The rule for pins comes in the same wave, so a shared pin never reaches an agent that may not use memory.
+
+#### Scenario delta
+
+The spec's seven, all new, layer `process`, `needs: process`. All also have `memory-broker` and `org-admin` (S5: `org-administrator` and `org-member`).
+
+| # | Scenario | Proves | Given | Why |
+|---|---|---|---|---|
+| S1 | `a-shared-fact-is-found-by-another-agent` | ME-R307, R310 | `agent-that-remembers`, `agent-with-every-tool-and-memory` | The main case, and nothing is on disk before the Allow |
+| S2 | `a-denied-share-saves-nothing` | ME-R307 | as S1 | Deny means nothing |
+| S3 | `sharing-a-saved-fact-leaves-one-copy` | ME-R305, R314 | `agent-that-remembers` | Sharing moves a fact |
+| S4 | `one-card-covers-the-retry-after-a-similar-fact` | ME-R303, R308 | `agent-that-remembers` | One question to the person, not two |
+| S5 | `an-about-you-fact-never-reaches-another-member` | ME-R300, R303, R310 | `agent-that-remembers` | The security case of the list |
+| S6 | `a-shared-pin-is-only-in-the-prompt-of-agents-that-may-use-memory` | ME-R312, R313 | S1's two, `agent-that-may-not-use-memory` | The security case of the pins |
+| S7 | `always-allow-does-not-skip-the-share-card` | ME-R308, R317 | new `agent-that-asks-before-it-remembers` | The security case of the card |
+
+Nothing is changed or retired. By unit only: ME-R301, R302, R304, R306, R309, R311, R315, R316. The scenarios that the spec's
+"World" paragraph names stay green, unchanged.
+
+#### Wave 0: the scenarios, red for the right reason
+
+All seven land as `status: pending` with `expectFail: { step, class: product }`. Each fails at its first
+`expect: { approval: pending, tool: remember }` for a share.
+
+| # | Fails today at | Because |
+|---|---|---|
+| S1 to S6 | the card of the first share | The guest checks arguments against the tool's list (`crates/vam-spec/src/call_check.rs:204`), and `about_you` isn't in it. The run goes on and ends with no card |
+| S7 | the card of the share, after "Always allow" and the second save passed | The same. The steps before it pass today, so `expectFail` must not name them |
+
+**Additions to the runner: none by reading.** Cards: `approval` with `fields: { alwaysOffered: false, approvalMessage: { contains } }`.
+Disk: `broker-files-lack` (`crates/vam-e2e/src/cleanup.rs:215`). No event: `event: memory.brief, absent: true`. Prompt: the mock's
+`systemContains`. Another agent or person: `chat: { agent, as }`. Count: `receipt.metering.approvals`. The id for `replaces`: `{{last:f_}}`,
+as in `a-correction-replaces-the-saved-fact`. If the builder finds a gap, it reports it and adds no step on its own.
+
+**Piece** (`e2e/world/`): [ ] `agent-that-asks-before-it-remembers`: default deny, `builtin:remember` ask, `builtin:memory` allow, `release: true`,
+`requires: [memory-broker]`.
+
+**Details that decide right or wrong**
+
+- S1, S2: the marker word stands only in the mock's arguments, never in the chat text, because the service keeps the person's messages.
+- S3, S4: the personal fact and the shared text share at least half of their words, or no `memory_similar:` comes in S4. S3 names the id at once.
+- S5: the other member's save is `personal`, so it needs no card. A control step shows first that the same save by the first member is stopped.
+- S6: the agent with the deny rule must have the memory service in `given`, or it passes for the wrong reason.
+- S7: `draft: false` in every chat. The second save has other words than the first, or it is stopped as similar.
+
+#### Items
+
+Commands: `cargo test -p <crate> --lib -- <names>`, with the settings of `scripts/ci/local.sh` (one shared `target`). Then
+`scripts/ci/local.sh --fast --base origin/feat/assistant --scenarios <the wave's>`. New vamd code for the card goes in a new
+module below `orch/security/` (so the tests keep the spec's `security::` path), and `security.rs` only calls it.
+
+**ME-3.1 What a share is (ME-R307, R309).** One function takes the catalog entry, the arguments and the run and says: no share, a share that asks,
+or can't tell. A share: `entrypoint == REMEMBER_ENTRYPOINT` (`orch/security.rs:30`), a `text`, and `scope.trim()` equal to `about_you`.
+- It asks when the run has no source and is in no shared App. Both are read strictly, for the run bound to the session, from the same rows
+  that `stamp_caller_context` reads (`orch/caller_context.rs:18`, the source at :82). What can't be read refuses the call.
+- vamd and the service must judge "a person is present" from the same value: a share whose source can't be read is not sent (question 3).
+- `orch/choice_use.rs` `ask_kind` :70: any save to `about_you` is `Ask::Other`, beside `ask_person` :95, so no "Always" is offered or read.
+- Accept: a schedule or a shared App gets no share card, and the call goes on to the service, which refuses it.
+- `cargo test -p vam-orchestrator --lib -- a_padded_scope_still_asks another_scope_shows_no_share_card a_share_in_a_schedule_or_app_shows_no_card an_unreadable_run_never_shares a_saved_choice_never_skips_the_share_card a_this_run_choice_never_skips_the_share_card`
+
+**ME-3.2 The card (ME-R307, R309).** In `handle_tool_intent_request_gated`: a share that asks joins the list at `orch/security.rs:1797`, so the
+policy's own suspend leaves it to the gate. The gate runs where `gate_remember_after_flagged_text` is called (:2089) and takes its place for a share.
+Pattern: `gate_ask_person` :3070, with `register_hitl_suspend_custom` (`orch/workflow.rs:987`) and `amendable_schema: {}`, which already refuses an edit.
+- The words are quoted as JSON. Escape the other characters that break or turn a line too (U+0085, U+2028, U+2029, the direction marks).
+- A playbook guard that denies the call is asked before the card, or a card is written for a call that is then denied (:2167 comes later).
+- `cargo test -p vam-orchestrator --lib -- sharing_a_fact_always_asks the_card_names_the_pin_and_the_replaced_fact words_with_line_breaks_stay_in_their_quotes the_share_card_has_no_field_to_edit a_denied_policy_shows_no_card a_share_card_that_cannot_be_written_stops_the_call`
+
+**ME-3.3 One Allow, one run (ME-R317).** `hitl_grants` holds a session, a tool and a digest (`orch/hitl.rs:173`), not which card gave it. So the share
+gate counts neither a grant nor a pass (`held`, :1682). It reads the **approval** itself: this run, a share card, decision `APPROVED` (never `AMENDED`),
+the same digest, not used yet. Two columns on `approvals` say which call used it and what it covers (ME-3.4), added as at `orch/hitl.rs:192`.
+- Using it up is one `UPDATE .. WHERE not used`, and it must succeed, or the call is refused. It keeps the call id: the same call id passes again
+  until the journal answers for it (`replay_from_journal` :1196), so a restart between the gate and the send doesn't ask twice.
+- The run is the key, so nothing is copied or moved when a run resumes in another session (`copy_session_hitl_grants`, `orch/workflow.rs:2194`, stays).
+- `cargo test -p vam-orchestrator --lib -- a_card_edited_into_a_share_asks_again the_same_share_later_asks_again an_allowed_share_runs_once_after_a_restart`
+
+**ME-3.4 One card for every reason, and the one retry (ME-R308).** The share card adds the reason of MS-R8 when `run_untrusted_seen` says so. When the
+answer of an allowed share is known (`orch/host_tools.rs:4601`, next to `forget_answered`), an answer that starts with `memory_similar:` stores the ids it
+names on that approval. Ids are read only from the head of the lines `- f_<id> (`, never from the quoted texts.
+- A retry is covered once: same run; `text`, `category`, `scope`, `pin` unchanged (a missing `pin` is not `false`); plus `keep_both: true` or one of the ids;
+  no flagged text by now; not `askEveryTime` (`choice_use::every_time` :308). It is used up like an Allow, with its call id.
+- `cargo test -p vam-orchestrator --lib -- a_share_the_policy_asks_for_asks_once a_share_after_flagged_text_asks_once an_approved_share_covers_one_retry a_second_retry_asks_again a_share_that_was_saved_covers_nothing an_id_the_answer_did_not_name_asks_again other_words_category_or_pin_ask_again a_retry_after_flagged_text_asks_again a_retry_under_ask_every_time_asks_again an_approved_share_covers_no_other_run`
+
+**ME-3.5 By id, and the log (ME-R306, vamd's half; ME-R316, the card).** No code for the first: a call without `text` goes the old way.
+- `cargo test -p vam-orchestrator --lib -- forgetting_a_shared_fact_after_flagged_text_asks the_share_card_logs_ids_only`
+
+**ME-3.6 Pins follow the memory rule (ME-R313, R316).** One function in `orch/hook_context.rs` answers "could this run call `memory` without a card?".
+`dispatch_on_request` (`orch/hsp_hooks.rs:136`, `collect_participants` :455) gets the brokers to leave out.
+- Suggested place: move the hook call in `orch/api/run_start.rs:1049` behind `create_session_with_owner` (:1073), before the gate for app calls is dropped.
+  Then `resolve_session_policy` (`orch/security.rs:329`) and the App's gate (`orch/brokers.rs:812`) give what decides a real call, with the row that
+  `targets_for_agent` (`orch/session_targets.rs:257`) makes from `memory_tool::catalog_entry()`. Only a plain Allow counts, without `hitl_approved`.
+- A shared App's switch: `surface.memory_read` of the plan (:912). Saved choices are not read (the spec's owner's choice 5).
+- Accept: the row of a resumed run (`restore`) isn't touched. A broker that depends on `vam.memory` is still called.
+- `cargo test -p vam-orchestrator --lib -- pins_follow_the_memory_rule an_ask_rule_means_no_pins an_attached_policy_can_take_the_pins_away an_app_with_memory_off_gets_no_pins an_agent_with_no_rules_of_its_own_gets_what_its_policy_says unreadable_rules_mean_no_pins_and_the_run_starts a_resumed_run_keeps_its_pins other_brokers_are_still_asked pins_left_out_are_logged_without_words`
+
+**ME-3.7 The scope, its file and its rules (ME-R300, R301, R315).** `mem/store.rs`: `Scope` :117 with `key` and `kind`, `add_in_tx` :369 (the event's
+`agent_urn` too), migration 6 after :111. `mem/gate.rs`: `Caller`, `ScopeKind` :57, `scope_for` :93, `Candidates` :114. `mem/rules.rs`: `MaxFacts` :15, `RawMax` :77, `check_save` :86.
+- The key is length-prefixed like the personal one. The migration builds `facts` anew in `rowid` order (it breaks ties in a search) with its three indexes (`facts_scope`, `facts_lobe`, `facts_run`), in the transaction of `migrate` :919.
+- `cargo test -p vam-memory --lib -- about_you_has_no_agent_in_its_key about_you_is_refused_in_a_shared_app about_you_needs_a_person_present about_you_needs_the_stamped_ids about_you_defaults_to_100 about_you_takes_zero_and_the_others_do_not about_you_passes_the_same_checks about_you_has_its_own_caps about_you_off_refuses_a_save about_you_off_still_forgets_and_nothing_else about_you_off_is_not_compared an_earlier_file_takes_the_new_scope the_change_keeps_facts_pins_vectors_and_order a_crash_during_the_change_leaves_the_old_file no_file_holds_the_words_after_a_shared_fact_is_forgotten about_you_facts_replay_the_same`
+
+**ME-3.8 Saving (ME-R303, R304).** `mem/remember.rs`: `save` :302, `similar_facts` :366, `check_cap` :282; `mem/similar.rs` `Candidate` :29 gets its scope;
+`mem/store/vectors.rs` `facts_to_compare` :193 for both lists. The exact text is looked for in the other list before `keep_both` counts.
+- `cargo test -p vam-memory --lib -- both_lists_are_compared three_facts_are_named_in_all a_space_save_compares_the_space_only another_agents_personal_facts_are_never_compared a_personal_save_of_a_shared_text_adds_nothing a_personal_save_with_a_pin_pins_the_shared_text sharing_the_exact_text_moves_the_fact a_text_in_both_lists_ends_in_about_you an_exact_text_comes_before_keep_both`
+
+**ME-3.9 Moving, and by id (ME-R305, R306).** `mem/remember.rs`: `replace` :404, `not_replaceable` :490, `by_id` :534. `mem/store/removal.rs`: `Correction` :312,
+`replace` :440, `is_unconfirmed` :495, `confirm_earlier` :528. The answer takes each id's own scope, and one call may make two facts gone.
+- `cargo test -p vam-memory --lib -- a_replace_shares_a_personal_fact a_replace_stops_sharing the_same_text_moves_when_the_scope_changes correcting_to_a_shared_text_keeps_it_shared a_share_that_removes_two_names_both a_move_into_a_full_list_is_refused a_space_fact_is_never_moved a_replace_across_lists_is_one_transaction a_shared_fact_takes_its_source_messages_along an_unfinished_removal_across_lists_is_finished another_agent_of_the_person_may_forget_a_shared_fact another_agent_may_pin_and_unpin_it a_forget_removes_the_messages_of_another_agents_run shared_facts_expire_like_personal_ones`
+
+**ME-3.10 Reading (ME-R310, R312; ME-R301 when off).** `mem/recall.rs`: `parse` :34 keeps `personal` and `space` only, `recall_with` :101, `hybrid` :191. `mem/store.rs` `search` :685 and
+`mem/store/vectors.rs` `nearest` :115, `pending` :160, `has_vectors` :227 for two keys: one ranking, not two lists put together. `mem/brief.rs` `readable_scopes` :42.
+- vamd passes the answer on as it is (`orch/memory_tool.rs` `valid_recall_answer` :983): a test only.
+- `cargo test -p vam-memory --lib -- personal_reads_both_lists_in_one_ranking meaning_works_when_one_list_has_no_vectors each_fact_names_its_scope another_agents_facts_and_messages_stay_out answers_with_scopes_fit_4_kb about_you_is_no_recall_scope about_you_off_is_not_read about_you_off_has_no_pins about_you_pins_join_the_list an_app_never_gets_about_you_pins`; `cargo test -p vam-orchestrator --lib -- an_answer_with_scopes_passes_unchanged`
+
+**ME-3.11 The receipt and the saved machines (ME-R314).** `orch/memory_tool.rs` `written` :284 learns ` (about_you)`. `forget_answered` :337 uses it, so this must not come later than the service.
+- `cargo test -p vam-orchestrator --lib -- writes_name_about_you a_share_lists_both_scopes forgetting_a_shared_fact_drops_the_persons_snapshots`
+
+**ME-3.12 The tool offers it, last (ME-R302; ME-R316, the service).** `mem/tools.rs`: `remember_description` :32, `remember_schema` :82. S1 to S7 become `active`.
+- `cargo test -p vam-memory --lib -- about_you_is_offered_and_explained about_you_off_is_not_named shared_words_are_never_logged`
+
+**ME-3.13 The guest's texts (ME-R311).** `crates/vam-runtime/src/instruction.rs`: `memory_map_section` :524 and its caller :772, which reads the scopes from the
+offered `remember` schema, not only its name. `crates/vam-runtime/src/memory.rs` `description_with` :203. The texts are the spec's, byte for byte.
+- `cargo test -p vam-runtime --lib -- the_personal_line_names_shared_facts the_share_line_follows_the_offered_scope the_personal_description_names_shared_facts`
+
+**ME-3.14 Docs and spec rows (the spec's "Docs and trackers to change").** The six pages it names, all in `docs/src/content/docs/`, the rows in `4-`, `5-`, `6-` and `10-*.md`, and the release notes for the close.
+- Accept: read in review; `scripts/ci/local.sh --fast` green, with its docs checks.
+
+#### Waves
+
+| Wave | Items | Turns green | Repo | Model | Budget | Depends on | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 | scenarios, one piece | none (S1 to S7 red, right reason) | vam | Sonnet low | 60 min | none | `CI: scenarios=S1..S7` (ids above) | [ ] | |
+| 1 | ME-3.1 to ME-3.6 | none yet: the tool doesn't list the scope | vam | Sonnet high: the approval gate, where a wrong "yes" shares a fact unasked, and what reaches a prompt. Reviewer Sonnet high | 150 min | 0 | `remember-asks-after-the-run-reads-flagged-text`, `always-allow-and-always-deny-are-remembered`, `a-pinned-fact-is-in-the-next-threads-prompt`, `the-pinned-brief-rides-in-the-second-system-message`, `a-shared-app-brief-holds-only-space-facts`, `app-memory-is-off-by-default-and-read-only-when-on`, `a-stopped-memory-broker-means-no-brief-and-the-run-goes-on` | [ ] | |
+| 2 | ME-3.7 to ME-3.12, in that order | S1 to S7 | vam | Sonnet medium: a migration, two crates. Reviewer Sonnet high for `gate.rs` and every SQL with a scope key | 180 min | 1 | S1 to S7, the eight of ME1, and the others with the memory service that the spec names | [ ] | |
+| 3 | ME-3.13, ME-3.14 | none | vam | Sonnet low | 45 min | 2 | S1, `the-assistant-recalls-a-personal-preference-in-a-new-thread` | [ ] | |
+
+**Where a requirement is complete.** Wave 1: R309, and all code and units of R307, R308, R313, R317, which are set to `met` in wave 2 with their scenarios. Wave 2: R300 to R306, R310, R312,
+R314 to R316 (R306 and R316 have their vamd units in wave 1). Wave 3: R311. Each unit is in exactly one item above.
+
+- `lane=yes` in no wave: no VM path changes. The guest image changes in wave 3, for texts only, so the release PR is the first to boot it.
+- One commit for each item. If wave 1 gets tight, open the PR after ME-3.5; ME-3.6 is then wave 1b, same model, and still comes before wave 2.
+- If wave 2 gets tight, open the PR after any item: without ME-3.12 no agent is offered the scope, and the card is there anyway.
+- The orchestrator reads ME-3.1, the `UPDATE` of ME-3.3 and the function of ME-3.6 itself before a merge.
+
+#### Open questions
+
+| # | Question | Default |
+|---|---|---|
+| 1 **owner: behaviour** | The person saved "Always deny" for `remember`, then the agent shares. ME-R317 and the build note read no saved choice for a share, so a card appears instead of a silent no | Follow the spec: the card appears, and nothing is shared without an Allow |
+| 2 | The first line of `memory_similar:` names one list today, and now facts of two can follow | For `personal` and `about_you`: "not saved yet, because memory already holds:". For `space` the words stay |
+| 3 | A run's source that can't be read between the gate and the send. `stamp_caller_context` serves every broker | Read it strictly there for the call of a share only; the stamp of other calls stays |
+| 4 | An id of a shared fact in `forget`, `pin` or `unpin` from a shared App | `memory_scope_refused:`, as for a personal fact (`by_id`), by ME-R300 |
+| 5 | TM5 and wave 1 both touch `orch/host_tools.rs`, about 3,300 lines apart | Neither waits. The second one to merge takes the lane in first and runs its scenarios again |
+
+Only question 1 changes behaviour. None changes a route or a locked decision.
+
+#### Risks and traps
+
+**Files that TM5 changes too** (from its breakdown)
+
+| File | TM5 | ME3 | ME3 wave |
+|---|---|---|---|
+| `orch/host_tools.rs` | the guard on the adapter and the call, :1266-1295 | one call after the service's answer, :4601 | 1 |
+| `docs/src/content/docs/runtime/tools.md` | a new section after :360 | the `memory` part, :536-585 | 3 |
+| `.cursor/workstreams/assistant.md` | its section and row | this section and row | all |
+
+- Near, but not the same: TM5 changes `run_lifecycle` in `orch/api/mod.rs` and `orch/api/resume_run.rs`, ME3 `orch/api/run_start.rs`. TM5 adds a table in `orch/workflow.rs:782`, ME3 only
+  calls that file. In `session_targets.rs`, `session.rs`, `whose_words.rs`, `requests` and `spaces.rs` ME3 changes nothing. If TM5 moves away from its breakdown, compare again before wave 1.
+- **ME3 doesn't change `orch/memory_ingest.rs`.** The spec doesn't force it: messages stay personal, and forgetting a shared fact finds them by run and person, whatever the agent (`mem/store/removal.rs:159`).
+
+**Traps**
+
+- **The guest's check hides the gate.** It refuses a scope that isn't in the tool's list, so no scenario shows a padded scope or wave 1's card. The units must call the gate as a guest would that checks nothing.
+- **`delete_hitl_grant` (`orch/workflow.rs:2244`) reports no error.** Don't build "used up" on it.
+- **A repeated call across lists.** The stored answer has one scope key. Store it under the scope that the call names, and look it up there first, also when the fact that stays is in the other list.
+- **An unfinished removal** knows only the old scope key (`unconfirmed`). `replace` must look in both lists, and the answer must say the old fact's own scope.
+- **Caps in a move.** Within one list a replace works when it is full; across lists it is one more fact, and the freed pin counts only in the list it leaves.
+- **Expired facts:** `retire_unused` runs for both keys, before the comparison, the search and the exact text.
+- **`resolve_session_policy` writes an event when a pinned policy is broken.** The later start writes it again. Ask for the pins without a second event, and let the run fail where it fails today.
+- **Before the session exists** its owner reads as `local`, so a draft or a private policy isn't found. That is why ME-3.6 moves the hook.
+- **Tests that change:** the count in `mem/store.rs:1647`; `the_remember_lines_follow_the_remember_tool` (`instruction.rs:1264`); full recall answers in `mem/recall.rs`; the quoted text in `orch/memory_tool.rs:2891`.
+
+#### Phase close (draft)
+
+Closed when all 18 requirements are `met`, S1 to S7 are active and green, and each wave had its review. For the release: the spec's "Release notes" as they are; one registration of the service covers ME1 and ME3.
+
+**Team checklist: ME3**
+
+Setup: a node with this version, vamd and the memory service together (`vam upgrade`). Two agents of yours that may use `remember` and `memory`, one agent whose rule denies `memory`, and a second person.
+
+1. Tell the first agent "All my agents should reply in German". **See:** a card with the exact words that says all your agents will see them. It has only Allow and Deny.
+2. Press Deny, and ask the second agent how you like answers. **See:** it doesn't know.
+3. Say it again and press Allow. Ask the second agent in a new chat. **See:** it knows.
+4. Tell the first agent something for itself only, then "share that with all my agents". **See:** a card, then one fact, not two. The receipt lists one saved and one replaced.
+5. Tell the second agent "forget that I like German". **See:** no card, and in new chats neither agent knows it.
+6. Share a fact and have it pinned. **See:** the card says that it is in view in every chat. A new chat with the second agent uses it at once; the agent that denies `memory` doesn't know it.
+7. Let an agent ask before it remembers, save something and press "Always allow". Then share a fact. **See:** the card comes all the same.
+8. Let the second person ask the same agent about you. **See:** nothing of yours.
 
 **Report:** pass, or the step number with the text you saw.
 

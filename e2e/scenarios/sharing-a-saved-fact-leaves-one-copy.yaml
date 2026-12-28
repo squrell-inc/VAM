@@ -1,0 +1,63 @@
+# Proves: ME-R305, ME-R314
+id: sharing-a-saved-fact-leaves-one-copy
+title: Sharing a saved fact moves it, so that only one copy stays
+description: >
+  A personal fact is saved. The agent saves it in other words as About you with `replaces`, and the person allows the card. The answer and the receipt name the shared fact as saved and the personal one as replaced. Memory finds the new words and not the old ones.
+tags: [chat, permissions]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: "e2e-step:save Please remember how I like to be answered"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:share Please share that with all my agents", thread: continue }
+  - expect: { approval: pending, tool: remember, fields: { alwaysOffered: false, lockedReason: "a fact for all your agents is confirmed each time", approvalMessage: { contains: "Reply to everyone in German" } } }
+  - approve: latest
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "(about_you), replaced f_" } }
+  - expect: { thread: { role: tool, contains: "(personal)" } }
+  - expect:
+      receipt:
+        fields:
+          receipt.memory.writes.0.action: saved
+          receipt.memory.writes.0.scope: about_you
+          receipt.memory.writes.0.id: { matches: "^f_" }
+          receipt.memory.writes.1.action: replaced
+          receipt.memory.writes.1.scope: personal
+          receipt.memory.writes.1.id: { matches: "^f_" }
+          receipt.memory.writes.2: { absent: true }
+  - chat: "e2e-step:look How should you answer?"
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "Reply to everyone in German" } }
+  - expect: { thread: { role: tool, contains: "Reply to me in German", absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:brokers/vam-memory/src/remember.rs
+  - vam:brokers/vam-memory/src/store.rs
+  - vam:crates/vam-orchestrator/src/memory_tool.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Reply to me in German", category: preference, scope: personal }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when: { step: share, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Reply to everyone in German", category: preference, scope: about_you, replaces: "{{last:f_}}" }
+  - when: { step: share }
+    reply: { text: Shared. }
+  - when: { step: look, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "Reply in German" }, unoffered: true } }
+  - when: { step: look }
+    reply: { text: Looked. }
+status: pending
+expectFail: { step: when.4, class: product }

@@ -1,0 +1,46 @@
+# Proves: ME-R307, ME-R310
+id: a-shared-fact-is-found-by-another-agent
+title: A fact shared with all of a person's agents is saved only after the card, and another agent finds it
+description: >
+  An agent saves a fact as About you. A card shows the words and offers no "Always". While it waits, no file of the memory service holds them. After Allow, another agent of the person finds the fact, marked as shared.
+tags: [chat, permissions]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers
+  - agent-with-every-tool-and-memory
+when:
+  - chat: { text: "e2e-step:share Please share how I like to be answered", agent: agent-that-remembers }
+  - expect: { approval: pending, tool: remember, fields: { alwaysOffered: false, lockedReason: "a fact for all your agents is confirmed each time", approvalMessage: { contains: "Plovermarkerfjord" } } }
+  - broker-files-lack: { broker: vam.memory, text: Plovermarkerfjord }
+  - approve: latest
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - expect: { thread: { role: tool, contains: "(about_you)" } }
+  - broker-files-lack: { broker: vam.memory, text: Plovermarkerfjord, present: true }
+  - chat: { text: "e2e-step:look How should you answer?", agent: agent-with-every-tool-and-memory }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "Reply in German Plovermarkerfjord" } }
+  - expect: { thread: { role: tool, contains: "\"scope\":\"about_you\"" } }
+guards:
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:brokers/vam-memory/src/remember.rs
+  - vam:brokers/vam-memory/src/store.rs
+  - vam:brokers/vam-memory/src/recall.rs
+  - vam:brokers/vam-memory/src/tools.rs
+mock:
+  - when: { step: share, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Reply in German Plovermarkerfjord", category: preference, scope: about_you }
+  - when: { step: share }
+    reply: { text: Done. }
+  - when: { step: look, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "Reply in German" }, unoffered: true } }
+  - when: { step: look }
+    reply: { text: Looked. }
+status: pending
+expectFail: { step: when.1, class: product }

@@ -1,0 +1,18 @@
+piece: agent-that-asks-before-it-remembers
+kind: agent
+release: true
+requires: [memory-broker]
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that asks before it saves a fact
+    description: Agent whose policy asks before remember and allows memory
+    role: Tester
+    systemInstructions: Use remember when the user asks you to keep or forget something. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:remember", decision: ask }
+          - { target: "builtin:memory", decision: allow }
