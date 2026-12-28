@@ -28,7 +28,7 @@ As in the designs. Phases and their order are in the designs too.
 | ME2 | All eight marketplace agents may search and save memory | vam-marketplace | verified 2026-12-27 (#51), not tagged |
 | ME1 | Memory repairs: a correction replaces, a delete removes the words, a deleted Space takes its facts along | VAM | verified 2026-12-27 (#585, #586, #588), not released |
 | TM1 | Teams permissions, open slots in an allowed address, and the pause for other people's words | VAM | verified 2026-12-27 (#587, #589, #593), not released |
-| ME3 | About you: a list that a person shares with all their agents, after a card, and pins only for agents that may use memory | VAM | planned, awaiting the owner's OK |
+| ME3 | About you: a list that a person shares with all their agents, after a card, and pins only for agents that may use memory | VAM | building, plan approved 2026-12-28 |
 
 ### Phase ME2: All eight listings may search and save memory
 
@@ -318,7 +318,7 @@ with the addresses for chats, channel messages and replies.
 ### Phase ME3: About you
 
 **Spec (the authority):** `spec/features/memory/11-about-you.md`, ME-R300 to ME-R317, 18 requirements.
-**Breakdown:** 2026-12-27, read against `8e8200c8` (ME1 and TM1 are in). Nothing was run. **Status:** planned, awaiting the owner's OK.
+**Breakdown:** 2026-12-27, read against `8e8200c8` (ME1 and TM1 are in). Nothing was run. **Status:** approved by the owner 2026-12-28, all default answers.
 Paths: `mem/` is `brokers/vam-memory/src/`, `orch/` is `crates/vam-orchestrator/src/`.
 
 **The order is vamd first, then the service.** The card is there before any service knows `about_you`, so no commit of the lane can
