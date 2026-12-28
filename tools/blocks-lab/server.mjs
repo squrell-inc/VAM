@@ -9,13 +9,16 @@ import { designProblems } from "./rules.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4810);
+const CORE = process.env.LAB_CORE ?? path.join(here, "core/target/release/blocks-lab-core");
 const DRAW = process.env.LAB_DRAW || path.join(here, "draw/target/release/blocks-lab-draw");
 const APPS = path.join(here, "apps");
-const EDITABLE = ["page.blocks", "design.css", "free.html", "look.json"];
+const EDITABLE = ["page.blocks", "design.css", "look.json"];
+const filesOf = (app) => !onCore(app) ? EDITABLE
+  : fs.readdirSync(path.join(APPS, app), { recursive: true }).filter((f) => /\.(blocks|css|html|sql|json)$/.test(f)).map((f) => f.split(path.sep).join("/")).sort();
 const states = new Map(); // the data of each app and version, in memory: a restart or Reset starts again
 const listeners = new Set();
 
-const apps = () => fs.readdirSync(APPS).filter((n) => fs.existsSync(path.join(APPS, n, "page.json"))).sort();
+const apps = () => fs.readdirSync(APPS).filter((n) => fs.existsSync(path.join(APPS, n, "page.json")) || onCore(n)).sort();
 const read = (app, file) => { try { return fs.readFileSync(path.join(APPS, app, file), "utf8"); } catch { return ""; } };
 const house = () => { try { return fs.readFileSync(path.join(here, "house.css"), "utf8"); } catch { return ""; } };
 const stateOf = (app, view) => {
@@ -37,8 +40,31 @@ function run(cmd, args, input, ms) {
   });
 }
 
+/** An app with an `app.blocks` runs on the Rust core: one database and one session, for the person and the agent. */
+const onCore = (app) => fs.existsSync(path.join(APPS, app, "app.blocks"));
+const dbOf = (app) => path.join(here, ".state", `${app}.db`);
+const sessions = new Map();
+let turn = Promise.resolve();
+function core(app, event) {
+  // One at a time, so a press always starts from the session that the last one left.
+  return (turn = turn.catch(() => {}).then(async () => {
+    fs.mkdirSync(path.join(here, ".state"), { recursive: true });
+    const out = JSON.parse(await run(CORE, [], { app: path.join(APPS, app), db: dbOf(app), session: sessions.get(app) ?? {}, event }, 10000));
+    if (out.session) sessions.set(app, out.session);
+    let look = {}; try { look = JSON.parse(read(app, "look.json") || "{}"); } catch {}
+    if (out.page) {
+      const notes = filesOf(app).filter((f) => f.endsWith(".css")).flatMap((f) => designProblems(read(app, f).replace(/@import "[\w./-]+";/g, "")).map((p) => p.replace("design.css", f)));
+      const own = out.page.css.indexOf("/* own */");
+      out.page.css = `${out.page.css.slice(0, own)}\n${house()}\n${notes.length ? "" : out.page.css.slice(own)}`;
+      out.notes = notes;
+    }
+    return { ...out, look };
+  }));
+}
+
 /** Views: `blocks` as VAM draws it today, `guided` the same with the house and app design, `free` HTML with data holes. */
 async function draw(app, view) {
+  if (onCore(app)) return core(app, { type: "open" });
   const data = stateOf(app, view);
   let look = {}, notes = [];
   if (view !== "blocks") try { look = JSON.parse(read(app, "look.json") || "{}"); } catch (e) { notes.push(`look.json: ${e.message}`); }
@@ -93,15 +119,22 @@ http.createServer(async (req, res) => {
       if (!apps().includes(b.app)) return send(404, { error: "no such app" });
       if (b.view && !VIEWS.includes(b.view)) return send(404, { error: "no such view" });
       if (url.pathname === "/api/draw") return send(200, await draw(b.app, b.view));
-      if (url.pathname === "/api/file" && EDITABLE.includes(b.file)) {
+      if (url.pathname === "/api/files") return send(200, filesOf(b.app));
+      if (url.pathname === "/api/file" && filesOf(b.app).includes(b.file)) {
         if (req.method === "POST") fs.writeFileSync(path.join(APPS, b.app, b.file), String(b.text));
         return send(200, { text: read(b.app, b.file) });
+      }
+      if (req.method === "POST" && url.pathname === "/api/press" && onCore(b.app)) {
+        const out = await core(b.app, { type: "press", name: b.name, values: b.values ?? {} });
+        // An agent pressed: the open page draws itself again and keeps what the person is typing.
+        if (b.by === "agent") tell("pressed");
+        return send(out.error ? 409 : 200, out);
       }
       if (req.method === "POST" && url.pathname === "/api/press") {
         const message = await press(b.app, b.view, b.name, b.values ?? {});
         return send(200, { message, ...(await draw(b.app, b.view)) });
       }
-      if (req.method === "POST" && url.pathname === "/api/reset") { for (const v of VIEWS) states.delete(`${b.app}/${v}`); return send(200, {}); }
+      if (req.method === "POST" && url.pathname === "/api/reset") { for (const v of VIEWS) states.delete(`${b.app}/${v}`); if (onCore(b.app)) { sessions.delete(b.app); fs.rmSync(dbOf(b.app), { force: true }); } return send(200, {}); }
       return send(404, { error: "not found" });
     }
     const file = path.join(here, "public", url.pathname === "/" ? "index.html" : path.basename(url.pathname));
@@ -112,11 +145,12 @@ http.createServer(async (req, res) => {
 }).listen(PORT, "127.0.0.1", () => console.log(`Blocks lab: http://localhost:${PORT}`));
 
 // Looks at file times instead of fs.watch, which goes silent on Linux after an editor replaces a file.
-const stamp = () => [path.join(here, "house.css"), ...apps().flatMap((a) => fs.readdirSync(path.join(APPS, a)).map((f) => path.join(APPS, a, f)))]
+const tell = (what) => listeners.forEach((r) => r.write(`data: ${what}\n\n`));
+const stamp = () => [path.join(here, "house.css"), ...apps().flatMap((a) => fs.readdirSync(path.join(APPS, a), { recursive: true }).map((f) => path.join(APPS, a, f)))]
   .map((f) => `${f}:${fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs}`).join();
 let last = stamp();
 setInterval(() => {
   const now = stamp();
-  if (now !== last) listeners.forEach((r) => r.write("data: changed\n\n"));
+  if (now !== last) tell("changed");
   last = now;
 }, 400);

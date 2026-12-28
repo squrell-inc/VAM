@@ -1,0 +1,4 @@
+<!-- StageBar(stages) -->
+<ol>
+{% for s in stages %}<li class="stage-{{ s.stage|lower }}" style="flex-grow: {{ [s.n, 60]|max }}"><b>{{ s.stage }}</b><span>€{{ (s.value / 1000)|round|int }}k in {{ s.n }} deals</span></li>
+{% endfor %}</ol>

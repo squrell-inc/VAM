@@ -1,0 +1,6 @@
+.table {
+  & .name { font-weight: 650; }
+  & .company, & .last-talk { color: var(--h-quiet); }
+}
+.top { align-items: end; }
+.talk { padding-block: 4px; }

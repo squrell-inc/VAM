@@ -1,0 +1,11 @@
+route person(id: integer)
+
+screen = Grid([Column([who, their_deals], span: 1), Column([history], span: 2)], cols: 3)
+who = Section("{data.person.name}", [
+  KeyValue("Company", data.person.company),
+  KeyValue("Known since", date(data.person.since)),
+])
+their_deals = Section("Deals", [List(data.deals_of, DealCard(item), empty: "No deals yet")])
+history = Section("What happened", [note, talks])
+note = Form("add_note", [Input("what", "Write a note", required: true, maxLength: 300)], values: {person: data.person.id}, submit: "Save note")
+talks = List(data.talks, Talk(item), limit: 30, empty: "Nothing yet")

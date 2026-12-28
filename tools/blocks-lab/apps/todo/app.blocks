@@ -1,0 +1,5 @@
+root = Page("To-do", [open, list, add])
+open = Stat("Open", number(data.count.open))
+list = Table(data.todos, [Col("To-do", item.title), Col("Status", Badge(item.status, tone: {open: "warning", done: "success"}))],
+  actions: [Button("Done", "done", values: {id: item.id}, when: item.status == "open")], empty: "Nothing to do")
+add = Form("add", [Input("title", "New to-do", required: true, maxLength: 200)], submit: "Add")

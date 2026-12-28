@@ -256,6 +256,10 @@
   {
    "name": "span",
    "type": "int:1-4"
+  },
+  {
+   "name": "class",
+   "type": "text"
   }
  ],
  "field_components": [

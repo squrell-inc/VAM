@@ -1,0 +1,17 @@
+[package]
+name = "blocks-lab-core"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Trial: the Rust core that runs a many-screen Blocks app (places, data, buttons, parts, design)."
+
+[workspace]
+
+[dependencies]
+minijinja = "2"
+regex = "1"
+rquickjs = "0.9"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+vam-page = { path = "../../../crates/vam-page" }
+vam-spec = { path = "../../../crates/vam-spec", default-features = false, features = ["blocks"] }

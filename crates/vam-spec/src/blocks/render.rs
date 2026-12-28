@@ -785,6 +785,7 @@ impl<'a> R<'a> {
         };
         let mut out = Vec::new();
         for it in items {
+            let src = it;
             let it = self.deref(it);
             let ExprKind::Comp(call) = &it.kind else {
                 continue;
@@ -794,7 +795,7 @@ impl<'a> R<'a> {
             if in_row && self.is_fixed(it, sc) {
                 extra.push_str(" vam-b-fix");
             }
-            let html = self.node(it, sc, &extra);
+            let html = self.node(src, sc, &extra);
             if !html.is_empty() {
                 out.push(Kid {
                     html,
@@ -852,7 +853,9 @@ impl<'a> R<'a> {
 
     /// One component as markup; empty when its `when:` is false.
     fn node(&mut self, e: &'a Expr, sc: Scope<'a>, extra: &str) -> String {
+        let named = matches!(e.kind, ExprKind::Ref(_));
         let e = self.deref(e);
+        let name = named.then(|| self.cur.clone());
         let ExprKind::Comp(call) = &e.kind else {
             return String::new();
         };
@@ -870,8 +873,20 @@ impl<'a> R<'a> {
             return String::new();
         }
         self.depth += 1;
-        let out = self.component(spec, &a, e, sc, extra);
+        let mut out = self.component(spec, &a, e, sc, extra);
         self.depth -= 1;
+        // Trial: the name from the program and its `class`, so a design can point at "contacts" and
+        // not at "the third section".
+        let mut names: Vec<String> = name.into_iter().collect();
+        if let Some(class) = self.opt_text(a.get("class"), sc) {
+            names.extend(class.split_whitespace().map(|c| {
+                c.to_lowercase()
+                    .replace(|x: char| !x.is_alphanumeric() && x != '_', "-")
+            }));
+        }
+        if let (false, Some(at)) = (names.is_empty(), out.find(" data-block=")) {
+            out.insert_str(at, &format!(" data-name=\"{}\"", t::esc(&names.join(" "))));
+        }
         out
     }
 
@@ -1374,7 +1389,7 @@ impl<'a> R<'a> {
         for row in rows.iter().take(limit) {
             let rs = Scope { item: Some(row) };
             let mut cells = String::new();
-            for (_, v, al) in &cols {
+            for (label, v, al) in &cols {
                 let inner = match v {
                     Some(v) => {
                         let d = self.deref(v);
@@ -1386,7 +1401,17 @@ impl<'a> R<'a> {
                     }
                     None => String::new(),
                 };
-                cells.push_str(&fill(t::TD, &[("align", t::t(al)), ("body", h(&inner))]));
+                let slug: Vec<String> = label
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| !w.is_empty())
+                    .map(str::to_lowercase)
+                    .collect();
+                let cell = fill(t::TD, &[("align", t::t(al)), ("body", h(&inner))]);
+                cells.push_str(&cell.replacen(
+                    "<td",
+                    &format!("<td data-col=\"{}\"", t::esc(&slug.join("-"))),
+                    1,
+                ));
             }
             if !actions.is_empty() {
                 let mut btns = String::new();

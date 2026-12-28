@@ -1,0 +1,10 @@
+route today()
+
+screen = Column([numbers, board, due])
+numbers = Row([
+  Stat("Won this year", money(data.totals.won, "EUR")),
+  Stat("In play", money(data.totals.open, "EUR")),
+  Stat("People", number(data.totals.people)),
+])
+board = Section("Where the money is", [StageBar(data.stages)])
+due = Section("Call these first", [List(data.quiet, PersonCard(item), cols: 3, empty: "Everyone has heard from you")])

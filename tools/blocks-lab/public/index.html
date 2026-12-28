@@ -8,17 +8,15 @@ main{display:grid;grid-template-columns:minmax(0,1fr);min-height:0}.ed{display:n
 #stage{display:flex;gap:16px;overflow:auto;padding:16px;min-height:0}.v{flex:1 0 var(--w,420px);display:flex;flex-direction:column;gap:6px;min-height:0}.phone .v{flex:0 0 390px}.v h2{font-size:14px;margin:0}.v h2 small{font-weight:400;color:#62636c}
 .v pre{margin:0;padding:8px 10px;border-radius:8px;background:#fff1ef;color:#a11;white-space:pre-wrap;font-size:12px;max-height:150px;overflow:auto}.v pre:empty{display:none}iframe{width:100%;flex:1;border:1px solid #d2d2da;border-radius:12px;background:#fff}
 </style></head><body><header><h1>Blocks lab</h1><select id="app" aria-label="App"></select>
-<div class="g" id="show"><button data-s="all">All three</button><button data-s="blocks">Blocks</button><button data-s="guided">Blocks + design</button><button data-s="free">Free HTML</button></div>
-<div class="g" id="size"><button data-z="wide">Computer</button><button data-z="phone">Phone</button></div><button id="edit" aria-pressed="false">Edit files</button><button id="reset">Reset data</button></header>
-<main id="m"><section class="ed"><div class="g" id="files"></div><textarea id="text" spellcheck="false" aria-label="File"></textarea></section><section id="stage"></section></main>
+<div class="g" id="size"><button data-z="wide">Computer</button><button data-z="phone">Phone</button></div><button id="edit" aria-pressed="false">Edit files</button><button id="reset">Reset data</button><code id="at"></code></header>
+<main id="m"><section class="ed"><div class="g"><select id="files" aria-label="File"></select></div><textarea id="text" spellcheck="false" aria-label="File"></textarea></section><section id="stage"></section></main>
 <script type="module">
 import { buildFrameDocument, prepareFrameBody, DEFAULT_PAGE_THEME } from "/frame.js";
 const $ = (id) => document.getElementById(id);
-const VIEWS = { blocks: ["Blocks", "as VAM draws it today"], guided: ["Blocks + design", "same page.blocks, house rules, own design.css"], free: ["Free HTML", "no house rules"] };
-const FILES = ["page.blocks", "design.css", "look.json", "free.html"];
+const VIEWS = { guided: ["Blocks + design", "house rules, own design"] };
 const COLOURS = { blue: "#1F6FEB", amber: "#B45309", teal: "#0F766E", plum: "#86198F", red: "#B91C1C", green: "#15803D", ink: "#3F3F46" };
 const kept = (() => { try { return JSON.parse(localStorage.lab || "{}"); } catch { return {}; } })();
-const st = { app: "", show: "all", size: "wide", file: "page.blocks", edit: false, ...kept };
+const st = { app: "", size: "wide", file: "page.blocks", edit: false, ...kept };
 const frames = new Map();
 const api = async (path, body) => {
   const r = await fetch(body ? `/api/${path}` : path, body && { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -31,7 +29,11 @@ async function draw(view) {
   const f = frames.get(view); if (!f) return;
   const a = await get("draw", { app: st.app, view }).catch((e) => ({ error: e.message }));
   if (frames.get(view) !== f) return;
-  say(view, a); if (!a.page) return;
+  say(view, a); if (a.page) show(f, a);
+}
+const place = (f, a) => { f.screen = a.at?.split("?")[0]; $("at").textContent = a.at ?? ""; };
+function show(f, a) {
+  place(f, a);
   const old = f.url; f.url = URL.createObjectURL(new Blob([buildFrameDocument(a.page, theme(a.look), [])], { type: "text/html" })); f.el.src = f.url; if (old) URL.revokeObjectURL(old);
 }
 addEventListener("message", async (e) => {
@@ -40,33 +42,41 @@ addEventListener("message", async (e) => {
   if (d.type === "ready") send({ type: "init", mode: "fixed", readOnly: false });
   if (d.type === "action") try {
     const a = await api("press", { app: st.app, view, name: d.name, values: d.values }); say(view, a);
-    if (a.page) send({ type: "render", body: prepareFrameBody(a.page, undefined, {}), clickId: d.clickId, message: a.message });
+    // Another screen starts at its top, so the frame is built again. The same screen is drawn in place.
+    if (a.at && a.at.split("?")[0] !== f.screen) return show(f, a);
+    place(f, a);
+    if (a.page) send({ type: "render", body: prepareFrameBody(a.page, undefined, {}), clickId: d.clickId, message: a.message ?? undefined });
   } catch (x) { send({ type: "result", clickId: d.clickId, ok: false, message: x.message.slice(0, 900) }); }
 });
 function stage() {
   frames.clear(); $("stage").replaceChildren(); $("stage").className = st.size;
-  for (const [view, [name, sub]] of Object.entries(VIEWS)) if (st.show === "all" || st.show === view) {
+  for (const [view, [name, sub]] of Object.entries(VIEWS)) {
     const v = document.createElement("div"), h = document.createElement("h2"), s = document.createElement("small"), note = document.createElement("pre"), el = document.createElement("iframe");
     v.className = "v"; h.textContent = name + " "; s.textContent = sub; h.append(s); el.title = name; el.setAttribute("sandbox", "allow-scripts allow-forms allow-modals");
     v.append(h, note, el); $("stage").append(v); frames.set(view, { el, note }); draw(view);
   }
 }
 let dirty = false, timer;
-async function file() { dirty = false; $("text").value = (await get("file", { app: st.app, file: st.file })).text; }
+async function file() {
+  const names = await get("files", { app: st.app }); if (!names.includes(st.file)) st.file = names[0];
+  $("files").replaceChildren(...names.map((n) => new Option(n, n))); $("files").value = st.file; dirty = false; $("text").value = (await get("file", { app: st.app, file: st.file })).text; }
 function bar() {
-  $("app").value = st.app; document.querySelectorAll("[data-s]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.s === st.show)); document.querySelectorAll("[data-z]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.z === st.size)); document.querySelectorAll("[data-f]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.f === st.file));
+  $("app").value = st.app; document.querySelectorAll("[data-z]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.z === st.size));
   $("edit").setAttribute("aria-pressed", st.edit); $("m").classList.toggle("edit", st.edit); try { localStorage.lab = JSON.stringify(st); } catch {}
 }
 const set = (o) => { Object.assign(st, o); bar(); };
-$("files").innerHTML = FILES.map((f) => `<button data-f="${f}">${f}</button>`).join("");
 const flush = async () => { clearTimeout(timer); if (!dirty) return; dirty = false; await api("file", { app: st.app, file: st.file, text: $("text").value }); };
 $("text").oninput = () => { dirty = true; clearTimeout(timer); timer = setTimeout(flush, 500); };
-$("files").onclick = async (e) => { const f = e.target.dataset.f; if (f) { await flush(); set({ file: f }); file(); } };
-$("show").onclick = (e) => { if (e.target.dataset.s) { set({ show: e.target.dataset.s }); stage(); } };
+$("files").onchange = async () => { const f = $("files").value; await flush(); set({ file: f }); file(); };
 $("size").onclick = (e) => { if (e.target.dataset.z) { set({ size: e.target.dataset.z }); stage(); } };
 $("app").onchange = async () => { await flush(); set({ app: $("app").value }); stage(); file(); };
 $("edit").onclick = () => set({ edit: !st.edit });
 $("reset").onclick = async () => { await api("reset", { app: st.app }); stage(); };
-new EventSource("/events").onmessage = () => { frames.forEach((_, v) => draw(v)); if (!dirty && document.activeElement !== $("text")) file(); };
-const names = await get("apps", {}); $("app").replaceChildren(...names.map((n) => new Option(n, n))); if (!names.includes(st.app)) st.app = names.includes("petty-cash") ? "petty-cash" : names[0]; bar(); stage(); file();
+new EventSource("/events").onmessage = async (e) => {
+  if (e.data === "pressed") return frames.forEach(async (f, v) => {
+    const a = await get("draw", { app: st.app, view: v }); say(v, a); if (!a.page) return;
+    if (a.at?.split("?")[0] !== f.screen) return show(f, a);
+    place(f, a); f.el.contentWindow.postMessage({ vam: "bridge", v: 1, type: "render", body: prepareFrameBody(a.page, undefined, {}) }, "*");
+  }); frames.forEach((_, v) => draw(v)); if (!dirty && document.activeElement !== $("text")) file(); };
+const names = await get("apps", {}); $("app").replaceChildren(...names.map((n) => new Option(n, n))); if (!names.includes(st.app)) st.app = names.includes("harbour") ? "harbour" : names[0]; bar(); stage(); file();
 </script></body></html>

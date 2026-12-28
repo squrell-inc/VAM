@@ -1,0 +1,15 @@
+/* The menu at the side, on a phone at the top. */
+.frame { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 40px; align-items: start; }
+.menu { display: grid; gap: 4px;
+  & button { width: 100%; justify-content: start; padding: 10px 14px; border-radius: var(--h-r1); }
+  & .on button, & .on button:hover { background: var(--h-deep); color: var(--h-paper); }
+}
+.numbers { display: flex; gap: 48px;
+  & .Stat { flex: none; padding: 0; background: none; box-shadow: none; }
+  & .Stat-value { font-size: var(--h-t2); color: var(--h-deep); }
+}
+@container (max-width: 700px) {
+  .frame { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .menu { grid-auto-flow: column; }
+  .numbers { gap: 20px; flex-wrap: wrap; }
+}

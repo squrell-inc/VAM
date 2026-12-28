@@ -1,0 +1,13 @@
+.personcard, .dealcard { transition: transform .2s; &:hover { transform: translateY(-3px); } }
+.dealcard { border-inline-start: 6px solid var(--h-quiet); }
+.dealcard.stage-lead { border-inline-start-color: color-mix(in oklab, var(--h-main) 30%, var(--h-paper)); }
+.dealcard.stage-offer { border-inline-start-color: var(--h-main); }
+.dealcard.stage-won { border-inline-start-color: var(--h-deep); }
+.stagebar {
+  & ol { display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; }
+  & li { display: grid; gap: 2px; flex-basis: 0; min-width: 110px; padding: 16px; border-radius: var(--h-r1); background: var(--h-soft); }
+  & span { font-size: var(--h-t6); }
+  & .stage-offer { background: var(--h-main); color: var(--h-paper); }
+  & .stage-won { background: var(--h-deep); color: var(--h-paper); }
+}
+@container (max-width: 700px) { .stagebar ol { display: grid; } }

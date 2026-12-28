@@ -1,0 +1,14 @@
+route deal(id: integer)
+
+screen = Section("{data.deal.title}", [sum, moves, person])
+sum = Row([
+  Stat("Worth", money(data.deal.value, "EUR")),
+  Stat("Stage", data.deal.stage),
+])
+moves = Row([
+  Move("Send offer", "Offer", data.deal),
+  Move("Won", "Won", data.deal),
+  Move("Lost", "Lost", data.deal),
+])
+person = Go("See {data.deal.name}", person, id: data.deal.person)
+Move(label, to, deal) = Button(label, "move_deal", values: {id: deal.id, to: to}, tone: "neutral")

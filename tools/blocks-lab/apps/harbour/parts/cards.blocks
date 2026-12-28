@@ -1,0 +1,8 @@
+# Own blocks. Each is written once and used on any screen.
+PersonCard(p) = Card([Text("{p.company}", tone: "muted"), Text("Last talk {ago(p.last)}", size: "small")],
+  title: p.name, actions: [Go("Open", person, id: p.id)])
+
+DealCard(d) = Card([Text(money(d.value, "EUR"), size: "large"), Text(d.stage, tone: "muted")],
+  title: d.title, class: "stage-{d.stage}", actions: [Go("Open", deal, id: d.id)])
+
+Talk(t) = Row([Text(date(t.at), tone: "muted"), Text(t.what)])
