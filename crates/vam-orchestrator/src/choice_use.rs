@@ -71,6 +71,7 @@ pub(crate) fn ask_kind(
     pdp: &dyn PolicyDecisionPoint,
     row: Option<&SessionToolTarget>,
     entry: &ToolCatalogEntry,
+    args: &serde_json::Value,
     request: &EvaluationRequest,
 ) -> Ask {
     // Outside permissions mode there is no row.
@@ -97,6 +98,8 @@ pub(crate) fn ask_kind(
         || is(crate::use_app::TOOL)
         || is(crate::request_reply::REPLY_TOOL)
         || is(crate::request_reply::DECLINE_TOOL)
+        // A share is asked each time: no "Always" is offered or read (ME-R317).
+        || crate::security::about_you::names_about_you(entry, args)
     {
         return Ask::Other;
     }

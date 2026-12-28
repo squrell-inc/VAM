@@ -23,6 +23,8 @@ use vam_spec::validation::{TRY_APP_NEEDS, TRY_APP_TOOL};
 use vam_storage::ChunkStore;
 use vam_telemetry::TelemetryCapture;
 
+pub(crate) mod about_you;
+
 const WORKSPACE_MOUNT: &str = "/mnt/drive9/workspace";
 const SKILLS_MOUNT: &str = "/mnt/drive9/skills";
 /// The session catalog entry of the memory broker's `remember` export: the adapter id
@@ -1661,6 +1663,15 @@ impl SessionSecurityContext {
             entities,
         };
 
+        // A save to About you that asks the person has a card of its own (ME-R307).
+        let share = about_you::share_of(
+            store,
+            &self.session_id,
+            run_id,
+            &catalog_entry,
+            &canonical_args_json,
+        );
+
         // The waiting call's own answer, and whether a saved choice may answer the ask. A saved
         // "Always deny" is decided before the grants, so an earlier "Allow once" of the same
         // call does not beat it; only a pass made over that very choice does.
@@ -1668,6 +1679,7 @@ impl SessionSecurityContext {
             self.pdp.as_ref(),
             target_row.as_ref(),
             &catalog_entry,
+            &canonical_args_json,
             &eval_request,
         );
         // A bound step's approved arguments are needed again where the step runs, so for the
@@ -1798,9 +1810,10 @@ impl SessionSecurityContext {
                     || tool_name == crate::background::TOOL
                     || tool_name == crate::use_app::TOOL
                     || crate::request_reply::is_reply_tool(&tool_name)
+                    || share != about_you::Share::No
                 {
                     // Cedar's generic suspend would stamp an "always" choice on the card. The
-                    // `ask_person` gate below owns this call: it refuses with no card, or
+                    // `ask_person` gate below (for a share, the share gate) owns this call: it refuses with no card, or
                     // registers its own card with no "always". Cedar did not deny it with the
                     // person's approval assumed (this branch), so the gate never allows what
                     // Cedar refused.
@@ -2086,17 +2099,28 @@ impl SessionSecurityContext {
         // the scan flagged, the person confirms each memory change (MS-R8). It only adds a step;
         // it never allows what Cedar refused. Matched by the catalog entry's adapter id, never by
         // the bare name, so another tool called `remember` is not gated here.
+        // A share (ME-R307) takes this gate's place: it asks on its own card in every run.
         if outcome.is_allowed() && catalog_entry.entrypoint == REMEMBER_ENTRYPOINT {
             outcome = decided(
-                self.gate_remember_after_flagged_text(
-                    store,
-                    &request,
-                    &canonical_args_json,
-                    &computed_digest,
-                    run_id,
-                    outcome,
-                    held,
-                ),
+                match share {
+                    about_you::Share::No => self.gate_remember_after_flagged_text(
+                        store,
+                        &request,
+                        &canonical_args_json,
+                        &computed_digest,
+                        run_id,
+                        outcome,
+                        held,
+                    ),
+                    share => self.gate_share(
+                        store,
+                        &request,
+                        share,
+                        &canonical_args_json,
+                        &computed_digest,
+                        outcome,
+                    ),
+                },
                 &mut fault,
             );
             if !outcome.is_allowed() {

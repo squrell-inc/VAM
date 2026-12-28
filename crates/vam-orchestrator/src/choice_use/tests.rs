@@ -1207,7 +1207,7 @@ fn kind_of(
     let pdp = PlatformAsk {
         allows_once_approved,
     };
-    ask_kind(&pdp, Some(&row), &entry, &request)
+    ask_kind(&pdp, Some(&row), &entry, &serde_json::Value::Null, &request)
 }
 
 #[test]

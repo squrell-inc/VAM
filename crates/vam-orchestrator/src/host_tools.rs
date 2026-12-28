@@ -854,7 +854,24 @@ impl SessionSecurityContext {
             &run_id,
             Some(&self.agent_urn),
             None,
-        ) {
+        )
+        .map_err(|err| err.to_string())
+        .and_then(|mut caller| {
+            // A save to About you is sent with "a person is present" read as strictly as the
+            // card was decided (ME-R309), or not at all.
+            let json = vam_spec::canonical_args_json(request.arguments.as_ref())
+                .map_err(|err| err.to_string())?;
+            crate::security::about_you::stamp_share(
+                store,
+                &self.session_id,
+                &run_id,
+                &catalog_entry,
+                &json,
+                &mut caller,
+            )
+            .map_err(|err| err.to_string())?;
+            Ok(caller)
+        }) {
             Ok(caller) => caller,
             Err(err) => {
                 let why = format!("the caller could not be stamped: {err}");
