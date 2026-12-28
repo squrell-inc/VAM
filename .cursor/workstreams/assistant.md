@@ -30,7 +30,7 @@ As in the designs. Phases and their order are in the designs too.
 | TM1 | Teams permissions, open slots in an allowed address, and the pause for other people's words | VAM | verified 2026-12-27 (#587, #589, #593), not released |
 | TM2 | Read Teams: the skill `m365-teams`, the mark on mail reads, "Sign in again". Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has the connector's text (TM-R150) | vam-marketplace, VAM, Squrell-App | verified 2026-12-27 (vam-marketplace #55, #595, Squrell-App #169), not released |
 | TM5 | Prepared threads: an agent opens a thread with its question, and it waits for the person | VAM | verified 2026-12-28 (#594, #597), not released |
-| TM3 | Send in Teams after a card whose words can be edited. Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has TM-R250 to R252 | vam-marketplace, VAM, Squrell-App | built 2026-12-28 (vam-marketplace #56, VAMPR, Squrell-App #171), not released |
+| TM3 | Send in Teams after a card whose words can be edited. Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has TM-R250 to R252 | vam-marketplace, VAM, Squrell-App | built 2026-12-28 (vam-marketplace #56, #599, Squrell-App #171), not released |
 | ME3 | About you: a list that a person shares with all their agents, after a card, and pins only for agents that may use memory | VAM | building, plan approved 2026-12-28 |
 
 ### Phase ME2: All eight listings may search and save memory
@@ -567,7 +567,10 @@ published listings don't have the rule before TM6.
 The Graph mock logs the words of a Teams message (`text=`).
 
 - R250 is for every connection, not only Microsoft's. A skill that sends one of the three headers with a placeholder now fails.
-- R251 counts addresses to write to, not writes: a tool with one address that writes there twice still reads "Done".
+- R251 counts addresses to write to, not writes: a tool with one address that writes there twice still reads "Done",
+  also when a slot lets it reach two chats.
+- The row of a half-done call stays `confirmed`. Under a plain `allow` rule the same call isn't asked about again, so such a tool needs
+  "ask" or "ask every time".
 - vamd passes an ask card on without the `decision` that the card may leave out. The app adds it (Squrell-App #171).
 
 ### Phase ME3: About you
@@ -785,4 +788,4 @@ Setup: a node with this version, vamd and the memory service together (`vam upgr
 | 2026-12-27 | TM1 | Scenarios first (#587), permissions and open slots (#589), the pause and the docs (#593). Scenarios: 6 green, 0 red, 1 fix after review |
 | 2026-12-27 | TM2 | The connector says "Mail, calendar and Teams" (#595). The rest is in vam-marketplace (#55) and Squrell-App (#169) |
 | 2026-12-28 | TM5 | Scenarios first (#594), opening a thread, answering it, memory, upgrades and the docs (#597). Scenarios: 6 green, 0 red, 0 fix cycles |
-| 2026-12-28 | TM3 | A changed method is refused, no early "Done", and the scenario of an edited message. The rest is in vam-marketplace (#56) and Squrell-App (#171). Scenarios: 1 green, 0 red |
+| 2026-12-28 | TM3 | A changed method is refused, no early "Done", and the scenario of an edited message (#599). The rest is in vam-marketplace (#56) and Squrell-App (#171). Scenarios: 1 green, 0 red |
