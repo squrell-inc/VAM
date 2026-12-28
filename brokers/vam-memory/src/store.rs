@@ -2155,4 +2155,109 @@ mod tests {
             assert!(files_with(d.path(), word).is_empty(), "{word}");
         }
     }
+
+    fn run_as(
+        s: &Store,
+        agent: &str,
+        args: serde_json::Value,
+        run: &str,
+    ) -> Result<String, crate::error::ToolError> {
+        let who = crate::testkit::person("u1", agent, "sp1");
+        let call = crate::testkit::call(&who, &args, run, "");
+        crate::remember::remember(s, &crate::rules::Rules::default(), &call)
+    }
+
+    fn say_as(s: &Store, agent: &str, text: &str, run: &str) -> String {
+        let who = crate::testkit::person("u1", agent, "sp1");
+        let args = serde_json::json!({"text": text, "said_at": "2025-12-31T23:00:00Z"});
+        let call = crate::ingest::IngestCall {
+            caller: &who,
+            args: &args,
+            run_id: run,
+            idempotency_key: "",
+        };
+        let answer = crate::ingest::ingest(s, &crate::rules::Rules::default(), &call).unwrap();
+        answer.replace("Ingested ", "")
+    }
+
+    fn save_as(s: &Store, agent: &str, text: &str, scope: &str, run: &str) -> String {
+        let args = serde_json::json!({"text": text, "category": "preference", "scope": scope});
+        let answer = run_as(s, agent, args, run).unwrap();
+        answer.split_whitespace().nth(1).unwrap().to_string()
+    }
+
+    fn live(s: &Store, id: &str) -> bool {
+        s.get("acme", id).unwrap().is_some()
+    }
+
+    fn move_args(text: &str, old: &str) -> serde_json::Value {
+        serde_json::json!({"text": text, "category": "preference", "scope": "about_you",
+            "replaces": old})
+    }
+
+    #[test]
+    fn a_replace_across_lists_is_one_transaction() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let old = save_as(&s, "a1", "Reports go to Arun", "personal", "run1");
+        let n = s.events("acme").unwrap().len();
+        s.fail_after_event.store(true, Ordering::SeqCst);
+        assert!(run_as(&s, "a1", move_args("Reports go to Meera", &old), "run2").is_err());
+        s.fail_after_event.store(false, Ordering::SeqCst);
+        assert!(live(&s, &old));
+        assert_eq!(s.events("acme").unwrap().len(), n);
+        let a = run_as(&s, "a1", move_args("Reports go to Meera", &old), "run2").unwrap();
+        assert!(a.ends_with(&format!("replaced {old} (personal)")), "{a}");
+        assert!(!live(&s, &old));
+    }
+
+    #[test]
+    fn a_shared_fact_takes_its_source_messages_along() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let said = say_as(&s, "a1", "Please send reports to Arun", "run1");
+        let old = save_as(&s, "a1", "Reports go to Arun", "personal", "run1");
+        let other = say_as(&s, "a1", "I had soup", "run9");
+        run_as(&s, "a1", move_args("Send reports to Arun", &old), "run2").unwrap();
+        assert!(!live(&s, &old) && !live(&s, &said));
+        assert!(live(&s, &other));
+    }
+
+    #[test]
+    fn an_unfinished_removal_across_lists_is_finished() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let old = save_as(&s, "a1", "Berth at Otterriver", "personal", "run1");
+        s.fail_rewrite.store(true, Ordering::SeqCst);
+        let e = run_as(&s, "a1", move_args("Berth at Egretcorner", &old), "run2").unwrap_err();
+        assert!(e.message.starts_with("memory_unavailable:"), "{e:?}");
+        s.fail_rewrite.store(false, Ordering::SeqCst);
+        let a = run_as(&s, "a1", move_args("Berth at Egretcorner", &old), "run2").unwrap();
+        assert!(a.contains("(about_you, already saved)"), "{a}");
+        assert!(a.ends_with(&format!("replaced {old} (personal)")), "{a}");
+        assert!(removal_tests::files_with(d.path(), "Otterriver").is_empty());
+    }
+
+    #[test]
+    fn a_forget_removes_the_messages_of_another_agents_run() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let said = say_as(&s, "a1", "Always answer me in German", "run1");
+        let fact = save_as(&s, "a1", "Reply in German", "about_you", "run1");
+        run_as(&s, "a2", serde_json::json!({ "forget": fact }), "run2").unwrap();
+        assert!(!live(&s, &fact) && !live(&s, &said));
+    }
+
+    #[test]
+    fn shared_facts_expire_like_personal_ones() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let used = save_as(&s, "a1", "Reply in German", "about_you", "run1");
+        let idle = save_as(&s, "a1", "Lunch at noon", "about_you", "run1");
+        clock.advance(Duration::days(89));
+        s.mark_used("acme", std::slice::from_ref(&used)).unwrap();
+        clock.advance(Duration::days(2));
+        assert_eq!(s.retire_unused_everywhere("acme").unwrap(), [idle.clone()]);
+        assert!(live(&s, &used) && !live(&s, &idle));
+    }
 }

@@ -2344,4 +2344,203 @@ mod tests {
         assert!(a.ends_with("(about_you, already saved)"), "{a}");
         assert_eq!(lists(&e), (0, 1));
     }
+
+    fn fact_of(e: &Env, id: &str) -> Option<Fact> {
+        e.store.get("acme", id).unwrap()
+    }
+
+    #[test]
+    fn a_replace_shares_a_personal_fact() {
+        let e = env();
+        let args = with(&personal("Reports go to Arun"), json!({"pin": true}));
+        let old = id_of(&e.run(&me(), args).unwrap());
+        let share = with(
+            &about_you("Send reports to Arun"),
+            json!({ "replaces": old }),
+        );
+        let a = e.run_keyed(&me(), share.clone(), "k1").unwrap();
+        let new = id_of(&a);
+        assert_eq!(
+            a,
+            format!("Remembered {new} (about_you), replaced {old} (personal)")
+        );
+        assert!(fact_of(&e, &old).is_none());
+        let f = fact_of(&e, &new).unwrap();
+        assert_eq!((f.scope.as_str(), f.pinned), ("about_you", true));
+        assert_eq!(e.run_keyed(&me(), share, "k1").unwrap(), a);
+        assert_eq!(lists(&e), (0, 1));
+    }
+
+    #[test]
+    fn a_replace_stops_sharing() {
+        let e = env();
+        let old = id_of(&e.run(&me(), about_you("Reply in German")).unwrap());
+        // Any agent of the person may, and the fact then belongs to that agent.
+        let other = person("u1", "a2", "sp1");
+        let args = with(&personal("Reply in French"), json!({ "replaces": old }));
+        let a = e.run(&other, args).unwrap();
+        let new = id_of(&a);
+        assert_eq!(
+            a,
+            format!("Remembered {new} (personal), replaced {old} (about_you)")
+        );
+        assert!(fact_of(&e, &old).is_none());
+        let f = fact_of(&e, &new).unwrap();
+        assert_eq!(f.agent_urn.as_deref(), Some("a2"));
+        assert_eq!(lists(&e), (0, 0));
+        // Another agent's personal fact is out of reach both ways.
+        for args in [
+            with(&personal("Reply in Dutch"), json!({ "replaces": new })),
+            with(&about_you("Reply in Dutch"), json!({ "replaces": new })),
+        ] {
+            refused(&e, &me(), args, "memory_not_found:");
+        }
+        assert!(fact_of(&e, &new).is_some());
+    }
+
+    #[test]
+    fn the_same_text_moves_when_the_scope_changes() {
+        let e = env();
+        let own = id_of(&e.run(&me(), personal("Reply in German")).unwrap());
+        let a = e
+            .run(
+                &me(),
+                with(&about_you("Reply in German"), json!({ "replaces": own })),
+            )
+            .unwrap();
+        let shared = id_of(&a);
+        assert_eq!(
+            a,
+            format!("Remembered {shared} (about_you), replaced {own} (personal)")
+        );
+        // Naming it in its own scope changes nothing.
+        let same = with(&about_you("Reply in German"), json!({ "replaces": shared }));
+        let a = e.run(&me(), same).unwrap();
+        assert_eq!(a, format!("Remembered {shared} (about_you, already saved)"));
+        let back = with(&personal("Reply in German"), json!({ "replaces": shared }));
+        let a = e.run(&me(), back).unwrap();
+        let own = id_of(&a);
+        assert_eq!(
+            a,
+            format!("Remembered {own} (personal), replaced {shared} (about_you)")
+        );
+        assert_eq!(lists(&e), (1, 0));
+    }
+
+    #[test]
+    fn correcting_to_a_shared_text_keeps_it_shared() {
+        let e = env();
+        let shared = id_of(&e.run(&me(), about_you("Reply in German")).unwrap());
+        let own = id_of(&e.run(&me(), personal("Likes tea")).unwrap());
+        let args = with(&personal("Reply in German"), json!({ "replaces": own }));
+        let a = e.run(&me(), args).unwrap();
+        assert_eq!(
+            a,
+            format!("Remembered {shared} (about_you, already saved), replaced {own} (personal)")
+        );
+        assert_eq!(lists(&e), (0, 1));
+    }
+
+    #[test]
+    fn a_share_that_removes_two_names_both() {
+        let e = env();
+        let own = id_of(&e.run(&me(), personal("Reply in German")).unwrap());
+        let other = with(&personal("Likes tea"), json!({"pin": true}));
+        let tea = id_of(&e.run(&me(), other).unwrap());
+        // The named fact and the person's own copy of the new words both go.
+        let args = with(&about_you("Reply in German"), json!({ "replaces": tea }));
+        let a = e.run(&me(), args).unwrap();
+        let new = id_of(&a);
+        assert_eq!(
+            a,
+            format!(
+                "Remembered {new} (about_you), replaced {tea} (personal), \
+                 replaced {own} (personal)"
+            )
+        );
+        assert_eq!(lists(&e), (0, 1));
+        assert!(fact_of(&e, &new).unwrap().pinned);
+    }
+
+    #[test]
+    fn a_move_into_a_full_list_is_refused() {
+        let mut e = capped(1, 1);
+        e.rules.max_facts.about_you = 1;
+        let own = id_of(
+            &e.run(&me(), with(&personal("alpha one"), json!({"pin": true})))
+                .unwrap(),
+        );
+        let shared = id_of(&e.run(&me(), about_you("beta two")).unwrap());
+        let share = |old: &str| with(&about_you("gamma three"), json!({ "replaces": old }));
+        let why = refused(&e, &me(), share(&own), "memory_full:");
+        assert!(why.contains("max_facts.about_you"), "{why}");
+        let back = with(&personal("delta four"), json!({ "replaces": shared }));
+        refused(&e, &me(), back, "memory_full:");
+        refused(&e, &me(), about_you("alpha one"), "memory_full:");
+        assert!(fact_of(&e, &own).is_some() && fact_of(&e, &shared).is_some());
+        // A replace within a full list works, and the pins of the other list have their own cap.
+        e.run(&me(), share(&shared)).unwrap();
+        e.rules.max_facts.about_you = 2;
+        let pinned = with(&about_you("epsilon five"), json!({"pin": true}));
+        e.run(&me(), with(&pinned, json!({"keep_both": true})))
+            .unwrap();
+        let why = refused(&e, &me(), share(&own), "memory_full:");
+        assert!(why.contains("max_facts"), "{why}");
+        assert!(fact_of(&e, &own).is_some());
+    }
+
+    #[test]
+    fn a_space_fact_is_never_moved() {
+        let e = env();
+        let shared_space = id_of(&e.run(&me(), space("Standup at ten")).unwrap());
+        let own = id_of(&e.run(&me(), personal("Likes tea")).unwrap());
+        let shared = id_of(&e.run(&me(), about_you("Reply in German")).unwrap());
+        let n = e.events();
+        for args in [
+            with(
+                &about_you("Standup at nine"),
+                json!({ "replaces": shared_space }),
+            ),
+            with(
+                &about_you("Standup at ten"),
+                json!({ "replaces": shared_space }),
+            ),
+            with(&space("Likes green tea"), json!({ "replaces": own })),
+            with(&space("Reply in Dutch"), json!({ "replaces": shared })),
+        ] {
+            refused(&e, &me(), args, "memory_bad_request:");
+        }
+        assert_eq!(e.events(), n);
+    }
+
+    #[test]
+    fn another_agent_of_the_person_may_forget_a_shared_fact() {
+        let e = env();
+        let id = id_of(&e.run(&me(), about_you("Reply in German")).unwrap());
+        // Not another person, on the same agent.
+        let stranger = person("u2", "a1", "sp1");
+        refused(&e, &stranger, json!({ "forget": id }), "memory_not_found:");
+        assert!(fact_of(&e, &id).is_some());
+        let a = e
+            .run(&person("u1", "a2", "sp1"), json!({ "forget": id }))
+            .unwrap();
+        assert_eq!(a, format!("Forgot {id} (about_you)"));
+        assert!(fact_of(&e, &id).is_none());
+    }
+
+    #[test]
+    fn another_agent_may_pin_and_unpin_it() {
+        let e = env();
+        let id = id_of(&e.run(&me(), about_you("Reply in German")).unwrap());
+        let other = person("u1", "a2", "sp1");
+        for args in [json!({ "pin": id }), json!({ "unpin": id })] {
+            refused(&e, &person("u2", "a1", "sp1"), args, "memory_not_found:");
+        }
+        let a = e.run(&other, json!({ "pin": id })).unwrap();
+        assert_eq!(a, format!("Pinned {id} (about_you)"));
+        assert!(fact_of(&e, &id).unwrap().pinned);
+        let a = e.run(&other, json!({ "unpin": id })).unwrap();
+        assert_eq!(a, format!("Unpinned {id} (about_you)"));
+        assert!(!fact_of(&e, &id).unwrap().pinned);
+    }
 }
