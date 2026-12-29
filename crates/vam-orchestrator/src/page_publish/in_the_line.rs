@@ -12,6 +12,7 @@ use vam_storage::{Cause, Drive9Layout};
 use super::{fault, typed, PublishError};
 use crate::app_data::{CheckpointOutcome, NotDurable, Permit};
 use crate::app_queue::{queues, Turn};
+use crate::data_sets::reading;
 use crate::data_sets::saving::Why;
 use crate::pages::PageRow;
 use crate::small_app::{self, Answered, NoAnswer};
@@ -41,6 +42,8 @@ pub(super) struct Looked {
     pub warning: Option<String>,
     /// The data of the new questions, when they ran.
     pub data: Option<Value>,
+    /// The app has data and the machine does not have it (DS-R238).
+    pub data_missing: bool,
 }
 
 /// What a look says about the app's data.
@@ -48,6 +51,8 @@ pub(super) struct Looked {
 enum Data {
     /// It can't be read, is damaged or needs a repair: why.
     Unusable(String),
+    /// The app has data and the run's machine does not have it (DS-R238).
+    Missing,
     /// There is none yet, or it has no tables.
     NoTables,
     /// The questions ran.
@@ -72,11 +77,9 @@ pub(super) async fn look(
     files: &Files,
 ) -> Result<Looked, PublishError> {
     // Asked of vamd first: the machine shows an empty folder for data that can't be read.
-    let data = match page {
-        Some(page) if unreadable(at, &page.page_id) => {
-            Data::Unusable("the data can't be read".to_string())
-        }
-        _ => ask_to_look(at, files).await,
+    let data = match page.map(|page| held_data(at, &page.page_id)) {
+        Some(None) => Data::Unusable("the data can't be read".to_string()),
+        held => ask_to_look(at, files, held.flatten() == Some(true)).await,
     };
     if data == Data::Busy {
         return Err(typed(BUSY));
@@ -91,34 +94,48 @@ pub(super) async fn look(
     Ok(match data {
         Data::Failed(lines) => return Err(super::refused(&lines)),
         Data::Unusable(why) => Looked {
-            warning: Some(format!("VAM could not try the app on its data: {why}")),
-            data: None,
+            warning: Some(not_tried(&why)),
+            ..Looked::default()
+        },
+        Data::Missing => Looked {
+            warning: Some(not_tried("the data is missing from the agent's machine")),
+            data_missing: true,
+            ..Looked::default()
         },
         Data::Seen(data) => Looked {
-            warning: None,
             data,
+            ..Looked::default()
         },
         Data::NoTables | Data::Busy | Data::Unknown => Looked::default(),
     })
 }
 
-/// Whether VAM knows that the app's data can't be used on the run's machine (DS-R229).
-fn unreadable(at: &Publishing<'_>, page_id: &str) -> bool {
-    if !matches!(at.store.started_removal(page_id), Ok(None)) {
-        return true;
-    }
-    match at.store.data_set_of_page(page_id) {
-        Ok(None) => false,
-        Ok(Some(_)) => !matches!(
-            read_session_data(at.layout, at.session_id),
-            Ok(SessionData::Held(held))
-                if held.get(page_id).is_some_and(|set| set.version.is_some())
-        ),
-        Err(_) => true,
-    }
+fn not_tried(why: &str) -> String {
+    format!("VAM could not try the app on its data: {why}")
 }
 
-async fn ask_to_look(at: &Publishing<'_>, files: &Files) -> Data {
+/// What VAM knows of the app's data before the machine is asked: whether there is a database
+/// that the machine must have (DS-R238), or `None` when the data can't be used on the run's
+/// machine (DS-R229).
+fn held_data(at: &Publishing<'_>, page_id: &str) -> Option<bool> {
+    if !matches!(at.store.started_removal(page_id), Ok(None)) {
+        return None;
+    }
+    let Some(set) = at.store.data_set_of_page(page_id).ok()? else {
+        return Some(false);
+    };
+    let held = matches!(
+        read_session_data(at.layout, at.session_id),
+        Ok(SessionData::Held(held))
+            if held.get(page_id).is_some_and(|set| set.version.is_some())
+    );
+    if !held {
+        return None;
+    }
+    reading::has_database(at.layout, &set).ok()
+}
+
+async fn ask_to_look(at: &Publishing<'_>, files: &Files, has_data: bool) -> Data {
     let machine =
         crate::use_app::press::own_machine(at.store, at.session_id, at.run_id, at.space_id);
     let Ok(target) = machine else {
@@ -129,12 +146,14 @@ async fn ask_to_look(at: &Publishing<'_>, files: &Files) -> Data {
     let ask = CoreAsk::Look {
         data_folder: String::new(),
     };
-    judge(small_app::ask(&target, at.path, files.clone(), ask).await)
+    judge(small_app::ask(&target, at.path, files.clone(), ask, has_data).await)
 }
 
 fn judge(answered: Result<Answered, NoAnswer>) -> Data {
-    let Ok(Answered { answer, core }) = answered else {
-        return Data::Unknown;
+    let Answered { answer, core } = match answered {
+        Ok(answered) => answered,
+        Err(NoAnswer::NoData) => return Data::Missing,
+        Err(_) => return Data::Unknown,
     };
     if answer.ok {
         let data = answer
@@ -207,10 +226,10 @@ fn tables_changed(
 /// it (FA-R38). Gives the warning of a prepare that failed. Without a data set, and with one that
 /// can't be used, nothing is sent. The caller holds the Space's turn.
 pub(super) async fn prepare(at: &Publishing<'_>, page_id: &str, files: Files) -> Option<String> {
-    let has_set = matches!(at.store.data_set_of_page(page_id), Ok(Some(_)));
-    if !has_set || unreadable(at, page_id) {
+    if !matches!(at.store.data_set_of_page(page_id), Ok(Some(_))) {
         return None;
     }
+    let has_data = held_data(at, page_id)?;
     let failed = |why: &str| {
         tracing::warn!(page = page_id, why, "an app was not prepared");
         Some(format!(
@@ -236,7 +255,7 @@ pub(super) async fn prepare(at: &Publishing<'_>, page_id: &str, files: Files) ->
         let ask = CoreAsk::Prepare {
             data_folder: String::new(),
         };
-        small_app::ask(&target, at.path, files, ask).await
+        small_app::ask(&target, at.path, files, ask, has_data).await
     };
     let answer = match answered {
         Ok(answered) => answered.answer,

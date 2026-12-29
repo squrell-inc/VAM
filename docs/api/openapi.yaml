@@ -1344,7 +1344,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallError" }
         "503":
-          description: "`node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network), both with `Retry-After: 10`; or `app_data_unavailable` (with `reason`): the app's data can't be read, was not moved yet or is being deleted (`deleting`), the handler did not run and nothing was changed."
+          description: "`node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network), both with `Retry-After: 10`; or `app_data_unavailable` (with `reason`): the app's data can't be read, was not moved yet, is being deleted (`deleting`) or is missing from the agent's machine (`missing`, an app made of files only), the handler did not run and nothing was changed."
           headers:
             Retry-After: { schema: { type: integer } }
           content:
@@ -13421,7 +13421,7 @@ components:
         field: { type: string, description: With `input_invalid`; empty when the body itself is wrong. }
         appCode: { type: string, description: With `app_error`. }
         appMessage: { type: string, description: With `app_error`; at most 1000 characters. }
-        reason: { type: string, description: "With `app_data_unavailable`: `unreadable`, `newer_format`, `move_failed`, `overlap` (another app of the Space uses the same folder), `not_moved` or `deleting`." }
+        reason: { type: string, description: "With `app_data_unavailable`: `unreadable`, `newer_format`, `move_failed`, `overlap` (another app of the Space uses the same folder), `not_moved`, `deleting` or `missing` (the agent removed it from its machine; it comes back when its work ends)." }
         stderrTail: { type: string, description: With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. }
     PageAudience:
       type: object

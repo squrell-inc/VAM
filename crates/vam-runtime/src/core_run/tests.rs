@@ -706,3 +706,54 @@ async fn a_guest_without_vam_app_answers_code_12() {
     let err = answer.unwrap_err();
     assert_eq!(err.code(), 12, "{err}");
 }
+
+/// DS-R238: an agent may have removed the data in its run. The core would make an empty database
+/// that VAM saves, so it is not started.
+#[tokio::test]
+async fn an_app_with_data_is_not_started_without_its_database() {
+    fn no_folder(data: &Path) {
+        std::fs::remove_dir_all(data).unwrap();
+    }
+    fn no_file(data: &Path) {
+        std::fs::remove_file(data.join("app.db")).unwrap();
+    }
+    fn empty_file(data: &Path) {
+        std::fs::write(data.join("app.db"), "").unwrap();
+    }
+    fn link(data: &Path) {
+        std::fs::remove_file(data.join("app.db")).unwrap();
+        std::fs::write(data.join("other"), "rows").unwrap();
+        std::os::unix::fs::symlink("other", data.join("app.db")).unwrap();
+    }
+    let lost: [fn(&Path); 4] = [no_folder, no_file, empty_file, link];
+    for kind in [Kind::Look, Kind::Prepare, Kind::Press] {
+        for (case, lose) in lost.iter().enumerate() {
+            let Some(m) = machine().map(Machine::with_data) else {
+                return;
+            };
+            let data = m.app().join("data");
+            lose(&data);
+            let before = data.exists().then(|| names(&data));
+            let mut request = m.request(kind, "");
+            request.has_data = true;
+            let saves = AtomicUsize::new(0);
+            let error = run_then_checkpoint(request.only_look, m.run(&request), || async {
+                saves.fetch_add(1, Ordering::SeqCst);
+                crate::pep::DataCheckpointOutcome::Accepted("m".into())
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(error.code(), 9, "{kind:?} {case}: {error}");
+            assert_eq!(saves.load(Ordering::SeqCst), 0, "{kind:?} {case}");
+            let after = data.exists().then(|| names(&data));
+            assert_eq!(after, before, "{kind:?} {case}");
+        }
+        // With its database it runs.
+        let Some(m) = machine().map(Machine::with_data) else {
+            return;
+        };
+        let mut request = m.request(kind, "");
+        request.has_data = true;
+        assert_eq!(m.run(&request).await.unwrap().exit_code, 0, "{kind:?}");
+    }
+}

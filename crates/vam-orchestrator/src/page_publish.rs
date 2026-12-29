@@ -1044,10 +1044,12 @@ async fn prepare_small_app(
     };
     let target = crate::use_app::press::own_machine(store, session_id, run_id, space_id)
         .map_err(|_| not_checked("the run's machine is not there".to_string()))?;
-    let answered = small_app::ask(&target, path, files.clone(), CoreAsk::Check)
+    let answered = small_app::ask(&target, path, files.clone(), CoreAsk::Check, false)
         .await
         .map_err(|e| match e {
             NoAnswer::CantRun => typed(CANT_RUN),
+            // A check has no data folder.
+            NoAnswer::NoData => not_checked("the check was answered as for data".to_string()),
             NoAnswer::Hung(why) | NoAnswer::Unreachable(why) => not_checked(why),
         })?;
     let columns = match small_app::judge_check(&app, &answered) {
@@ -1512,7 +1514,8 @@ pub async fn run(
         let page = page_now()?;
         (size, known) = (size_of(page.as_ref()), page.is_some());
         let looked = in_the_line::look(&in_line, page.as_ref(), &small.files).await?;
-        published_files = Some(small.files.clone());
+        // Nothing is prepared on a machine that has lost the app's data.
+        published_files = (!looked.data_missing).then(|| small.files.clone());
         let root = root_of(&args.path);
         prepared.warn(small.warnings_after(root, looked).await);
     }

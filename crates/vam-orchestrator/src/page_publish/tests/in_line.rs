@@ -49,6 +49,8 @@ struct Machine {
     look: Option<Value>,
     /// Closes the connection on a look.
     silent_look: bool,
+    /// The guest of a machine that has lost the app's data: it starts no core.
+    lost: bool,
     /// Asks for a save when it is looked at.
     saves_after_a_look: bool,
     prepares: Prepares,
@@ -107,6 +109,7 @@ impl World {
         let machine = Arc::new(Mutex::new(Machine {
             look: None,
             silent_look: false,
+            lost: false,
             saves_after_a_look: false,
             prepares: Prepares::Saves,
             asked: Vec::new(),
@@ -237,6 +240,9 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
             machine.asked.push("look");
             if machine.silent_look {
                 return Reply::Close;
+            }
+            if machine.lost {
+                return Reply::Code(crate::small_app::NO_DATA);
             }
             let answer = machine.look.clone().unwrap_or_else(|| {
                 if folder(data_folder).join("app.db").exists() {
@@ -520,6 +526,85 @@ async fn the_rows_warning_of_an_app_goes_by_the_data_of_the_look() {
             .any(|w| w.starts_with("With today's data this page is too big.")),
         "{said:?}"
     );
+}
+
+// ---- data that the machine has lost (DS-R238) ----------------------------------------------
+
+/// Whether each request to the machine said that the app has data.
+fn told_of_data(world: &World, from: usize) -> Vec<bool> {
+    let seen = world.guest.seen();
+    seen[from..].iter().map(|s| s.request.has_data).collect()
+}
+
+#[tokio::test]
+async fn a_publish_on_a_machine_that_lost_the_data_warns_and_prepares_nothing() {
+    let mut world = published().await;
+    let from = world.guest.seen().len();
+    world.set(|m| m.lost = true);
+    world.write_small(SNACKS, &format!("{TABLES}-- same tables\n"));
+    let out = world.publish(SNACKS).await.unwrap();
+    assert_eq!(out["version"], 2);
+    assert_eq!(
+        warnings(&out),
+        ["VAM could not try the app on its data: the data is missing from the agent's machine"]
+    );
+    assert_eq!(world.asked(), ["check", "look"]);
+    assert_eq!(told_of_data(&world, from), [false, true]);
+    assert_eq!(world.saves().len(), 0);
+    assert_eq!(world.newest_data(SNACKS).0, 2);
+
+    // Other tables are refused, as for data that VAM can't tell of.
+    world.write_small(SNACKS, OTHER_TABLES);
+    let text = world.publish(SNACKS).await.unwrap_err();
+    assert!(text.contains("tables.sql changed"), "{text}");
+    assert_eq!(world.version(SNACKS), 2);
+}
+
+#[tokio::test]
+async fn an_app_without_data_is_not_said_to_have_any_until_it_was_saved() {
+    let mut world = World::new().await;
+    world.write_small(SNACKS, TABLES);
+    world.publish(SNACKS).await.unwrap();
+    // The checks, the look of an app that is new, and the prepare on its empty data set.
+    assert_eq!(told_of_data(&world, 0), [false, false, false, false]);
+    let from = world.guest.seen().len();
+    world.publish(SNACKS).await.unwrap();
+    assert_eq!(told_of_data(&world, from), [false, true, true]);
+}
+
+#[tokio::test]
+async fn after_the_owner_deleted_the_data_a_publish_makes_new_tables() {
+    let mut world = published().await;
+    let page = world.page(SNACKS).page_id;
+    // What a delete of the data leaves: an empty newest version, and no folder on the machine.
+    let facts = vam_storage::VersionFacts {
+        at_ms: 9,
+        cause: Cause::NewApp,
+        who: "alice".into(),
+        press: None,
+        app_version: None,
+    };
+    let layout = world.chat.node.wm.layout();
+    let cleared = crate::data_sets::histories(layout)
+        .clear(&page, &facts, crate::data_sets::HISTORY_WAIT)
+        .unwrap();
+    // As a machine that starts after it holds the data.
+    let data = world.chat.node.data_session(SESSION);
+    let mut held = data.held().unwrap();
+    held.sets[0].version = Some(cleared.version);
+    write_held_data(layout, SESSION, &held).unwrap();
+    let folder = world.chat.node.tree(SESSION).join("apps/snacks/data");
+    std::fs::remove_dir_all(folder).unwrap();
+
+    let from = world.guest.seen().len();
+    world.write_small(SNACKS, OTHER_TABLES);
+    let out = world.publish(SNACKS).await.unwrap();
+    assert_eq!(warnings(&out), Vec::<String>::new());
+    assert_eq!(world.asked(), ["check", "look", "prepare"]);
+    assert_eq!(told_of_data(&world, from), [false, false, false]);
+    assert_eq!(world.newest_data(SNACKS).1, Cause::AgentEdit);
+    let kept = world.chat.node.newest(&page);
+    assert_eq!(kept[0], ("app.db".to_string(), OTHER_TABLES.into()));
 }
 
 // ---- the prepare (FA-R38, FA-R41) -----------------------------------------------------------
