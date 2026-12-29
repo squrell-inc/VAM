@@ -13,7 +13,7 @@ use crate::embed::Embedding;
 use crate::error::ToolError;
 use crate::gate::{self, Caller, ScopeKind};
 use crate::rules::Rules;
-use crate::similar::content_words;
+use crate::similar::{content_words, is_common};
 use crate::store::{valid_tenant, Store, Suggestable};
 
 // First values: the free test (ME-R417) and the paid one set them.
@@ -134,8 +134,8 @@ pub fn suggest_with<G>(
     Ok(answer(facts))
 }
 
-/// The words of a text that count: no common words, and a word of four letters or more without a
-/// final `s`.
+/// The words of a text that count: a word of four letters or more without its final `s`, and no
+/// common words, also none that is common only without the `s`.
 fn words(text: &str) -> HashSet<String> {
     content_words(text)
         .into_iter()
@@ -143,6 +143,7 @@ fn words(text: &str) -> HashSet<String> {
             Some(stem) if w.chars().count() >= 4 => stem.to_string(),
             _ => w,
         })
+        .filter(|w| !is_common(w))
         .collect()
 }
 
@@ -483,6 +484,8 @@ mod tests {
         assert_eq!(word_score("I like to use this", "I like to use this"), 0);
         assert_eq!(word_score("updates client", "update clients"), 2);
         assert_eq!(word_score("update updates", "updates update"), 1);
+        // `users` is the common word `user` once the `s` is cut.
+        assert_eq!(word_score("users reports", "user reports"), 1);
         // A short word keeps its `s`.
         assert_eq!(word_score("gas", "ga"), 0);
         let rows = vec![
