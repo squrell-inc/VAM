@@ -10,6 +10,7 @@ use vam_ask::lock::json_value;
 use vam_spec::app_ask::Column;
 use vam_spec::app_core::{
     code, CoreAnswer, CorePart, Fault, Place, MAX_ANSWER_BYTES, MAX_QUESTION_ROWS, MAX_WRONG_CHARS,
+    TOO_MUCH,
 };
 use vam_spec::app_files::{App, Question};
 use vam_spec::app_output::clip_chars;
@@ -148,7 +149,7 @@ impl<'a> Sizes<'a> {
         answers::question_fault(
             name,
             line,
-            "the answer is more than 256 KB, and this question gives the most of it",
+            TOO_MUCH,
             "For this question choose fewer columns.",
         )
     }
