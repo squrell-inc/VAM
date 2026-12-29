@@ -23,6 +23,7 @@ use crate::recall::{self, RecallCall};
 use crate::remember::{self, RememberCall};
 use crate::rules::Rules;
 use crate::store::{Asker, Store};
+use crate::suggest::{self, SuggestCall};
 use crate::tools;
 use crate::usage;
 
@@ -138,22 +139,16 @@ impl MemoryBroker {
             .as_ref()
             .map(struct_to_json)
             .unwrap_or_else(|| json!({}));
+        // `suggest` takes the lock itself, so that it can let go of it while it embeds.
+        if req.tool_name == tools::SUGGEST {
+            return self.suggest_once(req, &caller, &args);
+        }
         if self.at_work().contains(&caller.tenant) {
             return Err(ToolError::at_work());
         }
         let _one_at_a_time = self.one_at_a_time();
         self.mark_asked(&caller.tenant)?;
-        // The call's key (MEB-R6): borrowed from the request for this call only, held by nothing
-        // that outlives this frame, never logged, stored or returned.
-        let key = req
-            .resolved_secrets
-            .get(KEY_NAME)
-            .map(String::as_str)
-            .filter(|k| !k.is_empty());
-        let embedding = inner
-            .embedding
-            .as_ref()
-            .map(|(config, embedder)| Embedding::new(config, embedder.as_ref(), key));
+        let embedding = self.embedding_for(req);
         let embedding = embedding.as_ref();
         let mut out = match req.tool_name.as_str() {
             tools::REMEMBER => remember::remember_with(
@@ -196,6 +191,46 @@ impl MemoryBroker {
         }?;
         // MEB-R16: one entry per embedding request this call sent, on success and fallback alike.
         if let Some(e) = embedding {
+            usage::attach(&mut out, &e.usage());
+        }
+        Ok(out)
+    }
+
+    /// The embedding of one call, with the call's key (MEB-R6): borrowed from the request for this
+    /// call only, held by nothing that outlives it, never logged, stored or returned.
+    fn embedding_for<'a>(&'a self, req: &'a InvokeRequest) -> Option<Embedding<'a>> {
+        let key = req
+            .resolved_secrets
+            .get(KEY_NAME)
+            .map(String::as_str)
+            .filter(|k| !k.is_empty());
+        self.inner
+            .embedding
+            .as_ref()
+            .map(|(config, embedder)| Embedding::new(config, embedder.as_ref(), key))
+    }
+
+    fn suggest_once(
+        &self,
+        req: &InvokeRequest,
+        caller: &Caller,
+        args: &Value,
+    ) -> Result<Value, ToolError> {
+        let embedding = self.embedding_for(req);
+        let hold = || {
+            if self.at_work().contains(&caller.tenant) {
+                return Err(ToolError::at_work());
+            }
+            Ok(self.one_at_a_time())
+        };
+        let mut out = suggest::suggest_with(
+            &self.inner.store,
+            &self.inner.rules,
+            &SuggestCall { caller, args },
+            embedding.as_ref(),
+            hold,
+        )?;
+        if let Some(e) = &embedding {
             usage::attach(&mut out, &e.usage());
         }
         Ok(out)
@@ -423,7 +458,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_tools_answers_all_three() {
+    async fn list_tools_answers_all_five() {
         let (b, _d) = broker();
         let r = b
             .list_tools(tonic::Request::new(ListToolsRequest::default()))
@@ -431,7 +466,7 @@ mod tests {
             .unwrap()
             .into_inner();
         let names: Vec<_> = r.tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["remember", "recall", "ingest", "erase"]);
+        assert_eq!(names, ["remember", "recall", "ingest", "erase", "suggest"]);
         assert!(r.tools[0].description.contains("Allowed categories"));
     }
 
@@ -654,6 +689,106 @@ mod tests {
             json!({"text": text, "category": "preference", "scope": "personal"}),
             "",
         )
+    }
+
+    /// The mock, which stops at a message with `waits` in it until the test lets it go.
+    struct Stops {
+        entered: std::sync::mpsc::Sender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl Embedder for Stops {
+        fn embed(
+            &self,
+            key: Option<&str>,
+            texts: &[String],
+            limit: std::time::Duration,
+        ) -> Result<crate::embed::Embedded, crate::embed::EmbedFail> {
+            if texts.iter().any(|t| t.contains("waits")) {
+                self.entered.send(()).unwrap();
+                self.release.lock().unwrap().recv().unwrap();
+            }
+            crate::embed::MockEmbedder::new(64).embed(key, texts, limit)
+        }
+    }
+
+    #[test]
+    fn other_calls_go_on_while_suggest_waits() {
+        use std::sync::mpsc::channel;
+        let patience = std::time::Duration::from_secs(10);
+        let (entered, is_in) = channel();
+        let (release, held) = channel();
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = test_store(dir.path());
+        let stops = Stops {
+            entered,
+            release: Mutex::new(held),
+        };
+        let b = MemoryBroker::with_embedding(
+            store,
+            Rules::default(),
+            Some((config(64), Arc::new(stops))),
+        );
+        b.run(&with_key(save_req("Client updates hold numbers"), "k"))
+            .unwrap();
+
+        let waiting = {
+            let b = b.clone();
+            let ask = request(
+                "suggest",
+                json!({"text": "waits for client updates numbers"}),
+                "",
+            );
+            std::thread::spawn(move || b.run(&with_key(ask, "k")))
+        };
+        is_in.recv_timeout(patience).expect("suggest embeds");
+        let (done, other) = channel();
+        {
+            let b = b.clone();
+            std::thread::spawn(move || done.send(b.run(&save_req("Lunch is vegetarian"))));
+        }
+        let saved = other.recv_timeout(patience);
+        release.send(()).unwrap();
+        saved.expect("a save goes on while suggest waits").unwrap();
+        let out = waiting.join().unwrap().unwrap();
+        assert_eq!(out["facts"].as_array().unwrap().len(), 1, "{out}");
+        assert_eq!(out["usage"].as_array().unwrap().len(), 1, "{out}");
+    }
+
+    #[test]
+    fn suggest_refuses_when_cleanup_began_while_it_waited() {
+        use std::sync::mpsc::channel;
+        let patience = std::time::Duration::from_secs(10);
+        let (entered, is_in) = channel();
+        let (release, held) = channel();
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = test_store(dir.path());
+        let stops = Stops {
+            entered,
+            release: Mutex::new(held),
+        };
+        let b = MemoryBroker::with_embedding(
+            store,
+            Rules::default(),
+            Some((config(64), Arc::new(stops))),
+        );
+        b.run(&with_key(save_req("Client updates hold numbers"), "k"))
+            .unwrap();
+
+        let ask = request(
+            "suggest",
+            json!({"text": "waits for client updates numbers"}),
+            "",
+        );
+        let tenant = Caller::from_context(ask.caller_context.as_ref()).tenant;
+        let waiting = {
+            let b = b.clone();
+            std::thread::spawn(move || b.run(&with_key(ask, "k")))
+        };
+        is_in.recv_timeout(patience).expect("suggest embeds");
+        b.at_work().insert(tenant);
+        release.send(()).unwrap();
+        assert_eq!(waiting.join().unwrap().unwrap_err(), ToolError::at_work());
     }
 
     #[tokio::test]

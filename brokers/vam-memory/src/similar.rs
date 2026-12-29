@@ -58,14 +58,18 @@ pub fn closest(text: &str, vector: Option<&[f32]>, candidates: Vec<Candidate>) -
     close.into_iter().map(|(_, _, c)| c).collect()
 }
 
-fn content_words(text: &str) -> HashSet<String> {
+pub(crate) fn is_common(word: &str) -> bool {
+    COMMON.contains(&word)
+}
+
+pub(crate) fn content_words(text: &str) -> HashSet<String> {
     // An apostrophe is part of its word, so `don't` is one word and `Arun's` is `arun`.
     text.to_lowercase()
         .replace('\u{2019}', "'")
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
         .map(|w| w.trim_matches('\''))
         .map(|w| w.strip_suffix("'s").unwrap_or(w).replace('\'', ""))
-        .filter(|w| !w.is_empty() && !COMMON.contains(&w.as_str()))
+        .filter(|w| !w.is_empty() && !is_common(w))
         .collect()
 }
 
