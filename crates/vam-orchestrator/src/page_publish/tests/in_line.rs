@@ -796,6 +796,17 @@ async fn the_prepare_saves_the_tables_and_the_picture_as_an_agent_edit_of_the_ru
         .map(|(n, _)| n)
         .collect();
     assert_eq!(names, ["app.db", "screen.json"]);
+    // The prepare is no press: no press row, no receipt line of one.
+    let store = &world.chat.node.store;
+    let rows: i64 = store
+        .connection
+        .lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM page_app_calls", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+    let lines = crate::app_call::receipt_lines(store, &world.chat.run);
+    assert_eq!(lines, Vec::<Value>::new());
     // The permit was for that one save.
     assert!(world.save_is_refused().await);
 }
@@ -1116,6 +1127,33 @@ async fn an_app_published_as_a_document_in_between_can_be_published_as_an_app_ag
         assert_eq!(world.page(SNACKS).kind, "app");
         assert_eq!(world.page(SNACKS).page_id, page);
     }
+}
+
+/// Twenty versions of another kind prune the last one that was an app (PG-R18).
+#[tokio::test]
+async fn tables_cant_be_told_of_once_no_app_version_is_kept() {
+    let mut world = published().await;
+    for n in 0..crate::pages::MAX_VERSIONS {
+        let text = format!("Closed {n}");
+        world.chat.write("apps/snacks/app.blocks", text.as_bytes());
+        world.chat.turn();
+        world.publish_as(SNACKS, "document").await.unwrap();
+    }
+    let version = world.version(SNACKS);
+    world.write_small(SNACKS, TABLES);
+    let text = world.publish(SNACKS).await.unwrap_err();
+    assert!(text.contains("tables.sql changed"), "{text}");
+    assert_eq!(world.version(SNACKS), version);
+
+    // A page that never was an app has no data.
+    // One world at a time.
+    drop(world);
+    let mut world = World::new().await;
+    world.chat.write("apps/snacks/app.blocks", b"Closed");
+    world.chat.turn();
+    world.publish_as(SNACKS, "document").await.unwrap();
+    world.write_small(SNACKS, TABLES);
+    assert_eq!(world.publish(SNACKS).await.unwrap()["version"], 2);
 }
 
 // ---- an old and a small app in one folder (FA-R50) ------------------------------------------

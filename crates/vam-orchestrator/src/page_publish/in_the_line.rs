@@ -81,16 +81,17 @@ pub(super) async fn look(
     files: &Files,
 ) -> Result<Looked, PublishError> {
     // Asked of vamd first: the machine shows an empty folder for data that can't be read.
-    let data = match page.map(|page| held_data(at, &page.page_id)) {
+    let held = page.map(|page| held_data(at, &page.page_id));
+    let data = match held {
         Some(None) => Data::Unusable("the data can't be read".to_string()),
-        held => ask_to_look(at, files, held.flatten() == Some(true)).await,
+        _ => ask_to_look(at, files, held == Some(Some(true))).await,
     };
     if data == Data::Busy {
         return Err(typed(BUSY));
     }
     if data != Data::NoTables {
         if let Some(page) = page {
-            if tables_changed(at, page, files)? {
+            if tables_changed(at, page, files, held != Some(Some(false)))? {
                 return Err(typed(TABLES_CHANGED));
             }
         }
@@ -206,17 +207,19 @@ fn statements(tables: &str) -> Option<Vec<Vec<(Kind, String)>>> {
 }
 
 /// Whether the statements of the new `tables.sql` differ from the published ones (FA-R36).
+/// With no published app left to compare with, they count as changed if the page `may_have_data`.
 fn tables_changed(
     at: &Publishing<'_>,
     page: &PageRow,
     files: &Files,
+    may_have_data: bool,
 ) -> Result<bool, PublishError> {
     let unread = |why: String| {
         tracing::warn!(page = %page.page_id, why, "the published files were not read");
         fault("page_not_saved: the published app could not be read")
     };
     let Some(hash) = app_version_of(at, page).map_err(unread)? else {
-        return Ok(false);
+        return Ok(may_have_data);
     };
     let published = small_app::pinned_files(at.layout, at.space_id, &hash).map_err(unread)?;
     let text = |files: &Files| statements(files.get(TABLES_SQL).map_or("", String::as_str));

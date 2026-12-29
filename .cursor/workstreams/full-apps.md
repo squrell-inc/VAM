@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: full-apps
-current_phase: FA2
+current_phase: FA3
 design_docs:
   - design/full-apps-small-app.md
 specs: spec/features/full-apps/
@@ -41,7 +41,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 | | Phase | Needs | Spec |
 |---|---|---|---|
 | [x] | FA1 The core | | `1-the-core.md`, approved 2026-12-29 |
-| [~] | FA2 Publish and press | FA1 | `2-publish-and-press.md`, approved 2026-12-29 |
+| [x] | FA2 Publish and press | FA1 | `2-publish-and-press.md`, approved 2026-12-29; #619, #623, #624 |
 | [ ] | FA3 Tables that change | FA2 | `3-tables-that-change.md`, approved 2026-12-29 |
 | [ ] | FA4 Agents test and use it | FA2; its part on changed tables FA3 | `4-agents-test-and-use.md`, approved 2026-12-29 |
 | [ ] | FA5 Every agent | FA4 | `5-every-agent.md`, approved 2026-12-29 |
@@ -412,10 +412,10 @@ wave that turns a scenario green takes `pending` off and never edits what it exp
 - [x] `FA-2.21` **The texts.** `tool_words.rs:95, 299` with `skills.rs:2146`; `AGENTS.md:135`; `docs/src/content/docs/runtime/tools.md:466, 498`.
 
 **W8: more rows** (FA-R48)
-- [ ] `FA-2.22` **`_more`.** `small_app::page_data`, used by the guest for the picture and by vamd for `state`; `blocks/render.rs:1305-1371, 1481`; a phrase
-  in 7 languages in `blocks/format.rs:22-300`; `docs/api/openapi.yaml:13351` (`state._more`). Tests: a `Table`, a `List`, both in a `Filter`, 200 rows and a
+- [x] `FA-2.22` **`_more`.** `small_app::page_data`, used by the guest for the picture and by vamd for `state`; `blocks/render.rs:1305-1371, 1481`; a phrase
+  in 12 languages in `blocks/format.rs:22-300`; `docs/api/openapi.yaml:13351` (`state._more`). Tests: a `Table`, a `List`, both in a `Filter`, 200 rows and a
   limit of 200, a chart says nothing, each language.
-- [ ] `FA-2.23` **Close.** The spec's `Proves` and `Status` lines, the rows in the changed specs, this tracker.
+- [x] `FA-2.23` **Close.** The spec's `Proves` and `Status` lines, the rows in the changed specs, this tracker.
 
 **Coverage.** R30: 2.2, 2.10. R31: 2.10. R32: 2.11. R33: 2.5 guest, 2.11 publish, 2.16 press. R34: 2.9, 2.12. R35, R36: 2.13. R37: 2.8. R38: 2.14. R39:
 2.19. R40: 2.5. R41: 2.1, 2.6, 2.14. R42: 2.7. R43, R44: 2.16. R45: 2.5, 2.18. R46: 2.17. R47: 2.18. R48: 2.22. R49: 2.20. R50: 2.15 and the two old
@@ -433,7 +433,7 @@ scenarios.
 | W5 | 2.13 to 2.15 | Sonnet high | Order of line, version, data set and save | W4 | M, 900 | B, T5 | [x] |
 | W6 | 2.16 to 2.18 | Sonnet high | A press and a publish cross each other | W5 | L, 1,000 | B, T6 | [x] |
 | W7 | 2.19 to 2.21 | Sonnet medium | Many small readers, clear rules | W6 | M, 600 | B, T7 | [x] |
-| W8 | 2.22, 2.23 | Sonnet medium | One function, one line on the page, the papers | W7 | S, 400 | B, T8 | [ ] |
+| W8 | 2.22, 2.23 | Sonnet medium | One function, one line on the page, the papers | W7 | S, 400 | B, T8 | [x] |
 
 **Three pull requests into the lane, as the spec says.** PR 1 (message, guest, locks): W0, W1, W2. PR 2 (publish and press): W3 to W7. PR 3 (`_more`): W8.
 The scenarios are the first commit of PR 1, all pending; they get no pull request of their own. W3 may start beside W2, but its commits wait for PR 2. The
@@ -691,11 +691,29 @@ None touches a route, a message or a locked decision.
 
 ## Follow-ups
 
-- **FA2, which starts the core, from FA1's build:**
-  - Pass the data folder's path without a link in it: a link anywhere in the path is refused.
-  - The core ends itself 250 ms after its limit, so wait a little over 10.25 s for a press.
-  - Code 2 also means that the core broke down with nothing saved. The error stream then says "vam-app could not finish the request".
-  - Decided in FA2: the core refuses an `app.db` with more than one name as `damaged` (FA2 question 1).
+- **Open from FA2, for the release PR:** `an-app-made-of-files-works-on-a-microvm` (FA-R42 stays `pending` until it is green) and
+  vam-orchestrator's integration tests. Neither was run on the lane.
+- **From FA2's build, for FA3:**
+  - FA-R36 is `tables_changed` in `page_publish/in_the_line.rs`; the same file has `look` (FA-R35) and `prepare` (FA-R38). Replace it there.
+  - A look's answer is read by `in_the_line::judge`; `needs` (`Needs::Tables`, `Needs::Repair`) comes in `core.needs`.
+  - A version's files: `small_app::pinned_files(layout, space_id, manifest_hash)` in vam-orchestrator (all but `page.json`).
+  - The save permit is `app_data::Permit { page_id, why }`; `has_data` goes with a look, a prepare and a press, and code 9 is `NoData`.
+  - A request up to 2 MiB goes in pieces; `small_app::greet` sends a short check first to each machine.
+- **From FA2's build, for FA4:**
+  - `try_app` refuses any path but `page.json`: `vam-runtime/src/try_app/mod.rs`. A small app's pinned `page.json` is `vam_spec::small_app::page_json`.
+  - Faults of the screen: `vam_spec::small_app::page_faults(files, app, page_json)`, at most 20; old words are replaced in `blocks/app_words.rs`.
+  - The core is asked from vamd with `small_app::ask(target, page_path, files, CoreAsk, has_data)`; codes 12 and 13 are `NoAnswer::CantRun`.
+  - The guest starts the core only for `argv == ["vam:app"]` (`vam_spec::small_app::COMMAND`), in `vam-runtime/src/core_run.rs`.
+  - Data with cut lists has `_more` (`small_app::MORE`), added by `small_app::page_data`; the page honours it only for that command.
+- **From FA2's build, for FA5:**
+  - `vam_spec::small_app::is_small_app(path)` is the one rule for which page is an app made of files; nothing compares path text.
+  - `page_publish` and `use_app` take such an app today; the guest runs only its own `vam-app`, never a file of the workspace.
+  - A node without it says `small_app::CANT_RUN`: publish refused, press 503 `machine_unavailable`.
+- **From FA2's build, for FA6:**
+  - A look: `small_app::ask` with `CoreAsk::Look`; a prepare that saves needs a `Permit` given by `allow_save` and taken back if unused.
+  - Kept data of a screen is `vam_spec::small_app::page_data(state, &core.more)`; use it for any `state` that open hands out.
+  - `newest_call_state(page_id, only_version)` in `page_calls.rs`: a small app takes a `state` of the current version only (FA-R47).
+  - `look`, `prepare` and `turn` in `page_publish/in_the_line.rs` show the order in the line; the core is never asked in the reading job.
 - **FA1: an app with some 10,000 tables** passes a check, but a prepare may run out of its 5 s. Nothing is lost.
 - **Not this lane, for the owner: two equal files can become one file in a microVM.** On a host without reflinks, such as plain ext4, the chunk
   cache is hard linked into the workspace tree (`vam-storage/src/workspace.rs:819`, `cache.rs:138`), and `mke2fs -d` keeps the link, so a write
@@ -761,3 +779,4 @@ None touches a route, a message or a locked decision.
 | 2026-12-29 | FA2 review, part 2 | An app published as a card or a document in between can be published as an app again, and its tables are still held against its last version as an app; the save of a press that never ran is taken back, and a publish's check takes an open one back unless a press holds the line; a prepare that ends without a saved version warns, with its own words for lost data and for a machine without the core; the data folder and the page cap are judged again after the wait for the line; tests for the other readers through the page and pin routes and for a node restore. DS-R716 and TU-R201 approved. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for `vam-orchestrator`, e2e check, lib `page_publish small_app app_data data_sets app_call page_calls use_app app_retention session_end restore pins driver::` 620 (619, then one test that expected no warning was set right and its module run again, 16), 14 scenarios green. Not run: the rest of the orchestrator's tests, other crates' tests, a microVM, macOS, arm64; fix cycles 1 |
 | 2026-12-29 | FA7 | Built and verified against a made-up node, all seven waves: VAM #616 (the page script), Squrell-App #176 (the same script) and #177 (the rest). FA-R180 to R198 met. Ran: `tsc`, vitest 3179 passed and 2 skipped, `cargo test page_apps` 3, `vite build`, the page, app and dashboard suites on Desktop Web 182 of 184, then one more passed alone; the last fails before FA7 too, see the follow-ups. Not run: a real node, the desktop app, Mobile Web, WebKit, the other `src-tauri` tests, CI |
 | 2026-12-29 | FA7 | The App home scenario `a-chat-from-an-app-has-the-item-as-its-name` mended (Squrell-App #178, the test only): its second message came within the app's 400 ms limit for double sends. The scenario 6 of 6, `app-home.spec.ts` 32 passed. All 184 page tests of FA7 have now passed |
+| 2026-12-29 | FA2 W8, part 3 | FA-2.22 and 2.23: `small_app::page_data` adds `_more`; a `Table` or `List` of a cut question of an app made of files ends with "There are more rows" in the 12 languages, also in a `Filter`; the data of an old app is not read for it (`Checked::made_of_files`). The spec is `verified`: FA-R30 to R50 met but R42, whose microVM scenario runs in the release PR. Dated rows in the changed specs. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for `vam-spec`, vam-spec without features, e2e check (931), vam-spec lib 959, lib `app_call page_calls app_queue use_app small_app page_publish` 280, 13 scenarios green (11 of apps made of files, the two old app ones). Not run: the rest of the orchestrator's tests, other crates' tests, a microVM, macOS, arm64; fix cycles 0 |

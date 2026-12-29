@@ -85,6 +85,8 @@ struct R<'a> {
     cat: &'static Catalog,
     stmts: HashMap<&'a str, &'a Expr>,
     data: &'a Value,
+    /// See [`Checked::made_of_files`].
+    made_of_files: bool,
     loc: &'static Locale,
     currency: String,
     now: i64,
@@ -369,6 +371,7 @@ fn draw_with(
         cat,
         stmts,
         data: snapshot,
+        made_of_files: checked.made_of_files,
         loc: format::locale(&theme.locale),
         currency,
         now: theme.now,
@@ -1355,15 +1358,41 @@ impl<'a> R<'a> {
         )
     }
 
-    /// The last line of a list whose rows are cut.
-    fn more(&self, total: usize, limit: usize) -> String {
-        if total <= limit {
-            return String::new();
+    /// Whether the question behind `rows` has more rows than the data holds: only a path
+    /// `data.<question>` has a question (FA-R48).
+    fn question_cut(&mut self, rows: Option<&'a Expr>) -> bool {
+        if !self.made_of_files {
+            return false;
         }
-        let left = total - limit;
-        let text = match self.filter {
-            Some(_) => self.loc.more_unfiltered(left),
-            None => self.loc.more(left),
+        let Some(rows) = rows else {
+            return false;
+        };
+        let ExprKind::Path {
+            root: PathRoot::Data,
+            parts,
+        } = &self.deref(rows).kind
+        else {
+            return false;
+        };
+        let [question] = parts.as_slice() else {
+            return false;
+        };
+        let more = self.data.get(crate::small_app::MORE);
+        more.and_then(Value::as_array)
+            .is_some_and(|names| names.iter().any(|n| n.as_str() == Some(question)))
+    }
+
+    /// The last line of a list whose rows are cut. When the question itself was cut, nobody knows
+    /// how many rows are left.
+    fn more(&self, total: usize, limit: usize, question_cut: bool) -> String {
+        let text = if question_cut {
+            self.loc.more_rows().to_string()
+        } else if total <= limit {
+            return String::new();
+        } else if self.filter.is_some() {
+            self.loc.more_unfiltered(total - limit)
+        } else {
+            self.loc.more(total - limit)
         };
         fill(t::MORE, &[("text", t::t(&text))])
     }
@@ -1462,7 +1491,8 @@ impl<'a> R<'a> {
         } else {
             ""
         };
-        let more = self.more(rows.len(), limit);
+        let cut = self.question_cut(a.get("rows"));
+        let more = self.more(rows.len(), limit, cut);
         fill(
             t::TABLE,
             &[
@@ -1506,7 +1536,8 @@ impl<'a> R<'a> {
                 ));
             }
         }
-        let more = self.more(rows.len(), limit);
+        let cut = self.question_cut(a.get("rows"));
+        let more = self.more(rows.len(), limit, cut);
         let cols = match self.int(a.get("cols"), 1, 1, 4) {
             1 => String::new(),
             n => format!(" vam-b-lgrid vam-b-cols-{n}"),

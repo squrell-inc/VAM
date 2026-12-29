@@ -190,6 +190,7 @@ VAM `e2e/scenarios/` (process):
 | 2026-12-24 | RA-R10, RA-R16 (read-anything) | B | coordinator 2026-12-24 19:53Z (question 1) | | `vam-doc` gains a subcommand that checks and draws an app page (UA-R51). Same row to add there. |
 | 2026-12-24 | HH-R45 (harness-hardening) | B | coordinator 2026-12-24 19:53Z | | `make` off also refuses `try_app` (UA-R42; design section 5). Same row to add there. |
 | 2026-12-24 | UA-R13 (agent-apps) | A | coordinator 2026-12-24 19:53Z | | `by` with kind `agent` is also sent by a test (UA-R50), so by UA2 or UA3, whichever comes first. |
+| 2026-12-29 | UA-R44 | A | coordinator 2026-12-29 11:36Z | #623 | `try_app` takes only `page.json` until FA4; an app made of files is refused (FA-R49). From FA2, `full-apps/2-publish-and-press.md`. |
 
 ## Questions to the owner
 

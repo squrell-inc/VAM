@@ -4,7 +4,7 @@ code: FA
 lane: feat/full-apps
 phase: FA2 (size L)
 title: Publish and press, an app made of files works in VAM
-status: approved
+status: verified
 approved_by: "the coordinator, under Roshan's delegation of 2026-12-29 10:59Z: yes to all seven questions, by name, with one exception to question 4"
 approved_at: 2026-12-29T11:36Z
 spec_page: https://claude.ai/artifact/FwtRpCTEt5cHUHwfKss1Xm
@@ -15,7 +15,7 @@ new_routes: []
 changed_routes: []          # `state` of a press may hold one more key, question 1
 changed_internal_messages:
   - "`RunAppHandler` (vamd to the guest): the mark `only_look`, and a request over 64 KB (design, section 4)"
-changed_requirements: [AP-R1, AP-R4, AP-R6, AP-R27, AP-R28, AP-R35, AP-R43, DF-R7, DF-R30, DS-R204, DS-R220, AL-R333, UA-R44, FA-R12, FA-R16]
+changed_requirements: [AP-R1, AP-R4, AP-R6, AP-R27, AP-R28, AP-R35, AP-R43, DF-R7, DF-R30, DS-R204, DS-R220, AL-R333, UA-R44, FA-R12, FA-R16, DS-R716, TU-R201]
 id_range: FA2 uses FA-R30 to FA-R50 (FA-R51 to FA-R59 stay free); FA3 starts at FA-R60
 depends_on_specs:
   - full-apps/1-the-core.md (all of it)
@@ -92,7 +92,7 @@ Proves: unit tests: vam-orchestrator `page_publish::tests::in_line::` `the_look_
 Status: met
 
 **FA-R36** WHEN an app is published again, its data has tables or VAM can't tell, and the statements of `tables.sql` differ from the published ones THE SYSTEM SHALL refuse: "tables.sql changed, but the app already has data. VAM can't change tables that hold data yet. Put the old tables back, or ask the owner to delete the app's data first." Comments and spaces may change, and without tables everything may. Data that is missing on the machine (FA-R35) counts as data that VAM can't tell of. FA3 replaces this rule (question 2).
-Proves: changed-tables-are-refused-while-an-app-made-of-files-has-data; unit tests: vam-orchestrator `page_publish::tests::in_line::` `other_tables_are_refused_while_the_app_has_data_or_vam_cant_tell`, `comments_and_spaces_of_the_tables_may_change`, `an_app_published_as_a_document_in_between_can_be_published_as_an_app_again`; `page_publish::in_the_line::tests::only_comments_and_spaces_of_tables_may_change`; vam-orchestrator `page_publish::tests::in_line::` `a_publish_on_a_machine_that_lost_the_data_warns_and_prepares_nothing`, `after_the_owner_deleted_the_data_a_publish_makes_new_tables`
+Proves: changed-tables-are-refused-while-an-app-made-of-files-has-data; unit tests: vam-orchestrator `page_publish::tests::in_line::` `other_tables_are_refused_while_the_app_has_data_or_vam_cant_tell`, `comments_and_spaces_of_the_tables_may_change`, `tables_cant_be_told_of_once_no_app_version_is_kept`, `an_app_published_as_a_document_in_between_can_be_published_as_an_app_again`; `page_publish::in_the_line::tests::only_comments_and_spaces_of_tables_may_change`; vam-orchestrator `page_publish::tests::in_line::` `a_publish_on_a_machine_that_lost_the_data_warns_and_prepares_nothing`, `after_the_owner_deleted_the_data_a_publish_makes_new_tables`
 Status: met
 
 **FA-R37** WHEN the version is stored THE SYSTEM SHALL pin the files as they are, with a `page.json` that VAM makes:
@@ -109,7 +109,7 @@ Status: met
 
 The message of an action is not in it, because the core fills it in. The file passes today's check of `page.json` before it is stored. Tested: the check accepts such a file, also with `default`; the page check finds a wrong column with "did you mean"; and the page draws with no data, empty lists, and 1 or 0 in a `boolean` column.
 Proves: an-agent-uses-an-app-made-of-files; unit tests: vam-spec `small_app::page_tests::` `page_json_says_what_the_files_say`, `each_type_of_value_and_of_column_keeps_its_meaning`, `a_node_with_a_shorter_maximum_gives_its_own`, `page_json_passes_the_checks_of_a_publish`; vam-orchestrator `page_publish::tests::small::` `a_good_app_is_checked_on_the_runs_machine_and_pinned_with_a_page_json`, `an_app_whose_page_json_would_be_too_big_is_refused`
-Status: pending
+Status: met
 
 **FA-R38** WHEN the version is stored and the data set exists (DS-R243) THE SYSTEM SHALL, still in its place in the line, send one prepare that saves. So the tables and the picture exist, and the first open shows the whole screen before any press. The prepare is no press: it writes no press row and no receipt line. The history shows its save as an "agent edit" by this run (question 3), and only if something changed; so the permit to save now carries the cause, where today every save after a handler is a "press". If the prepare fails, the publish stands and the answer warns; the first press then makes the tables. A background job's copy has no data set, so it gets no prepare, and neither does a machine that the look found without the app's data.
 Proves: an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it (the screen before a press, the history); unit tests: vam-orchestrator `page_publish::tests::in_line::` `the_prepare_saves_the_tables_and_the_picture_as_an_agent_edit_of_the_run`, `a_prepare_that_changed_nothing_saves_nothing`, `a_failing_prepare_leaves_the_publish_standing_with_a_warning`, `vamd_stopped_between_the_version_and_the_prepare_leaves_a_press_to_make_the_tables`, `an_app_with_no_data_set_yet_gets_one_at_the_next_start_and_its_first_press_saves`, `a_copy_for_a_background_job_gets_no_prepare`, `the_publish_holds_the_line_until_its_save_so_a_press_keeps_its_own_permit`, `two_publishes_in_one_session_each_save_with_their_own_permit`, `a_publish_on_a_machine_that_lost_the_data_warns_and_prepares_nothing`; vam-orchestrator `page_publish::tests::in_line::an_unchanged_save_after_a_prepare_is_not_warned_of`
@@ -127,11 +127,11 @@ Status: met
 
 **FA-R41** WHEN a request is marked `only_look` (a check or a look) THE SYSTEM SHALL save nothing after it: no freeze, no checkpoint, no picture, no version, and vamd does not allow the save either. The mark is a new field of the message, false by default, so old apps don't notice it. So is the field that says that the app has data (FA-R40), and a request that the guest refuses for missing data is followed by no save and no checkpoint. A prepare and a press are not marked. A request over 64 KB goes in pieces, as answers do today, up to 2 MiB, and a shorter one in one frame as today.
 Proves: an-app-made-of-files-says-that-there-are-more-rows (its files are over 64 KB); unit tests: vam-runtime `app_handler::tests::` `a_request_in_one_frame_and_in_pieces_reads_the_same`, `a_request_in_pieces_holds_2_mib_of_input_and_no_more_than_that`, `a_request_that_breaks_off_or_changes_on_the_way_is_refused`; vam-orchestrator `driver::app_handler_client_tests::` `an_old_apps_request_is_byte_for_byte_as_before`, `a_request_goes_in_pieces_only_over_one_frame`, `a_request_over_2_mib_is_not_sent`; vam-runtime `core_run::tests::` `nothing_is_saved_after_a_check_and_a_look`, `a_mark_that_does_not_fit_the_kind_is_refused`; vam-orchestrator `page_publish::tests::in_line::a_save_asked_after_a_look_is_refused`; vam-orchestrator `page_publish::tests::in_line::a_save_asked_after_a_check_is_refused_unless_a_press_holds_the_line`
-Status: pending
+Status: met
 
 **FA-R42** WHEN the guest starts the core THE SYSTEM SHALL give it the agent's user, no environment, 256 MiB of memory, no network and only the data folder, read-only for a look, and none for a check or for a look whose folder is missing, besides its own program and `/dev/urandom`. If a lock can't be set, the core does not start. It may write files up to 256 MiB, where a press today stops at 100 MiB. `app.db` itself stops at 255 MiB, because VAM saves at most 256 MiB after a press and the picture counts too (question 7). The guest kills it 1 s after its time is over, and vamd waits 10 s longer than that, as today.
 Proves: an-app-made-of-files-works-on-a-microvm; unit tests: vam-runtime `core_run::tests::` (a static stand-in) `a_press_reaches_its_data_folder_and_nothing_else`, `a_look_only_reads_and_a_check_reaches_no_data`, `a_lock_that_cannot_be_set_is_an_error`, `a_core_that_cannot_be_started_is_machine_unavailable`, `a_core_that_hangs_is_killed_with_its_group_and_the_next_press_works`, `no_more_than_the_allowed_output_is_read`
-Status: pending
+Status: pending (unit tests met; the microVM scenario runs in the release PR)
 
 ### Pressing
 
@@ -179,8 +179,8 @@ Proves: a-new-question-shows-right-after-publishing-again; unit tests: vam-orche
 Status: met
 
 **FA-R48** WHEN the core names questions in `more` THE SYSTEM SHALL keep their names with the data as `_more`, in the picture and in `state` (question 1). One function in `vam-spec` adds it: the guest uses it for the picture, vamd for the answer. A `Table` or `List` of such a question then ends with "There are more rows", in the page's language, in place of "and 150 more", because VAM doesn't know how many. This also holds in a `Filter`. A question name starts with a letter, so the key can't clash.
-Proves: an-app-made-of-files-says-that-there-are-more-rows
-Status: pending
+Proves: an-app-made-of-files-says-that-there-are-more-rows; unit tests: vam-spec `blocks::tests::render::more_rows::` `a_table_and_a_list_of_a_cut_question_say_that_there_are_more_rows`, `it_says_so_in_a_filter_too`, `it_says_so_for_200_rows_with_a_limit_of_200_and_through_a_name_of_the_rows`, `a_chart_says_nothing_and_another_question_is_not_touched`, `the_more_of_an_old_apps_own_data_changes_nothing`, `each_language_says_it`; `small_app::tests::page_data_names_the_questions_with_more_rows_only_when_there_are_any`
+Status: met
 
 ### Agents and old apps
 
@@ -238,31 +238,31 @@ stand-in is needed.
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| 2026-12-29 | AP-R1, AP-R4, AP-R6 (page-apps) | B | coordinator 2026-12-29 11:36Z | | Kind `app` also takes `app.blocks`; its faults name the files; the pinned `page.json` is made by VAM (FA-R30, FA-R34, FA-R37) |
-| 2026-12-29 | AP-R27, AP-R28 (page-apps) | B | coordinator 2026-12-29 11:36Z | | Published files with the request, longer requests, narrower locks for the core (FA-R40, FA-R41, FA-R42) |
-| 2026-12-29 | AP-R35, AP-R43 (page-apps) | B | coordinator 2026-12-29 11:36Z | | For small apps: only a `state` of the current version (FA-R47); a copy's workspace gets no `page.json` (FA-R39) |
-| 2026-12-29 | DF-R7, DF-R30 (app-data) | B | coordinator 2026-12-29 11:36Z | | Nothing is saved after a request marked `only_look` (FA-R41) |
-| 2026-12-29 | DS-R204 (data-sets) | A | coordinator 2026-12-29 11:36Z | | The refusal names the folder and not `/dataFolder` (FA-R50) |
-| 2026-12-29 | UA-R44 (agent-apps) | A | coordinator 2026-12-29 11:36Z | | `try_app` takes only `page.json` until FA4 (FA-R49) |
-| 2026-12-29 | FA-R16 (full-apps) | B | coordinator 2026-12-29 11:36Z | | `app.db` at most 255 MiB, not 256 (FA-R42) |
-| 2026-12-29 | DS-R220 (data-sets) | B | coordinator 2026-12-29 11:36Z | | A save after a publish's prepare has cause "agent edit" and the run (FA-R38) |
-| 2026-12-29 | AL-R333 (app-look) | B | coordinator 2026-12-29 11:36Z | | "There are more rows" when the question itself was cut (FA-R48) |
-| 2026-12-29 | FA-R12 (full-apps) | B | coordinator 2026-12-29 14:13Z | | An `app.db` with more than one name (a hard link) is `damaged` |
-| 2026-12-29 | FA-R34 | A | coordinator 2026-12-29 14:13Z | | Warnings keep their sentences, but name `app.blocks`, `queries.sql` or `actions.sql` |
-| 2026-12-29 | FA-R39 | B | coordinator 2026-12-29 14:13Z | | Two more readers change: an emptied workspace that is filled again gets no `page.json`, and the kept last picture goes by the published version |
-| 2026-12-29 | FA-R44 | A | coordinator 2026-12-29 14:13Z | | A saved press whose file is then damaged or busy says "failed" after "Saved, but". If a change is or may be saved, the words say so |
-| 2026-12-29 | FA-R32 | A | coordinator 2026-12-29 14:13Z | | No answer to the check: nothing is stored, `page_not_saved: the app could not be checked; publish again in a few seconds` |
-| 2026-12-29 | FA-R46 | A | coordinator 2026-12-29 14:13Z | | A press that waited counts once for the rate |
-| 2026-12-29 | FA-R37 | A | coordinator 2026-12-29 16:43Z | | An app whose made `page.json` would be over the 256 KB that its readers take is refused: `page_refused: the app has too many questions, columns and buttons. Use fewer.` |
-| 2026-12-29 | FA-R35 | B | coordinator 2026-12-29 17:37Z | | Data that the app has and the machine has lost counts as data that can't be used; the publish warns (DS-R238) |
-| 2026-12-29 | FA-R36 | B | coordinator 2026-12-29 17:37Z | | Lost data counts as data that VAM can't tell of, so changed tables are refused |
-| 2026-12-29 | FA-R38 | B | coordinator 2026-12-29 17:37Z | | No prepare for a machine that the look found without the app's data |
-| 2026-12-29 | FA-R40 | B | coordinator 2026-12-29 17:37Z | | For an app with data the guest starts nothing and makes nothing without a non-empty `app.db`: FAILED_PRECONDITION |
-| 2026-12-29 | FA-R41 | B | coordinator 2026-12-29 17:37Z | | `RunAppHandlerRequest.has_data`, false by default; such a refusal is followed by no checkpoint |
-| 2026-12-29 | FA-R43 | B | coordinator 2026-12-29 17:37Z | | A press says whether the app has data |
-| 2026-12-29 | FA-R44 | B | coordinator 2026-12-29 17:37Z | | One more row: 503 `app_data_unavailable`, reason `missing`, for data that is missing on the machine |
-| 2026-12-29 | DS-R716 (data-sets) | B | coordinator 2026-12-29 19:22Z | | A workspace made again at a node's restore gets no `page.json` of an app made of files (FA-R39) |
-| 2026-12-29 | TU-R201 (tool-use) | A | coordinator 2026-12-29 19:22Z | | `page_publish`'s description also names `apps/<name>/app.blocks` (FA-R49) |
+| 2026-12-29 | AP-R1, AP-R4, AP-R6 (page-apps) | B | coordinator 2026-12-29 11:36Z | #623 | Kind `app` also takes `app.blocks`; its faults name the files; the pinned `page.json` is made by VAM (FA-R30, FA-R34, FA-R37) |
+| 2026-12-29 | AP-R27, AP-R28 (page-apps) | B | coordinator 2026-12-29 11:36Z | #619, #623 | Published files with the request, longer requests, narrower locks for the core (FA-R40, FA-R41, FA-R42) |
+| 2026-12-29 | AP-R35, AP-R43 (page-apps) | B | coordinator 2026-12-29 11:36Z | #623 | For small apps: only a `state` of the current version (FA-R47); a copy's workspace gets no `page.json` (FA-R39) |
+| 2026-12-29 | DF-R7, DF-R30 (app-data) | B | coordinator 2026-12-29 11:36Z | #619, #623 | Nothing is saved after a request marked `only_look` (FA-R41) |
+| 2026-12-29 | DS-R204 (data-sets) | A | coordinator 2026-12-29 11:36Z | #623 | The refusal names the folder and not `/dataFolder` (FA-R50) |
+| 2026-12-29 | UA-R44 (agent-apps) | A | coordinator 2026-12-29 11:36Z | #623 | `try_app` takes only `page.json` until FA4 (FA-R49) |
+| 2026-12-29 | FA-R16 (full-apps) | B | coordinator 2026-12-29 11:36Z | #617 | `app.db` at most 255 MiB, not 256 (FA-R42) |
+| 2026-12-29 | DS-R220 (data-sets) | B | coordinator 2026-12-29 11:36Z | #623 | A save after a publish's prepare has cause "agent edit" and the run (FA-R38) |
+| 2026-12-29 | AL-R333 (app-look) | B | coordinator 2026-12-29 11:36Z | #624 | "There are more rows" when the question itself was cut (FA-R48) |
+| 2026-12-29 | FA-R12 (full-apps) | B | coordinator 2026-12-29 14:13Z | #619 | An `app.db` with more than one name (a hard link) is `damaged` |
+| 2026-12-29 | FA-R34 | A | coordinator 2026-12-29 14:13Z | #623 | Warnings keep their sentences, but name `app.blocks`, `queries.sql` or `actions.sql` |
+| 2026-12-29 | FA-R39 | B | coordinator 2026-12-29 14:13Z | #623 | Two more readers change: an emptied workspace that is filled again gets no `page.json`, and the kept last picture goes by the published version |
+| 2026-12-29 | FA-R44 | A | coordinator 2026-12-29 14:13Z | #623 | A saved press whose file is then damaged or busy says "failed" after "Saved, but". If a change is or may be saved, the words say so |
+| 2026-12-29 | FA-R32 | A | coordinator 2026-12-29 14:13Z | #623 | No answer to the check: nothing is stored, `page_not_saved: the app could not be checked; publish again in a few seconds` |
+| 2026-12-29 | FA-R46 | A | coordinator 2026-12-29 14:13Z | #623 | A press that waited counts once for the rate |
+| 2026-12-29 | FA-R37 | A | coordinator 2026-12-29 16:43Z | #623 | An app whose made `page.json` would be over the 256 KB that its readers take is refused: `page_refused: the app has too many questions, columns and buttons. Use fewer.` |
+| 2026-12-29 | FA-R35 | B | coordinator 2026-12-29 17:37Z | #623 | Data that the app has and the machine has lost counts as data that can't be used; the publish warns (DS-R238) |
+| 2026-12-29 | FA-R36 | B | coordinator 2026-12-29 17:37Z | #623 | Lost data counts as data that VAM can't tell of, so changed tables are refused |
+| 2026-12-29 | FA-R38 | B | coordinator 2026-12-29 17:37Z | #623 | No prepare for a machine that the look found without the app's data |
+| 2026-12-29 | FA-R40 | B | coordinator 2026-12-29 17:37Z | #623 | For an app with data the guest starts nothing and makes nothing without a non-empty `app.db`: FAILED_PRECONDITION |
+| 2026-12-29 | FA-R41 | B | coordinator 2026-12-29 17:37Z | #623 | `RunAppHandlerRequest.has_data`, false by default; such a refusal is followed by no checkpoint |
+| 2026-12-29 | FA-R43 | B | coordinator 2026-12-29 17:37Z | #623 | A press says whether the app has data |
+| 2026-12-29 | FA-R44 | B | coordinator 2026-12-29 17:37Z | #623 | One more row: 503 `app_data_unavailable`, reason `missing`, for data that is missing on the machine |
+| 2026-12-29 | DS-R716 (data-sets) | B | coordinator 2026-12-29 19:22Z | #623 | A workspace made again at a node's restore gets no `page.json` of an app made of files (FA-R39) |
+| 2026-12-29 | TU-R201 (tool-use) | A | coordinator 2026-12-29 19:22Z | #623 | `page_publish`'s description also names `apps/<name>/app.blocks` (FA-R49) |
 
 ## Questions to the owner
 
