@@ -47,3 +47,4 @@ One pull request with the script and a dated row in `page-live-update/1`. Squrel
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-29 | PL-R9, PL-R11 (page-live-update) | B | coordinator 2026-12-29 12:23Z | | A swap keeps what was typed and not sent (FA-R186) |
+| 2026-12-29 | FA-R186 | B | coordinator 2026-12-29 12:27Z | | Forms that are exactly alike: if their number changes, what was typed in them goes, so that it never lands in the wrong one |
