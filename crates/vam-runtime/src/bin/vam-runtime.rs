@@ -531,11 +531,8 @@ where
             Err(e) => return Err(e.to_string()),
         };
 
-        if frame.frame_type != FrameType::ControlGrpc {
-            return Err(format!("Unexpected frame type: {:?}", frame.frame_type));
-        }
-
-        let env = VsockEnvelope::decode(&*frame.payload).map_err(|e| e.to_string())?;
+        // A long `RunAppHandler` request comes in pieces (FA-R41).
+        let env = vam_runtime::app_handler::read_request(&mut stream, frame).await?;
         match env.method.as_str() {
             "Ping" => {
                 let _req = PingRequest::decode(&*env.payload).map_err(|e| e.to_string())?;
