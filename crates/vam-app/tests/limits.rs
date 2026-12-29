@@ -420,3 +420,25 @@ fn an_app_db_that_is_over_its_limit_can_be_read_and_emptied_but_does_not_grow() 
     assert_eq!(count(&blob(&folder, "drop")), json!(1));
     assert_eq!(bytes(&folder), size);
 }
+
+/// What the list may read is worked out once for a batch, not before each statement. What is left
+/// grows with the square of the tables too, but it is SQLite's own: this many took some 7 s
+/// with the schema read before each, and take 1 s without.
+#[test]
+fn many_tables_are_checked_in_a_short_time() {
+    let tables: String = (0..3_000)
+        .map(|i| format!("create table t{i:05}(x);\n"))
+        .collect();
+    let started = Instant::now();
+    let got = answer(&request(
+        &[
+            ("queries.sql", "-- name: q :one\nselect x from t00000"),
+            ("actions.sql", "-- name: a :free\ndelete from t00000"),
+            ("tables.sql", &tables),
+        ],
+        CoreAsk::Check,
+    ));
+    assert!(got.ok, "{got:?}");
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(4), "{took:?}");
+}

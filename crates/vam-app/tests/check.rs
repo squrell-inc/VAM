@@ -323,7 +323,10 @@ fn a_parameter_that_the_reader_did_not_find_is_a_fault_of_a_check() {
         ),
     ];
     for (place, change, sql) in cases {
-        for sql in [sql.to_string(), sql.replace(":titel", "?").replace(":title", "?")] {
+        for sql in [
+            sql.to_string(),
+            sql.replace(":titel", "?").replace(":title", "?"),
+        ] {
             let mut app = read.clone();
             change(&mut app, sql.clone());
             let clock = Arc::new(Clock::new(Duration::from_secs(10)));
@@ -338,4 +341,27 @@ fn a_parameter_that_the_reader_did_not_find_is_a_fault_of_a_check() {
             }
         }
     }
+}
+
+/// The list is worked out once for a batch, and again where a `create` changes it: a table of the
+/// app with the name of one of SQLite's virtual tables is its own from the statement after.
+#[test]
+fn a_table_that_takes_the_name_of_a_virtual_table_is_its_own_at_once() {
+    let got = check(&[
+        (
+            "tables.sql",
+            "create table todo (title text);
+             create table dbstat (x);
+             create index i on dbstat (x);
+             create view v as select x from dbstat;
+             create table rtree (y);
+             create view w as select y from rtree;",
+        ),
+        (
+            "queries.sql",
+            "-- name: q :many\nselect x from v union select y from w",
+        ),
+        ("sample.sql", "insert into dbstat values (1);"),
+    ]);
+    assert!(got.ok, "{got:?}");
 }
