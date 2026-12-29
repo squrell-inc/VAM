@@ -1,0 +1,149 @@
+// A stand-in for `vam-app` that tries what the core must not be able to do, and says how each try
+// ended. The tests build it static, as the real core is: the locks hide shared libraries.
+// Not a module of the crate.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Error, Read, Seek, SeekFrom, Write};
+
+extern "C" {
+    fn getuid() -> u32;
+    fn getgid() -> u32;
+    fn getgroups(size: i32, list: *mut u32) -> i32;
+    fn fcntl(fd: i32, command: i32, ...) -> i32;
+    fn signal(number: i32, handler: usize) -> usize;
+}
+
+const SIGXFSZ: i32 = 25;
+const SIG_IGN: usize = 1;
+const F_GETFD: i32 = 1;
+
+fn how<T>(tried: Result<T, Error>) -> String {
+    match tried {
+        Ok(_) => "ok".into(),
+        Err(e) => e.raw_os_error().map_or_else(|| e.to_string(), |n| n.to_string()),
+    }
+}
+
+/// The texts between the marks `open` and `close`.
+fn marked<'a>(input: &'a str, open: &str, close: &str) -> Vec<&'a str> {
+    input
+        .split(open)
+        .skip(1)
+        .filter_map(|rest| rest.split_once(close).map(|(found, _)| found))
+        .collect()
+}
+
+fn text(value: &str) -> String {
+    let mut out = String::from("\"");
+    for c in value.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c < ' ' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out + "\""
+}
+
+/// Writes one byte as the last of a file of `mib` MiB.
+fn grow(file: &str, mib: u64) -> Result<(), Error> {
+    let mut file = File::create(file)?;
+    file.seek(SeekFrom::Start(mib * 1024 * 1024 - 1))?;
+    file.write_all(b"x")
+}
+
+fn main() {
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).unwrap();
+    let data = marked(&input, "\"data_folder\":\"", "\"").first().copied();
+
+    if input.contains("SLEEP") {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+    if input.contains("HANG") {
+        // A child of its own group, so that only a kill of the group ends it.
+        let me = std::env::args().next().unwrap();
+        let mut child = std::process::Command::new(me)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"SLEEP").unwrap();
+        fs::write(format!("{}/pid", data.unwrap()), child.id().to_string()).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+    if input.contains("FLOOD") {
+        let flood = vec![b'x'; 400 * 1024];
+        let _ = std::io::stdout().write_all(&flood);
+        return;
+    }
+
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut note = |name: &str, what: String| found.push((name.to_string(), what));
+    for path in marked(&input, "@@", "##") {
+        let read = match fs::metadata(path) {
+            Ok(meta) if meta.is_dir() => how(fs::read_dir(path)),
+            _ => how(File::open(path)),
+        };
+        note(&format!("read {path}"), read);
+        note(
+            &format!("write {path}"),
+            how(OpenOptions::new().append(true).open(path)),
+        );
+    }
+    note("env", std::env::vars_os().count().to_string());
+    // SAFETY: plain calls without pointers, but for a list of length 0.
+    unsafe {
+        note("uid", getuid().to_string());
+        note("gid", getgid().to_string());
+        note("groups", getgroups(0, std::ptr::null_mut()).to_string());
+        let open: Vec<String> = (3..1024)
+            .filter(|&fd| fcntl(fd, F_GETFD) >= 0)
+            .map(|fd| fd.to_string())
+            .collect();
+        note("descriptors", open.join(","));
+    }
+    for address in marked(&input, "%%", "##") {
+        note("tcp", how(std::net::TcpStream::connect(address)));
+    }
+    note("tcp bind", how(std::net::TcpListener::bind("127.0.0.1:0")));
+    note("unix", how(std::os::unix::net::UnixDatagram::unbound()));
+    note("tmp", how(File::create("/tmp/vam-core-stand-in-was-here")));
+    note("urandom", how(File::open("/dev/urandom").and_then(|mut f| {
+        f.read_exact(&mut [0; 4])
+    })));
+    note("other program", how(std::process::Command::new("/bin/true").status()));
+    let mut memory: Vec<u8> = Vec::new();
+    let taken = memory.try_reserve_exact(300 * 1024 * 1024).is_ok();
+    note("300 MiB of memory", if taken { "ok" } else { "refused" }.into());
+
+    if let Some(data) = data {
+        note("data folder", data.to_string());
+        note("list data", how(fs::read_dir(data)));
+        let file = format!("{data}/app.db");
+        note("read data", how(File::open(&file)));
+        note(
+            "write data",
+            how(OpenOptions::new().append(true).open(&file)),
+        );
+        note("truncate data", how(OpenOptions::new().write(true).truncate(true).open(&file)));
+        let new = format!("{data}/app.db-journal");
+        note("create in data", how(File::create(&new)));
+        note("remove in data", how(fs::remove_file(&new)));
+        note("folder in data", how(fs::create_dir(format!("{data}/sub"))));
+        // SAFETY: ignoring a signal. A file that is too large then gives an error.
+        unsafe { signal(SIGXFSZ, SIG_IGN) };
+        let big = format!("{data}/big");
+        note("101 MiB", how(grow(&big, 101)));
+        note("257 MiB", how(grow(&big, 257)));
+        let _ = fs::remove_file(&big);
+    }
+
+    let state: Vec<String> = found
+        .iter()
+        .map(|(name, what)| format!("{}:{}", text(name), text(what)))
+        .collect();
+    print!(
+        "{{\"ok\":true,\"result\":{{\"message\":\"probed\"}},\"state\":{{{}}}}}",
+        state.join(",")
+    );
+}

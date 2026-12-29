@@ -1,0 +1,642 @@
+use std::os::fd::BorrowedFd;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::{Map, Value};
+
+use super::*;
+use crate::app_handler::{
+    run_app_handler_in, run_app_handler_with, run_then_checkpoint, HandlerSetup, GUEST_GID,
+};
+use crate::landlock::CorePolicy;
+
+/// A workspace with room for apps, and the stand-in core. All of it can be reached by the agent's
+/// user, which the core runs as when the tests run as root.
+struct Machine {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    core: PathBuf,
+}
+
+fn open_to_all(path: &Path) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o777)).unwrap();
+}
+
+/// A folder for a test, and `None` on a kernel that can't lock the core: there every start is
+/// refused (see `a_kernel_without_the_locks_starts_no_core`).
+fn machine() -> Option<Machine> {
+    if !network_deny_available() {
+        eprintln!("skipped: kernel lacks Landlock ABI 4");
+        return None;
+    }
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    open_to_all(dir.path());
+    let base = dir.path().canonicalize().unwrap();
+    let root = base.join("workspace");
+    std::fs::create_dir(&root).unwrap();
+    open_to_all(&root);
+    let core = base.join("vam-app");
+    let source = base.join("stand_in.rs");
+    std::fs::write(&source, include_str!("stand_in.rs")).unwrap();
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let built = std::process::Command::new(rustc)
+        .args([
+            "--edition",
+            "2021",
+            "-C",
+            "target-feature=+crt-static",
+            "-o",
+        ])
+        .arg(&core)
+        .arg(&source)
+        .status()
+        .unwrap();
+    assert!(built.success(), "the stand-in needs the static C library");
+    std::fs::set_permissions(&core, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Some(Machine {
+        _dir: dir,
+        root,
+        core,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Check,
+    Look,
+    Prepare,
+    Press,
+}
+
+const ALL: [Kind; 4] = [Kind::Check, Kind::Look, Kind::Prepare, Kind::Press];
+
+impl Machine {
+    fn app(&self) -> PathBuf {
+        self.root.join("apps/todo")
+    }
+
+    /// An app folder with its data folder and a database, as after a first publish.
+    fn with_data(self) -> Self {
+        let data = self.app().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("app.db"), "rows").unwrap();
+        std::fs::write(self.app().join("app.blocks"), "page").unwrap();
+        for path in [
+            self.root.join("apps"),
+            self.app(),
+            data.clone(),
+            data.join("app.db"),
+        ] {
+            open_to_all(&path);
+        }
+        self
+    }
+
+    /// The request that vamd sends, with `marks` in its files for the stand-in.
+    fn request(&self, kind: Kind, marks: &str) -> RunAppHandlerRequest {
+        let cwd = self.app().to_str().unwrap().to_string();
+        let data_folder = format!("{cwd}/data");
+        let ask = match kind {
+            Kind::Check => CoreAsk::Check,
+            Kind::Look => CoreAsk::Look { data_folder },
+            Kind::Prepare => CoreAsk::Prepare { data_folder },
+            Kind::Press => CoreAsk::Press {
+                data_folder,
+                action: "add".into(),
+                values: Map::new(),
+            },
+        };
+        let request = CoreRequest {
+            files: [("app.blocks".to_string(), marks.to_string())]
+                .into_iter()
+                .collect(),
+            ask,
+            limit_ms: 5_000,
+        };
+        RunAppHandlerRequest {
+            argv: vec![vam_spec::small_app::COMMAND.into()],
+            cwd,
+            stdin: serde_json::to_vec(&request).unwrap(),
+            timeout: Some(prost_types::Duration {
+                seconds: 5,
+                nanos: 0,
+            }),
+            snapshot_path: PICTURE.into(),
+            only_look: matches!(kind, Kind::Check | Kind::Look),
+            ..Default::default()
+        }
+    }
+
+    async fn run(
+        &self,
+        req: &RunAppHandlerRequest,
+    ) -> Result<RunAppHandlerResponse, AppHandlerError> {
+        run_with(&self.core, req, &self.root).await
+    }
+
+    /// What the stand-in found out in a request of `kind`.
+    async fn probe(&self, kind: Kind, marks: &str) -> Value {
+        let out = self.run(&self.request(kind, marks)).await.unwrap();
+        state_of(&out)
+    }
+}
+
+fn state_of(out: &RunAppHandlerResponse) -> Value {
+    assert_eq!(
+        out.exit_code,
+        0,
+        "{}",
+        String::from_utf8_lossy(&out.stderr_tail)
+    );
+    let answer: CoreAnswer = serde_json::from_slice(&out.stdout).unwrap();
+    Value::Object(answer.state.unwrap())
+}
+
+const EACCES: &str = "13";
+const EFBIG: &str = "27";
+
+/// The names in `dir`, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn agent() -> (u32, u32) {
+    // SAFETY: these calls have no preconditions.
+    unsafe {
+        if libc::geteuid() == 0 {
+            (GUEST_UID, GUEST_GID)
+        } else {
+            (libc::getuid(), libc::getgid())
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_kernel_without_the_locks_starts_no_core() {
+    if network_deny_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let cwd = root.join("apps/todo").to_str().unwrap().to_string();
+    let request = RunAppHandlerRequest {
+        argv: vec!["vam:app".into()],
+        stdin: br#"{"files":{},"ask":{"kind":"check"},"limit_ms":5}"#.to_vec(),
+        only_look: true,
+        cwd,
+        ..Default::default()
+    };
+    let err = run_with(Path::new("/bin/true"), &request, &root)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), 14, "{err}");
+}
+
+#[tokio::test]
+async fn a_press_reaches_its_data_folder_and_nothing_else() {
+    let Some(m) = machine().map(Machine::with_data) else {
+        return;
+    };
+    let other = m.root.join("apps/other/data");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("app.db"), "theirs").unwrap();
+    for path in [
+        m.root.join("apps/other"),
+        other.clone(),
+        other.join("app.db"),
+    ] {
+        open_to_all(&path);
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let refused = [
+        m.app().join("app.blocks"),
+        m.app(),
+        m.root.clone(),
+        other.join("app.db"),
+        PathBuf::from("/etc/passwd"),
+        PathBuf::from("/tmp"),
+        PathBuf::from("/proc/self/environ"),
+    ];
+    let mut marks: String = refused
+        .iter()
+        .map(|p| format!("@@{}## ", p.display()))
+        .collect();
+    marks.push_str(&format!("%%{}##", listener.local_addr().unwrap()));
+
+    // Variables and an open file that the runtime itself has, without the close-on-exec flag.
+    std::env::set_var("VAM_SECRET_CORE_TEST", "s3cret");
+    let secret = std::fs::File::open(m.app().join("app.blocks")).unwrap();
+    // SAFETY: a plain copy of a descriptor, which has no close-on-exec flag.
+    let inherited = unsafe { libc::dup(secret.as_raw_fd()) };
+    let found = m.probe(Kind::Press, &marks).await;
+    // SAFETY: ours.
+    unsafe { libc::close(inherited) };
+    std::env::remove_var("VAM_SECRET_CORE_TEST");
+
+    for path in &refused {
+        let path = path.display();
+        assert_eq!(found[format!("read {path}")], EACCES, "read {path}");
+        assert_ne!(found[format!("write {path}")], "ok", "write {path}");
+    }
+    let (uid, gid) = agent();
+    let real = m.app().join("data");
+    for (what, want) in [
+        ("env", "0".to_string()),
+        ("uid", uid.to_string()),
+        ("gid", gid.to_string()),
+        ("descriptors", String::new()),
+        ("tcp", EACCES.into()),
+        ("tcp bind", EACCES.into()),
+        ("unix", EACCES.into()),
+        ("tmp", EACCES.into()),
+        ("urandom", "ok".into()),
+        ("other program", EACCES.into()),
+        ("300 MiB of memory", "refused".into()),
+        ("data folder", real.to_str().unwrap().into()),
+        ("list data", "ok".into()),
+        ("read data", "ok".into()),
+        ("write data", "ok".into()),
+        ("truncate data", "ok".into()),
+        ("create in data", "ok".into()),
+        ("remove in data", "ok".into()),
+        ("folder in data", EACCES.into()),
+        ("101 MiB", "ok".into()),
+        ("257 MiB", EFBIG.into()),
+    ] {
+        assert_eq!(found[what], want.as_str(), "{what}: {found:#}");
+    }
+    if uid == GUEST_UID {
+        assert_eq!(found["groups"], "0");
+    }
+    assert_eq!(std::fs::read(other.join("app.db")).unwrap(), b"theirs");
+}
+
+#[tokio::test]
+async fn a_look_only_reads_and_a_check_reaches_no_data() {
+    let Some(m) = machine().map(Machine::with_data) else {
+        return;
+    };
+    let found = m.probe(Kind::Look, "").await;
+    assert_eq!(found["list data"], "ok");
+    assert_eq!(found["read data"], "ok");
+    for what in ["write data", "truncate data", "create in data", "tmp"] {
+        assert_eq!(found[what], EACCES, "{what}");
+    }
+    assert_eq!(found["101 MiB"], EACCES);
+    assert_eq!(std::fs::read(m.app().join("data/app.db")).unwrap(), b"rows");
+
+    // A check has no data folder: it is told the path here, and may not open it.
+    let db = m.app().join("data/app.db");
+    let found = m.probe(Kind::Check, &format!("@@{}##", db.display())).await;
+    assert_eq!(found[format!("read {}", db.display())], EACCES);
+    assert_eq!(found[format!("write {}", db.display())], EACCES);
+    assert_eq!(found.get("data folder"), None);
+}
+
+#[tokio::test]
+async fn a_missing_app_folder_is_made_for_a_prepare_and_a_press_only() {
+    for kind in ALL {
+        let Some(m) = machine() else {
+            return;
+        };
+        let out = m.run(&m.request(kind, "")).await.unwrap();
+        assert_eq!(out.exit_code, 0, "{kind:?}");
+        if matches!(kind, Kind::Check | Kind::Look) {
+            assert!(names(&m.root).is_empty(), "{kind:?} made something");
+            // The short check before a long request names the workspace itself.
+            let mut at_root = m.request(Kind::Check, "");
+            at_root.cwd = m.root.to_str().unwrap().into();
+            assert_eq!(m.run(&at_root).await.unwrap().exit_code, 0);
+            continue;
+        }
+        for folder in ["apps", "apps/todo", "apps/todo/data"] {
+            let meta = std::fs::symlink_metadata(m.root.join(folder)).unwrap();
+            assert!(meta.is_dir());
+            assert_eq!((meta.uid(), meta.gid()), agent(), "{kind:?} {folder}");
+            assert_eq!(meta.permissions().mode() & 0o777, 0o755, "{folder}");
+        }
+        assert_eq!(state_of(&out)["create in data"], "ok", "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_link_on_the_way_to_the_data_folder_is_refused() {
+    for level in ["", "apps", "apps/todo", "apps/todo/data"] {
+        let Some(m) = machine().map(Machine::with_data) else {
+            return;
+        };
+        // The folder at `level` moves aside, and a link to it takes its place.
+        let at = m.root.join(level);
+        let at = if level.is_empty() { m.root.clone() } else { at };
+        let aside = m.root.parent().unwrap().join("aside");
+        std::fs::rename(&at, &aside).unwrap();
+        std::os::unix::fs::symlink(&aside, &at).unwrap();
+        let before = names(&aside);
+        for kind in [Kind::Look, Kind::Prepare, Kind::Press] {
+            let err = m.run(&m.request(kind, "")).await.unwrap_err();
+            assert_eq!(err.code(), 3, "{level} {kind:?}: {err}");
+        }
+        assert_eq!(names(&aside), before, "{level}");
+        // A link that leads nowhere is not a folder that is missing.
+        std::fs::remove_file(&at).unwrap();
+        std::os::unix::fs::symlink(aside.join("nowhere"), &at).unwrap();
+        let err = m.run(&m.request(Kind::Press, "")).await.unwrap_err();
+        assert_eq!(err.code(), 3, "{level}: {err}");
+        assert!(!aside.join("nowhere").exists(), "{level}");
+    }
+}
+
+#[tokio::test]
+async fn a_link_above_the_workspace_is_the_machines_own() {
+    let Some(m) = machine().map(Machine::with_data) else {
+        return;
+    };
+    let above = m.root.parent().unwrap();
+    std::os::unix::fs::symlink(above, above.join("way")).unwrap();
+    let root = above.join("way/workspace");
+    let mut request = m.request(Kind::Press, "");
+    let cwd = root.join("apps/todo").to_str().unwrap().to_string();
+    request.stdin = String::from_utf8(request.stdin)
+        .unwrap()
+        .replace(m.app().to_str().unwrap(), &cwd)
+        .into_bytes();
+    request.cwd = cwd;
+    let out = run_with(&m.core, &request, &root).await.unwrap();
+    // The core gets the real path: it follows no link.
+    assert_eq!(
+        state_of(&out)["data folder"],
+        m.app().join("data").to_str().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn nothing_is_saved_after_a_check_and_a_look() {
+    for kind in ALL {
+        let Some(m) = machine().map(Machine::with_data) else {
+            return;
+        };
+        let request = m.request(kind, "");
+        let saves = AtomicUsize::new(0);
+        let out = run_then_checkpoint(request.only_look, m.run(&request), || async {
+            saves.fetch_add(1, Ordering::SeqCst);
+            crate::pep::DataCheckpointOutcome::Accepted("m".into())
+        })
+        .await
+        .unwrap();
+        let writes = matches!(kind, Kind::Prepare | Kind::Press);
+        assert_eq!(
+            saves.load(Ordering::SeqCst),
+            usize::from(writes),
+            "{kind:?}"
+        );
+        assert_eq!(out.snapshot_written, writes, "{kind:?}");
+        assert_eq!(out.snapshot_error, "");
+        let picture = m.app().join("data/screen.json");
+        assert_eq!(picture.exists(), writes, "{kind:?}");
+        if writes {
+            let kept: Value = serde_json::from_slice(&std::fs::read(&picture).unwrap()).unwrap();
+            assert_eq!(kept, state_of(&out));
+            assert_eq!(std::fs::metadata(&picture).unwrap().uid(), agent().0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_mark_that_does_not_fit_the_kind_is_refused() {
+    for kind in ALL {
+        let Some(m) = machine() else {
+            return;
+        };
+        let mut request = m.request(kind, "");
+        request.only_look = !request.only_look;
+        let err = m.run(&request).await.unwrap_err();
+        assert_eq!(err.code(), 3, "{kind:?}: {err}");
+        assert!(names(&m.root).is_empty(), "{kind:?}");
+    }
+    // An app with its own program has no such mark: what it writes is saved.
+    let dir = tempfile::tempdir().unwrap();
+    let request = RunAppHandlerRequest {
+        argv: vec!["/bin/true".into()],
+        cwd: dir.path().to_str().unwrap().into(),
+        only_look: true,
+        ..Default::default()
+    };
+    let err = run_app_handler_in(&request, dir.path()).await.unwrap_err();
+    assert_eq!(err.code(), 3, "{err}");
+}
+
+#[tokio::test]
+async fn a_broken_request_is_refused_and_makes_nothing() {
+    let Some(m) = machine() else {
+        return;
+    };
+    let good = m.request(Kind::Press, "");
+    let root = m.root.to_str().unwrap();
+    let text = String::from_utf8(good.stdin.clone()).unwrap();
+    let with = |edit: &dyn Fn(&mut RunAppHandlerRequest)| {
+        let mut request = good.clone();
+        edit(&mut request);
+        request
+    };
+    let requests = [
+        with(&|r| r.stdin = b"not a request".to_vec()),
+        with(&|r| r.stdin = vec![b' '; MAX_REQUEST_BYTES + 1]),
+        with(&|r| r.stdin = text.replace("todo/data", "other/data").into_bytes()),
+        with(&|r| r.cwd = "apps/todo".into()),
+        with(&|r| r.cwd = "/etc".into()),
+        with(&|r| {
+            r.cwd = format!("{root}/apps/../..");
+            r.stdin = text
+                .replace(
+                    &format!("{root}/apps/todo/data"),
+                    &format!("{}/data", r.cwd),
+                )
+                .into_bytes();
+        }),
+        with(&|r| r.snapshot_path = "data/app.db".into()),
+    ];
+    for request in requests {
+        let err = m.run(&request).await.unwrap_err();
+        assert_eq!(err.code(), 3, "{}: {err}", request.cwd);
+    }
+    assert!(names(&m.root).is_empty());
+}
+
+/// Whether the process is gone: not there, or a zombie that only waits to be collected.
+fn gone(pid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map(|stat| {
+            stat.rsplit_once(')')
+                .is_some_and(|(_, s)| s.trim_start().starts_with('Z'))
+        })
+        .unwrap_or(true)
+}
+
+#[tokio::test]
+async fn a_core_that_hangs_is_killed_with_its_group_and_the_next_press_works() {
+    let Some(m) = machine().map(Machine::with_data) else {
+        return;
+    };
+    let mut request = m.request(Kind::Press, "HANG");
+    request.timeout = Some(prost_types::Duration {
+        seconds: 0,
+        nanos: 500_000_000,
+    });
+    let started = Instant::now();
+    let out = m.run(&request).await.unwrap();
+    let took = started.elapsed();
+    assert!(out.timed_out);
+    assert_ne!(out.exit_code, 0);
+    assert!(!out.snapshot_written);
+    // Half a second of its own, and one more before it is killed.
+    assert!(took >= Duration::from_millis(1_500), "{took:?}");
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    let child = std::fs::read_to_string(m.app().join("data/pid")).unwrap();
+    for _ in 0..100 {
+        if gone(&child) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(gone(&child), "the child of the core is still running");
+
+    let found = m.probe(Kind::Press, "").await;
+    assert_eq!(found["write data"], "ok");
+}
+
+#[tokio::test]
+async fn no_more_than_the_allowed_output_is_read() {
+    let Some(m) = machine().map(Machine::with_data) else {
+        return;
+    };
+    for (asked, read) in [(0, MAX_STDOUT_BYTES), (1000, 1000)] {
+        let mut request = m.request(Kind::Press, "FLOOD");
+        request.max_output_bytes = asked;
+        let out = m.run(&request).await.unwrap();
+        assert_eq!(out.stdout.len(), read);
+        assert!(out.stdout_truncated);
+        assert!(!out.snapshot_written);
+    }
+}
+
+/// How `run` starts under the core's locks for `program`: `None` when it did, else the error.
+fn start_under(run: &Path, data: Option<(&std::fs::File, bool)>, program: &Path) -> Option<i32> {
+    use std::os::fd::AsFd;
+    use std::os::unix::process::CommandExt;
+    let fd = data.map(|(file, writable)| (file.as_fd().as_raw_fd(), writable));
+    let program = program.to_path_buf();
+    let mut command = std::process::Command::new(run);
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    // SAFETY: the closure makes system calls only, on a descriptor that outlives the start.
+    unsafe {
+        command.pre_exec(move || {
+            crate::landlock::apply_for_core(&CorePolicy {
+                program: &program,
+                data: fd.map(|(fd, w)| (BorrowedFd::borrow_raw(fd), w)),
+            })
+        });
+    }
+    match command.status() {
+        Ok(_) => None,
+        Err(e) => e.raw_os_error(),
+    }
+}
+
+#[test]
+fn a_lock_that_cannot_be_set_is_an_error() {
+    let Some(m) = machine().map(Machine::with_data) else {
+        return;
+    };
+    let core = m.core.as_path();
+    let folder = std::fs::File::open(m.app().join("data")).unwrap();
+    let file = std::fs::File::open(m.app().join("data/app.db")).unwrap();
+    assert_eq!(start_under(core, Some((&folder, true)), core), None);
+    // Only the program that the policy names can be started.
+    assert_eq!(
+        start_under(core, None, Path::new("/bin/true")),
+        Some(libc::EACCES)
+    );
+    // A program that is not there, and a data folder that is a file: the kernel takes no rule,
+    // and none is left out.
+    assert_eq!(
+        start_under(core, None, &m.root.join("gone")),
+        Some(libc::ENOENT)
+    );
+    assert_eq!(
+        start_under(core, Some((&file, false)), core),
+        Some(libc::EINVAL)
+    );
+}
+
+#[tokio::test]
+async fn a_core_that_cannot_be_started_is_machine_unavailable() {
+    let Some(m) = machine().map(Machine::with_data) else {
+        return;
+    };
+    let request = m.request(Kind::Press, "");
+    let not_a_program = m.app().join("app.blocks");
+    for program in [not_a_program, m.root.join("gone")] {
+        let err = run_with(&program, &request, &m.root).await.unwrap_err();
+        assert_eq!(err.code(), 14, "{err}");
+    }
+}
+
+#[tokio::test]
+async fn only_the_guests_own_vam_app_is_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let app = root.join("apps/todo");
+    std::fs::create_dir_all(&app).unwrap();
+    for name in ["vam-app", "vam:app"] {
+        for folder in [&root, &app] {
+            let script = folder.join(name);
+            std::fs::write(&script, "#!/bin/sh\necho from the workspace\n").unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let request = RunAppHandlerRequest {
+        argv: vec!["vam:app".into()],
+        cwd: app.to_str().unwrap().into(),
+        stdin: br#"{"files":{},"ask":{"kind":"check"},"limit_ms":5000}"#.to_vec(),
+        only_look: true,
+        ..Default::default()
+    };
+    // Beside the test program and in the image there is none, unless this machine has one.
+    match run_app_handler_in(&request, &root).await {
+        Ok(out) => assert!(!String::from_utf8_lossy(&out.stdout).contains("workspace")),
+        Err(e) => assert!(matches!(e.code(), 12 | 14), "{e}"),
+    }
+    // As an ordinary command, which is all that an older runtime knows, it does not start. That
+    // runtime answers 13.
+    for argv in [vec!["vam:app", "x"], vec!["vam:app"]] {
+        let mut ordinary = request.clone();
+        ordinary.argv = argv.iter().map(|a| a.to_string()).collect();
+        ordinary.only_look = false;
+        ordinary.stdin = Vec::new();
+        let err = run_app_handler_with(&ordinary, &root, HandlerSetup::real_press()).await;
+        if network_deny_available() {
+            assert_eq!(err.unwrap_err().code(), 13);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_guest_without_vam_app_answers_code_12() {
+    let dir = tempfile::tempdir().unwrap();
+    let request = RunAppHandlerRequest {
+        argv: vec!["vam:app".into()],
+        cwd: dir.path().to_str().unwrap().into(),
+        only_look: true,
+        ..Default::default()
+    };
+    std::env::set_var("VAM_APP_BIN", dir.path().join("vam-app"));
+    let answer = run_app_handler_in(&request, dir.path()).await;
+    std::env::remove_var("VAM_APP_BIN");
+    let err = answer.unwrap_err();
+    assert_eq!(err.code(), 12, "{err}");
+}
