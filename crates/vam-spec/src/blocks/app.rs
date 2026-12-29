@@ -27,6 +27,7 @@ pub fn check_app_page(
     let opts = CheckOptions {
         kind: Kind::App,
         files: Some(files),
+        app: None,
     };
     check(program, Some(page_json), data, &opts).map_err(|f| f.to_text())
 }

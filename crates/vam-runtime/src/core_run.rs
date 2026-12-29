@@ -6,6 +6,9 @@
 //! The data folder is opened from the workspace one name after another, without links, and the
 //! lock is set on the opened folder, so a folder that is swapped afterwards is not reached.
 //!
+//! An app that has data is not started on a data folder without its `app.db`: an agent may have
+//! removed it in its run, and the core would make an empty database that VAM saves (DS-R238).
+//!
 //! This never answers code 13: that is what a runtime answers that is too old for the command.
 
 use std::ffi::{CStr, CString, OsStr};
@@ -30,6 +33,8 @@ use crate::app_handler::{
 const ROOTFS_VAM_APP: &str = "/usr/local/bin/vam-app";
 /// The app's data folder, in the app folder.
 const DATA: &str = "data";
+/// The database, in the data folder.
+const DATABASE: &CStr = c"app.db";
 /// The picture, as a request names it, and its name in the data folder.
 const PICTURE: &str = "data/screen.json";
 const PICTURE_FILE: &CStr = c"screen.json";
@@ -86,7 +91,11 @@ async fn run_with(
             {
                 return Err(broken("data_folder must be the data folder of cwd"));
             }
-            let (path, folder) = open_data(workspace_root, &inside, writes)?;
+            // With data nothing is made: the folder and the database must be there.
+            let (path, folder) = open_data(workspace_root, &inside, writes && !req.has_data)?;
+            if req.has_data && !folder.as_ref().is_some_and(has_database) {
+                return Err(AppHandlerError::NoData);
+            }
             *data_folder = path
                 .into_os_string()
                 .into_string()
@@ -303,6 +312,22 @@ fn open_data(
         }
     }
     Ok((path, folder))
+}
+
+/// Whether `folder` holds a database: a plain file, not empty, and not a link.
+fn has_database(folder: &OwnedFd) -> bool {
+    // SAFETY: a zeroed `stat` is a valid value, which fstatat fills.
+    let mut found: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid descriptor, a C string and room for one `stat`.
+    let looked = unsafe {
+        libc::fstatat(
+            folder.as_raw_fd(),
+            DATABASE.as_ptr(),
+            &mut found,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    looked == 0 && found.st_mode & libc::S_IFMT == libc::S_IFREG && found.st_size > 0
 }
 
 /// Starts `program` under the core's locks (FA-R42). `data` is the opened data folder and whether

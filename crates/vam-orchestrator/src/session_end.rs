@@ -861,13 +861,9 @@ fn save_app_data(
     } else {
         EndFrom::Nothing
     };
-    let why = match store.app_data.press(session_id).filter(|_| !has_run) {
+    let why = match store.app_data.permit(session_id).filter(|_| !has_run) {
         // A change in the machine of an app that no press saved came from the last one.
-        Some(press) => Why {
-            cause: Cause::Press,
-            who: press.caller,
-            press: Some(press.call_id),
-        },
+        Some(permit) => permit.why,
         None => Why {
             cause: Cause::AgentEdit,
             who: if has_run { run_id } else { "vam" }.to_string(),
@@ -3035,7 +3031,7 @@ mod app_data_end_tests {
         session(&r, 1);
         r.store
             .app_data
-            .mark_handler_ran("s1", crate::app_data::test_press("page"));
+            .allow_save("s1", crate::app_data::test_press("page"));
         let ticket = r.store.app_data.begin("s1").expect("a read begins");
         let (plan, summary) =
             plan_end(&r.store, &r.wm, "s1", "ws", Disposition::Stopped, true).expect("plan");
@@ -3046,7 +3042,7 @@ mod app_data_end_tests {
         assert_eq!(r.store.app_data.late_reads("s1"), 1);
         r.store
             .app_data
-            .mark_handler_ran("s1", crate::app_data::test_press("page"));
+            .allow_save("s1", crate::app_data::test_press("page"));
         assert!(
             r.store.app_data.begin("s1").is_none(),
             "no new checkpoint after the stop read the pointer"
@@ -3170,7 +3166,7 @@ mod app_data_end_tests {
             .expect("checkpoint");
         r.store
             .app_data
-            .mark_handler_ran("s1", crate::app_data::test_press("page"));
+            .allow_save("s1", crate::app_data::test_press("page"));
         let ticket = r.store.app_data.begin("s1").expect("ticket");
         assert!(plan_dead_app_session(&r.store, &r.wm, "s1", "ws").is_some());
         assert!(

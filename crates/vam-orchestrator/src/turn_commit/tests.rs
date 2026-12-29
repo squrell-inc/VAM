@@ -1210,7 +1210,7 @@ mod app_data_commit {
     async fn the_noop_committer_refuses_with_code_12() {
         let store = store_with_session();
         let press = crate::app_data::test_press("page");
-        store.app_data.mark_handler_ran(SESSION, press);
+        store.app_data.allow_save(SESSION, press);
         let noop: Arc<dyn TurnCommitter> = Arc::new(NoopTurnCommitter);
         let reply = commit(&store, &noop, &heads(None), SESSION, &app_request(1)).await;
         assert_eq!(reply.error.expect("refused").code, 12);

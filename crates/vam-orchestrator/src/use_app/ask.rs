@@ -104,7 +104,7 @@ pub(super) async fn run(
             return Err(Answer::refusal(busy()));
         };
         // Looked at only now: the question may have waited in line for a while.
-        let target = own_machine(store, call, &page.space_id)
+        let target = own_machine(store, call.session_id, call.run_id, &page.space_id)
             .map_err(|reply| Answer::refusal(not_changed(reply_fault(&reply))))?;
         data_in_the_session(
             store,
@@ -345,13 +345,15 @@ pub(super) async fn tables(
             .call_turn(&app.page.space_id)
             .await
             .map_err(|_| BUSY)?;
-        let target = own_machine(store, call, &app.page.space_id).map_err(|reply| {
-            if reply.error_code() == Some("run_ended") {
-                "the run was stopped or has ended"
-            } else {
-                "VAM could not read its records"
-            }
-        })?;
+        let target = own_machine(store, call.session_id, call.run_id, &app.page.space_id).map_err(
+            |reply| {
+                if reply.error_code() == Some("run_ended") {
+                    "the run was stopped or has ended"
+                } else {
+                    "VAM could not read its records"
+                }
+            },
+        )?;
         data_in_the_session(
             store,
             &super::layout(),

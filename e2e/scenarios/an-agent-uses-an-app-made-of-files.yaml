@@ -107,5 +107,4 @@ mock:
     reply: { text: Published. }
   - when: { toolName: use_app }
     reply: { text: Done. }
-status: pending
-expectFail: { step: when.4, class: product }
+status: active

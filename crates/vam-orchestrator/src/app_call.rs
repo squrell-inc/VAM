@@ -15,7 +15,7 @@
 //! The gate also holds the input cap (64 KiB, 413) and the rate limit (30 a minute per user per
 //! page, burst 10, 429), both before the input check (AP-R15, AP-R16). Lane 5c extends
 //! [`after_successful_call`]: `forward` allows the guest's data checkpoint
-//! (`AppDataGate::mark_handler_ran`) before it dials, and the hook turns vamd's record of that
+//! (`AppDataGate::allow_save`) before it dials, and the hook turns vamd's record of that
 //! checkpoint into the reply's `durable`.
 //!
 //! A call that finds a run live in the Space goes into that run's session and is listed on the
@@ -38,8 +38,9 @@ use vam_storage::app_data_state::{read_session_data, HeldSet, SessionData};
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_manifest::{self, AppManifest};
 use crate::app_queue::{queues, Busy, Turn};
-use crate::data_sets::pressing::{PressBlock, DELETING};
-use crate::driver::{self, AppHandlerCallError};
+use crate::data_sets::pressing::{unreadable_word, PressBlock, DELETING};
+use crate::data_sets::reading;
+use crate::driver::AppHandlerCallError;
 use crate::error::OrchestratorError;
 use crate::manager::SessionManager;
 use crate::page_calls::{
@@ -48,7 +49,22 @@ use crate::page_calls::{
 };
 use crate::pages::PageRow;
 use crate::session::{AppSessionError, LiveSession, ObservedState};
+use crate::small_app;
 use crate::workflow::SqliteWorkflowStore;
+
+mod core_press;
+pub(crate) use core_press::MAY_BE_SAVED;
+#[cfg(test)]
+pub(crate) mod test_layout;
+
+/// The node's files. A test of a press puts its own node here, for its thread alone.
+pub(crate) fn node_layout() -> vam_storage::Drive9Layout {
+    #[cfg(test)]
+    if let Some(layout) = test_layout::get() {
+        return layout;
+    }
+    crate::manager::drive9_layout()
+}
 
 /// The node's cap of live sessions an app session counts in (AP-R22).
 pub use crate::golden_queue::SESSION_CAP;
@@ -57,7 +73,7 @@ pub const RETRY_AFTER_SECS: u64 = 10;
 /// How long a replay waits for the first call to end, past the longest handler time.
 const REPLAY_WAIT_EXTRA: Duration = Duration::from_secs(120);
 /// How long the host waits for the guest past the handler's own limit.
-const GUEST_GRACE: Duration = Duration::from_secs(10);
+pub(crate) const GUEST_GRACE: Duration = Duration::from_secs(10);
 /// The most stdout the guest returns, 256 KiB (AP-R15, AP-R27); more is 413 `output_too_large`.
 /// A response over one 64 KiB vsock frame comes back chunked (`driver::run_app_handler_over`).
 /// Equals `vam_runtime::app_handler::MAX_STDOUT_BYTES` (checked by a test below).
@@ -151,11 +167,14 @@ pub async fn handle(job: CallJob) -> Reply {
                     // (PL-R3), and only here, never on the replay path (PL-R4).
                     Ok(reply) => crate::app_call_page::attach_page(&job, reply).await,
                     Err(_) => {
-                        let reply = Reply::error(
-                            500,
-                            "Internal",
-                            "internal_error",
-                            "the call stopped unexpectedly",
+                        let reply = unknown_end(
+                            &job.page,
+                            Reply::error(
+                                500,
+                                "Internal",
+                                "internal_error",
+                                "the call stopped unexpectedly",
+                            ),
                         );
                         end(
                             &job.store,
@@ -184,6 +203,16 @@ pub async fn handle(job: CallJob) -> Reply {
         "the call could not be started, try again",
     )
     .retry_after(RETRY_AFTER_SECS)
+}
+
+/// `reply` for a press whose end is not known. One of an app made of files says that its change
+/// may be saved.
+fn unknown_end(page: &PageRow, reply: Reply) -> Reply {
+    if vam_spec::small_app::is_small_app(&page.path) {
+        core_press::may_be_saved(reply, false)
+    } else {
+        reply
+    }
 }
 
 pub(crate) fn storage_unavailable() -> Reply {
@@ -258,15 +287,8 @@ async fn replay(job: &CallJob, row: CallRow) -> Option<Reply> {
     let mut row = row;
     while row.status == status::RUNNING {
         if Instant::now() >= deadline {
-            return Some(
-                Reply::error(
-                    503,
-                    "Unavailable",
-                    "machine_unavailable",
-                    "the first call with this key is still running",
-                )
-                .retry_after(RETRY_AFTER_SECS),
-            );
+            let reply = machine_unavailable("the first call with this key is still running");
+            return Some(unknown_end(&job.page, reply));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
         row = match job.store.app_call(&row.call_id) {
@@ -303,7 +325,7 @@ async fn run_new(job: &CallJob, call_id: &str) -> Reply {
         Ok(ctx) => ctx,
         Err(reply) => return refuse(store, call_id, reply),
     };
-    admit(job, &ctx).await
+    admit(job, ctx).await
 }
 
 // ---- the gate -------------------------------------------------------------------------------
@@ -344,14 +366,7 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
     let agent = runnable_agent_of(&job.store, page, &space)?;
 
     let manifest = pinned_manifest(&job.store, page).await?;
-    if !manifest.actions.iter().any(|a| a == &job.action) {
-        return Err(Reply::error(
-            404,
-            "NotFound",
-            "action_not_found",
-            format!("the app has no action `{}`", job.action),
-        ));
-    }
+    action_in(&manifest, &job.action)?;
     // Caps and rate before the input check (AP-R15, AP-R16): the cap costs the caller no token.
     let (_, input_bytes) = input_hash(&job.action, &job.input);
     check_input_cap(input_bytes)?;
@@ -361,18 +376,7 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
         &page.page_id,
         std::time::Instant::now(),
     )?;
-    let defs = manifest
-        .value
-        .pointer(&format!(
-            "/actions/{}/input",
-            app_manifest::pointer_segment(&job.action)
-        ))
-        .cloned();
-    let raw = job.input.as_object().cloned().unwrap_or_default();
-    let input = check_input(defs.as_ref(), &raw).map_err(|e| {
-        Reply::error(400, "InvalidArgument", "input_invalid", e.message)
-            .with("field", Value::String(e.field))
-    })?;
+    let input = input_for(&manifest, &job.action, &job.input)?;
     let by = pressed_by_person(&job.store, &owner);
     Ok(CallContext {
         call_id: call_id.to_string(),
@@ -385,6 +389,39 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
         input,
         by,
         started: Instant::now(),
+    })
+}
+
+/// 404 `action_not_found` for a button the app does not have (AP-R14).
+fn action_in(manifest: &AppManifest, action: &str) -> Result<(), Reply> {
+    if manifest.actions.iter().any(|a| a == action) {
+        return Ok(());
+    }
+    Err(Reply::error(
+        404,
+        "NotFound",
+        "action_not_found",
+        format!("the app has no action `{action}`"),
+    ))
+}
+
+/// The values the app gets for `action`, or 400 `input_invalid` (AP-R11).
+fn input_for(
+    manifest: &AppManifest,
+    action: &str,
+    sent: &Value,
+) -> Result<Map<String, Value>, Reply> {
+    let defs = manifest
+        .value
+        .pointer(&format!(
+            "/actions/{}/input",
+            app_manifest::pointer_segment(action)
+        ))
+        .cloned();
+    let raw = sent.as_object().cloned().unwrap_or_default();
+    check_input(defs.as_ref(), &raw).map_err(|e| {
+        Reply::error(400, "InvalidArgument", "input_invalid", e.message)
+            .with("field", Value::String(e.field))
     })
 }
 
@@ -531,13 +568,9 @@ pub(crate) async fn pinned_manifest(
         }
         Err(_) => return Err(storage_unavailable()),
     };
-    let page = page.clone();
+    let (page, layout) = (page.clone(), node_layout());
     tokio::task::spawn_blocking(move || {
-        read_pinned_manifest(
-            &crate::manager::drive9_layout(),
-            &page,
-            &version.manifest_hash,
-        )
+        read_pinned_manifest(&layout, &page, &version.manifest_hash)
     })
     .await
     .map_err(|_| storage_unavailable())?
@@ -586,7 +619,7 @@ pub struct Target {
     pub cold_start: bool,
 }
 
-async fn admit(job: &CallJob, ctx: &CallContext) -> Reply {
+async fn admit(job: &CallJob, mut ctx: CallContext) -> Reply {
     let _turn: Turn = match queues().call_turn(&ctx.space_id).await {
         Ok(turn) => turn,
         Err(busy) => {
@@ -596,14 +629,20 @@ async fn admit(job: &CallJob, ctx: &CallContext) -> Reply {
     };
     // The app may have been deleted while this call waited (DS-R320).
     match job.store.get_page_any_owner(&ctx.page.page_id) {
-        Ok(Some(_)) => {}
+        // An app made of files may have been published while this call waited (FA-R46).
+        Ok(Some(now)) => {
+            if let Err(reply) = core_press::published_since(job, &mut ctx, now).await {
+                return refuse(&job.store, &ctx.call_id, reply);
+            }
+        }
         Ok(None) => {
             let gone = crate::page_data::page_not_found();
             return refuse(&job.store, &ctx.call_id, gone);
         }
         Err(_) => return refuse(&job.store, &ctx.call_id, storage_unavailable()),
     }
-    let layout = crate::manager::drive9_layout();
+    let ctx = &ctx;
+    let layout = node_layout();
     if let Err(reply) = data_before_a_start(&job.store, &layout, ctx).await {
         return refuse(&job.store, &ctx.call_id, reply);
     }
@@ -646,6 +685,42 @@ fn data_blocked(block: PressBlock) -> Reply {
         .with("reason", Value::String(reason.to_string())),
         PressBlock::OldSession => app_busy("the app's machine is being updated, try again soon"),
     }
+}
+
+/// The press whose app has data that the machine does not have (DS-R238): 503 as for data that
+/// can't be used (DS-R228).
+fn data_missing() -> Reply {
+    Reply::error(
+        503,
+        "Unavailable",
+        "app_data_unavailable",
+        "The app's data is missing from the agent's machine. Nothing was changed. It comes back \
+         when the agent's work ends.",
+    )
+    .with("reason", Value::String("missing".to_string()))
+}
+
+/// Whether the app has data that the machine must have before its core is started (DS-R238).
+/// A history that can't be read refuses the press, as before (DS-R228).
+fn has_data(
+    store: &SqliteWorkflowStore,
+    layout: &vam_storage::Drive9Layout,
+    ctx: &CallContext,
+) -> Result<bool, Reply> {
+    let set = store
+        .data_set_of_page(&ctx.page.page_id)
+        .map_err(|_| storage_unavailable())?;
+    let Some(set) = set else {
+        return Ok(false);
+    };
+    off_the_runtime(|| reading::has_database(layout, &set)).map_err(|reason| {
+        if reason.is_unreadable() {
+            let word = unreadable_word(Some(reason.as_str()));
+            data_blocked(PressBlock::Unavailable(word))
+        } else {
+            storage_unavailable()
+        }
+    })
 }
 
 /// The app's data folder, relative to the workspace.
@@ -790,7 +865,7 @@ pub async fn ensure_session(job: &CallJob, ctx: &CallContext) -> Result<Target, 
 /// of an outside action (OA-R19). No handler is called here.
 pub(crate) async fn ensure_session_for(need: &SessionNeed<'_>) -> Result<Target, Reply> {
     let store = need.store;
-    let layout = crate::manager::drive9_layout();
+    let layout = node_layout();
     let live = settled_live_session(store, &layout, need.space_id, RUN_LET_GO).await?;
     if let Some(live) = live {
         if live.origin == "app" {
@@ -1060,6 +1135,8 @@ pub fn handler_request(
         max_output_bytes: MAX_STDOUT_BYTES,
         snapshot_path: ctx.manifest.snapshot.clone().unwrap_or_default(),
         only_look: false,
+        // Set for an app made of files that has data.
+        has_data: false,
     }
 }
 
@@ -1069,16 +1146,36 @@ pub(crate) async fn forward(
     ctx: &CallContext,
     target: &Target,
 ) -> Reply {
-    let req = handler_request(ctx, &guest_workspace_root(&target.session_id));
+    let small = vam_spec::small_app::is_small_app(&ctx.page.path);
+    // An app made of files has no program of its own: its core is asked (FA-R40).
+    let (req, wait) = if small {
+        match core_press::request(store, ctx, target).await {
+            Ok(sent) => sent,
+            // The press was not sent.
+            Err(reply) if reply.error_code() == Some("app_data_unavailable") => {
+                return refuse(store, &ctx.call_id, reply)
+            }
+            Err(reply) => {
+                return finish_capacity(store, ctx, None, target.cold_start, reply);
+            }
+        }
+    } else {
+        let req = handler_request(ctx, &guest_workspace_root(&target.session_id));
+        let wait = Duration::from_secs(ctx.manifest.timeout_secs) + GUEST_GRACE;
+        (req, wait)
+    };
     // The guest checkpoints the data folders after the handler, before it answers (DF-R7,
     // DF-R30). vamd allows that one checkpoint now, and forgets the previous call's outcome, so
     // the outcome read after the answer is this call's (DF-R10, DF-R13).
-    store.app_data.mark_handler_ran(
+    store.app_data.allow_save(
         &target.session_id,
-        crate::app_data::Press {
+        crate::app_data::Permit {
             page_id: ctx.page.page_id.clone(),
-            caller: ctx.owner.clone(),
-            call_id: ctx.call_id.clone(),
+            why: crate::data_sets::saving::Why {
+                cause: vam_storage::Cause::Press,
+                who: ctx.owner.clone(),
+                press: Some(ctx.call_id.clone()),
+            },
         },
     );
     // The row of a press by the agent names the machine from here on: what the agent is told when
@@ -1089,18 +1186,29 @@ pub(crate) async fn forward(
             return finish_capacity(store, ctx, None, false, storage_unavailable());
         }
     }
-    let vsock = vam_core::jail::vsock_uds_path(&target.vm_id);
-    let wait = Duration::from_secs(ctx.manifest.timeout_secs) + GUEST_GRACE;
-    // A dial that fails sent nothing, so it may be tried again while the guest settles.
-    let mut answer = driver::run_app_handler_on_guest(&vsock, &req, wait).await;
-    for _ in 0..10 {
-        if !matches!(answer, Err(AppHandlerCallError::Dial(_))) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        answer = driver::run_app_handler_on_guest(&vsock, &req, wait).await;
+    let answer = small_app::dial(&target.vm_id, &req, wait).await;
+    // Nothing ran on a machine that has lost the app's data: no save is wanted, and an agent's
+    // press never reached the app.
+    let no_data = matches!(
+        answer,
+        Err(AppHandlerCallError::Guest {
+            code: small_app::NO_DATA,
+            ..
+        })
+    );
+    // Nor was anything run for an app made of files whose request was not sent or was refused.
+    // After a time-out or a broken link a late save still lands.
+    let refused = matches!(
+        answer,
+        Err(AppHandlerCallError::Dial(_)
+            | AppHandlerCallError::Guest { .. }
+            | AppHandlerCallError::MachineUnavailable(_))
+    );
+    if no_data || (small && refused) {
+        store.app_data.take_back(&target.session_id);
     }
-    let unsent_press = by_agent(ctx) && matches!(answer, Err(AppHandlerCallError::Dial(_)));
+    let unsent_press =
+        by_agent(ctx) && (no_data || matches!(answer, Err(AppHandlerCallError::Dial(_))));
     if unsent_press {
         let _ = store.set_agent_press_session(&ctx.call_id, None);
     }
@@ -1108,7 +1216,9 @@ pub(crate) async fn forward(
         note_a_press_nobody_saved(store, ctx, target);
     }
     let verdict = match answer {
+        Ok(resp) if small => core_press::answer(ctx, target.cold_start, by_agent(ctx), &resp),
         Ok(resp) => interpret(ctx, target.cold_start, &resp),
+        Err(e) if small => core_press::no_answer(e, by_agent(ctx)),
         Err(e) => error_verdict(e),
     };
     let mut reply = verdict.reply;
@@ -1145,6 +1255,10 @@ pub(crate) async fn forward(
 /// replays this answer instead of running the call again.
 fn error_verdict(err: AppHandlerCallError) -> Verdict {
     match err {
+        AppHandlerCallError::Guest {
+            code: small_app::NO_DATA,
+            ..
+        } => Verdict::failed(status::REFUSED, data_missing()),
         AppHandlerCallError::Timeout(m) => Verdict::failed(
             status::TIMEOUT,
             Reply::error(504, "DeadlineExceeded", "handler_timeout", m),
@@ -1247,7 +1361,7 @@ fn write_failed_event_without_a_run(
 
 /// The pressed app's data set, as its session holds it or else from the register.
 fn pressed_set(store: &SqliteWorkflowStore, ctx: &CallContext, target: &Target) -> Option<HeldSet> {
-    let layout = crate::manager::drive9_layout();
+    let layout = node_layout();
     let held = match read_session_data(&layout, &target.session_id) {
         Ok(SessionData::Held(held)) => held.get(&ctx.page.page_id).cloned(),
         _ => None,
@@ -1390,20 +1504,37 @@ fn interpret(ctx: &CallContext, cold_start: bool, resp: &RunAppHandlerResponse) 
                 .with("appMessage", Value::String(message)),
             None,
         ),
-        HandlerAnswer::Worked { result, state } => {
-            let duration_ms = ctx.started.elapsed().as_millis() as u64;
-            let mut body = json!({
-                "callId": ctx.call_id,
-                "status": status::OK,
-                "result": result,
-                "coldStart": cold_start,
-                "durationMs": duration_ms,
-            });
-            if let (Some(s), Some(map)) = (&state, body.as_object_mut()) {
-                map.insert("state".to_string(), s.clone());
-            }
-            verdict(status::OK, Reply::ok(body), Some(CallOk { result, state }))
-        }
+        HandlerAnswer::Worked { result, state } => worked(ctx, cold_start, resp, result, state),
+    }
+}
+
+/// The verdict of a handler that said `ok: true`.
+fn worked(
+    ctx: &CallContext,
+    cold_start: bool,
+    resp: &RunAppHandlerResponse,
+    result: Value,
+    state: Option<Value>,
+) -> Verdict {
+    let tail = tail_text(&resp.stderr_tail, STDERR_TAIL_BYTES);
+    let duration_ms = ctx.started.elapsed().as_millis() as u64;
+    let mut body = json!({
+        "callId": ctx.call_id,
+        "status": status::OK,
+        "result": result,
+        "coldStart": cold_start,
+        "durationMs": duration_ms,
+    });
+    if let (Some(s), Some(map)) = (&state, body.as_object_mut()) {
+        map.insert("state".to_string(), s.clone());
+    }
+    Verdict {
+        status: status::OK,
+        reply: Reply::ok(body),
+        ok: Some(CallOk { result, state }),
+        exit_code: Some(i64::from(resp.exit_code)),
+        stderr_tail: Some(tail).filter(|t| !t.is_empty()),
+        release_key: false,
     }
 }
 
@@ -1743,7 +1874,7 @@ mod tests {
     ) -> bool {
         store
             .app_data
-            .mark_handler_ran("sess-app-1", crate::app_data::test_press("page"));
+            .allow_save("sess-app-1", crate::app_data::test_press("page"));
         if let Some(outcome) = outcome {
             let ticket = store.app_data.begin("sess-app-1").expect("ticket");
             store.app_data.finish("sess-app-1", ticket, outcome);
@@ -1835,7 +1966,7 @@ mod tests {
         c.page.current_version = published.version;
         store
             .app_data
-            .mark_handler_ran("sess-app-1", crate::app_data::test_press("page"));
+            .allow_save("sess-app-1", crate::app_data::test_press("page"));
         let ticket = store.app_data.begin("sess-app-1").unwrap();
         store.app_data.finish(
             "sess-app-1",
@@ -1853,6 +1984,24 @@ mod tests {
             .collect();
         assert_eq!(failed.len(), 1);
         assert!(failed[0].payload.contains("over_entries"));
+    }
+
+    #[test]
+    fn a_press_on_a_machine_that_lost_the_data_says_so_and_that_nothing_changed() {
+        let v = error_verdict(AppHandlerCallError::Guest {
+            code: small_app::NO_DATA,
+            message: "the app's data is missing".into(),
+        });
+        assert_eq!(v.status, "refused");
+        assert_eq!(v.reply.http_status, 503);
+        assert_eq!(v.reply.error_code(), Some("app_data_unavailable"));
+        assert_eq!(v.reply.body["reason"], "missing");
+        assert_eq!(v.reply.body["code"], "Unavailable");
+        assert_eq!(
+            v.reply.body["message"],
+            "The app's data is missing from the agent's machine. Nothing was changed. It comes \
+             back when the agent's work ends."
+        );
     }
 
     // ---- data that can't be used (DS-R213, R221, R228, R257) ----
@@ -1994,6 +2143,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_app_has_data_only_when_its_newest_version_holds_a_database() {
+        for (files, want) in [
+            (&[("app.db", &b"rows"[..])][..], true),
+            (&[("app.db", b"")], false),
+            (&[("screen.json", b"{}")], false),
+            (&[], false),
+        ] {
+            let (node, page) = Node::with_bills(files);
+            let call = call_of(&page, "bills", Some("data"));
+            let got = has_data(&node.store, node.wm.layout(), &call).unwrap();
+            assert_eq!(got, want, "{files:?}");
+        }
+        // Data that can't be read refuses the press, as it always did (DS-R228).
+        let (node, page) = Node::with_bills(&[("app.db", b"rows")]);
+        node.damage(&page);
+        let call = call_of(&page, "bills", Some("data"));
+        let reply = has_data(&node.store, node.wm.layout(), &call).expect_err("refused");
+        assert_eq!(reply.body["reason"], "unreadable");
+    }
+
+    #[tokio::test]
     async fn a_press_into_an_old_session_is_busy() {
         use vam_storage::app_data_state::{write_app_data_state, AppDataState};
         let (node, page) = Node::with_bills(&[("a", b"one")]);
@@ -2007,6 +2177,25 @@ mod tests {
         let call = call_of(&page, "bills", Some("data"));
         let (status, code, _) = refused(inside(&node, &call).await);
         assert_eq!((status, code.as_str()), (429, "app_busy"));
+    }
+
+    #[tokio::test]
+    async fn a_press_is_allowed_one_save_under_its_own_name() {
+        let node = Node::new();
+        let page = node.publish("a", Some("data"));
+        node.start(S, None);
+        let call = call_of(&page, "a", Some("data"));
+        let nowhere = Target {
+            session_id: S.to_string(),
+            vm_id: "no-such-machine".to_string(),
+            cold_start: false,
+        };
+        forward(&node.store, &call, &nowhere).await;
+        let permit = node.store.app_data.permit(S).expect("allowed");
+        assert_eq!(permit.page_id, page);
+        assert_eq!(permit.why.cause, vam_storage::Cause::Press);
+        assert_eq!(permit.why.who, call.owner);
+        assert_eq!(permit.why.press, Some(call.call_id.clone()));
     }
 
     #[tokio::test]
@@ -2179,7 +2368,7 @@ mod tests {
             as_admin: false,
         };
         let turn = queues().call_turn(&call.space_id).await.unwrap();
-        let (reply, ()) = tokio::join!(admit(&job, &call), async {
+        let (reply, ()) = tokio::join!(admit(&job, call), async {
             tokio::task::yield_now().await;
             crate::page_data::Changer::new(&node.store, node.wm.layout())
                 .delete(&page, crate::data_sets::removals::RemovalKind::App, &asker)
