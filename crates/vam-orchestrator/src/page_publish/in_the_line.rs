@@ -172,7 +172,8 @@ fn judge(answered: Result<Answered, NoAnswer>) -> Data {
     match error.code.as_str() {
         code::NEEDS_PREPARE => match core.needs {
             Some(Needs::Tables) => Data::NoTables,
-            Some(Needs::Repair) => Data::Unusable(error.message),
+            // Missing changes: W6 sends a trial. Until then, as data that must be repaired.
+            Some(Needs::Repair | Needs::Changes) => Data::Unusable(error.message),
             None => Data::Unknown,
         },
         code::DAMAGED | code::REFUSED => Data::Unusable(error.message),

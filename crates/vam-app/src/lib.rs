@@ -3,7 +3,10 @@
 //! `spec/features/full-apps/1-the-core.md`.
 
 mod answers;
+pub mod changes;
 pub mod check;
+pub mod compare;
+pub mod counts;
 pub mod end;
 pub mod fault;
 pub mod look;
@@ -13,6 +16,7 @@ pub mod press;
 pub mod rows;
 pub mod rule;
 pub mod run;
+pub mod trial;
 pub mod values;
 
 use std::path::Path;
@@ -20,23 +24,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use vam_spec::app_core::{
-    code, CoreAnswer, CoreAsk, CorePart, CoreRequest, CHECK_LIMIT, LOOK_LIMIT, MAX_ANSWER_BYTES,
-    PRESS_LIMIT,
+    code, CoreAnswer, CoreAsk, CorePart, CoreRequest, OldTables, LOOK_LIMIT, MAX_ANSWER_BYTES,
 };
 use vam_spec::app_files::{self, App};
 
-pub use run::{Phase, Run};
+pub use run::{Phase, Run, Saved};
 
 use check::Checked;
 use rows::Sizes;
 
 /// The time of `request`: what its kind may take, or less if it says so (FA-R16).
 pub fn time_limit(request: &CoreRequest) -> Duration {
-    let most = match request.ask {
-        CoreAsk::Check => CHECK_LIMIT,
-        CoreAsk::Look { .. } | CoreAsk::Prepare { .. } => LOOK_LIMIT,
-        CoreAsk::Press { .. } => PRESS_LIMIT,
-    };
+    let most = request.ask.limit();
     most.min(Duration::from_millis(request.limit_ms))
 }
 
@@ -48,9 +47,18 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
     };
     run.note_questions(&app.questions);
     match &request.ask {
-        CoreAsk::Check => check(&app, run),
+        CoreAsk::Check { old } => check(&app, old.as_ref(), run),
+        CoreAsk::Trial {
+            data_folder,
+            copy_folder,
+        } => trial::trial(&app, Path::new(data_folder), copy_folder, run),
         CoreAsk::Look { data_folder } => look::look(&app, Path::new(data_folder), run),
-        CoreAsk::Prepare { data_folder } => prepare::prepare(&app, Path::new(data_folder), run),
+        CoreAsk::Prepare { data_folder } => {
+            // With no change missing it has the time of a look; `changes::run` lifts that
+            // (FA-R69).
+            run.end_within(LOOK_LIMIT);
+            prepare::prepare(&app, Path::new(data_folder), run)
+        }
         CoreAsk::Press {
             data_folder,
             action,
@@ -59,8 +67,8 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
     }
 }
 
-fn check(app: &App, run: &Arc<Run>) -> CoreAnswer {
-    match check::check(app, &run.clock) {
+fn check(app: &App, old: Option<&OldTables>, run: &Arc<Run>) -> CoreAnswer {
+    match check::check(app, old, &run.clock) {
         Ok(Ok(Checked::Columns(columns))) => {
             let answer = CoreAnswer {
                 ok: true,

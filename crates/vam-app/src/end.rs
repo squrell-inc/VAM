@@ -14,6 +14,8 @@ use crate::{Phase, Run};
 /// between two steps of a statement, and one step, such as a LIKE on a long text, can take
 /// minutes.
 pub const WATCHDOG_EXTRA: Duration = Duration::from_millis(250);
+/// How often the watchdog looks at the clock.
+const WATCHDOG_LOOK: Duration = Duration::from_millis(10);
 /// The one line that a panic puts on the error output. The panic's own message could quote the
 /// request.
 pub const COULD_NOT_FINISH: &str = "vam-app could not finish the request";
@@ -35,10 +37,14 @@ fn print(answer: &CoreAnswer) -> bool {
     out.write_all(&text).and_then(|()| out.flush()).is_ok()
 }
 
-/// Starts the watchdog of `run`, which ends the program once `after` has passed without an answer.
-pub fn watch(run: Arc<Run>, after: Duration) -> std::io::Result<()> {
+/// Starts the watchdog of `run`, which ends the program when its time has been over for
+/// [`WATCHDOG_EXTRA`] without an answer. It looks at the clock again and again, because a nearer
+/// end is set and lifted while a request runs (FA-R69).
+pub fn watch(run: Arc<Run>) -> std::io::Result<()> {
     std::thread::Builder::new().spawn(move || {
-        std::thread::sleep(after);
+        while run.clock.late(WATCHDOG_EXTRA).is_none() {
+            std::thread::sleep(WATCHDOG_LOOK);
+        }
         run.time_is_over(|answer| {
             let code = i32::from(!print(answer));
             std::process::exit(code);
@@ -50,8 +56,8 @@ pub fn watch(run: Arc<Run>, after: Duration) -> std::io::Result<()> {
 /// Makes the answer of `run` and prints it, unless the watchdog was first. Gives the code that
 /// the program ends with.
 ///
-/// A panic of `make` gives no answer and code 2, as for a request that can't be used. A press that
-/// was saved by then is still answered as saved (FA-R15), without its data.
+/// A panic of `make` gives no answer and code 2, as for a request that can't be used. A press or
+/// a change that was saved by then is still answered as saved (FA-R15), without its data.
 pub fn finish(run: &Run, make: impl FnOnce() -> CoreAnswer) -> u8 {
     let made = catch_unwind(AssertUnwindSafe(make));
     let Some(phase) = run.claim() else {
@@ -62,8 +68,8 @@ pub fn finish(run: &Run, make: impl FnOnce() -> CoreAnswer) -> u8 {
     };
     let answer = match (made, phase) {
         (Ok(answer), _) => answer,
-        (Err(_), Phase::Saved { message, question }) => run.saved(
-            &message,
+        (Err(_), Phase::Saved { what, question }) => run.saved(
+            &what,
             question.as_deref(),
             "the question could not be run",
             "Open the app again.",

@@ -689,6 +689,259 @@ None touches a route, a message or a locked decision.
 2. **Narrows FA-R186.** Two forms can be exactly alike, with no hidden value to tell them apart. If their number changes, the text could land in the wrong one. **Default: drop it then.**
 3. **Fills a gap (FA-R182, R185).** Is a refused or failed action of a connected tool "a press that failed"? **Default: no, nothing is read after it, as today.**
 
+## FA3 breakdown
+
+Written 2026-12-29 against `feat/full-apps` `5e2e7229`. The contract is `spec/features/full-apps/3-tables-that-change.md`; nothing here adds to it.
+All is read in code; nothing was tried for this plan. "SQLite does" without a source is from its own code as known, so the first test of the item settles it.
+**Benchmark delta:** none. Files without a crate are in `vam-orchestrator/src/`; "the line" is the Space's line.
+
+### Scenario delta
+
+New ones land `status: pending`, `needs: process`, with `expectFail: { step, class: product }`. Red today for the right reason: the reader answers
+"changes/001-...: not in this part yet", the mocked run still ends well, and the page stays at version 1. So put a `GET` with the new version early.
+
+| Scenario | Change | Proves (FA-R) | Copy from | Green in |
+|---|---|---|---|---|
+| `a-new-column-keeps-all-data-of-an-app-made-of-files` | new | 70, 74, 76 | `changed-tables-are-refused-...` (same app, `shop` column) | W6 |
+| `a-wrong-change-to-the-tables-is-not-published-and-the-old-app-stays` | new | 62, 63, 71, 73 | the same | W6 |
+| `an-app-with-changed-tables-starts-anew-after-its-data-was-deleted` | new | 77 | the same (its `DELETE .../data`) | W6 |
+| `going-back-past-a-change-runs-it-again` | new | 75, 76 | `going-back-works-for-an-app-made-of-files` | W7 |
+| `a-change-that-fails-on-older-data-leaves-it-as-it-was` | new | 68, 75 | the same | W7 |
+| `changed-tables-are-refused-while-an-app-made-of-files-has-data` | goes, in W6 and not before | (36) | | |
+| `an-app-made-of-files-works-on-a-microvm` | grows: publishes one change, both rows are still there | 72 | needs KVM | release PR |
+
+The other FA2 scenarios stay as they are. No world piece is missing: the mock writes `apps/snacks/changes/001-shop.sql` with `write_file`.
+
+### Items
+
+**W0**
+- [x] `FA-3.0` **Scenarios.** The five new ones, and the microVM one grown (its `expectFail.step` moves to the publish of the change). Run each of the five
+  once and note the red step. The `not null` change makes the table anew: new table, copy, drop, rename.
+
+**W1: the reader, the message, the shared copy**
+- [x] `FA-3.1` **Change files are read** (R60, R61). `vam-spec/src/app_files/mod.rs`: `App.changes`, `check_names` (`:183`, "changes" leaves the list at `:188`),
+  `too_large` (`:160`, counts them), `is_app_file`. `statement.rs:8` `Of::Change`: the check of `create` is that of `Of::Tables`. `page_publish.rs:984` asks
+  `is_app_file`, else a change file is read as empty. Tests in `app_files/tests.rs`: the lists in R60 and R61; `tests.rs:156` and `page_publish/tests/small.rs:355` change.
+- [x] `FA-3.2` **The types** (R63, R66, R67, R68, R69, R70: the words only). `app_core.rs:71-134`: see Interfaces. The limit of a kind and "only looks" move into
+  `CoreAsk`, because three places have them now: `vam-app/src/lib.rs:34`, `core_run.rs:108`, `small_app.rs:131`. `app_output.rs:131` cuts `changes`. All
+  `match` on `CoreAsk` get an arm; a trial is answered `refused` until W4, and a prepare has 10 s until W4 brings back its 5 s. Tests: a trial, `old` and `changes` as JSON; an old check reads as before.
+- [x] `FA-3.3` **One way to copy** (R70). `vam-ask/src/files.rs:165` `copy` and the three tries of `lib.rs:66` become `private_copy`; `Clock::set_query_end`
+  gets `pub`. `vam-ask` behaves as before: its tests stay unchanged. New test: a writer beside it, then the fourth try is not made.
+
+**W2: what a change may do, and the check**
+- [x] `FA-3.4` **The list for changes** (R65). `vam-app/src/rule.rs`: `Where::Change(Step)`. `alter`: altering, and reading and writing the schema and SQLite's own
+  `quick_check`. `drop`: the four kinds. Rows: as in an action. `Names` is read anew after an `alter` or a `drop` (trap 6). `At.file` (`fault.rs:23`) becomes
+  `&'a str`. Tests in `tests/rule.rs`: each allowed and refused statement, plain, behind a comment and in a trigger; a `check` column on rows.
+- [x] `FA-3.5` **Comparing two sets of tables** (R64). New `vam-app/src/compare.rs`: SQLite's texts, cut by `app_files::sql::tokens`. Tests: each row of the spec's
+  "Tested", an index missing, a table left over, a forgotten `check` and collation, `int` against `integer`, a column in the middle with its fix, trap 5.
+- [x] `FA-3.6` **The check with `old`** (R63, R77). `check.rs:99`: a second connection in memory, old tables, the new change files, then the comparison, beside the
+  faults of R7. Tests in `tests/check.rs`: no change file, a change that fails with its line, only a note changed, a change of rows alone, `old` missing.
+
+**W3: running the changes**
+- [x] `FA-3.7` **The number** (R66, R77). `prepare.rs:16` `CHANGE_FILES` becomes the count of files. New `changes.rs` `missing`, asked by `look.rs:32`, by `prepare`, and
+  by `press.rs:33` after `ready`. Tests: a look and a press leave the file byte for byte; new tables with two files; a cut-off write and a missing change; -1, and 3 of 2.
+- [x] `FA-3.8` **All in one transaction** (R67, R68). `changes::run`: foreign keys off, `BEGIN IMMEDIATE`, the number read inside, each statement, still in the
+  transaction after each, `foreign_key_check`, no loss, questions and actions prepared, the number, `Run::commit_changes`. Tests: R67's list but the kills, R68's list.
+- [x] `FA-3.9` **No data is lost** (R71). New `counts.rs`: rows of each table, values of each column, names followed at each `alter table`. Tests: R71's list.
+
+**W4: time, the trial, the kills**
+- [x] `FA-3.10` **Time and watchdog** (R69, R67). `end.rs:39` `watch` looks at the clock again and again, as `vam-ask/src/main.rs:50`, because the end of a prepare
+  now moves (trap 7). Tests: both sides of each limit, 6 s from the node, one long step that ends at 5 s without a change, a time that ends around the commit.
+- [x] `FA-3.11` **The trial** (R70, R71, R68). New `trial.rs`: the copy, then what a prepare does. Tests in a new `tests/trial.rs`: R70's list, no folder to copy into,
+  a too slow change and a too slow question told apart, the hash of the data folder.
+- [x] `FA-3.12` **The real program** (R67). `tests/program.rs`: killed at random moments, 8 at once, memory. Uses the way of `tests/between.rs` and `tests/watchdog.rs`.
+
+**W5: the guest, and the word in the history**
+- [ ] `FA-3.13` **A trial under its locks** (R72, R70, R42). `app_ask.rs:198` `CopyFolder` is shared and hands out its opened folder. `core_run.rs:61` `run_with`: the
+  data folder read-only and not made, `copy_folder` filled in by the guest. `landlock.rs:332` `CorePolicy.copy`. Tests in `core_run/tests.rs`: the folder is gone
+  after a kill and after a dropped request, no folder, a write into the data folder is refused, nothing else is reached, no save call and no picture.
+- [ ] `FA-3.14` **The cause** (R76, DS-R12, R220, R300). `vam-storage/src/history_file.rs:110-138` `Cause::TablesChanged`; `page_data/looking.rs:127` `by` (trap 12);
+  `docs/api/openapi.yaml:13128, 13184`; `npm run gen` in `sdk/typescript`. Tests: written, read, also in a copy elsewhere; `by` for an agent and for `vam`.
+
+**W6: publishing**
+- [ ] `FA-3.15` **What was published** (R62, R63). `prepare_small_app` (`page_publish.rs:1028`) reads the published files before the check: refuses a changed file, sends
+  `old`, and keeps the page row it saw, also none, in `Small.seen` for `run` (`:1530`). `app_version_of` (`in_the_line.rs:232`) moves to `small_app.rs`. Tests: R62's list, two publishes at once.
+- [ ] `FA-3.16` **The look, the trial and the table** (R73, R77). `in_the_line.rs:78` `look`; `tables_changed`, `statements` and `TABLES_CHANGED` go. Tests: each line
+  of the table with and without new files, a published file that fails before a new one, a background copy. Take the old scenario out here. Question 1 too.
+- [ ] `FA-3.17` **The prepare** (R74, R76). `in_the_line.rs:247`: cause by what the look and the trial said, the new warning. Tests: a failing prepare, vamd stopped
+  between version and prepare and then a press, no missing change stays "agent edit".
+
+**W7: pressing**
+- [ ] `FA-3.18` **Prepare, then press** (R75, R76, R44, R45). `app_call.rs:1144` `forward` for a small app, with the new part in `app_call/core_press.rs`. Tests in
+  `page_publish/tests/in_line/presses.rs`: one request for a normal press, a slow, a busy and a hanging prepare, a failed save, `needs` twice, an agent's press.
+
+**W8: copies and papers**
+- [ ] `FA-3.19` **Copies** (R77, R62). Tests only: a template with a change file, copied and published with a second one; beside `small.rs:617`.
+- [ ] `FA-3.20` **Texts.** `vam-runtime/src/tool_words.rs:95, 299` (and `skills.rs:2146`), `AGENTS.md:135`.
+- [ ] `FA-3.21` **Close.** `Proves` and `Status` in spec 3; the rows in specs 1, 2 and `data-sets`; FA-R36 marked gone; the release note's line on older VAMs; this tracker.
+
+**Coverage.** R60, R61: 3.1. R62: 3.15, 3.19. R63: 3.6, 3.15. R64: 3.5. R65: 3.4, 3.8. R66: 3.7. R67: 3.8, 3.10, 3.12. R68: 3.8. R69: 3.2, 3.10. R70: 3.3, 3.11,
+3.13. R71: 3.9, 3.11. R72: 3.11 words, 3.13. R73: 3.16. R74: 3.17. R75: 3.18. R76: 3.14, 3.17, 3.18. R77: 3.6, 3.7, 3.16, 3.19.
+
+### Waves
+
+One after the other, each in a fresh agent. A wave edits only the files in its row; tests lie beside them.
+
+| Wave | Items | Model | Why | Needs | Owns | Checks | CI | Status |
+|---|---|---|---|---|---|---|---|---|
+| W0 | 3.0 | Sonnet low | Each has a scenario to copy | none | `e2e/scenarios/` | T0 | `CI: none` (red run noted) | [x] |
+| W1 | 3.1 to 3.3 | Sonnet medium | Crosses five crates, clear rules | W0 | `vam-spec` `app_files/`, `app_core.rs`, `app_output.rs`; `vam-ask/src/`; one arm each in `vam-app`, `vam-runtime`, vamd | B, T1 | `CI: none` | [x] |
+| W2 | 3.4 to 3.6 | Sonnet high | SQL of an agent may now alter and drop | W1 | `vam-app` `rule.rs`, `compare.rs`, `check.rs`, `fault.rs`, `changes.rs` (`apply`) | B, T2 | `CI: none` | [x] |
+| W3 | 3.7 to 3.9 | Sonnet high | Rewrites a person's data | W2 | `vam-app` `changes.rs`, `counts.rs`, `prepare.rs`, `look.rs`, `press.rs`, `run.rs`, `answers.rs` | B, T3 | `CI: none` | [x] |
+| W4 | 3.10 to 3.12 | Sonnet high | Commit against watchdog, kills | W3 | `vam-app` `end.rs`, `run.rs`, `trial.rs`, `lib.rs`, `main.rs` | B, T4 | `CI: scenarios=an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it` | [x] |
+| W5 | 3.13, 3.14 | Sonnet high | The locks around code of an agent, a folder made as root | W4 | `vam-runtime` `core_run.rs`, `app_ask.rs`, `landlock.rs`; `history_file.rs`, `page_data/looking.rs`, openapi, SDK types | B, T5 | `CI: scenarios=an-agent-asks-an-apps-data-and-nothing-changes,an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it lane=yes` | [ ] |
+| W6 | 3.15 to 3.17 | Sonnet high | Order of look, trial, version and save decides about data | W5 | `page_publish.rs`, `page_publish/in_the_line.rs`, `small_app.rs`, the old scenario | B, T6 | `CI: scenarios=` S6 | [ ] |
+| W7 | 3.18 | Sonnet high | Three requests and two saves for one press | W6 | `app_call.rs`, `app_call/core_press.rs` | B, T7 | `CI: scenarios=` S7 | [ ] |
+| W8 | 3.19 to 3.21 | Sonnet low | One test after a pattern, texts and papers | W7 | `tool_words.rs`, `skills.rs`, `AGENTS.md`, `spec/`, this tracker | B, T8 | `CI: scenarios=` the five new ones | [ ] |
+
+No wave is for Haiku: the small mechanical parts (3.14, 3.20) cost less inside a wave than as an agent of their own.
+
+**Two pull requests into the lane, as the spec says.** PR 1 (the reader and the core): W0 to W4. PR 2 (guest, publish, press, history): W5 to W8. The scenarios
+are the first commit of PR 1, all pending, and turn green in PR 2 (question 9). After PR 1 the lane still refuses changed tables (FA-R36).
+
+**Reviews**, read-only, Sonnet high. Two parts need a **security review of their own**: in PR 1 `rule.rs`, `changes.rs`, `counts.rs` and `trial.rs` (what an agent's
+SQL may do to the data), in PR 2 `core_run.rs`, `landlock.rs` and the copy folder (made as root beside the workspace). PR 2's reviewer also reads
+`in_the_line.rs` and `forward` in full against R73 to R76. Commits: FA1 trap 22. No CI runs on lane pull requests.
+
+**Checks**, once when the wave is done, then only what failed. Exports, **B** and **S** are those of FA2.
+
+- **T0:** `cargo run -p vam-e2e -- check`; S with the five new ones, once.
+- **T1:** `cargo test -p vam-spec --lib -- app_files app_core app_output`; `cargo check -p vam-spec --no-default-features`; `cargo test -p vam-ask --lib`;
+  `cargo test -p vam-app --test limits`; `cargo test -p vam-orchestrator --lib -- page_publish::tests::small small_app`.
+- **T2:** `cargo test -p vam-app --lib --test rule --test check --test faults`.
+- **T3:** `cargo test -p vam-app --lib --test changes --test look --test prepare --test press --test between`.
+- **T4:** `cargo test -p vam-app --lib --test trial --test limits --test watchdog --test program --test end`.
+- **T5:** `cargo test -p vam-runtime --lib -- core_run app_ask landlock`; `cargo test -p vam-storage --lib history_file`;
+  `cargo test -p vam-orchestrator --lib page_data`; `npm run check:gen` in `sdk/typescript`.
+- **T6:** `cargo test -p vam-orchestrator --lib -- page_publish small_app`. **S6:** the three that turn green, `an-app-made-of-files-with-mistakes-is-not-published-and-each-has-a-fix`,
+  `a-new-question-shows-right-after-publishing-again`.
+- **T7:** `cargo test -p vam-orchestrator --lib -- page_publish::tests::in_line app_call use_app`. **S7:** the two that turn green, `going-back-works-for-an-app-made-of-files`,
+  `a-refused-press-of-an-app-made-of-files-changes-nothing`, `an-agent-uses-an-app-made-of-files`, `an-owner-presses-an-app-button-and-the-data-changes`.
+- **T8:** `cargo test -p vam-orchestrator --lib page_publish::tests::small`; `cargo test -p vam-runtime --lib -- tool_words skills`; `vam-e2e check`.
+- **Never** `cargo test --tests` for `vam-orchestrator`, and not `local.sh --fast` (FA1 trap 1). **Not run until the release:** as in FA2. The PR bodies say so.
+
+### Interfaces between the waves
+
+```rust
+// vam_spec::app_files (W1)
+pub struct Change { pub file: String /* "changes/001-due-date.sql" */, pub statements: Vec<Sql> }     // App gets `changes: Vec<Change>`, by number
+pub fn is_app_file(name: &str) -> bool;                        // a name of NAMES, or a right name in changes/
+pub fn cut_tables(text: &str) -> Vec<Sql>;                     // the published tables.sql, cut and not judged again
+pub fn same_statements(a: &str, b: &str) -> bool;              // comments and spaces don't count; from in_the_line.rs:192
+// vam_spec::app_core (W1). A check without `old` stays {"kind":"check"}
+pub struct OldTables { pub tables: String /* text */, pub changes: u32 }
+enum CoreAsk { Check { old: Option<OldTables> /* serde default, left out when None */ }, Trial { data_folder: String, copy_folder: String /* default "" */ }, .. }
+impl CoreAsk { pub fn limit(&self) -> Duration;                // look 5 s, all others 10 s
+               pub fn only_looks(&self) -> bool;               // check, look, trial
+               pub fn data_folder(&self) -> Option<&str>; pub fn data_folder_mut(&mut self) -> Option<&mut String>; }
+pub enum Needs { Tables, Repair, Changes }                     // "changes"
+CorePart.changes: Vec<String>                                  // files that ran; also with `too_slow` of a trial whose changes had passed (trap 9)
+pub const code::CHANGE_FAILED: &str = "change_failed";
+pub const CHANGE_LIMIT: Duration /* 10 s */;                   // LOOK_LIMIT stays 5 s, also for a prepare without a missing change
+pub fn no_room(bytes: u64) -> String;                          // "this machine has no room to try the change on a copy of the app's data (180 MB)"
+// vam_ask (W1)
+pub fn private_copy(file: &Path, folder: Option<&str>, clock: &Clock) -> Result<PathBuf, Stopped>;     // three tries, then Stop::KeptChanging
+impl Clock { pub fn set_query_end(&self, end: Option<Instant>); }
+// vam-app, W2
+pub enum Where { Question, Action, Sample, Tables, Change(Step) }     pub enum Step { Create, Alter, Drop, Rows }     // Step::of(&Sql), by its first word
+pub fn changes::apply(conn: &mut Connection, list: &mut List, sql: &Sql) -> Result<(), rule::Stopped>;   // one statement; the check and the run use it
+pub fn compare::differences(want: &Connection /* new tables.sql */, got: &Connection /* old and changes */) -> rusqlite::Result<Vec<Fault>>;
+// vam-app, W3 and W4
+pub fn changes::missing<'a>(conn: &Connection, app: &'a App) -> Result<&'a [Change], Box<CoreAnswer>>;   // Err: the number is wrong
+pub fn changes::run(conn: &mut Connection, app: &App, run: &Run, real: bool) -> Result<Vec<String>, Box<CoreAnswer>>;     // empty: nothing was missing
+pub struct counts::Kept;  Kept::of(conn) -> rusqlite::Result<Kept>;  // after and check, so that `busy` and `too_slow` keep their codes:
+kept.after(conn, sql: &Sql) -> rusqlite::Result<Result<(), Fault>>;  kept.check(conn, file: &str) -> rusqlite::Result<Result<(), Fault>>;
+pub fn prepare::ready_file(app: &App, file: &Path, run: &Run) -> Result<Connection, Box<CoreAnswer>>;    // the second half of `ready`, for the copy too
+pub enum Phase { Working, Saved { what: Saved, question: Option<String> }, Answered }     pub enum Saved { Press(String), Changes(Vec<String>) }
+impl Run { pub fn commit_changes(&self, conn: &mut Connection, files: Vec<String>) -> rusqlite::Result<()>; }   // real run only; a trial uses commit_tables
+// vam-runtime, W5
+pub(crate) struct CorePolicy<'a> { program: &'a Path, data: Option<(BorrowedFd<'a>, bool)>, copy: Option<BorrowedFd<'a>> }
+pub(crate) struct app_ask::CopyFolder { pub(crate) folder: OwnedFd, pub(crate) path: PathBuf, .. }        // CopyFolder::new(workspace), as today
+// vam-orchestrator small_app.rs, W6
+pub(crate) struct Published { pub files: Files, pub changes: u32 /* its change files */ }
+// page_publish.rs `Small` gets `published: Option<Published>` and `seen: Option<(String /* page id */, i64 /* current_version */)>`, None for a first publish
+pub(crate) fn published(store, layout, space_id: &str, page: &PageRow) -> Result<Option<Published>, String>;    // None: no app version is kept
+pub(crate) async fn prepare(store, target: &Target, path: &str, files: Files, has_data: bool, permit: Permit)
+    -> (Result<Answered, NoAnswer>, Option<CheckpointOutcome>);                                           // allow, ask, take back; publish and press use it
+struct Looked { warning, data, data_missing, changes: bool /* the prepare will run changes: cause tables_changed */ }
+```
+
+**The guest** fills `copy_folder`, whatever vamd sent; without a folder it stays empty and the core says `no_room`, as `vam-ask` does. **`change_failed`** has one
+fault in `core.faults` and its words in `error.message`, or no fault for `no_room`. **Order in the line** (W6): turn, page read again and compared with `seen`,
+look, trial, `store_files`, `publish_page_version`, `settle_data`, prepare, turn given back. **A press** (W7): press; on `needs: changes` `small_app::prepare` with
+`Permit { cause: TablesChanged, who: "vam", press: None }`; then a new `allow_save` and the press again. FA4's `try_app` and FA6's `open` build on `trial` and `prepare`.
+
+### Traps
+
+**The spec says one thing, the code another**
+
+1. **A version holds at most 40 files.** `page_publish.rs:76, 1480` counts all files of a small app, so the 35th change file is `too_large`. R60 allows 999. Question 1.
+2. **`Fault` always prints `file: wrong. fix`** (`app_core.rs:157`), but the words of R62 and R66 begin "changes/001-... is published" and "data/app.db says that".
+   Question 5. And `read_core` cuts a fix at 500 characters, so R62, with up to 4,000, must be made in vamd, which it is.
+3. **No app version is kept** (`in_the_line.rs:232`): 20 cards or documents pushed the app's out. FA2 then refuses if there may be data (`002025cc`). R63 says "nothing is
+   compared". Question 2.
+4. **`page_refused` goes by lines, not by the message.** The message is cut at 1,000 characters (`app_output.rs`), and so is `appMessage`. The core must shorten the
+   fault, never the end "Nothing was changed."; vamd adds "Go to newer data ..." after the cut.
+5. **`default "Open"` is a text for SQLite** (FA1 trap 2), so its case matters, but R64 says that case outside `'...'` doesn't count. Question 3.
+
+**The core**
+
+6. **`Names::read_new` (`rule.rs:178`) reads only rows after the last one** and says that nothing takes a row away. An `alter` or `drop` does, and SQLite may use the row
+   number again. Read all anew after those two; after a `create` the short way stays, or thousands of statements get slow.
+7. **The watchdog sleeps once, for a time fixed at the start** (`end.rs:39`, `main.rs:52`). A prepare has 10 s only if a change is missing, which is known later. So
+   the clock starts with 10 s and a nearer end at 5 s (`set_query_end`), `changes::run` takes that off, and the watchdog follows the clock. A trial sets half its time.
+8. **What `alter` asks the list is not only `AlterTable`.** SQLite then also reads and updates `sqlite_master` of `main`, looks at `temp`, and reads a table called
+   `pragma_quick_check`, which `allows` refuses by its name (`rule.rs:236`). Allow each of them in `Step::Alter` alone. Print what it asks before writing the rule.
+9. **`too_slow` in a trial is in two lines of R73's table:** a slow question is always refused, a slow change only with new change files. `core.changes` tells them apart.
+   The watchdog must give it too, so `Run` notes the files once the changes have passed.
+10. **Foreign keys go off with `set_db_config` before `BEGIN`** (`open.rs:93` puts them on), also in the check, and on again after the commit. `raise(rollback)` and
+    `insert or rollback` leave the transaction without an error of their own: ask `is_autocommit()` after each statement, or later ones are kept one by one.
+11. **Before a `drop column` the values must be counted before the statement runs,** so look at its words. Only then: counting before each `alter` costs time on large
+    data. Count virtual tables never, quote every name, and split a table of 2,000 columns, because a `select` holds 2,000 results.
+
+**vamd and the history**
+
+12. **`looking.rs:127` shows an unknown cause as a person's.** Without its own arm, "tables_changed" by a run would be `kind: user` with the run's id as a name.
+13. **The cause is fixed before the request,** because the machine asks for the save before it answers. So it comes from the look or the trial. After `needs: repair`
+    without new files nobody knows of missing ones; then it stays "agent edit".
+14. **`note_a_press_nobody_saved` (`app_call.rs:1216`) marks the data `not_saved` when no save came.** Don't call it for an answer `needs: changes`: nothing was pressed.
+    `after_successful_call` reads the newest outcome, so the last `allow_save` must be the press's.
+15. **The guest asks for a save after every press that answered,** also after `needs: changes`. The data is the same then, so no version is added. Only when that first
+    press repaired the file, the history gets one more "press". It holds no change of a person; leave it.
+16. **A hanging prepare is not "Your change may have been saved".** The press never ran. Use `error_verdict` without `may_be_saved`.
+17. **A save has 5 s** (`CHECKPOINT_TIMEOUT`, `app_data.rs:245`). A change that rewrites a large file may not fit. R75 covers it: the press goes on and saves both.
+18. **`core_press::request` gives the files away** (`app_call/core_press.rs:55`). A press now needs them up to three times; read the version once, and keep `has_data`.
+19. **A background job's Space gets no copy of the page** (read in code), so the first publish there has nothing to compare with, and all its change files count as new.
+    The trial then runs them on that copy's data.
+20. **A trial must not leave a permit open:** `take_back` before it, as before a look (`in_the_line.rs:150`). It is one more place for "only looks", never compare kinds by hand.
+
+**The machine**
+
+21. **`CopyFolder` removes every folder that is not in its list** (`app_ask.rs:277`), so both users must go through it, with one prefix. Bind it before the child starts,
+    so that it is dropped after the child is dead. SQLite must never open the real `app.db` in a trial: read-only it still asks for `-shm` and locks.
+22. **The files together may be 2 MiB as JSON.** A check now carries `old` too. Normal text fits by far; a file full of control letters doesn't, and ends as "could not be checked".
+
+### Open questions
+
+The coordinator, as the lane's approver, said yes to the defaults of 1 to 4 and 6 to 8 on 2026-12-29 22:12Z (spec 3, "Spec changes"); 5 and 9 follow the spec. Its yes to 6 rests on a
+failed change being undone whole on the real data: if a test shows otherwise, stop and bring it back. None touches a route or a locked decision.
+
+1. **Changes behaviour (class B; the spec and the code disagree, trap 1).** 40 files, or 999 change files? **Default: the limit of 40 files doesn't count change files.** The
+   256 KB stay the only limit for them.
+2. **Narrows FA-R63 (class B; trap 3), and a message.** No version of the app is left to compare with, and there may be data. **Default: refuse as FA2 does,** with new words,
+   because those of FA-R36 go: "page_refused: no published version of this app is left to compare its tables with. Ask the owner to delete the app's data first."
+3. **Narrows FA-R64 (class B; it contradicts FA-R10's exception, trap 5).** **Default: a word in double quotes right after `default` is a text, and its case counts.**
+4. **Contradicts itself (FA-R72, R73): a message.** "The old app stays" is wrong when the publish goes on and only warns. **Default: the core says it without that
+   sentence; vamd adds it only when it refuses.** `no_room` also has no "Nothing was changed.", which FA-R68 asks of every `change_failed`.
+5. **Changes nothing but where words are made (FA-R62, R66; trap 2).** **Default: the approved words exactly.** vamd writes those of R62 as a line of its own; the core gives the
+   wrong number as `app_faults` with the words in the message and an empty `faults`.
+6. **Fills a gap (FA-R73, R74), and a message.** A trial failed on a published change and the publish goes on. Is the prepare still sent? **Default: yes, the one prepare of
+   FA-R38, and only one warning:** its own words if it fails too, without "The change worked on a copy", which would be wrong.
+7. **Fills a gap (FA-R67, R74): a message.** The prepare after a publish saved the changes, but a question failed. **Default: the answer has `ok` and no `result`, and the
+   publish warns with the words of FA-R44:** "Saved, but the screen could not be updated: todos took too long". A press goes on.
+8. **Fills a gap (FA-R73).** The machine has lost the app's data (DS-R238). **Default: as "can't be read":** refused with new change files, else it goes on, warns, and sends no prepare.
+9. **Order only.** The spec puts the scenarios in PR 2, the playbook writes them first. **Default: written in PR 1 as pending, green in PR 2.**
+
 ## Follow-ups
 
 - **Open from FA2, for the release PR:** `an-app-made-of-files-works-on-a-microvm` (FA-R42 stays `pending` until it is green) and
@@ -780,3 +1033,10 @@ None touches a route, a message or a locked decision.
 | 2026-12-29 | FA7 | Built and verified against a made-up node, all seven waves: VAM #616 (the page script), Squrell-App #176 (the same script) and #177 (the rest). FA-R180 to R198 met. Ran: `tsc`, vitest 3179 passed and 2 skipped, `cargo test page_apps` 3, `vite build`, the page, app and dashboard suites on Desktop Web 182 of 184, then one more passed alone; the last fails before FA7 too, see the follow-ups. Not run: a real node, the desktop app, Mobile Web, WebKit, the other `src-tauri` tests, CI |
 | 2026-12-29 | FA7 | The App home scenario `a-chat-from-an-app-has-the-item-as-its-name` mended (Squrell-App #178, the test only): its second message came within the app's 400 ms limit for double sends. The scenario 6 of 6, `app-home.spec.ts` 32 passed. All 184 page tests of FA7 have now passed |
 | 2026-12-29 | FA2 W8, part 3 | FA-2.22 and 2.23: `small_app::page_data` adds `_more`; a `Table` or `List` of a cut question of an app made of files ends with "There are more rows" in the 12 languages, also in a `Filter`; the data of an old app is not read for it (`Checked::made_of_files`). The spec is `verified`: FA-R30 to R50 met but R42, whose microVM scenario runs in the release PR. Dated rows in the changed specs. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for `vam-spec`, vam-spec without features, e2e check (931), vam-spec lib 959, lib `app_call page_calls app_queue use_app small_app page_publish` 280, 13 scenarios green (11 of apps made of files, the two old app ones). Not run: the rest of the orchestrator's tests, other crates' tests, a microVM, macOS, arm64; fix cycles 0 |
+| 2026-12-29 | FA3 | Wave plan approved by the coordinator under the owner's delegation, with seven answers. Waves start |
+| 2026-12-29 | FA3 W0 | Five scenarios, all pending, and the microVM one grown. The five run red at `then.0`, class product: the page stays at version 1. The microVM one not run (no KVM); fix cycles 0 |
+| 2026-12-29 | FA3 W1 | FA-3.1 to 3.3: change files are read (`App.changes`, `is_app_file`, `cut_tables`, `same_statements`), the types of `old`, `trial`, `changes` and `change_failed`, `CoreAsk` says its own time and whether it only looks, and `vam_ask::private_copy` does the copying. FA-R61 met. Until W4 a trial answers `refused` and a prepare has 10 s; a look that needs changes counts as one that needs a repair until W6. R60's "not towards the 40 files" is not built: `page_publish.rs` still counts them (W6). Ran: fmt, check of the workspace, clippy 1.97.0 for spec, ask, app, runtime, orchestrator, vam-spec without features, vam-spec lib 970, vam-ask 22, all of vam-app, runtime `core_run` 17, orchestrator `page_publish::tests::small` and `small_app` 25, `in_line` and `app_call` 86. Not run: other tests of the orchestrator and runtime, scenarios, a microVM, macOS, arm64; fix cycles 0 |
+| 2026-12-29 | FA3 W2 | FA-3.4 to 3.6: the list for change files (`Where::Change(Step)`, `changes::apply`), `compare::differences`, and the check with `old`. What SQLite asks was printed first: an `alter` also writes `sqlite_temp_master` and `sqlite_sequence` and runs `quick_check`; a `drop` also deletes from the `sqlite_stat` tables; `add column ... unique` asks to write the schema first, so it has words of its own; `create table ... as` asks nothing about its rows, so only the reader refuses it. FA-R64 met. For W3: the caller of `apply` switches foreign keys off before `begin`, stops at the first failure and asks `is_autocommit()`; a failed statement can end the transaction. Open: SQLite also reads `default Open`, `[Open]` and the backtick form as texts, and FA-R64 counts the case of the double-quoted form only. Ran: fmt, check of the workspace, clippy 1.97.0 for `vam-app`, e2e check (936), all of `vam-app` (T2: lib 11, check 24, rule 36, faults 15). Not run: other crates' tests (unchanged), scenarios; fix cycles 0 |
+| 2026-12-29 | FA3 W3 | FA-3.7 to 3.9: `changes::missing` for a look, a prepare and a press, `changes::run` (foreign keys off, one `BEGIN IMMEDIATE`, loss, references, questions and actions before the commit), `counts.rs`, `Run::commit_changes`, `prepare::ready_file`. First a commit of its own: a bare word after `default` is a text in the comparison (FA-R64, dated row, approval pending). FA-R65 and R68 met; R66, R67 and R71 wait for the trial and the kills. A wrong number answers `app_faults` with the words and no fault list. For W4: a trial is `ready_file` on the copy, then `run(.., false)`, which answers `change_failed` also for a question that can't be prepared; SQLite's 64 MiB of memory is one limit for the whole process, so a test that runs out of it goes through the program; `program.rs` `a_folder_without_the_right_to_write...` failed once with `Text file busy` and passed again. Ran: fmt, check of the workspace, clippy 1.97.0 for `vam-app`, e2e check (936), T3 (lib 12, changes 21, look 15, prepare 6, press 11, between 8), the rest of `vam-app` once (check 25, cut 4, end 3, faults 15, limits 15, program 15, rows 6, rule 36, values 9, watchdog 7). Each main guard was removed once and a test failed. Not run: other crates' tests (unchanged), scenarios, a microVM, macOS, arm64; fix cycles 0 |
+| 2026-12-29 | FA3 W4 | FA-3.10 to 3.12: the watchdog looks at the clock again and again, a prepare stops at 5 s until `changes::run` finds a change missing, `trial.rs` (the copy, the changes in half of the time, the questions), and the kills. FA-R66, R67, R69, R70 and R71 met; R72 has its words only. A trial gives no data, only `core.changes`; it opens its copy with `open::repaired`, not `ready_file`, which would make tables. `Text file busy` came from the test copying the program while another test started a child: `cp` copies it now. For W5: the guest must give `copy_folder` as an absolute path through no link, or an empty one (`main.rs` ends with code 2 on a relative one). For W6: `too_slow`, `app_faults` and `too_much_data` of a trial have `core.changes` when its changes passed. Ran: fmt, check of the workspace, clippy 1.97.0 for `vam-app`, e2e check (936), all of `vam-app` 224 (T4: lib 12, trial 9, limits 15, watchdog 11, program 18, end 3; 200 prepares around the commit 130 saved and 70 cut off), the scenario `an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it` 1 of 1. Four of the new parts were removed once each and a test failed. Not run: other crates' tests (unchanged), the other scenarios, a microVM, macOS, arm64; fix cycles 0 |
+| 2026-12-29 | FA3 review, part 1 | Four findings mended in `vam-app`, each with a test that failed first. A table or column renamed onto a name that is still held (of what was dropped) is added up with it, so rows and values are not lost unseen. A trial whose disk fills answers with the words of `no_room`; SQLite says the same for its size limit, so it is the disk when that of the copy has less free than the limit and a journal need (new dependency `rustix`, already in the lock file). A trial refuses a data folder that goes through a link, as a prepare does. FA-R71 says that the counts are held after each change file (dated row, approval pending). Ran: fmt, check, clippy 1.97.0 for `vam-app`, all of `vam-app` 230. The full-disk test needs user namespaces and passes without running where there are none. Not run: other crates' tests (unchanged), scenarios, a microVM, macOS, arm64; fix cycles 0 |

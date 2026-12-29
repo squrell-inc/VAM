@@ -93,6 +93,27 @@ pub fn rows(folder: &Path, sql: &str) -> Vec<Vec<Value>> {
     all
 }
 
+/// All that the database of `folder` holds: its number, its schema and every row.
+pub fn data(folder: &Path) -> Vec<Vec<Value>> {
+    let mut all = rows(folder, "pragma user_version");
+    all.extend(rows(
+        folder,
+        "select type, name, tbl_name, rootpage, sql from sqlite_schema order by name",
+    ));
+    for table in rows(
+        folder,
+        "select name from sqlite_schema where type = 'table' order by name",
+    ) {
+        let name = table[0].as_str().unwrap();
+        all.push(table.clone());
+        all.extend(rows(
+            folder,
+            &format!("select rowid, * from \"{name}\" order by rowid"),
+        ));
+    }
+    all
+}
+
 /// All that a folder holds: each name, with the bytes of a file or where a link points.
 pub fn files(folder: &Path) -> Vec<(String, Vec<u8>)> {
     let mut all: Vec<(String, Vec<u8>)> = std::fs::read_dir(folder)
@@ -134,6 +155,14 @@ pub fn look_ask(folder: &Path) -> CoreAsk {
 pub fn prepare_ask(folder: &Path) -> CoreAsk {
     CoreAsk::Prepare {
         data_folder: at(folder),
+    }
+}
+
+/// A trial on the data of `folder`, which may copy into `copy`.
+pub fn trial_ask(folder: &Path, copy: &Path) -> CoreAsk {
+    CoreAsk::Trial {
+        data_folder: at(folder),
+        copy_folder: at(copy),
     }
 }
 

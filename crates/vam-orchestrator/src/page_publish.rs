@@ -981,7 +981,7 @@ fn read_small_app(entry: &str, files: &dyn PageFiles) -> Result<SmallApp, Publis
     let read: Vec<(&str, Result<Vec<u8>, ReadError>)> = chosen
         .into_iter()
         .map(|(name, bytes)| {
-            if app_files::NAMES.contains(&name) {
+            if app_files::is_app_file(name) {
                 (name, folder.read(name, bytes as usize))
             } else {
                 (name, Ok(Vec::new()))
@@ -1046,14 +1046,20 @@ async fn prepare_small_app(
     if let Some(_turn) = crate::app_queue::queues().try_idle_turn(space_id) {
         store.app_data.take_back(&target.session_id);
     }
-    let answered = small_app::ask(&target, path, files.clone(), CoreAsk::Check, false)
-        .await
-        .map_err(|e| match e {
-            NoAnswer::CantRun => typed(CANT_RUN),
-            // A check has no data folder.
-            NoAnswer::NoData => not_checked("the check was answered as for data".to_string()),
-            NoAnswer::Hung(why) | NoAnswer::Unreachable(why) => not_checked(why),
-        })?;
+    let answered = small_app::ask(
+        &target,
+        path,
+        files.clone(),
+        CoreAsk::Check { old: None },
+        false,
+    )
+    .await
+    .map_err(|e| match e {
+        NoAnswer::CantRun => typed(CANT_RUN),
+        // A check has no data folder.
+        NoAnswer::NoData => not_checked("the check was answered as for data".to_string()),
+        NoAnswer::Hung(why) | NoAnswer::Unreachable(why) => not_checked(why),
+    })?;
     let columns = match small_app::judge_check(&app, &answered) {
         Some(CheckFound::Columns(columns)) => columns,
         Some(CheckFound::Wrong(lines)) => return Err(refused(&lines)),
