@@ -15,7 +15,7 @@ new_routes: []
 changed_routes: []          # `state` of a press may hold one more key, question 1
 changed_internal_messages:
   - "`RunAppHandler` (vamd to the guest): the mark `only_look`, and a request over 64 KB (design, section 4)"
-changed_requirements: [AP-R1, AP-R4, AP-R6, AP-R27, AP-R28, AP-R35, AP-R43, DF-R7, DF-R30, DS-R204, DS-R220, AL-R333, UA-R44, FA-R16]
+changed_requirements: [AP-R1, AP-R4, AP-R6, AP-R27, AP-R28, AP-R35, AP-R43, DF-R7, DF-R30, DS-R204, DS-R220, AL-R333, UA-R44, FA-R12, FA-R16]
 id_range: FA2 uses FA-R30 to FA-R50 (FA-R51 to FA-R59 stay free); FA3 starts at FA-R60
 depends_on_specs:
   - full-apps/1-the-core.md (all of it)
@@ -62,7 +62,7 @@ Status: pending
 Proves: an-unpublished-edit-does-not-change-an-app-made-of-files; Unproven (unit test: vam-orchestrator a link, 257 KB, a file in `data/`, an edit and a new file in the same step, from both kinds of saved step)
 Status: pending
 
-**FA-R32** WHEN the folder is read THE SYSTEM SHALL first let the shared reader judge it in vamd, and then send a check to the machine of the agent's own run. Either one's faults refuse the publish as `page_refused:`, up to 20, one per line, as FA-R4 writes them. `changes/` and the folders under Out of scope get "not in this part yet", and `page.json` gets "VAM makes it". The check has no data folder, takes no place in the line and saves nothing. vamd does not trust its answer: columns only for questions of the files, names as FA-R9 allows, at most 256 KB.
+**FA-R32** WHEN the folder is read THE SYSTEM SHALL first let the shared reader judge it in vamd, and then send a check to the machine of the agent's own run. Either one's faults refuse the publish as `page_refused:`, up to 20, one per line, as FA-R4 writes them. `changes/` and the folders under Out of scope get "not in this part yet", and `page.json` gets "VAM makes it". The check has no data folder, takes no place in the line and saves nothing. Without an answer nothing is stored: `page_not_saved: the app could not be checked; publish again in a few seconds`. vamd does not trust its answer: columns only for questions of the files, names as FA-R9 allows, at most 256 KB.
 Proves: an-app-made-of-files-with-mistakes-is-not-published-and-each-has-a-fix (a missing file, `screens/`, `page.json`, a wrong column in SQL); Unproven (unit test: vam-orchestrator an answer with foreign questions, bad names, too long)
 Status: pending
 
@@ -70,7 +70,7 @@ Status: pending
 Proves: Unproven (unit tests: vam-orchestrator each code at publish and at a press, a long request to an old guest; vam-runtime no program, and `vam:app` started as an ordinary command fails)
 Status: pending
 
-**FA-R34** WHEN the SQL is fine THE SYSTEM SHALL check `app.blocks` with today's page check, against the questions with their columns and the actions with their values (FA-R37). All faults come at once: a wrong column, an unknown action, a missing or foreign value, a wrong type, and an action marked `:free` where the page asks (`confirm`, or tone `danger`). The words name `app.blocks`, `queries.sql` or `actions.sql` with the line, never `page.json`, `askFirst` or a pointer. An unknown action also gets "buttons for connected tools are not in this part". The warnings of today stay, in the same words.
+**FA-R34** WHEN the SQL is fine THE SYSTEM SHALL check `app.blocks` with today's page check, against the questions with their columns and the actions with their values (FA-R37). All faults come at once: a wrong column, an unknown action, a missing or foreign value, a wrong type, and an action marked `:free` where the page asks (`confirm`, or tone `danger`). The words name `app.blocks`, `queries.sql` or `actions.sql` with the line, never `page.json`, `askFirst` or a pointer. An unknown action also gets "buttons for connected tools are not in this part". The warnings of today stay, in the same sentences, with the names of the new files.
 Proves: an-app-made-of-files-with-mistakes-is-not-published-and-each-has-a-fix (a wrong column in a table, an unknown button, `:free` with `confirm`); Unproven (unit test: vam-orchestrator each fault, no old word in any answer)
 Status: pending
 
@@ -115,7 +115,7 @@ Status: pending
 Proves: an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it (the screen before a press, the history); Unproven (unit test: vam-orchestrator a failing prepare, a background copy, vamd stopped between version and prepare)
 Status: pending
 
-**FA-R39** WHEN VAM reads a small app's `page.json` elsewhere THE SYSTEM SHALL work as for an old app, from the published version: pins, opening, sharing, templates, downloads, receipts and the data page. One reader changes: a copy of a template gets the app's files in its workspace without `page.json`, but its version keeps it. Else its next publish would be refused by FA-R32 (question 6). A copy opens empty, and its first press makes the tables.
+**FA-R39** WHEN VAM reads a small app's `page.json` elsewhere THE SYSTEM SHALL work as for an old app, from the published version: pins, opening, sharing, templates, downloads, receipts and the data page. Three readers change. An emptied workspace that is filled again gets no `page.json`, the kept last picture goes by the published version, and a copy of a template gets the app's files in its workspace without `page.json`, but its version keeps it. Else its next publish would be refused by FA-R32 (question 6). A copy opens empty, and its first press makes the tables.
 Proves: a-copy-of-an-app-made-of-files-starts-empty-and-works; Unproven (unit test: vam-orchestrator a copy published again, share dialog, download, pin, a removed data folder)
 Status: pending
 
@@ -147,9 +147,9 @@ Status: pending
 | `too_slow`, or killed by the guest | 504 `handler_timeout` |
 | `busy` | 429 `app_busy` with `Retry-After` |
 | Ends with another code, or prints no answer | 422 `handler_exit` or `handler_bad_output` |
-| Saved the press, but a question failed after it (FA-R15) | 200 without `state`. `result.message` is "Saved, but the screen could not be updated: `<question>` failed", or "took too long", or "gives too much data" (question 6). The page is drawn as a page open would, and the last picture stays |
+| Saved the press, but a question failed after it (FA-R15) | 200 without `state`. `result.message` is "Saved, but the screen could not be updated: `<question>` failed", or "took too long", or "gives too much data" (question 6). A damaged or busy file counts as "failed". The page is drawn as a page open would, and the last picture stays |
 
-The words say that nothing was changed only when the core said so.
+The words say that nothing was changed only when the core said so. If the change is or may be saved, they say that, so that nobody presses twice.
 Proves: a-refused-press-of-an-app-made-of-files-changes-nothing (`refused`, and a saved press whose screen is too large); Unproven (unit test: vam-orchestrator each row)
 Status: pending
 
@@ -167,7 +167,7 @@ Status: pending
 Proves: going-back-works-for-an-app-made-of-files; an-unpublished-edit-does-not-change-an-app-made-of-files (the agent's run is live); Unproven (unit tests: vam-orchestrator a save that fails; vam-runtime a killed core and the next press)
 Status: pending
 
-**FA-R46** WHEN a person's press waited in the line and the small app was published meanwhile THE SYSTEM SHALL check action and values again and run the new version. The press is then kept with the new version, and its answer shows the new page. If the app has no such button or other values, the answer is 404 `action_not_found` or 400 `input_invalid`. If its mark changed from `:free` to `:ask`, the press is refused too, with 400 `input_invalid` and "this button now asks first; nothing was changed, press it again", so that no press runs something that now asks first. Today the old version would run (question 4), and its picture would not fit the new screen. An agent's press stays refused with `app_changed`.
+**FA-R46** WHEN a person's press waited in the line and the small app was published meanwhile THE SYSTEM SHALL check action and values again and run the new version. The press is then kept with the new version, and its answer shows the new page. If the app has no such button or other values, the answer is 404 `action_not_found` or 400 `input_invalid`. If its mark changed from `:free` to `:ask`, the press is refused too, with 400 `input_invalid` and "this button now asks first; nothing was changed, press it again", so that no press runs something that now asks first. The press counts once for the rate. Today the old version would run (question 4), and its picture would not fit the new screen. An agent's press stays refused with `app_changed`.
 Proves: Unproven (unit test: vam-orchestrator a publish while a press waits: same button and the version in the answer, no such button, one more value, `:free` that became `:ask`)
 Status: pending
 
@@ -245,6 +245,12 @@ stand-in is needed.
 | 2026-12-29 | FA-R16 (full-apps) | B | coordinator 2026-12-29 11:36Z | | `app.db` at most 255 MiB, not 256 (FA-R42) |
 | 2026-12-29 | DS-R220 (data-sets) | B | coordinator 2026-12-29 11:36Z | | A save after a publish's prepare has cause "agent edit" and the run (FA-R38) |
 | 2026-12-29 | AL-R333 (app-look) | B | coordinator 2026-12-29 11:36Z | | "There are more rows" when the question itself was cut (FA-R48) |
+| 2026-12-29 | FA-R12 (full-apps) | B | coordinator 2026-12-29 14:13Z | | An `app.db` with more than one name (a hard link) is `damaged` |
+| 2026-12-29 | FA-R34 | A | coordinator 2026-12-29 14:13Z | | Warnings keep their sentences, but name `app.blocks`, `queries.sql` or `actions.sql` |
+| 2026-12-29 | FA-R39 | B | coordinator 2026-12-29 14:13Z | | Two more readers change: an emptied workspace that is filled again gets no `page.json`, and the kept last picture goes by the published version |
+| 2026-12-29 | FA-R44 | A | coordinator 2026-12-29 14:13Z | | A saved press whose file is then damaged or busy says "failed" after "Saved, but". If a change is or may be saved, the words say so |
+| 2026-12-29 | FA-R32 | A | coordinator 2026-12-29 14:13Z | | No answer to the check: nothing is stored, `page_not_saved: the app could not be checked; publish again in a few seconds` |
+| 2026-12-29 | FA-R46 | A | coordinator 2026-12-29 14:13Z | | A press that waited counts once for the rate |
 
 ## Questions to the owner
 
