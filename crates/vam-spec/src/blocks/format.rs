@@ -37,6 +37,8 @@ pub(crate) struct Locale {
     updated: &'static str,
     /// `{n}`.
     more: &'static str,
+    /// The last line of a list whose question has more rows than the app kept (FA-R48).
+    more_rows: &'static str,
     search: &'static str,
     cancel: &'static str,
     /// What a screen reader calls the menu of an app.
@@ -79,6 +81,7 @@ static LOCALES: [Locale; 12] = [
         just_now: "just now",
         updated: "Updated {t}",
         more: "and {n} more",
+        more_rows: "There are more rows",
         search: "Search",
         cancel: "Cancel",
         menu: "Menu",
@@ -120,6 +123,7 @@ static LOCALES: [Locale; 12] = [
         just_now: "gerade eben",
         updated: "Aktualisiert {t}",
         more: "und {n} weitere",
+        more_rows: "Es gibt weitere Zeilen",
         search: "Suchen",
         cancel: "Abbrechen",
         menu: "Men\u{fc}",
@@ -161,6 +165,7 @@ static LOCALES: [Locale; 12] = [
         just_now: "\u{e0} l\u{2019}instant",
         updated: "Mis \u{e0} jour {t}",
         more: "et {n} de plus",
+        more_rows: "Il y a d\u{2019}autres lignes",
         search: "Rechercher",
         cancel: "Annuler",
         menu: "Menu",
@@ -191,6 +196,7 @@ static LOCALES: [Locale; 12] = [
         just_now: "ahora mismo",
         updated: "Actualizado {t}",
         more: "y {n} m\u{e1}s",
+        more_rows: "Hay m\u{e1}s filas",
         search: "Buscar",
         cancel: "Cancelar",
         menu: "Men\u{fa}",
@@ -221,6 +227,7 @@ static LOCALES: [Locale; 12] = [
         just_now: "adesso",
         updated: "Aggiornato {t}",
         more: "e altri {n}",
+        more_rows: "Ci sono altre righe",
         search: "Cerca",
         cancel: "Annulla",
         menu: "Menu",
@@ -251,6 +258,7 @@ static LOCALES: [Locale; 12] = [
         just_now: "zojuist",
         updated: "Bijgewerkt {t}",
         more: "en {n} meer",
+        more_rows: "Er zijn meer rijen",
         search: "Zoeken",
         cancel: "Annuleren",
         menu: "Menu",
@@ -282,6 +290,7 @@ static LOCALES: [Locale; 12] = [
         just_now: "agora mesmo",
         updated: "Atualizado {t}",
         more: "e mais {n}",
+        more_rows: "H\u{e1} mais linhas",
         search: "Pesquisar",
         cancel: "Cancelar",
         menu: "Menu",
@@ -313,6 +322,7 @@ static LOCALES: [Locale; 12] = [
         just_now: "just nu",
         updated: "Uppdaterad {t}",
         more: "och {n} till",
+        more_rows: "Det finns fler rader",
         search: "S\u{f6}k",
         cancel: "Avbryt",
         menu: "Meny",
@@ -344,6 +354,7 @@ static LOCALES: [Locale; 12] = [
         just_now: "lige nu",
         updated: "Opdateret {t}",
         more: "og {n} mere",
+        more_rows: "Der er flere r\u{e6}kker",
         search: "S\u{f8}g",
         cancel: "Annuller",
         menu: "Menu",
@@ -375,6 +386,7 @@ static LOCALES: [Locale; 12] = [
         just_now: "akkurat n\u{e5}",
         updated: "Oppdatert {t}",
         more: "og {n} til",
+        more_rows: "Det finnes flere rader",
         search: "S\u{f8}k",
         cancel: "Avbryt",
         menu: "Meny",
@@ -416,6 +428,7 @@ static LOCALES: [Locale; 12] = [
         just_now: "juuri nyt",
         updated: "P\u{e4}ivitetty {t}",
         more: "ja {n} muuta",
+        more_rows: "Rivej\u{e4} on lis\u{e4}\u{e4}",
         search: "Hae",
         cancel: "Peruuta",
         menu: "Valikko",
@@ -457,6 +470,7 @@ static LOCALES: [Locale; 12] = [
         just_now: "przed chwil\u{105}",
         updated: "Zaktualizowano {t}",
         more: "i {n} wi\u{119}cej",
+        more_rows: "Jest wi\u{119}cej wierszy",
         search: "Szukaj",
         cancel: "Anuluj",
         menu: "Menu",
@@ -514,6 +528,9 @@ impl Locale {
     }
     pub(crate) fn more(&self, n: usize) -> String {
         fill(self.more, &[("n", &n.to_string())])
+    }
+    pub(crate) fn more_rows(&self) -> &'static str {
+        self.more_rows
     }
     pub(crate) fn search(&self) -> &'static str {
         self.search

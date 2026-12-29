@@ -266,3 +266,4 @@ Approved by Roshan with this spec, 2026-12-28 01:54 IST, all as recommended, poi
 | 2026-12-28 | R330 | A | build | AL3 | `options` that come from the data can't be counted when the page is checked. The first eight show, with the same warning. |
 | 2026-12-28 | R341 | A | build | AL3 | `a-widget-shows-no-pop-ups` is in `e2e/dashboard.spec.ts`, where the widgets are. |
 | 2026-12-28 | Waves | A | build | AL3 | One pull request in each repo holds all waves. New golden pages: `app-pop-ups` and `app-work-list`. |
+| 2026-12-29 | AL-R333 | B | coordinator 2026-12-29 11:36Z | FA2 part 3 | When the question itself was cut, a `Table` or `List` of an app made of files ends with "There are more rows", in a `Filter` too (FA-R48). From FA2, `full-apps/2-publish-and-press.md`. |

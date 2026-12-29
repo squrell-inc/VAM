@@ -1046,6 +1046,7 @@ mod confirm_popover {
 
 fn bypass(src: &str) -> Checked {
     Checked {
+        made_of_files: false,
         program: crate::blocks::parse(src).unwrap(),
         kind: Kind::Card,
         schema: None,
@@ -1680,5 +1681,119 @@ mod golden {
         );
         assert!(p.body.contains("popovertarget") && count(&p.body, "type=\"submit\"") == 1);
         assert_eq!(p.actions, ["approve"]);
+    }
+}
+
+/// FA-R48: the last line of a list whose question has more rows than the data holds.
+mod more_rows {
+    use super::*;
+
+    const BOTH: &str = "root = Page(\"T\", [Table(data.items, [Col(\"n\", item.note)]), List(data.items, Text(item.note), limit: 3)])\n";
+
+    fn manifest(command: &str) -> Value {
+        json!({"format": "blocks/1", "handler": {"command": [command]}})
+    }
+
+    fn data(n: usize, more: &Value) -> Value {
+        let items: Vec<Value> = (0..n).map(|i| json!({"note": format!("row{i}")})).collect();
+        json!({"items": items, "_more": more})
+    }
+
+    fn draw(src: &str, data: &Value, command: &str, language: &str) -> String {
+        let theme = Theme::new(language, "EUR", NOW);
+        let manifest = manifest(command);
+        let drawn = go_with(
+            src,
+            data,
+            &theme,
+            &Files::default(),
+            Kind::App,
+            Some(&manifest),
+        );
+        drawn.map(|p| p.body).unwrap_or_default()
+    }
+
+    fn small(src: &str, data: &Value) -> String {
+        draw(src, data, "vam:app", "en")
+    }
+
+    #[test]
+    fn a_table_and_a_list_of_a_cut_question_say_that_there_are_more_rows() {
+        // All 8 rows fit the table, and the list leaves 5 out: both say the same, and no number.
+        let b = small(BOTH, &data(8, &json!(["items"])));
+        assert_eq!(count(&b, "There are more rows"), 2, "{b}");
+        assert!(!b.contains("and 5 more"), "{b}");
+    }
+
+    #[test]
+    fn it_says_so_in_a_filter_too() {
+        let src = "root = Page(\"T\", [Filter(\"note\", [Table(data.items, [Col(\"n\", item.note)]), List(data.items, Text(item.note), limit: 3)])])\n";
+        let b = small(src, &data(8, &json!(["items"])));
+        assert_eq!(count(&b, "There are more rows"), 2, "{b}");
+        assert!(!b.contains("not in this filter"), "{b}");
+        let b = small(src, &data(8, &json!([])));
+        assert!(b.contains("and 5 more, not in this filter"), "{b}");
+    }
+
+    #[test]
+    fn it_says_so_for_200_rows_with_a_limit_of_200_and_through_a_name_of_the_rows() {
+        let src =
+            "root = Page(\"T\", [List(rows, Text(item.note), limit: 200)])\nrows = data.items\n";
+        let b = small(src, &data(200, &json!(["items"])));
+        assert_eq!(count(&b, "<li "), 200);
+        assert_eq!(count(&b, "There are more rows"), 1, "{b}");
+    }
+
+    #[test]
+    fn a_chart_says_nothing_and_another_question_is_not_touched() {
+        let src = "root = Page(\"T\", [BarChart(data.items, x: item.note, y: item.amount)])\n";
+        let chart = json!({"items": [{"note": "a", "amount": 1}], "_more": ["items"]});
+        let b = small(src, &chart);
+        assert!(
+            b.contains("<svg") && !b.contains("There are more rows"),
+            "{b}"
+        );
+        // A name that the data doesn't hold, and a value that is no list of names, do no harm.
+        for more in [
+            json!(["gone"]),
+            json!("items"),
+            json!([1, null]),
+            json!(null),
+        ] {
+            let b = small(BOTH, &data(8, &more));
+            assert!(b.contains("and 5 more"), "{more}: {b}");
+            assert!(!b.contains("There are more rows"), "{more}: {b}");
+        }
+    }
+
+    #[test]
+    fn the_more_of_an_old_apps_own_data_changes_nothing() {
+        let with = draw(BOTH, &data(8, &json!(["items"])), "bin/run", "en");
+        let without = draw(BOTH, &data(8, &json!(null)), "bin/run", "en");
+        assert!(with.contains("and 5 more"), "{with}");
+        assert_eq!(with, without);
+    }
+
+    #[test]
+    fn each_language_says_it() {
+        let said = [
+            ("en", "There are more rows"),
+            ("de", "Es gibt weitere Zeilen"),
+            ("fr", "Il y a d\u{2019}autres lignes"),
+            ("es", "Hay m\u{e1}s filas"),
+            ("it", "Ci sono altre righe"),
+            ("nl", "Er zijn meer rijen"),
+            ("pt", "H\u{e1} mais linhas"),
+            ("sv", "Det finns fler rader"),
+            ("da", "Der er flere r\u{e6}kker"),
+            ("nb", "Det finnes flere rader"),
+            ("fi", "Rivej\u{e4} on lis\u{e4}\u{e4}"),
+            ("pl", "Jest wi\u{119}cej wierszy"),
+        ];
+        assert_eq!(said.len(), crate::blocks::format::languages().len());
+        for (language, line) in said {
+            let b = draw(BOTH, &data(1, &json!(["items"])), "vam:app", language);
+            assert_eq!(count(&b, line), 2, "{language}: {b}");
+        }
     }
 }

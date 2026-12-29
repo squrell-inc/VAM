@@ -202,12 +202,12 @@ No process scenario can exist until FA2, because nothing in VAM starts the core 
 | 2026-12-29 | FA-R2, FA-R12 | B | coordinator 2026-12-29 11:27Z | | `tables.sql` must make at least one table. |
 | 2026-12-29 | FA-R10 | B | coordinator 2026-12-29 11:27Z | | `default "abc"` in `create table` stays a text, as SQLite reads it. |
 | 2026-12-29 | FA-R3, FA-R8, FA-R12, FA-R16 | B | coordinator 2026-12-29 11:27Z | | Gaps closed: no new code for a full disk, a too large file, memory or a value; how a message shows a value; `-- name:` in `tables.sql` and `sample.sql` is a comment; a missing data folder. |
-| 2026-12-29 | FA-R16 | B | coordinator 2026-12-29 11:36Z; Roshan 12:13Z, on a decision card | | `app.db` stops at 255 MiB, not 256: a full file could not be saved (FA-R42). |
+| 2026-12-29 | FA-R16 | B | coordinator 2026-12-29 11:36Z; Roshan 12:13Z, on a decision card | #617 | `app.db` stops at 255 MiB, not 256: a full file could not be saved (FA-R42). |
 | 2026-12-29 | FA-R3 | B | coordinator 2026-12-29 11:41Z; Roshan 12:13Z, on the same card | | A `/*` that is never closed is a fault. |
 | 2026-12-29 | FA-R10 | B | coordinator 2026-12-29 13:13Z, as approver for this lane by Roshan's message of 10:59Z | | `fts3_tokenizer` is refused like `load_extension`. |
 | 2026-12-29 | FA-R7 | B | coordinator 2026-12-29 13:13Z, the same way | | When `tables.sql` has faults, a check answers only those. |
 | 2026-12-29 | FA-R8 | A | coordinator 2026-12-29 13:13Z, the same way | | A number in a message shows as JSON writes it. |
-| 2026-12-29 | FA-R12 | B | coordinator 2026-12-29 14:13Z, the same way | | An `app.db` with more than one name (a hard link) is `damaged`: after a crash, another app that shares the file could overwrite a saved press. Built in FA2. |
+| 2026-12-29 | FA-R12 | B | coordinator 2026-12-29 14:13Z, the same way | #619 | An `app.db` with more than one name (a hard link) is `damaged`: after a crash, another app that shares the file could overwrite a saved press. Built in FA2. |
 
 ## Questions to the owner
 

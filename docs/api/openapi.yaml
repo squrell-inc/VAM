@@ -13350,7 +13350,7 @@ components:
         state:
           type: object
           additionalProperties: true
-          description: The handler's `state`, when it returned one.
+          description: "The handler's `state`, when it returned one. For an app made of files it holds each question by name, and `_more`, a list of the names of the questions that have more rows than `state` holds, when there are any."
         coldStart: { type: boolean, description: True when this call started the app's machine. }
         durationMs: { type: integer }
         durable:
