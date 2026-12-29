@@ -340,6 +340,20 @@ pub(crate) fn removed_ids(answer: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether a `remember` answer says a fact now stands in About you: a share that went through,
+/// also one that found the fact there already.
+pub(crate) fn says_shared(answer: &str) -> bool {
+    !answer.contains("memory_similar:")
+        && answer.match_indices("Remembered f_").any(|(at, _)| {
+            let rest = &answer[at + "Remembered ".len()..];
+            let id = rest.get(..28);
+            let tail = rest.get(28..).unwrap_or_default();
+            id.is_some_and(crate::hook_context::is_fact_id)
+                && (tail.starts_with(" (about_you)")
+                    || tail.starts_with(" (about_you, already saved)"))
+        })
+}
+
 /// What a `remember` call that may remove a fact names (ME-R108): read before the answer, for a
 /// removal that is unfinished or whose answer is lost.
 pub(crate) struct Named {
