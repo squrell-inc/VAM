@@ -33,7 +33,8 @@
 //! - `id`: `{"deleted": n, "result": "Forgot f_<id> (<scope>)"}`. `n` counts the memory and the
 //!   messages that went with it (ME-R109); a message takes nothing with it. `<scope>` is
 //!   `personal` or `about_you`.
-//! - `all`: `{"deleted": n}`, `0` for a list that is empty or that nobody knows.
+//! - `all`: `{"deleted": n}`, `0` for a list that is empty or that nobody knows. A fact past its
+//!   unused days is on no list: it goes as expired and is not counted.
 //!
 //! A removal that an earlier call could not finish is finished by the next one. Asked again with
 //! the same key or another, a delete or a forget that was not answered gives the count of what
