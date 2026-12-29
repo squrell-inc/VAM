@@ -12,7 +12,7 @@
   const W = window;
   const D = W.document;
   const { Element, Node, Document, Event, EventTarget, FormData, TextEncoder, ResizeObserver, JSON, Math, Array, Object, Map, WeakMap, Number, Date,
-    Set, String, HTMLTableCellElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLElement, HTMLDialogElement, DOMTokenList,
+    Set, WeakSet, String, HTMLTableCellElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLElement, HTMLDialogElement, DOMTokenList,
     DOMParser } = W;
   const PARENT = W.parent;
   const setTimer = W.setTimeout.bind(W);
@@ -93,6 +93,10 @@
   const setAreaValue = set(HTMLTextAreaElement.prototype, 'value');
   const selectValue = get(HTMLSelectElement.prototype, 'value');
   const setSelectValue = set(HTMLSelectElement.prototype, 'value');
+  const optionValue = get(W.HTMLOptionElement.prototype, 'value');
+  const inputType = get(HTMLInputElement.prototype, 'type');
+  const caretOf = (proto) => [get(proto, 'selectionStart'), get(proto, 'selectionEnd'), uncurry(proto.setSelectionRange)];
+  const carets = { input: caretOf(HTMLInputElement.prototype), textarea: caretOf(HTMLTextAreaElement.prototype) };
 
   const MIN_HEIGHT = 40;
   const MAX_HEIGHT = 20000;
@@ -251,6 +255,9 @@
   const turnOf = (el) => (live(current) && contains(current.box, el) ? current : null);
   /* What the person fills in: not the tabs in a box, and not the search of a list there */
   const isField = (c) => !hasAttr(c, 'data-vam-filter') && (attr(c, 'type') !== 'radio' || !!closest(c, 'form'));
+  const noteDrawn = (box) => {
+    if (!drawn.has(box)) drawn.set(box, list(qsa(box, CONTROLS)).filter(isField).map((c) => [c, readControl(c)]));
+  };
   const isChanged = (box) => (drawn.get(box) || []).some(([c, was]) => JSON.stringify(readControl(c)) !== JSON.stringify(was));
   function shut(el) {
     try {
@@ -268,7 +275,7 @@
     if (!box || !showModal || isOpen(box) || hasAttr(root, 'data-vam-widget')) return;
     popUps().forEach(shut);
     endLaunch();
-    if (!drawn.has(box)) drawn.set(box, list(qsa(box, CONTROLS)).filter(isField).map((c) => [c, readControl(c)]));
+    noteDrawn(box);
     current = { box, opener };
     put(box);
     const field = isPanel(box) ? null : list(qsa(box, 'input,select,textarea')).find((c) => attr(c, 'type') !== 'hidden');
@@ -427,6 +434,7 @@
     const formAction = pressedForm ? attr(pressedForm, 'data-vam-action') : null;
     // The box it was pressed in, or the panel it was pressed beside (AL-R303, R304)
     const turn = turnOf(scope);
+    if (form) sent.add(form);
     pending.set(clickId, { scope, snapshot, disabled, msg, timer, formAction, turn, panel: turn ? null : current });
     send('action', { name, values, clickId, state: { screen: view.screen, scrollY: scrollY() } });
   }
@@ -443,6 +451,7 @@
     if (!p) return;
     const message = typeof m.message === 'string' ? m.message : '';
     if (!m.ok && !p.late) p.snapshot.forEach((s) => writeControl(s[0], s[1]));
+    if (m.ok) forget(p);
     // The box stays with the message, and its fields go back, so it is not sent twice by mistake
     if (m.ok && message && live(p.turn)) (drawn.get(p.turn.box) || []).forEach((s) => writeControl(s[0], s[1]));
     if (p.msg && (p.turn || !p.late)) setText(p.msg, message);
@@ -453,6 +462,72 @@
   }
   /* A good answer closes the box it was pressed in, and the panel beside it when nothing was typed there */
   const answers = (p) => live(p.turn) || (live(p.panel) && isPanel(p.panel.box) && !isOver(p.panel.box) && !isChanged(p.panel.box));
+
+  /* What was typed, chosen or ticked and not sent yet stays over new data (FA-R186). A form counts as sent from its
+     press on, until it is changed again; after a press that worked, what it held is forgotten. */
+  const typed = new Set();
+  const sent = new WeakSet();
+  /* Not where it was changed again, as it can be when the answer is late */
+  const forget = (p) => p.snapshot.forEach((s) => { if (sent.has(closest(s[0], 'form'))) typed.delete(s[0]); });
+  const NOT_FILLED = ['hidden', 'submit', 'button', 'reset', 'image'];
+  /* What a control is found again by, or null. `forms` holds the key of each form already read. */
+  function partKey(c, forms) {
+    const n = localName(c);
+    const type = n === 'input' ? inputType(c) : '';
+    if ((n !== 'input' && n !== 'textarea' && n !== 'select') || NOT_FILLED.includes(type)) return null;
+    // A search has no form. The number in a table's id moves with the data.
+    if (hasAttr(c, 'data-vam-filter')) return JSON.stringify([attr(c, 'data-vam-filter').replace(/^(vam-tbl)\d+$/, '$1'), attr(c, 'aria-label')]);
+    const form = closest(c, 'form[data-vam-action]');
+    const name = attr(c, 'name');
+    if (!form || !name) return null;
+    if (!forms.has(form)) {
+      const drawnIn = list(qsa(form, 'input[type="hidden"]')).map((h) => [attr(h, 'name'), attr(h, 'value')]);
+      forms.set(form, [attr(form, 'data-vam-action'), drawnIn]);
+    }
+    return JSON.stringify([forms.get(form), name, type === 'radio' || type === 'checkbox' ? inputValue(c) : null]);
+  }
+  /* The controls of the page by key, those that are exactly alike in page order. One pass, however many rows. */
+  function fields() {
+    const byKey = new Map();
+    const forms = new Map();
+    list(dQsa(D, 'input,select,textarea')).forEach((c) => {
+      const key = partKey(c, forms);
+      if (key === null) return;
+      if (byKey.has(key)) byKey.get(key).push(c);
+      else byKey.set(key, [c]);
+    });
+    return byKey;
+  }
+  function typedNow() {
+    const was = [];
+    if (typed.size === 0) return was;
+    fields().forEach((group, key) => group.forEach((c, at) => {
+      if (!typed.has(c) || (!hasAttr(c, 'data-vam-filter') && sent.has(closest(c, 'form')))) return;
+      was.push({ key, at, of: group.length, state: readControl(c) });
+    }));
+    return was;
+  }
+  function retype(was) {
+    typed.clear();
+    if (was.length === 0) return;
+    const now = fields();
+    was.forEach((w) => {
+      try {
+        const group = now.get(w.key);
+        // Among exactly alike ones the place counts only while their number stays
+        if (!group || group.length !== w.of) return;
+        const c = group[w.at];
+        const type = localName(c) === 'input' ? inputType(c) : '';
+        const box = closest(c, 'dialog');
+        if (box && isBox(box)) noteDrawn(box); // so what comes back still counts as changed there
+        if (type === 'radio') { if (w.state.checked) setChecked(c, true); }
+        else if (type === 'checkbox') setChecked(c, w.state.checked);
+        else if (localName(c) !== 'select' || list(qsa(c, 'option')).some((o) => optionValue(o) === w.state.value)) writeControl(c, w.state);
+        typed.add(c);
+        if (hasAttr(c, 'data-vam-filter')) applyFilter(c);
+      } catch (e) { /* one control failing must not stop the rest */ }
+    });
+  }
 
   /* Render (PL-R9 to PL-R16, PL-R19 to PL-R21): swap the body in place, keep screen, open parts, scroll, focus */
   function freePress(clickId) {
@@ -483,7 +558,17 @@
     }
     const id = attr(el, 'id');
     const name = attr(el, 'name');
-    return id || name ? { id, name } : null;
+    const key = id || name ? { id, name } : {};
+    // A field of a form, or a search, is found as its text is, with the cursor (FA-R186)
+    try {
+      const part = partKey(el, new Map());
+      if (part !== null) {
+        const group = fields().get(part);
+        const caret = carets[localName(el)];
+        Object.assign(key, { part, at: group.indexOf(el), of: group.length, mine: typed.has(el), caret: caret && [caret[0](el), caret[1](el)] });
+      }
+    } catch (e) { /* by id or name */ }
+    return key.id || key.name || key.part ? key : null;
   }
   const openers = () => list(dQsa(D, '[data-vam-open]'));
   const openerText = (el) => attr(el, 'aria-label') || textIn(el);
@@ -495,6 +580,15 @@
       if (at >= 0) focusEl(all[at], { preventScroll: true });
       return;
     }
+    const group = key.part ? fields().get(key.part) : undefined;
+    if (group && group.length === key.of) {
+      const found = group[key.at];
+      focusEl(found, { preventScroll: true });
+      const caret = carets[localName(found)];
+      if (caret && key.caret && key.caret[0] !== null) caret[2](found, key.caret[0], key.caret[1]);
+      return;
+    }
+    if (key.mine) return; // its text is gone, and the cursor moves to no other row
     let el = key.id ? byId(D, key.id) : null;
     if (!el && key.name) el = list(dQsa(D, '[name]')).find((n) => attr(n, 'name') === key.name) || null;
     if (el) { try { focusEl(el); } catch (e) { /* focus is a courtesy */ } }
@@ -565,7 +659,7 @@
   /* How to put back what the person has open. Each part stands alone: one that cannot be read starts as drawn. */
   function openParts() {
     const back = [];
-    [[openTabs, reopenTabs], [openDetails, reopenDetails], [hiddenToggles, reopenToggles], [openPicks, reopenPicks]].forEach(([read, reopen]) => {
+    [[openTabs, reopenTabs], [openDetails, reopenDetails], [hiddenToggles, reopenToggles], [openPicks, reopenPicks], [typedNow, retype]].forEach(([read, reopen]) => {
       try {
         const was = read();
         back.push(() => reopen(was));
@@ -607,6 +701,7 @@
     if (m.clickId !== undefined && (typeof m.clickId !== 'string' || !CLICK_ID.test(m.clickId))) return;
     if (m.message !== undefined && (typeof m.message !== 'string' || m.message.length > MAX_MESSAGE)) return;
     const p = freePress(m.clickId);
+    if (p) forget(p); // the press worked
     if (p && answers(p)) closeBox();
     held = { m, p };
     letIn();
@@ -805,6 +900,9 @@
   function onInput(e) {
     const t = e.target;
     if (!isEl(t)) return;
+    typed.add(t);
+    const form = closest(t, 'form');
+    if (form) sent.delete(form);
     if (hasAttr(t, 'data-vam-filter')) applyFilter(t);
     else if (hasAttr(t, 'data-vam-pick')) pick(t);
     else if (attr(t, 'type') === 'radio') leaveRow(parentOf(t)); // a tab

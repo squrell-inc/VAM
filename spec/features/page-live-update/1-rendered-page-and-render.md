@@ -179,3 +179,5 @@ Status: met (VAM PR 493, Squrell-App PR 115)
 | 2026-12-24 | PL-R10, PL-R11 | B | Roshan 2026-12-24 03:49Z (chat-order CO2 spec, CO-R118 to CO-R121) | VAM 501 | A swap also keeps the open tab, open sections and toggled parts, put back before the scroll and focus. |
 | 2026-12-28 | PL-R9, PL-R12 | B | Roshan, 2026-12-28 (AL3 spec, `spec/features/app-look/3-filter-and-pop-ups.md`) | AL3 | New data waits while a pop-up is open (AL-R304). |
 | 2026-12-28 | PL-R20 | B | Roshan, 2026-12-28 (AL3 spec, `spec/features/app-look/3-filter-and-pop-ups.md`) | AL3 | After new data the focus goes back to the button that opened the box, found by its text and place (AL-R302). |
+| 2026-12-29 | PL-R9 | B | coordinator 2026-12-29 12:23Z (full-apps FA7 spec, `spec/features/full-apps/7-typed-text.md`) | FA7 | A swap puts back what the person typed, chose or ticked and has not sent, and the search of a list (FA-R186). |
+| 2026-12-29 | PL-R11 | B | coordinator 2026-12-29 12:23Z (full-apps FA7 spec, `spec/features/full-apps/7-typed-text.md`) | FA7 | After the set-up of the new nodes, fields hold what was typed and not sent, not only what was drawn (FA-R186). |
