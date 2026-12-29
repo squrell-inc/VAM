@@ -336,7 +336,8 @@ pub fn list(
     })?;
     let more = memories.len() > filters.page_size;
     memories.truncate(filters.page_size);
-    tracing::info!(found = memories.len(), more, "memory list");
+    let tenant = caller.tenant.as_str();
+    tracing::info!(tenant, found = memories.len(), more, "memory list");
     let next = memories
         .last()
         .filter(|_| more)
@@ -761,8 +762,11 @@ mod tests {
 
     /// The texts of every page, in order, `size` at a time.
     fn pages(s: &Store, who: &Caller, size: usize) -> Vec<Vec<String>> {
+        pages_of(s, who, json!({ "page_size": size }))
+    }
+
+    fn pages_of(s: &Store, who: &Caller, mut args: Value) -> Vec<Vec<String>> {
         let mut pages = Vec::new();
-        let mut args = json!({ "page_size": size });
         loop {
             let out = list(s, &Rules::default(), who, &args).unwrap();
             pages.push(in_order(&out));
@@ -826,6 +830,32 @@ mod tests {
         }
         // A full last page says there is no next one.
         assert_eq!(pages(&s, &all("ana"), 60).len(), 2);
+    }
+
+    /// A message that was typed first may be kept last: the time decides, not the id.
+    #[test]
+    fn the_order_is_by_the_time_saved_not_by_id() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let who = person("ana", "a1", "");
+        let first = say(&s, &clock, &who, "kept first");
+        let hour = chrono::Duration::hours(1);
+        clock.advance(hour);
+        let said_at = (clock.now() - hour - hour).to_rfc3339();
+        let args = json!({"text": "kept second, said before", "said_at": said_at});
+        let call = IngestCall {
+            caller: &who,
+            args: &args,
+            run_id: "run3",
+            idempotency_key: "",
+        };
+        let answer = ingest(&s, &Rules::default(), &call).unwrap();
+        assert!(answer.split_whitespace().nth(1).unwrap() > first.as_str());
+        let ask = json!({"kind": "message", "page_size": 1});
+        assert_eq!(
+            pages_of(&s, &all("ana"), ask),
+            [["kept first"], ["kept second, said before"]]
+        );
     }
 
     #[test]
@@ -909,6 +939,66 @@ mod tests {
             [LUNCHES, REPORTS]
         );
         assert!(second.get("next").is_none());
+    }
+
+    #[test]
+    fn q_is_joined_with_the_other_filters() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let (one, two) = (person("ana", "a1", ""), person("ana", "a2", ""));
+        save(&s, &one, "lunch at noon", "personal");
+        save(&s, &two, "lunch at one", "personal");
+        save(&s, &one, "lunch is vegetarian", "about_you");
+        save(&s, &one, "standup at nine", "personal");
+        say(&s, &clock, &one, "book lunch");
+        say(&s, &clock, &two, "cancel lunch");
+        say(&s, &clock, &one, "book a room");
+        let ben = person("ben", "a1", "");
+        save(&s, &ben, "lunch with Ben", "personal");
+        say(&s, &clock, &ben, "Ben asks about lunch");
+        for (user, agent, args, want) in [
+            (
+                "ana",
+                ALL_AGENTS,
+                json!({}),
+                vec!["lunch at noon", "lunch at one", "lunch is vegetarian"],
+            ),
+            (
+                "ana",
+                ALL_AGENTS,
+                json!({"kind": "message"}),
+                vec!["book lunch", "cancel lunch"],
+            ),
+            ("ana", "a1", json!({}), vec!["lunch at noon"]),
+            ("ana", "a1", json!({"kind": "message"}), vec!["book lunch"]),
+            (
+                "ana",
+                ALL_AGENTS,
+                json!({"scope": "agent"}),
+                vec!["lunch at noon", "lunch at one"],
+            ),
+            (
+                "ana",
+                ALL_AGENTS,
+                json!({"scope": "about_you"}),
+                vec!["lunch is vegetarian"],
+            ),
+            ("ben", ALL_AGENTS, json!({}), vec!["lunch with Ben"]),
+            (
+                "ben",
+                "a1",
+                json!({"kind": "message"}),
+                vec!["Ben asks about lunch"],
+            ),
+        ] {
+            let mut args = args;
+            args["q"] = json!("lunch");
+            assert_eq!(
+                found(&s, &host(user, agent), args.clone()),
+                want,
+                "{user} {agent} {args}"
+            );
+        }
     }
 
     #[test]
