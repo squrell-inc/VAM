@@ -4,7 +4,7 @@ code: KT (KT4 uses KT-R400 to KT-R499)
 lane: feat/chores
 phase: KT4 (size M)
 title: Key types in connector files
-status: verified
+status: shipped
 approved_by: Roshan, with a company key only in released agents and an org admin's own draft, the field `companyKey` and D33; also no company key in shared Apps or for MCP servers yet, one AWS region in each file, the key entered again after an update that moves it, and `Authorization` with the service's own word
 approved_at: 2026-12-27T05:13:19Z
 owner_page: https://claude.ai/artifact/6sq5noUniwBmS5toKUmjhn

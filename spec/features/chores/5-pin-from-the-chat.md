@@ -4,7 +4,7 @@ code: CH (CH5 uses CH-R500 to CH-R599)
 lane: feat/chores
 phase: CH5 (size S)
 title: Pin and unpin an app from the chat
-status: approved   # CH-R500 to R525 verified 2026-12-27; CH-R530 waits for CH3's listing
+status: shipped   # CH-R530, the listing, is in vam-marketplace with Squrell PA 1.8.0
 approved_by: the coordinator, under Roshan's overnight instruction of 2026-12-26 19:16Z and 19:20Z, with the sidebar when no place is named (CH-R503), Undo while nothing changed since (CH-R522), pinning also when other people's words are in the chat, and the merge of feat/app-home before the build. Roshan has not read it yet.
 approved_at: 2026-12-26T23:06:59Z
 open_to_change_by_roshan:

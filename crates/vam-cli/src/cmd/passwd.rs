@@ -29,7 +29,7 @@ pub trait Prompter {
 
 /// Hidden prompt on the terminal. Refuses, naming the flag, when there is no terminal or
 /// `--json` is set.
-struct TerminalPrompter;
+pub(crate) struct TerminalPrompter;
 
 impl Prompter for TerminalPrompter {
     fn ask(&mut self, label: &str, flag: &str) -> Result<String> {

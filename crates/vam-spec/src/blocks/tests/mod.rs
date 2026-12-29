@@ -4,11 +4,18 @@ use super::{check_with_schema, CheckOptions, Checked, Failed, Kind};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
+mod ask;
 mod caps;
 mod corpus;
 mod data;
+mod look;
+mod menu;
+mod pieces;
+mod pop_ups;
 mod print;
 mod render;
+mod rows;
+mod style;
 mod syntax;
 mod usage;
 

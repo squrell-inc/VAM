@@ -1,0 +1,54 @@
+# Golden app page for the pop-ups and filters of AL3 in Squrell-App (AL-R300 to R342): a form behind a button, a
+# menu, a Filter around a Table and a List whose rows open, and rows in a Tab, a collapsed Section and another screen.
+root = Page("Purchases", [menu], subtitle: "Harbour office", updated: data.updated)
+menu = Nav([requests, suppliers])
+
+requests = Screen("Requests", [numbers, work], icon: "clipboard-list", actions: [more, new])
+new = Dialog("New request", [
+  Text("A request goes to the head of your team."),
+  Form("add", [
+    Input("what", "What do you need", required: true, placeholder: "Two desk lamps"),
+    Select("team", "Team", ["Harbour", "Workshop"], value: "Harbour"),
+    Input("why", "Why", multiline: true),
+  ], submit: "Send request"),
+], icon: "plus")
+more = Menu([
+  Button("Remind everyone", "remind", icon: "bell"),
+  Link("Buying rules", "https://example.com/rules"),
+  Ask("Ask about a purchase", "Which purchases wait the longest?"),
+  Button("Close the month", "close_month", tone: "danger", confirm: "Close this month? Nobody can add to it then."),
+])
+numbers = Grid([
+  Stat("Waiting", data.waiting, tone: "warning"),
+  Stat("This month", money(data.spent)),
+], cols: 2)
+work = Filter("status", [table, lately])
+table = Table(data.requests, [
+  Col("What", item.what),
+  Col("Who", Avatar(item.who, label: item.who)),
+  Col("Status", Badge(item.status, tone: tones)),
+  Col("Price", money(item.price), align: "end"),
+], actions: [Button("Approve", "approve", values: {id: item.id}, tone: "neutral")], search: true, detail: request)
+tones = {waiting: "warning", approved: "success", refused: "danger", _: "muted"}
+request = Detail(item.what, [
+  Row([Badge(item.status, tone: tones), Text("Asked by {item.who}", tone: "muted")]),
+  KeyValue("Price", money(item.price)),
+  KeyValue("Needed by", date(item.by)),
+  Text(item.why),
+  Form("note", [Input("text", "Note", multiline: true)], submit: "Save note", values: {id: item.id}),
+  Button("Refuse", "refuse", values: {id: item.id}, tone: "danger", confirm: "Refuse this request?"),
+])
+lately = Section("Delivered lately", [
+  List(data.delivered, Row([Text(item.what), Badge(item.status, tone: tones)]), detail: Detail(item.what, [
+    KeyValue("Delivered", date(item.on)),
+    Button("Send it back", "send_back", values: {id: item.id}, tone: "neutral"),
+  ])),
+])
+
+suppliers = Screen("Suppliers", [kinds, old], icon: "truck")
+kinds = Tabs([
+  Tab("Open", [Table(data.suppliers, [Col("Name", item.name), Col("Town", item.town)], detail: supplier)]),
+  Tab("On hold", [Text("No supplier is on hold.")]),
+])
+supplier = Detail(item.name, [KeyValue("Town", item.town), Form("call", [Date("day", "Call them on")], submit: "Plan the call", values: {id: item.id})])
+old = Section("Earlier suppliers", [List(data.earlier, Text(item.name), detail: supplier)], collapsed: true)

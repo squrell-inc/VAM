@@ -67,7 +67,7 @@ pub(crate) fn sheets(cx: &mut Cx<'_>, chunks: &[CssChunk]) -> String {
             out.push(css);
         }
     }
-    out.join("\n")
+    out.join(if cx.drawn { "" } else { "\n" })
 }
 
 fn sheet(cx: &mut Cx<'_>, chunk: &CssChunk) -> Option<String> {
@@ -109,7 +109,11 @@ fn sheet(cx: &mut Cx<'_>, chunk: &CssChunk) -> Option<String> {
     );
     let _ = parsed.visit(&mut check);
     check.gate(&chunk.text);
-    let printed = match parsed.to_css(PrinterOptions::default()) {
+    let printer = PrinterOptions {
+        minify: cx.drawn,
+        ..PrinterOptions::default()
+    };
+    let printed = match parsed.to_css(printer) {
         Ok(r) => r.code,
         Err(e) => {
             cx.report(css_issue(

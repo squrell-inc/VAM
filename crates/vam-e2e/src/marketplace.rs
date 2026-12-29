@@ -1,7 +1,7 @@
 //! Git marketplaces made by the runner, and the steps that talk to the node about them.
 //!
 //! Piece: `git-marketplace` (a fixture directory committed, tagged and served as a bare repo).
-//! Steps: `git-tag`, `marketplace-add`, `marketplace-refresh`, `marketplace-install`,
+//! Steps: `git-tag`, `git-key`, `marketplace-add`, `marketplace-put`, `marketplace-refresh`, `marketplace-install`,
 //! `marketplace-update`, `catalog-write`; expects: `marketplaces`, `listings`, `catalog`. The wire
 //! shapes are written down in `e2e/README.md` under "Marketplace".
 //!
@@ -50,16 +50,59 @@ pub struct GitTagRoot {
     pub same: bool,
 }
 
-/// `marketplace-add: { piece, as, refused, contains }`: `POST /v1/marketplaces` with the piece's
-/// `url` and `publisherDomain`.
+/// Which access key a step sends (`needsKey` pieces).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyWord {
+    /// The key the repository takes now.
+    Right,
+    /// A key of the right kind that the repository refuses.
+    Wrong,
+    /// A key of GitHub's older kind.
+    Classic,
+    /// An empty text.
+    Empty,
+}
+
+/// `git-key: { piece }`: the repository stops taking its key and takes a new one, which is the
+/// `right` key from here on.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MarketplaceAdd {
+pub struct GitKey {
     pub piece: String,
+}
+
+/// `marketplace-put: { marketplace, key, enabled, as, refused, contains }`:
+/// `PUT /v1/marketplaces/{id}` with the fields given.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarketplacePut {
+    pub marketplace: String,
+    pub key: Option<KeyWord>,
+    pub enabled: Option<bool>,
     #[serde(rename = "as")]
     pub as_: Option<String>,
     #[serde(default)]
     pub refused: bool,
+    /// The status a refusal must have (400, 403 or 409 when left out).
+    pub status: Option<u16>,
+    pub contains: Option<String>,
+}
+
+/// `marketplace-add: { piece, key, url, as, refused, contains }`: `POST /v1/marketplaces` with the
+/// piece's `url` and `publisherDomain`. `key` sends an access key; `url` sends another address.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarketplaceAdd {
+    pub piece: String,
+    pub key: Option<KeyWord>,
+    pub url: Option<String>,
+    #[serde(rename = "as")]
+    pub as_: Option<String>,
+    #[serde(default)]
+    pub refused: bool,
+    /// The status a refusal must have (400, 403 or 409 when left out).
+    pub status: Option<u16>,
     pub contains: Option<String>,
 }
 
@@ -74,6 +117,8 @@ pub struct MarketplaceAct {
     pub as_: Option<String>,
     #[serde(default)]
     pub refused: bool,
+    /// The status a refusal must have (400, 403 or 409 when left out).
+    pub status: Option<u16>,
     pub contains: Option<String>,
 }
 
@@ -98,11 +143,17 @@ fn yes() -> bool {
     true
 }
 
-/// `marketplaces: { marketplace, as, fields, absent }`: one entry of `GET /v1/marketplaces`.
+/// `marketplaces: { marketplace, as, fields, absent, list, listed }`: one entry of
+/// `GET /v1/marketplaces`, found by the piece's address when no step has its id. `list` are fields
+/// beside the entries; `listed: false` means that there is no such entry.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MarketplacesExpect {
     pub marketplace: String,
+    #[serde(default)]
+    pub list: BTreeMap<String, Value>,
+    #[serde(default = "yes")]
+    pub listed: bool,
     #[serde(rename = "as")]
     pub as_: Option<String>,
     #[serde(default)]
@@ -169,12 +220,21 @@ pub fn bare_url(root: &Path, piece: &str) -> String {
     )
 }
 
-/// The seam's value: the https URL of each `git-marketplace` piece mapped to its bare repo.
-pub fn seam_json<'a>(pieces: impl Iterator<Item = &'a WorldPiece>, root: &Path) -> String {
+/// The seam's value: the https URL of each `git-marketplace` piece mapped to its bare repo, or to
+/// its address on `server` when it needs a key.
+pub fn seam_json<'a>(
+    pieces: impl Iterator<Item = &'a WorldPiece>,
+    root: &Path,
+    server: Option<&str>,
+) -> String {
     let mut m = serde_json::Map::new();
     for p in pieces.filter(|p| p.kind == PieceKind::GitMarketplace) {
         if let Some(url) = &p.url {
-            m.insert(url.clone(), json!(bare_url(root, &p.piece)));
+            let at = match server.filter(|_| p.needs_key) {
+                Some(base) => format!("{base}/{}/bare.git", p.piece),
+                None => bare_url(root, &p.piece),
+            };
+            m.insert(url.clone(), json!(at));
         }
     }
     Value::Object(m).to_string()
@@ -353,6 +413,193 @@ impl Engine {
         self.marketplace_root = Some(root);
     }
 
+    /// Sets the server for the pieces that need a key (call before `prepare`).
+    pub fn set_marketplace_server(&mut self, server: crate::git_server::GitServer) {
+        self.marketplace_server = Some(server);
+    }
+
+    /// Makes a new key for the repository of `alias`, the only one it takes from here on.
+    fn new_marketplace_key(&mut self, alias: &str, piece: &str) -> Result<(), Fail> {
+        let Some(server) = &self.marketplace_server else {
+            return Err(Fail::new(
+                Class::Harness,
+                "a server for marketplaces that need a key",
+                "none was started",
+            ));
+        };
+        let key = format!("github_pat_{}", super::secret_hex(20));
+        server.take(piece, Some(&key));
+        // The key before this one stays a secret to look for, and every key's header form is one.
+        if let Some(old) = self.ctx.secrets.remove(alias) {
+            let n = self.ctx.secrets.len();
+            self.ctx.secrets.insert(format!("{alias}#key-{n}"), old);
+        }
+        let n = self.ctx.secrets.len();
+        self.ctx.secrets.insert(
+            format!("{alias}#header-{n}"),
+            super::Secret(crate::git_server::header_form(&key)),
+        );
+        self.ctx
+            .cli_vars
+            .insert(format!("access-key:{alias}"), key.clone());
+        self.ctx
+            .secrets
+            .insert(alias.to_string(), super::Secret(key));
+        Ok(())
+    }
+
+    /// No answer and no command's output may hold a repository's access key, in either form.
+    pub(super) fn no_access_key_in(&self, what: &str, text: &str) -> Result<(), Fail> {
+        let hit = self
+            .ctx
+            .secrets
+            .iter()
+            .filter(|(name, _)| {
+                let alias = name.split('#').next().unwrap_or(name);
+                self.ctx
+                    .cli_vars
+                    .contains_key(&format!("access-key:{alias}"))
+            })
+            .any(|(_, s)| !s.0.is_empty() && text.contains(&s.0));
+        if hit {
+            return Err(product(
+                format!("{what} gives no access key"),
+                self.scrub(&text.chars().take(300).collect::<String>()),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The text a [`KeyWord`] stands for.
+    fn key_text(&mut self, alias: &str, word: KeyWord) -> Result<String, Fail> {
+        Ok(match word {
+            KeyWord::Empty => String::new(),
+            KeyWord::Right => match self.ctx.secrets.get(alias) {
+                Some(k) => k.0.clone(),
+                None => {
+                    return Err(Fail::new(
+                        Class::Scenario,
+                        format!("a key of `{alias}`"),
+                        "the piece has no `needsKey`",
+                    ))
+                }
+            },
+            KeyWord::Wrong | KeyWord::Classic => {
+                let kind = if word == KeyWord::Wrong {
+                    "github_pat_"
+                } else {
+                    "ghp_"
+                };
+                let key = format!("{kind}{}", super::secret_hex(20));
+                // A refused key must be nowhere either.
+                let n = self.ctx.secrets.len();
+                for (what, v) in [
+                    ("key", key.clone()),
+                    ("header", crate::git_server::header_form(&key)),
+                ] {
+                    self.ctx
+                        .secrets
+                        .insert(format!("{alias}#{what}-{n}"), super::Secret(v));
+                }
+                key
+            }
+        })
+    }
+
+    pub(super) fn git_key(&mut self, x: &GitKey) -> Result<(), Fail> {
+        let wp = self.piece_def(&x.piece)?;
+        self.new_marketplace_key(&x.piece, &wp.piece)
+    }
+
+    pub(super) fn marketplace_put(&mut self, x: &MarketplacePut) -> Result<(), Fail> {
+        let key = self.key_of(x.as_.as_deref())?;
+        let id = self.mkt_id(&x.marketplace)?;
+        let mut body = json!({});
+        if let Some(word) = x.key {
+            body["accessKey"] = json!(self.key_text(&x.marketplace, word)?);
+        }
+        if let Some(on) = x.enabled {
+            body["enabled"] = json!(on);
+        }
+        let path = format!("/v1/marketplaces/{}", seg(&id));
+        let r = self
+            .api
+            .put_as(key.as_deref(), &path, &body)
+            .map_err(conn)?;
+        self.mkt_judge(
+            "PUT /v1/marketplaces/{id}",
+            x.refused,
+            x.status,
+            x.contains.as_deref(),
+            &r,
+        )
+    }
+
+    /// The `node: true` half of `secret-absent`: vamd's log and every file of its state folder.
+    pub(super) fn expect_secret_not_on_the_node(
+        &self,
+        x: &crate::scenario::SecretAbsent,
+        what: &str,
+    ) -> Result<(), Fail> {
+        let prefix = format!("{}#", x.secret);
+        let values: Vec<&str> = self
+            .ctx
+            .secrets
+            .iter()
+            .filter(|(k, _)| **k == x.secret || k.starts_with(&prefix))
+            .map(|(_, v)| v.0.as_str())
+            .filter(|v| !v.is_empty())
+            .collect();
+        let found = |bytes: &[u8]| {
+            let text = String::from_utf8_lossy(bytes);
+            values.iter().any(|v| text.contains(v))
+        };
+        let Some(state) = self.vamd.state_dir().filter(|d| d.is_dir()) else {
+            return Err(Fail::new(
+                Class::Harness,
+                what,
+                "the node has no state folder",
+            ));
+        };
+        let mut places = vec![state];
+        let mut files = 0;
+        while let Some(p) = places.pop() {
+            let Ok(meta) = p.symlink_metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                let inside = std::fs::read_dir(&p).map_err(|e| {
+                    Fail::new(Class::Harness, what, format!("{}: {e}", p.display()))
+                })?;
+                places.extend(inside.flatten().map(|e| e.path()));
+            } else if meta.is_file() {
+                let bytes = match std::fs::read(&p) {
+                    Ok(b) => b,
+                    // A file that is gone by now holds nothing.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => {
+                        return Err(Fail::new(
+                            Class::Harness,
+                            what,
+                            format!("{}: {e}", p.display()),
+                        ))
+                    }
+                };
+                files += 1;
+                if found(&bytes) {
+                    return Err(product(what, format!("it is in the file {}", p.display())));
+                }
+            }
+        }
+        if files == 0 {
+            return Err(Fail::new(Class::Harness, what, "no file was read"));
+        }
+        if found(self.vamd.log_tail(usize::MAX).as_bytes()) {
+            return Err(product(what, "it is in vamd's log"));
+        }
+        Ok(())
+    }
+
     fn mkt_root(&self) -> Result<PathBuf, Fail> {
         self.marketplace_root.clone().ok_or_else(|| {
             Fail::new(
@@ -364,7 +611,11 @@ impl Engine {
     }
 
     /// A `git-marketplace` piece: makes its repository.
-    pub(super) fn start_git_marketplace_piece(&mut self, wp: &WorldPiece) -> Result<(), Fail> {
+    pub(super) fn start_git_marketplace_piece(
+        &mut self,
+        alias: &str,
+        wp: &WorldPiece,
+    ) -> Result<(), Fail> {
         let root = self.mkt_root()?;
         let Some(fixture) = wp.fixture_dir.clone().filter(|d| d.is_dir()) else {
             return Err(Fail::new(
@@ -380,7 +631,11 @@ impl Engine {
             self.ctx.mkt.reset_done = true;
         }
         build_repo(&root, &wp.piece, &fixture, "main", &wp.tags)
-            .map_err(|e| Fail::new(Class::Harness, format!("repository of `{}`", wp.piece), e))
+            .map_err(|e| Fail::new(Class::Harness, format!("repository of `{}`", wp.piece), e))?;
+        if wp.needs_key {
+            self.new_marketplace_key(alias, &wp.piece)?;
+        }
+        Ok(())
     }
 
     /// `POST /v1/process/marketplace-reset` as the bootstrap key: the process-only seam that
@@ -482,6 +737,7 @@ impl Engine {
         &self,
         step: &str,
         refused: bool,
+        status: Option<u16>,
         contains: Option<&str>,
         r: &crate::api::Reply,
     ) -> Result<(), Fail> {
@@ -490,12 +746,15 @@ impl Engine {
             r.status,
             self.scrub(&r.body.chars().take(300).collect::<String>())
         );
+        self.no_access_key_in(step, &r.body)?;
         if refused {
-            if !matches!(r.status, 400 | 403 | 409) {
-                return Err(product(
-                    format!("{step} is refused (400, 403 or 409)"),
-                    shown,
-                ));
+            let ok = match status {
+                Some(want) => r.status == want,
+                None => matches!(r.status, 400 | 403 | 409),
+            };
+            if !ok {
+                let want = status.map_or("400, 403 or 409".to_string(), |s| s.to_string());
+                return Err(product(format!("{step} is refused ({want})"), shown));
             }
             if let Some(c) = contains.filter(|c| !r.body.contains(*c)) {
                 return Err(product(format!("{step} is refused with `{c}`"), shown));
@@ -512,7 +771,10 @@ impl Engine {
     pub(super) fn marketplace_add(&mut self, a: &MarketplaceAdd) -> Result<(), Fail> {
         let key = self.key_of(a.as_.as_deref())?;
         let wp = self.piece_def(&a.piece)?;
-        let mut body = json!({ "url": wp.url });
+        let mut body = json!({ "url": a.url.as_ref().or(wp.url.as_ref()) });
+        if let Some(word) = a.key {
+            body["accessKey"] = json!(self.key_text(&a.piece, word)?);
+        }
         if let Some(d) = &wp.publisher_domain {
             body["publisherDomain"] = json!(d);
         }
@@ -535,6 +797,7 @@ impl Engine {
         self.mkt_judge(
             "POST /v1/marketplaces",
             a.refused,
+            a.status,
             a.contains.as_deref(),
             &r,
         )
@@ -562,6 +825,7 @@ impl Engine {
         self.mkt_judge(
             &format!("POST {path}"),
             a.refused,
+            a.status,
             a.contains.as_deref(),
             &r,
         )
@@ -620,7 +884,7 @@ impl Engine {
                 ))
             }
         };
-        self.mkt_judge(&step, w.refused, w.contains.as_deref(), &r)
+        self.mkt_judge(&step, w.refused, None, w.contains.as_deref(), &r)
     }
 
     /// Fields and absent paths must hold on `entry`.
@@ -675,6 +939,7 @@ impl Engine {
 
     fn mkt_get(&self, key: Option<&str>, path: &str) -> Result<Value, Fail> {
         let r = self.api.get_as(key, path).map_err(conn)?;
+        self.no_access_key_in(&format!("GET {path}"), &r.body)?;
         if !r.ok() {
             return Err(product(
                 format!("GET {path} answers"),
@@ -698,15 +963,39 @@ impl Engine {
 
     pub(super) fn expect_marketplaces(&mut self, x: &MarketplacesExpect) -> Result<(), Fail> {
         let key = self.key_of(x.as_.as_deref())?;
-        let id = self.mkt_id(&x.marketplace)?;
+        let wp = self.piece_def(&x.marketplace)?;
         let body = self.mkt_get(key.as_deref(), "/v1/marketplaces")?;
+        self.mkt_fields("the list of marketplaces", &body, &x.list, &[])?;
+        let known = self.mkt_id(&x.marketplace).ok();
         let list = Self::list_in(&body, "marketplaces");
-        let Some(entry) = list.iter().find(|e| e["id"].as_str() == Some(id.as_str())) else {
+        let entry = list.iter().find(|e| match &known {
+            Some(id) => e["id"].as_str() == Some(id.as_str()),
+            None => e["url"].as_str() == wp.url.as_deref(),
+        });
+        if !x.listed {
+            return match entry {
+                None => Ok(()),
+                Some(_) => Err(product(
+                    format!("marketplace `{}` is not listed", x.marketplace),
+                    "it is listed",
+                )),
+            };
+        }
+        let Some(entry) = entry else {
             return Err(product(
-                format!("marketplace `{id}` is listed"),
+                format!("marketplace `{}` is listed", x.marketplace),
                 self.scrub(&body.to_string().chars().take(300).collect::<String>()),
             ));
         };
+        let id = entry["id"].as_str().unwrap_or_default().to_string();
+        if known.is_none() {
+            // One that a command added: later steps and the cleanup know it from here on.
+            self.ctx.mkt.ids.insert(x.marketplace.clone(), id.clone());
+            self.ctx.mkt.added.push((id.clone(), key.clone()));
+        }
+        self.ctx
+            .cli_vars
+            .insert(format!("marketplace:{}", x.marketplace), id.clone());
         self.mkt_fields(&format!("marketplace `{id}`"), entry, &x.fields, &x.absent)
     }
 
@@ -885,7 +1174,17 @@ mod tests {
             "piece: m\nkind: git-marketplace\nfixture: m\nurl: https://example.test/m\n",
         )
         .unwrap();
-        let s = seam_json([&p].into_iter(), Path::new("/x"));
+        let http = Some("http://127.0.0.1:9");
+        let s = seam_json([&p].into_iter(), Path::new("/x"), http);
         assert_eq!(s, r#"{"https://example.test/m":"file:///x/m/bare.git"}"#);
+        let p = WorldPiece {
+            needs_key: true,
+            ..p
+        };
+        let s = seam_json([&p].into_iter(), Path::new("/x"), http);
+        assert_eq!(
+            s,
+            r#"{"https://example.test/m":"http://127.0.0.1:9/m/bare.git"}"#
+        );
     }
 }

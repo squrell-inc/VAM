@@ -152,6 +152,13 @@ pub fn check(root: &Path) -> Vec<CheckError> {
                         "a git-marketplace piece needs `fixture` and an https `url`",
                     ));
                 }
+                if w.needs_key && w.preconfigured {
+                    errors.push(CheckError::new(
+                        &p,
+                        "piece-body",
+                        "the preconfigured marketplace can't have a key: `needsKey` is for added ones",
+                    ));
+                }
             }
             PieceKind::MockProvider => {
                 if !matches!(
@@ -421,10 +428,9 @@ fn check_scenario(
         {
             mkt_aliases.insert(alias.to_string());
         }
-        if cat
-            .piece(piece)
-            .is_some_and(|w| matches!(w.kind, PieceKind::Secret | PieceKind::McpConnection))
-        {
+        if cat.piece(piece).is_some_and(|w| {
+            w.needs_key || matches!(w.kind, PieceKind::Secret | PieceKind::McpConnection)
+        }) {
             secret_aliases.insert(alias.to_string());
         }
         if cat.piece(piece).is_some_and(|w| w.kind == PieceKind::Org) {
@@ -960,8 +966,10 @@ fn check_scenario(
                     ));
                 }
             }
-            Step::StopSession(r) | Step::RestartVamd(r) => {
-                refer(errors, p, &pos, &aliases, r.agent.as_deref())
+            Step::StopSession(r) => refer(errors, p, &pos, &aliases, r.agent.as_deref()),
+            Step::RestartVamd(r) => {
+                refer(errors, p, &pos, &aliases, r.agent.as_deref());
+                check_node_env(errors, p, &r.node_env);
             }
             Step::Approve(d) | Step::Deny(d) => {
                 let o = d.opts();
@@ -1386,6 +1394,20 @@ fn check_scenario(
             }
             Step::MarketplaceAdd(x) => {
                 refer_mkt(errors, p, &pos, &mkt_aliases, Some(&x.piece));
+                refer_org(errors, p, &pos, &org_aliases, x.as_.as_deref());
+            }
+            Step::GitKey(x) => {
+                refer_mkt(errors, p, &pos, &mkt_aliases, Some(&x.piece));
+                if !secret_aliases.contains(&x.piece) {
+                    errors.push(CheckError::new(
+                        p,
+                        "marketplace",
+                        format!("{pos}: `{}` has no `needsKey`", x.piece),
+                    ));
+                }
+            }
+            Step::MarketplacePut(x) => {
+                refer_mkt(errors, p, &pos, &mkt_aliases, Some(&x.marketplace));
                 refer_org(errors, p, &pos, &org_aliases, x.as_.as_deref());
             }
             Step::MarketplaceRefresh(x)
@@ -1959,19 +1981,7 @@ fn check_scenario(
         }
     }
 
-    // nodeEnv: only the node's own settings, never a secret or a runner variable.
-    for k in s.node_env.keys() {
-        let ok = (k.starts_with("VAMD_") || k.starts_with("VAM_"))
-            && k.chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
-        if !ok {
-            errors.push(CheckError::new(
-                p,
-                "nodeEnv",
-                format!("`{k}` is not a node setting: names start with VAMD_ or VAM_"),
-            ));
-        }
-    }
+    check_node_env(errors, p, &s.node_env);
     if s.needs == Needs::Ui && !s.node_env.is_empty() {
         errors.push(CheckError::new(
             p,
@@ -2193,6 +2203,26 @@ fn check_connector_id(errors: &mut Vec<CheckError>, p: &str, pos: &str, id: &str
             "connector",
             format!("{pos}: connector id `{id}` must be kebab-case"),
         ));
+    }
+}
+
+/// `nodeEnv`: only the node's own settings, never a secret or a runner variable.
+fn check_node_env(
+    errors: &mut Vec<CheckError>,
+    p: &str,
+    env: &std::collections::BTreeMap<String, String>,
+) {
+    for k in env.keys() {
+        let ok = (k.starts_with("VAMD_") || k.starts_with("VAM_"))
+            && k.chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+        if !ok {
+            errors.push(CheckError::new(
+                p,
+                "nodeEnv",
+                format!("`{k}` is not a node setting: names start with VAMD_ or VAM_"),
+            ));
+        }
     }
 }
 

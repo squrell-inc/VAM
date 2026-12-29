@@ -408,7 +408,8 @@ are in `e2e/world/`. Copy `agent-workspaces-are-isolated.yaml`.
   continues a thread; `chat { wait: false }` returns once the run is created (to
   stop a task that is still running); `stop-session: {}` terminates the latest
   run's session and waits for the run to end; `restart-vamd: {}` restarts vamd
-  and waits for health (durable state must survive).
+  and waits for health (durable state must survive); `restart-vamd: { nodeEnv: { VAMD_…: … } }` also
+  changes node settings, laid over the scenario's `nodeEnv`, until the scenario ends.
   `thread-context: { fail: true }` makes the node fail to stage a thread's past for a run, until
   `{ fail: false }` or the end of the scenario (a marker file in the node's state, read only by a
   `process-guest` build).
@@ -610,7 +611,7 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   `check` refuses an empty or odd string (1 to 100 of letters, digits, `-`, `_`, `.`) and the field on a `get`.
   `idempotencyKey: false` sends no `Idempotency-Key` header at all, for a write refused for the missing key (`check` refuses `true`).
 - `identity-request` raw bytes (the theme font routes): `bodyFile: <path under world/fixtures>` sends the file as the raw request body with `contentType`; `padTo: <bytes>` zero-pads it to that length (a body over a limit with no large file in the repo; needs `bodyFile`). On the answer, `headers: { <lower-case name>: <string | { present: bool } | { matches: <regex> }> }` and `bodySha256: <64 hex | {{remembered}}>` (the digest of the answer's bytes). `check` refuses `body` with `bodyFile`, `padTo` or `contentType` without one, a `bodyFile` that is not a file under `world/fixtures`, and a malformed matcher or digest.
-- `identity-request: { requestHeaders: { <Name>: <string> } }` sends those request headers (placeholders and `{{remembered}}` words expanded), for a conditional read such as `If-None-Match: "{{etag}}"` answered 304. `remember: { header: <lower-case name>, as }` keeps a response header (an `ETag`) as `{{<as>}}`, in place of `field`; a missing header is class `product`. Either makes the step raw, like `headers`; a raw step with `body` now sends it as JSON. `check` refuses a `remember` without exactly one of `field` or `header`, an upper-case `header`, and a `requestHeaders` name that is empty, odd, or `Authorization`, `Idempotency-Key`, `Content-Type`, `Content-Length` or `Host` (use `idempotencyKey`).
+- `identity-request: { requestHeaders: { <Name>: <string> } }` sends those request headers (placeholders and `{{remembered}}` words expanded), for a conditional read such as `If-None-Match: "{{etag}}"` answered 304. `remember: { header: <lower-case name>, as }` keeps a response header (an `ETag`) as `{{<as>}}`, in place of `field`; a missing header is class `product`. Either makes the step raw, like `headers`; a raw step with `body` now sends it as JSON. An answer with `Content-Encoding: gzip` (asked for with `requestHeaders: { Accept-Encoding: gzip }`) is unpacked before the matchers and `bodySha256` read it; `headers` still sees the header. `check` refuses a `remember` without exactly one of `field` or `header`, an upper-case `header`, and a `requestHeaders` name that is empty, odd, or `Authorization`, `Idempotency-Key`, `Content-Type`, `Content-Length` or `Host` (use `idempotencyKey`).
 - A scenario that writes `/v1/node/theme` or `/v1/node/theme/fonts/*` gets the default theme put back (bootstrap key) and its uploaded fonts deleted at teardown, before the marketplace reset. A 404 or 405 (route missing) is ignored.
 - A scenario whose mock script calls `page_publish` gets the pages its identities own deleted at teardown (the bootstrap key's and each `org` piece's: `GET /v1/pages`, then `DELETE /v1/pages/{id}` for each), also when it ends red before its own steps could. The node and the bootstrap key (`org-admin`) are shared by every scenario of a run, and `GET /v1/pages?kind=app` lists the owner's own, so a page left by one scenario would show in the next one's list. Best effort: a refused delete is skipped.
 - An app session a call started outlives the scenario (it ends after `VAMD_APP_IDLE_SECS` idle). vamd commits and ends every live app session when it stops on SIGTERM, which `vam-e2e` sends at the end of a run (and waits up to 30 s for), so `check-leftovers.sh` finds no `vm-sess-app-*` state or socket.
@@ -1417,6 +1418,11 @@ same commit SHAs in every scenario: a node that remembers a tag's commit must no
   `marketplace-access-update/` is the tag `kept-notes-v1.1.0`: its index says `{org, everyone}` and the agent
   description changes. Used by the agent-access scenarios only; an index with `access` is refused by a build
   that does not know the field.
+- `marketplace-private` and `marketplace-private-second`: private repos, `https://github.com/acme-example/…`, with the
+  fixtures of `marketplace-access` and `marketplace-assistant` and `needsKey: true`. Such a piece asks for an access key,
+  as a private repo on github.com does: the runner makes the key at `given` and serves the repo with Git's own
+  `http-backend` on a loopback address (`crates/vam-e2e/src/git_server.rs`), which answers 401 without the key.
+  The key is `{{access-key:<alias>}}` in a `cli` step's `env`.
 - `marketplace-connector-kit` (domain `kit.community.example`, starts empty) and `marketplace-kit-broken` (domain
   `kitbroken.community.example`, one listing `kit-broken`): see "API keys and the connector kit".
 - `marketplace-community-connectors`: added by an admin, domain `connectors.community.example`. Six listings that ship a
@@ -1431,20 +1437,26 @@ same commit SHAs in every scenario: a node that remembers a tag's commit must no
   installed connector through the MCP routes. `expect: { connectors }` reads array indexes (`provider.scopes.2`).
 
 **The seam (on since CN-4.4).** `PASS_MARKETPLACE_SEAM` (`connectors.rs`) is `true`: the runner gives vamd
-`VAMD_PROCESS_MARKETPLACE_URLS`, a JSON map from each piece's `url` to its `file://…/bare.git`. It exists only in a
+`VAMD_PROCESS_MARKETPLACE_URLS`, a JSON map from each piece's `url` to its `file://…/bare.git` (`http://127.0.0.1:<port>/…` for a piece with `needsKey`). It exists only in a
 process-guest build (a default vamd refuses it like every `VAMD_PROCESS_*` variable and has no `file://` transport; the
 release gate checks both). A process-guest vamd does not read marketplaces on a timer: every read is a step.
 
 **Steps.** `refused: true` means 400, 403 or 409 (a 404 or 405 is a missing route and fails as `product`);
 `contains` is text the refusal's body must hold. `as` is an `org` alias (the bootstrap key when omitted).
 `marketplace` is the alias of a `git-marketplace` piece in `given`.
+`marketplace-add`, `-put`, `-refresh`, `-install` and `-update` also take `status`, the one status the refusal must have.
 
 - `git-tag: { piece, tag, move, overlay, root }`: adds a tag. With `overlay` (a fixture directory) its files are copied
   over the work tree and committed on `main` first, so the tag names a new commit and the index at the branch head
   changes. `root: { same: true }` does the same with the tree the previous `cli` step left (a connector kit the CLI
   wrote is what gets tagged); it is one source, so not with `overlay`. `move: true` lets an existing tag move to the
   new commit (or to HEAD without an overlay).
-- `marketplace-add: { piece, as, refused, contains }`: `POST /v1/marketplaces` with `{ url, publisherDomain }`.
+- `git-key: { piece }`: the repo of a `needsKey` piece stops taking its key and takes a new one.
+- `marketplace-add: { piece, key, url, as, refused, contains }`: `POST /v1/marketplaces` with `{ url, publisherDomain }`,
+  and `accessKey` when `key` is given: `right` (the one the repo takes now), `wrong` (one it refuses), `classic` (GitHub's
+  older kind) or `empty`. `url` sends another address than the piece's.
+- `marketplace-put: { marketplace, key, enabled, as, refused, contains }`: `PUT /v1/marketplaces/{id}` with the fields given.
+  Every answer to a marketplace step is searched for every key, and for the login header made from it.
 - `marketplace-refresh: { marketplace, as, refused, contains }`: `POST /v1/marketplaces/{id}/refresh`.
 - `marketplace-install: { marketplace, listing, as, refused, contains }`:
   `POST /v1/marketplaces/{id}/listings/{listing}/install`.
@@ -1460,7 +1472,9 @@ release gate checks both). A process-guest vamd does not read marketplaces on a 
 **Expects.** Fields are dotted paths (numbers index arrays) with exact values, `{ present: true }` or
 `{ contains: text }`; `absent` are paths that must not exist.
 
-- `marketplaces: { marketplace, as, fields, absent }`: the entry of `GET /v1/marketplaces`.
+- `marketplaces: { marketplace, as, fields, absent, list, listed }`: the entry of `GET /v1/marketplaces`, found by the
+  piece's `url` when no step has added it (a command has). `list` are fields beside the entries; `listed: false` means that
+  there is no such entry. From here on `{{marketplace:<alias>}}` is its id.
 - `listings: { marketplace, listing, as, fields, absent }`: the entry of `GET /v1/marketplaces/{id}/listings`.
 - `catalog: { kind, urnPrefix, as, count, fields }`: the artifacts whose URN starts with `urnPrefix`, read from
   `GET /v1/agents` and `GET /v1/playbooks` (`records`) and `GET /v1/skills/packages` (`packages`). The lists hold every
@@ -1474,9 +1488,9 @@ follow `/v1/connectors`):
 
 | Route | Answer |
 |---|---|
-| `GET /v1/marketplaces` | `{ marketplaces: [{ id, name, url, publisherDomain, trust: squrell \| unverified, preconfigured, enabled, lastCheckedAt, lastError, indexDigest, tagsSeen: [{ tag, commit }] }], gitAvailable }`. `lastCheckedAt`, `lastError` and `indexDigest` are absent until set. The Squrell entry (`id: squrell`) is there from boot. |
-| `POST /v1/marketplaces` | `{ url, publisherDomain }`; 201 `{ marketplace }`. The URL is https only (no user info, port, query; public addresses only). The domain must equal the index's and must not be a domain the node reserves (Squrell's, the org's, `local.vam.dev`, `*.local`, another marketplace's) or one the catalog already publishes under; the first read must be clean or nothing is added. 400 refused, 409 duplicate or catalog clash. |
-| `PUT /v1/marketplaces/{id}` | `{ enabled }`. |
+| `GET /v1/marketplaces` | `{ marketplaces: [{ id, name, url, publisherDomain, trust: squrell \| unverified, preconfigured, enabled, lastCheckedAt, lastError, indexDigest, tagsSeen: [{ tag, commit }], private, accessKeyAddedAt }], gitAvailable, privateAllowed }`. `private` is true when a key is saved; `accessKeyAddedAt` is there only then. `lastCheckedAt`, `lastError` and `indexDigest` are absent until set. The Squrell entry (`id: squrell`) is there from boot. |
+| `POST /v1/marketplaces` | `{ url, publisherDomain, accessKey? }`; 201 `{ marketplace }`. The URL is https only (no user info, port, query; public addresses only). The domain must equal the index's and must not be a domain the node reserves (Squrell's, the org's, `local.vam.dev`, `*.local`, another marketplace's) or one the catalog already publishes under; the first read must be clean or nothing is added. 400 refused, 409 duplicate or catalog clash. |
+| `PUT /v1/marketplaces/{id}` | `{ enabled?, accessKey? }`, at least one. A key is tried before it is saved; an empty string removes it. |
 | `DELETE /v1/marketplaces/{id}` | Added ones only. |
 | `POST /v1/marketplaces/{id}/refresh` | Reads the index and the tags only (installs nothing). 200 `{ marketplace }`; a broken index answers 200 with `lastError` set on that marketplace only; a tag that now names another commit is refused (409, text says "moved"). |
 | `GET /v1/marketplaces/{id}/listings` | `{ listings: [{ id, displayName, description, ref, commit, requiresNode, connector, artifacts: [{ kind, path, urn }], installed: null \| { ref, commit }, updateAvailable, summary, error }] }`. `summary` is `{ artifacts: [capability summary per artifact], tools: [{ skill, name, sideEffect, approvalRequired, showCard?, askCard? }], egress: [{ host, methods, paths: [{ path, exact, anyPath }], anyPath, canWrite, writesByPrefix, bindings, text }], connector, requiresConnector }`; `egress` has one entry per host and `anyPath` is true when a `/` prefix is declared. `error` (a missing or moved tag, a failing package, an artifact outside the publisher domain, a node too old) means the listing cannot be installed as it stands. A disabled marketplace lists none. |

@@ -35,6 +35,7 @@ fn input<'a>(
     ReadInput {
         id,
         remote: Remote::File { url: r.url() },
+        login: Login::Nobody,
         confirmed_domain: domain,
         pins,
         node_version: "0.1.0",
@@ -524,7 +525,15 @@ fn a_broken_index_sets_that_marketplaces_error_and_keeps_its_last_good_listings(
     let mut community = TestRepo::new("marketplace-community", &COMMUNITY_TAGS);
     map(SQ_URL, &sq);
     map(COMMUNITY_URL, &community);
-    let added = add_blocking(&store, &c, COMMUNITY_URL, "market.community.example", "u1").unwrap();
+    let added = add_blocking(
+        &store,
+        &c,
+        COMMUNITY_URL,
+        "market.community.example",
+        "u1",
+        None,
+    )
+    .unwrap();
     assert_eq!(added.trust, store::Trust::Unverified);
     assert_eq!(added.name, "Community");
     assert!(!added.preconfigured && added.enabled && added.last_error.is_none());
@@ -560,7 +569,15 @@ fn a_changed_publisher_domain_is_refused_and_recorded() {
     let store = SqliteWorkflowStore::in_memory().unwrap();
     let mut r = TestRepo::new("marketplace-community", &COMMUNITY_TAGS);
     map(COMMUNITY_URL, &r);
-    let added = add_blocking(&store, &c, COMMUNITY_URL, "market.community.example", "u1").unwrap();
+    let added = add_blocking(
+        &store,
+        &c,
+        COMMUNITY_URL,
+        "market.community.example",
+        "u1",
+        None,
+    )
+    .unwrap();
     let idx = std::fs::read_to_string(r.work_dir().join("marketplace.json")).unwrap();
     r.write(&[(
         "marketplace.json",
@@ -648,7 +665,7 @@ fn adding_refuses_bad_urls_before_any_network() {
         "https://169.254.169.254/latest",
         "not a url",
     ] {
-        let err = add_blocking(&store, &c, url, "git.example.com", "u").unwrap_err();
+        let err = add_blocking(&store, &c, url, "git.example.com", "u", None).unwrap_err();
         assert!(
             matches!(err, OrchestratorError::InvalidContract(_)),
             "{url}: {err}"
@@ -658,7 +675,7 @@ fn adding_refuses_bad_urls_before_any_network() {
         !state.path().join("m").join(".home").exists(),
         "git never started"
     );
-    let err = add_blocking(&store, &c, "https://git.example.com/a/b", "", "u").unwrap_err();
+    let err = add_blocking(&store, &c, "https://git.example.com/a/b", "", "u", None).unwrap_err();
     assert!(
         err.to_string().contains("publisherDomain is required"),
         "{err}"
@@ -669,6 +686,7 @@ fn adding_refuses_bad_urls_before_any_network() {
         "https://git.example.com/a/b",
         "Not A Domain",
         "u",
+        None,
     )
     .unwrap_err();
     assert!(matches!(err, OrchestratorError::InvalidContract(_)));
@@ -690,7 +708,7 @@ fn an_added_marketplace_cannot_claim_a_reserved_domain() {
         "examples.local",
         "team.dev.local",
     ] {
-        let err = add_blocking(&store, &c, COMMUNITY_URL, domain, "u").unwrap_err();
+        let err = add_blocking(&store, &c, COMMUNITY_URL, domain, "u", None).unwrap_err();
         assert!(
             matches!(err, OrchestratorError::InvalidContract(_)),
             "{domain}: {err}"
@@ -726,7 +744,15 @@ fn adding_twice_or_adding_squrells_url_again_is_a_conflict() {
     let store = SqliteWorkflowStore::in_memory().unwrap();
     let r = TestRepo::new("marketplace-community", &COMMUNITY_TAGS);
     map(COMMUNITY_URL, &r);
-    add_blocking(&store, &c, COMMUNITY_URL, "market.community.example", "u").unwrap();
+    add_blocking(
+        &store,
+        &c,
+        COMMUNITY_URL,
+        "market.community.example",
+        "u",
+        None,
+    )
+    .unwrap();
     for (url, domain) in [
         (COMMUNITY_URL, "market.community.example"),
         (
@@ -747,7 +773,7 @@ fn adding_twice_or_adding_squrells_url_again_is_a_conflict() {
             "other.example.com",
         ),
     ] {
-        let err = add_blocking(&store, &c, url, domain, "u").unwrap_err();
+        let err = add_blocking(&store, &c, url, domain, "u", None).unwrap_err();
         assert!(
             matches!(err, OrchestratorError::Conflict(_)),
             "{url}: {err}"
@@ -760,6 +786,7 @@ fn adding_twice_or_adding_squrells_url_again_is_a_conflict() {
         "https://git.example.com/a/b",
         "market.community.example",
         "u",
+        None,
     )
     .unwrap_err();
     assert!(
@@ -784,7 +811,15 @@ fn adding_refuses_a_domain_the_declared_index_does_not_match_and_leaves_no_row_o
     let store = SqliteWorkflowStore::in_memory().unwrap();
     let r = TestRepo::new("marketplace-community", &COMMUNITY_TAGS);
     map(COMMUNITY_URL, &r);
-    let err = add_blocking(&store, &c, COMMUNITY_URL, "something.else.example", "u").unwrap_err();
+    let err = add_blocking(
+        &store,
+        &c,
+        COMMUNITY_URL,
+        "something.else.example",
+        "u",
+        None,
+    )
+    .unwrap_err();
     assert!(
         err.to_string().contains("market.community.example"),
         "{err}"
@@ -813,7 +848,15 @@ fn an_index_named_squrell_cannot_be_added() {
         &idx.replace("\"Community\"", "\"S.qurell\""),
     )]);
     map(COMMUNITY_URL, &r);
-    let err = add_blocking(&store, &c, COMMUNITY_URL, "market.community.example", "u").unwrap_err();
+    let err = add_blocking(
+        &store,
+        &c,
+        COMMUNITY_URL,
+        "market.community.example",
+        "u",
+        None,
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("imitates"), "{err}");
 }
 
@@ -824,18 +867,26 @@ fn removing_an_added_marketplace_drops_its_cache_and_the_preconfigured_one_stays
     let store = SqliteWorkflowStore::in_memory().unwrap();
     let r = TestRepo::new("marketplace-community", &COMMUNITY_TAGS);
     map(COMMUNITY_URL, &r);
-    let added = add_blocking(&store, &c, COMMUNITY_URL, "market.community.example", "u").unwrap();
+    let added = add_blocking(
+        &store,
+        &c,
+        COMMUNITY_URL,
+        "market.community.example",
+        "u",
+        None,
+    )
+    .unwrap();
     let cache = c.fetcher.cache_dir(&added.id).unwrap();
     assert!(cache.is_dir());
-    delete_blocking(&store, &c, &added.id).unwrap();
+    delete_blocking(&store, &c, &added.id, "u").unwrap();
     assert!(!cache.exists() && store.marketplace(&added.id).unwrap().is_none());
     assert!(store.marketplace_pins(&added.id).unwrap().is_empty());
     assert!(matches!(
-        delete_blocking(&store, &c, "squrell").unwrap_err(),
+        delete_blocking(&store, &c, "squrell", "u").unwrap_err(),
         OrchestratorError::Conflict(_)
     ));
     assert!(matches!(
-        delete_blocking(&store, &c, &added.id).unwrap_err(),
+        delete_blocking(&store, &c, &added.id, "u").unwrap_err(),
         OrchestratorError::NotFound(_)
     ));
 }

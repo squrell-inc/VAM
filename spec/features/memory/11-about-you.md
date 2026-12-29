@@ -4,7 +4,7 @@ code: ME
 lane: assistant
 phase: ME3
 title: About you
-status: verified
+status: shipped
 approved_by: Roshan, 2026-12-27 20:24Z, with the six owner's choices under "Beyond the design" as recommended
 depends_on: [ME1]
 design: design/memory-every-agent.md (approved by Roshan 2026-12-27; sections 2 to 7 and row ME3 of section 8)

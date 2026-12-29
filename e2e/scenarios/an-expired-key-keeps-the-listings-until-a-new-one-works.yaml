@@ -1,0 +1,36 @@
+id: an-expired-key-keeps-the-listings-until-a-new-one-works
+title: An expired key keeps the listings until a new one works
+description: >
+  GitHub stops taking the key of a private marketplace. A refresh shows the reason, the listings stay, an install is refused and changes nothing, and the agent that is already installed still chats. A new key clears the error, and the install works.
+tags: [connectors]
+needs: process
+nodeEnv: { VAMD_PRIVATE_MARKETPLACES: "on" }
+given:
+  - { piece: org-admin, as: admin }
+  - marketplace-private
+when:
+  - marketplace-add: { piece: marketplace-private, key: right, as: admin }
+  - marketplace-install: { marketplace: marketplace-private, listing: open-notes, as: admin }
+  - git-key: { piece: marketplace-private }
+  - marketplace-refresh: { marketplace: marketplace-private, as: admin }
+  - expect: { marketplaces: { marketplace: marketplace-private, as: admin, fields: { private: true, accessKeyAddedAt: { present: true }, lastError: "GitHub refused the access key. It may be wrong, expired, or not allowed to read this repo." } } }
+  - expect: { listings: { marketplace: marketplace-private, listing: kept-notes, as: admin, fields: { ref: kept-notes-v1.0.0, installed: null } } }
+  - marketplace-install: { marketplace: marketplace-private, listing: kept-notes, as: admin, refused: true, status: 400, contains: '"message":"could not read the marketplace: GitHub refused the access key. It may be wrong, expired, or not allowed to read this repo."' }
+  - marketplace-update: { marketplace: marketplace-private, listing: open-notes, as: admin, refused: true, status: 400, contains: '"message":"could not read the marketplace: GitHub refused the access key. It may be wrong, expired, or not allowed to read this repo."' }
+  - expect: { catalog: { kind: agent, urnPrefix: "urn:vam:agent:access.community.example/community/kept-helper", as: admin, count: 0 } }
+  - chat: { text: "e2e-step:hi Hello", agent: "urn:vam:agent:access.community.example/community/open-helper", as: admin }
+  - expect: { run: succeeded }
+  - marketplace-put: { marketplace: marketplace-private, key: right, as: admin }
+then:
+  - expect: { marketplaces: { marketplace: marketplace-private, as: admin, fields: { private: true, accessKeyAddedAt: { present: true } }, absent: [lastError] } }
+  - marketplace-install: { marketplace: marketplace-private, listing: kept-notes, as: admin }
+  - expect: { secret-absent: { secret: marketplace-private, node: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/marketplaces.rs
+  - vam:crates/vam-orchestrator/src/marketplace/mod.rs
+  - vam:crates/vam-orchestrator/src/marketplace/fetch.rs
+  - vam:crates/vam-orchestrator/src/marketplace/store.rs
+mock:
+  - when: { step: hi, stepStart: true }
+    reply: { text: Hello. }
+status: active

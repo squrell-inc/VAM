@@ -9,6 +9,7 @@
 //! - [`url`]: the URL rules and the address classifier (https only, public addresses only).
 //! - [`guard`]: the loopback CONNECT proxy that makes those rules hold at connect time.
 //! - [`fetch`]: the hardened `git` calls and the bare cache under `<state dir>/marketplaces/<id>`.
+//! - [`private`]: the access key of a private marketplace (PM1).
 //! - [`store`]: the `node_marketplaces` and `node_marketplace_tags` tables.
 //! - [`summary`]: the capability summary of a listing.
 //!
@@ -27,6 +28,7 @@ pub mod fetch;
 pub mod guard;
 pub mod import;
 pub mod installs;
+pub mod private;
 pub mod store;
 pub mod summary;
 #[cfg(test)]
@@ -44,7 +46,8 @@ use vam_spec::RegistryDomains;
 
 use crate::error::OrchestratorError;
 use crate::workflow::SqliteWorkflowStore;
-use fetch::{FetchError, Fetcher, Limits, Remote, HEAD_REF};
+use fetch::{FetchError, Fetcher, Limits, Remote, Source, HEAD_REF};
+use private::Login;
 use store::{ArtifactState, ListingState, MarketplaceRow, RefreshData, TagSeen};
 
 /// The id of the preconfigured Squrell marketplace.
@@ -258,6 +261,7 @@ impl MovedTag {
 pub struct ReadInput<'a> {
     pub id: &'a str,
     pub remote: Remote,
+    pub login: Login<'a>,
     /// The publisher domain an admin confirmed; the index must declare exactly this.
     pub confirmed_domain: &'a str,
     pub pins: &'a BTreeMap<String, String>,
@@ -278,8 +282,12 @@ pub struct ReadResult {
 pub fn read_marketplace(f: &Fetcher, input: &ReadInput<'_>) -> Result<ReadResult, ReadError> {
     let started = Instant::now();
     let id = input.id;
+    let from = Source {
+        remote: &input.remote,
+        login: input.login,
+    };
     f.precheck(&input.remote)?;
-    let refs = f.ls_remote_at(&input.remote, input.index_ref)?;
+    let refs = f.ls_remote_at(from, input.index_ref)?;
     // A cache that grew past its cap is dropped and rebuilt; installed commits are fetched again
     // from their pinned tags when needed.
     if let Ok(dir) = f.cache_dir(id) {
@@ -287,7 +295,7 @@ pub fn read_marketplace(f: &Fetcher, input: &ReadInput<'_>) -> Result<ReadResult
             f.wipe(id)?;
         }
     }
-    f.fetch_at(id, &input.remote, input.index_ref, &[])?;
+    f.fetch_at(id, from, input.index_ref, &[])?;
     let head = f
         .ref_commit(id, HEAD_REF)?
         .ok_or_else(|| FetchError::Invalid("the index branch was not fetched".into()))?;
@@ -369,7 +377,7 @@ pub fn read_marketplace(f: &Fetcher, input: &ReadInput<'_>) -> Result<ReadResult
     if !to_fetch.is_empty() {
         // The index was fetched above (from `HEAD` or the named branch); only the tags are needed
         // here, so a remote whose `HEAD` does not resolve cannot fail this read.
-        f.fetch_tags(id, &input.remote, &to_fetch)?;
+        f.fetch_tags(id, from, &to_fetch)?;
     }
 
     // Each tag is read from the cache at the commit it names, which must be the commit the remote
@@ -502,11 +510,15 @@ pub fn cached_tag_commit(
         .ok_or_else(|| CachedTagError::Unpinned(tag.to_string()))?;
     let u = url::check_url(&row.url).map_err(|e| CachedTagError::Other(e.to_string()))?;
     let remote = Remote::for_url(&u);
+    let from = Source {
+        remote: &remote,
+        login: Login::Saved { store, id: &row.id },
+    };
     let f = &cfg.fetcher;
     f.precheck(&remote)?;
     // Only the tags are asked for: whether the index branch (or `HEAD`) still exists does not decide
     // whether a pinned tag can be installed.
-    let tags = f.ls_remote_tags(&remote)?;
+    let tags = f.ls_remote_tags(from)?;
     match tags.get(tag) {
         None => return Err(CachedTagError::Gone(tag.to_string())),
         Some(now) if *now != pinned => {
@@ -519,7 +531,7 @@ pub fn cached_tag_commit(
         Some(_) => {}
     }
     if f.tag_commit(&row.id, tag)?.as_deref() != Some(pinned.as_str()) {
-        f.fetch_tags(&row.id, &remote, &[tag.to_string()])?;
+        f.fetch_tags(&row.id, from, &[tag.to_string()])?;
         if f.tag_commit(&row.id, tag)?.as_deref() != Some(pinned.as_str()) {
             return Err(CachedTagError::Gone(tag.to_string()));
         }
@@ -564,6 +576,21 @@ pub struct Refreshed {
     pub refused: Option<String>,
 }
 
+/// A private marketplace on a node whose setting is off: it stays listed, and nothing reads it.
+pub(crate) fn is_paused(cfg: &MarketplaceConfig, row: &MarketplaceRow) -> bool {
+    row.is_private() && !cfg.fetcher.private.allowed
+}
+
+pub(crate) fn refuse_paused(
+    cfg: &MarketplaceConfig,
+    row: &MarketplaceRow,
+) -> Result<(), OrchestratorError> {
+    if is_paused(cfg, row) {
+        return Err(OrchestratorError::Conflict(private::OFF.into()));
+    }
+    Ok(())
+}
+
 /// Reads one marketplace and records the result. A failed read (network, a broken index, a limit)
 /// is recorded on that marketplace as `lastError` and is not an `Err`; the listings of the last
 /// good read stay. Blocking: run it on a blocking thread.
@@ -581,6 +608,7 @@ pub fn refresh_blocking(
             row.name
         )));
     }
+    refuse_paused(cfg, &row)?;
     let t = now();
     let u = match url::check_url(&row.url) {
         Ok(u) => u,
@@ -612,6 +640,7 @@ pub fn refresh_blocking(
     let input = ReadInput {
         id,
         remote: Remote::for_url(&u),
+        login: Login::Saved { store, id },
         confirmed_domain: &row.publisher_domain,
         pins: &pins,
         node_version: &cfg.node_version,
@@ -672,16 +701,25 @@ fn reload(store: &SqliteWorkflowStore, id: &str) -> Result<MarketplaceRow, Orche
 static ADD_LOCK: Mutex<()> = Mutex::new(());
 
 /// Trusts a new marketplace: checks the URL and the confirmed publisher domain, reads it once and,
-/// only if that read is clean, records it as `unverified`. Blocking.
+/// only if that read is clean, records it as `unverified`. With `access_key` it is private: the key
+/// is read with, and saved locked in the same transaction. Blocking.
 pub fn add_blocking(
     store: &SqliteWorkflowStore,
     cfg: &MarketplaceConfig,
     raw_url: &str,
     raw_domain: &str,
     added_by: &str,
+    access_key: Option<&str>,
 ) -> Result<MarketplaceRow, OrchestratorError> {
     let invalid = |m: String| OrchestratorError::InvalidContract(m);
+    if access_key == Some("") {
+        return Err(private::about_the_key("must not be empty"));
+    }
     let u = url::check_url(raw_url).map_err(|e| invalid(e.to_string()))?;
+    let private = &cfg.fetcher.private;
+    let key = access_key
+        .map(|raw| private::check_new_key(private, &u.host, raw))
+        .transpose()?;
     let domain = raw_domain.trim();
     if domain.is_empty() {
         return Err(invalid(
@@ -724,6 +762,7 @@ pub fn add_blocking(
     let input = ReadInput {
         id: &id,
         remote: Remote::for_url(&u),
+        login: key.as_ref().map_or(Login::Nobody, Login::New),
         confirmed_domain: domain,
         pins: &pins,
         node_version: &cfg.node_version,
@@ -731,10 +770,7 @@ pub fn add_blocking(
     };
     let read = read_marketplace(&cfg.fetcher, &input).map_err(|e| {
         let _ = cfg.fetcher.wipe(&id);
-        invalid(format!(
-            "could not read the marketplace: {}",
-            read_error_text(&e)
-        ))
+        unreadable(&e)
     })?;
     if imitates_squrell(&read.data.name) {
         let _ = cfg.fetcher.wipe(&id);
@@ -743,12 +779,131 @@ pub fn add_blocking(
             read.data.name
         )));
     }
-    if let Err(e) = store.insert_marketplace(&id, &u.canonical, domain, added_by, now(), &read.data)
-    {
+    let saved = key
+        .as_ref()
+        .map(|k| private.lock_key(k))
+        .transpose()
+        .and_then(|key| {
+            store.insert_marketplace(
+                &id,
+                &u.canonical,
+                domain,
+                added_by,
+                now(),
+                &read.data,
+                key.as_ref(),
+            )
+        });
+    if let Err(e) = saved {
         let _ = cfg.fetcher.wipe(&id);
         return Err(e);
     }
+    if key.is_some() {
+        audit_key(
+            store,
+            added_by,
+            &id,
+            &u.canonical,
+            KeyChange::Put { replaced: false },
+        )?;
+    }
     reload(store, &id)
+}
+
+/// The answer to a new marketplace or a new key whose repository can't be read.
+fn unreadable(e: &ReadError) -> OrchestratorError {
+    match e {
+        ReadError::Fetch(FetchError::KeyRefused) => private::about_the_key(&e.to_string()),
+        e => OrchestratorError::InvalidContract(format!(
+            "could not read the marketplace: {}",
+            read_error_text(e)
+        )),
+    }
+}
+
+enum KeyChange {
+    Put { replaced: bool },
+    Deleted,
+}
+
+/// Records who saved or removed the access key of which marketplace. Never the key.
+fn audit_key(
+    store: &SqliteWorkflowStore,
+    by: &str,
+    id: &str,
+    url: &str,
+    change: KeyChange,
+) -> Result<(), OrchestratorError> {
+    let (event, facts) = match change {
+        KeyChange::Put { replaced } => (
+            "vam.v1.marketplace.key.put",
+            json!({ "id": id, "url": url, "replaced": replaced }),
+        ),
+        KeyChange::Deleted => (
+            "vam.v1.marketplace.key.deleted",
+            json!({ "id": id, "url": url }),
+        ),
+    };
+    store.record_identity_audit_event(by, event, facts.to_string().as_bytes())
+}
+
+/// `PUT /v1/marketplaces/{id}`: enables or disables a marketplace, and saves, replaces (`Some`) or
+/// removes (an empty text) its access key. A new key is tried first; if the repository can't be read
+/// with it, nothing changes. After a key change an enabled marketplace is read in full, and a problem
+/// of that read is its `lastError`: the change itself has worked. Blocking.
+pub fn put_blocking(
+    store: &SqliteWorkflowStore,
+    cfg: &MarketplaceConfig,
+    id: &str,
+    enabled: Option<bool>,
+    access_key: Option<&str>,
+    by: &str,
+) -> Result<MarketplaceRow, OrchestratorError> {
+    let row = reload(store, id)?;
+    let Some(raw) = access_key else {
+        if let Some(on) = enabled {
+            store.set_marketplace_enabled(id, on)?;
+        }
+        return reload(store, id);
+    };
+    if row.preconfigured {
+        return Err(OrchestratorError::Conflict(private::NOT_FOR_SQURELL.into()));
+    }
+    let change = if raw.is_empty() {
+        let had = store.change_marketplace_key(id, None, enabled, now(), by)?;
+        if !had {
+            return reload(store, id);
+        }
+        KeyChange::Deleted
+    } else {
+        let invalid = |e: url::UrlError| OrchestratorError::InvalidContract(e.to_string());
+        let u = url::check_url(&row.url).map_err(invalid)?;
+        let f = &cfg.fetcher;
+        let key = private::check_new_key(&f.private, &u.host, raw)?;
+        let remote = Remote::for_url(&u);
+        let from = Source {
+            remote: &remote,
+            login: Login::New(&key),
+        };
+        f.precheck(&remote)
+            .and_then(|()| f.ls_remote_tags(from))
+            .map_err(|e| unreadable(&e.into()))?;
+        let locked = f.private.lock_key(&key)?;
+        let replaced = store.change_marketplace_key(id, Some(&locked), enabled, now(), by)?;
+        KeyChange::Put { replaced }
+    };
+    audit_key(store, by, id, &row.url, change)?;
+    let row = reload(store, id)?;
+    if !row.enabled {
+        return Ok(row);
+    }
+    match refresh_blocking(store, cfg, id) {
+        Ok(done) => Ok(done.row),
+        Err(e) => {
+            tracing::warn!(marketplace = id, "read after a key change: {e}");
+            reload(store, id)
+        }
+    }
 }
 
 /// Removes an added marketplace (its pins and its cache). **It is refused while anything from it
@@ -759,6 +914,7 @@ pub fn delete_blocking(
     store: &SqliteWorkflowStore,
     cfg: &MarketplaceConfig,
     id: &str,
+    by: &str,
 ) -> Result<(), OrchestratorError> {
     let row = reload(store, id)?;
     if row.preconfigured {
@@ -780,6 +936,9 @@ pub fn delete_blocking(
             "could not remove the marketplace cache: {e}"
         );
     }
+    if row.is_private() {
+        audit_key(store, by, id, &row.url, KeyChange::Deleted)?;
+    }
     Ok(())
 }
 
@@ -791,6 +950,11 @@ pub fn is_due(row: &MarketplaceRow, now: i64, every: Duration) -> bool {
         && row
             .last_checked_at
             .is_none_or(|t| now.saturating_sub(t) >= every.as_secs() as i64)
+}
+
+/// What the timer reads: a marketplace that is due and isn't paused.
+fn is_read_now(cfg: &MarketplaceConfig, row: &MarketplaceRow, now: i64, every: Duration) -> bool {
+    is_due(row, now, every) && !is_paused(cfg, row)
 }
 
 /// False on a process-guest node: its scenarios drive every refresh themselves.
@@ -812,10 +976,12 @@ pub async fn refresh_due(store: Arc<SqliteWorkflowStore>) {
     let Ok(rows) = store.marketplaces() else {
         return;
     };
-    for row in rows.into_iter().filter(|r| is_due(r, now(), every)) {
-        let _guard = lock_marketplace(&row.id).await;
+    for row in rows
+        .into_iter()
+        .filter(|r| is_read_now(cfg, r, now(), every))
+    {
         let (s, id) = (store.clone(), row.id.clone());
-        match tokio::task::spawn_blocking(move || refresh_blocking(&s, cfg, &id)).await {
+        match locked_blocking(&row.id, move || refresh_blocking(&s, cfg, &id)).await {
             Ok(Ok(r)) => {
                 if let Some(e) = r.row.last_error {
                     tracing::warn!(marketplace = %row.id, "marketplace read failed: {e}");
@@ -825,6 +991,20 @@ pub async fn refresh_due(store: Arc<SqliteWorkflowStore>) {
             Err(e) => tracing::warn!(marketplace = %row.id, "marketplace read: {e}"),
         }
     }
+}
+
+/// Runs blocking work on one marketplace under its lock. The lock goes with the work, so a caller who
+/// hangs up doesn't free it while Git still runs.
+pub(crate) async fn locked_blocking<T: Send + 'static>(
+    id: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, tokio::task::JoinError> {
+    let guard = lock_marketplace(id).await;
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        work()
+    })
+    .await
 }
 
 /// Serialises everything that reads or changes one marketplace.
@@ -865,7 +1045,11 @@ pub fn marketplace_view(row: &MarketplaceRow) -> Value {
         "preconfigured": row.preconfigured,
         "enabled": row.enabled,
         "tagsSeen": row.tags_seen,
+        "private": row.is_private(),
     });
+    if let Some(t) = row.access_key_added_at {
+        v["accessKeyAddedAt"] = json!(t);
+    }
     if let Some(t) = row.last_checked_at {
         v["lastCheckedAt"] = json!(t);
     }

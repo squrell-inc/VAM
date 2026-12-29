@@ -6,8 +6,8 @@ use crate::asset::{At, UrlUse};
 use crate::css::{self, CssChunk};
 use crate::issue::{IssueKind, PageIssue};
 use crate::rules::{
-    html_element_attrs, is_svg_element, GLOBAL_ATTRS, REFUSED_ATTRS, REFUSED_ELEMENTS,
-    RESERVED_DATA_ATTRS, SVG_ANIMATION, SVG_ATTRS, SVG_URL_ATTRS, VOID_ELEMENTS,
+    html_element_attrs, is_svg_element, DRAWN_DATA_ATTRS, GLOBAL_ATTRS, REFUSED_ATTRS,
+    REFUSED_ELEMENTS, RESERVED_DATA_ATTRS, SVG_ANIMATION, SVG_ATTRS, SVG_URL_ATTRS, VOID_ELEMENTS,
 };
 use crate::sink::{self, Parsed};
 use crate::url::{browser_view, classify, dir_of, resolve, PathError, UrlKind};
@@ -24,7 +24,7 @@ pub(crate) fn clean_page(
     files: &dyn FileSource,
     opts: &CleanOptions,
 ) -> Result<CleanPage, Vec<PageIssue>> {
-    let limits = opts.limits.effective();
+    let limits = opts.effective_limits();
     let entry_path = match resolve("", entry) {
         Ok(p) => p,
         Err(_) => {
@@ -73,6 +73,7 @@ pub(crate) fn clean_page(
     let mut cx = Cx {
         files,
         limits,
+        drawn: opts.drawn,
         root: dir_of(&entry_path),
         issues: Vec::new(),
         warnings: Vec::new(),
@@ -971,6 +972,22 @@ impl<'w, 'a> Walker<'w, 'a> {
         has_href: bool,
         line: u32,
     ) -> Option<(String, String)> {
+        if DRAWN_DATA_ATTRS.contains(&name) {
+            if self.cx.drawn {
+                return Some((name.to_string(), value.to_string()));
+            }
+            self.issue(
+                IssueKind::ReservedAttribute,
+                line,
+                format!("`{name}` works only in an app made from Blocks"),
+                if name.starts_with("data-vam-ask") {
+                    "remove it, or make the page an app and use Ask(label, text)"
+                } else {
+                    "remove it, or make the page an app and use Dialog, Detail or Filter"
+                },
+            );
+            return None;
+        }
         if !RESERVED_DATA_ATTRS.contains(&name) {
             self.issue(
                 IssueKind::ReservedAttribute,

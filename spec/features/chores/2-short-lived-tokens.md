@@ -4,7 +4,7 @@ code: KT (KT2 uses KT-R200 to KT-R299)
 lane: feat/chores
 phase: KT2 (size M)
 title: Short-lived tokens
-status: verified
+status: shipped
 approved_by: the coordinator, under Roshan's instruction of 2026-12-26 19:16Z and 19:20Z, with the client secret in the header first and then once in the form, the pauses of 60 and 10 seconds, the simple rule for "another domain", KT-R224 in this phase, and `audience` left out
 approved_at: 2026-12-26T19:36:50Z
 owner_page: https://claude.ai/artifact/PaXQmmX4pvpkpNds3us6xZ

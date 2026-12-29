@@ -1,0 +1,86 @@
+# Golden app page for the scenarios of the menu (AL-R210 to R223), the look, the widgets and the movement of
+# AL2 in Squrell-App: seven screens, one without an icon, two with a count. The first button of "Tasks" acts at
+# once, because a scenario presses it.
+root = Page("Studio Nord", [menu], subtitle: "Week 50", updated: data.updated)
+menu = Nav([overview, projects, tasks, expenses, people, calendar, reports])
+
+# Numbers first: a widget shows only this screen.
+overview = Screen("Overview", [numbers, boxes, soon], icon: "home")
+numbers = Grid([
+  Stat("Active projects", data.active, delta: "+2", hint: "this month", trend: data.months, trendBy: "projects"),
+  Stat("Hours this week", number(data.hours), delta: "+6%", hint: "vs last week", trend: data.months, trendBy: "hours"),
+  Stat("Late tasks", data.late, delta: "+1", good: "down", tone: "danger", trend: data.months, trendBy: "late"),
+], cols: 3)
+boxes = Grid([harbour, bakery], cols: 2)
+harbour = Card([
+  Progress(62, label: "Done"),
+  KeyValue("Budget left", money(15200)),
+  Card([Text("The city wants to see the new lights before Friday.")], title: "Next step", icon: "flag"),
+], title: "Harbour site", subtitle: "Led by Asha Rao", icon: "map-pin")
+bakery = Card([
+  Progress(35, label: "Done", tone: "warning"),
+  KeyValue("Budget left", money(8400)),
+  Card([Text("Waiting for the photos of the shop.")], title: "Next step", icon: "image"),
+], title: "Elm Street Bakery", subtitle: "Led by Ben Okoye", icon: "store")
+soon = Banner("The harbour site and the bakery each need an approval.", title: "Two projects wait for you", tone: "warning")
+
+projects = Screen("Projects", [
+  List(data.projects, Card([
+    Row([Badge(item.state, tone: {"On track": "success", "At risk": "warning", Late: "danger", _: "muted"}), Text(item.client, tone: "muted")]),
+    Progress(item.done, label: "Done"),
+  ], title: item.name, subtitle: "Due {date(item.due)}", icon: item.icon), cols: 2),
+], icon: "briefcase")
+
+tasks = Screen("Tasks", [lists, quiet, add, notes], icon: "list-todo", count: data.open)
+lists = Tabs([
+  Tab("Open", [List(data.tasks, task, empty: "Nothing to do")], count: data.open),
+  Tab("Done", [Text("Send the invoice for the bakery"), Text("Book the photographer"), Text("Order new business cards")], count: 3),
+])
+task = Row([Avatar(item.who), Text(item.what), Badge(item.when, tone: {Today: "danger", _: "muted"})])
+add = Section("New task", [
+  Form("add_task", [Input("what", "What needs doing", required: true, placeholder: "Call the printer")], submit: "Add task"),
+])
+quiet = Row([
+  Button("Start the week", "start_week", icon: "send"),
+  Button("Export", "export", tone: "neutral", icon: "download"),
+  Button("Skip this week", "skip", quiet: true),
+  Button("Remove done tasks", "clear", tone: "danger", quiet: true, icon: "trash-2"),
+])
+notes = Section("Agreed on Monday", [
+  Text("Asha shows the harbour lights to the city on Thursday."),
+  Text("Ben visits the bakery with the photographer on Friday."),
+  Text("Iris sends the reports before noon."),
+])
+
+expenses = Screen("Expenses", [
+  Table(data.expenses, [
+    Col("What", item.what),
+    Col("Who", Avatar(item.who, label: item.who)),
+    Col("Day", date(item.day)),
+    Col("Amount", money(item.amount), align: "end"),
+    Col("State", Badge(item.state, tone: {Paid: "success", Waiting: "warning", Refused: "danger", _: "muted"})),
+  ], actions: [
+    Button("Approve", "approve", values: {id: item.id}, tone: "neutral"),
+    Button("Delete", "delete", values: {id: item.id}, tone: "danger", confirm: "Delete \"{item.what}\"?"),
+  ], limit: 60, search: true),
+], icon: "wallet", count: data.waiting)
+
+people = Screen("People", [
+  List(data.people, Card([
+    KeyValue("Hours this week", item.hours),
+    Link(item.mail, "mailto:{item.mail}"),
+  ], title: item.name, subtitle: item.role, icon: "user"), cols: 3),
+])
+
+calendar = Screen("Calendar", [
+  Section("This week", [List(data.dates, Row([Icon(item.icon, tone: "accent"), Text(item.what), Text(item.at, tone: "muted")]))]),
+  Section("Next week", [List(data.later, Row([Text(item.what)]), empty: "Nothing planned yet")]),
+], icon: "calendar")
+
+reports = Screen("Reports", [
+  Grid([
+    Section("Hours", [BarChart(data.months, "month", "hours")], span: 2),
+    Section("Time by client", [PieChart(data.clients, "client", "hours")]),
+  ], cols: 3),
+  Section("Money in and out", [LineChart(data.months, "month", ["in", "out"], names: ["In", "Out"], area: true)]),
+], icon: "chart-column")

@@ -4,7 +4,7 @@ code: TM (TM1 uses TM-R1 to TM-R99)
 lane: feat/assistant
 phase: TM1 (size M)
 title: Teams permissions, open slots and the "other people's words" pause
-status: verified
+status: shipped
 approved_by: the owner, with all recommended answers, the points under "Beyond the design" included
 approved_at: 2026-12-27
 owner_page: https://claude.ai/artifact/DCyBL7gSvjMUwf3qMvE6Z5

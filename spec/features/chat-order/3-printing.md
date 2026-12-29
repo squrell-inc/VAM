@@ -138,6 +138,9 @@ and CO2.
 | 2026-12-24 | AP-R1 (page-apps) | B | Roshan 2026-12-24 03:37Z | | `page.json` gains the optional `printCss`; the same row is in the page-apps spec. |
 | 2026-12-24 | CO-R205 | A | - | VAM 501 | The file name may hold only letters, digits, `.`, `_`, `-` and `/`, so the checked file and the linked file are always the same one. |
 | 2026-12-24 | CO-R201 | A | - | VAM 501 | Wording: the Blocks check allows buttons in a table only in the actions column, so the sentence about other columns had nothing to cover. |
+| 2026-12-27 | CO-R206 | B | Roshan, 2026-12-27 (AL1 spec, `spec/features/app-look/1-light-and-steady-base.md`) | AL1 | A page that is too big shows fewer rows in each table and list (AL-R110). |
+| 2026-12-27 | CO-R210 | B | Roshan, 2026-12-27 (AL1 spec, `spec/features/app-look/1-light-and-steady-base.md`) | AL1 | An app is drawn once when it is published (AL-R113), and a big page keeps its print style with fewer rows (AL-R114). |
+| 2026-12-27 | CO-R201, CO-R203 | B | Roshan, 2026-12-27 (AL2 spec, `spec/features/app-look/2-look-and-layout.md`) | AL2 | The menu is left out on paper too (AL-R223), and the look on the screen changes (AL-R200). |
 
 ## Questions to the owner (answered 2026-12-24: as recommended)
 

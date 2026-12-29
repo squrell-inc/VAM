@@ -916,6 +916,9 @@ paths:
 
         `?dataVersion=n`, owner only, draws an app with an older version of its data (see
         `GET /v1/pages/{id}/data`) and adds `data`. Nothing is started, stored or changed.
+
+        With `Accept-Encoding: gzip` a body of 1 KB or more comes packed (`Content-Encoding: gzip`,
+        `Vary: Accept-Encoding`). Without it the bytes are as before.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: version, in: query, required: false, schema: { type: integer, minimum: 1 } }
@@ -1281,7 +1284,8 @@ paths:
         is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) or a refusal over unusable data (`app_data_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time in a Space, up to 4 wait in order (each at most 15 s once it is next), and the next gets 429 `app_busy`.
         Only the owner of the Space may call, an org admin included (403 `owner_only`). Every error
         body is the VamError shape plus `errorCode`. The call row keeps the input's hash and size,
-        never the input. String input for a number, integer or boolean field is converted first.
+        never the input. String input for a number, integer or boolean field is converted first. With
+        `Accept-Encoding: gzip` a body of 1 KB or more comes packed (`Content-Encoding: gzip`).
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - name: Idempotency-Key
@@ -2758,6 +2762,10 @@ paths:
         `trust: squrell`) is there from the first boot. `lastError` is absent
         when the last read was clean. `gitAvailable` is false when the node has
         no `git` binary (marketplaces cannot be read until it is installed).
+        `privateAllowed` says whether this node takes private repos
+        (`VAMD_PRIVATE_MARKETPLACES=on`). A marketplace with `private: true` on a
+        node where it is false is paused: it stays listed with its listings, and
+        can't be refreshed, installed from or updated.
       responses:
         "200":
           description: Every trusted marketplace.
@@ -2787,6 +2795,13 @@ paths:
         `trust: unverified`. Idempotency-Key is required. 400: a refused URL or
         domain, an unreadable or broken index. 409: already trusted, or the
         domain has catalog rows.
+
+        With `accessKey` the marketplace is private: a repo on github.com, read
+        with that key. The key is stored locked and is never in an answer. A 400
+        that is about the key begins with `accessKey: ` (empty, not a
+        fine-grained key, a host other than github.com, refused by GitHub). 409
+        `Private marketplaces are off on this node.` when the node doesn't allow
+        them.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
       requestBody:
@@ -2811,7 +2826,7 @@ paths:
         "403":
           description: Caller lacks `users:admin`.
         "409":
-          description: Already trusted, or the domain already has artifacts in the catalog.
+          description: Already trusted, the domain already has artifacts in the catalog, or private marketplaces are off on this node.
           content:
             application/json:
               schema:
@@ -2819,11 +2834,19 @@ paths:
 
   /v1/marketplaces/{id}:
     put:
-      summary: Enable or disable a marketplace
+      summary: Enable or disable a marketplace, or change its access key
       description: |
         Org admin. A disabled marketplace is not read and shows no listings;
         anything already installed from it stays. The preconfigured marketplace
         can be disabled too. Idempotency-Key is required.
+
+        `accessKey` saves or replaces the key of a private repo; an empty string
+        removes it, also while the node doesn't allow private marketplaces. A new
+        key is tried first: if the repo can't be read with it, the answer is 400
+        and nothing changes. After a key change an enabled marketplace is read in
+        full before the answer, which can take minutes; a problem of that read is
+        in `lastError`, not in the status. At least one of the two fields must be
+        there.
       parameters:
         - name: id
           in: path
@@ -2836,12 +2859,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              required: [enabled]
-              additionalProperties: false
-              properties:
-                enabled:
-                  type: boolean
+              $ref: "#/components/schemas/PutMarketplaceRequest"
       responses:
         "200":
           description: The marketplace as listed.
@@ -2849,10 +2867,22 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/MarketplaceResponse"
+        "400":
+          description: Neither field, a key that isn't usable, or a repo that can't be read with it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
         "403":
           description: Caller lacks `users:admin`.
         "404":
           description: No such marketplace.
+        "409":
+          description: A key for the preconfigured Squrell marketplace, or private marketplaces are off on this node.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
     delete:
       summary: Remove an added marketplace
       description: |
@@ -2909,7 +2939,7 @@ paths:
         "404":
           description: No such marketplace.
         "409":
-          description: A moved tag, a changed publisher domain, or a disabled marketplace.
+          description: A moved tag, a changed publisher domain, a disabled marketplace, or a private marketplace while this node doesn't allow them.
           content:
             application/json:
               schema:
@@ -3002,7 +3032,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/InstallListingResponse"
         "400":
-          description: The listing is refused (connector, reserved domain, failing package, a ref outside the listing).
+          description: The listing is refused (connector, reserved domain, failing package, a ref outside the listing), or the marketplace could not be read, for example because GitHub refused its access key.
           content:
             application/json:
               schema:
@@ -3012,7 +3042,7 @@ paths:
         "404":
           description: No such marketplace or listing.
         "409":
-          description: A moved or missing tag, a different installed tag, a disabled marketplace, or org content under the same URN.
+          description: A moved or missing tag, a different installed tag, a disabled marketplace, org content under the same URN, or a private marketplace while this node doesn't allow them.
           content:
             application/json:
               schema:
@@ -3064,7 +3094,7 @@ paths:
         "404":
           description: No such marketplace or listing.
         "409":
-          description: A moved or missing tag, or the listing is not installed.
+          description: A moved or missing tag, the listing is not installed, or a private marketplace while this node doesn't allow them.
           content:
             application/json:
               schema:
@@ -12010,6 +12040,9 @@ components:
             $ref: "#/components/schemas/Marketplace"
         gitAvailable:
           type: boolean
+        privateAllowed:
+          type: boolean
+          description: Whether this node takes private repos. Absent on a node older than private marketplaces.
     MarketplaceResponse:
       type: object
       required: [marketplace]
@@ -12027,6 +12060,23 @@ components:
         publisherDomain:
           type: string
           description: The domain the admin confirms the index declares.
+        accessKey:
+          type: string
+          nullable: true
+          writeOnly: true
+          description: A fine-grained GitHub key (`github_pat_…`) with read access to the repo. Left out for a public repo.
+    PutMarketplaceRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        enabled:
+          type: boolean
+        accessKey:
+          type: string
+          nullable: true
+          writeOnly: true
+          description: A new access key; an empty string removes the saved one. Left out, the key stays.
     Marketplace:
       type: object
       required: [id, name, url, publisherDomain, trust, preconfigured, enabled, tagsSeen]
@@ -12049,6 +12099,12 @@ components:
         lastCheckedAt:
           type: integer
           description: Unix seconds; absent until the first read.
+        private:
+          type: boolean
+          description: Whether an access key is saved. Absent on a node older than private marketplaces.
+        accessKeyAddedAt:
+          type: integer
+          description: Unix seconds. When the present access key was saved; absent when `private` is false.
         lastError:
           type: string
           description: Why the last read failed; absent when it was clean.
@@ -12879,10 +12935,19 @@ components:
           type: string
           default: EUR
           description: Three capital letters.
+        look:
+          type: string
+          enum: [clean, paper, soft, slate, bold]
+          description: The look of the company's apps. Without one, apps have the saved colours.
+        motion:
+          type: string
+          enum: [normal, calm, none]
+          default: normal
+          description: How much apps move.
 
     NodeTheme:
       type: object
-      required: [tokens, locked, locale, currency, fonts, bundledFonts]
+      required: [tokens, locked, locale, currency, motion, fonts, bundledFonts]
       properties:
         tokens:
           $ref: "#/components/schemas/ThemeTokens"
@@ -12893,6 +12958,13 @@ components:
           items: { type: string, enum: [logo, brand] }
         locale: { type: string }
         currency: { type: string }
+        look:
+          type: string
+          enum: [clean, paper, soft, slate, bold]
+          description: Absent when no look is saved.
+        motion:
+          type: string
+          enum: [normal, calm, none]
         fonts:
           type: array
           items:
