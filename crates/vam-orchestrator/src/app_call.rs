@@ -40,7 +40,7 @@ use crate::app_manifest::{self, AppManifest};
 use crate::app_queue::{queues, Busy, Turn};
 use crate::data_sets::pressing::{unreadable_word, PressBlock, DELETING};
 use crate::data_sets::reading;
-use crate::driver::{self, AppHandlerCallError};
+use crate::driver::AppHandlerCallError;
 use crate::error::OrchestratorError;
 use crate::manager::SessionManager;
 use crate::page_calls::{
@@ -51,6 +51,20 @@ use crate::pages::PageRow;
 use crate::session::{AppSessionError, LiveSession, ObservedState};
 use crate::small_app;
 use crate::workflow::SqliteWorkflowStore;
+
+mod core_press;
+pub(crate) use core_press::MAY_BE_SAVED;
+#[cfg(test)]
+pub(crate) mod test_layout;
+
+/// The node's files. A test of a press puts its own node here, for its thread alone.
+pub(crate) fn node_layout() -> vam_storage::Drive9Layout {
+    #[cfg(test)]
+    if let Some(layout) = test_layout::get() {
+        return layout;
+    }
+    crate::manager::drive9_layout()
+}
 
 /// The node's cap of live sessions an app session counts in (AP-R22).
 pub use crate::golden_queue::SESSION_CAP;
@@ -153,11 +167,14 @@ pub async fn handle(job: CallJob) -> Reply {
                     // (PL-R3), and only here, never on the replay path (PL-R4).
                     Ok(reply) => crate::app_call_page::attach_page(&job, reply).await,
                     Err(_) => {
-                        let reply = Reply::error(
-                            500,
-                            "Internal",
-                            "internal_error",
-                            "the call stopped unexpectedly",
+                        let reply = unknown_end(
+                            &job.page,
+                            Reply::error(
+                                500,
+                                "Internal",
+                                "internal_error",
+                                "the call stopped unexpectedly",
+                            ),
                         );
                         end(
                             &job.store,
@@ -186,6 +203,16 @@ pub async fn handle(job: CallJob) -> Reply {
         "the call could not be started, try again",
     )
     .retry_after(RETRY_AFTER_SECS)
+}
+
+/// `reply` for a press whose end is not known. One of an app made of files says that its change
+/// may be saved.
+fn unknown_end(page: &PageRow, reply: Reply) -> Reply {
+    if vam_spec::small_app::is_small_app(&page.path) {
+        core_press::may_be_saved(reply, false)
+    } else {
+        reply
+    }
 }
 
 pub(crate) fn storage_unavailable() -> Reply {
@@ -260,15 +287,8 @@ async fn replay(job: &CallJob, row: CallRow) -> Option<Reply> {
     let mut row = row;
     while row.status == status::RUNNING {
         if Instant::now() >= deadline {
-            return Some(
-                Reply::error(
-                    503,
-                    "Unavailable",
-                    "machine_unavailable",
-                    "the first call with this key is still running",
-                )
-                .retry_after(RETRY_AFTER_SECS),
-            );
+            let reply = machine_unavailable("the first call with this key is still running");
+            return Some(unknown_end(&job.page, reply));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
         row = match job.store.app_call(&row.call_id) {
@@ -305,7 +325,7 @@ async fn run_new(job: &CallJob, call_id: &str) -> Reply {
         Ok(ctx) => ctx,
         Err(reply) => return refuse(store, call_id, reply),
     };
-    admit(job, &ctx).await
+    admit(job, ctx).await
 }
 
 // ---- the gate -------------------------------------------------------------------------------
@@ -346,14 +366,7 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
     let agent = runnable_agent_of(&job.store, page, &space)?;
 
     let manifest = pinned_manifest(&job.store, page).await?;
-    if !manifest.actions.iter().any(|a| a == &job.action) {
-        return Err(Reply::error(
-            404,
-            "NotFound",
-            "action_not_found",
-            format!("the app has no action `{}`", job.action),
-        ));
-    }
+    action_in(&manifest, &job.action)?;
     // Caps and rate before the input check (AP-R15, AP-R16): the cap costs the caller no token.
     let (_, input_bytes) = input_hash(&job.action, &job.input);
     check_input_cap(input_bytes)?;
@@ -363,18 +376,7 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
         &page.page_id,
         std::time::Instant::now(),
     )?;
-    let defs = manifest
-        .value
-        .pointer(&format!(
-            "/actions/{}/input",
-            app_manifest::pointer_segment(&job.action)
-        ))
-        .cloned();
-    let raw = job.input.as_object().cloned().unwrap_or_default();
-    let input = check_input(defs.as_ref(), &raw).map_err(|e| {
-        Reply::error(400, "InvalidArgument", "input_invalid", e.message)
-            .with("field", Value::String(e.field))
-    })?;
+    let input = input_for(&manifest, &job.action, &job.input)?;
     let by = pressed_by_person(&job.store, &owner);
     Ok(CallContext {
         call_id: call_id.to_string(),
@@ -387,6 +389,39 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
         input,
         by,
         started: Instant::now(),
+    })
+}
+
+/// 404 `action_not_found` for a button the app does not have (AP-R14).
+fn action_in(manifest: &AppManifest, action: &str) -> Result<(), Reply> {
+    if manifest.actions.iter().any(|a| a == action) {
+        return Ok(());
+    }
+    Err(Reply::error(
+        404,
+        "NotFound",
+        "action_not_found",
+        format!("the app has no action `{action}`"),
+    ))
+}
+
+/// The values the app gets for `action`, or 400 `input_invalid` (AP-R11).
+fn input_for(
+    manifest: &AppManifest,
+    action: &str,
+    sent: &Value,
+) -> Result<Map<String, Value>, Reply> {
+    let defs = manifest
+        .value
+        .pointer(&format!(
+            "/actions/{}/input",
+            app_manifest::pointer_segment(action)
+        ))
+        .cloned();
+    let raw = sent.as_object().cloned().unwrap_or_default();
+    check_input(defs.as_ref(), &raw).map_err(|e| {
+        Reply::error(400, "InvalidArgument", "input_invalid", e.message)
+            .with("field", Value::String(e.field))
     })
 }
 
@@ -533,13 +568,9 @@ pub(crate) async fn pinned_manifest(
         }
         Err(_) => return Err(storage_unavailable()),
     };
-    let page = page.clone();
+    let (page, layout) = (page.clone(), node_layout());
     tokio::task::spawn_blocking(move || {
-        read_pinned_manifest(
-            &crate::manager::drive9_layout(),
-            &page,
-            &version.manifest_hash,
-        )
+        read_pinned_manifest(&layout, &page, &version.manifest_hash)
     })
     .await
     .map_err(|_| storage_unavailable())?
@@ -588,7 +619,7 @@ pub struct Target {
     pub cold_start: bool,
 }
 
-async fn admit(job: &CallJob, ctx: &CallContext) -> Reply {
+async fn admit(job: &CallJob, mut ctx: CallContext) -> Reply {
     let _turn: Turn = match queues().call_turn(&ctx.space_id).await {
         Ok(turn) => turn,
         Err(busy) => {
@@ -598,14 +629,20 @@ async fn admit(job: &CallJob, ctx: &CallContext) -> Reply {
     };
     // The app may have been deleted while this call waited (DS-R320).
     match job.store.get_page_any_owner(&ctx.page.page_id) {
-        Ok(Some(_)) => {}
+        // An app made of files may have been published while this call waited (FA-R46).
+        Ok(Some(now)) => {
+            if let Err(reply) = core_press::published_since(job, &mut ctx, now).await {
+                return refuse(&job.store, &ctx.call_id, reply);
+            }
+        }
         Ok(None) => {
             let gone = crate::page_data::page_not_found();
             return refuse(&job.store, &ctx.call_id, gone);
         }
         Err(_) => return refuse(&job.store, &ctx.call_id, storage_unavailable()),
     }
-    let layout = crate::manager::drive9_layout();
+    let ctx = &ctx;
+    let layout = node_layout();
     if let Err(reply) = data_before_a_start(&job.store, &layout, ctx).await {
         return refuse(&job.store, &ctx.call_id, reply);
     }
@@ -828,7 +865,7 @@ pub async fn ensure_session(job: &CallJob, ctx: &CallContext) -> Result<Target, 
 /// of an outside action (OA-R19). No handler is called here.
 pub(crate) async fn ensure_session_for(need: &SessionNeed<'_>) -> Result<Target, Reply> {
     let store = need.store;
-    let layout = crate::manager::drive9_layout();
+    let layout = node_layout();
     let live = settled_live_session(store, &layout, need.space_id, RUN_LET_GO).await?;
     if let Some(live) = live {
         if live.origin == "app" {
@@ -1109,13 +1146,24 @@ pub(crate) async fn forward(
     ctx: &CallContext,
     target: &Target,
 ) -> Reply {
-    let mut req = handler_request(ctx, &guest_workspace_root(&target.session_id));
-    if vam_spec::small_app::is_small_app(&ctx.page.path) {
-        req.has_data = match has_data(store, &crate::manager::drive9_layout(), ctx) {
-            Ok(has_data) => has_data,
-            Err(reply) => return refuse(store, &ctx.call_id, reply),
-        };
-    }
+    let small = vam_spec::small_app::is_small_app(&ctx.page.path);
+    // An app made of files has no program of its own: its core is asked (FA-R40).
+    let (req, wait) = if small {
+        match core_press::request(store, ctx, target).await {
+            Ok(sent) => sent,
+            // The press was not sent.
+            Err(reply) if reply.error_code() == Some("app_data_unavailable") => {
+                return refuse(store, &ctx.call_id, reply)
+            }
+            Err(reply) => {
+                return finish_capacity(store, ctx, None, target.cold_start, reply);
+            }
+        }
+    } else {
+        let req = handler_request(ctx, &guest_workspace_root(&target.session_id));
+        let wait = Duration::from_secs(ctx.manifest.timeout_secs) + GUEST_GRACE;
+        (req, wait)
+    };
     // The guest checkpoints the data folders after the handler, before it answers (DF-R7,
     // DF-R30). vamd allows that one checkpoint now, and forgets the previous call's outcome, so
     // the outcome read after the answer is this call's (DF-R10, DF-R13).
@@ -1138,17 +1186,7 @@ pub(crate) async fn forward(
             return finish_capacity(store, ctx, None, false, storage_unavailable());
         }
     }
-    let vsock = vam_core::jail::vsock_uds_path(&target.vm_id);
-    let wait = Duration::from_secs(ctx.manifest.timeout_secs) + GUEST_GRACE;
-    // A dial that fails sent nothing, so it may be tried again while the guest settles.
-    let mut answer = driver::run_app_handler_on_guest(&vsock, &req, wait).await;
-    for _ in 0..10 {
-        if !matches!(answer, Err(AppHandlerCallError::Dial(_))) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        answer = driver::run_app_handler_on_guest(&vsock, &req, wait).await;
-    }
+    let answer = small_app::dial(&target.vm_id, &req, wait).await;
     // Nothing ran on a machine that has lost the app's data: no save is wanted, and an agent's
     // press never reached the app.
     let no_data = matches!(
@@ -1170,7 +1208,9 @@ pub(crate) async fn forward(
         note_a_press_nobody_saved(store, ctx, target);
     }
     let verdict = match answer {
+        Ok(resp) if small => core_press::answer(ctx, target.cold_start, by_agent(ctx), &resp),
         Ok(resp) => interpret(ctx, target.cold_start, &resp),
+        Err(e) if small => core_press::no_answer(e, by_agent(ctx)),
         Err(e) => error_verdict(e),
     };
     let mut reply = verdict.reply;
@@ -1313,7 +1353,7 @@ fn write_failed_event_without_a_run(
 
 /// The pressed app's data set, as its session holds it or else from the register.
 fn pressed_set(store: &SqliteWorkflowStore, ctx: &CallContext, target: &Target) -> Option<HeldSet> {
-    let layout = crate::manager::drive9_layout();
+    let layout = node_layout();
     let held = match read_session_data(&layout, &target.session_id) {
         Ok(SessionData::Held(held)) => held.get(&ctx.page.page_id).cloned(),
         _ => None,
@@ -1456,20 +1496,37 @@ fn interpret(ctx: &CallContext, cold_start: bool, resp: &RunAppHandlerResponse) 
                 .with("appMessage", Value::String(message)),
             None,
         ),
-        HandlerAnswer::Worked { result, state } => {
-            let duration_ms = ctx.started.elapsed().as_millis() as u64;
-            let mut body = json!({
-                "callId": ctx.call_id,
-                "status": status::OK,
-                "result": result,
-                "coldStart": cold_start,
-                "durationMs": duration_ms,
-            });
-            if let (Some(s), Some(map)) = (&state, body.as_object_mut()) {
-                map.insert("state".to_string(), s.clone());
-            }
-            verdict(status::OK, Reply::ok(body), Some(CallOk { result, state }))
-        }
+        HandlerAnswer::Worked { result, state } => worked(ctx, cold_start, resp, result, state),
+    }
+}
+
+/// The verdict of a handler that said `ok: true`.
+fn worked(
+    ctx: &CallContext,
+    cold_start: bool,
+    resp: &RunAppHandlerResponse,
+    result: Value,
+    state: Option<Value>,
+) -> Verdict {
+    let tail = tail_text(&resp.stderr_tail, STDERR_TAIL_BYTES);
+    let duration_ms = ctx.started.elapsed().as_millis() as u64;
+    let mut body = json!({
+        "callId": ctx.call_id,
+        "status": status::OK,
+        "result": result,
+        "coldStart": cold_start,
+        "durationMs": duration_ms,
+    });
+    if let (Some(s), Some(map)) = (&state, body.as_object_mut()) {
+        map.insert("state".to_string(), s.clone());
+    }
+    Verdict {
+        status: status::OK,
+        reply: Reply::ok(body),
+        ok: Some(CallOk { result, state }),
+        exit_code: Some(i64::from(resp.exit_code)),
+        stderr_tail: Some(tail).filter(|t| !t.is_empty()),
+        release_key: false,
     }
 }
 
@@ -2303,7 +2360,7 @@ mod tests {
             as_admin: false,
         };
         let turn = queues().call_turn(&call.space_id).await.unwrap();
-        let (reply, ()) = tokio::join!(admit(&job, &call), async {
+        let (reply, ()) = tokio::join!(admit(&job, call), async {
             tokio::task::yield_now().await;
             crate::page_data::Changer::new(&node.store, node.wm.layout())
                 .delete(&page, crate::data_sets::removals::RemovalKind::App, &asker)

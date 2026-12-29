@@ -16,8 +16,9 @@ use std::future::Future;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use vam_spec::small_app::is_small_app;
 
-use crate::app_call::CallJob;
+use crate::app_call::{node_layout, CallJob};
 use crate::error::OrchestratorError;
 use crate::page_calls::{status, Reply};
 use crate::page_publish::{self, AppData, StoredVersion};
@@ -44,12 +45,15 @@ pub(crate) fn open_data(
     let live = store.live_session_on_workspace(&page.space_id)?.is_some();
     // The call state is read only while a session is live: a page open then costs one query.
     let call_state = if live {
-        store.newest_call_state(&page.page_id)?
+        // For an app made of files only a press of the current version counts: an older one
+        // has the data of older questions (FA-R47).
+        let version = is_small_app(&page.path).then_some(page.current_version);
+        store.newest_call_state(&page.page_id, version)?
     } else {
         None
     };
     if call_state.is_none() {
-        let layout = crate::manager::drive9_layout();
+        let layout = node_layout();
         if let Ok(newest) = page_publish::data_set_snapshot(store, &layout, page)? {
             let kept = || serde_json::from_str(page.snapshot_manifest.as_deref()?).ok();
             // A bad file or a history that can't be read leaves the last good picture.
@@ -134,7 +138,18 @@ pub async fn attach_page(job: &CallJob, reply: Reply) -> Reply {
         return reply;
     }
     let page_id = job.page.page_id.clone();
-    let version = job.page.current_version;
+    // A press that waited while the app was published ran a newer version (FA-R46), which its
+    // row names.
+    let version = match reply.body.get("callId").and_then(Value::as_str) {
+        Some(call_id) if is_small_app(&job.page.path) => job
+            .store
+            .app_call(call_id)
+            .ok()
+            .flatten()
+            .and_then(|row| row.version),
+        _ => None,
+    };
+    let version = version.unwrap_or(job.page.current_version);
     let store = job.store.clone();
     let state = reply.body.get("state").cloned();
     let draw = async move {
@@ -154,7 +169,7 @@ pub async fn attach_page(job: &CallJob, reply: Reply) -> Reply {
             Err(e) => return Ok(Err(format!("page data not readable: {e}"))),
         };
         page_publish::read_app_rendered_guarded(
-            crate::manager::drive9_layout(),
+            node_layout(),
             page.space_id.clone(),
             row.manifest_hash,
             page.path.clone(),
