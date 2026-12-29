@@ -92,8 +92,8 @@ Status: met
 ### Request and answer
 
 **FA-R6** WHEN the core starts THE SYSTEM SHALL read one JSON request of at most 2 MiB from its input, print one JSON answer and end. The request holds the kind, the files, the absolute path of the data folder (not for a check), the action with its values (for a press) and the time limit. The answer has the shape that an app's program gives today (AP-R31), and one more part: `ok`, `result.message`, `state` (the data, by question) or `error` with `code` and `message`. The new part, `core`, may hold `more` (questions with more rows), `faults`, `needs` (FA-R12) and `columns` (FA-R7). `app_output` drops parts it doesn't know today, so FA1 makes it hand `core` on; answers without it read as before. An answer with `needs` or `faults` and no saved press is an `error` with the code `needs_prepare` or `app_faults`. A request it can't read ends with code 2 and a fixed line. It logs no value, file or row.
-Proves: Unproven (tests of the program: vam-app each kind, a broken request, no environment; unit test: vam-spec `app_output` keeps `core` of each kind of answer, and an old answer reads as before)
-Status: pending
+Proves: unit tests: vam-spec `app_output::tests::` `core_is_kept_for_each_kind_of_answer`, `an_old_answer_reads_as_before_also_one_with_a_core_of_its_own`; tests of the program: vam-app `tests/program.rs` (no environment) `a_look_answers_with_no_environment_and_changes_nothing`, `a_check_answers_the_columns_or_the_faults_and_opens_no_file`, `a_press_and_a_prepare_answer_with_the_data`, `a_request_that_can_not_be_read_ends_with_code_2_and_a_fixed_line`, `no_stream_holds_what_the_answer_is_not_about`; `tests/end.rs` `a_panic_ends_with_code_2_a_fixed_line_and_no_answer`
+Status: met
 
 **FA-R7** WHEN a check comes THE SYSTEM SHALL build the tables in memory, prepare every question and action, run the questions with no rows, then add `sample.sql`, if there is one, and run them again, and open no file. Column names (FA-R9) are checked here too, without any row. It answers all faults, or the columns of each question with the declared type if SQLite knows it, so a publish can check the page before there are rows.
 Proves: unit tests: vam-app `tests/check.rs`: `a_check_with_no_rows_gives_each_column_with_its_declared_type`, `a_check_finds_a_bad_column_name_without_any_row`, `every_part_of_an_app_is_checked_and_all_faults_are_listed`, `a_check_runs_the_questions_again_with_the_sample_rows`, `a_sample_row_that_breaks_a_rule_is_named_with_its_line`, `an_action_whose_trigger_is_wrong_points_at_the_trigger`, `a_check_touches_no_file`
@@ -134,8 +134,8 @@ Proves: unit tests: vam-app `tests/press.rs` `a_statement_that_fails_undoes_the_
 Status: met
 
 **FA-R15** WHEN the action is saved THE SYSTEM SHALL run the questions after it, and a question that fails SHALL NOT undo the press: the answer has `ok` and the message, but no `state`, and the fault names the question. Otherwise an app with too much data could not delete any.
-Proves: Unproven (unit test: vam-app a question that fails, runs out of time or gives too much after a press; the row is there)
-Status: pending
+Proves: unit tests: vam-app `tests/press.rs` `a_question_that_fails_after_a_press_does_not_undo_it`; `tests/limits.rs` `a_question_that_runs_out_of_time_after_a_press_does_not_undo_it`, `a_press_whose_data_is_too_much_stays_saved`; `press::tests::data_that_can_not_be_locked_is_named_on_the_first_question`; `tests/program.rs` `a_question_that_needs_too_much_memory_after_a_press_does_not_undo_it`; `tests/watchdog.rs` `a_question_that_the_watchdog_ends_after_a_press_is_named_and_the_row_is_there`
+Status: met
 
 ### Limits
 
@@ -152,12 +152,12 @@ Status: pending
 
 A full disk, an `app.db` over its limit, too much memory and a value over 1 MB have no code of their own. In an action, and while the tables are made, the answer is `refused`; in a question it is `app_faults` with the question. Both carry SQLite's words.
 
-Proves: Unproven (unit test: vam-app both sides of each limit, an endless question, a sort over 64 MiB)
-Status: pending
+Proves: unit tests: vam-app `tests/limits.rs`: `a_question_gives_200_rows_and_says_when_there_are_more`, `a_check_reads_no_more_rows_than_a_look_would`, `an_answer_holds_256_kb_of_the_json_that_is_printed`, `all_questions_count_together_and_the_largest_is_named`, `the_columns_of_a_check_count_too`, `each_kind_of_request_has_its_time_or_less_if_it_says_so`, `a_question_without_end_is_stopped`, `a_value_holds_1_mb`, `app_db_grows_to_255_mib_and_not_a_page_further`, `an_app_db_that_is_over_its_limit_can_be_read_and_emptied_but_does_not_grow`, `another_writer_is_waited_for_a_second`, `the_wait_to_leave_wal_mode_ends_with_the_time`; `tests/press.rs` `a_press_waits_for_no_writer_longer_than_it_may`; `open::tests::a_connection_keeps_the_limits_of_memory_and_of_a_value`; `tests/program.rs` `too_much_memory_refuses_an_action_and_is_a_fault_of_a_question` and `a_question_that_needs_too_much_memory_after_a_press_does_not_undo_it` (a sort under and over 64 MiB)
+Status: met
 
 **FA-R17** WHEN the time is over THE SYSTEM SHALL answer `too_slow` even if SQLite does not come back, with a watchdog as in `vam-ask`. The watchdog and the commit share one lock: before the commit it ends the program and nothing is kept, and after the commit has begun it waits for it and answers as FA-R15. So it never says "nothing was changed" about a saved press. Tested 400 times.
-Proves: Unproven (tests of the program: vam-app a slow `like`, 400 presses that end around the commit, the next look after a cut-off press)
-Status: pending
+Proves: tests of the program: vam-app `tests/watchdog.rs`: `a_slow_like_is_ended_by_the_watchdog`, `four_hundred_presses_that_end_around_the_commit_say_what_the_file_holds`, `the_next_look_after_a_cut_off_press_asks_for_a_repair`, `a_commit_that_has_begun_is_waited_for_and_the_press_is_told_as_saved`, `a_commit_that_fails_after_the_time_saves_nothing_and_says_so`, `a_prepare_that_is_cut_off_at_its_commit_leaves_all_tables`; `run::tests::` `the_commit_holds_the_lock_until_the_press_is_saved`, `the_watchdog_says_what_is_saved_and_takes_the_one_answer`
+Status: met
 
 ### Build
 
