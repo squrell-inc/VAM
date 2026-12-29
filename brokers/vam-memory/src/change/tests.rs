@@ -6,6 +6,7 @@ use crate::clock::Clock;
 use crate::ingest::{ingest, IngestCall};
 use crate::list::{list, ALL_AGENTS};
 use crate::remember::remember;
+use crate::store::removal_tests::files_with;
 use crate::store::tests_support::{gone_why, store};
 use crate::testkit::{call, person};
 
@@ -43,12 +44,37 @@ fn host(user: &str) -> Caller {
     c
 }
 
-fn run_as(s: &Store, rules: &Rules, who: &Caller, args: Value) -> Result<Value, ToolError> {
+fn run_keyed(
+    s: &Store,
+    rules: &Rules,
+    who: &Caller,
+    args: Value,
+    key: &str,
+) -> Result<Value, ToolError> {
     let call = ChangeCall {
         caller: who,
         args: &args,
+        idempotency_key: key,
     };
     change(s, rules, &call)
+}
+
+fn run_as(s: &Store, rules: &Rules, who: &Caller, args: Value) -> Result<Value, ToolError> {
+    run_keyed(s, rules, who, args, "")
+}
+
+/// Ana's change with a key.
+fn keyed(s: &Store, args: &Value, key: &str) -> Result<Value, ToolError> {
+    run_keyed(s, &Rules::default(), &host("ana"), args.clone(), key)
+}
+
+/// The rows of `idempotency` whose result is the bare id.
+fn digests(s: &Store, id: &str) -> i64 {
+    s.with_conn("acme", |c| {
+        let sql = "SELECT COUNT(*) FROM idempotency WHERE result = ?1";
+        Ok(c.query_row(sql, [id], |r| r.get(0))?)
+    })
+    .unwrap()
 }
 
 /// Ana's change under the default rules.
@@ -845,4 +871,197 @@ fn a_fact_that_was_just_unpinned_stays() {
         assert_eq!((f.pinned, f.last_used.as_ref()), (false, Some(&now)));
     }
     assert!(!live(&s, &other));
+}
+
+#[test]
+fn a_repeated_change_answers_the_same_fact() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    let who = person("ana", "a1", "");
+    let old = save(&s, &who, "Reports go to Bo", "personal");
+    let args = json!({"id": old, "text": "Reports go to Cy"});
+    let first = keyed(&s, &args, "k1").unwrap();
+    let new = new_id(&first);
+    let before = (ids(&s), event_count(&s));
+    assert_eq!(keyed(&s, &args, "k1").unwrap(), first);
+    assert_eq!((ids(&s), event_count(&s)), before);
+    // Another key is another call, and the old id is gone.
+    assert_eq!(keyed(&s, &args, "k2").unwrap_err(), ToolError::not_found());
+    // The key is the person's own.
+    let theirs = save(&s, &person("ben", "a1", ""), "Ben's", "personal");
+    let ben = json!({"id": theirs, "text": "Ben's, corrected"});
+    let out = run_keyed(&s, &Rules::default(), &host("ben"), ben, "k1").unwrap();
+    assert_eq!(out["memory"]["text"], "Ben's, corrected");
+
+    // The fact as it is now.
+    let pin_it = json!({"id": new, "pinned": true});
+    let pinned = keyed(&s, &pin_it, "k3").unwrap();
+    assert_eq!(keyed(&s, &args, "k1").unwrap()["memory"]["pinned"], true);
+    // A repeated pin does not pin again.
+    ana(&s, json!({"id": new, "pinned": false})).unwrap();
+    let before = event_count(&s);
+    let out = keyed(&s, &pin_it, "k3").unwrap();
+    assert_eq!(out["memory"]["pinned"], false);
+    assert_eq!(new_id(&out), new_id(&pinned));
+    // A call that changed nothing is kept too.
+    let unpin_it = json!({"id": new, "pinned": false});
+    keyed(&s, &unpin_it, "k4").unwrap();
+    ana(&s, pin_it.clone()).unwrap();
+    assert_eq!(
+        keyed(&s, &unpin_it, "k4").unwrap()["memory"]["pinned"],
+        true
+    );
+    assert_eq!(event_count(&s), before + 1);
+    // Once the fact it made is gone, so is the answer.
+    ana(&s, json!({"id": new, "text": "Reports go to Di"})).unwrap();
+    for (args, key) in [(&args, "k1"), (&pin_it, "k3"), (&unpin_it, "k4")] {
+        assert_eq!(keyed(&s, args, key).unwrap_err(), ToolError::not_found());
+    }
+}
+
+#[test]
+fn a_refused_change_keeps_no_key() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    let who = person("ana", "a1", "");
+    let own = save(&s, &who, "tea", "personal");
+    let pinned = save(&s, &who, "coffee", "personal");
+    pin(&s, &who, &pinned);
+    let mut off = small();
+    off.max_facts.about_you = 0;
+    for (rules, args) in [
+        (small(), json!({"id": own, "pinned": true})),
+        (small(), json!({"id": own, "text": "cocoa", "pinned": true})),
+        (small(), json!({"id": own, "text": "x".repeat(301)})),
+        (small(), json!({"id": own, "text": "password: sunflower"})),
+        (off, json!({"id": own, "scope": "about_you"})),
+    ] {
+        assert!(run_keyed(&s, &rules, &host("ana"), args, "k1").is_err());
+    }
+    let rows: i64 = s
+        .with_conn("acme", |c| {
+            let sql = "SELECT COUNT(*) FROM idempotency WHERE key = 'k1'";
+            Ok(c.query_row(sql, [], |r| r.get(0))?)
+        })
+        .unwrap();
+    assert_eq!(rows, 0);
+    // With room, the same call and key do it.
+    ana(&s, json!({"id": pinned, "pinned": false})).unwrap();
+    let args = json!({"id": own, "pinned": true});
+    let out = run_keyed(&s, &small(), &host("ana"), args, "k1").unwrap();
+    assert_eq!(out["memory"]["pinned"], true);
+}
+
+#[test]
+fn an_unfinished_change_is_answered_once_its_words_are_off_the_disk() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    let who = person("ana", "a1", "");
+    let copy = save(&s, &who, "Otterriver", "personal");
+    let old = save(&s, &who, "Ibisfloor", "about_you");
+    let args = json!({"id": old, "text": "Otterriver"});
+    s.fail_rewrite.store(true, SeqCst);
+    for _ in 0..2 {
+        let e = keyed(&s, &args, "k1").unwrap_err();
+        assert!(e.message.starts_with("memory_unavailable:"), "{e:?}");
+    }
+    s.fail_rewrite.store(false, SeqCst);
+    for _ in 0..2 {
+        let out = keyed(&s, &args, "k1").unwrap();
+        let new = new_id(&out);
+        let words = out["result"].as_str().unwrap();
+        assert!(words.starts_with(&format!(
+            "Remembered {new} (about_you), replaced {old} (about_you)"
+        )));
+        assert!(files_with(d.path(), "Ibisfloor").is_empty());
+    }
+    // The agent's copy was named by the first answer that could be given.
+    assert!(!live(&s, &copy));
+}
+
+#[test]
+fn the_digest_goes_with_the_fact() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, clock) = store(d.path());
+    let who = person("ana", "a1", "sp1");
+    // A fact with the key of a change under a digest that stands for its words.
+    let changed = |text: &str, key: &str| {
+        let id = save(&s, &who, text, "personal");
+        pin(&s, &who, &id);
+        keyed(&s, &json!({"id": id, "pinned": false}), key).unwrap();
+        assert_eq!(digests(&s, &id), 1);
+        assert!(!files_with(d.path(), key).is_empty(), "{key}");
+        id
+    };
+    let gone = |id: &str, key: &str| {
+        assert!(!live(&s, id), "{key}");
+        assert_eq!(digests(&s, id), 0, "{key}");
+        assert!(files_with(d.path(), key).is_empty(), "{key}");
+    };
+    let remembered = |args: Value| {
+        remember(&s, &Rules::default(), &call(&who, &args, "run1", "")).unwrap();
+    };
+
+    let forgotten = changed("first", "digest-forget");
+    remembered(json!({ "forget": forgotten }));
+    gone(&forgotten, "digest-forget");
+
+    let replaced = changed("second", "digest-replace");
+    remembered(json!({
+        "text": "second, corrected", "category": "preference", "scope": "personal",
+        "replaces": replaced
+    }));
+    gone(&replaced, "digest-replace");
+
+    let by_change = changed("third", "digest-change");
+    ana(&s, json!({"id": by_change, "text": "third, corrected"})).unwrap();
+    gone(&by_change, "digest-change");
+
+    // The digest of the text change itself goes when the fact it made goes.
+    let old = save(&s, &who, "fourth", "personal");
+    let args = json!({"id": old, "text": "fourth, corrected"});
+    let made = new_id(&keyed(&s, &args, "digest-made").unwrap());
+    remembered(json!({ "forget": made }));
+    gone(&made, "digest-made");
+
+    // Both expiry passes.
+    let one_list = changed("fifth", "digest-expiry");
+    let all_lists = changed("sixth", "digest-daily");
+    let shared = save(&s, &who, "seventh", "about_you");
+    keyed(&s, &json!({"id": shared, "pinned": false}), "digest-shared").unwrap();
+    clock.advance(chrono::Duration::days(91));
+    let own = Scope::Personal {
+        user_id: "ana".into(),
+        agent_urn: "a1".into(),
+    };
+    s.retire_unused("acme", &own).unwrap();
+    gone(&one_list, "digest-expiry");
+    s.retire_unused_everywhere("acme").unwrap();
+    gone(&all_lists, "digest-daily");
+    gone(&shared, "digest-shared");
+
+    // The erase of a Space. No change reaches a Space fact, so the row is put there.
+    let in_space = save(&s, &who, "eighth", "space");
+    s.with_conn("acme", |c| {
+        Ok(c.execute(
+            "INSERT INTO idempotency (scope_key, key, result, event_id, recorded) \
+             VALUES ('about_you:3:ana', 'digest-erase', ?1, '', '')",
+            [&in_space],
+        )?)
+    })
+    .unwrap();
+    let space = Scope::Space {
+        space_id: "sp1".into(),
+    };
+    s.erase("acme", &space, clock.now()).unwrap();
+    gone(&in_space, "digest-erase");
+
+    // The answers that `remember` keeps in words stay.
+    let args = json!({"text": "ninth", "category": "preference", "scope": "personal"});
+    let answer = remember(&s, &Rules::default(), &call(&who, &args, "run1", "r1")).unwrap();
+    let id = answer.split_whitespace().nth(1).unwrap();
+    remembered(json!({ "forget": id }));
+    let kept = s.idempotent_result("acme", &own.key(), "r1").unwrap();
+    assert_eq!(kept, Some(answer));
 }

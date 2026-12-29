@@ -159,6 +159,7 @@ impl MemoryBroker {
             let call = ChangeCall {
                 caller: &caller,
                 args: &args,
+                idempotency_key: &req.idempotency_key,
             };
             return change::change(&inner.store, &inner.rules, &call);
         }

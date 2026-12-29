@@ -480,7 +480,7 @@ pub(crate) fn replace(
     key: Option<&str>,
     embedding: Option<&Embedding<'_>>,
     mut finished: bool,
-    by_person: Option<ByPerson>,
+    by_person: Option<ByPerson<'_>>,
 ) -> Result<String, ToolError> {
     let caller = call.caller;
     let tenant = caller.tenant.as_str();

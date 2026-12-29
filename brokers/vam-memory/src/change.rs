@@ -8,6 +8,17 @@
 //! source or App. The person comes from the stamp alone. The stamp's agent is not read: a fact
 //! keeps its own.
 //!
+//! The Invoke's `idempotency_key` is the host's digest of the person's key, the route, the id and
+//! the body (ME-R517), so that the same call again has the same one and any other call another.
+//! It is kept under the person's About you key, with the id of the fact the call made, in the
+//! transaction of the change. A call that changes nothing keeps it too, a refused one does not.
+//! It goes when that fact goes.
+//!
+//! The same key again changes nothing: it answers that fact as it is now, or `memory_not_found:`
+//! once the fact is gone. Its words name `id` as replaced if it was. They name the agent's own copy
+//! that a share took along only if no answer has named it, so a host that lost an answer the
+//! service gave knows that copy by the new text alone.
+//!
 //! # Arguments
 //!
 //! `id` and at least one of the other three; null is as absent, and no other name is taken.
@@ -53,10 +64,12 @@ use crate::remember::{check_pinned_cap, replace, RememberCall, Saving};
 use crate::rules::Rules;
 use crate::store::{tenant_db_path, ByPerson, Fact, PinOutcome, Scope, Store, EPISODE};
 
-/// One `change` Invoke: the host-stamped caller and the arguments.
+/// One `change` Invoke: the host-stamped caller, the arguments and the idempotency key (empty when
+/// none).
 pub struct ChangeCall<'a> {
     pub caller: &'a Caller,
     pub args: &'a Value,
+    pub idempotency_key: &'a str,
 }
 
 /// The parsed arguments.
@@ -142,6 +155,22 @@ pub fn change(store: &Store, rules: &Rules, call: &ChangeCall<'_>) -> Result<Val
     }
     // ME-R108: what an earlier call left is finished first.
     let finished = store.finish_removals(tenant)?;
+    // The key is kept under the person's About you key, whatever list the fact is in.
+    let under = Scope::AboutYou {
+        user_id: caller.user.clone(),
+        agent_urn: String::new(),
+    }
+    .key();
+    let key = (!call.idempotency_key.is_empty()).then_some((under.as_str(), call.idempotency_key));
+    if let Some((under, key)) = key {
+        if let Some(made) = store.idempotent_result(tenant, under, key)? {
+            // ME-R518: the words of what went may still be on the disk.
+            if !finished {
+                return Err(MemoryError::Unfinished.into());
+            }
+            return again(store, caller, &asked.id, &made);
+        }
+    }
     let (fact, list) = own_fact(store, caller, &asked.id)?;
     if fact.lobe == EPISODE {
         return Err(ToolError::bad_request("a message cannot be changed"));
@@ -159,7 +188,7 @@ pub fn change(store: &Store, rules: &Rules, call: &ChangeCall<'_>) -> Result<Val
     }
     let text = asked.text.as_deref().unwrap_or(&fact.text);
     if text == fact.text && kind == was {
-        let result = change_pin(store, rules, tenant, &list, &fact, asked.pinned)?;
+        let result = change_pin(store, rules, tenant, &list, &fact, asked.pinned, key)?;
         return answer(store, tenant, result);
     }
     // The checks of a save, before the first write; the caps are checked by the replace. A person
@@ -190,6 +219,7 @@ pub fn change(store: &Store, rules: &Rules, call: &ChangeCall<'_>) -> Result<Val
     };
     let by_person = ByPerson {
         unpin: asked.pinned == Some(false),
+        key,
     };
     let result = replace(
         store,
@@ -213,22 +243,60 @@ fn change_pin(
     list: &Scope,
     fact: &Fact,
     pinned: Option<bool>,
+    key: Option<(&str, &str)>,
 ) -> Result<String, ToolError> {
-    let Some(pinned) = pinned.filter(|p| *p != fact.pinned) else {
-        return Ok(format!(
-            "Remembered {} ({}, already saved)",
-            fact.id,
-            list.kind()
-        ));
-    };
-    if pinned {
+    let pinned = pinned.unwrap_or(fact.pinned);
+    if pinned && !fact.pinned {
         check_pinned_cap(store, rules, tenant, list, 0)?;
     }
-    if store.change_pin(tenant, &fact.id, pinned)? == PinOutcome::NotFound {
-        return Err(ToolError::not_found());
-    }
-    let word = if pinned { "Pinned" } else { "Unpinned" };
+    // A call that changes nothing keeps its key too.
+    let word = match store.change_pin(tenant, &fact.id, pinned, key)? {
+        PinOutcome::NotFound => return Err(ToolError::not_found()),
+        PinOutcome::Unchanged => return Ok(unchanged(&fact.id, list)),
+        PinOutcome::Changed if pinned => "Pinned",
+        PinOutcome::Changed => "Unpinned",
+    };
     Ok(format!("{word} {} ({})", fact.id, list.kind()))
+}
+
+fn unchanged(id: &str, list: &Scope) -> String {
+    format!("Remembered {id} ({}, already saved)", list.kind())
+}
+
+/// ME-R517: the call that was answered before changes nothing. It answers the fact it made, as
+/// it is now, and names what went for it.
+fn again(store: &Store, caller: &Caller, id: &str, made: &str) -> Result<Value, ToolError> {
+    let tenant = caller.tenant.as_str();
+    let (fact, list) = own_fact(store, caller, made)?;
+    if made == id {
+        return answer(store, tenant, unchanged(made, &list));
+    }
+    let mut result = format!("Remembered {made} ({})", list.kind());
+    // The two lists of the fact: its agent's, then About you.
+    let user_id = caller.user.clone();
+    let agent_urn = fact.agent_urn.unwrap_or_default();
+    let own = Scope::Personal {
+        user_id: user_id.clone(),
+        agent_urn: agent_urn.clone(),
+    };
+    let about_you = Scope::AboutYou { user_id, agent_urn };
+    let from = store.replaced_from(tenant, id)?;
+    let was = [&own, &about_you]
+        .into_iter()
+        .find(|l| from.as_deref() == Some(l.key().as_str()));
+    if let Some(was) = was {
+        let mut gone = vec![(id.to_string(), was)];
+        // A share that removed the agent's copy too and could not say so names both.
+        if matches!(list, Scope::AboutYou { .. }) {
+            let copies = store.unconfirmed_copies(tenant, &own, id)?;
+            gone.extend(copies.into_iter().map(|copy| (copy, &own)));
+        }
+        for (id, list) in gone {
+            store.confirm_earlier(tenant, list, &id, None)?;
+            result.push_str(&format!(", replaced {id} ({})", list.kind()));
+        }
+    }
+    answer(store, tenant, result)
 }
 
 /// The words and the fact they name first, as it is now.

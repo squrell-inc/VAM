@@ -125,7 +125,10 @@ fn delete_words(
     which: &str,
     params: &[&dyn rusqlite::ToSql],
 ) -> Result<(), MemoryError> {
+    // ME-R517: a `change` keeps the bare id of the fact it made under a digest of its words, and a
+    // digest of a short text can be guessed. Other calls keep an answer in words, which stays.
     for (table, id) in [
+        ("idempotency", "result"),
         ("facts", "id"),
         ("fact_texts", "fact_id"),
         ("facts_fts", "fact_id"),
@@ -329,9 +332,12 @@ pub enum Correction<'a> {
 
 /// What a person's own `change` of a fact adds to a replace, in the same transaction.
 #[derive(Debug, Clone, Copy)]
-pub struct ByPerson {
+pub struct ByPerson<'a> {
     /// Unpin the live fact that stays.
     pub unpin: bool,
+    /// The scope key the call's key is kept under, and the key itself. Its result is the id of the
+    /// fact that stands (ME-R517).
+    pub key: Option<(&'a str, &'a str)>,
 }
 
 impl Store {
@@ -463,7 +469,7 @@ impl Store {
         correction: Correction<'_>,
         asker: Asker<'_>,
         idem_key: Option<&str>,
-        by_person: Option<ByPerson>,
+        by_person: Option<ByPerson<'_>>,
     ) -> Result<Option<(String, String)>, MemoryError> {
         let now = self.clock.now();
         let ts = fmt_ts(now);
@@ -510,6 +516,10 @@ impl Store {
             let mut answer = format!("Remembered {id} ({kind}{note})");
             for o in old {
                 answer.push_str(&format!(", replaced {} ({})", o.id, o.scope.kind()));
+            }
+            if let Some((under, key)) = by_person.and_then(|p| p.key) {
+                let event = removal_event(&tx, named.id)?;
+                record_idem(&tx, under, key, &id, &event, &ts)?;
             }
             if let Some(key) = idem_key {
                 let event = removal_event(&tx, named.id)?;
