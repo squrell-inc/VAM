@@ -194,6 +194,8 @@ A signed-in person reads and edits what memory keeps about them through four rou
 
 **Who.** The scope is `runs:write`. A session and a personal API key are the same here; an App key gets a 403. The person is always the one of the request. No parameter names one, and no role or scope opens another person's list, `users:admin` and `keys:admin` included. Space facts are on none of these routes.
 
+**Web addresses.** A `text` or a `q` may hold web addresses. They are text, not destinations: `vamd` does not scan the arguments of `list` and `change` for addresses, and nothing fetches them.
+
 **The list.** Newest first. The optional filters are joined by "and": `scope` (`agent` or `about_you`), `kind` (`fact`, the default, or `message`), `agentUrn` (one agent's list), and `q` (at most 500 characters). `q` keeps the memories whose text has every word of it, each at the start of a word, letter case not counted; accents of Latin letters with one mark aren't counted. It reads the word index, never a model. Pages are 50 rows by default and at most 100 (`pageSize`, `pageToken`, `nextPageToken`). Each row has the agent that was told, also for an About you fact, and that agent's name only when the person may see the agent.
 
 **Looking is not use.** The list writes nothing, so it keeps no fact alive, and a fact [past its unused days](#unused-facts) is not on it. About you facts are listed also while `max_facts.about_you` is 0.

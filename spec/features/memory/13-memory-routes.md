@@ -4,7 +4,7 @@ code: ME
 lane: assistant
 phase: ME5
 title: Memory routes
-status: approved
+status: verified
 approved_by: Roshan, 2026-12-29 10:50Z, with the owner's choices under "Beyond the design" as recommended
 depends_on: [ME1, ME3, ME4]
 design: design/memory-every-agent.md (approved by Roshan 2026-12-27; sections 3 to 7, above all section 4 "Routes for the Memory screen", and row ME5 of section 8)
@@ -113,7 +113,7 @@ never a model, so `q` goes to no provider. It searches the text only, not the ag
 newest first. A `q` without a letter or digit finds nothing.
 Contract: openapi `GET /v1/me/memories` (`q`)
 Proves: a-person-sees-what-every-agent-keeps; Unit: vam-memory::list::{every_word_must_be_there, the_start_of_a_word_is_enough, search_signs_are_only_text}
-Status: pending
+Status: met
 
 **ME-R507** WHEN the list is read THE SYSTEM SHALL write nothing: no `last_used`, no event, no removal. So looking at a fact
 doesn't keep it alive. A fact past its 90 days is left out, as in ME-R404. WHILE `max_facts.about_you` is 0 the list still shows
@@ -130,7 +130,7 @@ An id of another shape is a 404, without a call to the service. A fact past its 
 change and a delete: it is on no list, and the service removes it (ME-R107).
 Contract: openapi `PATCH /v1/me/memories/{id}` (`ChangeMyMemoryRequest`, `Memory`, 400, 404)
 Proves: a-person-corrects-a-memory, memory-routes-refuse-what-they-do-not-take; Unit: vam-memory::change::{a_message_cannot_be_changed, an_expired_fact_is_not_found}, vam-orchestrator::api::memories::a_change_names_something_to_change
-Status: pending
+Status: met
 
 **ME-R509** WHEN `text` or `scope` differs from what is saved THE SYSTEM SHALL replace the fact as ME-R104 to ME-R109 and
 ME-R305 say, all named changes in one transaction: a new fact with a new id, and the old one gone with its words and the
@@ -164,7 +164,7 @@ it. A rule that says no is a 400 `memory_refused`, a full list or full pins a 40
 be deleted. (Amends ME-R301, extends ME-R405.)
 Contract: openapi `PATCH /v1/me/memories/{id}` (400, 409)
 Proves: memory-routes-refuse-what-they-do-not-take; Unit: vam-memory::change::{the_checks_of_a_save_hold, a_password_in_plain_words_is_refused, a_full_list_and_full_pins_say_so, a_correction_works_in_a_full_list, about_you_off_takes_no_change}
-Status: pending
+Status: met
 
 **ME-R513** WHEN a route changes a fact THE SYSTEM SHALL send no embedding key and call no model: there is no run that the use
 could be recorded for (MEB-R17). The new fact has no vector and is found and compared by its words, until a later call of a run
@@ -238,7 +238,9 @@ The stamp holds the tenant, the person and an agent, with no Space, thread, `run
 so the stamp holds the `agentUrn` of the request, or without one the fixed value `urn:vam:host:me`, which vamd never takes from
 a request. The service reads it as "all agents of this person" for `list` and "the agent stored on the fact" for an id, and
 refuses it for `{all: "agent"}`. The person never comes from the arguments. (Amends MB-R1, ME-R115, ME-R300, ME-R403.)
-Proves: nobody-else-reaches-a-persons-memories; Unit: vam-memory::manifest::{equals_the_e2e_piece_manifest, list_and_change_are_host_only}, vam-memory::erase::{a_space_call_reaches_no_person, a_persons_call_reaches_no_space}, vam-memory::list::{the_person_comes_from_the_stamp, no_person_or_an_app_is_refused}, vam-orchestrator::api::memories::the_stamp_holds_the_person_and_one_agent
+The arguments of `list` and `change` of `vam.memory` are text, not destinations: vamd doesn't scan them for web addresses.
+It knows the two calls by that id and the tool's name, and every other check of a call holds for them.
+Proves: nobody-else-reaches-a-persons-memories, a-person-corrects-a-memory; Unit: vam-memory::manifest::{equals_the_e2e_piece_manifest, list_and_change_are_host_only}, vam-memory::erase::{a_space_call_reaches_no_person, a_persons_call_reaches_no_space}, vam-memory::list::{the_person_comes_from_the_stamp, no_person_or_an_app_is_refused}, vam-orchestrator::api::memories::{the_stamp_holds_the_person_and_one_agent, an_address_in_a_text_or_a_search_is_only_text}, vam-orchestrator::hsp_registry::{an_address_in_list_and_change_of_memory_is_text, every_other_call_still_has_its_addresses_scanned, list_and_change_of_memory_keep_every_other_check}
 Status: met
 
 **ME-R520** WHEN a route changed, replaced or deleted facts, or may have (ME-R518), THE SYSTEM SHALL do for that person what
@@ -376,3 +378,4 @@ older approval, a slow service, expiry, `about_you: 0`, full lists, crashes, Spa
 | 2026-12-29 | ME-R506 | A | - | - | Coordinator's pick, open to the owner: only the accents of Latin letters with one mark aren't counted, as the word index does it. A rebuild of the index for all accents is a follow-up in the tracker. |
 | 2026-12-29 | ME-R516 | B | Roshan, 2026-12-29, with the build plan | - | Messages that missed their task and became one run count as sent when the first of them was received, not when they were joined. `savedAt` and `recall` show that time. Test: `vam-orchestrator::memory_ingest::a_steer_that_became_a_run_counts_from_its_first_message`. |
 | 2026-12-29 | ME-R515 | A | - | - | Implementation note, not a change of behaviour the owner chose: a forget in a chat that could not answer and was never asked again is counted by a later delete of the list it was in (question 3's default, ME-R518). |
+| 2026-12-29 | ME-R519 | B | Roshan, 2026-12-29 | - | The arguments of `list` and `change` of the memory service aren't scanned for web addresses: a `text` and a `q` are the person's words, not destinations. Tests: in ME-R519's `Proves` line. |
