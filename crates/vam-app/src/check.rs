@@ -8,17 +8,24 @@ use std::sync::Arc;
 use rusqlite::Connection;
 use vam_ask::Clock;
 use vam_spec::app_ask::Column;
-use vam_spec::app_core::Place;
+use vam_spec::app_core::{Fault, Place, MAX_QUESTION_ROWS};
 use vam_spec::app_files::sql::Sql;
 use vam_spec::app_files::{App, Question};
 
 use crate::fault::{self, At};
 use crate::open;
-use crate::rows::{self, Failed};
+use crate::rows::{self, Failed, Sizes};
 use crate::rule::{self, Where};
 
 /// The columns of each question, by its name.
 pub type Columns = BTreeMap<String, Vec<Column>>;
+
+/// What a check of sound files gives.
+pub enum Checked {
+    Columns(Columns),
+    /// The columns would be over the size of an answer: the question with the most of them.
+    TooMuch(Fault),
+}
 
 /// Makes the tables: each statement of `tables.sql` under its list. Gives those that failed.
 pub fn make_tables(conn: &mut Connection, app: &App) -> Vec<Failed> {
@@ -37,7 +44,7 @@ pub fn make_tables(conn: &mut Connection, app: &App) -> Vec<Failed> {
 }
 
 /// Checks `app` with SQLite: the columns of its questions, or all that failed.
-pub fn check(app: &App, clock: &Arc<Clock>) -> rusqlite::Result<Result<Columns, Vec<Failed>>> {
+pub fn check(app: &App, clock: &Arc<Clock>) -> rusqlite::Result<Result<Checked, Vec<Failed>>> {
     let mut conn = open::memory(clock)?;
     let mut failed = make_tables(&mut conn, app);
     // Without its tables the rest would only say that they are missing.
@@ -46,11 +53,17 @@ pub fn check(app: &App, clock: &Arc<Clock>) -> rusqlite::Result<Result<Columns, 
     }
 
     let mut columns = Columns::new();
+    let mut sizes = Sizes::default();
     let mut sound = Vec::new();
     for question in &app.questions {
         match prepare_question(&mut conn, app, question) {
             Ok(found) => {
-                columns.insert(question.name.clone(), found);
+                sizes.add(question, rows::json_size(&found));
+                if sizes.over() {
+                    columns.clear();
+                } else {
+                    columns.insert(question.name.clone(), found);
+                }
                 sound.push(question);
             }
             Err(bad) => failed.push(*bad),
@@ -81,10 +94,12 @@ pub fn check(app: &App, clock: &Arc<Clock>) -> rusqlite::Result<Result<Columns, 
         run_questions(&mut conn, app, &sound, &mut failed);
     }
 
-    Ok(if failed.is_empty() {
-        Ok(columns)
-    } else {
+    Ok(if !failed.is_empty() {
         Err(failed)
+    } else if sizes.over() {
+        Ok(Checked::TooMuch(sizes.too_much()))
+    } else {
+        Ok(Checked::Columns(columns))
     })
 }
 
@@ -130,7 +145,8 @@ fn prepare_question(
     }
 }
 
-/// Runs each question as a look would: all rows of `:many`, the first of `:one`.
+/// Runs each question as a look would: of `:many` up to one row more than it may give, the first
+/// of `:one`.
 fn run_questions(
     conn: &mut Connection,
     app: &App,
@@ -141,7 +157,16 @@ fn run_questions(
         let done = rule::under(conn, Where::Question, |conn| {
             let mut statement = conn.prepare(&question.sql.text)?;
             let mut rows = statement.raw_query();
-            while rows.next()?.is_some() && question.many {}
+            let most = if question.many {
+                MAX_QUESTION_ROWS + 1
+            } else {
+                1
+            };
+            for _ in 0..most {
+                if rows.next()?.is_none() {
+                    break;
+                }
+            }
             Ok(())
         });
         if let Err(stopped) = done {

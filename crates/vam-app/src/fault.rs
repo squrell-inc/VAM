@@ -4,9 +4,10 @@
 
 use rusqlite::config::DbConfig;
 use rusqlite::Connection;
-use vam_spec::app_core::{Fault, Place, MAX_FAULTS};
+use vam_spec::app_core::{Fault, Place, MAX_FAULTS, MAX_WRONG_CHARS};
 use vam_spec::app_files::sql::{tokens, Kind, Sql, Token};
 use vam_spec::app_files::App;
+use vam_spec::app_output::clip_chars;
 use vam_spec::near::nearest;
 
 use crate::open;
@@ -321,7 +322,10 @@ pub fn of(conn: &mut Connection, app: &App, at: At<'_>, stopped: &rule::Stopped)
         .or_else(|| spoken.last().and_then(|name| line_of(sql, name)))
         .unwrap_or(sql.line);
     let (wrong, fix) = match refused {
-        Some(refused) => (refused.words.clone(), "Remove it.".to_string()),
+        Some(refused) => {
+            let words = clip_chars(&refused.words, MAX_WRONG_CHARS);
+            (words, "Remove it.".to_string())
+        }
         None => {
             let fix = fix(conn, &at, sql, &about);
             (message.clone(), fix)

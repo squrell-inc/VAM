@@ -4,6 +4,7 @@
 
 mod answers;
 pub mod check;
+pub mod end;
 pub mod fault;
 pub mod look;
 pub mod open;
@@ -19,11 +20,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use vam_spec::app_core::{
-    code, CoreAnswer, CoreAsk, CorePart, CoreRequest, CHECK_LIMIT, LOOK_LIMIT, PRESS_LIMIT,
+    code, CoreAnswer, CoreAsk, CorePart, CoreRequest, CHECK_LIMIT, LOOK_LIMIT, MAX_ANSWER_BYTES,
+    PRESS_LIMIT,
 };
 use vam_spec::app_files::{self, App};
 
 pub use run::{Phase, Run};
+
+use check::Checked;
+use rows::Sizes;
 
 /// The time of `request`: what its kind may take, or less if it says so (FA-R16).
 pub fn time_limit(request: &CoreRequest) -> Duration {
@@ -41,6 +46,7 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
         Ok(app) => app,
         Err(faults) => return answers::with_faults(faults),
     };
+    run.note_questions(&app.questions);
     match &request.ask {
         CoreAsk::Check => check(&app, run),
         CoreAsk::Look { data_folder } => look::look(&app, Path::new(data_folder), run),
@@ -55,15 +61,19 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
 
 fn check(app: &App, run: &Arc<Run>) -> CoreAnswer {
     let failed = match check::check(app, &run.clock) {
-        Ok(Ok(columns)) => {
-            return CoreAnswer {
+        Ok(Ok(Checked::Columns(columns))) => {
+            let answer = CoreAnswer {
                 ok: true,
                 core: Some(CorePart {
                     columns,
                     ..CorePart::default()
                 }),
                 ..CoreAnswer::default()
-            }
+            };
+            return within(app, answer);
+        }
+        Ok(Ok(Checked::TooMuch(fault))) => {
+            return answers::failed(code::TOO_MUCH_DATA, fault.to_string())
         }
         Ok(Err(failed)) => failed,
         Err(e) => return answers::sqlite(&e),
@@ -79,4 +89,19 @@ fn check(app: &App, run: &Arc<Run>) -> CoreAnswer {
             failed.into_iter().map(|bad| bad.fault).collect(),
         )),
     }
+}
+
+/// The answer of a check, unless all of it is over the size that an answer may have.
+fn within(app: &App, answer: CoreAnswer) -> CoreAnswer {
+    if rows::json_size(&answer) <= MAX_ANSWER_BYTES {
+        return answer;
+    }
+    let mut sizes = Sizes::default();
+    let columns = answer.core.iter().flat_map(|core| &core.columns);
+    for (name, columns) in columns {
+        if let Some(question) = app.questions.iter().find(|q| q.name == *name) {
+            sizes.add(question, rows::json_size(columns));
+        }
+    }
+    answers::failed(code::TOO_MUCH_DATA, sizes.too_much().to_string())
 }

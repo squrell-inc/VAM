@@ -61,7 +61,7 @@ fn make(conn: &mut Connection, app: &App, run: &Run) -> Result<(), rule::Stopped
         })?;
     }
     conn.execute_batch(&format!("PRAGMA user_version = {CHANGE_FILES}"))?;
-    open::commit(conn, &run.clock)?;
+    run.commit_tables(conn)?;
     Ok(())
 }
 
