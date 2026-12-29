@@ -1,0 +1,38 @@
+id: a-fact-forgotten-in-the-run-leaves-the-note
+title: A fact forgotten in the run leaves the note
+description: >
+  A fact comes with the message, and the model forgets it using the id in the note. The next request of the same run no longer holds it, and the receipt records both the suggestion and the forgetting.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: "e2e-step:s Please remember how I like client updates"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:x Write the update for the client", harness: { context: { suggestMemories: true } } }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "Forgot f_" } }
+  - expect: { thread: { role: assistant, contains: "gone after forget" } }
+  - expect: { receipt: { fields: { receipt.memory.suggested.0: { matches: "^f_" }, receipt.memory.writes.0.action: forgotten, receipt.memory.writes.0.id: { matches: "^f_" } } } }
+guards:
+  - vam:crates/vam-orchestrator/src/memory_tool.rs
+  - vam:crates/vam-orchestrator/src/hook_context.rs
+mock:
+  - when: { step: s, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "Client updates: short, numbers first", category: preference, scope: personal } } }
+  - when: { step: s }
+    reply: { text: Saved. }
+  - when: { step: x, notAfterTool: remember, contains: "source=vam:memory ", anyContains: "personal): Client updates" }
+    reply: { toolCall: { name: remember, args: { forget: "{{last:f_}}" } } }
+  - when: { step: x, afterTool: remember, anyContains: "personal): Client updates" }
+    reply: { text: "still there" }
+  - when: { step: x, afterTool: remember }
+    reply: { text: "gone after forget" }
+  - when: { step: x }
+    reply: { text: "no note" }
+status: pending
+expectFail: { step: when.3, class: product }
