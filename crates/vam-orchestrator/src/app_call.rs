@@ -15,7 +15,7 @@
 //! The gate also holds the input cap (64 KiB, 413) and the rate limit (30 a minute per user per
 //! page, burst 10, 429), both before the input check (AP-R15, AP-R16). Lane 5c extends
 //! [`after_successful_call`]: `forward` allows the guest's data checkpoint
-//! (`AppDataGate::mark_handler_ran`) before it dials, and the hook turns vamd's record of that
+//! (`AppDataGate::allow_save`) before it dials, and the hook turns vamd's record of that
 //! checkpoint into the reply's `durable`.
 //!
 //! A call that finds a run live in the Space goes into that run's session and is listed on the
@@ -1073,12 +1073,15 @@ pub(crate) async fn forward(
     // The guest checkpoints the data folders after the handler, before it answers (DF-R7,
     // DF-R30). vamd allows that one checkpoint now, and forgets the previous call's outcome, so
     // the outcome read after the answer is this call's (DF-R10, DF-R13).
-    store.app_data.mark_handler_ran(
+    store.app_data.allow_save(
         &target.session_id,
-        crate::app_data::Press {
+        crate::app_data::Permit {
             page_id: ctx.page.page_id.clone(),
-            caller: ctx.owner.clone(),
-            call_id: ctx.call_id.clone(),
+            why: crate::data_sets::saving::Why {
+                cause: vam_storage::Cause::Press,
+                who: ctx.owner.clone(),
+                press: Some(ctx.call_id.clone()),
+            },
         },
     );
     // The row of a press by the agent names the machine from here on: what the agent is told when
@@ -1743,7 +1746,7 @@ mod tests {
     ) -> bool {
         store
             .app_data
-            .mark_handler_ran("sess-app-1", crate::app_data::test_press("page"));
+            .allow_save("sess-app-1", crate::app_data::test_press("page"));
         if let Some(outcome) = outcome {
             let ticket = store.app_data.begin("sess-app-1").expect("ticket");
             store.app_data.finish("sess-app-1", ticket, outcome);
@@ -1835,7 +1838,7 @@ mod tests {
         c.page.current_version = published.version;
         store
             .app_data
-            .mark_handler_ran("sess-app-1", crate::app_data::test_press("page"));
+            .allow_save("sess-app-1", crate::app_data::test_press("page"));
         let ticket = store.app_data.begin("sess-app-1").unwrap();
         store.app_data.finish(
             "sess-app-1",
@@ -2007,6 +2010,25 @@ mod tests {
         let call = call_of(&page, "bills", Some("data"));
         let (status, code, _) = refused(inside(&node, &call).await);
         assert_eq!((status, code.as_str()), (429, "app_busy"));
+    }
+
+    #[tokio::test]
+    async fn a_press_is_allowed_one_save_under_its_own_name() {
+        let node = Node::new();
+        let page = node.publish("a", Some("data"));
+        node.start(S, None);
+        let call = call_of(&page, "a", Some("data"));
+        let nowhere = Target {
+            session_id: S.to_string(),
+            vm_id: "no-such-machine".to_string(),
+            cold_start: false,
+        };
+        forward(&node.store, &call, &nowhere).await;
+        let permit = node.store.app_data.permit(S).expect("allowed");
+        assert_eq!(permit.page_id, page);
+        assert_eq!(permit.why.cause, vam_storage::Cause::Press);
+        assert_eq!(permit.why.who, call.owner);
+        assert_eq!(permit.why.press, Some(call.call_id.clone()));
     }
 
     #[tokio::test]

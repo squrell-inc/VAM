@@ -83,7 +83,11 @@ fn save(f: &mut Fixture, saved: Saved, files: &[(String, &str)], links: &[(&str,
 
 /// A fixture whose run is on the machine `machine`.
 fn on(machine: &Guest) -> Fixture {
-    let f = fixture();
+    // A Space of its own: a publish takes its place in the Space's line, which all tests share.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut f = fixture_unbound();
+    f.bind_space(&format!("sp_small_{n}"));
     f.store
         .connection
         .lock()
@@ -121,7 +125,7 @@ fn pinned(f: &Fixture) -> Vec<String> {
         .unwrap()
         .pop()
         .unwrap();
-    read_app_files(&f.layout, "sp_one", &version.manifest_hash)
+    read_app_files(&f.layout, &f.space, &version.manifest_hash)
         .unwrap()
         .into_iter()
         .map(|(name, _)| name)
@@ -211,7 +215,7 @@ async fn a_good_app_is_checked_on_the_runs_machine_and_pinned_with_a_page_json()
         .unwrap()
         .pop()
         .unwrap();
-    let page_json = read_app_file(&f.layout, "sp_one", &version.manifest_hash, "page.json")
+    let page_json = read_app_file(&f.layout, &f.space, &version.manifest_hash, "page.json")
         .unwrap()
         .unwrap();
     let page_json: Value = serde_json::from_slice(&page_json).unwrap();
@@ -225,8 +229,9 @@ async fn a_good_app_is_checked_on_the_runs_machine_and_pinned_with_a_page_json()
     assert_eq!(manifest.data_folder.as_deref(), Some("data"));
 
     // What the core is asked with: the files of the step, without VAM's own.
-    let kept = crate::small_app::pinned_files(&f.layout, "sp_one", &version.manifest_hash).unwrap();
-    let asked = machine.seen().pop().unwrap();
+    let kept = crate::small_app::pinned_files(&f.layout, &f.space, &version.manifest_hash).unwrap();
+    // The short check of the machine, then the check of this app, before the look and after.
+    let asked = machine.seen().swap_remove(1);
     assert_eq!(asked.core.files, kept);
     assert_eq!(kept.len(), 5);
     assert_eq!(asked.core.ask, CoreAsk::Check);
@@ -260,7 +265,7 @@ async fn an_edit_and_a_new_file_of_the_same_step_are_not_published() {
             .pop()
             .unwrap();
         let files =
-            crate::small_app::pinned_files(&f.layout, "sp_one", &version.manifest_hash).unwrap();
+            crate::small_app::pinned_files(&f.layout, &f.space, &version.manifest_hash).unwrap();
         assert_eq!(files["actions.sql"], ACTIONS, "{saved:?}");
         assert_eq!(files.len(), 4, "{saved:?}");
     }

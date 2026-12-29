@@ -407,9 +407,9 @@ pub struct SqliteWorkflowStore {
     /// Stop requests and workspace settlement of the sessions with a run
     /// being dispatched (AR-2.6). In memory: a restart has no dispatcher.
     pub session_ends: crate::session_end::SessionEnds,
-    /// Per-session state of data checkpoints: the "handler ran" mark, the generation of the
-    /// current call and its outcome (AD-5c.5). Lane 4's call path calls
-    /// `app_data.mark_handler_ran`.
+    /// Per-session state of data checkpoints: the permit to save, the generation of the
+    /// current call and its outcome (AD-5c.5). A press and the prepare of a publish call
+    /// `app_data.allow_save`.
     pub app_data: crate::app_data::AppDataGate,
     /// vamd's database did not open and this is an empty one in memory (DS-R214).
     pub(crate) degraded: std::sync::atomic::AtomicBool,

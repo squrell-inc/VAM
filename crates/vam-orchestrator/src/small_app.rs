@@ -242,7 +242,6 @@ pub(crate) fn trusted_columns(app: &App, core: &CorePart) -> Option<BTreeMap<Str
 
 /// The files of a version of an app made of files, as the core takes them: all that is pinned
 /// but the `page.json` that VAM made.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn pinned_files(
     layout: &Drive9Layout,
     space_id: &str,

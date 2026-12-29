@@ -14,7 +14,8 @@
 //! (PG-R46). An app (kind `app`) is published from its `page.json` with its Blocks page, handler
 //! and files (lane 4). An app made of files is published from its `app.blocks`: the files are
 //! read, the run's machine checks the SQL, and VAM makes the `page.json` (full-apps FA-R30 to
-//! FA-R34).
+//! FA-R34). Then, in its place in the Space's line, the app's data is looked at with the new files
+//! before the version is stored, and prepared after (`in_the_line`, FA-R35, FA-R36, FA-R38).
 //!
 //! On the process backend the commit is a manifest of chunks; on a microVM it is a private copy
 //! of the guest's image, read through `walk_ext4_image` with an only-list (entry first, then
@@ -46,10 +47,12 @@ use crate::data_sets::publishing::TurnData;
 use crate::data_sets::reading;
 use crate::data_sets::starting::report_moves;
 use crate::page_clean::{guarded, CHECK_BUDGET, CHECK_FAILED};
-use crate::pages::{NewVersion, Published, MAX_PAGES_PER_SPACE};
+use crate::pages::{NewVersion, PageRow, Published, MAX_PAGES_PER_SPACE};
 use crate::session::ToolCatalogEntry;
 use crate::small_app::{self, CheckFound, NoAnswer};
 use crate::workflow::SqliteWorkflowStore;
+
+mod in_the_line;
 
 pub const TOOL: &str = "page_publish";
 pub const MAX_TITLE_CHARS: usize = 120;
@@ -735,6 +738,8 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
 const ROWS_PATH: &str = "/rows";
 /// Where the warning about a `Filter` stands there (AL-R330).
 const FILTER_PATH: &str = "/filter";
+/// Where the warnings about the data of an app made of files stand there (FA-R35, FA-R38).
+const DATA_PATH: &str = "/data";
 
 /// A page to draw once more before it is published, to see whether today's data fits.
 struct Trial {
@@ -851,22 +856,17 @@ fn app_version(
     warnings: Vec<(String, String)>,
     data: Option<DataFolder>,
 ) -> Prepared {
-    let report: Vec<Value> = warnings
-        .iter()
-        .map(|(path, message)| json!({ "path": path, "message": message }))
-        .collect();
-    Prepared {
+    let mut version = Prepared {
         data,
+        small: None,
         asset_count: pinned.len(),
         asset_bytes: pinned.iter().map(|(_, b)| b.len()).sum(),
-        clean_report: serde_json::to_string(&report).unwrap_or_else(|_| "[]".into()),
+        clean_report: String::new(),
         files: pinned,
-        answer_warnings: warnings
-            .into_iter()
-            .map(|(_, message)| message)
-            .take(MAX_ANSWER_WARNINGS)
-            .collect(),
-    }
+        answer_warnings: Vec::new(),
+    };
+    version.warn(warnings);
+    version
 }
 
 // ---- an app made of files (full-apps FA-R30 to FA-R34) --------------------------------------
@@ -891,6 +891,50 @@ struct SmallApp {
     app: App,
     /// Relative to the workspace.
     data: DataFolder,
+}
+
+/// An app made of files that was checked, with what its publish still needs in the line.
+struct Small {
+    /// The files as they are published.
+    files: Files,
+    checked: vam_spec::blocks::Checked,
+    /// Whether the publish says how the app fits (AH-R308).
+    judged: bool,
+    warnings: Vec<(String, String)>,
+    /// Where the warnings from the app's data belong in `warnings`.
+    rows_at: usize,
+}
+
+impl Small {
+    /// The warnings of the publish with what the look found: what it says of the data first, and
+    /// those of too many rows where an old app has them. `root` is the app folder.
+    async fn warnings_after(
+        self,
+        root: String,
+        looked: in_the_line::Looked,
+    ) -> Vec<(String, String)> {
+        let Small {
+            checked,
+            judged,
+            mut warnings,
+            rows_at,
+            ..
+        } = self;
+        if let Some(data) = looked.data.filter(|_| judged) {
+            let trial = Trial {
+                checked,
+                data,
+                print: None,
+                root,
+            };
+            let rows = data_warnings(trial, HashMap::new(), CHECK_BUDGET).await;
+            warnings.splice(rows_at..rows_at, rows);
+        }
+        if let Some(text) = looked.warning {
+            warnings.insert(0, (DATA_PATH.to_string(), text));
+        }
+        warnings
+    }
 }
 
 /// The reading of an app made of files as a job; `entry` is its `app.blocks`.
@@ -1058,17 +1102,26 @@ fn check_small_page(
     );
     let fit = judged_at.and_then(|size| fit::warning(&fit::contents(&checked.program), size));
     warnings.extend(fit.map(|text| (FIT_PATH.to_string(), text)));
+    let rows_at = warnings.len();
     warnings.extend(checked.warnings.iter().map(|w| {
         let text = vam_spec::small_app::warning_line(w);
         ("/app.blocks".to_string(), text)
     }));
 
     let mut pinned: Vec<(String, Vec<u8>)> = files
-        .into_iter()
-        .map(|(name, text)| (name, text.into_bytes()))
+        .iter()
+        .map(|(name, text)| (name.clone(), text.clone().into_bytes()))
         .collect();
     pinned.push((am::MANIFEST_FILE.to_string(), made));
-    Ok(app_version(pinned, warnings, Some(data)))
+    let mut version = app_version(pinned, warnings.clone(), Some(data));
+    version.small = Some(Box::new(Small {
+        files,
+        checked,
+        judged: judged_at.is_some(),
+        warnings,
+        rows_at,
+    }));
+    Ok(version)
 }
 
 /// The file list of a stored app version: `(path, bytes)` (the pinned files).
@@ -1359,17 +1412,23 @@ pub async fn run(
         Source::Image(_) => TurnData::default(),
     };
     let recorded = || fault("page_not_saved: the page could not be recorded");
-    let known = store
-        .page_at(&ctx.space_id, &args.path)
-        .map_err(|_| recorded())?;
+    let page_now = || {
+        store
+            .page_at(&ctx.space_id, &args.path)
+            .map_err(|_| recorded())
+    };
     // The stated size, else the one the page has. A card always has one (AH-R306).
-    let kept = known.as_ref().and_then(|page| page.size);
-    let size = args.size.or(kept).filter(|_| has_size(&args.kind));
-    let size = size.or((args.kind == "card").then_some(WidgetSize::SMALL));
-    let known = known.is_some();
+    let size_of = |page: Option<&PageRow>| {
+        let kept = page.and_then(|page| page.size);
+        let size = args.size.or(kept).filter(|_| has_size(&args.kind));
+        size.or((args.kind == "card").then_some(WidgetSize::SMALL))
+    };
+    let known = page_now()?;
+    let mut size = size_of(known.as_ref());
+    let mut known = known.is_some();
     let judged_at =
         (!is_card_refresh(store, run_id)).then(|| size.unwrap_or(crate::pins::DEFAULT_SIZE));
-    let prepared = if args.kind == "card" {
+    let mut prepared = if args.kind == "card" {
         let mut read = read_with(&layout, source, &args.path, blocks_job(&args.path)).await?;
         let from_data = match (read.value.trial.take(), judged_at) {
             (Some(trial), Some(_)) => data_warnings(trial, read.files.clone(), CHECK_BUDGET).await,
@@ -1431,6 +1490,33 @@ pub async fn run(
         )));
     }
 
+    // An app made of files takes its place in the Space's line, where its data is looked at with
+    // the new files before anything is stored (FA-R35). The place is given back when this ends.
+    let small = prepared.small.take();
+    let in_line = in_the_line::Publishing {
+        store,
+        layout: &layout,
+        session_id,
+        run_id,
+        space_id: &ctx.space_id,
+        path: &args.path,
+    };
+    let mut turn = None;
+    let mut published_files = None;
+    if let Some(small) = small {
+        turn = Some(in_the_line::turn(&ctx.space_id).await?);
+        store
+            .refuse_if_space_is_going(&ctx.space_id)
+            .map_err(|e| typed(format!("page_not_saved: {e}")))?;
+        // Another publish may have been here while this one waited.
+        let page = page_now()?;
+        (size, known) = (size_of(page.as_ref()), page.is_some());
+        let looked = in_the_line::look(&in_line, page.as_ref(), &small.files).await?;
+        published_files = Some(small.files.clone());
+        let root = root_of(&args.path);
+        prepared.warn(small.warnings_after(root, looked).await);
+    }
+
     let stored = {
         let (layout, space) = (layout.clone(), ctx.space_id.clone());
         let (files, count) = (prepared.files, prepared.asset_count as i64);
@@ -1445,7 +1531,7 @@ pub async fn run(
     };
 
     let clean_report = prepared.clean_report;
-    let warnings = prepared.answer_warnings;
+    let mut warnings = prepared.answer_warnings;
     let published = store
         .publish_page_version(&NewVersion {
             owner_user_id: &ctx.owner,
@@ -1479,6 +1565,15 @@ pub async fn run(
             known,
         );
     }
+    // The tables and the first screen, still in the line (FA-R38). A failure is a warning: the
+    // publish stands.
+    if let Some(files) = published_files {
+        if let Some(warning) = in_the_line::prepare(&in_line, &published.page_id, files).await {
+            warnings.insert(0, warning);
+            warnings.truncate(MAX_ANSWER_WARNINGS);
+        }
+    }
+    drop(turn);
 
     // A card refresh run that publishes the pin's page settles the pin (DB-R29).
     if let Err(e) = store.mark_pin_refreshed(run_id, &published.page_id) {
@@ -1542,10 +1637,25 @@ fn check_data_folder(
         has_files,
     )
     .map_err(unread)?;
-    match refusal {
-        Some(refusal) => Err(invalid_at("/dataFolder", refusal.text())),
-        None => Ok(()),
+    let Some(refusal) = refusal else {
+        return Ok(());
+    };
+    // The author of an app made of files has no `page.json` to look in: the folder is named
+    // (FA-R50). That holds for an old app in the folder of such an app too.
+    let made_of_files = |path: &str| vam_spec::small_app::is_small_app(path);
+    let with_one = made_of_files(path)
+        || apps.iter().any(|other| {
+            made_of_files(&other.path)
+                && crate::data_sets::overlaps(
+                    &format!("{}{SMALL_DATA}", root_of(&other.path)),
+                    folder,
+                )
+        });
+    if with_one {
+        let text = refusal.text();
+        return Err(typed(format!("manifest_invalid: {folder}: {text}")));
     }
+    Err(invalid_at("/dataFolder", refusal.text()))
 }
 
 /// The data set of the app that was just published. A failure is an event on the run and never
@@ -2096,6 +2206,8 @@ fn blocks_job(entry: &str) -> Job<BlocksOut> {
 
 /// What a publish is about to store.
 struct Prepared {
+    /// What is still to do in the Space's line, for an app made of files.
+    small: Option<Box<Small>>,
     files: Vec<(String, Vec<u8>)>,
     asset_count: usize,
     asset_bytes: usize,
@@ -2105,6 +2217,22 @@ struct Prepared {
     answer_warnings: Vec<String>,
     /// Only for an app that names one.
     data: Option<DataFolder>,
+}
+
+impl Prepared {
+    /// Sets the warnings, as `(path, message)`: the stored report and what the answer says.
+    fn warn(&mut self, warnings: Vec<(String, String)>) {
+        let report: Vec<Value> = warnings
+            .iter()
+            .map(|(path, message)| json!({ "path": path, "message": message }))
+            .collect();
+        self.clean_report = serde_json::to_string(&report).unwrap_or_else(|_| "[]".into());
+        self.answer_warnings = warnings
+            .into_iter()
+            .map(|(_, message)| message)
+            .take(MAX_ANSWER_WARNINGS)
+            .collect();
+    }
 }
 
 fn file_of(read: &HashMap<String, Vec<u8>>, path: &str) -> Result<Vec<u8>, PublishError> {
@@ -2145,6 +2273,7 @@ fn prepare_blocks(
         stored.push((format!("{ASSET_DIR}{asset}"), bytes.clone()));
     }
     Ok(Prepared {
+        small: None,
         files: stored,
         asset_count: out.assets.len(),
         asset_bytes,
@@ -2178,6 +2307,7 @@ fn prepare_document(read: Read<CleanPage>, entry: &str) -> Result<Prepared, Publ
         stored.push((format!("{ASSET_DIR}{path}"), bytes.clone()));
     }
     Ok(Prepared {
+        small: None,
         asset_count: assets.len(),
         asset_bytes,
         clean_report: serde_json::to_string(&page.warnings).unwrap_or_else(|_| "[]".into()),
@@ -3369,6 +3499,7 @@ mod tests {
         }
     }
 
+    mod in_line;
     mod small;
 
     const REPORT: &[u8] =
