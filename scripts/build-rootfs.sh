@@ -29,6 +29,9 @@
 #   VAM_ASK_PATH=PATH           inject PATH as /usr/local/bin/vam-ask instead of building it
 #                               (static x86_64 ELF). With --runtime and without it the image is
 #                               built too, but agents can't ask an app's data
+#   VAM_APP_PATH=PATH           inject PATH as /usr/local/bin/vam-app instead of building it
+#                               (static x86_64 ELF). With --runtime and without it the image is
+#                               built too, but apps made of files can't run
 #   --no-doc                    with --runtime: build the standard base without the reader (warns)
 #
 # Beside the image it writes <image without .ext4>.base.json (the base manifest vamd reads)
@@ -198,14 +201,35 @@ else
   echo "NOTE: VAM_ASK_PATH is not set: the image has no vam-ask, so agents can't ask an app's data" >&2
 fi
 
+# The core that runs apps made of files (full-apps FA-R18): static musl like vam-ask. An image
+# without it still works, but such apps can't run.
+VAM_APP_BINARY=""
+if [ -n "${VAM_APP_PATH:-}" ]; then
+  check_runtime "$VAM_APP_PATH" || exit 2
+  VAM_APP_BINARY="$VAM_APP_PATH"
+elif [ -z "$RUNTIME_PATH" ]; then
+  echo "=== Building static vam-app (x86_64-unknown-linux-musl, release-guest) ===" >&2
+  if [ -z "${CC_x86_64_unknown_linux_musl:-}" ] && ! command -v x86_64-linux-musl-gcc >/dev/null 2>&1; then
+    if command -v musl-gcc >/dev/null 2>&1; then export CC_x86_64_unknown_linux_musl=musl-gcc; fi
+  fi
+  RUSTFLAGS="-C target-feature=+crt-static" cargo build \
+    --manifest-path "$WORKSPACE_ROOT/Cargo.toml" \
+    --target x86_64-unknown-linux-musl --profile release-guest \
+    -p vam-app --bin vam-app >&2
+  VAM_APP_BINARY="${CARGO_TARGET_DIR:-$WORKSPACE_ROOT/target}/x86_64-unknown-linux-musl/release-guest/vam-app"
+  check_runtime "$VAM_APP_BINARY" || exit 2
+else
+  echo "NOTE: VAM_APP_PATH is not set: the image has no vam-app, so apps made of files can't run" >&2
+fi
+
 # The tools this image will hold, for the base manifest's `tools` (harness-hardening
 # HH-R50): `sha256:<hex>` of each file put into the image, "" for one it does not hold.
 tool_sha() { if [ -n "$1" ] && [ -f "$1" ]; then printf 'sha256:%s' "$(sha256sum "$1" | cut -d' ' -f1)"; fi; }
 TOOL_PDFIUM=""
 if [ -n "$VAM_DOC_RENDER_BINARY" ]; then TOOL_PDFIUM="$PDFIUM_DIR/libpdfium.so"; fi
-TOOLS_JSON="$(printf '{"vamDoc": "%s", "vamDocRender": "%s", "pdfium": "%s", "vamAsk": "%s"}' \
+TOOLS_JSON="$(printf '{"vamDoc": "%s", "vamDocRender": "%s", "pdfium": "%s", "vamAsk": "%s", "vamApp": "%s"}' \
   "$(tool_sha "$VAM_DOC_BINARY")" "$(tool_sha "$VAM_DOC_RENDER_BINARY")" "$(tool_sha "$TOOL_PDFIUM")" \
-  "$(tool_sha "$VAM_ASK_BINARY")")"
+  "$(tool_sha "$VAM_ASK_BINARY")" "$(tool_sha "$VAM_APP_BINARY")")"
 echo "TOOLS_JSON=$TOOLS_JSON"
 
 echo "=== Creating staging directory ($VAM_BASE base) ==="
@@ -434,6 +458,15 @@ if [ -n "$VAM_ASK_BINARY" ]; then
   $SUDO chmod 0755 "$STAGING_DIR/usr/local/bin/vam-ask"
   $SUDO chown root:root "$STAGING_DIR/usr/local/bin/vam-ask"
   ls -l "$STAGING_DIR/usr/local/bin/vam-ask"
+fi
+if [ -n "$VAM_APP_BINARY" ]; then
+  echo "=== Injecting vam-app as /usr/local/bin/vam-app ==="
+  $SUDO mkdir -p "$STAGING_DIR/usr/local/bin"
+  $SUDO rm -f "$STAGING_DIR/usr/local/bin/vam-app"
+  $SUDO cp "$VAM_APP_BINARY" "$STAGING_DIR/usr/local/bin/vam-app"
+  $SUDO chmod 0755 "$STAGING_DIR/usr/local/bin/vam-app"
+  $SUDO chown root:root "$STAGING_DIR/usr/local/bin/vam-app"
+  ls -l "$STAGING_DIR/usr/local/bin/vam-app"
 fi
 # The page renderer and its PDFium go in with them, for the same reason.
 if [ -n "$VAM_DOC_RENDER_BINARY" ]; then
