@@ -14,7 +14,7 @@ when:
   - expect: { thread: { role: tool, contains: "Remembered f_" } }
   - expect: { event: memory.ingested, fields: { broker_id: vam.memory, outcome: ingested } }
   - stop-broker: { broker: vam.memory }
-  - chat: { text: "e2e-step:z Write the update for the client", harness: { context: { suggestMemories: true } } }
+  - chat: { text: "e2e-step:z Write the update for the client with numbers", harness: { context: { suggestMemories: true } } }
   - expect: { run: succeeded }
 then:
   - expect: { event: memory.suggested, fields: { outcome: unavailable } }

@@ -318,7 +318,7 @@ time.
 | 8 | The limit of 1,024 bytes counts the lines, as for pins. VAM's text and the fence come on top (ME-R409, R410). | Detail |
 | 9 | A forgotten fact leaves the notes of running runs at once. The design says only that such a run may still know it, which stays true for what it has read (ME-R414). | Detail |
 | 10 | A new event with ids, `vam.v1.memory.suggested`, as `memory.brief` has. The receipt's `suggested` is in the design; the receipt's `memory` block has no proto or OpenAPI shape to change (ME-R415). | Detail |
-| 11 | First numbers: cosine 0.45 (a normal search needs 0.30, a similar fact 0.60), two words, a final `s` not counted, one second for the model. Without the `s` rule the design's own example shares one word only (ME-R406, R407). | Detail |
+| 11 | First numbers: cosine 0.45 (a normal search needs 0.30, a similar fact 0.60), two words (three for a message with more than 12 different words), a final `s` not counted, one second for the model. Without the `s` rule the design's own example shares one word only (ME-R406, R407). | Detail |
 | 12 | Nobody can turn the switch on for a node or a person. It is set per run, as for a benchmark, until ME7 changes a profile (ME-R400). | Detail |
 | 13 | A message is embedded twice, at the start and when it is kept. A search that vamd dropped as late shows no embedding use for the run (ME-R407). | Detail |
 | 14 | The run's text at the start is the stored one, so `Text::Given` stays without a caller and may go in the build (ME-R402). | Detail |
