@@ -349,16 +349,16 @@ wave that turns a scenario green takes `pending` off and never edits what it exp
 - [x] `FA-2.0` **The 11 scenarios.** Run each of the ten once and note the red step in the PR.
 
 **W1: the message** (FA-R41)
-- [ ] `FA-2.1` **The mark and long requests.** `proto/vam/v1/vsock_rpc.proto:184-193`: `bool only_look = 7`. `driver.rs:342` `app_exchange`: an envelope
+- [x] `FA-2.1` **The mark and long requests.** `proto/vam/v1/vsock_rpc.proto:184-193`: `bool only_look = 7`. `driver.rs:342` `app_exchange`: an envelope
   over 64 KB goes as `Stdin` frames (`vam-vsock/src/frame.rs:217` `split_payload`), a shorter one in one `ControlGrpc` frame as today.
   `vam-runtime/src/bin/vam-runtime.rs:517` puts them together again, for `RunAppHandler` only. Tests: vam-runtime both sides of 64 KB and of 2 MiB, a stream
   that breaks off; vam-orchestrator the same two sides in `driver.rs` (tests from `:1070`), an old app's request is byte for byte as before.
-- [ ] `FA-2.2` **Shared rules and words** in a new `vam-spec/src/small_app.rs`: the path rule of FA-R30, the command, `page_data` (W8 fills it), and the
+- [x] `FA-2.2` **Shared rules and words** in a new `vam-spec/src/small_app.rs`: the path rule of FA-R30, the command, `page_data` (W8 fills it), and the
   saved-press messages of FA-R44. FA4 and FA5 need the same. The core's fixed texts at `answers.rs:18` and `rows.rs:151` move to `vam-spec/src/app_core.rs`
   as constants, so vamd can tell "took too long" and "gives too much data" from "failed". Test: each message.
-- [ ] `FA-2.3` **A hard link is no data file** (question 1). `vam-app/src/open.rs:43-50`: a file with more than one name is `NotAFile`.
+- [x] `FA-2.3` **A hard link is no data file** (question 1). `vam-app/src/open.rs:43-50`: a file with more than one name is `NotAFile`.
   A row for FA-R12 in FA1's spec. Test in `tests/look.rs`: the link is `damaged`, both folders are as before.
-- [ ] `FA-2.4` **A static core for the scenarios.** `scripts/e2e/run.sh:86, 97` (trap 1).
+- [x] `FA-2.4` **A static core for the scenarios.** `scripts/e2e/run.sh:86, 97` (trap 1).
 
 **W2: the guest and its locks** (FA-R33, R40, R41, R42, R45, the guest's part)
 - [ ] `FA-2.5` **Start the core.** New `vam-runtime/src/core_run.rs`; `app_handler.rs:212` hands over when `argv` is exactly `["vam:app"]`. Program by
@@ -425,7 +425,7 @@ scenarios.
 | Wave | Items | Model | Why | Needs | Size | Checks | Status |
 |---|---|---|---|---|---|---|---|
 | W0 | 2.0 | Sonnet low | Each has a scenario to copy | none | M, 600 lines YAML | B0, S | [x] |
-| W1 | 2.1 to 2.4 | Sonnet medium | Small parts on both ends of one message | W0 | M, 600 | B, T1 | [ ] |
+| W1 | 2.1 to 2.4 | Sonnet medium | Small parts on both ends of one message | W0 | M, 600 | B, T1 | [x] |
 | W2 | 2.5 to 2.7 | Sonnet high | The locks around code that agents write | W1 | M, 900 | B, T2 | [ ] |
 | W3 | 2.8, 2.9 | Sonnet medium | Pure text work with many cases | W1, beside W2 | M, 900 | B, T3 | [ ] |
 | W4 | 2.10 to 2.12 | Sonnet high | Distrusts what the machine answers | W2, W3 | L, 1,100 | B, T4 | [ ] |
@@ -740,3 +740,4 @@ None touches a route, a message or a locked decision.
 | 2026-12-29 | FA1 review | The findings of a review fixed, each test first: a `tables.sql` that ends with no table, every parameter as SQLite reads it (with a second look in a check), the message filled only to its limit, quadratic work in the list, the faults and the reader, the wait for a writer, the columns of every question, and an app's own `pragma_` tables (one named as a `pragma_` function stays refused). B and T3 green (vam-app 164, vam-spec 936, vam-ask 21); static musl `vam-app`: 1,962,560 bytes, a prepare, press and look tried by hand. Open: some 10,900 tables, the most that 256 KB hold, pass a check but a prepare takes about its 5 s, which is SQLite's own work; scenarios: none in FA1; fix cycles 0 |
 | 2026-12-29 | FA2 | Wave plan approved by the coordinator under the owner's delegation, with six answers. Waves start |
 | 2026-12-29 | FA2 W0 | 11 scenarios, all pending. The ten process ones run red at their first look at the published page, class product; the microVM one not run (no KVM). The apps' SQL was tried on the real core. Scenarios: 0 green, 10 red; fix cycles 0 |
+| 2026-12-29 | FA2 W1 | FA-2.1 to 2.4: the `only_look` mark, long requests in pieces, `vam_spec::small_app`, a hard linked `app.db` is damaged, a static core in `run.sh`. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for the four changed crates, e2e check (930); vam-vsock 14, `small_app` 4, vam-spec without features, vam-app, `driver::` 22, `app_handler` 26, `process_guest` 3 (after mending one old assertion that also failed without this wave: the picture is written pretty). Not run: the rest of the orchestrator's tests, a microVM, macOS and arm64. The two old app scenarios green. One fix cycle (a wrong expected bytes literal in a new test). |
