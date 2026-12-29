@@ -86,7 +86,7 @@ pub(super) fn remove_in_tx(
     why: &str,
 ) -> Result<Option<String>, MemoryError> {
     let ts = fmt_ts(w.now);
-    let mut first = None;
+    let mut first: Option<String> = None;
     for g in going {
         let event_id = new_ulid(w.ids, w.now)?;
         insert_event(
@@ -104,15 +104,20 @@ pub(super) fn remove_in_tx(
                 recorded: &ts,
             },
         )?;
-        first.get_or_insert(event_id);
+        let batch = first.get_or_insert(event_id);
         tx.execute(
             "INSERT OR REPLACE INTO unconfirmed (fact_id, scope_key, message, batch) \
              SELECT ?1, ?2, EXISTS (SELECT 1 FROM facts WHERE id = ?1 AND lobe = 'episode'), ?3",
-            params![g.fact_id, g.scope_key, first],
+            params![g.fact_id, g.scope_key, &*batch],
         )?;
-        delete_words(tx, "= ?1", params![g.fact_id])?;
     }
-    if !going.is_empty() {
+    if let Some(batch) = &first {
+        // One statement for each table: most have no index on the id, and a list can be long.
+        delete_words(
+            tx,
+            "IN (SELECT fact_id FROM unconfirmed WHERE batch = ?1)",
+            params![batch],
+        )?;
         add_task(tx, REWRITE)?;
     }
     Ok(first)
@@ -317,7 +322,7 @@ pub struct Named<'a> {
     pub scope: &'a Scope,
 }
 
-/// What a person's own delete takes (ME-R514).
+/// What a person's own delete takes (ME-R514, ME-R515).
 #[derive(Debug, Clone, Copy)]
 pub enum Delete<'a> {
     /// One live memory of theirs.
@@ -325,6 +330,9 @@ pub enum Delete<'a> {
     /// An id that is on none of their lists: only what an earlier forget or delete took with it
     /// and could not say counts (ME-R518).
     Gone(&'a str),
+    /// A whole list of theirs. An About you fact takes the messages of its run along; a message of
+    /// an agent's list is in the list itself.
+    List(&'a Scope),
 }
 
 /// What takes the place of a fact (ME-R104, ME-R106).
@@ -478,27 +486,32 @@ impl Store {
         let ts = fmt_ts(now);
         let done = self.with_conn(tenant, |conn| {
             let tx = conn.transaction()?;
+            let asker = Asker { user, run: "" };
             let (mut going, earlier) = match what {
                 Delete::One(id) => {
-                    let asker = Asker { user, run: "" };
                     let going = going_with(&tx, id, asker, &ts)?.unwrap_or_default();
                     (going, Vec::new())
                 }
                 Delete::Gone(id) => (Vec::new(), untold_with(&tx, user, id)?),
+                Delete::List(list) => (live_in(&tx, list, asker, &ts)?, untold_of(&tx, list)?),
             };
-            if going.is_empty() && earlier.is_empty() {
+            if going.is_empty() && earlier.is_empty() && !matches!(what, Delete::List(_)) {
                 return Ok(None);
             }
-            remove_in_tx(&tx, &self.writer(tenant, now), &going, "forgotten")?;
+            let batch = remove_in_tx(&tx, &self.writer(tenant, now), &going, "forgotten")?;
+            // The batches that the count covers, for the key to tell later.
+            let mut batches: Vec<String> = batch.into_iter().collect();
+            for g in &earlier {
+                let sql = "SELECT COALESCE(batch, fact_id) FROM unconfirmed WHERE fact_id = ?1";
+                let batch: String = tx.query_row(sql, [&g.fact_id], |r| r.get(0))?;
+                if !batches.contains(&batch) {
+                    batches.push(batch);
+                }
+            }
             going.extend(earlier);
             if let Some((under, key)) = key {
-                let ids: Vec<&str> = going.iter().map(|g| g.fact_id.as_str()).collect();
-                tx.execute(
-                    "INSERT OR IGNORE INTO idempotency \
-                     (scope_key, key, result, event_id, recorded, gone) \
-                     VALUES (?1, ?2, ?3, '', ?4, ?5)",
-                    params![under, key, ids.len().to_string(), ts, ids.join(" ")],
-                )?;
+                record_idem(&tx, under, key, &going.len().to_string(), "", &ts)?;
+                keep_beside(&tx, under, key, &batches.join(" "))?;
             }
             tx.commit()?;
             Ok(Some(going))
@@ -520,12 +533,13 @@ impl Store {
         ))
     }
 
-    /// The caller has said that these ids went: forget that nobody was told.
-    pub(crate) fn told(&self, tenant: &str, ids: &[String]) -> Result<(), MemoryError> {
+    /// The count of these batches has been said: forget that nobody was told of their ids.
+    pub(crate) fn told(&self, tenant: &str, batches: &[String]) -> Result<(), MemoryError> {
         self.with_conn(tenant, |conn| {
             let tx = conn.transaction()?;
-            for id in ids {
-                tx.execute("DELETE FROM unconfirmed WHERE fact_id = ?1", [id])?;
+            for batch in batches {
+                let sql = "DELETE FROM unconfirmed WHERE COALESCE(batch, fact_id) = ?1";
+                tx.execute(sql, [batch])?;
             }
             tx.commit()?;
             Ok(())
@@ -600,8 +614,7 @@ impl Store {
                 let event = removal_event(&tx, named.id)?;
                 record_idem(&tx, under, key, &id, &event, &ts)?;
                 let gone: Vec<&str> = old.iter().map(|o| o.id).collect();
-                let sql = "UPDATE idempotency SET gone = ?1 WHERE scope_key = ?2 AND key = ?3";
-                tx.execute(sql, params![gone.join(" "), under, key])?;
+                keep_beside(&tx, under, key, &gone.join(" "))?;
             }
             if let Some(key) = idem_key {
                 let event = removal_event(&tx, named.id)?;
@@ -743,6 +756,66 @@ fn untold_with(conn: &Connection, user: &str, fact_id: &str) -> Result<Vec<Going
         rows.clear();
     }
     Ok(rows)
+}
+
+/// Keep ids beside the key that was just recorded (ME-R517).
+fn keep_beside(tx: &Transaction<'_>, under: &str, key: &str, ids: &str) -> Result<(), MemoryError> {
+    let sql = "UPDATE idempotency SET gone = ?1 WHERE scope_key = ?2 AND key = ?3";
+    tx.execute(sql, params![ids, under, key])?;
+    Ok(())
+}
+
+/// What a delete of the list takes now: every live row of it, and for About you the messages of
+/// the runs that saved its facts.
+fn live_in(
+    tx: &Transaction<'_>,
+    list: &Scope,
+    asker: Asker<'_>,
+    ts: &str,
+) -> Result<Vec<Going>, MemoryError> {
+    let mut st = tx.prepare(
+        "SELECT id, scope_key FROM facts WHERE scope_key = ?1 AND retired_at IS NULL \
+         ORDER BY rowid",
+    )?;
+    let rows = st.query_map([list.key()], |r| {
+        Ok(Going {
+            fact_id: r.get(0)?,
+            scope_key: r.get(1)?,
+        })
+    })?;
+    let rows: Vec<Going> = rows.collect::<Result<_, _>>()?;
+    if !matches!(list, Scope::AboutYou { .. }) {
+        return Ok(rows);
+    }
+    let mut going = Vec::new();
+    for fact in &rows {
+        for g in going_with(tx, &fact.fact_id, asker, ts)?.unwrap_or_default() {
+            if !going.contains(&g) {
+                going.push(g);
+            }
+        }
+    }
+    Ok(going)
+}
+
+/// What an earlier forget or delete took of the list and could not say: its rows, and for About
+/// you the messages that went with them.
+fn untold_of(conn: &Connection, list: &Scope) -> Result<Vec<Going>, MemoryError> {
+    let mut st = conn.prepare(
+        "SELECT fact_id, scope_key FROM unconfirmed WHERE COALESCE(batch, fact_id) IN \
+         (SELECT COALESCE(u.batch, u.fact_id) FROM unconfirmed u \
+          JOIN events e ON e.fact_id = u.fact_id AND e.kind = 'retired' \
+          WHERE u.scope_key = ?1 AND e.why = 'forgotten') \
+         AND (scope_key = ?1 OR (?2 AND message = 1)) ORDER BY rowid",
+    )?;
+    let about_you = matches!(list, Scope::AboutYou { .. });
+    let rows = st.query_map(params![list.key(), about_you], |r| {
+        Ok(Going {
+            fact_id: r.get(0)?,
+            scope_key: r.get(1)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 fn is_unconfirmed(conn: &Connection, scope: &Scope, fact_id: &str) -> Result<bool, MemoryError> {

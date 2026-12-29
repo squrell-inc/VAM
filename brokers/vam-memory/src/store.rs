@@ -148,8 +148,9 @@ CREATE INDEX facts_lobe ON facts (scope_key, lobe, retired_at);
 CREATE INDEX facts_run ON facts (run_id);
 "#,
     // 7 (ME5): what a person's own changes and deletes need. Not derived: a rebuild leaves it alone.
-    // `gone` holds, beside the key of such a call, the ids it made gone (ME-R517). `batch` is one
-    // value for the ids that went in one transaction (ME-R518). Ids only, no words.
+    // `batch` is one value for the ids that went in one transaction (ME-R518). `gone` stands beside
+    // the key of such a call: the ids of the facts a `change` made gone, or the batches a delete
+    // counted (ME-R517). Ids only, no words.
     r#"
 ALTER TABLE idempotency ADD COLUMN gone TEXT;
 ALTER TABLE unconfirmed ADD COLUMN batch TEXT;
@@ -711,8 +712,8 @@ impl Store {
         })
     }
 
-    /// What a person's `change` or delete kept under its key: its result (the id of the fact that
-    /// stood then, or the count) and the ids it made gone (ME-R517).
+    /// What a person's `change` or delete kept under its key (ME-R517): its result, the id of
+    /// the fact that stood then or the count, and the ids kept beside it.
     pub(crate) fn kept_result(
         &self,
         tenant: &str,

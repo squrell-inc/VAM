@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 use super::*;
 use crate::broker::MemoryBroker;
 use crate::clock::Clock;
+use crate::erase::{erase, EraseCall};
 use crate::ingest::{ingest, IngestCall};
 use crate::list::{list, ALL_AGENTS};
 use crate::remember::remember;
@@ -1141,6 +1142,33 @@ fn the_digest_goes_with_the_fact() {
     };
     s.erase("acme", &space, clock.now()).unwrap();
     gone(&in_space, "digest-erase");
+
+    // The person's own deletes: by id, and of each list.
+    let by_id = changed("tenth", "digest-by-id");
+    let listed = changed("eleventh", "digest-list");
+    let shared = save(&s, &who, "twelfth", "about_you");
+    keyed(
+        &s,
+        &json!({"id": shared, "pinned": false}),
+        "digest-about-you",
+    )
+    .unwrap();
+    let delete = |agent: &str, args: Value| {
+        let mut caller = host("ana");
+        caller.agent = agent.into();
+        let call = EraseCall {
+            caller: &caller,
+            args: &args,
+            idempotency_key: "",
+        };
+        erase(&s, &call).unwrap();
+    };
+    delete(ALL_AGENTS, json!({ "id": by_id }));
+    gone(&by_id, "digest-by-id");
+    delete("a1", json!({"all": "agent"}));
+    gone(&listed, "digest-list");
+    delete(ALL_AGENTS, json!({"all": "about_you"}));
+    gone(&shared, "digest-about-you");
 
     // The answers that `remember` keeps in words stay.
     let args = json!({"text": "ninth", "category": "preference", "scope": "personal"});
