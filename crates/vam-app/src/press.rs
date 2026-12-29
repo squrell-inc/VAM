@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 use serde_json::{Map, Value};
-use vam_spec::app_core::{code, CoreAnswer, CorePart, CoreResult};
+use vam_spec::app_core::{code, CoreAnswer, CoreResult};
 use vam_spec::app_files::sql::Sql;
 use vam_spec::app_files::{Action, App};
 use vam_spec::app_output::clip_chars;
@@ -98,25 +98,60 @@ fn step(conn: &mut Connection, sql: &Sql, filled: &Filled) -> Result<(), rule::S
     })
 }
 
-/// The answer of a saved press: its message and the data, or the question that failed.
+/// The answer of a saved press: its message and the data, or the question that stands in its way.
 fn after(conn: &mut Connection, app: &App, message: String, run: &Run) -> CoreAnswer {
-    let mut answer = CoreAnswer {
+    // Without the lock against changes no question runs.
+    if let Err(e) = open::to_read(conn) {
+        let (_, words) = open::stopped(&e);
+        return run.saved(&message, None, &words, "Open the app again.");
+    }
+    let saved = CoreAnswer {
         ok: true,
-        result: Some(CoreResult { message }),
+        result: Some(CoreResult {
+            message: message.clone(),
+        }),
         ..CoreAnswer::default()
     };
-    // Without the lock against changes no question runs.
-    if open::to_read(conn).is_err() {
-        return answer;
+    match rows::add(conn, app, run, saved) {
+        Ok(answer) => answer,
+        Err(no_data) => answers::saved_without_data(message, Some(no_data.into_fault())),
     }
-    match rows::run(conn, app, run) {
-        Ok(state) => answer.state = Some(state),
-        Err(bad) => {
-            answer.core = Some(CorePart {
-                faults: vec![bad.fault],
-                ..CorePart::default()
-            });
-        }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use vam_spec::app_files::{self, Files};
+
+    use super::*;
+
+    #[test]
+    fn data_that_can_not_be_locked_is_named_on_the_first_question() {
+        let files: Files = [
+            ("app.blocks", ""),
+            (
+                "queries.sql",
+                "-- name: first :one\nselect 1 as a;\n-- name: b :one\nselect 2",
+            ),
+            ("actions.sql", "-- name: a :free\nselect 1"),
+            ("tables.sql", "create table t (x)"),
+        ]
+        .map(|(name, text)| (name.to_string(), text.to_string()))
+        .into();
+        let app = app_files::read(&files).unwrap();
+        let run = Run::new(Duration::from_secs(5));
+        run.note_questions(&app.questions);
+        let mut conn = Connection::open_in_memory().unwrap();
+        // A transaction is open already, so `to_read` can't begin one.
+        conn.execute_batch("BEGIN").unwrap();
+        let got = after(&mut conn, &app, "Done".into(), &run);
+        assert!(got.ok && got.state.is_none(), "{got:?}");
+        assert_eq!(got.result.unwrap().message, "Done");
+        assert_eq!(
+            got.core.unwrap().faults[0].to_string(),
+            "queries.sql, line 2, question first: cannot start a transaction within a \
+             transaction. Open the app again."
+        );
     }
-    answer
 }

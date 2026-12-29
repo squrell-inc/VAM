@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use rusqlite::config::DbConfig;
 use rusqlite::{ffi, Connection, ErrorCode, OpenFlags};
 use vam_ask::{lock, Clock};
-use vam_spec::app_core::{code, BUSY_WAIT, MAX_WRONG_CHARS};
+use vam_spec::app_core::{code, BUSY_WAIT, MAX_DATABASE_BYTES, MAX_WRONG_CHARS};
 
 /// The app's database, inside the data folder.
 pub const DATABASE: &str = "app.db";
@@ -158,23 +158,41 @@ pub fn cut_off(e: &rusqlite::Error) -> bool {
     e.sqlite_extended_error_code() == Some(ffi::SQLITE_READONLY_ROLLBACK)
 }
 
-/// Opens `file` for writing, lets SQLite repair it and leaves WAL mode. Says whether it has
-/// tables.
+/// Keeps the file from growing past `bytes` (FA-R16): SQLite then says that the database is full.
+/// A file that is larger already is opened all the same: it can be read and rows can be deleted,
+/// and it does not grow. A limit that is lower already stays.
+fn limit_size(conn: &Connection, bytes: u64) -> rusqlite::Result<()> {
+    let number = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0));
+    let page = number("PRAGMA page_size")?;
+    let most = i64::try_from(bytes).unwrap_or(i64::MAX) / page.max(1);
+    let most = most.min(number("PRAGMA max_page_count")?);
+    number(&format!("PRAGMA max_page_count = {most}"))?;
+    Ok(())
+}
+
+/// Opens `file` for writing, lets SQLite repair it, leaves WAL mode and limits its size. Says
+/// whether it has tables.
 ///
 /// SQLite leaves WAL mode only when no other connection is open, and does not wait for that. Those
 /// that want the same must let go of the file to get there, so this closes it between two tries.
+/// The tries end when the time of `clock` is over.
 pub fn repaired(file: &Path, clock: &Arc<Clock>) -> rusqlite::Result<(Connection, bool)> {
     let once = || {
         let conn = for_writing(file, clock)?;
         // SQLite undoes a cut-off write at the first read.
         let tables = has_tables(&conn)?;
         leave_wal(&conn)?;
+        limit_size(&conn, MAX_DATABASE_BYTES)?;
         Ok((conn, tables))
     };
     let end = Instant::now() + BUSY_WAIT;
     let mut tries = 0;
     loop {
         match once() {
+            Err(e) if busy(&e) && clock.late(Duration::ZERO).is_some() => {
+                let late = ffi::Error::new(ffi::SQLITE_INTERRUPT);
+                return Err(rusqlite::Error::SqliteFailure(late, None));
+            }
             Err(e) if busy(&e) && Instant::now() < end => {}
             done => return done,
         }
@@ -235,4 +253,23 @@ pub fn stopped(e: &rusqlite::Error) -> (Option<&'static str>, String) {
         other => other.to_string(),
     };
     (code, message.chars().take(MAX_WRONG_CHARS).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use vam_spec::app_core::{MAX_HEAP_BYTES, MAX_VALUE_BYTES};
+
+    use super::*;
+
+    #[test]
+    fn a_connection_keeps_the_limits_of_memory_and_of_a_value() {
+        let clock = Arc::new(Clock::new(Duration::from_secs(1)));
+        let conn = memory(&clock).unwrap();
+        let number = |sql| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+        assert_eq!(number("PRAGMA hard_heap_limit"), MAX_HEAP_BYTES as i64);
+        // Temporary data stays in memory.
+        assert_eq!(number("PRAGMA temp_store"), 2);
+        let length = conn.limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH);
+        assert_eq!(length.unwrap(), MAX_VALUE_BYTES as i32);
+    }
 }

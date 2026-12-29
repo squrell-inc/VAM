@@ -1,11 +1,22 @@
 //! The answers that the kinds of request share, and their words.
 
 use rusqlite::Connection;
-use vam_spec::app_core::{code, CoreAnswer, CoreError, CorePart, Fault, Needs};
+use vam_spec::app_core::{
+    code, CoreAnswer, CoreError, CorePart, CoreResult, Fault, Needs, Place, MAX_WRONG_CHARS,
+};
 use vam_spec::app_files::App;
+use vam_spec::app_output::clip_chars;
 
 use crate::open::{self, Unusable};
-use crate::{rows, rule, Run};
+use crate::rows::{self, NoData};
+use crate::{rule, Run};
+
+/// What the answer says when the time is over, however that was found. It claims nothing about
+/// what was saved.
+const TOO_SLOW_WORDS: &str = "it took longer than it may";
+/// What is wrong with a question whose time ran out, and the fix.
+pub const LATE: &str = "the time was over before this question was done";
+pub const LATE_FIX: &str = "Make the questions do less work.";
 
 /// An answer with an `error`, and no data.
 fn error(code: &str, message: String) -> CoreAnswer {
@@ -38,18 +49,53 @@ pub fn failed(code: &str, words: String) -> CoreAnswer {
     error(code, message)
 }
 
+pub fn too_slow() -> CoreAnswer {
+    failed(code::TOO_SLOW, TOO_SLOW_WORDS.to_string())
+}
+
 /// The answer for an error of SQLite: `refused` when it has no code of its own.
 pub fn sqlite(e: &rusqlite::Error) -> CoreAnswer {
-    let (code, words) = open::stopped(e);
-    failed(code.unwrap_or(code::REFUSED), words)
+    match open::stopped(e) {
+        (Some(code::TOO_SLOW), _) => too_slow(),
+        (code, words) => failed(code.unwrap_or(code::REFUSED), words),
+    }
 }
 
 /// The answer for SQL that did not run under its list, or for the transaction around it.
 pub fn stopped(stopped: rule::Stopped) -> CoreAnswer {
     let (code, words) = open::stopped(&stopped.error);
+    if code == Some(code::TOO_SLOW) {
+        return too_slow();
+    }
     // The list says more than SQLite's "not authorized".
-    let words = stopped.refused.map_or(words, |refused| refused.words);
+    let words = stopped
+        .refused
+        .map_or(words, |refused| clip_chars(&refused.words, MAX_WRONG_CHARS));
     failed(code.unwrap_or(code::REFUSED), words)
+}
+
+pub fn question_fault(name: &str, line: u32, wrong: &str, fix: &str) -> Fault {
+    Fault {
+        file: "queries.sql".to_string(),
+        line: Some(line),
+        place: Some(Place::Question(name.to_string())),
+        wrong: clip_chars(wrong, MAX_WRONG_CHARS),
+        fix: fix.to_string(),
+    }
+}
+
+/// The answer of a saved press without its data: `ok`, the message and why there is none
+/// (FA-R15).
+pub fn saved_without_data(message: String, fault: Option<Fault>) -> CoreAnswer {
+    CoreAnswer {
+        ok: true,
+        result: Some(CoreResult { message }),
+        core: fault.map(|fault| CorePart {
+            faults: vec![fault],
+            ..CorePart::default()
+        }),
+        ..CoreAnswer::default()
+    }
 }
 
 pub fn unusable(unusable: &Unusable) -> CoreAnswer {
@@ -90,13 +136,14 @@ pub fn with_faults(faults: Vec<Fault>) -> CoreAnswer {
 
 /// The answer of a look or a prepare from its questions: the data, or why there is none.
 pub fn seen(conn: &mut Connection, app: &App, run: &Run) -> CoreAnswer {
-    match rows::run(conn, app, run) {
-        Ok(state) => CoreAnswer {
-            ok: true,
-            state: Some(state),
-            ..CoreAnswer::default()
-        },
-        Err(bad) => match bad.error.as_ref() {
+    let empty = CoreAnswer {
+        ok: true,
+        ..CoreAnswer::default()
+    };
+    match rows::add(conn, app, run, empty) {
+        Ok(answer) => answer,
+        Err(NoData::TooMuch(fault)) => failed(code::TOO_MUCH_DATA, fault.to_string()),
+        Err(NoData::Failed(bad)) => match bad.error.as_ref() {
             // A damaged file, another writer and the time are not faults of the files.
             Some(e) if open::stopped(e).0.is_some() => sqlite(e),
             _ => with_faults(vec![bad.fault]),

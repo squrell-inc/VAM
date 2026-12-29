@@ -1,12 +1,12 @@
 //! `vam-app`: one [`CoreRequest`] on stdin, one answer on stdout, then it is gone (full-apps
 //! FA-R6). It is started with no environment and writes no value, file or row to a log.
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use vam_app::Run;
+use vam_app::{end, Run};
 use vam_spec::app_core::{CoreAsk, CoreRequest, MAX_REQUEST_BYTES};
 
 /// The request on the input; `None` for one that can't be used.
@@ -40,17 +40,18 @@ fn read_request() -> Option<CoreRequest> {
 }
 
 fn main() -> ExitCode {
-    let Some(request) = read_request() else {
+    end::guard_panics();
+    let Some(request) = std::panic::catch_unwind(read_request).ok().flatten() else {
         // The reason could quote the request, which no log may hold.
         eprintln!("vam-app reads one request from its input");
         return ExitCode::from(2);
     };
-    let run = Arc::new(Run::new(vam_app::time_limit(&request)));
-    let answer = vam_app::answer(&request, &run);
-    let mut out = std::io::stdout().lock();
-    if serde_json::to_writer(&mut out, &answer).is_ok() && out.flush().is_ok() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+    let limit = vam_app::time_limit(&request);
+    let run = Arc::new(Run::new(limit));
+    // Without the watchdog the time would not be kept, so nothing runs.
+    if end::watch(run.clone(), limit + end::WATCHDOG_EXTRA).is_err() {
+        eprintln!("{}", end::COULD_NOT_FINISH);
+        return ExitCode::from(2);
     }
+    ExitCode::from(end::finish(&run, || vam_app::answer(&request, &run)))
 }

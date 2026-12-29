@@ -3,7 +3,9 @@
 // Each test file uses a part of this.
 #![allow(dead_code)]
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -188,4 +190,27 @@ pub fn wal_with_rows(folder: &Path, sql: &str) {
     for name in ["app.db", "app.db-wal"] {
         std::fs::copy(source.join(name), folder.join(name)).unwrap();
     }
+}
+
+/// The program, started with no environment and given `request`.
+pub fn program(request: &CoreRequest) -> Child {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_vam-app"))
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = serde_json::to_vec(request).unwrap();
+    child.stdin.take().unwrap().write_all(&input).unwrap();
+    child
+}
+
+/// The answer of a program that ends well and says nothing on its error output.
+pub fn printed(child: Child) -> CoreAnswer {
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    // One answer and no more: a second one would not parse.
+    serde_json::from_slice(&out.stdout).unwrap()
 }
