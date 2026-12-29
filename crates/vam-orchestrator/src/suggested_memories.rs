@@ -10,7 +10,8 @@
 //!
 //! A fact that `remember` removed leaves every note of its person (ME-R414). One lock, held by
 //! [`Notes`], orders that against the two readers and writers of the lines:
-//! - [`apply`] notes the ids as gone, tells the searches under way, and rewrites the stored rows;
+//! - [`apply`] notes the ids as gone, and the text of a share whose ids are not all known, and
+//!   rewrites the stored rows;
 //! - a search writes its lines only with the gone ones left out;
 //! - a note is served only with the gone ones left out.
 //!
@@ -65,9 +66,11 @@ struct State {
     /// The ids of removed facts, by person. Kept for the life of the process: ids are never
     /// reused, and a service whose answer was lost may remove the fact later.
     gone: HashMap<String, HashSet<String>>,
-    /// Text digests, by person, of removals whose rows could not be rewritten. Their ids are not
-    /// known, so the text is all that keeps those lines out until the next start.
-    unwritten: HashMap<String, HashSet<String>>,
+    /// Hex SHA-256 of texts, by person, of removals that were lost or left unfinished. Their ids
+    /// are not all known, so the text keeps those facts out, also of a search that starts after
+    /// vamd gave up and reads before the service is done. Kept for the life of the process; a
+    /// text goes when a share of it is answered.
+    lost_texts: HashMap<String, HashSet<String>>,
     /// The searches under way.
     searches: HashMap<u64, Search>,
     next: u64,
@@ -76,8 +79,7 @@ struct State {
 /// A search whose facts are not written yet.
 struct Search {
     person: String,
-    /// Hex SHA-256 of the texts of facts removed since it began, for a removal that could not
-    /// name its ids.
+    /// Texts that left `lost_texts` while it was under way: it may have read before the answer.
     texts: HashSet<String>,
 }
 
@@ -89,21 +91,37 @@ impl Notes {
 }
 
 impl State {
-    /// Whether a fact of `person` with this id and text is out: removed, or, for a removal that
-    /// could not name its ids, of a removed text (`texts`).
+    /// Whether a fact of `person` with this id and text is out: removed by id, or of a text in
+    /// `lost_texts` or in `texts`, those of one search.
     fn is_gone(&self, person: &str, id: &str, text: &str, texts: Option<&HashSet<String>>) -> bool {
         if self.gone.get(person).is_some_and(|ids| ids.contains(id)) {
             return true;
         }
-        let unwritten = self.unwritten.get(person);
-        if unwritten.is_none() && texts.is_none() {
+        let lost = self.lost_texts.get(person);
+        if lost.is_none() && texts.is_none() {
             return false;
         }
         let digest = digest(text);
-        [unwritten, texts]
+        [lost, texts]
             .into_iter()
             .flatten()
             .any(|set| set.contains(&digest))
+    }
+
+    /// A share of `texts` was answered, and its answer names every id that went: the shared fact
+    /// may show again. Searches under way still leave the texts out.
+    fn shared(&mut self, person: &str, texts: &[String]) {
+        let Some(lost) = self.lost_texts.get_mut(person) else {
+            return;
+        };
+        for text in texts {
+            if !lost.remove(text) {
+                continue;
+            }
+            for search in self.searches.values_mut().filter(|s| s.person == person) {
+                search.texts.insert(text.clone());
+            }
+        }
     }
 
     /// The stored `lines` without the facts of `person` that are out. A line that is not of the
@@ -694,6 +712,13 @@ impl Removal<'_> {
         } else {
             apply(self.store, &self.person, &ids, &[], self.record);
         }
+        if let Some(names) = &self.names {
+            if crate::memory_tool::says_shared(answer) {
+                let texts = share_digests(names);
+                let mut notes = self.store.memory_notes.lock();
+                notes.shared(&self.person, &texts);
+            }
+        }
     }
 
     /// The service answered with an error. `memory_unavailable:` is a removal it could not
@@ -750,8 +775,9 @@ impl Drop for Removal<'_> {
 }
 
 /// Takes the facts with `ids`, and those whose text has a digest of `texts`, out of every note of
-/// `person`: the rows of all their runs, and the answers of their searches under way. `false` when
-/// the rows could not be rewritten; the facts stay out of what is written and served all the same.
+/// `person`: the rows of all their runs, and the answers of their searches, under way or later.
+/// `false` when the rows could not be rewritten; the facts stay out of what is written and served
+/// all the same.
 fn apply(
     store: &SqliteWorkflowStore,
     person: &str,
@@ -762,18 +788,16 @@ fn apply(
     let mut notes = store.memory_notes.lock();
     let gone = notes.gone.entry(person.to_string()).or_default();
     gone.extend(ids.iter().cloned());
-    for search in notes.searches.values_mut().filter(|s| s.person == person) {
-        search.texts.extend(texts.iter().cloned());
+    if !texts.is_empty() {
+        let lost = notes.lost_texts.entry(person.to_string()).or_default();
+        lost.extend(texts.iter().cloned());
     }
-    let removed: HashSet<String> = texts.iter().cloned().collect();
-    match rewrite_rows(store, &notes, person, &removed, record) {
+    match rewrite_rows(store, &notes, person, record) {
         Ok(runs) => {
             tracing::info!(runs, ?ids, "memory removed from notes");
             true
         }
         Err(_) => {
-            let unwritten = notes.unwritten.entry(person.to_string()).or_default();
-            unwritten.extend(removed);
             tracing::warn!(
                 ?ids,
                 "memory not removed from stored notes: the database failed"
@@ -789,7 +813,6 @@ fn rewrite_rows(
     store: &SqliteWorkflowStore,
     notes: &State,
     person: &str,
-    texts: &HashSet<String>,
     record: Option<i64>,
 ) -> Result<usize, OrchestratorError> {
     let connection = store
@@ -808,7 +831,7 @@ fn rewrite_rows(
     };
     let mut changed = 0;
     for (run_id, lines) in rows {
-        let left = notes.kept(person, &lines, Some(texts));
+        let left = notes.kept(person, &lines, None);
         if left != lines {
             transaction.execute(
                 "UPDATE run_hook_context SET suggested = ?2 WHERE run_id = ?1",
@@ -2073,6 +2096,8 @@ mod tests {
         remember: Arc<Hold>,
         /// What the service answers to the next `remember`.
         says: Arc<Mutex<Reply>>,
+        /// What it answers to the next search.
+        finds: Arc<Mutex<Reply>>,
         dir: tempfile::TempDir,
         service: Option<Service>,
         calls: AtomicUsize,
@@ -2122,11 +2147,13 @@ mod tests {
             let suggest = Arc::new(Hold::default());
             let remember = Arc::new(Hold::default());
             let says = Arc::new(Mutex::new(remember_answers("Saved.")));
+            let finds = Arc::new(Mutex::new(two_facts()));
             let (held, kept, next) = (suggest.clone(), remember.clone(), says.clone());
+            let search = finds.clone();
             let service = serve(&store, move |request| {
                 if request.tool_name == SUGGEST_TOOL {
                     held.wait_here();
-                    two_facts()
+                    search.lock().unwrap().clone()
                 } else {
                     kept.wait_here();
                     next.lock().unwrap().clone()
@@ -2137,6 +2164,7 @@ mod tests {
                 suggest,
                 remember,
                 says,
+                finds,
                 dir,
                 service: Some(service),
                 calls: AtomicUsize::new(0),
@@ -2367,11 +2395,50 @@ mod tests {
 
         // A share with no answer: the person's own copy of the words is not named, so every line
         // of those words goes.
-        for reply in [unfinished(), lost()] {
+        let answers = [
+            (
+                unfinished(),
+                format!("Remembered {ID_C} (about_you), replaced {ID_B} (personal)"),
+            ),
+            (
+                lost(),
+                format!("Remembered {ID_C} (about_you, already saved)"),
+            ),
+        ];
+        for (reply, shared) in answers {
             let node = Node::new();
             node.noted("run-a", "sess-a", "u1").await;
             node.removes(share(&format!("  {CLIENT} ")), reply).await;
             assert_eq!(node.holds("run-a", "sess-a"), B_GONE);
+            // A search that starts now reads before the service is done, and still finds the
+            // person's own copy.
+            node.noted("run-after", "sess-after", "u1").await;
+            assert_eq!(node.holds("run-after", "sess-after"), B_GONE);
+            // Nor does an answer that saved nothing, or a share of other words, let it in.
+            let similar = format!("memory_similar: not saved yet\n- {ID_B} \"{CLIENT}\"");
+            node.removes(share(CLIENT), remember_answers(&similar))
+                .await;
+            let other = format!("Remembered {ID_C} (about_you)");
+            node.removes(share("Lunch is at noon"), remember_answers(&other))
+                .await;
+            node.noted("run-still", "sess-still", "u1").await;
+            assert_eq!(node.holds("run-still", "sess-still"), B_GONE);
+            // A search under way when the share is answered may have read before it.
+            add_run_of(&node.store, ("run-under-way", "sess-u", "u1"), None, WORDS);
+            node.suggest.shut();
+            let limit = Duration::from_secs(20);
+            let pending = start_within(&node.store, "run-under-way", "sess-u", true, limit);
+            node.suggest.reached().await;
+            node.removes(share(CLIENT), remember_answers(&shared)).await;
+            node.suggest.open();
+            pending.expect("a search").take().await;
+            assert_eq!(node.holds("run-under-way", "sess-u"), B_GONE);
+            // The share went through: the shared fact shows.
+            *node.finds.lock().unwrap() =
+                found(&[fact(ID_A, "personal", TEA), fact(ID_C, "about_you", CLIENT)]);
+            node.noted("run-shared", "sess-shared", "u1").await;
+            let note = served(&node.store, "sess-shared").unwrap();
+            assert!(note.contains(ID_A) && note.contains(ID_C), "{note}");
         }
 
         // The call is dropped while the service has it: the run is stopped, the guest is gone.
