@@ -23,7 +23,7 @@ mod episode;
 pub use episode::{EPISODE_CAP, SNIPPET_CHARS};
 mod removal;
 pub(crate) use removal::{finish, owes_work, rewrite_all};
-pub use removal::{Asker, Correction, Named};
+pub use removal::{Asker, ByPerson, Correction, Named};
 mod vectors;
 pub use vectors::{PendingText, Suggestable, VectorIndex, VectorRow};
 
@@ -666,6 +666,12 @@ impl Store {
                 )
                 .optional()?)
         })
+    }
+
+    /// Whether a fact is past its unused days: what [`Store::retire_unused`] removes.
+    pub(crate) fn is_expired(&self, fact: &Fact) -> bool {
+        let used = fact.last_used.as_ref().unwrap_or(&fact.recorded);
+        !fact.pinned && fact.lobe != EPISODE && *used < self.expiry_cutoff()
     }
 
     /// Any fact by id, live or retired.

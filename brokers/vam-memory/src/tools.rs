@@ -1,4 +1,4 @@
-//! The six tools, with the side effects the manifest declares. The `remember` description and
+//! The seven tools, with the side effects the manifest declares. The `remember` description and
 //! input schema are built from the rules in force (MB-R14); the others are fixed.
 
 use serde_json::json;
@@ -13,6 +13,7 @@ pub const INGEST: &str = "ingest";
 pub const ERASE: &str = "erase";
 pub const SUGGEST: &str = "suggest";
 pub const LIST: &str = "list";
+pub const CHANGE: &str = "change";
 
 const ADAPTER_ID: &str = "broker-memory";
 
@@ -170,6 +171,20 @@ fn suggest_schema() -> serde_json::Value {
     })
 }
 
+fn change_schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": {"type": "string"},
+            "text": {"type": "string"},
+            "pinned": {"type": "boolean"},
+            "scope": {"type": "string", "enum": ["agent", "about_you"]}
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    })
+}
+
 fn list_schema() -> serde_json::Value {
     json!({
         "type": "object",
@@ -189,7 +204,7 @@ fn list_schema() -> serde_json::Value {
     })
 }
 
-/// The six tool specs, in manifest order.
+/// The seven tool specs, in manifest order.
 pub fn tool_specs(rules: &Rules) -> Vec<ToolSpec> {
     vec![
         spec(
@@ -227,6 +242,12 @@ pub fn tool_specs(rules: &Rules) -> Vec<ToolSpec> {
             "What memory keeps about one person. Only the host calls this.",
             &list_schema().to_string(),
             SideEffectClass::ReadOnly,
+        ),
+        spec(
+            CHANGE,
+            "Change one of a person's facts. Only the host calls this.",
+            &change_schema().to_string(),
+            SideEffectClass::MutableLocal,
         ),
     ]
 }

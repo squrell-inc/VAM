@@ -1,0 +1,197 @@
+//! The `change` tool (ME-R519): a person corrects, shares, takes back or pins one of their own
+//! facts. Host-only, local write. It sends no embedding key and calls no model (ME-R513), and no
+//! text is ever logged.
+//!
+//! # The call
+//!
+//! The stamp holds the tenant, the person and `urn:vam:host:me` as the agent, with no Space, run
+//! source or App. The person comes from the stamp alone. The stamp's agent is not read: a fact
+//! keeps its own.
+//!
+//! # Arguments
+//!
+//! `id` and at least one of the other three; null is as absent, and no other name is taken.
+//! - `id`: the fact, `f_<ULID>`.
+//! - `text`: the new words, not empty after trimming.
+//! - `pinned`: true or false.
+//! - `scope`: `"agent"` or `"about_you"`.
+//!
+//! # Answer
+//!
+//! `{"result": string, "memory": memory}`. `memory` is the fact as it is now, in the shape of
+//! [`crate::list`]; its id is new when the words or the scope changed. `result` says what
+//! happened in the words of `remember`, where `<scope>` is `personal` or `about_you`:
+//! - `Remembered f_<new> (<scope>), replaced f_<old> (<scope>)`, and one more `, replaced` for
+//!   the agent's own copy that a share takes along.
+//! - `Remembered f_<kept> (<scope>, already saved), replaced f_<old> (<scope>)`: the words were
+//!   saved already, and one copy stays.
+//! - `Remembered f_<id> (<scope>, already saved)`: nothing changed.
+//!
+//! # Refusals
+//!
+//! The message starts with one of:
+//! - `memory_not_found:`, the same for an unknown, gone or expired id, another person's and a
+//!   Space fact.
+//! - `memory_bad_request:`, for a message, and for arguments that are not as above.
+//! - `memory_refused:` (a rule) and `memory_full:` (a cap).
+//! - `memory_scope_refused:`, for a stamp that is not as above.
+//! - `memory_unavailable:`. The change may have been made.
+
+use serde_json::{json, Value};
+
+use crate::error::{MemoryError, ToolError};
+use crate::gate::{Caller, ScopeKind};
+use crate::list::{memory_by_id, person_gate};
+use crate::remember::{replace, RememberCall, Saving};
+use crate::rules::Rules;
+use crate::store::{tenant_db_path, ByPerson, Fact, Scope, Store, EPISODE};
+
+/// One `change` Invoke: the host-stamped caller and the arguments.
+pub struct ChangeCall<'a> {
+    pub caller: &'a Caller,
+    pub args: &'a Value,
+}
+
+/// The parsed arguments.
+struct Asked {
+    id: String,
+    text: Option<String>,
+    pinned: Option<bool>,
+    scope: Option<ScopeKind>,
+}
+
+/// A refusal names the argument's rule, never its value.
+fn parse(args: &Value) -> Result<Asked, ToolError> {
+    let args = args
+        .as_object()
+        .ok_or_else(|| ToolError::bad_request("the arguments must be an object"))?;
+    const NAMES: [&str; 4] = ["id", "text", "pinned", "scope"];
+    if args.keys().any(|k| !NAMES.contains(&k.as_str())) {
+        return Err(ToolError::bad_request("`change` takes no such argument"));
+    }
+    let given = |name: &str| args.get(name).filter(|v| !v.is_null());
+    let string = |name: &str| match given(name) {
+        None => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.trim().to_string())),
+        Some(_) => Err(ToolError::bad_request("an argument has the wrong type")),
+    };
+    let id = string("id")?.ok_or_else(|| ToolError::bad_request("`id` is missing"))?;
+    let text = string("text")?;
+    if text.as_deref() == Some("") {
+        return Err(ToolError::bad_request("`text` is empty"));
+    }
+    let pinned = match given("pinned") {
+        None => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err(ToolError::bad_request("`pinned` must be true or false")),
+    };
+    let scope = match string("scope")?.as_deref() {
+        None => None,
+        Some("agent") => Some(ScopeKind::Personal),
+        Some("about_you") => Some(ScopeKind::AboutYou),
+        Some(_) => return Err(ToolError::bad_request("`scope` is `agent` or `about_you`")),
+    };
+    if text.is_none() && pinned.is_none() && scope.is_none() {
+        return Err(ToolError::bad_request("the change names nothing to change"));
+    }
+    Ok(Asked {
+        id,
+        text,
+        pinned,
+        scope,
+    })
+}
+
+/// The fact `id` names and its list, if it is the stamped person's own and not past its unused
+/// days. The list's key is made from that person, so every other id gets the one
+/// `memory_not_found:`, and nothing else is done with its row.
+fn own_fact(store: &Store, caller: &Caller, id: &str) -> Result<(Fact, Scope), ToolError> {
+    let fact = store
+        .get(&caller.tenant, id)?
+        .ok_or_else(ToolError::not_found)?;
+    let user_id = caller.user.clone();
+    let agent_urn = fact.agent_urn.clone().unwrap_or_default();
+    let list = match fact.scope.as_str() {
+        "personal" => Scope::Personal { user_id, agent_urn },
+        "about_you" => Scope::AboutYou { user_id, agent_urn },
+        _ => return Err(ToolError::not_found()),
+    };
+    if fact.scope_key != list.key() || fact.retired_at.is_some() || store.is_expired(&fact) {
+        return Err(ToolError::not_found());
+    }
+    Ok((fact, list))
+}
+
+/// Run one `change` call.
+pub fn change(store: &Store, rules: &Rules, call: &ChangeCall<'_>) -> Result<Value, ToolError> {
+    let caller = call.caller;
+    person_gate(caller)?;
+    let asked = parse(call.args)?;
+    let tenant = caller.tenant.as_str();
+    // A tenant that never saved anything has no file, and this makes none.
+    let path = tenant_db_path(store.state_dir(), tenant);
+    if !path.try_exists().map_err(|e| MemoryError::io(&path, e))? {
+        return Err(ToolError::not_found());
+    }
+    // ME-R108: what an earlier call left is finished first.
+    let finished = store.finish_removals(tenant)?;
+    let (fact, list) = own_fact(store, caller, &asked.id)?;
+    if fact.lobe == EPISODE {
+        return Err(ToolError::bad_request("a message cannot be changed"));
+    }
+    let was = match list {
+        Scope::AboutYou { .. } => ScopeKind::AboutYou,
+        _ => ScopeKind::Personal,
+    };
+    let kind = asked.scope.unwrap_or(was);
+    let text = asked.text.as_deref().unwrap_or(&fact.text);
+    if text == fact.text && kind == was {
+        let result = format!("Remembered {} ({}, already saved)", fact.id, list.kind());
+        return answer(store, tenant, result);
+    }
+    // The fact is replaced as its own agent would: the lists are About you and that agent's.
+    let own = Caller {
+        tenant: caller.tenant.clone(),
+        user: caller.user.clone(),
+        agent: fact.agent_urn.clone().unwrap_or_default(),
+        ..Caller::default()
+    };
+    let no_args = Value::Null;
+    let replacing = RememberCall {
+        caller: &own,
+        args: &no_args,
+        run_id: "",
+        idempotency_key: "",
+    };
+    let new = Saving {
+        text,
+        category: &fact.category,
+        kind,
+        pin: asked.pinned,
+    };
+    let by_person = ByPerson {
+        unpin: asked.pinned == Some(false),
+    };
+    let result = replace(
+        store,
+        rules,
+        &replacing,
+        &new,
+        &fact.id,
+        None,
+        None,
+        finished,
+        Some(by_person),
+    )?;
+    answer(store, tenant, result)
+}
+
+/// The words and the fact they name first, as it is now.
+fn answer(store: &Store, tenant: &str, result: String) -> Result<Value, ToolError> {
+    let id = result.split_whitespace().nth(1).unwrap_or_default();
+    let memory = memory_by_id(store, tenant, id)?.ok_or_else(ToolError::not_found)?;
+    Ok(json!({ "result": result, "memory": memory }))
+}
+
+#[cfg(test)]
+mod tests;
