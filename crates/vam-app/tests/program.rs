@@ -325,6 +325,100 @@ fn too_much_memory_refuses_an_action_and_is_a_fault_of_a_question() {
     assert_eq!(got["state"]["todos"], json!([]));
 }
 
+/// Neither stream holds a value, a row or a text of the files that the answer is not about
+/// (FA-R6). The error output of a request that is answered is empty, which `answered` sees.
+#[test]
+fn no_stream_holds_what_the_answer_is_not_about() {
+    const ROW: &str = "row-4711";
+    const VALUE: &str = "value-4711";
+    const TEXT: &str = "text-4711";
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    assert_eq!(answer(&add(&folder, ROW))["ok"], true);
+    let shown = |request: &Value| {
+        let mut request = request.clone();
+        // A comment in a file is never part of an answer.
+        request["files"]["app.blocks"] = json!(TEXT);
+        request["files"]["actions.sql"] = json!(format!(
+            "-- name: add (title: text) :free\n\
+             insert into todo (title) values (:title) /* {TEXT} */"
+        ));
+        let out = run(request.to_string().as_bytes());
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        let answer = String::from_utf8(out.stdout).unwrap();
+        assert!(!answer.contains(TEXT), "{answer}");
+        answer
+    };
+    let press = |values: Value| {
+        todo(json!({"kind": "press", "data_folder": folder, "action": "add", "values": values}))
+    };
+    let without = |request: &Value, code: &str| {
+        let got = shown(request);
+        assert!(got.contains(code), "{got}");
+        assert!(!got.contains(ROW) && !got.contains(VALUE), "{got}");
+    };
+
+    let mut request = todo(json!({"kind": "check"}));
+    request["files"]["sample.sql"] = json!(format!("insert into todo (title) values ('{VALUE}')"));
+    without(&request, "columns");
+    without(&press(json!({"title": [VALUE]})), "refused");
+    without(&press(json!({"title": VALUE, "more": VALUE})), "refused");
+    // No part of the data when a later question fails, or when it is all too much.
+    let mut request = todo(json!({"kind": "look", "data_folder": folder}));
+    for (second, code) in [
+        ("select * from gone", "app_faults"),
+        ("select printf('%.*c', 300000, 'a') as v", "too_much_data"),
+    ] {
+        request["files"]["queries.sql"] = json!(format!(
+            "-- name: todos :many\nselect title from todo;\n-- name: b :one\n{second};"
+        ));
+        without(&request, code);
+    }
+    // A value that a rule of the tables refuses is not said back.
+    let mut request = press(json!({"title": VALUE}));
+    request["files"]["tables.sql"] = json!("create table todo (title text unique)");
+    let other = tempfile::tempdir().unwrap();
+    request["ask"]["data_folder"] = json!(other.path().canonicalize().unwrap());
+    assert!(answered(start(Command::new(PROGRAM), request.to_string().as_bytes()))["ok"] == true);
+    let got = answer(&request);
+    assert_eq!(
+        got["error"]["message"],
+        "UNIQUE constraint failed: todo.title. Nothing was changed."
+    );
+    assert!(!got.to_string().contains(VALUE), "{got}");
+
+    let out = run(format!("{{\"{VALUE}\": 1}}").as_bytes());
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert_eq!(String::from_utf8(out.stderr).unwrap(), REFUSAL);
+}
+
+/// A sort that stays under the memory limit works, and after a saved press one that is over it
+/// takes nothing back.
+#[test]
+fn a_question_that_needs_too_much_memory_after_a_press_does_not_undo_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    let sort = |rows: u32| {
+        format!(
+            "-- name: todos :many\nwith recursive n(i) as (select 1 union all select i + 1 from n \
+             where i < {rows}) select i, length(b) as b from \
+             (select i, randomblob(900000) as b from n order by b)"
+        )
+    };
+    let mut request = add(&folder, "milk");
+    request["files"]["queries.sql"] = json!(sort(30));
+    let got = answer(&request);
+    assert_eq!(got["state"]["todos"].as_array().unwrap().len(), 30, "{got}");
+    request["files"]["queries.sql"] = json!(sort(100));
+    let got = answer(&request);
+    assert_eq!(got["ok"], true, "{got}");
+    assert_eq!(got.get("state"), None);
+    assert_eq!(got["core"]["faults"][0]["wrong"], "out of memory");
+    let got = answer(&todo(json!({"kind": "look", "data_folder": folder})));
+    assert_eq!(got["state"]["todos"].as_array().unwrap().len(), 2);
+}
+
 /// Root may write anywhere, so then the program runs as `nobody`, from a copy that it can reach.
 #[test]
 fn a_folder_without_the_right_to_write_can_be_looked_at_and_stays_as_it_is() {
