@@ -12,7 +12,7 @@ tracker: .cursor/workstreams/full-apps.md
 repos: [VAM, Squrell-App]
 new_routes: []
 changed_messages: []   # `spec/page/bridge.schema.json` stays as it is
-changed_requirements: [PL-R9, PL-R11]
+changed_requirements: [PL-R9, PL-R11, PL-R20]
 id_range: FA7 uses FA-R180 to FA-R198 (FA-R199 stays free); all but FA-R186 are in Squrell-App's spec of the same phase
 depends_on_specs:
   - page-live-update/1-rendered-page-and-render.md (PL-R8 to PL-R21), app-look/3-filter-and-pop-ups.md (AL-R302 to R304)
