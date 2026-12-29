@@ -616,7 +616,10 @@ export interface paths {
                     content?: never;
                 };
                 429: components["responses"]["RateLimited"];
-                /** @description `memory_unavailable` with `retryable` true: the service did not answer, was too slow or answered in a wrong shape. Also the usual 503 for vamd's own storage. */
+                /** @description `memory_unavailable`. `retryable` false when the node does not let the request reach
+                 *     the memory service. `retryable` true when the service did not answer, was too slow or
+                 *     answered in a wrong shape. Also the usual 503 for vamd's own storage.
+                 *      */
                 503: {
                     headers: {
                         [name: string]: unknown;
