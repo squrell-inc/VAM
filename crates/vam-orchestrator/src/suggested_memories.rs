@@ -920,7 +920,7 @@ mod tests {
     use rusqlite::params;
     use std::sync::Mutex;
     use tokio::time::Instant;
-    use vam_spec::v1::{InvokeRequest, InvokeResponse, ToolResult};
+    use vam_spec::v1::{InvokeRequest, InvokeResponse, PermissionDecision, ToolResult};
 
     const ID_A: &str = "f_01HZZZZZZZZZZZZZZZZZZZZZZA";
     const ID_B: &str = "f_01HZZZZZZZZZZZZZZZZZZZZZZB";
@@ -1122,12 +1122,112 @@ mod tests {
         assert_eq!(searched(&store, "run-2"), None);
     }
 
-    #[test]
-    fn an_agent_that_may_not_use_memory_gets_no_search() {
-        let store = store();
-        add_run(&store, RUN, None, WORDS);
-        assert!(question(&store, RUN, SESSION, false).is_none());
-        assert!(question(&store, RUN, SESSION, true).is_some());
+    /// `POST /v1/runs` by `u1` for an agent whose rule for `memory` is `rule`, with the switch
+    /// on. Gives the run that was started.
+    async fn start_request(
+        store: &Arc<SqliteWorkflowStore>,
+        manager: crate::manager::SessionManager,
+        rule: PermissionDecision,
+    ) -> String {
+        use crate::security::permissions_mode_tests::{permissions, release_ver};
+        use tower::ServiceExt as _;
+
+        let agent = vam_spec::v1::AgentSpec {
+            resource_id: Some(vam_spec::v1::ResourceId {
+                urn: ASSISTANT.into(),
+            }),
+            display_name: "Assistant".into(),
+            description: "test".into(),
+            role: "assistant".into(),
+            instruction_source: Some(
+                vam_spec::v1::agent_spec::InstructionSource::SystemInstructions("x".into()),
+            ),
+            permissions: Some(permissions(&[("builtin:memory", rule)])),
+            allow_any_playbook: true,
+            ..Default::default()
+        };
+        store.publish_agent_draft_with_owner(&agent, "u1").unwrap();
+        store.release_agent(ASSISTANT, &release_ver()).unwrap();
+        let scopes = crate::keys::default_scopes_for_role(crate::users::UserRole::Member);
+        store
+            .create_api_key_owned("key-u1", "u1", "key-u1", "User::\"u1\"", &scopes, "u1")
+            .unwrap();
+        let app = crate::api::router(crate::api::AppState {
+            store: store.clone(),
+            vault: crate::secrets::SecretsVault::for_tests(store.clone()),
+            manager,
+            pdp: Arc::new(crate::api::auth::ControlPlanePdp::new().unwrap()),
+            listen_addr: "127.0.0.1:0".into(),
+            draining: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            ready: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            e2e_mock_scripts: false,
+        });
+        // The inputs as a caller sends them: the words and the switch.
+        let sent = serde_json::json!({
+            "prompt": WORDS,
+            "harness": {"context": {"suggestMemories": true}},
+        });
+        let body = vam_spec::v1::CreateRunRequest {
+            spec: Some(vam_spec::v1::RunSpec {
+                agent_ref: Some(vam_spec::v1::ResourceRef {
+                    resource_id: agent.resource_id.clone(),
+                    version: Some(release_ver()),
+                    ..Default::default()
+                }),
+                inputs: Some(output(sent)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let body = vam_spec::encoding::proto_to_json("vam.v1.CreateRunRequest", &body).unwrap();
+        let request = axum::http::Request::post("/v1/runs")
+            .header("authorization", "Bearer key-u1")
+            .header("content-type", "application/json")
+            .header("idempotency-key", "one")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let answer = app.oneshot(request).await.unwrap();
+        let status = answer.status();
+        let said = http_body_util::BodyExt::collect(answer.into_body()).await;
+        let said = said.unwrap().to_bytes();
+        assert!(status.is_success(), "{status}: {said:?}");
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row("SELECT run_id FROM runs", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[allow(clippy::await_holding_lock)] // one test at a time may point drive9 elsewhere
+    async fn an_agent_that_may_not_use_memory_gets_no_search() {
+        use crate::api::prepared_thread as runs;
+        let asked = store();
+        add_run(&asked, RUN, None, WORDS);
+        assert!(question(&asked, RUN, SESSION, false).is_none());
+        assert!(question(&asked, RUN, SESSION, true).is_some());
+
+        // Through the start of a run: the rules of the agent decide. `Allow` shows that the
+        // same start does search.
+        let root = tempfile::tempdir().unwrap();
+        let _env = runs::drive9_env(root.path());
+        for (rule, searches) in [
+            (PermissionDecision::Deny, 0),
+            (PermissionDecision::Ask, 0),
+            (PermissionDecision::Allow, 1),
+        ] {
+            let store = Arc::new(store());
+            let service = serve(&store, |_| two_facts());
+            let (manager, mut prompts) = runs::manager(&store);
+            let run = start_request(&store, manager, rule).await;
+            // The task reached the guest, so a search would have been made by now.
+            runs::told(&mut prompts).await;
+            let calls = service.calls();
+            let made = calls.iter().filter(|c| c.tool_name == SUGGEST_TOOL).count();
+            assert_eq!(made, searches, "{rule:?}");
+            assert_eq!(events(&store, &run).len(), searches, "{rule:?}");
+        }
     }
 
     #[test]
@@ -1465,17 +1565,22 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[allow(clippy::await_holding_lock)] // one test at a time may point drive9 elsewhere
     async fn the_start_answers_before_the_search() {
-        let store = one_run();
+        use crate::api::prepared_thread as runs;
+        let root = tempfile::tempdir().unwrap();
+        let _env = runs::drive9_env(root.path());
+        let store = Arc::new(store());
         let _dir = serve_hanging(&store);
-        let limit = Duration::from_secs(30);
+        let (manager, mut prompts) = runs::manager(&store);
         let begun = Instant::now();
-        let pending = start_within(&store, RUN, SESSION, true, limit);
-        assert!(begun.elapsed() < Duration::from_secs(5));
-        // The search is under way, and ends with the run when nobody takes it.
-        let pending = pending.unwrap();
-        assert!(!pending.task.as_ref().unwrap().is_finished());
-        drop(pending);
+        let run = start_request(&store, manager, PermissionDecision::Allow).await;
+        // Answered with the search still under way: it has not ended.
+        assert!(events(&store, &run).is_empty());
+        // A search was made, and the task went on when its time was up.
+        runs::told(&mut prompts).await;
+        assert!(begun.elapsed() >= LIMIT);
+        assert_eq!(events(&store, &run), [event("late", &[])]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
