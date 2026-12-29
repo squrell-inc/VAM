@@ -32,7 +32,7 @@ As in the designs. Phases and their order are in the designs too.
 | TM5 | Prepared threads: an agent opens a thread with its question, and it waits for the person | VAM | verified 2026-12-28 (#594, #597), not released |
 | TM3 | Send in Teams after a card whose words can be edited. Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has TM-R250 to R252 | vam-marketplace, VAM, Squrell-App | built 2026-12-28 (vam-marketplace #56, #599, Squrell-App #171), not released |
 | ME3 | About you: a list that a person shares with all their agents, after a card, and pins only for agents that may use memory | VAM | verified 2026-12-28 (#598, #602, #603, #604), not released |
-| ME4 | Memories with your message: up to three saved facts that fit the person's message go to the model beside it, as data. Behind a switch that is off | VAM | planned |
+| ME4 | Memories with your message: up to three saved facts that fit the person's message go to the model beside it, as data. Behind a switch that is off | VAM | built 2026-12-29 (#606 to #611), ME-R417 open |
 
 ### Phase ME2: All eight listings may search and save memory
 
@@ -791,7 +791,7 @@ Setup: a node with this version, vamd and the memory service together (`vam upgr
 ### Phase ME4: Memories with your message
 
 **Spec (the authority):** `spec/features/memory/12-memories-with-the-message.md`, ME-R400 to ME-R417, 18 requirements.
-**Breakdown:** 2026-12-28, read against `7baf80f1`. Nothing was run. **Status:** approved by the owner 2026-12-29, all default answers.
+**Breakdown:** 2026-12-28, read against `7baf80f1`. Nothing was run. **Status:** approved by the owner 2026-12-29, all default answers. Built 2026-12-29 (#606 to #611); ME-R417 waits for the owner (the word bar for long messages).
 Paths: `mem/` is `brokers/vam-memory/src/`, `orch/` is `crates/vam-orchestrator/src/`, `inf/` is `crates/vam-inference/src/`.
 
 **The order is the service, then the parts in vamd that nothing calls yet, then the search with its switch.** A run can only turn the switch
@@ -947,11 +947,11 @@ read back. Move the event name in `crates/vam-e2e/src/events.rs`. S1 to S8 becom
 
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
-| 0 | scenarios, one planned event name | none (S1 to S8 red, right reason) | vam | Sonnet low: known steps and pieces. Reviewer Sonnet medium | 60 min | none | `CI: scenarios=S1..S8` (ids above) | [ ] | |
-| 1 | ME-4.1 to ME-4.6 | none: nobody calls `suggest` | vam | Sonnet medium: one crate and its benchmark, after patterns that exist. Reviewer Sonnet high for the scope keys and the lock | 150 min | 0 | `recall-is-never-offered-to-the-model`, `ingest-is-never-offered-to-the-model`, `a-message-with-a-secret-is-not-kept`, `a-similar-fact-is-found-by-meaning`, `recall-finds-a-fact-by-meaning-with-the-org-embedding-model`, `recall-falls-back-to-keywords-when-the-embedder-is-down`, `node-init-installs-and-registers-the-memory-broker`, `node-init-installs-the-memory-broker-with-an-embedding-model` | [ ] | |
-| 2 | ME-4.7 to ME-4.9 | none: the note has no source yet | vam | Sonnet medium: two crates and a column, all specified. Reviewer Sonnet high: whose words may leave vamd | 120 min | 1 | `the-host-plan-note-reaches-the-model-when-the-switch-is-on`, `todo-is-recited-each-turn-when-enabled`, `the-assistant-recalls-what-the-person-said-in-an-earlier-thread`, `the-assistant-recalls-what-the-person-said-mid-task`, `an-answered-thread-gives-its-question-once`, `the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread`, `a-pinned-fact-is-in-the-next-threads-prompt`, `claude-thinking-survives-a-real-tool-loop` | [ ] | |
-| 3 | ME-4.10 to ME-4.15, in that order | S1 to S8 | vam | Sonnet high, security-critical: who gets whose facts, and a race that could bring a forgotten fact back. Reviewer Sonnet high | 180 min | 2 | S1 to S8, wave 2's, `a-stopped-memory-broker-means-no-brief-and-the-run-goes-on`, `a-shared-app-run-cannot-reach-personal-memory`, `a-shared-pin-is-only-in-the-prompt-of-agents-that-may-use-memory`, and the others with the memory service | [ ] | |
-| 4 | ME-4.16 | none | vam | Sonnet low: docs and tables. Reviewer Sonnet medium | 45 min | 3 | S1, S2 | [ ] | |
+| 0 | scenarios, one planned event name | none (S1 to S8 red, right reason) | vam | Sonnet low: known steps and pieces. Reviewer Sonnet medium | 60 min | none | `CI: scenarios=S1..S8` (ids above) | [x] | #606 |
+| 1 | ME-4.1 to ME-4.6 | none: nobody calls `suggest` | vam | Sonnet medium: one crate and its benchmark, after patterns that exist. Reviewer Sonnet high for the scope keys and the lock | 150 min | 0 | `recall-is-never-offered-to-the-model`, `ingest-is-never-offered-to-the-model`, `a-message-with-a-secret-is-not-kept`, `a-similar-fact-is-found-by-meaning`, `recall-finds-a-fact-by-meaning-with-the-org-embedding-model`, `recall-falls-back-to-keywords-when-the-embedder-is-down`, `node-init-installs-and-registers-the-memory-broker`, `node-init-installs-the-memory-broker-with-an-embedding-model` | [x] | #607 |
+| 2 | ME-4.7 to ME-4.9 | none: the note has no source yet | vam | Sonnet medium: two crates and a column, all specified. Reviewer Sonnet high: whose words may leave vamd | 120 min | 1 | `the-host-plan-note-reaches-the-model-when-the-switch-is-on`, `todo-is-recited-each-turn-when-enabled`, `the-assistant-recalls-what-the-person-said-in-an-earlier-thread`, `the-assistant-recalls-what-the-person-said-mid-task`, `an-answered-thread-gives-its-question-once`, `the-assistant-asks-a-tagged-colleague-and-she-gets-a-request-thread`, `a-pinned-fact-is-in-the-next-threads-prompt`, `claude-thinking-survives-a-real-tool-loop` | [x] | #608 |
+| 3 | ME-4.10 to ME-4.15, in that order | S1 to S8 | vam | Sonnet high, security-critical: who gets whose facts, and a race that could bring a forgotten fact back. Reviewer Sonnet high | 180 min | 2 | S1 to S8, wave 2's, `a-stopped-memory-broker-means-no-brief-and-the-run-goes-on`, `a-shared-app-run-cannot-reach-personal-memory`, `a-shared-pin-is-only-in-the-prompt-of-agents-that-may-use-memory`, and the others with the memory service | [x] | #609 |
+| 4 | ME-4.16 | none | vam | Sonnet low: docs and tables. Reviewer Sonnet medium | 45 min | 3 | S1, S2 | [x] | #610, #611 |
 
 **Where a requirement is complete.** Wave 1: R405, R417. Wave 3: all others (R403, R404, R406, R407 and R416 have service units in wave 1; R402, R411 and R413 have units in wave 2). They are set to `met`
 with their scenarios or last units.
@@ -986,14 +986,44 @@ touch `mem/broker.rs`, `mem/tools.rs`, `mem/manifest.rs`, the four pieces and `h
 
 #### Phase close
 
-To be written after wave 4: requirements met, scenarios green, reviews, what was not run (a real model or embedding provider: ME7; a microVM), and the release notes with one registration of the service for ME1, ME3 and ME4.
+ME-R400 to R416 are met, the eight scenarios are active and green, and each wave and the whole phase had a review.
+**Open: ME-R417.** The free test misses its line by one message with two shared words: 2 of 20 messages that nothing fits get a fact
+(at most 1), 9 of 11 shown facts are right (9 of 10), 8 of 20 fitting messages get theirs (8). The list stays. The owner decides on the bar.
+
+| Check | Result |
+|---|---|
+| `cargo test -p vam-orchestrator --lib` | 4740 pass |
+| `vam-memory`, `vam-inference`, `vam-spec`, `vam-e2e` | pass |
+| The 51 scenarios with the memory service or a plan note | 50 pass; 1 shared a call counter with a new scenario, fixed, passes |
+
+Not run: `local.sh --fast` as a whole (`vam-orchestrator --test cleanup_kill` fails in it, and ME4 doesn't touch that code), the smoke set, a real
+model or embedding provider (ME7), a microVM.
+
+**At the release**
+
+- [ ] vamd first, or vamd and the memory service together. One registration of the service covers ME1, ME3 and ME4.
+- [ ] Look at `cleanup_kill`, `a_killed_pass_removes_nothing_that_is_used`, before the release PR.
+- [ ] Two rules for kept messages hold from the upgrade on, also with the switch off: typed words only, and no password in plain words.
 
 **For ME5 to ME7**
 
-- ME5: a fact deleted or changed through a route must leave the notes of running runs too. Call the function of ME-4.14.
-- ME7: the bar by meaning, the cost and the wait, `thinking_dropped`, the owner's choice 5, and which profiles turn the switch on. The scores that the free test printed: _in wave 1_.
+- ME5: a fact deleted or changed through a route must leave the notes of running runs too. Use `removal_starts` or `apply` in `orch/suggested_memories.rs`.
+- ME7: the bar by meaning, the cost and the wait, `thinking_dropped`, the owner's choice 5, and which profiles turn the switch on. A message that
+  waits in a busy workspace can't carry the harness input, so it gets a search only once a profile has the switch on.
 
-**Team checklist: ME4:** _in wave 4. The switch is off, so it needs a chat started with the harness input._
+**Team checklist: ME4**
+
+Setup: a node with this version, vamd and the memory service together. An agent that may use `remember` and `memory`. The switch is off, so steps 2 to 5
+start the chat with `POST /v1/runs` and `inputs.harness` `{"context": {"suggestMemories": true}}`.
+
+1. In the app, tell the agent "Client updates: short, numbers first", and ask it to remember that. **See:** it says that it saved it.
+2. New thread with the switch: "Write the update for the client". **See:** a short update with the numbers first. The receipt lists one id under `suggested`.
+3. The same with "What is a good synonym for happy?". **See:** no `suggested` in the receipt.
+4. Stop the memory service and repeat step 2. **See:** the agent answers as usual, without the fact.
+5. Start the service again, ask the agent to forget the fact, then repeat step 2. **See:** no `suggested`.
+6. In the app, send "my password is hunter2", and in a new thread ask what you said about a password. **See:** it finds nothing.
+
+**Report:** pass, or the step number with the text you saw.
 
 ## Progress log
 
@@ -1006,3 +1036,4 @@ To be written after wave 4: requirements met, scenarios green, reviews, what was
 | 2026-12-28 | TM5 | Scenarios first (#594), opening a thread, answering it, memory, upgrades and the docs (#597). Scenarios: 6 green, 0 red, 0 fix cycles |
 | 2026-12-28 | TM3 | A changed method is refused, no early "Done", and the scenario of an edited message (#599). The rest is in vam-marketplace (#56) and Squrell-App (#171). Scenarios: 1 green, 0 red |
 | 2026-12-28 | ME3 | Scenarios first (#598), the card and the pins rule (#602), the list (#603), texts and docs (#604). Scenarios: 7 green, 0 red, 2 fix rounds after review |
+| 2026-12-29 | ME4 | Scenarios first (#606), the search in the service (#607), typed words and the note's place (#608), the switch, the search and forgetting (#609), docs (#610), fixes after the last review (#611). Scenarios: 8 green, 0 red. ME-R417 is open |
