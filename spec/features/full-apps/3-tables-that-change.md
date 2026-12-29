@@ -54,7 +54,7 @@ None new. One more word for `cause` in the data history (FA-R76).
 
 ### The change files
 
-**FA-R60** WHEN an app's files are read THE SYSTEM SHALL also accept `changes/<number>-<name>.sql`: three digits, from `001` on without a gap and each once, then 1 to 40 of `a-z`, `0-9` and `-`. They count in the 256 KB of FA-R2. Any other name in `changes/` is a fault that shows the right form and the next free number. So the count of files is also the number of the last one.
+**FA-R60** WHEN an app's files are read THE SYSTEM SHALL also accept `changes/<number>-<name>.sql`: three digits, from `001` on without a gap and each once, then 1 to 40 of `a-z`, `0-9` and `-`. They count in the 256 KB of FA-R2, but not towards the 40 files that a version may hold. Any other name in `changes/` is a fault that shows the right form and the next free number. So the count of files is also the number of the last one.
 Proves: Unproven (unit test: vam-spec a gap, 001 twice, `1-x.sql`, a folder inside, no file, 999 files)
 Status: pending
 
@@ -68,11 +68,11 @@ Status: pending
 
 ### Old tables plus changes give the new ones
 
-**FA-R63** WHEN an app is published again THE SYSTEM SHALL put `old` into the check of FA-R32: the old tables, and how many change files the published version has. The core then makes the old tables in memory, runs the new change files on them, and compares the result with the tables of the new `tables.sql` (FA-R64). A difference, or a change that fails, is a fault beside those of FA-R7. Without new change files the old and new tables themselves must be equal. Without a published version nothing is compared. If another version was stored since `old` was read, the publish ends with `page_not_saved:` and "publish again".
+**FA-R63** WHEN an app is published again THE SYSTEM SHALL put `old` into the check of FA-R32: the old tables, and how many change files the published version has. The core then makes the old tables in memory, runs the new change files on them, and compares the result with the tables of the new `tables.sql` (FA-R64). A difference, or a change that fails, is a fault beside those of FA-R7. Without new change files the old and new tables themselves must be equal. Without a published version nothing is compared. If the app has a page but no version of it as an app is left, and it may have data, the publish is refused: "page_refused: no published version of this app is left to compare its tables with. Ask the owner to delete the app's data first." If another version was stored since `old` was read, the publish ends with `page_not_saved:` and "publish again".
 Proves: a-wrong-change-to-the-tables-is-not-published-and-the-old-app-stays (no change file); Unproven (unit tests: vam-app only a changed note, a change of rows alone, a change that fails; vam-orchestrator two publishes at once)
 Status: pending
 
-**FA-R64** WHEN two sets of tables are compared THE SYSTEM SHALL compare SQLite's own texts of all tables, indexes, views and triggers, by kind and name, without SQLite's own (`sqlite_...`). Each text is cut into words and signs. Comments, spaces, quotes around names, and letter case outside `'...'` don't count; everything else does, so `int` and `integer` differ. The order of the tables doesn't count, but the order of the columns does (question 1): `insert into todo values (...)` and `select *` depend on it. The fault names the table or other thing and shows the first difference on both sides. If only the place of a column differs, the fix is "move `due` to the end of table todo in tables.sql: a new column always comes last".
+**FA-R64** WHEN two sets of tables are compared THE SYSTEM SHALL compare SQLite's own texts of all tables, indexes, views and triggers, by kind and name, without SQLite's own (`sqlite_...`). Each text is cut into words and signs. Comments, spaces, quotes around names, and letter case outside `'...'` don't count, except that a word in double quotes right after `default` is a text, so its case counts; everything else does, so `int` and `integer` differ. The order of the tables doesn't count, but the order of the columns does (question 1): `insert into todo values (...)` and `select *` depend on it. The fault names the table or other thing and shows the first difference on both sides. If only the place of a column differs, the fix is "move `due` to the end of table todo in tables.sql: a new column always comes last".
 Proves: Unproven (unit test: vam-app each row of "Tested" below, a missing index, a table left over, a check and a collation that the change forgot)
 Status: pending
 
@@ -108,7 +108,7 @@ Status: pending
 Proves: a-wrong-change-to-the-tables-is-not-published-and-the-old-app-stays (a dropped column with values); Unproven (unit test: vam-app drop, delete, `set note = null`, `insert or replace`, a table made anew with and without its rows, both renames, a column dropped and added again, an empty column and table; a prepare on older data with values in a column that a published change drops)
 Status: pending
 
-**FA-R72** WHEN the guest starts a trial THE SYSTEM SHALL mark it `only_look` (FA-R41) and set the locks of FA-R42, with the data folder read-only and one more folder to write in: a fresh private one beside the workspace on the machine's data disk, made and removed as in UA-R90. It is not `/tmp`, which is the machine's memory. When the disk has no room, or the files are over 256 MiB, the publish is refused with "this machine has no room to try the change on a copy of the app's data (180 MB). The old app stays" (question 6).
+**FA-R72** WHEN the guest starts a trial THE SYSTEM SHALL mark it `only_look` (FA-R41) and set the locks of FA-R42, with the data folder read-only and one more folder to write in: a fresh private one beside the workspace on the machine's data disk, made and removed as in UA-R90. It is not `/tmp`, which is the machine's memory. When the disk has no room, or the files are over 256 MiB, the publish is refused with "this machine has no room to try the change on a copy of the app's data (180 MB). Nothing was changed." (question 6). vamd adds "The old app stays." only when it refuses the publish.
 Proves: Unproven (unit test: vam-runtime the folder is gone after a killed trial, a full disk, a write into the data folder is refused, no save call)
 Status: pending
 
@@ -120,7 +120,7 @@ Status: pending
 |---|---|
 | `busy`, or no place in the line | `page_not_saved:` and "publish again in a few seconds" |
 | No folder, or `needs: tables` | Goes on. The comparison of FA-R63 is enough |
-| Can't be read, is damaged, or needs a repair and has no trial | With new change files: refused, "the app's data can't be read now, so the change can't be tried". Else goes on, and the answer warns |
+| Can't be read, was lost by the machine (DS-R238), is damaged, or needs a repair and has no trial | With new change files: refused, "the app's data can't be read now, so the change can't be tried". Else goes on, and the answer warns |
 | The look or the trial was fine | Goes on |
 | A question fails, gives too much or is too slow, or the number is wrong (FA-R66) | `page_refused:` with the core's words |
 | The changes fail, lose data or are too slow, or there is no room for the copy (FA-R72) | With new change files: `page_refused:` with those words. Else goes on, and the answer warns |
@@ -131,7 +131,7 @@ FA-R36 is gone. A refused publish leaves the old version and the data as they we
 Proves: a-wrong-change-to-the-tables-is-not-published-and-the-old-app-stays; Unproven (unit test: vam-orchestrator each line with and without new change files, a published file that fails before a new one)
 Status: pending
 
-**FA-R74** WHEN the version is stored THE SYSTEM SHALL send the one prepare of FA-R38, still in its place in the line. It runs the missing changes on the real data, so nobody has to open the app first (question 9). The design says "at the next open": that stays the way out when this prepare fails or vamd stops before it. Then the publish stands and the answer warns: "The change worked on a copy, but not yet on the app's data: ... VAM tries again at the next press."
+**FA-R74** WHEN the version is stored THE SYSTEM SHALL send the one prepare of FA-R38, still in its place in the line. It runs the missing changes on the real data, so nobody has to open the app first (question 9). The design says "at the next open": that stays the way out when this prepare fails or vamd stops before it. Then the publish stands and the answer warns: "The change worked on a copy, but not yet on the app's data: ... VAM tries again at the next press." If the trial of a published change had failed and the publish went on (FA-R73), the prepare is still sent, and there is only one warning, without "The change worked on a copy". If the changes were saved but a question then fails, the publish warns with the words of FA-R44: "Saved, but the screen could not be updated: ...".
 Proves: a-new-column-keeps-all-data-of-an-app-made-of-files; Unproven (unit test: vam-orchestrator a failing prepare, vamd stopped between version and prepare, then a press)
 Status: pending
 
@@ -224,6 +224,13 @@ All new and `needs: process`, with `org-admin` and `agent-that-builds-apps`. No 
 | 2026-12-29 | FA-R40, FA-R41, FA-R42 | B | coordinator 2026-12-29 11:52Z | | A trial is also marked `only_look`, makes no data folder, and gets a private folder to write in (FA-R70, FA-R72) |
 | 2026-12-29 | FA-R44, FA-R45 | B | coordinator 2026-12-29 11:52Z | | `change_failed` in the first row; after going back the next press runs the missing changes (FA-R75) |
 | 2026-12-29 | DS-R12, DS-R220, DS-R300 (data-sets) | B | coordinator 2026-12-29 11:52Z | | A seventh stored cause, `tables_changed`, shown by the routes (FA-R76) |
+| 2026-12-29 | FA-R60 | B | coordinator 2026-12-29 22:12Z | | Change files don't count towards the 40 files of a version; 256 KB stays (plan question 1) |
+| 2026-12-29 | FA-R63 | B | coordinator 2026-12-29 22:12Z | | No version as an app is left and there may be data: refused, with new words (plan question 2) |
+| 2026-12-29 | FA-R64 | B | coordinator 2026-12-29 22:12Z | | A word in double quotes right after `default` is a text: its case counts (plan question 3) |
+| 2026-12-29 | FA-R72 | B | coordinator 2026-12-29 22:12Z | | "The old app stays." only when the publish is refused; the message ends as FA-R68 asks (plan question 4) |
+| 2026-12-29 | FA-R74 | B | coordinator 2026-12-29 22:12Z | | Saved, but a question fails: the words of FA-R44 (plan question 5) |
+| 2026-12-29 | FA-R73, FA-R74 | B | coordinator 2026-12-29 22:12Z | | The prepare is sent also after a failed trial of a published change, one warning. Rests on a failed change being undone whole on the real data (plan question 6) |
+| 2026-12-29 | FA-R73 | B | coordinator 2026-12-29 22:12Z | | Data that the machine has lost counts as data that can't be read (plan question 7) |
 
 FA-R46 stays: a press that waited runs the new version, after the prepare of FA-R74. `sample.sql` stays: it only fills the new tables.
 
