@@ -8,6 +8,15 @@
 //! inference broker reads them for every main request: the same note after a wait or a restart,
 //! and in no record, stored spec or guest input.
 //!
+//! A fact that `remember` removed leaves every note of its person (ME-R414). One lock, held by
+//! [`Notes`], orders that against the two readers and writers of the lines:
+//! - [`apply`] notes the ids as gone, tells the searches under way, and rewrites the stored rows;
+//! - a search writes its lines only with the gone ones left out;
+//! - a note is served only with the gone ones left out.
+//!
+//! A removal is also written to `memory_note_removals` (ids and digests, no words) before the call
+//! leaves, so that a vamd that died before the answer finishes it at its next start.
+//!
 //! Nothing here logs the message, a fact's words or the key, and `ledger_note.rs` never imports
 //! this module: the plan note holds no memory text.
 
@@ -17,14 +26,14 @@ use std::time::Duration;
 
 use prost_types::value::Kind;
 use prost_types::Struct;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 use vam_spec::harness::Harness;
 use vam_spec::v1::CallerContext;
 
 use crate::error::OrchestratorError;
 use crate::hsp_store::HspBrokerApproval;
-use crate::memory_tool::MEMORY_BROKER;
+use crate::memory_tool::{Named, MEMORY_BROKER};
 use crate::own_words::{own_words, Text};
 use crate::workflow::SqliteWorkflowStore;
 
@@ -49,6 +58,13 @@ pub(crate) struct Notes(Mutex<State>);
 
 #[derive(Default)]
 struct State {
+    /// The ids of removed facts, by person. Kept for the life of the process: ids are never
+    /// reused, and a service whose answer was lost may remove the fact later.
+    gone: HashMap<String, HashSet<String>>,
+    /// Text digests, by person, of removals whose rows could not be rewritten. Their ids are not
+    /// known, so the text is all that keeps those lines out until the next start.
+    unwritten: HashMap<String, HashSet<String>>,
+    /// The searches under way.
     searches: HashMap<u64, Search>,
     next: u64,
 }
@@ -65,6 +81,42 @@ impl Notes {
     fn lock(&self) -> MutexGuard<'_, State> {
         // Only sets are kept here, which hold good whatever ended a holder of the lock.
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl State {
+    /// Whether a fact of `person` with this id and text is out: removed, or, for a removal that
+    /// could not name its ids, of a removed text (`texts`).
+    fn is_gone(&self, person: &str, id: &str, text: &str, texts: Option<&HashSet<String>>) -> bool {
+        if self.gone.get(person).is_some_and(|ids| ids.contains(id)) {
+            return true;
+        }
+        let unwritten = self.unwritten.get(person);
+        if unwritten.is_none() && texts.is_none() {
+            return false;
+        }
+        let digest = digest(text);
+        [unwritten, texts]
+            .into_iter()
+            .flatten()
+            .any(|set| set.contains(&digest))
+    }
+
+    /// The stored `lines` without the facts of `person` that are out. A line that is not of the
+    /// shape `lines` writes is left out too.
+    fn kept(&self, person: &str, lines: &str, texts: Option<&HashSet<String>>) -> String {
+        lines
+            .split('\n')
+            .filter(|line| {
+                let parts = line.strip_prefix("- ").and_then(|rest| {
+                    let (id, _) = rest.split_once(' ')?;
+                    let (_, text) = rest.split_once("): ")?;
+                    Some((id, text))
+                });
+                parts.is_some_and(|(id, text)| !self.is_gone(person, id, text, texts))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
@@ -262,7 +314,7 @@ impl Pending {
         let removed = notes.searches.get(&self.search.key).map(|s| &s.texts);
         let left: Vec<Fact> = facts
             .into_iter()
-            .filter(|fact| !removed.is_some_and(|t| t.contains(&digest(&one_line(&fact.text)))))
+            .filter(|fact| !notes.is_gone(&self.person, &fact.id, &one_line(&fact.text), removed))
             .collect();
         let (text, ids) = lines(&left);
         if ids.is_empty() {
@@ -458,21 +510,269 @@ pub fn note_for_session(
         return Ok(None);
     };
     // Held over the read: a note is never read half way through a removal.
-    let _notes = store.memory_notes.lock();
+    let notes = store.memory_notes.lock();
+    let row: Option<(String, Option<String>)> = {
+        let connection = store
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        connection
+            .query_row(
+                "SELECT h.suggested, r.owner_user_id FROM run_hook_context h \
+                 JOIN runs r ON r.run_id = h.run_id WHERE h.run_id = ?1",
+                params![run_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+    };
+    // With no person, what was removed can't be told: no note.
+    let Some((lines, Some(person))) = row else {
+        return Ok(None);
+    };
+    let lines = notes.kept(&person, &lines, None);
+    Ok((!lines.is_empty()).then(|| note(&lines)))
+}
+
+pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), OrchestratorError> {
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS memory_note_removals (
+            seq INTEGER PRIMARY KEY,
+            person TEXT NOT NULL,
+            ids TEXT NOT NULL,
+            texts TEXT NOT NULL
+        );",
+    )?;
+    Ok(())
+}
+
+/// A `remember` call that may remove a fact, between its send and what came back (ME-R414).
+/// Dropped before it is settled, it counts as a lost answer.
+pub(crate) struct Removal<'a> {
+    store: &'a SqliteWorkflowStore,
+    person: String,
+    names: Option<Named>,
+    /// The row of `memory_note_removals`.
+    record: Option<i64>,
+    settled: bool,
+}
+
+/// Called before a `remember` call of `person` is sent.
+pub(crate) fn removal_starts<'a>(
+    store: &'a SqliteWorkflowStore,
+    person: &str,
+    args: &Struct,
+) -> Removal<'a> {
+    let names = crate::memory_tool::names_removal(args);
+    let record = names.as_ref().and_then(|names| {
+        let record = write_removal(store, person, &names.ids, &share_digests(names));
+        if record.is_none() {
+            tracing::warn!("a removal of a memory could not be recorded before its call");
+        }
+        record
+    });
+    Removal {
+        store,
+        person: person.to_string(),
+        names,
+        record,
+        settled: false,
+    }
+}
+
+fn write_removal(
+    store: &SqliteWorkflowStore,
+    person: &str,
+    ids: &[String],
+    texts: &[String],
+) -> Option<i64> {
+    let ids = serde_json::to_string(ids).ok()?;
+    let texts = serde_json::to_string(texts).ok()?;
+    let connection = store.connection.lock().ok()?;
+    connection
+        .execute(
+            "INSERT INTO memory_note_removals (person, ids, texts) VALUES (?1, ?2, ?3)",
+            params![person, ids, texts],
+        )
+        .ok()?;
+    Some(connection.last_insert_rowid())
+}
+
+/// The digest of a shared text as a line would hold it.
+fn share_digests(names: &Named) -> Vec<String> {
+    names
+        .share_text
+        .iter()
+        .map(|text| digest(&one_line(text)))
+        .collect()
+}
+
+impl Removal<'_> {
+    /// The service answered. What the answer says is gone goes; it names every id.
+    pub(crate) fn answered(mut self, answer: &str) {
+        self.settled = true;
+        let ids = crate::memory_tool::removed_ids(answer);
+        if ids.is_empty() {
+            self.forget_record();
+        } else {
+            apply(self.store, &self.person, &ids, &[], self.record);
+        }
+    }
+
+    /// The service answered with an error. `memory_unavailable:` is a removal it could not
+    /// finish; any other error removed nothing.
+    pub(crate) fn failed(mut self, error: &str) {
+        if error.starts_with("memory_unavailable:") {
+            self.unknown();
+        } else {
+            self.settled = true;
+            self.forget_record();
+        }
+    }
+
+    /// The request left and no answer came back.
+    pub(crate) fn lost(mut self) {
+        self.unknown();
+    }
+
+    /// The request never left.
+    pub(crate) fn not_sent(mut self) {
+        self.settled = true;
+        self.forget_record();
+    }
+
+    /// The service may have removed what the call names.
+    fn unknown(&mut self) {
+        self.settled = true;
+        if let Some(names) = &self.names {
+            let texts = share_digests(names);
+            apply(self.store, &self.person, &names.ids, &texts, self.record);
+        }
+    }
+
+    fn forget_record(&self) {
+        let Some(record) = self.record else {
+            return;
+        };
+        let deleted = self.store.connection.lock().ok().and_then(|c| {
+            c.execute("DELETE FROM memory_note_removals WHERE seq = ?1", [record])
+                .ok()
+        });
+        if deleted.is_none() {
+            tracing::warn!("the record of a removal that did not happen stays");
+        }
+    }
+}
+
+impl Drop for Removal<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.unknown();
+        }
+    }
+}
+
+/// Takes the facts with `ids`, and those whose text has a digest of `texts`, out of every note of
+/// `person`: the rows of all their runs, and the answers of their searches under way. `false` when
+/// the rows could not be rewritten; the facts stay out of what is written and served all the same.
+fn apply(
+    store: &SqliteWorkflowStore,
+    person: &str,
+    ids: &[String],
+    texts: &[String],
+    record: Option<i64>,
+) -> bool {
+    let mut notes = store.memory_notes.lock();
+    let gone = notes.gone.entry(person.to_string()).or_default();
+    gone.extend(ids.iter().cloned());
+    for search in notes.searches.values_mut().filter(|s| s.person == person) {
+        search.texts.extend(texts.iter().cloned());
+    }
+    let removed: HashSet<String> = texts.iter().cloned().collect();
+    match rewrite_rows(store, &notes, person, &removed, record) {
+        Ok(runs) => {
+            tracing::info!(runs, ?ids, "memory removed from notes");
+            true
+        }
+        Err(_) => {
+            let unwritten = notes.unwritten.entry(person.to_string()).or_default();
+            unwritten.extend(removed);
+            tracing::warn!(
+                ?ids,
+                "memory not removed from stored notes: the database failed"
+            );
+            false
+        }
+    }
+}
+
+/// One transaction: the rows of the person's runs without the lines that are out, and the record
+/// of the removal gone. Returns how many rows changed.
+fn rewrite_rows(
+    store: &SqliteWorkflowStore,
+    notes: &State,
+    person: &str,
+    texts: &HashSet<String>,
+    record: Option<i64>,
+) -> Result<usize, OrchestratorError> {
     let connection = store
         .connection
         .lock()
         .map_err(|_| OrchestratorError::StorageUnavailable)?;
-    let row: Option<String> = connection
-        .query_row(
-            "SELECT suggested FROM run_hook_context WHERE run_id = ?1",
-            params![run_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(row
-        .filter(|lines| !lines.is_empty())
-        .map(|lines| note(&lines)))
+    let transaction = connection.unchecked_transaction()?;
+    let rows: Vec<(String, String)> = {
+        let mut statement = transaction.prepare(
+            "SELECT h.run_id, h.suggested FROM run_hook_context h \
+             JOIN runs r ON r.run_id = h.run_id \
+             WHERE r.owner_user_id = ?1 AND h.suggested <> ''",
+        )?;
+        let rows = statement.query_map(params![person], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut changed = 0;
+    for (run_id, lines) in rows {
+        let left = notes.kept(person, &lines, Some(texts));
+        if left != lines {
+            transaction.execute(
+                "UPDATE run_hook_context SET suggested = ?2 WHERE run_id = ?1",
+                params![run_id, left],
+            )?;
+            changed += 1;
+        }
+    }
+    if let Some(record) = record {
+        transaction.execute("DELETE FROM memory_note_removals WHERE seq = ?1", [record])?;
+    }
+    transaction.commit()?;
+    Ok(changed)
+}
+
+/// At vamd start, before any run resumes: finishes the removals whose answer the last stop cut
+/// off. Returns how many were finished.
+pub fn finish_removals(store: &SqliteWorkflowStore) -> Result<usize, OrchestratorError> {
+    let left: Vec<(i64, String, String, String)> = {
+        let connection = store
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let mut statement = connection
+            .prepare("SELECT seq, person, ids, texts FROM memory_note_removals ORDER BY seq")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut finished = 0;
+    for (seq, person, ids, texts) in left {
+        let list = |json: &str| serde_json::from_str::<Vec<String>>(json);
+        let (Ok(ids), Ok(texts)) = (list(&ids), list(&texts)) else {
+            tracing::warn!(seq, "the record of a removal could not be read");
+            continue;
+        };
+        if apply(store, &person, &ids, &texts, Some(seq)) {
+            finished += 1;
+        }
+    }
+    Ok(finished)
 }
 
 /// The text with every line break as a space.
@@ -1493,5 +1793,531 @@ mod tests {
         assert_eq!(store.memory_notes.lock().searches.len(), 1);
         drop(pending);
         assert!(store.memory_notes.lock().searches.is_empty());
+    }
+
+    // ---- forgetting (ME-R414) ----
+    //
+    // The removing call goes the whole way a guest's call goes, and the service holds its answers
+    // until a test lets them go, so a search and a removal really run at the same time.
+
+    use crate::host_tools::effect_journal_tests as guest;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Condvar;
+
+    const TEA: &str = "Client updates: short, numbers first";
+    const CLIENT: &str = "The client is Harbor Foods";
+
+    /// A place where the service's answers wait while it is shut.
+    #[derive(Default)]
+    struct Hold {
+        shut: Mutex<bool>,
+        opened: Condvar,
+        waiting: AtomicUsize,
+    }
+
+    impl Hold {
+        fn shut(&self) {
+            *self.shut.lock().unwrap() = true;
+            self.waiting.store(0, Ordering::SeqCst);
+        }
+
+        fn open(&self) {
+            *self.shut.lock().unwrap() = false;
+            self.opened.notify_all();
+        }
+
+        fn wait_here(&self) {
+            tokio::task::block_in_place(|| {
+                let mut shut = self.shut.lock().unwrap();
+                if *shut {
+                    self.waiting.fetch_add(1, Ordering::SeqCst);
+                }
+                while *shut {
+                    let wait = Duration::from_secs(30);
+                    let (next, over) = self.opened.wait_timeout(shut, wait).unwrap();
+                    shut = next;
+                    assert!(!over.timed_out(), "a held answer was never let go");
+                }
+            });
+        }
+
+        /// Returns once a call is held.
+        async fn reached(&self) {
+            for _ in 0..2000 {
+                if self.waiting.load(Ordering::SeqCst) > 0 {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("no call reached the service");
+        }
+    }
+
+    /// A node with a memory service whose two answers can be held, and a run that calls
+    /// `remember`.
+    struct Node {
+        store: Arc<SqliteWorkflowStore>,
+        suggest: Arc<Hold>,
+        remember: Arc<Hold>,
+        /// What the service answers to the next `remember`.
+        says: Arc<Mutex<Reply>>,
+        dir: tempfile::TempDir,
+        service: Option<Service>,
+        calls: AtomicUsize,
+    }
+
+    fn remember_answers(text: &str) -> Reply {
+        answer(serde_json::json!({ "result": text }))
+    }
+
+    impl Node {
+        /// The store is a file, so a test can open it again as a vamd that starts.
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(SqliteWorkflowStore::open(dir.path().join("node.db")).unwrap());
+            store.initialize_catalog_schema().unwrap();
+            store.create_user("u1", "u1").unwrap();
+            store.create_user("u2", "u2").unwrap();
+            approve(&store, &TOOLS);
+            let adapter = vam_spec::validation::hosted_adapter_id(
+                MEMORY_BROKER,
+                crate::memory_tool::REMEMBER_TOOL,
+            );
+            guest::seed(&store, "remember", &adapter);
+            // The run whose agent calls `remember`: in a chat of its own, with no flagged text.
+            add_run_of(&store, (guest::RUN, guest::SESSION, "u1"), None, WORDS);
+            let space = store
+                .create_space("u1", Some(ASSISTANT), "Work", "api", None)
+                .unwrap()
+                .space_id;
+            let thread = store
+                .create_thread("u1", &space, "Chat", "api")
+                .unwrap()
+                .thread_id;
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE runs SET spec_json = json_set(spec_json, '$.spaceId', ?1, \
+                     '$.threadId', ?2) WHERE run_id = ?3",
+                    params![space, thread, guest::RUN],
+                )
+                .unwrap();
+            crate::whose_words::screen_run(&store, guest::RUN, &[], true);
+            // A share asks on its own card, which wants the run's lease.
+            store.issue_lease(&guest::lease()).unwrap();
+            let suggest = Arc::new(Hold::default());
+            let remember = Arc::new(Hold::default());
+            let says = Arc::new(Mutex::new(remember_answers("Saved.")));
+            let (held, kept, next) = (suggest.clone(), remember.clone(), says.clone());
+            let service = serve(&store, move |request| {
+                if request.tool_name == SUGGEST_TOOL {
+                    held.wait_here();
+                    two_facts()
+                } else {
+                    kept.wait_here();
+                    next.lock().unwrap().clone()
+                }
+            });
+            Self {
+                store,
+                suggest,
+                remember,
+                says,
+                dir,
+                service: Some(service),
+                calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn answers(&self, reply: Reply) {
+            *self.says.lock().unwrap() = reply;
+        }
+
+        /// A run of `owner` on `session` that searched and has its lines.
+        async fn noted(&self, run: &str, session: &str, owner: &str) {
+            add_run_of(&self.store, (run, session, owner), None, WORDS);
+            let pending = start_within(&self.store, run, session, true, Duration::from_secs(20));
+            let outcome = pending.expect("a search").take().await;
+            assert!(matches!(outcome, Outcome::Shown(_)), "{outcome:?}");
+        }
+
+        /// The call of `remember` with `args`, as the guest makes it: intent, then execute.
+        fn call(
+            &self,
+            args: serde_json::Value,
+        ) -> impl std::future::Future<Output = vam_spec::v1::ExecuteHostToolResponse> + Send + 'static
+        {
+            let store = self.store.clone();
+            let call_id = format!("call-{}", self.calls.fetch_add(1, Ordering::SeqCst));
+            async move {
+                let adapter = vam_spec::validation::hosted_adapter_id(
+                    MEMORY_BROKER,
+                    crate::memory_tool::REMEMBER_TOOL,
+                );
+                let ctx = guest::ctx("remember");
+                let args = output(args);
+                let intent = || {
+                    guest::intent_with(&ctx, &store, "remember", &adapter, &call_id, args.clone())
+                };
+                let mut authorized = intent();
+                if let Some(card) = authorized.approval_request_id.clone() {
+                    // A share asks on its own card, and the person allows it.
+                    allow(&store, &card, &call_id);
+                    authorized = intent();
+                }
+                let token = authorized
+                    .capability_token
+                    .clone()
+                    .unwrap_or_else(|| panic!("not authorized: {authorized:?}"));
+                let registry = crate::host_tools::HostToolRegistry::with_test_adapters();
+                guest::execute_with(&ctx, &store, &registry, "remember", &call_id, token, args)
+                    .await
+            }
+        }
+
+        /// The call, with the service's answer to it.
+        async fn removes(&self, args: serde_json::Value, reply: Reply) {
+            self.answers(reply);
+            let response = self.call(args).await;
+            let calls = self.service.as_ref().unwrap().calls();
+            assert_eq!(
+                calls.last().unwrap().tool_name,
+                "remember",
+                "the call left: {response:?}"
+            );
+        }
+
+        /// The served note and the stored row of a session's run agree on which facts they hold.
+        fn holds(&self, run: &str, session: &str) -> (bool, bool) {
+            let row = stored(&self.store, run).unwrap_or_default();
+            let note = served(&self.store, session).unwrap_or_default();
+            let of = |id: &str| {
+                assert_eq!(row.contains(id), note.contains(id), "{run}: {row} / {note}");
+                note.contains(id)
+            };
+            (of(ID_A), of(ID_B))
+        }
+
+        fn records(&self) -> i64 {
+            self.store
+                .connection
+                .lock()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM memory_note_removals", [], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        }
+    }
+
+    /// The call's card, published as the guest's suspension publishes it, then allowed once.
+    fn allow(store: &SqliteWorkflowStore, card: &vam_spec::v1::ResourceId, call_id: &str) {
+        let checkpoint = vam_spec::v1::ArtifactRef {
+            artifact_id: Some(vam_spec::v1::ResourceId {
+                urn: "urn:vam:artifact:local.vam.dev/acme/checkpoint".into(),
+            }),
+            digest: Some(vam_spec::v1::Digest {
+                algorithm: 1,
+                hex_hash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+            }),
+            media_type: "application/octet-stream".into(),
+            size_bytes: 0,
+            uri: "memory://checkpoint".into(),
+        };
+        store
+            .record_outcome(&vam_spec::v1::TaskOutcome {
+                lease: Some(guest::lease()),
+                state: vam_spec::v1::TaskOutcomeState::Suspended as i32,
+                output: None,
+                output_artifacts: Vec::new(),
+                continuation: Some(checkpoint.clone()),
+                evidence: None,
+                observed_usage: None,
+                error: None,
+            })
+            .unwrap();
+        let key = crate::security::lease_attempt_key(Some(&guest::lease())).unwrap();
+        store.create_approval(&key, card, &checkpoint, 1).unwrap();
+        let answer = vam_spec::v1::ResourceId {
+            urn: format!("urn:vam:token:local.vam.dev/acme/{call_id}"),
+        };
+        store
+            .decide_approval(
+                card, &answer, "APPROVED", "u1", "u1", None, None, None, None,
+            )
+            .unwrap();
+        sql(store, "UPDATE attempts SET state = 'RUNNING'");
+    }
+
+    fn forget(id: &str) -> serde_json::Value {
+        serde_json::json!({ "forget": id })
+    }
+
+    fn share(text: &str) -> serde_json::Value {
+        serde_json::json!({"text": text, "category": "preference", "scope": "about_you"})
+    }
+
+    fn lost() -> Reply {
+        Err(tonic::Status::unavailable("gone"))
+    }
+
+    fn unfinished() -> Reply {
+        error("memory_unavailable: the memory store failed")
+    }
+
+    const BOTH: (bool, bool) = (true, true);
+    const A_GONE: (bool, bool) = (false, true);
+    const B_GONE: (bool, bool) = (true, false);
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_forgotten_fact_leaves_the_persons_notes() {
+        let node = Node::new();
+        node.noted("run-a", "sess-a", "u1").await;
+        node.noted("run-b", "sess-b", "u1").await;
+        let pending = start(&node.store, guest::RUN, guest::SESSION, true).unwrap();
+        pending.take().await;
+        assert_eq!(node.holds(guest::RUN, guest::SESSION), BOTH);
+        // Answers that removed nothing leave the notes and no record.
+        for (args, reply) in [
+            (forget(ID_A), error("memory_not_found: no such fact")),
+            (
+                forget(ID_A),
+                error("memory_refused: no secrets (locked rule)"),
+            ),
+            (
+                serde_json::json!({"text": "x", "category": "preference", "scope": "personal",
+                                   "replaces": ID_A}),
+                remember_answers(&format!("Remembered {ID_A} (personal, already saved)")),
+            ),
+        ] {
+            node.removes(args, reply).await;
+            assert_eq!(node.holds("run-a", "sess-a"), BOTH);
+            assert_eq!(node.records(), 0);
+        }
+
+        // The forget is on its way. A search that is answered now writes the fact.
+        node.remember.shut();
+        node.answers(remember_answers(&format!("Forgot {ID_A} (personal)")));
+        let call = tokio::spawn(node.call(forget(ID_A)));
+        node.remember.reached().await;
+        assert_eq!(node.records(), 1, "recorded before the send");
+        node.noted("run-during", "sess-during", "u1").await;
+        assert_eq!(node.holds("run-during", "sess-during"), BOTH);
+        node.remember.open();
+        call.await.unwrap();
+
+        // With the answer the line is out of every note of the person, also of the calling run.
+        for (run, session) in [
+            ("run-a", "sess-a"),
+            ("run-b", "sess-b"),
+            ("run-during", "sess-during"),
+            (guest::RUN, guest::SESSION),
+        ] {
+            assert_eq!(node.holds(run, session), A_GONE, "{run}");
+        }
+        assert_eq!(node.records(), 0);
+        // A later search does not bring it back, whatever the service says.
+        node.noted("run-later", "sess-later", "u1").await;
+        assert_eq!(node.holds("run-later", "sess-later"), A_GONE);
+        // A replace takes the other one: with no line left there is no note.
+        let replaced = format!("Remembered {ID_C} (personal), replaced {ID_B} (about_you)");
+        node.removes(
+            serde_json::json!({"text": "x", "category": "preference", "scope": "about_you",
+                               "replaces": ID_B}),
+            remember_answers(&replaced),
+        )
+        .await;
+        for session in [
+            "sess-a",
+            "sess-b",
+            "sess-during",
+            "sess-later",
+            guest::SESSION,
+        ] {
+            assert_eq!(served(&node.store, session), None, "{session}");
+        }
+        assert_eq!(stored(&node.store, "run-a"), None);
+        assert!(node.store.memory_notes.lock().searches.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_unfinished_forget_counts_too() {
+        // Answered as unfinished, and no answer at all.
+        for reply in [unfinished(), lost()] {
+            let node = Node::new();
+            node.noted("run-a", "sess-a", "u1").await;
+            node.removes(forget(ID_A), reply).await;
+            assert_eq!(node.holds("run-a", "sess-a"), A_GONE);
+            assert_eq!(node.records(), 0);
+        }
+
+        // A share with no answer: the person's own copy of the words is not named, so every line
+        // of those words goes.
+        for reply in [unfinished(), lost()] {
+            let node = Node::new();
+            node.noted("run-a", "sess-a", "u1").await;
+            node.removes(share(&format!("  {CLIENT} ")), reply).await;
+            assert_eq!(node.holds("run-a", "sess-a"), B_GONE);
+        }
+
+        // The call is dropped while the service has it: the run is stopped, the guest is gone.
+        let node = Node::new();
+        node.noted("run-a", "sess-a", "u1").await;
+        node.remember.shut();
+        let call = tokio::spawn(node.call(forget(ID_A)));
+        node.remember.reached().await;
+        assert_eq!(node.holds("run-a", "sess-a"), BOTH);
+        call.abort();
+        assert!(call.await.unwrap_err().is_cancelled());
+        assert_eq!(node.holds("run-a", "sess-a"), A_GONE);
+        assert_eq!(node.records(), 0);
+        node.remember.open();
+
+        // vamd dies between the send and the answer: nothing of the call runs any more, and the
+        // next vamd finishes the removal before it serves a note.
+        for (args, left) in [(forget(ID_A), A_GONE), (share(TEA), A_GONE)] {
+            let node = Node::new();
+            node.noted("run-a", "sess-a", "u1").await;
+            node.remember.shut();
+            let mut call = Box::pin(node.call(args));
+            tokio::select! {
+                _ = &mut call => panic!("the service held its answer"),
+                () = node.remember.reached() => {}
+            }
+            std::mem::forget(call);
+            assert_eq!(node.records(), 1);
+            let next = SqliteWorkflowStore::open(node.dir.path().join("node.db")).unwrap();
+            assert_eq!(finish_removals(&next).unwrap(), 1);
+            assert_eq!(finish_removals(&next).unwrap(), 0);
+            let note = served(&next, "sess-a").unwrap();
+            assert_eq!((note.contains(ID_A), note.contains(ID_B)), left);
+            node.remember.open();
+        }
+
+        // The rows can't be rewritten: the line is not served, the record stays, and the next
+        // start finishes it.
+        for (args, left) in [(forget(ID_A), A_GONE), (share(CLIENT), B_GONE)] {
+            let node = Node::new();
+            node.noted("run-a", "sess-a", "u1").await;
+            sql(
+                &node.store,
+                "CREATE TRIGGER stuck BEFORE UPDATE ON run_hook_context \
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            );
+            node.removes(args, lost()).await;
+            let note = served(&node.store, "sess-a").unwrap();
+            assert_eq!((note.contains(ID_A), note.contains(ID_B)), left);
+            assert_eq!(node.records(), 1);
+            // Nor does a later search write it.
+            node.noted("run-later", "sess-later", "u1").await;
+            assert_eq!(node.holds("run-later", "sess-later"), left);
+            sql(&node.store, "DROP TRIGGER stuck");
+            let next = SqliteWorkflowStore::open(node.dir.path().join("node.db")).unwrap();
+            assert_eq!(finish_removals(&next).unwrap(), 1);
+            assert_eq!(node.holds("run-a", "sess-a"), left);
+            assert_eq!(node.records(), 0);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_fact_forgotten_during_the_search_is_not_written() {
+        let answered = remember_answers(&format!("Forgot {ID_A} (personal)"));
+        let replaced = remember_answers(&format!(
+            "Remembered {ID_C} (about_you), replaced {ID_A} (personal)"
+        ));
+        // The call, its answer, and what the search may still write.
+        let removals = [
+            (forget(ID_A), answered, A_GONE),
+            (forget(ID_A), unfinished(), A_GONE),
+            (forget(ID_A), lost(), A_GONE),
+            (share(TEA), replaced, A_GONE),
+            (share(CLIENT), lost(), B_GONE),
+            (share(CLIENT), unfinished(), B_GONE),
+        ];
+        for (args, reply, left) in removals {
+            // The service read the facts before the removal, and answers after it.
+            for settled_before_the_call in [false, true] {
+                let node = Node::new();
+                add_run_of(&node.store, ("run-a", "sess-a", "u1"), None, WORDS);
+                let limit = Duration::from_secs(20);
+                node.answers(reply.clone());
+                // The search starts before the call, or while the call is on its way.
+                let pending = if settled_before_the_call {
+                    node.suggest.shut();
+                    let pending = start_within(&node.store, "run-a", "sess-a", true, limit);
+                    node.suggest.reached().await;
+                    node.call(args.clone()).await;
+                    pending
+                } else {
+                    node.remember.shut();
+                    let call = tokio::spawn(node.call(args.clone()));
+                    node.remember.reached().await;
+                    node.suggest.shut();
+                    let pending = start_within(&node.store, "run-a", "sess-a", true, limit);
+                    node.suggest.reached().await;
+                    node.remember.open();
+                    call.await.unwrap();
+                    pending
+                };
+                node.suggest.open();
+                let outcome = pending.expect("a search").take().await;
+                assert!(matches!(&outcome, Outcome::Shown(ids) if ids.len() == 1));
+                assert_eq!(node.holds("run-a", "sess-a"), left, "{args} {reply:?}");
+            }
+        }
+        // Both facts go while the search runs: nothing is written.
+        let node = Node::new();
+        add_run_of(&node.store, ("run-a", "sess-a", "u1"), None, WORDS);
+        node.suggest.shut();
+        let pending = start_within(
+            &node.store,
+            "run-a",
+            "sess-a",
+            true,
+            Duration::from_secs(20),
+        );
+        node.suggest.reached().await;
+        node.removes(forget(ID_A), lost()).await;
+        node.removes(forget(ID_B), lost()).await;
+        node.suggest.open();
+        assert_eq!(pending.unwrap().take().await, Outcome::None);
+        assert_eq!(stored(&node.store, "run-a"), None);
+        assert_eq!(served(&node.store, "sess-a"), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn another_persons_note_stays() {
+        let node = Node::new();
+        node.noted("run-a", "sess-a", "u1").await;
+        node.noted("run-other", "sess-other", "u2").await;
+        // The other person has a search under way too.
+        add_run_of(&node.store, ("run-under-way", "sess-u", "u2"), None, WORDS);
+        node.suggest.shut();
+        let limit = Duration::from_secs(20);
+        let pending = start_within(&node.store, "run-under-way", "sess-u", true, limit);
+        node.suggest.reached().await;
+        // The same ids and the same words, answered and lost.
+        let forgot = remember_answers(&format!("Forgot {ID_A} (personal)"));
+        node.removes(forget(ID_A), forgot).await;
+        node.removes(share(CLIENT), lost()).await;
+        node.suggest.open();
+        pending.unwrap().take().await;
+        assert_eq!(node.holds("run-a", "sess-a"), (false, false));
+        assert_eq!(node.holds("run-other", "sess-other"), BOTH);
+        assert_eq!(node.holds("run-under-way", "sess-u"), BOTH);
+        // A vamd that starts finishes a cut-off removal for its own person only.
+        node.remember.shut();
+        let mut call = Box::pin(node.call(forget(ID_B)));
+        tokio::select! {
+            _ = &mut call => panic!("the service held its answer"),
+            () = node.remember.reached() => {}
+        }
+        std::mem::forget(call);
+        let next = SqliteWorkflowStore::open(node.dir.path().join("node.db")).unwrap();
+        assert_eq!(finish_removals(&next).unwrap(), 1);
+        assert!(served(&next, "sess-other").unwrap().contains(ID_B));
+        node.remember.open();
     }
 }
