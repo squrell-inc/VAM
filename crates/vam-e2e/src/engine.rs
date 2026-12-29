@@ -387,6 +387,8 @@ pub struct Engine {
     connector_mocks: Option<std::sync::Arc<connectors::Mocks>>,
     /// Where marketplace pieces make their repositories.
     marketplace_root: Option<std::path::PathBuf>,
+    /// Serves the marketplace pieces that need a key.
+    marketplace_server: Option<crate::git_server::GitServer>,
     /// A bench slice run (BB2): chat text goes out as written, with no expansion and no
     /// whitespace change (`crate::bench_slice::slice_prompt`).
     verbatim_chat: bool,
@@ -431,6 +433,7 @@ impl Engine {
             next_trial: None,
             connector_mocks: None,
             marketplace_root: None,
+            marketplace_server: None,
             verbatim_chat: false,
         }
     }
@@ -844,7 +847,7 @@ impl Engine {
             self.start_mock_provider_piece(alias, &wp)?;
         }
         if wp.kind == PieceKind::GitMarketplace {
-            self.start_git_marketplace_piece(&wp)?;
+            self.start_git_marketplace_piece(alias, &wp)?;
         }
         if wp.kind == PieceKind::ReleaseServer {
             self.start_release_server_piece(alias, &wp)?;
@@ -2391,7 +2394,19 @@ impl Engine {
         self.wait_healthy()
     }
 
-    fn restart_vamd(&mut self) -> Result<(), Fail> {
+    fn restart_vamd(
+        &mut self,
+        node_env: &std::collections::BTreeMap<String, String>,
+        s: &Scenario,
+    ) -> Result<(), Fail> {
+        if !node_env.is_empty() {
+            let mut env = s.node_env.clone();
+            env.extend(node_env.clone());
+            self.vamd
+                .set_env(env.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+            // What the next scenario compares its own with, so it gets its settings back.
+            self.node_env_applied = env;
+        }
         self.vamd
             .restart()
             .map_err(|e| Fail::new(Class::Env, "vamd restarts", e))?;
@@ -3354,7 +3369,7 @@ impl Engine {
             Step::Submit(s) => self.submit_gate(s),
             Step::StartPlaybook(sp) => self.start_playbook(sp, s),
             Step::StopSession(r) => self.stop_session(r.agent.as_deref()),
-            Step::RestartVamd(_) => self.restart_vamd(),
+            Step::RestartVamd(r) => self.restart_vamd(&r.node_env, s),
             Step::Sleep(w) => {
                 std::thread::sleep(Duration::from_secs(w.secs));
                 Ok(())
@@ -3418,6 +3433,8 @@ impl Engine {
             Step::ReleaseAgent(x) => self.release_agent(x),
             Step::GitTag(x) => self.git_tag(x),
             Step::MarketplaceAdd(x) => self.marketplace_add(x),
+            Step::GitKey(x) => self.git_key(x),
+            Step::MarketplacePut(x) => self.marketplace_put(x),
             Step::MarketplaceRefresh(x) => self.marketplace_act("refresh", x),
             Step::MarketplaceInstall(x) => self.marketplace_act("install", x),
             Step::MarketplaceUpdate(x) => self.marketplace_act("update", x),
@@ -4775,6 +4792,9 @@ impl Engine {
             "no form of secret `{}` in what the run left behind",
             x.secret
         );
+        if x.node {
+            self.expect_secret_not_on_the_node(x, &what)?;
+        }
         // A scenario that never started a run (a connector sign-in with no chat) has no thread,
         // receipt or workspace to search: the node's own listings are what it can leak into.
         if self.ctx.runs.is_empty() {

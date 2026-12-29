@@ -1,0 +1,73 @@
+# Proves: AL-R340
+id: a-card-with-a-pop-up-is-refused-with-a-fix
+title: A card with a pop-up is refused with a fix
+description: >
+  An agent publishes a card with a Dialog, then one with a Menu, then one whose rows open. Each answer refuses it, names the place and says to publish it as an app. No card is stored.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-dialog Write the card"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-dialog Publish the card", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-menu Write it again", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-menu Publish it again", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-detail Write it a third time", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-detail Publish it a third time", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "not_allowed_here" } }
+  - expect: { thread: { role: tool, contains: "/more_facts" } }
+  - expect: { thread: { role: tool, contains: "Dialog is only allowed in an app: a card opens nothing" } }
+  - expect: { thread: { role: tool, contains: "Menu is only allowed in an app: a card opens nothing" } }
+  - expect: { thread: { role: tool, contains: "/team/detail" } }
+  - expect: { thread: { role: tool, contains: "detail is only allowed in an app: a card opens nothing" } }
+  - expect: { thread: { role: tool, contains: "publish it as an app" } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=card", status: 200, fields: { pages: [] } }
+guards:
+  - vam:crates/vam-spec/src/blocks/check.rs
+  - vam:spec/page/blocks/catalog.json
+mock:
+  - when: { step: write-dialog, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: cards/team/page.blocks
+          content: |
+            root = Page("Team", [more_facts])
+            more_facts = Dialog("Facts", [Text("Six people work here.")])
+  - when: { step: publish-dialog, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: cards/team/page.blocks, kind: card, title: Team } } }
+  - when: { step: write-menu, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: cards/team/page.blocks
+          content: |
+            root = Page("Team", [Menu([Link("Handbook", "https://example.com/handbook")])])
+  - when: { step: publish-menu, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: cards/team/page.blocks, kind: card, title: Team } } }
+  - when: { step: write-detail, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: cards/team/page.blocks
+          content: |
+            root = Page("Team", [team])
+            team = Table(data.people, [Col("Name", item.name)], detail: Detail(item.name, [Text(item.name)]))
+  - when: { step: publish-detail, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: cards/team/page.blocks, kind: card, title: Team } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Done. }
+status: active

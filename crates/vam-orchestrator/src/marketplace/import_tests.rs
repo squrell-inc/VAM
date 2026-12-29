@@ -886,6 +886,7 @@ fn community() -> Option<(World, String)> {
         COMMUNITY_URL,
         "market.community.example",
         "admin",
+        None,
     )
     .unwrap();
     Some((w, row.id))
@@ -963,7 +964,7 @@ fn an_unverified_listing_installs_under_its_own_domain_and_the_bad_ones_are_refu
     assert!(!domains.admits_skill_registry("market.community.example"));
 
     // It cannot be removed while something from it is installed.
-    let e = delete_blocking(&w.store, &w.cfg, &id).unwrap_err();
+    let e = delete_blocking(&w.store, &w.cfg, &id, "u").unwrap_err();
     assert!(
         matches!(&e, E::Conflict(m) if m.contains("installed")),
         "{e:?}"
@@ -984,6 +985,7 @@ fn an_added_marketplace_cannot_claim_the_squrell_index_or_domain() {
         COMMUNITY_URL,
         "hub.squrell.cloud",
         "admin",
+        None,
     )
     .unwrap_err();
     assert!(e.to_string().contains("Squrell"), "{e:?}");
@@ -994,6 +996,7 @@ fn an_added_marketplace_cannot_claim_the_squrell_index_or_domain() {
         COMMUNITY_URL,
         "market.copy.example",
         "admin",
+        None,
     )
     .unwrap_err();
     assert!(e.to_string().contains("publisherDomain"), "{e:?}");
@@ -1097,6 +1100,7 @@ fn connectors_world(edit: impl FnOnce(&mut TestRepo)) -> Option<(World, String)>
         CONNECTOR_URL,
         "connectors.community.example",
         "admin",
+        None,
     )
     .unwrap();
     Some((w, row.id))
@@ -1364,7 +1368,15 @@ fn an_installed_connector_id_cannot_be_taken_by_another_marketplace() {
     fetch::TEST_SEAM.with(|m| {
         m.borrow_mut().insert(url2.to_string(), other.url());
     });
-    let second = add_blocking(&w.store, &w.cfg, url2, "second.community.example", "admin").unwrap();
+    let second = add_blocking(
+        &w.store,
+        &w.cfg,
+        url2,
+        "second.community.example",
+        "admin",
+        None,
+    )
+    .unwrap();
     let e = w
         .install(&second.id, "bugwatch-connector", Mode::Install)
         .unwrap_err();
@@ -1560,6 +1572,7 @@ fn ticketdesk_world(edit: impl FnOnce(&mut TestRepo)) -> Option<(World, String)>
         CONNECTOR_URL,
         "connectors.community.example",
         "admin",
+        None,
     )
     .unwrap();
     Some((w, row.id))

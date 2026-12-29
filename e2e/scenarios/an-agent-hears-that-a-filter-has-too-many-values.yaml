@@ -1,0 +1,93 @@
+# Proves: AL-R330, AL-R113
+id: an-agent-hears-that-a-filter-has-too-many-values
+title: An agent hears that a filter has too many values
+description: >
+  A run publishes an app with a filter by customer, and today's data has 23 customers. The app is published with the first eight choices, and the tool answer says so and what to do. The warning stands before the notes from Blocks.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-manifest Write the manifest"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-page Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-data Write the data", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-app Publish the app", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "\"warnings\":[\"Filter \\\"customer\\\" has 23 values today and shows the first 8. Set options, or filter by a field with fewer values.\",\"" } }
+  - expect: { thread: { role: tool, contains: "'spare' is not reachable from root" } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0.title: Invoices }, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.body: { matches: "(?s)value=\"Customer 8\"[^>]*>Customer 8</label></div>" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-spec/src/blocks/render.rs
+mock:
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/invoices/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": { "remind": { "askFirst": true, "input": {} } },
+              "snapshot": "snapshot.json",
+              "schema": { "type": "object", "properties": { "rows": { "type": "array", "items": { "type": "object", "properties": { "customer": { "type": "string" }, "amount": { "type": "number" } } } } } }
+            }
+  - when: { step: write-page, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/invoices/page.blocks
+          content: |
+            root = Page("Invoices", [Filter("customer", [list])], actions: [Button("Remind everyone", "remind")])
+            list = Table(data.rows, [Col("Customer", item.customer), Col("Amount", money(item.amount), align: "end")])
+            spare = Text("Not used")
+  - when: { step: write-data, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/invoices/snapshot.json
+          content: |
+            { "rows": [
+              {"customer": "Customer 1", "amount": 1},
+              {"customer": "Customer 2", "amount": 2},
+              {"customer": "Customer 3", "amount": 3},
+              {"customer": "Customer 4", "amount": 4},
+              {"customer": "Customer 5", "amount": 5},
+              {"customer": "Customer 6", "amount": 6},
+              {"customer": "Customer 7", "amount": 7},
+              {"customer": "Customer 8", "amount": 8},
+              {"customer": "Customer 9", "amount": 9},
+              {"customer": "Customer 10", "amount": 10},
+              {"customer": "Customer 11", "amount": 11},
+              {"customer": "Customer 12", "amount": 12},
+              {"customer": "Customer 13", "amount": 13},
+              {"customer": "Customer 14", "amount": 14},
+              {"customer": "Customer 15", "amount": 15},
+              {"customer": "Customer 16", "amount": 16},
+              {"customer": "Customer 17", "amount": 17},
+              {"customer": "Customer 18", "amount": 18},
+              {"customer": "Customer 19", "amount": 19},
+              {"customer": "Customer 20", "amount": 20},
+              {"customer": "Customer 21", "amount": 21},
+              {"customer": "Customer 22", "amount": 22},
+              {"customer": "Customer 23", "amount": 23}
+            ] }
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/invoices/page.json, kind: app, title: Invoices } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

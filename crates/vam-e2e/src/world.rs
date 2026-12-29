@@ -142,6 +142,10 @@ pub struct WorldPiece {
     pub preconfigured: bool,
     /// `git-marketplace` only: the `publisherDomain` the admin confirms when adding it.
     pub publisher_domain: Option<String>,
+    /// `git-marketplace` only: the repository asks for an access key, as a private repo on
+    /// github.com does. The runner makes the key and serves the repository over loopback http.
+    #[serde(default)]
+    pub needs_key: bool,
     /// `app` only: the `agent` piece the App is pinned to (it must be in `requires`).
     pub agent: Option<String>,
     /// `app` only: the agent version to pin (`agentVersion`); omitted, the latest released.

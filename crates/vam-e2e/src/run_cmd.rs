@@ -1025,6 +1025,7 @@ pub fn run(o: RunOpts) -> i32 {
     // Marketplace repositories: the runner makes them under `<out>/marketplaces`; the node is told
     // which https URL stands for which repository only once vamd knows the seam key.
     let marketplace_root = out.join("marketplaces");
+    let mut marketplace_server = None;
     if crate::engine::connectors::PASS_MARKETPLACE_SEAM {
         let used: Vec<crate::world::WorldPiece> = run_list
             .iter()
@@ -1032,10 +1033,23 @@ pub fn run(o: RunOpts) -> i32 {
             .filter_map(|g| cat.piece(g.piece()).cloned())
             .filter(|w| w.kind == crate::world::PieceKind::GitMarketplace)
             .collect();
+        if used.iter().any(|w| w.needs_key) {
+            match crate::git_server::GitServer::start(marketplace_root.clone()) {
+                Ok(s) => marketplace_server = Some(s),
+                Err(e) => {
+                    eprintln!("vam-e2e run: marketplace server: {e}");
+                    return 2;
+                }
+            }
+        }
         if !used.is_empty() {
             extra_env.push((
                 crate::engine::connectors::MARKETPLACE_SEAM_ENV.to_string(),
-                crate::engine::marketplace::seam_json(used.iter(), &marketplace_root),
+                crate::engine::marketplace::seam_json(
+                    used.iter(),
+                    &marketplace_root,
+                    marketplace_server.as_ref().map(|s| s.base.as_str()),
+                ),
             ));
         }
     }
@@ -1085,6 +1099,9 @@ pub fn run(o: RunOpts) -> i32 {
         engine.set_connector_mocks(m);
     }
     engine.set_marketplace_root(marketplace_root);
+    if let Some(s) = marketplace_server {
+        engine.set_marketplace_server(s);
+    }
     if let Some(p) = o.bench.as_ref().and_then(|b| b.profile.as_deref()) {
         engine.set_profile(p);
     }

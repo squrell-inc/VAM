@@ -4,7 +4,7 @@ code: KT (KT3 uses KT-R300 to KT-R399)
 lane: feat/chores
 phase: KT3 (size S to M)
 title: AWS keys
-status: verified
+status: shipped
 approved_by: the coordinator, under Roshan's instruction of 2026-12-26 19:16Z and 19:20Z, with AWS's command line and libraries left for later, one secret for each region and service, key rules that also fit other storages that sign like AWS, and no release before KT-R224
 approved_at: 2026-12-26T19:44:44Z
 owner_page: https://claude.ai/artifact/LTvtRbZHUCdsBsitD9g6zL

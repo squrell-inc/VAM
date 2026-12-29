@@ -111,6 +111,7 @@ pub fn install_blocking(
             row.name
         )));
     }
+    super::refuse_paused(cfg, &row)?;
     let listing = row
         .listings
         .iter()

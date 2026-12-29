@@ -52,7 +52,7 @@ mock:
         args:
           path: apps/tracker/page.blocks
           content: |
-            root = Page("Tracker", [Form("add", [Input("item", "Item", required: true)]), Table(data.items, [Col("A", item.a), Col("B", item.b), Col("C", item.c), Col("D", item.d)])])
+            root = Page("Tracker", [Table(data.items, [Col("A", item.a), Col("B", item.b), Col("C", item.c), Col("D", item.d)]), Form("add", [Input("item", "Item", required: true)])])
   - when: { step: publish-app, stepStart: true }
     reply: { toolCall: { name: page_publish, args: { path: apps/tracker/page.json, kind: app, title: Tracker } } }
   - when: { step: publish-fit, stepStart: true }

@@ -26,12 +26,12 @@ As in the designs. Phases and their order are in the designs too.
 | Phase | What | Repo | Status |
 |---|---|---|---|
 | ME2 | All eight marketplace agents may search and save memory | vam-marketplace | verified 2026-12-27 (#51), not tagged |
-| ME1 | Memory repairs: a correction replaces, a delete removes the words, a deleted Space takes its facts along | VAM | verified 2026-12-27 (#585, #586, #588), not released |
-| TM1 | Teams permissions, open slots in an allowed address, and the pause for other people's words | VAM | verified 2026-12-27 (#587, #589, #593), not released |
-| TM2 | Read Teams: the skill `m365-teams`, the mark on mail reads, "Sign in again". Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has the connector's text (TM-R150) | vam-marketplace, VAM, Squrell-App | verified 2026-12-27 (vam-marketplace #55, #595, Squrell-App #169), not released |
-| TM5 | Prepared threads: an agent opens a thread with its question, and it waits for the person | VAM | verified 2026-12-28 (#594, #597), not released |
-| TM3 | Send in Teams after a card whose words can be edited. Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has TM-R250 to R252 | vam-marketplace, VAM, Squrell-App | built 2026-12-28 (vam-marketplace #56, #599, Squrell-App #171), not released |
-| ME3 | About you: a list that a person shares with all their agents, after a card, and pins only for agents that may use memory | VAM | verified 2026-12-28 (#598, #602, #603, #604), not released |
+| ME1 | Memory repairs: a correction replaces, a delete removes the words, a deleted Space takes its facts along | VAM | verified 2026-12-27 (#585, #586, #588), released with v0.1.0-rc.11 |
+| TM1 | Teams permissions, open slots in an allowed address, and the pause for other people's words | VAM | verified 2026-12-27 (#587, #589, #593), released with v0.1.0-rc.11 |
+| TM2 | Read Teams: the skill `m365-teams`, the mark on mail reads, "Sign in again". Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has the connector's text (TM-R150) | vam-marketplace, VAM, Squrell-App | verified 2026-12-27 (vam-marketplace #55, #595, Squrell-App #169), released with v0.1.0-rc.11 |
+| TM5 | Prepared threads: an agent opens a thread with its question, and it waits for the person | VAM | verified 2026-12-28 (#594, #597), released with v0.1.0-rc.11 |
+| TM3 | Send in Teams after a card whose words can be edited. Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has TM-R250 to R252 | vam-marketplace, VAM, Squrell-App | built 2026-12-28 (vam-marketplace #56, #599, Squrell-App #171), released with v0.1.0-rc.11 |
+| ME3 | About you: a list that a person shares with all their agents, after a card, and pins only for agents that may use memory | VAM | verified 2026-12-28 (#598, #602, #603, #604), released with v0.1.0-rc.11 |
 | ME4 | Memories with your message: up to three saved facts that fit the person's message go to the model beside it, as data. Behind a switch that is off | VAM | verified 2026-12-29 (#606 to #612), not released |
 
 ### Phase ME2: All eight listings may search and save memory
@@ -997,13 +997,12 @@ ME-R400 to R417 are met, the eight scenarios are active and green, and each wave
 | `vam-memory`, `vam-inference`, `vam-spec`, `vam-e2e` | pass |
 | The 51 scenarios with the memory service or a plan note | 50 pass; 1 shared a call counter with a new scenario, fixed, passes. After #612 only the eight of this phase ran again: 8 pass |
 
-Not run: `local.sh --fast` as a whole (`vam-orchestrator --test cleanup_kill` fails in it, and ME4 doesn't touch that code), the smoke set, a real
+Not run: `local.sh --fast` as a whole (its clean-up test failed from 2026-12-29 on because of a fixed date, fixed in v0.1.0-rc.11), the smoke set, a real
 model or embedding provider (ME7), a microVM.
 
 **At the release**
 
-- [ ] vamd first, or vamd and the memory service together. One registration of the service covers ME1, ME3 and ME4.
-- [ ] Look at `cleanup_kill`, `a_killed_pass_removes_nothing_that_is_used`, before the release PR.
+- [ ] vamd first, or vamd and the memory service together. ME1 and ME3 went out with v0.1.0-rc.11, so ME4 needs one more registration of the service.
 - [ ] Two rules for kept messages hold from the upgrade on, also with the switch off: typed words only, and no password in plain words.
 
 **For ME5 to ME7**

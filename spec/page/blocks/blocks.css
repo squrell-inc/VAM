@@ -1,31 +1,126 @@
-/* Blocks host CSS (blocks/1). The renderer emits it as the page CSS, before any Html block CSS.
+/* Blocks host CSS (blocks/1). The renderer emits the rules of the pieces a program uses, in this order,
+ * as the page CSS, before any Html block CSS (AL-R100). A new class goes in `blocks/style.rs` too.
  * It uses only --vam-* theme variables (read with var(), never set) and its own --b-* helpers.
- * Narrow frames (under 520 px) are done with container queries on the page wrapper (BK-R70). */
-.vam-b-page { container-type: inline-size; display: flex; flex-direction: column; gap: var(--vam-space-m, 16px); }
+ * Narrow frames (under 520 px) and the menu are done with container queries on the page wrapper; media
+ * queries put a side column under the main one below 760 px and draw the small look below 300 px (BK-R70,
+ * AL-R245, AH-R311). */
+
+/* The look, set in one place (AL-R201): the only two rules that read --vam-* and the only ones with a colour, as
+ * a fallback. A box inside a box, a widget and the small look set some of these again. In a dark page an
+ * agent's own HTML stands on a light panel: the app sets the light values there, and the colours are worked out
+ * again (AL-R621). The same goes for a menu in the company colour, and for a box that opens from its title part
+ * (AL-R713, R714). */
+:root, :root[data-vam-mode=dark] .vam-b-html,
+:root[data-vam-menu] .vam-b-nav, :root[data-vam-menu] .vam-b-shell > .vam-b-head,
+:root[data-vam-menu] .vam-b-shell > .vam-b-head dialog, :root[data-vam-menu] .vam-b-shell > .vam-b-head [popover] {
+  --b-ink: var(--vam-text, #1a1d21);
+  --b-soft: var(--vam-muted, #5b6470);
+  --b-brand: var(--vam-link, var(--vam-brand, #1f6feb));
+  --b-link: var(--vam-link, var(--b-brand));
+  --b-info: var(--vam-info, #0969da);
+  --b-good: var(--vam-success, #1a7f37);
+  --b-warn: var(--vam-warning, #9a6700);
+  --b-danger: var(--vam-danger, #cf222e);
+  --b-paper: var(--vam-surface, #fff);
+  --b-alt: var(--vam-surface-alt, #f6f7f9);
+  --b-raised: var(--vam-raised, var(--b-paper));
+  --b-menu: var(--vam-menu, var(--b-raised));
+  --b-menu-ink: var(--vam-menu-text, var(--b-ink));
+  --b-edge: var(--vam-border, #e3e6ea);
+  --b-c1: var(--vam-chart-1, var(--b-brand));
+  --b-c2: var(--vam-chart-2, var(--b-warn));
+  --b-c3: var(--vam-chart-3, var(--b-info));
+  --b-c4: var(--vam-chart-4, var(--b-danger));
+  --b-c5: var(--vam-chart-5, var(--b-soft));
+  --b-c6: var(--vam-chart-6, var(--b-ink));
+  --b-face: var(--b-raised);
+  --b-hover: color-mix(in srgb, var(--b-ink) 4%, transparent);
+  --b-dim: color-mix(in srgb, var(--b-ink) 38%, transparent);
+  --b-ring: color-mix(in srgb, var(--b-brand) 45%, transparent);
+  --b-s: var(--b-soft);
+}
+:root {
+  --b-canvas: var(--b-alt);
+  --b-head-font: var(--vam-font-heading, "Hanken Grotesk"), system-ui, sans-serif;
+  --b-round: var(--vam-radius, 8px);
+  --b-ctl: calc(var(--b-round) * 0.75);
+  --b-wide: calc(var(--b-round) * 1.5);
+  --b-pill: 99px;
+  --b-sp: var(--vam-space-s, 8px);
+  --b-mid: var(--vam-space-m, 16px);
+  --b-far: var(--vam-space-l, 32px);
+  --b-page: calc(var(--b-mid) * 1.25);
+  --b-few: calc(var(--b-mid) * 0.75);
+  --b-cell: calc(var(--b-sp) * 1.25);
+  --b-line: var(--vam-line, 1px);
+  --b-frame: var(--b-line) solid var(--b-edge);
+  --b-pad: var(--b-mid);
+  --b-out: 0px;
+  --b-shadow: var(--vam-shadow, 0 1px 2px #0000000d, 0 4px 16px -8px #0000001f);
+  --b-lift: var(--vam-shadow, 0 10px 24px -12px #00000059);
+  --b-over: var(--b-lift);
+  --b-up: -2px;
+  --b-tint: 12%;
+  --b-rim: 26%;
+  --b-deep: 80%;
+  --b-motion: var(--vam-motion, 1);
+  --b-dip: calc(0.1s * var(--b-motion));
+  --b-tone-time: calc(0.15s * var(--b-motion));
+  --b-lift-time: calc(0.2s * var(--b-motion));
+  --b-open-time: calc(0.25s * var(--b-motion));
+  --b-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --b-launch: 0.5s;
+  --b-step: 0.06s;
+}
+/* A widget is white and flat. */
+:root[data-vam-widget] { --b-canvas: var(--b-paper); --b-shadow: none; --b-lift: none; --b-over: none; --b-up: 0px; }
+
+body { font-size: 0.875rem; }
+/* The weight of `body` and no more, so an app's own print style can set these again (CO-R208). */
+@media screen {
+  body { padding: calc(var(--b-mid) * 1.5); background: var(--b-canvas); }
+}
+.vam-b-page { container-type: inline-size; display: flex; flex-direction: column; gap: var(--b-page); max-width: 1120px; margin: 0 auto; overflow-wrap: break-word; }
 .vam-b-head { display: flex; flex-direction: column; gap: 4px; }
-.vam-b-title { margin: 0; font-size: 1.5rem; }
-.vam-b-sub, .vam-b-updated { margin: 0; color: var(--vam-muted, #5b6470); font-size: 0.875rem; }
+.vam-b-title { margin: 0; font-size: 1.5rem; letter-spacing: -0.02em; }
+.vam-b-sub, .vam-b-updated { margin: 0; color: var(--b-soft); font-size: 0.8125rem; }
 
-[data-tone] { --b-tone: var(--vam-text, #1a1d21); }
-[data-tone=accent] { --b-tone: var(--vam-brand, #1f6feb); }
-[data-tone=muted] { --b-tone: var(--vam-muted, #5b6470); }
-[data-tone=info] { --b-tone: var(--vam-info, #0969da); }
-[data-tone=success] { --b-tone: var(--vam-success, #1a7f37); }
-[data-tone=warning] { --b-tone: var(--vam-warning, #9a6700); }
-[data-tone=danger] { --b-tone: var(--vam-danger, #cf222e); }
+[data-tone] { --b-tone: var(--b-ink); }
+[data-tone=accent] { --b-tone: var(--b-brand); }
+[data-tone=muted] { --b-tone: var(--b-soft); }
+[data-tone=info] { --b-tone: var(--b-info); }
+[data-tone=success] { --b-tone: var(--b-good); }
+[data-tone=warning] { --b-tone: var(--b-warn); }
+[data-tone=danger] { --b-tone: var(--b-danger); }
 
-.vam-b-gap-small { gap: calc(var(--vam-space-s, 8px) / 2); }
-.vam-b-gap-medium { gap: var(--vam-space-m, 16px); }
-.vam-b-gap-large { gap: var(--vam-space-l, 32px); }
+.vam-b-gap-small { gap: calc(var(--b-sp) / 2); }
+.vam-b-gap-medium { gap: var(--b-mid); }
+.vam-b-gap-large { gap: var(--b-far); }
 
-.vam-b-section { display: flex; flex-direction: column; gap: var(--vam-space-s, 8px); }
-.vam-b-section-title { margin: 0; font-size: 1.125rem; font-weight: 600; font-family: var(--vam-font-heading, "Hanken Grotesk"), system-ui, sans-serif; }
-.vam-b-section-body { display: flex; flex-direction: column; gap: var(--vam-space-m, 16px); margin-top: var(--vam-space-s, 8px); }
+/* Boxes. One inside a Section has no frame of its own, and a table reaches the edges of the box it is in:
+ * --b-out is how far. Beside another part it stays in its own column. */
+.vam-b-section, .vam-b-card, .vam-b-stat, .vam-b-tablewrap, .vam-b-listwrap, .vam-b-chart, .vam-b-form { padding: var(--b-pad); border: var(--b-line) solid var(--b-edge); border-radius: var(--b-round); background: var(--b-face); box-shadow: var(--b-shadow); }
+.vam-b-row, .vam-b-grid { --b-out: 0px; }
+.vam-b-section, .vam-b-card { --b-out: calc(-1 * var(--b-pad)); }
+.vam-b-section-body .vam-b-card, .vam-b-card-body .vam-b-card { --b-out: inherit; }
+.vam-b-section-body, .vam-b-card-body { --b-face: none; --b-line: 0px; --b-pad: 0px; --b-shadow: none; --b-over: none; --b-up: 0px; }
+.vam-b-section { display: flex; flex-direction: column; gap: 4px; }
+.vam-b-section-title { margin: 0; font-size: 1rem; font-weight: 600; font-family: var(--b-head-font); }
+summary.vam-b-section-title { cursor: pointer; }
+.vam-b-card { display: flex; flex-direction: column; gap: var(--b-few); }
+.vam-b-card-head { display: flex; gap: 10px; align-items: center; }
+.vam-b-card-head > div { flex: 1; min-width: 0; }
+.vam-b-card-body { display: flex; flex-direction: column; gap: var(--b-few); }
+/* A title with its buttons at the right, or under it when there is no room. */
+.vam-b-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px var(--b-mid); }
+.vam-b-top > * { min-width: 0; }
+.vam-b-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--b-sp); }
+.vam-b-section-body { display: flex; flex-direction: column; gap: var(--b-mid); margin-top: var(--b-sp); }
 
 .vam-b-row { display: flex; flex-wrap: wrap; align-items: flex-start; }
 .vam-b-row > * { flex: 1 1 0; min-width: 0; }
-.vam-b-row > .vam-b-badge { flex: 0 0 auto; }
-.vam-b-row.vam-b-inline > * { flex: 0 0 auto; }
+.vam-b-row > .vam-b-fix { flex: 0 0 auto; max-width: 100%; }
+.vam-b-row.vam-b-inline, .vam-b-row.vam-b-beside { align-items: center; }
 .vam-b-al-start { justify-content: flex-start; }
 .vam-b-al-center { justify-content: center; align-items: center; }
 .vam-b-al-end { justify-content: flex-end; align-items: flex-end; }
@@ -43,52 +138,80 @@
 
 .vam-b-heading { margin: 0; }
 .vam-b-text { margin: 0; color: var(--b-tone); }
-.vam-b-size-small { font-size: 0.875rem; }
+/* The company colour alone is too weak on the grey background (AL-R202). */
+.vam-b-text[data-tone=accent] { color: color-mix(in srgb, var(--b-tone) var(--b-deep), var(--b-ink)); }
+.vam-b-size-small { font-size: 0.8125rem; }
 .vam-b-size-large { font-size: 1.25rem; }
-.vam-b-stat { display: flex; flex-direction: column; gap: 2px; padding: var(--vam-space-s, 8px) var(--vam-space-m, 16px); border: 1px solid var(--vam-border, #e3e6ea); border-radius: var(--vam-radius, 8px); background: var(--vam-surface-alt, #f6f7f9); }
-.vam-b-stat-label { color: var(--vam-muted, #5b6470); font-size: 0.875rem; }
-.vam-b-stat-value { color: var(--b-tone); font-size: 1.5rem; font-weight: 700; line-height: 1.2; }
-.vam-b-delta { font-size: 0.875rem; color: var(--vam-muted, #5b6470); }
-.vam-b-delta[data-delta=good] { color: var(--vam-success, #1a7f37); }
-.vam-b-delta[data-delta=bad] { color: var(--vam-danger, #cf222e); }
-.vam-b-hint { color: var(--vam-muted, #5b6470); font-size: 0.8125rem; }
-.vam-b-badge { display: inline-block; padding: 0 var(--vam-space-s, 8px); border: 1px solid currentColor; border-radius: 999px; color: var(--b-tone); font-size: 0.8125rem; line-height: 1.6; white-space: nowrap; }
+.vam-b-stat { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; align-content: start; justify-items: start; }
+.vam-b-stat-label { color: var(--b-soft); font-size: 0.8125rem; font-weight: 600; }
+.vam-b-stat-value { max-width: 100%; overflow-wrap: anywhere; color: var(--b-tone); font-size: 1.75rem; font-weight: 700; line-height: 1.2; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.vam-b-delta, .vam-b-badge, .vam-b-count { padding: 1px 8px; border-radius: var(--b-pill); background: color-mix(in srgb, var(--b-tone) var(--b-tint), transparent); color: color-mix(in srgb, var(--b-tone) var(--b-deep), var(--b-ink)); font-size: 0.75rem; font-weight: 600; }
+.vam-b-delta { --b-tone: var(--b-soft); }
+.vam-b-count { --b-tone: var(--b-brand); margin-left: 4px; }
+.vam-b-delta[data-delta=good] { --b-tone: var(--b-good); }
+.vam-b-delta[data-delta=bad] { --b-tone: var(--b-danger); }
+.vam-b-hint { color: var(--b-soft); font-size: 0.75rem; }
+/* A small line under the number. */
+.vam-b-trend { width: 100%; height: 30px; margin-top: 4px; overflow: visible; fill: none; stroke: var(--b-tone); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.vam-b-badge { display: inline-block; width: fit-content; line-height: 1.6; }
 .vam-b-progress { display: flex; flex-direction: column; gap: 4px; }
-.vam-b-plabel { display: flex; justify-content: space-between; font-size: 0.875rem; }
-.vam-b-meter { appearance: none; width: 100%; height: 8px; border: 0; border-radius: 4px; background: var(--vam-border, #e3e6ea); color: var(--b-tone); overflow: hidden; }
-.vam-b-meter::-webkit-progress-bar { background: var(--vam-border, #e3e6ea); }
-.vam-b-meter::-webkit-progress-value { background: var(--b-tone); }
+.vam-b-plabel { display: flex; justify-content: space-between; }
+.vam-b-plabel > :first-child { min-width: 0; }
+.vam-b-meter { appearance: none; width: 100%; height: 6px; border: 0; border-radius: var(--b-pill); background: color-mix(in srgb, var(--b-ink) 12%, transparent); color: var(--b-tone); overflow: hidden; }
+.vam-b-meter::-webkit-progress-bar { background: none; }
+.vam-b-meter::-webkit-progress-value { background: var(--b-tone); border-radius: var(--b-pill); }
 .vam-b-meter::-moz-progress-bar { background: var(--b-tone); }
-.vam-b-kv { display: flex; gap: var(--vam-space-s, 8px); justify-content: space-between; border-bottom: 1px solid var(--vam-border, #e3e6ea); padding: 4px 0; }
-.vam-b-k { color: var(--vam-muted, #5b6470); }
-.vam-b-v { font-weight: 600; text-align: right; }
+.vam-b-kv { display: flex; gap: var(--b-sp); justify-content: space-between; border-bottom: 1px solid var(--b-edge); padding: 4px 0; }
+.vam-b-k { flex-shrink: 0; max-width: 60%; color: var(--b-soft); }
+.vam-b-v { font-weight: 600; text-align: right; overflow-wrap: anywhere; }
 .vam-b-image { margin: 0; }
 .vam-b-image img { display: block; max-width: 240px; width: 100%; height: auto; }
-.vam-b-size-small img { max-width: 120px; }
-.vam-b-size-large img { max-width: 480px; }
-.vam-b-link { overflow-wrap: anywhere; }
-.vam-b-link-off { color: var(--vam-muted, #5b6470); }
+.vam-b-image.vam-b-size-small img { max-width: 120px; }
+.vam-b-image.vam-b-size-large img { max-width: 480px; }
+.vam-b-link { color: var(--b-link); overflow-wrap: anywhere; }
+.vam-b-link-off { color: var(--b-soft); }
+.vam-b-icon { flex: none; width: 1.25em; height: 1.25em; vertical-align: -0.25em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.vam-b-icon[data-tone] { color: var(--b-tone); }
+.vam-b-icon.vam-b-size-small { width: 1em; height: 1em; }
+.vam-b-icon.vam-b-size-large { width: 2em; height: 2em; }
+/* The name comes first in the text, because a table sorts and searches by it. */
+.vam-b-avatar { position: relative; display: inline-flex; align-items: center; gap: var(--b-sp); min-width: 0; }
+.vam-b-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.vam-b-initials { order: -1; flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--b-pill); background: color-mix(in srgb, var(--b-s) var(--b-tint), var(--b-raised)); color: color-mix(in srgb, var(--b-s) 45%, var(--b-ink)); font-size: 0.75rem; font-weight: 600; }
+.vam-b-banner { display: flex; gap: 12px; padding: var(--b-few) var(--b-mid); border: 1px solid color-mix(in srgb, var(--b-tone) var(--b-rim), transparent); border-radius: var(--b-round); background: color-mix(in srgb, var(--b-tone) var(--b-tint), var(--b-raised)); }
+.vam-b-banner > div { min-width: 0; }
+.vam-b-banner > .vam-b-icon { margin-top: 1px; color: var(--b-tone); }
+.vam-b-banner-title { margin: 0; font-weight: 600; }
+.vam-b-banner-text { margin: 0; }
 
-.vam-b-tablewrap { display: flex; flex-direction: column; gap: var(--vam-space-s, 8px); }
-.vam-b-scroll { overflow-x: auto; max-width: 100%; }
+.vam-b-tablewrap, .vam-b-listwrap { display: flex; flex-direction: column; gap: var(--b-sp); }
+.vam-b-scroll { overflow-x: auto; margin: 0 calc(var(--b-out) - var(--b-pad)); }
+.vam-b-scroll:first-child { margin-top: calc(-1 * var(--b-pad)); border-top-left-radius: min(var(--b-round), var(--b-pad)); border-top-right-radius: min(var(--b-round), var(--b-pad)); }
+.vam-b-scroll:last-child { margin-bottom: calc(-1 * var(--b-pad)); border-bottom-left-radius: min(var(--b-round), var(--b-pad)); border-bottom-right-radius: min(var(--b-round), var(--b-pad)); }
 .vam-b-scroll table { width: 100%; }
-.vam-b-scroll th { font-weight: 600; background: var(--vam-surface-alt, #f6f7f9); }
+.vam-b-scroll th, .vam-b-scroll td { padding: var(--b-cell) var(--b-mid); font-variant-numeric: tabular-nums; }
+.vam-b-scroll tbody tr:last-child td { border-bottom: 0; }
+.vam-b-scroll th { font-size: 0.75rem; font-weight: 600; color: var(--b-soft); background: var(--b-alt); }
 .vam-b-al-center { text-align: center; }
 .vam-b-al-end { text-align: right; }
+.vam-b-scroll .vam-b-badge { white-space: nowrap; }
 .vam-b-actions { white-space: nowrap; }
-.vam-b-actions form { display: inline-block; margin-right: 4px; }
-.vam-b-search { font: inherit; padding: 4px 8px; border: 1px solid var(--vam-border, #e3e6ea); border-radius: var(--vam-radius, 8px); max-width: 20rem; }
-.vam-b-more, .vam-b-empty, .vam-b-note { margin: 0; color: var(--vam-muted, #5b6470); font-size: 0.875rem; }
-.vam-b-listwrap { display: flex; flex-direction: column; gap: var(--vam-space-s, 8px); }
+.vam-b-actions form { display: inline-block; margin-right: 4px; vertical-align: middle; }
+.vam-b-more, .vam-b-empty, .vam-b-note { margin: 0; color: var(--b-soft); font-size: 0.8125rem; }
+.vam-b-empty svg { display: block; width: 40px; height: 40px; margin-bottom: var(--b-sp); }
 .vam-b-list { list-style: none; margin: 0; padding: 0; }
-.vam-b-item { padding: var(--vam-space-s, 8px) 0; border-bottom: 1px solid var(--vam-border, #e3e6ea); }
+.vam-b-item { padding: var(--b-cell) 0; border-bottom: 1px solid var(--b-edge); }
+.vam-b-item:first-child { padding-top: 0; }
+.vam-b-item:last-child { padding-bottom: 0; border-bottom: 0; }
+.vam-b-lgrid { display: grid; gap: var(--b-mid); }
+.vam-b-lgrid > .vam-b-item { min-width: 0; padding: 0; border-bottom: 0; }
 
 .vam-b-tabs { display: flex; flex-direction: column; }
 .vam-b-tabradio { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
-.vam-b-tablist { display: flex; gap: 4px; overflow-x: auto; border-bottom: 1px solid var(--vam-border, #e3e6ea); }
-.vam-b-tablabel { padding: calc(var(--vam-space-s, 8px) / 2) var(--vam-space-m, 16px); cursor: pointer; white-space: nowrap; color: var(--vam-muted, #5b6470); border-bottom: 2px solid transparent; }
-.vam-b-tabpanel { display: none; padding-top: var(--vam-space-m, 16px); }
-.vam-b-tabpanel > * + * { margin-top: var(--vam-space-m, 16px); }
+.vam-b-tablist { display: flex; gap: 4px; overflow-x: auto; border-bottom: 1px solid var(--b-edge); }
+.vam-b-tablabel { padding: 8px 12px; cursor: pointer; white-space: nowrap; font-weight: 600; color: var(--b-soft); border-bottom: 2px solid transparent; }
+.vam-b-tabpanel { display: none; padding-top: var(--b-mid); }
+.vam-b-tabpanel > * + * { margin-top: var(--b-mid); }
 .vam-b-tabradio.vam-b-t1:checked ~ .vam-b-tablist .vam-b-tablabel.vam-b-t1,
 .vam-b-tabradio.vam-b-t2:checked ~ .vam-b-tablist .vam-b-tablabel.vam-b-t2,
 .vam-b-tabradio.vam-b-t3:checked ~ .vam-b-tablist .vam-b-tablabel.vam-b-t3,
@@ -96,7 +219,7 @@
 .vam-b-tabradio.vam-b-t5:checked ~ .vam-b-tablist .vam-b-tablabel.vam-b-t5,
 .vam-b-tabradio.vam-b-t6:checked ~ .vam-b-tablist .vam-b-tablabel.vam-b-t6,
 .vam-b-tabradio.vam-b-t7:checked ~ .vam-b-tablist .vam-b-tablabel.vam-b-t7,
-.vam-b-tabradio.vam-b-t8:checked ~ .vam-b-tablist .vam-b-tablabel.vam-b-t8 { color: var(--vam-text, #1a1d21); border-bottom-color: var(--vam-brand, #1f6feb); font-weight: 600; }
+.vam-b-tabradio.vam-b-t8:checked ~ .vam-b-tablist .vam-b-tablabel.vam-b-t8 { color: var(--b-ink); border-bottom-color: var(--b-brand); }
 .vam-b-tabradio.vam-b-t1:checked ~ .vam-b-tabpanel.vam-b-t1,
 .vam-b-tabradio.vam-b-t2:checked ~ .vam-b-tabpanel.vam-b-t2,
 .vam-b-tabradio.vam-b-t3:checked ~ .vam-b-tabpanel.vam-b-t3,
@@ -105,56 +228,267 @@
 .vam-b-tabradio.vam-b-t6:checked ~ .vam-b-tabpanel.vam-b-t6,
 .vam-b-tabradio.vam-b-t7:checked ~ .vam-b-tabpanel.vam-b-t7,
 .vam-b-tabradio.vam-b-t8:checked ~ .vam-b-tabpanel.vam-b-t8 { display: block; }
-.vam-b-tabradio:focus-visible ~ .vam-b-tablist .vam-b-tablabel { outline-offset: 2px; }
 
-.vam-b-form { display: flex; flex-direction: column; gap: var(--vam-space-s, 8px); max-width: 32rem; }
-.vam-b-field { display: flex; flex-direction: column; gap: 2px; }
-.vam-b-toggle { flex-direction: row; align-items: center; gap: var(--vam-space-s, 8px); }
-.vam-b-label { font-size: 0.875rem; color: var(--vam-muted, #5b6470); }
-.vam-b-field input, .vam-b-field select, .vam-b-field textarea { font: inherit; padding: 6px 8px; border: 1px solid var(--vam-border, #e3e6ea); border-radius: var(--vam-radius, 8px); background: var(--vam-surface, #fff); color: var(--vam-text, #1a1d21); }
-.vam-b-field input[type=checkbox] { width: auto; }
+.vam-b-form { display: flex; flex-direction: column; gap: var(--b-few); }
+.vam-b-form > * { max-width: 32rem; }
+.vam-b-field { display: flex; flex-direction: column; gap: 4px; }
+.vam-b-toggle { flex-direction: row; align-items: center; gap: var(--b-sp); }
+.vam-b-label { min-width: 0; font-size: 0.8125rem; font-weight: 600; }
+.vam-b-field input, .vam-b-field select, .vam-b-field textarea, .vam-b-search { min-height: 36px; padding: 6px 12px; border: 1px solid color-mix(in srgb, var(--b-edge), var(--b-ink) var(--b-tint)); border-radius: var(--b-ctl); background: var(--b-raised); color: var(--b-ink); font: inherit; }
+.vam-b-search { max-width: 20rem; }
+.vam-b-search::placeholder, .vam-b-field ::placeholder { color: var(--b-soft); }
+.vam-b-field input[type=checkbox] { width: 18px; min-height: 18px; }
 .vam-b-message { margin: 0; min-height: 0; }
-.vam-b-bform { display: inline-flex; align-items: center; gap: 4px; }
-.vam-b-btn[data-tone=neutral] { background: var(--vam-surface-alt, #f6f7f9); color: var(--vam-text, #1a1d21); border: 1px solid var(--vam-border, #e3e6ea); }
-.vam-b-btn[data-tone=danger] { background: var(--vam-danger, #cf222e); color: var(--vam-surface, #fff); }
-.vam-b-confirm { padding: var(--vam-space-m, 16px); border: 1px solid var(--vam-border, #e3e6ea); border-radius: var(--vam-radius, 8px); background: var(--vam-surface, #fff); color: var(--vam-text, #1a1d21); max-width: min(24rem, 90vw); }
-.vam-b-confirm-text { margin: 0 0 var(--vam-space-m, 16px); }
-.vam-b-confirm-buttons { display: flex; gap: var(--vam-space-s, 8px); justify-content: flex-end; }
+.vam-b-bform { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.vam-b-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; min-height: 36px; padding: 4px 14px; border-radius: var(--b-ctl); font-weight: 600; }
+.vam-b-actions > .vam-b-bform > .vam-b-btn { min-height: 28px; padding: 2px 10px; font-size: 0.8125rem; }
+.vam-b-btn[data-tone=neutral] { background: var(--b-alt); color: var(--b-ink); border: 1px solid var(--b-edge); }
+.vam-b-btn[data-tone=danger] { background: var(--b-danger); color: var(--b-paper); }
+/* No background and no line: in the text colour, or in red. */
+.vam-b-btn.vam-b-quiet { background: none; border-color: transparent; }
+.vam-b-btn.vam-b-quiet[data-tone=danger] { color: var(--b-danger); }
+.vam-b-confirm { padding: 20px; border: 1px solid var(--b-edge); border-radius: var(--b-wide); background: var(--b-raised); color: var(--b-ink); max-width: min(24rem, 90vw); box-shadow: var(--b-lift); white-space: normal; }
+.vam-b-confirm::backdrop { background: var(--b-dim); }
+.vam-b-confirm-text { margin: 0 0 var(--b-mid); }
+.vam-b-confirm-buttons { display: flex; gap: var(--b-sp); justify-content: flex-end; }
+.vam-b-btn:focus-visible, .vam-b-search:focus-visible, .vam-b-field :focus-visible, .vam-b-tabradio:focus-visible ~ .vam-b-tablist { outline: 3px solid var(--b-ring); outline-offset: 1px; }
 
-.vam-b-chart { margin: 0; display: flex; flex-direction: column; gap: var(--vam-space-s, 8px); }
+.vam-b-chart { margin: 0; display: flex; flex-direction: column; gap: var(--b-sp); }
 .vam-b-chart svg { width: 100%; height: auto; display: block; }
 .vam-b-chart svg.vam-b-pie { max-width: 260px; margin: 0 auto; }
-.vam-b-axis { fill: var(--vam-muted, #5b6470); font-size: 11px; }
-.vam-b-axisline, .vam-b-grid-line { stroke: var(--vam-border, #e3e6ea); stroke-width: 1; fill: none; }
-.vam-b-s0 { --b-s: var(--vam-brand, #1f6feb); }
-.vam-b-s1 { --b-s: var(--vam-warning, #9a6700); }
-.vam-b-s2 { --b-s: var(--vam-info, #0969da); }
-.vam-b-s3 { --b-s: var(--vam-danger, #cf222e); }
-.vam-b-s4 { --b-s: var(--vam-muted, #5b6470); }
-.vam-b-s5 { --b-s: var(--vam-text, #1a1d21); }
+.vam-b-axis { fill: var(--b-soft); font-size: 11px; }
+.vam-b-axisline, .vam-b-grid-line { stroke: var(--b-edge); stroke-width: 1; fill: none; }
+.vam-b-grid-line { stroke-dasharray: 3 4; }
+.vam-b-s0 { --b-s: var(--b-c1); }
+.vam-b-s1 { --b-s: var(--b-c2); }
+.vam-b-s2 { --b-s: var(--b-c3); }
+.vam-b-s3 { --b-s: var(--b-c4); }
+.vam-b-s4 { --b-s: var(--b-c5); }
+.vam-b-s5 { --b-s: var(--b-c6); }
 .vam-b-bar { fill: var(--b-s); }
-.vam-b-line { fill: none; stroke: var(--b-s); stroke-width: 2; stroke-linejoin: round; }
+.vam-b-line { fill: none; stroke: var(--b-s); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .vam-b-area { fill: var(--b-s); fill-opacity: 0.15; stroke: none; }
 .vam-b-dot { fill: var(--b-s); }
 .vam-b-slice { fill: none; stroke: var(--b-s); }
-.vam-b-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px var(--vam-space-m, 16px); font-size: 0.875rem; }
-.vam-b-key { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; background: var(--b-s); }
+.vam-b-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px var(--b-mid); font-size: 0.8125rem; }
+.vam-b-legend li { min-width: 0; }
+.vam-b-key { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: calc(var(--b-round) / 4); background: var(--b-s); }
 
 .vam-b-html { display: block; }
 
+/* The choices of a Filter: radio buttons that look like round marks. */
+.vam-b-filter { display: flex; flex-direction: column; gap: var(--b-mid); }
+.vam-b-filterbar { display: flex; flex-wrap: wrap; gap: 6px; }
+.vam-b-pick { position: relative; padding: 4px 12px; border: 1px solid var(--b-edge); border-radius: var(--b-pill); background: var(--b-raised); color: var(--b-soft); font-size: 0.8125rem; font-weight: 600; cursor: pointer; }
+.vam-b-pick input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.vam-b-pick:has(:checked) { border-color: transparent; background: color-mix(in srgb, var(--b-brand) var(--b-tint), var(--b-raised)); color: color-mix(in srgb, var(--b-brand) var(--b-deep), var(--b-ink)); }
+.vam-b-pick:has(:focus-visible) { outline: 3px solid var(--b-ring); outline-offset: 1px; }
+.vam-b-filter .vam-b-scroll > .vam-b-empty { padding: var(--b-cell) var(--b-mid); }
+
+/* A row that opens. Its sign is style, so sort and search don't read it (AL-R320). */
+.vam-b-btn.vam-b-opener { min-height: 0; padding: 0; border: 0; background: none; color: inherit; font-size: inherit; text-align: inherit; }
+.vam-b-opener::after { content: "\203A"; color: var(--b-soft); }
+.vam-b-item:has(> .vam-b-opener) { display: flex; gap: var(--b-sp); align-items: center; }
+.vam-b-item:has(> .vam-b-opener) > :first-child { flex: 1; min-width: 0; }
+.vam-b-item > .vam-b-btn.vam-b-opener { flex: none; min-width: 28px; min-height: 28px; font-size: 1.25rem; }
+:root:not([data-vam-widget]) tr:has(.vam-b-opener), :root:not([data-vam-widget]) .vam-b-item:has(> .vam-b-opener) { cursor: pointer; }
+
+/* The boxes of a Dialog and a Detail. The script opens them: over the app, or a Detail beside its list in an app
+ * of 1,000 px, which makes room for it (AL-R300). Their parts measure the box, and have no frames in it. */
+.vam-b-dialog, .vam-b-detail { padding: 0 var(--b-page) var(--b-page); border: var(--b-frame); background: var(--b-raised); color: var(--b-ink); box-shadow: var(--b-lift); }
+.vam-b-dialog { width: min(30rem, 100% - 24px); max-width: none; max-height: calc(100% - 24px); border-radius: var(--b-wide); }
+.vam-b-detail { inset: 0 0 0 auto; width: 100%; max-width: 380px; height: 100%; max-height: none; margin: 0; border-width: 0 0 0 var(--b-line); }
+.vam-b-dialog::backdrop, .vam-b-detail:modal::backdrop { background: var(--b-dim); }
+.vam-b-dialog:focus, .vam-b-detail:focus { outline: none; }
+.vam-b-box-head { position: sticky; top: 0; z-index: 1; display: flex; gap: var(--b-sp); align-items: flex-start; justify-content: space-between; padding: var(--b-page) 0 var(--b-few); background: var(--b-raised); }
+.vam-b-box-head > .vam-b-btn { flex: none; margin: -6px -10px 0 0; padding: 0 12px; font-size: 1.25rem; }
+.vam-b-box-title { min-width: 0; margin: 0; font-size: 1.125rem; }
+.vam-b-box-body { container-type: inline-size; display: flex; flex-direction: column; gap: var(--b-mid); --b-face: none; --b-line: 0px; --b-pad: 0px; --b-out: 0px; --b-shadow: none; --b-over: none; --b-up: 0px; }
+@media (max-width: 519.98px) {
+  .vam-b-detail { max-width: none; border: 0; }
+}
+@media screen and (min-width: 1000px) {
+  body:has(.vam-b-detail:popover-open) { margin-right: 380px; }
+}
+
+/* The list of a Menu, under its button. An older browser shows it in the middle (AL-R312). */
+.vam-b-menu { min-width: 160px; max-width: calc(100% - 24px); max-height: calc(100% - 24px); padding: 6px; border: var(--b-frame); border-radius: var(--b-wide); background: var(--b-raised); color: var(--b-ink); box-shadow: var(--b-lift); white-space: normal; }
+.vam-b-menu > * { display: flex; margin: 0; }
+.vam-b-menu > * > .vam-b-btn, .vam-b-menu > .vam-b-link, .vam-b-menu > .vam-b-link-off { flex: 1; justify-content: flex-start; min-height: 36px; padding: 6px 12px; text-align: left; }
+.vam-b-menu > * > .vam-b-btn[data-tone=neutral], .vam-b-menu > .vam-b-link { align-items: center; color: var(--b-ink); font-weight: 600; text-decoration: none; }
+@supports (position-area: bottom) {
+  .vam-b-menu { inset: auto; margin: 4px 0; position-area: bottom span-left; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; }
+}
+/* A widget opens nothing and has no choices (AL-R341). */
+:root[data-vam-widget] .vam-b-filterbar, :root[data-vam-widget] .vam-b-opens, :root[data-vam-widget] .vam-b-item > .vam-b-opener { display: none; }
+:root[data-vam-widget] .vam-b-opener { pointer-events: none; }
+:root[data-vam-widget] .vam-b-opener::after { content: none; }
+
+/* The menu of an app and its screens. In a widget and on paper there is no menu: the screens stand under the
+ * title, and on paper each one after the first starts on a new sheet (AL-R220, R223). */
+.vam-b-page:has(.vam-b-shell) { display: block; max-width: none; }
+.vam-b-shell > .vam-b-head { margin-bottom: var(--b-page); }
+.vam-b-nav { display: none; }
+.vam-b-screen { display: flex; flex-direction: column; gap: var(--b-page); }
+.vam-b-screen + .vam-b-screen { break-before: page; }
+.vam-b-screen-title { margin: 0; font-size: 1.25rem; letter-spacing: -0.02em; }
+:root[data-vam-widget] .vam-b-screen-head { display: none; }
+/* Only an app on a screen has the name that the rules of the menu ask for. It has no margin, so they measure the
+ * whole width of the app (AL-R214). */
+@media screen {
+  :root:not([data-vam-widget]) .vam-b-page:has(.vam-b-shell) { container-name: vam-app; }
+  :root:not([data-vam-widget]) > body:has(.vam-b-shell) { padding: 0; }
+}
+@container vam-app (min-width: 0px) {
+  .vam-b-shell { display: grid; grid-template: auto 1fr / 200px minmax(0, 1fr); min-height: 100vh; }
+  .vam-b-shell > .vam-b-head, .vam-b-nav { --b-soft: color-mix(in srgb, var(--b-menu-ink) var(--b-deep), var(--b-menu)); background: var(--b-menu); color: var(--b-menu-ink); border: 0 solid var(--b-edge); border-right-width: 1px; }
+  .vam-b-shell > .vam-b-head { grid-area: 1 / 1; margin: 0; padding: 20px 12px 12px 20px; }
+  .vam-b-shell > .vam-b-head .vam-b-title { font-size: 1rem; letter-spacing: 0; }
+  .vam-b-nav { display: block; grid-area: 2 / 1; padding: 0 10px 12px; }
+  .vam-b-navlist { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 2px; }
+  .vam-b-btn.vam-b-navitem { position: relative; justify-content: flex-start; gap: 10px; min-height: 38px; padding: 0 10px; border: 0; background: none; color: var(--b-soft); text-align: left; }
+  .vam-b-nav .vam-b-btn.vam-b-navitem:hover { background: var(--b-hover); }
+  .vam-b-nav .vam-b-btn.vam-b-navitem[aria-current], .vam-b-navlist:has(> .vam-b-navrest[aria-current]) > .vam-b-btn.vam-b-navmore { background: color-mix(in srgb, var(--b-brand) var(--b-tint), transparent); color: color-mix(in srgb, var(--b-brand) var(--b-deep), var(--b-menu-ink)); }
+  .vam-b-navitem .vam-b-count { margin-left: auto; }
+  .vam-b-navitem[aria-current] .vam-b-count { background: var(--b-menu); }
+  .vam-b-navname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vam-b-letter { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border: 1.5px solid; border-radius: var(--b-ctl); font-size: 0.6875rem; line-height: 1; }
+  .vam-b-navlist > .vam-b-navmore, .vam-b-nav > .vam-b-morelist { display: none; }
+  .vam-b-screens { grid-area: 1 / 2 / 3; min-width: 0; padding: var(--b-page) calc(var(--b-mid) * 1.5) calc(var(--b-mid) * 1.75); }
+  .vam-b-screen { max-width: 1120px; margin: 0 auto; }
+}
+/* Only icons, beside the screen. The names are for screen readers and the tip under the pointer. */
+@container vam-app (max-width: 759.98px) {
+  .vam-b-shell { grid-template-columns: 60px minmax(0, 1fr); }
+  .vam-b-shell > .vam-b-head { grid-area: 1 / 1 / 2 / 3; padding: 12px var(--b-mid); border-width: 0 0 1px; }
+  .vam-b-nav { padding: 12px 8px; }
+  .vam-b-navlist > .vam-b-btn.vam-b-navitem { justify-content: center; min-height: 44px; padding: 0; }
+  .vam-b-navlist .vam-b-navname { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .vam-b-navlist .vam-b-count { position: absolute; top: 2px; right: 0; padding: 0 5px; font-size: 0.6875rem; }
+  .vam-b-screens { grid-area: 2 / 2; padding: var(--b-mid); }
+}
+/* A bar at the bottom, which takes its own space. It stands over a table's first column, which is sticky too. */
+@container vam-app (max-width: 519.98px) {
+  .vam-b-shell { display: flex; flex-direction: column; }
+  .vam-b-nav { order: 1; position: sticky; bottom: 0; z-index: 1; padding: 4px; border-width: 1px 0 0; }
+  .vam-b-navlist { position: static; flex-direction: row; }
+  .vam-b-navlist > .vam-b-btn.vam-b-navitem { flex: 1 1 0; flex-direction: column; justify-content: center; gap: 2px; min-height: 48px; font-size: 0.6875rem; }
+  .vam-b-navlist .vam-b-navname { position: static; width: auto; height: auto; max-width: 100%; clip-path: none; }
+  .vam-b-navlist .vam-b-count { right: calc(50% - 26px); }
+  .vam-b-navlist > .vam-b-btn.vam-b-navrest { display: none; }
+  .vam-b-navlist > .vam-b-btn.vam-b-navmore { display: flex; }
+  .vam-b-nav > .vam-b-morelist:popover-open { display: block; }
+  .vam-b-morelist { inset: auto 8px 64px auto; margin: 0; padding: 6px; width: 220px; border: 1px solid var(--b-edge); border-radius: var(--b-wide); background: var(--b-menu); color: var(--b-menu-ink); box-shadow: var(--b-lift); }
+  .vam-b-morelist > .vam-b-navitem { width: 100%; }
+  .vam-b-screens { flex: 1; }
+}
+
+/* A menu that is higher than its frame, as on a phone on its side, scrolls by itself. */
+@media (max-height: 479.98px) {
+  .vam-b-navlist { max-height: calc(100vh - 24px); overflow-y: auto; }
+}
+
+/* A side column gets too narrow beside a wide part. This asks for the width of the frame, as the menu does: the
+ * page is less wide than its app when it has a margin (AL-R245). */
+@media (max-width: 759.98px) {
+  .vam-b-grid.vam-b-wide { grid-template-columns: minmax(0, 1fr); }
+  .vam-b-grid.vam-b-wide > * { grid-column: auto; }
+}
+@media (max-width: 519.98px) {
+  .vam-b-list.vam-b-lgrid { grid-template-columns: minmax(0, 1fr); }
+}
 @container (max-width: 519.98px) {
-  .vam-b-row:not(.vam-b-inline) > * { flex: 1 1 100%; }
+  .vam-b-row:not(.vam-b-beside) > :not(.vam-b-fix) { flex: 1 1 100%; }
   .vam-b-grid { grid-template-columns: minmax(0, 1fr); }
   .vam-b-grid.vam-b-allstat { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* Two side by side on a phone: a sum of money still fits on its line. */
+  .vam-b-allstat .vam-b-stat-value { font-size: 1.375rem; }
   .vam-b-grid > * { grid-column: auto; }
   .vam-b-scroll table { width: max-content; min-width: 100%; }
   .vam-b-scroll th, .vam-b-scroll td { white-space: nowrap; }
-  .vam-b-scroll th:first-child, .vam-b-scroll td:first-child { position: sticky; left: 0; background: var(--vam-surface, #fff); }
+  .vam-b-scroll th:first-child, .vam-b-scroll td:first-child { position: sticky; left: 0; }
+  .vam-b-scroll td:first-child { background: var(--b-raised); }
 }
+
+/* The small look, for a frame narrower than 300 px (AH-R311): the title and a first number are in view
+ * without scrolling at 136 by 136 px. It follows the frame and not the container, because the page's own
+ * margin gets smaller too. */
+@media (max-width: 299.98px) {
+  :root { --b-canvas: var(--b-paper); --b-line: 0px; --b-pad: 0px; --b-shadow: none; --b-over: none; --b-up: 0px; }
+  :root > body { padding: 8px; line-height: 1.4; }
+  .vam-b-page, .vam-b-screen, .vam-b-page .vam-b-gap-medium, .vam-b-page .vam-b-gap-large, .vam-b-section, .vam-b-section-body, .vam-b-form { gap: 6px; }
+  .vam-b-section-body { margin-top: 6px; }
+  .vam-b-title { font-size: 0.875rem; letter-spacing: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .vam-b-sub, .vam-b-updated { display: none; }
+  .vam-b-shell > .vam-b-head { margin-bottom: 6px; }
+  .vam-b-section-title, .vam-b-size-large { font-size: 0.9375rem; }
+  .vam-b-grid.vam-b-allstat { grid-template-columns: minmax(0, 1fr); }
+  .vam-b-stat { gap: 0; }
+  .vam-b-card, .vam-b-card-body { gap: 6px; }
+  .vam-b-acts, .vam-b-empty svg { display: none; }
+  .vam-b-trend { height: 20px; }
+  .vam-b-stat-value { font-size: 1.375rem; }
+  .vam-b-stat-label, .vam-b-label { font-size: 0.75rem; }
+  .vam-b-item, .vam-b-scroll th, .vam-b-scroll td { padding: 4px; }
+  .vam-b-item { padding-left: 0; padding-right: 0; }
+  .vam-b-tablabel { padding: 4px 8px; }
+  .vam-b-tabpanel { padding-top: 6px; }
+  .vam-b-tabpanel > * + * { margin-top: 6px; }
+}
+
+/* An iPhone zooms in on a field with smaller text. */
+@media (pointer: coarse) {
+  .vam-b-field input, .vam-b-field select, .vam-b-field textarea, .vam-b-search { font-size: 16px; }
+}
+
+/* Under a pointer. Colours change for everyone, but nothing moves on paper or when the device asks for less
+ * movement (AL-R252). */
+@media (hover: hover) and (pointer: fine) {
+  .vam-b-scroll tbody tr:hover, .vam-b-tablabel:hover { background: var(--b-hover); }
+  .vam-b-btn[data-tone=neutral]:hover { background-color: color-mix(in srgb, var(--b-alt), var(--b-ink) 5%); }
+  /* A ring, for anything over the button would take contrast from its text (AL-R633). */
+  .vam-b-btn:not([data-tone=neutral], :focus-visible):hover { outline: 3px solid color-mix(in srgb, var(--b-tone) 35%, transparent); }
+  .vam-b-btn.vam-b-quiet:hover { background: var(--b-hover); }
+  .vam-b-btn.vam-b-quiet:not(:focus-visible):hover { outline: 0; }
+  .vam-b-btn.vam-b-opener:hover { background: none; }
+  .vam-b-pick:hover { color: var(--b-ink); }
+  .vam-b-card:hover, .vam-b-stat:hover { box-shadow: var(--b-over); }
+}
+@media screen and (prefers-reduced-motion: no-preference) {
+  .vam-b-scroll tbody tr, .vam-b-tablabel { transition: background-color var(--b-tone-time); }
+  .vam-b-btn { transition: background-color var(--b-tone-time), outline-color var(--b-tone-time), transform var(--b-dip); }
+  .vam-b-btn:active { transform: scale(0.96); }
+  .vam-b-card, .vam-b-stat { transition: transform var(--b-lift-time) var(--b-ease), box-shadow var(--b-lift-time); }
+  .vam-b-confirm:popover-open, .vam-b-morelist:popover-open { animation: vam-b-pop var(--b-open-time) var(--b-ease); }
+  .vam-b-dialog[open], .vam-b-menu:popover-open { animation: vam-b-pop var(--b-open-time) var(--b-ease); }
+  .vam-b-detail[open], .vam-b-detail:popover-open { animation: vam-b-slide var(--b-open-time) var(--b-ease); }
+  /* The launch, once in an app: all of it ends within a second. The app sets the mark (AL-R250). */
+  :root[data-vam-launch] .vam-b-page > :not(.vam-b-shell), :root[data-vam-launch] .vam-b-screen > * { animation: vam-b-rise var(--b-launch) var(--b-ease) backwards; }
+  :root[data-vam-launch] .vam-b-page > :nth-child(2), :root[data-vam-launch] .vam-b-screen > :nth-child(2) { animation-delay: var(--b-step); }
+  :root[data-vam-launch] .vam-b-page > :nth-child(3), :root[data-vam-launch] .vam-b-screen > :nth-child(3) { animation-delay: calc(var(--b-step) * 2); }
+  :root[data-vam-launch] .vam-b-page > :nth-child(n + 4), :root[data-vam-launch] .vam-b-screen > :nth-child(n + 4) { animation-delay: calc(var(--b-step) * 3); }
+  :root[data-vam-launch] .vam-b-meter, :root[data-vam-launch] .vam-b-trend { animation: vam-b-draw var(--b-launch) calc(var(--b-step) * 5) var(--b-ease) backwards; }
+  :root[data-vam-launch] .vam-b-bar { transform-box: fill-box; animation: vam-b-grow var(--b-launch) calc(var(--b-step) * 5) var(--b-ease) backwards; }
+}
+@media screen and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .vam-b-card:hover, .vam-b-stat:hover { transform: translateY(var(--b-up)); }
+}
+@keyframes vam-b-pop { from { opacity: 0; transform: scale(0.96); } }
+@keyframes vam-b-slide { from { opacity: 0; transform: translateX(24px); } }
+@keyframes vam-b-rise { from { opacity: 0; transform: translateY(12px); } }
+@keyframes vam-b-draw { from { clip-path: inset(-4px 100% -4px 0); } to { clip-path: inset(-4px -4px -4px 0); } }
+@keyframes vam-b-grow { from { transform: scaleY(0); transform-origin: 0 100%; } to { transform-origin: 0 100%; } }
 
 /* On paper, controls mean nothing: buttons, tab bars, table search boxes and the actions column. An
  * app's own print style (`printCss`) comes later in the page with the same weight, so it wins. */
 @media print {
   button, .vam-b-btn, input[type=button], input[type=submit], input[type=reset],
-  .vam-b-bform, .vam-b-formactions, .vam-b-tablist, .vam-b-search, .vam-b-actions { display: none; }
+  .vam-b-bform, .vam-b-formactions, .vam-b-tablist, .vam-b-search, .vam-b-actions, .vam-b-acts { display: none; }
+}
+/* The parts of pop-ups and filters, apart from the rule above because that one is in every page (AL-R342). The
+ * button that opens a row prints as what it holds. */
+@media only print {
+  .vam-b-dialog, .vam-b-detail, .vam-b-menu, .vam-b-filterbar, .vam-b-item > .vam-b-opener { display: none; }
+  td > .vam-b-btn.vam-b-opener { display: inline-flex; }
+  .vam-b-opener::after { content: none; }
 }

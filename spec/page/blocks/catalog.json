@@ -19,6 +19,72 @@
    "small",
    "medium",
    "large"
+  ],
+  "icon": [
+   "home",
+   "layout-dashboard",
+   "inbox",
+   "list",
+   "list-todo",
+   "calendar",
+   "clock",
+   "history",
+   "folder",
+   "search",
+   "settings",
+   "user",
+   "users",
+   "building-2",
+   "briefcase",
+   "handshake",
+   "wallet",
+   "credit-card",
+   "banknote",
+   "receipt",
+   "chart-column",
+   "chart-line",
+   "chart-pie",
+   "trending-up",
+   "trending-down",
+   "target",
+   "file-text",
+   "clipboard-list",
+   "clipboard-check",
+   "book-open",
+   "paperclip",
+   "image",
+   "package",
+   "truck",
+   "shopping-cart",
+   "store",
+   "tag",
+   "map-pin",
+   "plane",
+   "wrench",
+   "mail",
+   "phone",
+   "message-square",
+   "bell",
+   "send",
+   "globe",
+   "link",
+   "info",
+   "check",
+   "circle-check",
+   "circle-alert",
+   "triangle-alert",
+   "star",
+   "flag",
+   "lightbulb",
+   "shield-check",
+   "lock",
+   "plus",
+   "pencil",
+   "trash-2",
+   "copy",
+   "download",
+   "upload",
+   "refresh-cw"
   ]
  },
  "token_hints": {
@@ -42,6 +108,99 @@
   "lg": "large",
   "big": "large"
  },
+ "icon_hints": {
+  "people": "users",
+  "team": "users",
+  "group": "users",
+  "contacts": "users",
+  "person": "user",
+  "profile": "user",
+  "account": "user",
+  "company": "building-2",
+  "office": "building-2",
+  "building": "building-2",
+  "job": "briefcase",
+  "work": "briefcase",
+  "project": "briefcase",
+  "deal": "handshake",
+  "money": "banknote",
+  "cash": "banknote",
+  "payment": "credit-card",
+  "card": "credit-card",
+  "invoice": "receipt",
+  "bill": "receipt",
+  "chart": "chart-column",
+  "bar-chart": "chart-column",
+  "graph": "chart-line",
+  "line-chart": "chart-line",
+  "pie-chart": "chart-pie",
+  "growth": "trending-up",
+  "up": "trending-up",
+  "down": "trending-down",
+  "goal": "target",
+  "document": "file-text",
+  "file": "file-text",
+  "report": "file-text",
+  "task": "clipboard-check",
+  "tasks": "list-todo",
+  "todo": "list-todo",
+  "checklist": "list-todo",
+  "attachment": "paperclip",
+  "photo": "image",
+  "picture": "image",
+  "box": "package",
+  "product": "package",
+  "delivery": "truck",
+  "shipping": "truck",
+  "cart": "shopping-cart",
+  "shop": "store",
+  "price": "tag",
+  "label": "tag",
+  "location": "map-pin",
+  "place": "map-pin",
+  "travel": "plane",
+  "flight": "plane",
+  "tool": "wrench",
+  "repair": "wrench",
+  "email": "mail",
+  "envelope": "mail",
+  "call": "phone",
+  "chat": "message-square",
+  "message": "message-square",
+  "comment": "message-square",
+  "notification": "bell",
+  "alert": "circle-alert",
+  "error": "circle-alert",
+  "warning": "triangle-alert",
+  "danger": "triangle-alert",
+  "success": "circle-check",
+  "done": "circle-check",
+  "ok": "circle-check",
+  "idea": "lightbulb",
+  "security": "shield-check",
+  "shield": "shield-check",
+  "help": "info",
+  "favorite": "star",
+  "dashboard": "layout-dashboard",
+  "house": "home",
+  "date": "calendar",
+  "time": "clock",
+  "find": "search",
+  "gear": "settings",
+  "cog": "settings",
+  "world": "globe",
+  "web": "globe",
+  "url": "link",
+  "add": "plus",
+  "new": "plus",
+  "edit": "pencil",
+  "delete": "trash-2",
+  "trash": "trash-2",
+  "remove": "trash-2",
+  "refresh": "refresh-cw",
+  "sync": "refresh-cw",
+  "reload": "refresh-cw"
+ },
  "style_props": [
   "background",
   "bg",
@@ -58,7 +217,6 @@
   "width"
  ],
  "aliases": {
-  "Card": "Section",
   "Container": "Column",
   "Stack": "Column",
   "VStack": "Column",
@@ -111,7 +269,9 @@
   "Badge",
   "Link",
   "Progress",
-  "Text"
+  "Text",
+  "Icon",
+  "Avatar"
  ],
  "formats": [
   {
@@ -184,6 +344,10 @@
     {
      "name": "updated",
      "type": "value"
+    },
+    {
+     "name": "actions",
+     "type": "actions"
     }
    ],
    "placement": "root"
@@ -215,6 +379,10 @@
      "name": "collapsed",
      "type": "bool",
      "default": false
+    },
+    {
+     "name": "actions",
+     "type": "actions"
     }
    ]
   },
@@ -321,6 +489,10 @@
      "name": "children",
      "type": "children",
      "required": true
+    },
+    {
+     "name": "count",
+     "type": "num"
     }
    ],
    "placement": "tabs"
@@ -406,6 +578,14 @@
      "name": "tone",
      "type": "tone",
      "default": "neutral"
+    },
+    {
+     "name": "trend",
+     "type": "source"
+    },
+    {
+     "name": "trendBy",
+     "type": "fieldnum"
     }
    ]
   },
@@ -568,6 +748,10 @@
      "name": "limit",
      "type": "int:1-200",
      "default": 50
+    },
+    {
+     "name": "detail",
+     "type": "detail"
     }
    ],
    "placement": "not_in_row"
@@ -626,6 +810,14 @@
      "name": "limit",
      "type": "int:1-200",
      "default": 50
+    },
+    {
+     "name": "cols",
+     "type": "int:1-4"
+    },
+    {
+     "name": "detail",
+     "type": "detail"
     }
    ],
    "placement": "not_in_row"
@@ -1030,6 +1222,15 @@
      "name": "tone",
      "type": "enum:accent|neutral|danger",
      "default": "accent"
+    },
+    {
+     "name": "quiet",
+     "type": "bool",
+     "default": false
+    },
+    {
+     "name": "icon",
+     "type": "icon"
     }
    ],
    "placement": "not_in_form"
@@ -1048,6 +1249,287 @@
      "required": true
     }
    ]
+  },
+  {
+   "name": "Nav",
+   "group": "Layout",
+   "painted": false,
+   "positional": [
+    "screens"
+   ],
+   "props": [
+    {
+     "name": "screens",
+     "type": "screens",
+     "required": true
+    }
+   ],
+   "placement": "menu"
+  },
+  {
+   "name": "Screen",
+   "group": "Layout",
+   "painted": false,
+   "positional": [
+    "name",
+    "children"
+   ],
+   "props": [
+    {
+     "name": "name",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "children",
+     "type": "children",
+     "required": true
+    },
+    {
+     "name": "icon",
+     "type": "icon"
+    },
+    {
+     "name": "count",
+     "type": "num"
+    },
+    {
+     "name": "actions",
+     "type": "actions"
+    }
+   ],
+   "placement": "screens"
+  },
+  {
+   "name": "Card",
+   "group": "Layout",
+   "painted": true,
+   "positional": [
+    "children"
+   ],
+   "props": [
+    {
+     "name": "children",
+     "type": "children",
+     "required": true
+    },
+    {
+     "name": "title",
+     "type": "text"
+    },
+    {
+     "name": "subtitle",
+     "type": "text"
+    },
+    {
+     "name": "icon",
+     "type": "icon"
+    },
+    {
+     "name": "actions",
+     "type": "actions"
+    }
+   ]
+  },
+  {
+   "name": "Icon",
+   "group": "Content",
+   "painted": true,
+   "positional": [
+    "name"
+   ],
+   "props": [
+    {
+     "name": "name",
+     "type": "icon",
+     "required": true
+    },
+    {
+     "name": "tone",
+     "type": "tone"
+    },
+    {
+     "name": "size",
+     "type": "size",
+     "default": "medium"
+    }
+   ]
+  },
+  {
+   "name": "Avatar",
+   "group": "Content",
+   "painted": true,
+   "positional": [
+    "name"
+   ],
+   "props": [
+    {
+     "name": "name",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "label",
+     "type": "text"
+    }
+   ]
+  },
+  {
+   "name": "Banner",
+   "group": "Content",
+   "painted": true,
+   "positional": [
+    "text"
+   ],
+   "props": [
+    {
+     "name": "text",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "title",
+     "type": "text"
+    },
+    {
+     "name": "tone",
+     "type": "tone",
+     "default": "info"
+    },
+    {
+     "name": "icon",
+     "type": "icon"
+    }
+   ]
+  },
+  {
+   "name": "Ask",
+   "group": "Actions",
+   "painted": true,
+   "positional": [
+    "label",
+    "text"
+   ],
+   "props": [
+    {
+     "name": "label",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "text",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "name",
+     "type": "text"
+    },
+    {
+     "name": "tone",
+     "type": "enum:accent|neutral|danger",
+     "default": "accent"
+    }
+   ],
+   "placement": "app"
+  },
+  {
+   "name": "Filter",
+   "group": "Data",
+   "painted": true,
+   "positional": [
+    "field",
+    "children"
+   ],
+   "props": [
+    {
+     "name": "field",
+     "type": "string",
+     "required": true
+    },
+    {
+     "name": "children",
+     "type": "children",
+     "required": true
+    },
+    {
+     "name": "options",
+     "type": "options"
+    }
+   ],
+   "placement": "filter"
+  },
+  {
+   "name": "Detail",
+   "group": "Data",
+   "painted": false,
+   "positional": [
+    "title",
+    "children"
+   ],
+   "props": [
+    {
+     "name": "title",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "children",
+     "type": "children",
+     "required": true
+    }
+   ],
+   "placement": "detail"
+  },
+  {
+   "name": "Menu",
+   "group": "Actions",
+   "painted": true,
+   "positional": [
+    "items"
+   ],
+   "props": [
+    {
+     "name": "items",
+     "type": "menuitems",
+     "required": true
+    },
+    {
+     "name": "label",
+     "type": "text"
+    }
+   ],
+   "placement": "pop_up"
+  },
+  {
+   "name": "Dialog",
+   "group": "Actions",
+   "painted": true,
+   "positional": [
+    "title",
+    "children"
+   ],
+   "props": [
+    {
+     "name": "title",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "children",
+     "type": "children",
+     "required": true
+    },
+    {
+     "name": "label",
+     "type": "text"
+    },
+    {
+     "name": "icon",
+     "type": "icon"
+    }
+   ],
+   "placement": "pop_up"
   }
  ]
 }

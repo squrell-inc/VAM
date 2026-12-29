@@ -1,0 +1,122 @@
+# Proves: AL-R113
+id: an-agent-hears-that-its-page-shows-fewer-rows
+title: An agent hears that its app or card shows fewer rows
+description: >
+  A run publishes an app, and then a card, whose tables of long texts are over 512 KB with today's data. Both are published, and each tool answer says how many rows a table shows and what to do about it.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-manifest Write the manifest"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-page Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-data Write the data", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-app Publish the app", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-card Write the card", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-card-data Write the data of the card", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-card Publish the card", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "With today's data this page is too big. Each table and list shows at most " } }
+  - expect: { thread: { role: tool, contains: "\"title\":\"Big card\",\"size\":\"4x3\",\"warnings\":[\"With today's data this page is too big. " } }
+  - expect: { event: outbox.card, fields: { data.source: page, data.kind: card } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=card", status: 200, fields: { pages.0.title: Big card }, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.body: { contains: " more</p>" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-spec/src/blocks/render.rs
+mock:
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/big/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "done": { "description": "Marks a row done", "askFirst": true, "input": { "n": { "type": "string", "required": true } } }
+              },
+              "snapshot": "snapshot.json",
+              "schema": { "type": "object", "properties": { "rows": { "type": "array", "items": { "type": "object", "properties": { "n": { "type": "string" } } } } } }
+            }
+  - when: { step: write-page, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/big/page.blocks
+          content: |
+            root = Page("Big list", [t, t, t, t, t, t, t, t, t, t, t, t, t, t, t, t, t])
+            t = Table(data.rows, [Col("A", item.n), Col("B", item.n), Col("C", item.n), Col("D", item.n), Col("E", item.n), Col("F", item.n), Col("G", item.n), Col("H", item.n)], limit: 200, actions: [Button("Done", "done", values: {n: item.n}, confirm: "Are you sure?")])
+  - when: { step: write-data, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/big/snapshot.json
+          content: |
+            {"rows": [
+              {"n": "Row 1 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 2 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 3 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 4 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 5 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 6 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 7 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 8 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 9 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 10 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 11 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 12 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"}
+            ]}
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/big/page.json, kind: app, title: Big list } } }
+  - when: { step: write-card, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: cards/big/page.blocks
+          content: |
+            root = Page("Big card", [t, t, t, t, t, t, t, t, t, t, t, t, t, t, t, t, t])
+            t = Table(data.rows, [Col("A", item.n), Col("B", item.n), Col("C", item.n), Col("D", item.n), Col("E", item.n), Col("F", item.n), Col("G", item.n), Col("H", item.n)], limit: 200)
+  - when: { step: write-card-data, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: cards/big/snapshot.json
+          content: |
+            {"rows": [
+              {"n": "Row 1 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 2 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 3 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 4 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 5 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 6 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 7 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 8 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 9 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 10 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 11 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"},
+              {"n": "Row 12 word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"}
+            ]}
+  - when: { step: publish-card, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: cards/big/page.blocks, kind: card, title: Big card, size: 4x3 } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active
