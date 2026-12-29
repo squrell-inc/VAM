@@ -242,7 +242,9 @@ All new and `needs: process`, with `org-admin` and `agent-that-builds-apps`. No 
 
 - **FA7, opening**: send an open when an app is opened, when its window comes back into view, after a run in its workspace ended,
   and after going back or deleting data. Never by a clock: that would keep the machine awake for good (FA-R167). While the app is
-  open, use the open in place of reading the page again after a run, else the older picture replaces the newer screen (FA-R157).
+  open, the older picture must not replace the newer screen after a run (FA-R157).
+  Settled in FA7, 2026-12-29: Squrell App reads the page and then opens it, and a read of the version shown keeps the screen. One exception to
+  "never by a clock": after the computer slept, the next stay becomes one open.
 - **FA7, staying**: send a stay every 2 minutes while the app is in view. A widget on a dashboard sends neither.
 - **FA7, answers**: swap the screen only if it differs. When an open fails, keep the last screen with "Not up to date" (design, section 6).
   `page` may be missing, then read the page. `not_an_app` and an unknown route (an older VAM) mean: do as today. An old
