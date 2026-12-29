@@ -11,11 +11,12 @@ use crate::open::{self, Unusable};
 use crate::rows::{self, NoData};
 use crate::{rule, Run};
 
+pub use vam_spec::app_core::LATE;
+
 /// What the answer says when the time is over, however that was found. It claims nothing about
 /// what was saved.
 const TOO_SLOW_WORDS: &str = "it took longer than it may";
-/// What is wrong with a question whose time ran out, and the fix.
-pub const LATE: &str = "the time was over before this question was done";
+/// The fix for a question whose time ran out.
 pub const LATE_FIX: &str = "Make the questions do less work.";
 
 /// An answer with an `error`, and no data.
