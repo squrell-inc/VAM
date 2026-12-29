@@ -33,10 +33,7 @@ fn a_prepare_makes_the_tables_and_answers_like_a_look() {
 fn tables_sql_does_not_run_again_on_a_file_that_has_tables() {
     let (_dir, folder) = folder();
     assert!(prepare(&folder, &[]).ok);
-    db(
-        &folder,
-        "insert into todo (title) values ('milk'); pragma user_version = 7;",
-    );
+    db(&folder, "insert into todo (title) values ('milk')");
     let before = files(&folder);
     let more = format!("{TABLES}create table later (v);");
     for own in [vec![], vec![("tables.sql", more.as_str())]] {
