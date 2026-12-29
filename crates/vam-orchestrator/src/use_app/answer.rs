@@ -194,7 +194,13 @@ pub(crate) fn read(
             " The button list is too long, so only the names are here: read the file under \
              `buttonsIn` for their values.",
         );
-        body.insert("buttonsIn".into(), Value::from(app.page.path.as_str()));
+        // An app made of files has its buttons and their values in `actions.sql` (FA-R49).
+        let file = if vam_spec::small_app::is_small_app(&app.page.path) {
+            format!("{}/actions.sql", folder(&app.page))
+        } else {
+            app.page.path.clone()
+        };
+        body.insert("buttonsIn".into(), Value::from(file));
         body.insert("buttons".into(), json!(app.manifest.actions));
     }
     if !app.manifest.effects.is_empty() {

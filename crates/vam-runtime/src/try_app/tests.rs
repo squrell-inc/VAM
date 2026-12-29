@@ -277,6 +277,8 @@ fn a_bad_argument_is_named() {
     }
     let mounted = "/mnt/drive9/workspace/apps/./counter/page.json";
     assert_eq!(app_dir(mounted).unwrap(), ["apps", "counter"]);
+    // An app made of files is not tried yet (FA-R49).
+    assert!(app_dir("apps/counter/app.blocks").is_err());
 }
 
 #[tokio::test]

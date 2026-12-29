@@ -542,6 +542,18 @@ fn a_long_button_list_gives_names_and_where_to_read_the_rest() {
         answer.app
     );
     assert!(!answer.app.contains("maxLength"));
+
+    // An app made of files has its values in `actions.sql`, not in the file it is named by.
+    let mut made_of_files = cash(&w);
+    made_of_files.page.path = "apps/petty-cash/app.blocks".into();
+    let answer = answer::read(&made_of_files, json!({}), None);
+    assert!(
+        answer
+            .app
+            .contains(r#""buttonsIn":"apps/petty-cash/actions.sql""#),
+        "{}",
+        answer.app
+    );
 }
 
 #[test]
