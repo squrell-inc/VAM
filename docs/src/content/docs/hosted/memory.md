@@ -299,7 +299,7 @@ The facts follow, fenced as data, one line each, `- f_<id> (<date>, personal|abo
 * Every main request of the run gets it, not only the first. It goes after the cache mark, and before the host plan note when there is one. Summary, advisor, judge, reader and job step requests get none.
 * It is in no thread log, timeline, summary, stored run spec or prompt, saved machine, or guest, and no route returns it.
 * `vamd` keeps the lines with the run until it ends, so a run that waits, resumes or restarts gets the same note with no new search.
-* When `remember` forgets or replaces a fact, or may have, its line leaves the notes of all of that person's running and waiting runs, from the next request on. What the model already read stays in that run.
+* When `remember` forgets or replaces a fact, or may have, its line leaves the notes of all of that person's running and waiting runs, from the next request on. What the model already read stays in that run. If the answer to a share is lost, its text is left out of all of that person's searches until a share of it is answered or `vamd` restarts.
 
 **Being shown is not use.** `suggest` writes nothing and does not set `last_used`, so a fact that only comes with messages still expires ([Unused facts](#unused-facts)).
 
