@@ -1,0 +1,169 @@
+id: an-app-made-of-files-with-mistakes-is-not-published-and-each-has-a-fix
+title: An app made of files with mistakes is not published and each mistake has a fix
+description: >
+  One publish per stage. A missing file, a folder that does not work yet and a page.json are named at once. Then a wrong column in the SQL, then a wrong column, a button that does not exist and a free button that asks on the screen. Each answer names the file, the line and the fix, no app is listed until all is right, and then the publish works.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:draft Write a first try"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:first Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "page_refused:" } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "tables.sql: the file is missing", and: "then publish in a later step", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "screens/more.blocks: not in this part yet", and: "page.json: VAM makes it", min: 1, fields: { kind: message } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0: { absent: true } } }
+  - chat: { text: "e2e-step:sql Write the app", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:second Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "actions.sql, line 3, action add: table snack has no column named titel. Did you mean title?" } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0: { absent: true } } }
+  - chat: { text: "e2e-step:screen Mend the SQL", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:third Publish it", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread-records: { kind: message, role: tool, contains: "app.blocks, line 1", and: "item.title", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "app.blocks, line 1", and: "buttons for connected tools are not in this part", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "actions.sql, line 8", and: ":free", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "item.title", and: "buttons for connected tools are not in this part", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: ":free", and: "buttons for connected tools are not in this part", min: 1, fields: { kind: message } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0: { absent: true } } }
+  - chat: { text: "e2e-step:mend Mend the screen", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:fourth Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0.title: Snack money, pages.0.kind: app, pages.1: { absent: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-spec/src/app_files/mod.rs
+  - vam:crates/vam-spec/src/blocks/check.rs
+  - vam:crates/vam-app/src/lib.rs
+mock:
+  - when: { step: draft, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/draft/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/draft/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/draft/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/draft/screens/more.blocks
+            content: |
+              root = Page("More", [Text("More")])
+        - name: write_file
+          args:
+            path: apps/draft/page.json
+            content: |
+              { "v": 1 }
+  - when: { step: first, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/draft/app.blocks, kind: app, title: Snack money } } }
+  - when: { step: sql, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (titel, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+
+              -- name: clear :free "Cleared the list"
+              delete from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+  - when: { step: second, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { step: screen, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/actions.sql
+          content: |
+            -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+            -- Adds one thing to the list
+            insert into snack (title, cost) values (:title, :cost);
+
+            -- name: remove (id: integer) :ask "Removed item {id}"
+            delete from snack where id = :id;
+
+            -- name: clear :free "Cleared the list"
+            delete from snack;
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/app.blocks
+            content: |
+              root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.titel), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)]), Button("Buy", "buy"), Button("Clear", "clear", confirm: "Clear the list?")])
+  - when: { step: third, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { step: mend, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+  - when: { step: fourth, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: pending
+expectFail: { step: when.4, class: product }
