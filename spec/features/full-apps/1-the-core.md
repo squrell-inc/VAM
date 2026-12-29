@@ -82,8 +82,8 @@ Proves: unit tests: vam-spec `app_files::tests::` `a_question_is_a_name_many_or_
 Status: met
 
 **FA-R4** WHEN there are faults THE SYSTEM SHALL list up to 20 at once, each with the file, the line, the question or action, what is wrong in at most 500 characters, and a fix, such as "actions.sql, line 4, action add: table todo has no column named titel. Did you mean title?" Near names come from the tables, columns, values, types or file names, with the measure that the page check uses. A value that is used but not declared, or declared but used in neither the SQL nor the message, is a fault.
-Proves: Unproven (unit tests: vam-spec; vam-app each SQLite message for a wrong table, column, value, function and syntax, one without a position, 21 faults)
-Status: pending
+Proves: unit tests: vam-spec `app_files::tests::` `a_file_that_an_app_does_not_have_is_refused_by_name`, `a_value_has_a_name_and_one_of_five_types`, `a_value_is_declared_and_used`, `at_most_20_faults_come_by_file_and_line_with_short_words`; vam-app `tests/faults.rs`: `a_wrong_table_has_a_near_name`, `a_wrong_column_has_a_near_name`, `a_wrong_column_of_an_insert_is_named_as_in_the_spec`, `a_wrong_column_of_an_update_has_its_line_and_a_near_name`, `a_wrong_value_keeps_sqlites_words`, `a_wrong_function_or_call_keeps_sqlites_words`, `a_syntax_error_has_the_line_where_sqlite_stopped`, `an_error_without_a_position_has_the_line_of_its_statement`, `a_broken_view_points_at_the_view_in_tables_sql`, `a_broken_trigger_is_found_when_the_action_has_the_same_name`, `a_wrong_function_or_table_in_a_trigger_points_at_the_trigger`, `the_words_of_a_fault_are_at_most_500_characters`, `of_21_faults_the_first_20_are_listed`
+Status: met
 
 **FA-R5** WHEN a statement is read THE SYSTEM SHALL check its first word: `select`, `with` or `values` in a question; also `insert`, `replace`, `update` or `delete` in an action; `insert` or `with` in `sample.sql`; and `create` with `table`, `index`, `unique index`, `view` or `trigger` in `tables.sql`. `create table ... as` is refused, because it brings rows. Tested: SQLite's list (FA-R10) misses this one, `explain`, `reindex`, and `vacuum` in a check.
 Proves: unit tests: vam-spec `app_files::tests::` `each_file_allows_its_first_words`, `only_some_things_can_be_created_and_no_table_brings_rows`
@@ -96,8 +96,8 @@ Proves: Unproven (tests of the program: vam-app each kind, a broken request, no 
 Status: pending
 
 **FA-R7** WHEN a check comes THE SYSTEM SHALL build the tables in memory, prepare every question and action, run the questions with no rows, then add `sample.sql`, if there is one, and run them again, and open no file. Column names (FA-R9) are checked here too, without any row. It answers all faults, or the columns of each question with the declared type if SQLite knows it, so a publish can check the page before there are rows.
-Proves: Unproven (unit test: vam-app no rows, sample rows, a sample row that breaks a rule, an action whose trigger is wrong, no file touched)
-Status: pending
+Proves: unit tests: vam-app `tests/check.rs`: `a_check_with_no_rows_gives_each_column_with_its_declared_type`, `a_check_finds_a_bad_column_name_without_any_row`, `every_part_of_an_app_is_checked_and_all_faults_are_listed`, `a_check_runs_the_questions_again_with_the_sample_rows`, `a_sample_row_that_breaks_a_rule_is_named_with_its_line`, `an_action_whose_trigger_is_wrong_points_at_the_trigger`, `a_check_touches_no_file`
+Status: met
 
 ### Values and data
 
@@ -112,8 +112,8 @@ Status: pending
 ### What SQL may do
 
 **FA-R10** WHEN SQL from the files runs THE SYSTEM SHALL let SQLite allow only what its place needs, on `main` alone. Everywhere: select, read, recursion and functions, never `load_extension`. In an action also insert, update and delete, and in `sample.sql` insert, but not on SQLite's own tables. A trigger of the app may insert, update and delete there too, so sample rows can set it off. In `tables.sql` also making tables, indexes, views and triggers. So these are refused: other database files, extensions, `PRAGMA` and the `pragma_` functions, `VACUUM`, temporary and virtual tables (question 1), dropping, altering, and `begin`, `commit` or `savepoint`. Code in the file's schema is not trusted, the schema can't be written directly, foreign keys count, and `"text"` in double quotes is a name and never a text, with one exception: SQLite always reads `default "abc"` in `create table` as a text, and that stays so.
-Proves: Unproven (unit test: vam-app each statement named here, in each kind of file, plain, behind a comment, inside `with` and inside a trigger, with the hash of `app.db` before and after; a sample row that sets off an updating trigger works)
-Status: pending
+Proves: unit tests: vam-app `tests/rule.rs` (the hash of `app.db` before and after): `what_no_place_may_do_is_refused_in_each_plain_behind_a_comment_and_inside_with`, `a_with_name_that_hides_a_refused_step_is_refused_too`, `each_of_these_is_stopped_by_the_list_itself`, `inside_a_trigger_the_same_is_refused_when_it_is_set_off`, `a_question_only_reads`, `an_action_writes_rows_of_the_app_and_nothing_else`, `sample_sql_only_inserts_outside_a_trigger`, `a_sample_row_that_sets_off_an_updating_trigger_works`, `tables_sql_makes_tables_indexes_views_and_triggers_and_writes_no_row`, `a_schema_that_an_app_db_brings_along_is_not_trusted`, `a_call_that_was_written_into_the_schema_by_force_is_not_run`, `virtual_tables_of_the_file_and_their_helper_tables_stay_as_they_are`, `extensions_and_direct_writes_to_the_schema_are_locked_without_the_list_too`, `foreign_keys_count`, `double_quotes_are_a_name_and_never_a_text_but_in_a_default`; `rule::tests::an_action_code_that_is_not_named_is_refused_everywhere`
+Status: met
 
 **FA-R11** WHEN a look, or the questions after a press, run THE SYSTEM SHALL make a change impossible: for a look the file is opened read-only, SQLite is set to query only, and only the list for questions holds. A link in place of `app.db` is not followed.
 Proves: Unproven (unit test: vam-app a delete with `returning`, a link, the folder without the right to write)
