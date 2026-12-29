@@ -12,6 +12,7 @@ proves:
   - receipt-shows-an-effect-settled-by-a-check
   - receipt-counts-an-unknown-effect-it-could-not-check
   - receipt-names-the-isolation-the-run-had
+  - a-fitting-memory-comes-with-the-message
   - a-run-receipt-shows-cache-read-write-and-hit-ratio
   - a-run-without-cache-fields-has-no-hit-ratio
   - the-advisor-helps-after-a-loop-warning
@@ -193,6 +194,8 @@ receipts issued before them still verify.
 ## Memory changes
 
 `receipt.memory.writes` lists each fact the run `saved`, `replaced` or had `forgotten`, by id and scope, never its words. A write to a person's [About you](/hosted/memory/#about-you) list has the scope `about_you`; sharing a personal fact lists it as `saved` with `about_you` and `replaced` with `personal`. A search of it counts as `personal` in `reads`. See [Tools](/runtime/tools/#memory).
+
+`receipt.memory.suggested` lists the ids of the facts [shown with the person's message](/hosted/memory/#memories-with-a-message), in the order of the note, never their words. The key is left out when there are none. Such ids alone make the `memory` object, with empty `reads`, and they count in no `reads`. An id stays when the fact is forgotten later.
 
 ## Run cost and token ceilings
 
