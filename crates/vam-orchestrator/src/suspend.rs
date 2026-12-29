@@ -3402,7 +3402,7 @@ pub(crate) mod tests {
         let lost: End = |r| drop(r);
         let unfinished: End = |r| r.failed("memory_unavailable: the memory store failed");
         let not_found: End = |r| r.failed("memory_not_found: no such fact");
-        let not_sent: End = |r| r.not_sent();
+        let not_sent: End = |r| r.nothing_went();
         let cases: [(RouteCall<'static>, End, bool); 13] = [
             (
                 RouteCall::Delete { id: ID },
@@ -3499,7 +3499,7 @@ pub(crate) mod tests {
             let removal = route_removal_starts(&store, "alice", call).unwrap();
             removal.answered(None)
         };
-        assert_eq!(again(), Err(Unfinished));
+        assert_eq!(again(), Err(Unfinished::Machines));
         assert_eq!(finish_removals(&store).unwrap(), 0);
         assert!(get(&store, "run-a").unwrap().is_some());
         sql(&store, "DROP TRIGGER stuck");
@@ -3520,7 +3520,7 @@ pub(crate) mod tests {
             "CREATE TRIGGER stuck BEFORE DELETE ON run_suspend \
              BEGIN SELECT RAISE(ABORT, 'disk full'); END",
         );
-        assert_eq!(delete(), Err(Unfinished));
+        assert_eq!(delete(), Err(Unfinished::Machines));
         sql(&store, "DROP TRIGGER stuck");
         assert_eq!(delete(), Ok(()));
         assert!(!dirs[0].exists() && dirs[1].exists());

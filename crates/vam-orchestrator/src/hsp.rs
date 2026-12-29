@@ -42,6 +42,7 @@ pub struct HspClient {
     endpoint: HspEndpoint,
     timeout: Duration,
     inner: Option<HostedBrokerClient<Channel>>,
+    resent: bool,
 }
 
 impl HspClient {
@@ -53,6 +54,7 @@ impl HspClient {
             endpoint,
             timeout: Self::DEFAULT_TIMEOUT,
             inner: None,
+            resent: false,
         }
     }
 
@@ -113,14 +115,22 @@ impl HspClient {
         &mut self,
         request: InvokeRequest,
     ) -> Result<InvokeResponse, (OrchestratorError, InvokeFate)> {
+        self.resent = false;
         match self.invoke_once(request.clone()).await {
             Err((err, fate)) if is_transport_error(&err) => {
                 self.inner = None;
                 self.reconnect().await.map_err(|err| (err, fate))?;
+                self.resent = fate != InvokeFate::NotSent;
                 self.invoke_once(request).await
             }
             answer => answer,
         }
+    }
+
+    /// Whether the last [`Self::invoke_with_retry`] sent a request that may have left before:
+    /// its answer then says nothing of the first try.
+    pub(crate) fn resent(&self) -> bool {
+        self.resent
     }
 
     /// Sends an invoke exactly once: no reconnect and no second try. A call that may mutate

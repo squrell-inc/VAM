@@ -354,11 +354,10 @@ async fn a_wrong_answer_is_unavailable() {
         let got = write(&store, asked.clone(), SOON).await;
         assert_eq!(got, Err(Refusal::MayHaveChanged), "{asked:?}");
     }
-    // And any other refusal of the service removed nothing and is no 400 of the person's.
+    // A refusal that is a fault of the call removed nothing and is no 400 of the person's.
     for message in [
         "memory_bad_request: `change` takes no such argument",
         "memory_scope_refused: the caller has no valid tenant",
-        "something else",
     ] {
         answers(said(message));
         assert_eq!(
@@ -539,6 +538,127 @@ async fn a_slow_service_is_unavailable() {
         list(&store, &ask_all(), SOON).await,
         Err(Refusal::Unavailable)
     );
+    assert_eq!(records(&store), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_refusal_says_that_nothing_changed() {
+    let reply: Arc<Mutex<Option<Reply>>> = Arc::default();
+    let next = reply.clone();
+    let store = new_store();
+    let _service = serve(&store, move |_| next.lock().unwrap().clone().unwrap());
+    for (words, refusal, kept) in [
+        (
+            "memory_unavailable: the memory store failed",
+            Refusal::MayHaveChanged,
+            1,
+        ),
+        ("memory_internal: no", Refusal::MayHaveChanged, 1),
+        ("words of no kind", Refusal::MayHaveChanged, 1),
+        (
+            "memory_bad_request: `id` is missing",
+            Refusal::Unavailable,
+            0,
+        ),
+        ("memory_scope_refused: no person", Refusal::Unavailable, 0),
+        // It ran nothing.
+        (BEING_PREPARED, Refusal::Unavailable, 0),
+    ] {
+        sql(&store, "DELETE FROM memory_note_removals");
+        *reply.lock().unwrap() = Some(said(words));
+        let got = write(&store, delete(), SOON).await;
+        assert_eq!(got, Err(refusal), "{words}");
+        assert_eq!(records(&store), kept, "{words}");
+    }
+    // The words the service has for it.
+    let service = include_str!("../../../../../brokers/vam-memory/src/error.rs");
+    assert!(service.contains(BEING_PREPARED));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn being_prepared_after_a_second_try_may_have_changed() {
+    let calls = Arc::new(Mutex::new(0));
+    let count = calls.clone();
+    let store = new_store();
+    // The first try ends like a lost connection, so the call is sent again.
+    let _service = serve(&store, move |_| {
+        let mut calls = count.lock().unwrap();
+        *calls += 1;
+        match *calls {
+            1 => Err(tonic::Status::unknown("Unknown")),
+            _ => said(BEING_PREPARED),
+        }
+    });
+    let got = write(&store, delete(), SOON).await;
+    assert_eq!(*calls.lock().unwrap(), 2);
+    assert_eq!(got, Err(Refusal::MayHaveChanged));
+    assert_eq!(records(&store), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_delete_that_took_none_changes_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, dirs) = crate::suspend::tests::waiting_runs(root.path());
+    sql(
+        &store,
+        "INSERT OR REPLACE INTO run_hook_context (run_id, text, created_at, suggested) \
+         VALUES ('run-a', '', 0, 'a line')",
+    );
+    let noted = || -> String {
+        let connection = store.connection.lock().unwrap();
+        let row = "SELECT suggested FROM run_hook_context WHERE run_id = 'run-a'";
+        connection.query_row(row, [], |r| r.get(0)).unwrap()
+    };
+    let deleted = Arc::new(Mutex::new(0));
+    let count = deleted.clone();
+    let _service = serve(&store, move |_| {
+        done(json!({ "deleted": *count.lock().unwrap() }))
+    });
+    let list = || async {
+        let write = Write::DeleteList { agent: None };
+        let digest = request_digest("k", "r", "t", b"");
+        send_write(&store, endpoint(&store), "alice", &write, digest, SOON).await
+    };
+    assert_eq!(list().await, Ok(Done::Deleted(0)));
+    assert_eq!(noted(), "a line");
+    assert!(dirs[0].exists());
+    assert_eq!(records(&store), 0);
+    // A repeat of a delete that took some gives the first count, so it still cleans.
+    *deleted.lock().unwrap() = 2;
+    assert_eq!(list().await, Ok(Done::Deleted(2)));
+    assert_eq!(noted(), "");
+    assert!(!dirs[0].exists() && dirs[1].exists());
+}
+
+/// A listener whose queue is full gives a new connection no answer at all, so the dial hangs.
+#[cfg(target_os = "linux")]
+#[tokio::test(start_paused = true)]
+async fn a_dial_that_hangs_is_within_the_limit() {
+    let store = new_store();
+    approve(&store, &TOOLS, &[]);
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(0).unwrap();
+    let address = listener.local_addr().unwrap();
+    let _fills_the_queue = std::net::TcpStream::connect(address).unwrap();
+    store
+        .set_hsp_broker_endpoint(MEMORY_BROKER, &HspEndpoint::Tcp(address))
+        .unwrap();
+    let app = app(&store);
+    for (method, uri, body) in four() {
+        let limit = Duration::from_secs(if method == "GET" { 10 } else { 30 });
+        let started = Instant::now();
+        let answer = send(&app, MINE, method, &uri, Some("k"), body).await;
+        let waited = started.elapsed();
+        assert!(
+            waited >= limit && waited < limit + Duration::from_secs(1),
+            "{method}: {waited:?}"
+        );
+        assert_refused(&answer, 503, "memory_unavailable", true, method);
+        // Nothing left the host, so nothing may have been made.
+        let message = answer.body["message"].as_str().unwrap();
+        assert!(!message.contains("may have been made"), "{message}");
+    }
     assert_eq!(records(&store), 0);
 }
 
@@ -1207,7 +1327,10 @@ async fn neither_text_nor_q_is_logged() {
         .with_ansi(false)
         .with_writer(cap.clone())
         .finish();
+    // With a second one alive, another test's thread can't cache a call site as unwatched.
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let _guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
     let reply: Arc<Mutex<Option<Reply>>> = Arc::default();
     let next = reply.clone();
     let store = new_store();
@@ -1243,9 +1366,71 @@ async fn neither_text_nor_q_is_logged() {
         send(&app, "no-such-key", "GET", &uri, None, "").await;
     }
     send(&app, MINE, "PATCH", &one(ID_A), Some("k"), "Plovermarker").await;
+
+    // Each of the other causes. An error of the database can hold words too.
+    *reply.lock().unwrap() = None;
+    let (body, one_of) = (r#"{"text":"Plovermarker"}"#, one(ID_A));
+    let patched = || send(&app, MINE, "PATCH", &one_of, Some("k"), body);
+    let listed = || send(&app, MINE, "GET", LIST, None, "");
+    let deleted = || send(&app, MINE, "DELETE", &one_of, Some("k"), "");
+    sql(
+        &store,
+        "CREATE TRIGGER full BEFORE INSERT ON memory_note_removals \
+         BEGIN SELECT RAISE(ABORT, 'Plovermarker'); END",
+    );
+    patched().await;
+    sql(&store, "DROP TRIGGER full");
+    approve(&store, &["list", "change"], &[]);
+    deleted().await;
+    approve(&store, &TOOLS, &[]);
+    let dir = tempfile::tempdir().unwrap();
+    let (hang, _task) =
+        crate::hsp_echo::spawn_hanging_echo_unix(dir.path().join("hang.sock")).unwrap();
+    listen_at(&store, hang);
+    let limit = Duration::from_millis(200);
+    let _ = list(&store, &ask_all(), limit).await;
+    let _ = write(&store, delete(), limit).await;
+    listen_at(&store, dir.path().join("gone.sock"));
+    listed().await;
+    deleted().await;
+    let (_seen, _dir) = serve(&store, well);
+    sql(&store, "DROP TABLE run_suspend");
+    deleted().await;
+
     let log = String::from_utf8_lossy(&cap.0.lock().unwrap()).into_owned();
-    // Whether tracing delivers to a thread's subscriber depends on callsite caching under
-    // parallel tests, so only the absence of words is asserted.
+    // The request's span has the path and not the query.
+    assert!(log.contains("uri=/v1/me/memories version="), "{log}");
+    let causes: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.split_once("a memory route failed"))
+        .map(|(_, fields)| fields.trim())
+        .collect();
+    for (tool, cause) in [
+        ("list", "wrong shape"),
+        ("change", "wrong shape"),
+        ("erase", "wrong shape"),
+        ("list", "lost"),
+        ("change", "lost"),
+        ("erase", "lost"),
+        ("change", "record not written"),
+        ("erase", "not admitted"),
+        ("list", "timeout"),
+        ("erase", "timeout"),
+        ("list", "dial"),
+        ("erase", "dial"),
+        ("erase", "machines not dropped"),
+    ] {
+        let line = format!("tool={tool:?} cause={cause:?}");
+        assert!(causes.contains(&line.as_str()), "{line} not in {log}");
+    }
+    // The two words and no more: no error's text and no id.
+    for fields in &causes {
+        let rest = fields.split_once(" cause=").expect(fields).1;
+        assert!(
+            rest.ends_with('"') && rest.matches('"').count() == 2,
+            "{fields}"
+        );
+    }
     for needle in [
         "Plovermarker",
         "Kestrelmarker",
