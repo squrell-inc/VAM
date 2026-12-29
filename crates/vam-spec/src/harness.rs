@@ -219,6 +219,11 @@ pub struct Context {
     /// default; left out of the record while off, so the base digest does not move.
     #[serde(skip_serializing_if = "is_false")]
     pub ledger_note: bool,
+    /// Memories with the message (ME-R400): vamd picks up to three saved facts that fit the
+    /// person's message and adds them to each main request. Off by default and in every profile;
+    /// left out of the record while off.
+    #[serde(skip_serializing_if = "is_false")]
+    pub suggest_memories: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -241,6 +246,7 @@ impl Default for Context {
             recall_from_log: true,
             capability_map: false,
             ledger_note: false,
+            suggest_memories: false,
         }
     }
 }
@@ -484,6 +490,8 @@ fn rule_for(path: &str) -> Rule {
         | "context.capabilityMap"
         // Built in ledger views LV2: with it on, vamd adds the board note to main requests.
         | "context.ledgerNote"
+        // Memories with the message: with it on, vamd adds the facts that fit it (ME-R400).
+        | "context.suggestMemories"
         // Built in AR-3.9: with it on, the agent is offered `show`.
         | "human.jig"
         // Built in self-aware S3: with it on, the agent is offered `propose_change`.
@@ -666,6 +674,9 @@ impl Harness {
             context
                 .entry("ledgerNote")
                 .or_insert(Value::Bool(chosen_harness.context.ledger_note));
+            context
+                .entry("suggestMemories")
+                .or_insert(Value::Bool(chosen_harness.context.suggest_memories));
         }
         if let Some(Value::Object(tools)) = base.get_mut("tools") {
             tools
@@ -1475,6 +1486,28 @@ mod tests {
         let rec = Harness::record(&on).unwrap();
         assert_eq!(rec["switches"]["context"]["ledgerNote"], true);
         assert_eq!(rec["switches"]["context"]["reciteTodo"], false);
+    }
+
+    #[test]
+    fn suggest_memories_is_off_and_left_out_by_default() {
+        let off = resolve(json!({})).unwrap();
+        assert!(!off.harness.context.suggest_memories);
+        let rec = Harness::record(&off).unwrap();
+        assert!(rec["switches"]["context"].get("suggestMemories").is_none());
+        // Set off by hand it is left out too, and every profile has it off.
+        let said = resolve(json!({"context": {"suggestMemories": false}})).unwrap();
+        let said = Harness::record(&said).unwrap();
+        assert!(said["switches"]["context"].get("suggestMemories").is_none());
+        assert_eq!(said["digest"], rec["digest"]);
+        for p in PROFILES {
+            let chosen = resolve(json!({ "profile": p.name })).unwrap();
+            assert!(!chosen.harness.context.suggest_memories, "{}", p.name);
+        }
+        let on = resolve(json!({"context": {"suggestMemories": true}})).unwrap();
+        assert!(on.harness.context.suggest_memories);
+        assert_eq!(on.overrides["context"]["suggestMemories"], true);
+        let rec = Harness::record(&on).unwrap();
+        assert_eq!(rec["switches"]["context"]["suggestMemories"], true);
     }
 
     #[test]
