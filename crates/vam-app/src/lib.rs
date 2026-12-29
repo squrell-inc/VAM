@@ -16,6 +16,7 @@ pub mod press;
 pub mod rows;
 pub mod rule;
 pub mod run;
+pub mod trial;
 pub mod values;
 
 use std::path::Path;
@@ -23,7 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use vam_spec::app_core::{
-    code, CoreAnswer, CoreAsk, CorePart, CoreRequest, OldTables, MAX_ANSWER_BYTES,
+    code, CoreAnswer, CoreAsk, CorePart, CoreRequest, OldTables, LOOK_LIMIT, MAX_ANSWER_BYTES,
 };
 use vam_spec::app_files::{self, App};
 
@@ -47,10 +48,17 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
     run.note_questions(&app.questions);
     match &request.ask {
         CoreAsk::Check { old } => check(&app, old.as_ref(), run),
-        // W4 runs it on a copy.
-        CoreAsk::Trial { .. } => answers::failed(code::REFUSED, "not in this part yet".to_string()),
+        CoreAsk::Trial {
+            data_folder,
+            copy_folder,
+        } => trial::trial(&app, Path::new(data_folder), copy_folder, run),
         CoreAsk::Look { data_folder } => look::look(&app, Path::new(data_folder), run),
-        CoreAsk::Prepare { data_folder } => prepare::prepare(&app, Path::new(data_folder), run),
+        CoreAsk::Prepare { data_folder } => {
+            // With no change missing it has the time of a look; `changes::run` lifts that
+            // (FA-R69).
+            run.end_within(LOOK_LIMIT);
+            prepare::prepare(&app, Path::new(data_folder), run)
+        }
         CoreAsk::Press {
             data_folder,
             action,

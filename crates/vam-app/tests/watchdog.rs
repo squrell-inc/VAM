@@ -184,6 +184,221 @@ fn a_prepare_that_is_cut_off_at_its_commit_leaves_all_tables() {
     assert_eq!(state(&look(&folder, &[])), json!({"todos": []}));
 }
 
+const DUE: (&str, &str) = (
+    "changes/001-due.sql",
+    "alter table todo add column due text;",
+);
+/// The same one step, in a change.
+const SLOW_CHANGE: (&str, &str) = (
+    "changes/002-slow.sql",
+    "insert into todo (title) select printf('%.*c', 900000, 'a') \
+     like '%' || printf('%.*c', 49000, 'a') || 'b';",
+);
+
+fn number(folder: &Path) -> i64 {
+    rows(folder, "pragma user_version")[0][0].as_i64().unwrap()
+}
+
+/// The names of the change files that an answer says ran.
+fn ran(answer: &CoreAnswer) -> Vec<&str> {
+    let core = answer.core.as_ref();
+    core.map(|core| core.changes.iter().map(String::as_str).collect())
+        .unwrap_or_default()
+}
+
+/// Runs the program with `limit_ms` on tables with one row, and says when its answer came.
+fn timed(
+    own: &[(&str, &str)],
+    ask: impl Fn(&Path) -> CoreAsk,
+    limit_ms: u64,
+) -> (CoreAnswer, Duration, i64) {
+    let (_dir, folder) = folder();
+    db(
+        &folder,
+        &format!("{TABLES}insert into todo (title) values ('a')"),
+    );
+    let request = within(own, ask(&folder), limit_ms);
+    let started = Instant::now();
+    let got = printed(program(&request));
+    (got, started.elapsed(), number(&folder))
+}
+
+/// Whether an answer came when a time of `ms` was over, and not much later.
+fn at(took: Duration, ms: u64, later: u64) -> bool {
+    took >= Duration::from_millis(ms) && took < Duration::from_millis(ms + later)
+}
+
+/// A prepare has 10 s only when a change is missing (full-apps FA-R69). The long step is one in
+/// which SQLite does not look at the clock, so only the watchdog ends it.
+#[test]
+fn a_prepare_stops_at_5_s_without_a_missing_change_and_at_10_s_with_one() {
+    let queries = format!("-- name: todos :one\n{SLOW};");
+    let slow = ("queries.sql", queries.as_str());
+    let prepare = |own: &[(&str, &str)], limit_ms| timed(own, common::prepare_ask, limit_ms);
+    std::thread::scope(|scope| {
+        // Without a missing change it stops at 5 s, also under a node's maximum of 6 s.
+        for limit_ms in [30_000, 6_000] {
+            scope.spawn(move || {
+                let (got, took, _) = prepare(&[slow], limit_ms);
+                assert_eq!(error(&got), TOO_SLOW);
+                assert!(at(took, 5_000, 900), "{took:?}");
+            });
+        }
+        // With one it has 10 s, or the 6 s of the node, and what ran is told as saved.
+        for (limit_ms, ms) in [(30_000, 10_000), (6_000, 6_000)] {
+            scope.spawn(move || {
+                let (got, took, number) = prepare(&[slow, DUE], limit_ms);
+                assert!(got.ok && got.state.is_none(), "{got:?}");
+                assert_eq!(ran(&got), [DUE.0]);
+                assert_eq!(number, 1);
+                assert!(at(took, ms, 2_000), "{took:?}");
+            });
+        }
+        // A change that is too slow is not.
+        scope.spawn(move || {
+            let (got, took, number) = prepare(&[DUE, SLOW_CHANGE], 30_000);
+            assert_eq!(error(&got), TOO_SLOW);
+            assert_eq!((got.core, number), (None, 0));
+            assert!(at(took, 10_000, 2_000), "{took:?}");
+        });
+    });
+}
+
+/// A trial of 4 s gives its changes 2 s, and its questions the rest (full-apps FA-R69, FA-R70).
+#[test]
+fn a_long_step_ends_a_trial_at_half_its_time_in_a_change_and_at_its_end_in_a_question() {
+    let queries = format!("-- name: todos :one\n{SLOW};");
+    let slow = ("queries.sql", queries.as_str());
+    let trial = |own: &[(&str, &str)]| {
+        let (_dir, copy) = folder();
+        timed(own, |data| common::trial_ask(data, &copy), 4_000)
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let (got, took, number) = trial(&[DUE, SLOW_CHANGE]);
+            assert_eq!(error(&got), TOO_SLOW);
+            assert_eq!((got.core, number), (None, 0));
+            assert!(at(took, 2_000, 1_500), "{took:?}");
+        });
+        // The files that passed are told beside a question that is too slow.
+        for changes in [&[DUE][..], &[]] {
+            scope.spawn(move || {
+                let mut own = vec![slow];
+                own.extend_from_slice(changes);
+                let (got, took, number) = trial(&own);
+                assert_eq!(error(&got), TOO_SLOW);
+                let names: Vec<&str> = changes.iter().map(|change| change.0).collect();
+                assert_eq!(ran(&got), names, "{got:?}");
+                assert_eq!(number, 0);
+                assert!(at(took, 4_000, 1_500), "{took:?}");
+            });
+        }
+    });
+}
+
+#[test]
+fn a_commit_of_changes_is_waited_for_and_one_that_fails_after_the_time_saves_nothing() {
+    let queries = format!("-- name: todos :one\n{SLOW};");
+    let slow = ("queries.sql", queries.as_str());
+    for released in [true, false] {
+        let (_dir, folder) = folder();
+        db(&folder, TABLES);
+        let held = reader(&folder);
+        let mut child = program(&within(&[slow, DUE], common::prepare_ask(&folder), 0));
+        if released {
+            // The time was over after a quarter of a second, and the commit still waits.
+            std::thread::sleep(Duration::from_millis(600));
+            assert!(child.try_wait().unwrap().is_none());
+            held.execute_batch("rollback").unwrap();
+        }
+        let got = printed(child);
+        if released {
+            assert!(got.ok && got.state.is_none(), "{got:?}");
+            assert_eq!(ran(&got), [DUE.0]);
+            assert_eq!(number(&folder), 1);
+        } else {
+            assert!(["too_slow", "busy"].contains(&error(&got).0), "{got:?}");
+            held.execute_batch("rollback").unwrap();
+            assert_eq!(number(&folder), 0);
+        }
+    }
+}
+
+const PREPARES: usize = 200;
+
+/// As [`TIMED`], in a change: it writes 1.8 MB, so that its commit takes a while, and has one
+/// step that takes as long as `n` says.
+fn timed_change(n: u64) -> String {
+    format!(
+        "insert into bulk (id, b) values (1, randomblob(900000));
+         insert into bulk (id, b) values (2, randomblob(900000));
+         update todo set done = instr(printf('%.*c', {n}, 'a'), printf('%.*c', {n} / 2, 'a') || 'b');"
+    )
+}
+
+/// As the presses below: it says "saved" only of changes that the file holds, and `too_slow`
+/// only of a file that nothing was changed in.
+#[test]
+fn prepares_of_changes_that_end_around_the_commit_say_what_the_file_holds() {
+    let saved = AtomicUsize::new(0);
+    let cut = AtomicUsize::new(0);
+    let by_watchdog = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..WORKERS {
+            let (saved, cut, by_watchdog) = (&saved, &cut, &by_watchdog);
+            scope.spawn(move || {
+                let mut n = 100_000.0_f64;
+                let mut step = 1.3;
+                for i in 0..PREPARES / WORKERS {
+                    let (_dir, folder) = folder();
+                    db(
+                        &folder,
+                        &format!(
+                            "{TABLES}create table bulk (id integer primary key, b blob);
+                             insert into todo (title) values ('a');"
+                        ),
+                    );
+                    let change = timed_change(n as u64);
+                    let got = printed(program(&within(
+                        &[("changes/001-bulk.sql", &change)],
+                        common::prepare_ask(&folder),
+                        0,
+                    )));
+                    // This connection may write, so it first undoes a write that was cut off.
+                    let there = (
+                        number(&folder),
+                        rows(&folder, "select count(*) from bulk")[0][0]
+                            .as_i64()
+                            .unwrap(),
+                    );
+                    if got.ok {
+                        assert_eq!(there, (1, 2), "{i}: {got:?}");
+                        assert_eq!(ran(&got), ["changes/001-bulk.sql"]);
+                        saved.fetch_add(1, Ordering::Relaxed);
+                        by_watchdog.fetch_add(usize::from(got.state.is_none()), Ordering::Relaxed);
+                        n *= step;
+                    } else {
+                        assert_eq!(error(&got), TOO_SLOW, "{i}");
+                        assert_eq!(there, (0, 0), "{i}: {got:?}");
+                        cut.fetch_add(1, Ordering::Relaxed);
+                        step = 1.02;
+                        n /= step;
+                    }
+                    n = n.clamp(1_000.0, 900_000.0);
+                }
+            });
+        }
+    });
+    let (saved, cut) = (saved.into_inner(), cut.into_inner());
+    println!(
+        "{saved} changes saved, {} of them answered by the watchdog, and {cut} cut off",
+        by_watchdog.into_inner()
+    );
+    assert_eq!(saved + cut, PREPARES);
+    // Without both the test would prove nothing.
+    assert!(saved >= 20 && cut >= 20, "{saved} saved, {cut} cut off");
+}
+
 const PRESSES: usize = 400;
 const WORKERS: usize = 4;
 

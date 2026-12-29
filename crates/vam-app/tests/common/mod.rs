@@ -158,6 +158,14 @@ pub fn prepare_ask(folder: &Path) -> CoreAsk {
     }
 }
 
+/// A trial on the data of `folder`, which may copy into `copy`.
+pub fn trial_ask(folder: &Path, copy: &Path) -> CoreAsk {
+    CoreAsk::Trial {
+        data_folder: at(folder),
+        copy_folder: at(copy),
+    }
+}
+
 /// A press of `action` with `values`, which is a JSON object.
 pub fn press_ask(folder: &Path, action: &str, values: Value) -> CoreAsk {
     CoreAsk::Press {

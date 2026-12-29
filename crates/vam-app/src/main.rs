@@ -25,6 +25,12 @@ fn read_request() -> Option<CoreRequest> {
     if data_folder.is_some_and(|folder| !Path::new(folder).is_absolute()) {
         return None;
     }
+    // The machine fills in where a trial may copy to; without it the trial says there is no room.
+    if let CoreAsk::Trial { copy_folder, .. } = &request.ask {
+        if !copy_folder.is_empty() && !Path::new(copy_folder).is_absolute() {
+            return None;
+        }
+    }
     // VAM makes the data folder, not the core: without it nothing can be written.
     if let CoreAsk::Prepare { data_folder } | CoreAsk::Press { data_folder, .. } = &request.ask {
         if !Path::new(data_folder).is_dir() {
@@ -44,7 +50,7 @@ fn main() -> ExitCode {
     let limit = vam_app::time_limit(&request);
     let run = Arc::new(Run::new(limit));
     // Without the watchdog the time would not be kept, so nothing runs.
-    if end::watch(run.clone(), limit + end::WATCHDOG_EXTRA).is_err() {
+    if end::watch(run.clone()).is_err() {
         eprintln!("{}", end::COULD_NOT_FINISH);
         return ExitCode::from(2);
     }
