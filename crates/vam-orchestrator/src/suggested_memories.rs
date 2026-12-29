@@ -18,9 +18,10 @@
 //! A removal is also written to `memory_note_removals` (ids and digests, no words) before the call
 //! leaves, so that a vamd that died before the answer finishes it at its next start.
 //!
-//! A memory route removes through [`route_removal_starts`] (ME-R520), which drops the saved
-//! machines of the person's runs together with the notes. In a run they are dropped beside the
-//! [`Removal`] (`memory_tool`). The next start drops them for every unfinished record.
+//! A call in a run removes through [`removal_starts`], a memory route through
+//! [`route_removal_starts`] (ME-R520). Both drop the saved machines of the person's runs together
+//! with the notes, and before the record goes. The next start drops them for every unfinished
+//! record.
 //!
 //! Nothing here logs the message, a fact's words or the key, and `ledger_note.rs` never imports
 //! this module: the plan note holds no memory text.
@@ -702,10 +703,12 @@ pub(crate) fn removal_starts<'a>(
     person: &str,
     args: &Struct,
 ) -> Removal<'a> {
+    let names = crate::memory_tool::names_removal(args);
     // Only ids and digests are kept: a call that gives neither needs no record.
-    let names = crate::memory_tool::names_removal(args)
+    let kept = names
+        .as_ref()
         .filter(|names| !names.ids.is_empty() || names.share_text.is_some());
-    let record = names.as_ref().and_then(|names| {
+    let record = kept.and_then(|names| {
         let record = write_removal(store, person, &names.ids, &share_digests(names), false);
         if record.is_none() {
             tracing::warn!("a removal of a memory could not be recorded before its call");
@@ -758,7 +761,9 @@ impl Removal<'_> {
         if ids.is_empty() {
             self.forget_record();
         } else {
-            apply(self.store, &self.person, &ids, &[], self.record);
+            // SU-R11, ME-R113: the machines first, so that a stop in between is finished later.
+            let record = drop_machines(self.store, &self.person, self.record);
+            apply(self.store, &self.person, &ids, &[], record);
         }
         if let Some(names) = &self.names {
             if crate::memory_tool::says_shared(answer) {
@@ -802,7 +807,9 @@ impl Removal<'_> {
         self.settled = true;
         if let Some(names) = &self.names {
             let texts = share_digests(names);
-            apply(self.store, &self.person, &names.ids, &texts, self.record);
+            // ME-R108: the machines go now: the call that finishes it may never come.
+            let record = drop_machines(self.store, &self.person, self.record);
+            apply(self.store, &self.person, &names.ids, &texts, record);
         }
     }
 
