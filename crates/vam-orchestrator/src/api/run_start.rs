@@ -1098,6 +1098,8 @@ pub async fn start_run(
         armed: true,
     };
     let left_out = crate::hook_context::brokers_left_out(&state.store, &run_id, &session_id);
+    // Asked once, for the pins and for the search of memories (ME-R401).
+    let may_use_memory = !left_out.contains(&crate::memory_tool::MEMORY_BROKER);
     let hooked = crate::hsp_hooks::HspHookDispatcher::new(state.store.as_ref())
         .leaving_out(left_out)
         .dispatch_on_request(&run_id, &session_id, Some(spec.clone()))
@@ -1171,6 +1173,11 @@ pub async fn start_run(
         crate::timing::PhaseTimer::shared(run_id.clone(), session_id.clone(), workspace_id.clone());
     let inbound_parent = opts.traceparent.clone();
 
+    // ME-R408: the memories for the person's message are looked for beside the machine, after the
+    // pins (the service answers one call at a time). The start does not wait for them.
+    let search =
+        crate::suggested_memories::start(&state.store, &run_id, &session_id, may_use_memory);
+
     tokio::spawn(async move {
         run_lifecycle(
             manager,
@@ -1191,6 +1198,7 @@ pub async fn start_run(
             Some(phase_timer),
             inbound_parent,
             pool_claim,
+            search,
         )
         .await;
     });

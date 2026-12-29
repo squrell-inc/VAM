@@ -418,7 +418,7 @@ fn memory_read_is_off(spec: &vam_spec::v1::RunSpec) -> Result<bool, Orchestrator
 // ---- brief event and receipt -----------------------------------------------------------------
 
 /// A fact id as the memory broker writes it: `f_` and 26 upper-case Crockford base32 characters.
-fn is_fact_id(label: &str) -> bool {
+pub(crate) fn is_fact_id(label: &str) -> bool {
     label.strip_prefix("f_").is_some_and(|ulid| {
         ulid.len() == 26
             && ulid
