@@ -3,14 +3,22 @@
 //!
 //! The message and the facts are never logged.
 
+use std::collections::HashSet;
+
 use serde_json::{json, Value};
 
 use crate::embed::Embedding;
 use crate::error::ToolError;
 use crate::gate::{self, Caller, ScopeKind};
 use crate::rules::Rules;
+use crate::similar::content_words;
 use crate::store::{valid_tenant, Store, Suggestable};
 
+// First values: the free test (ME-R417) and the paid one set them.
+/// The cosine from which a fact fits by meaning.
+pub const MIN_COSINE: f32 = 0.45;
+/// How many different words a fact must share with the message to fit by words.
+pub const MIN_WORDS: usize = 2;
 /// Only this much of the message is compared and embedded, after the secret check.
 pub const MAX_QUERY_CHARS: usize = 1000;
 /// At most this many facts are answered.
@@ -79,7 +87,7 @@ pub fn suggest_with<G>(
     let text = parse(call.args)?;
     // The whole text is checked before anything is compared or embedded (ME-R405).
     gate::refuse_secret_in_words(text)?;
-    let _cut: String = text.chars().take(MAX_QUERY_CHARS).collect();
+    let cut: String = text.chars().take(MAX_QUERY_CHARS).collect();
     // The ids come from the stamp alone.
     let personal = gate::scope_for(caller, ScopeKind::Personal)?;
     let about_you = if rules.about_you_on() {
@@ -91,14 +99,52 @@ pub fn suggest_with<G>(
         let _held = hold()?;
         store.facts_to_suggest(&caller.tenant, &personal, about_you.as_ref(), None)?
     };
-    Ok(answer(pick(rows)))
+    Ok(answer(pick(&cut, None, rows)))
 }
 
-/// The facts to show, newest first.
-fn pick(mut rows: Vec<Suggestable>) -> Vec<Suggestable> {
-    rows.reverse();
-    rows.truncate(MAX_FACTS);
-    rows
+/// The words of a text that count: no common words, and a word of four letters or more without a
+/// final `s`.
+fn words(text: &str) -> HashSet<String> {
+    content_words(text)
+        .into_iter()
+        .map(|w| match w.strip_suffix('s') {
+            Some(stem) if w.chars().count() >= 4 => stem.to_string(),
+            _ => w,
+        })
+        .collect()
+}
+
+/// How many different words the two texts share.
+pub fn word_score(text: &str, fact: &str) -> usize {
+    words(text).intersection(&words(fact)).count()
+}
+
+/// The facts that fit `text`, closest first, at most [`MAX_FACTS`]. A fact with a vector is judged
+/// by meaning when the message has one (`vector`), any other by words. The two have no common
+/// scale, so what was found by meaning comes first.
+fn pick(text: &str, vector: Option<&[f32]>, rows: Vec<Suggestable>) -> Vec<Suggestable> {
+    let said = words(text);
+    let mut fit: Vec<(bool, f32, Suggestable)> = rows
+        .into_iter()
+        .filter_map(|row| match (vector, row.vector.as_deref()) {
+            (Some(a), Some(b)) => {
+                // Both have length 1 (MEB-R7).
+                let cosine: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+                (cosine >= MIN_COSINE).then_some((true, cosine, row))
+            }
+            _ => {
+                let shared = said.intersection(&words(&row.text)).count();
+                (shared >= MIN_WORDS).then_some((false, shared as f32, row))
+            }
+        })
+        .collect();
+    fit.sort_by(|a, b| {
+        (b.0.cmp(&a.0))
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| b.2.id.cmp(&a.2.id))
+    });
+    fit.truncate(MAX_FACTS);
+    fit.into_iter().map(|(_, _, row)| row).collect()
 }
 
 fn answer(facts: Vec<Suggestable>) -> Value {
@@ -361,9 +407,92 @@ mod tests {
         assert!(e.message.starts_with("memory_refused:"), "{e:?}");
     }
 
+    fn row(id: &str, text: &str, vector: Option<Vec<f32>>) -> Suggestable {
+        Suggestable {
+            id: id.into(),
+            scope: "personal".into(),
+            text: text.into(),
+            date: "2026-01-01".into(),
+            vector,
+        }
+    }
+
+    fn picked(text: &str, vector: Option<&[f32]>, rows: Vec<Suggestable>) -> Vec<String> {
+        pick(text, vector, rows).into_iter().map(|r| r.id).collect()
+    }
+
+    /// A unit vector with this cosine to `[1, 0]`.
+    fn at(cosine: f32) -> Option<Vec<f32>> {
+        Some(vec![cosine, (1.0 - cosine * cosine).sqrt()])
+    }
+
+    #[test]
+    fn the_meaning_bar() {
+        let text = "client update numbers";
+        let rows = vec![
+            row("f_in", "red car", at(0.45)),
+            row("f_out", text, at(0.449)),
+        ];
+        // The one below the bar is not judged by its words instead.
+        assert_eq!(picked(text, Some(&[1.0, 0.0]), rows), ["f_in"]);
+    }
+
+    #[test]
+    fn the_word_bar() {
+        assert_eq!(word_score("client lunch", "the client meeting"), 1);
+        assert_eq!(word_score("client meeting", "the client meeting"), 2);
+        assert_eq!(
+            word_score("what is the and of my", "what is the and of my"),
+            1
+        );
+        assert_eq!(word_score("I like to use this", "I like to use this"), 0);
+        assert_eq!(word_score("updates client", "update clients"), 2);
+        assert_eq!(word_score("update updates", "updates update"), 1);
+        // A short word keeps its `s`.
+        assert_eq!(word_score("gas", "ga"), 0);
+        let rows = vec![
+            row("f_one", "client lunch", None),
+            row("f_two", "client meeting", None),
+        ];
+        assert_eq!(picked("client meeting", None, rows), ["f_two"]);
+    }
+
+    #[test]
+    fn a_fact_without_a_vector_is_judged_by_words() {
+        let text = "client update numbers";
+        let rows = vec![
+            row("f_1", text, None),
+            row("f_2", "red car", at(0.5)),
+            row("f_3", "red car", None),
+        ];
+        // Found by meaning comes first, whatever the word count.
+        assert_eq!(picked(text, Some(&[1.0, 0.0]), rows), ["f_2", "f_1"]);
+    }
+
+    #[test]
+    fn at_most_three_closest_first() {
+        let text = "client update numbers friday";
+        let rows = vec![
+            row("f_1", "client update", None),
+            row("f_2", "client update numbers", None),
+            row("f_3", "client update numbers friday", None),
+            row("f_4", "client friday", None),
+        ];
+        assert_eq!(picked(text, None, rows), ["f_3", "f_2", "f_4"]);
+        let rows = vec![
+            row("f_1", "a", at(0.6)),
+            row("f_2", "b", at(0.9)),
+            row("f_3", "c", at(0.7)),
+            row("f_4", "d", at(0.8)),
+        ];
+        assert_eq!(picked(text, Some(&[1.0, 0.0]), rows), ["f_2", "f_4", "f_3"]);
+    }
+
     #[test]
     fn no_fit_is_an_empty_list() {
-        let out = env()
+        let env = env();
+        env.save(&me(), "personal", "Client lunches are vegetarian");
+        let out = env
             .call(&me(), json!({"text": "Write the update for the client"}))
             .unwrap();
         assert_eq!(out, json!({"facts": []}));

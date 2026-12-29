@@ -58,7 +58,7 @@ pub fn closest(text: &str, vector: Option<&[f32]>, candidates: Vec<Candidate>) -
     close.into_iter().map(|(_, _, c)| c).collect()
 }
 
-fn content_words(text: &str) -> HashSet<String> {
+pub(crate) fn content_words(text: &str) -> HashSet<String> {
     // An apostrophe is part of its word, so `don't` is one word and `Arun's` is `arun`.
     text.to_lowercase()
         .replace('\u{2019}', "'")
