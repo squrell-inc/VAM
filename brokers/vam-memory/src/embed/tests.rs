@@ -23,8 +23,8 @@ fn mock_is_deterministic_and_offline() {
         "automobile colour",
         "My cat sleeps",
     ]);
-    let a = m.embed(Some("any"), &t).unwrap();
-    let b = m.embed(Some("other key"), &t).unwrap();
+    let a = m.embed(Some("any"), &t, TIMEOUT).unwrap();
+    let b = m.embed(Some("other key"), &t, TIMEOUT).unwrap();
     assert_eq!(a.vectors, b.vectors, "the key's value is ignored");
     assert_eq!(a.tokens, 7 + 2 + 3, "tokens are words");
     // Same concept, different words: close. Unrelated: far.
@@ -35,12 +35,15 @@ fn mock_is_deterministic_and_offline() {
     assert!(cosine(&v[0], &v[1]) >= 0.30, "{}", cosine(&v[0], &v[1]));
     assert!(cosine(&v[0], &v[2]) < 0.30, "{}", cosine(&v[0], &v[2]));
     // It needs a key present, and sends nothing without one.
-    let err = m.embed(None, &t).unwrap_err();
+    let err = m.embed(None, &t, TIMEOUT).unwrap_err();
     assert_eq!((err.reason, err.sent), (Reason::NoKey, false));
-    let err = m.embed(Some(""), &t).unwrap_err();
+    let err = m.embed(Some(""), &t, TIMEOUT).unwrap_err();
     assert_eq!(err.reason, Reason::NoKey);
     // No content word still gives a finite non-zero vector.
-    let v = m.embed(Some("k"), &texts(&["!!!"])).unwrap().vectors;
+    let v = m
+        .embed(Some("k"), &texts(&["!!!"]), TIMEOUT)
+        .unwrap()
+        .vectors;
     assert!(v[0].iter().any(|x| *x != 0.0));
     // The mock provider makes no network embedder.
     assert!(cfg.provider.url.is_none());
@@ -145,7 +148,9 @@ fn provider_errors_are_redacted() {
     // A provider that echoes the key in a 401 body: the body is never read into an error.
     let (url, seen) = stub(401, Some(format!(r#"{{"error":"bad key {KEY}"}}"#)));
     let embedder = OpenAiEmbedder::new(&url, "m", TIMEOUT).unwrap();
-    let fail = embedder.embed(Some(KEY), &texts(&["x"])).unwrap_err();
+    let fail = embedder
+        .embed(Some(KEY), &texts(&["x"]), TIMEOUT)
+        .unwrap_err();
     seen.join().unwrap();
     assert!(fail.sent);
     assert!(!fail.to_string().contains(KEY), "{fail}");
@@ -157,7 +162,9 @@ fn provider_errors_are_redacted() {
     assert!(redact(Some(KEY), &"z".repeat(1000)).chars().count() <= 200);
     // A connection error (nothing listens) names no key either.
     let embedder = OpenAiEmbedder::new("http://127.0.0.1:1/v1/embeddings", "m", TIMEOUT).unwrap();
-    let fail = embedder.embed(Some(KEY), &texts(&["x"])).unwrap_err();
+    let fail = embedder
+        .embed(Some(KEY), &texts(&["x"]), TIMEOUT)
+        .unwrap_err();
     assert!(!fail.to_string().contains(KEY));
     assert_eq!(fail.reason, Reason::Failed);
 }
@@ -340,4 +347,17 @@ fn backfill_stays_in_the_callers_scope_key() {
         .pending("acme", &theirs.key(), &cfg.record_id, cfg.dims, 10)
         .unwrap();
     assert_eq!(still.len(), 3);
+}
+
+#[test]
+fn a_call_can_shorten_the_timeout() {
+    let (url, seen) = stub(200, None);
+    let embedder = OpenAiEmbedder::new(&url, "m", TIMEOUT).unwrap();
+    let started = std::time::Instant::now();
+    let fail = embedder
+        .embed(Some(KEY), &texts(&["x"]), Duration::from_millis(100))
+        .unwrap_err();
+    assert_eq!(fail.reason, Reason::Timeout);
+    assert!(started.elapsed() < Duration::from_secs(1));
+    seen.join().unwrap();
 }

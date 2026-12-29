@@ -28,6 +28,8 @@ pub(crate) struct Fake {
     pub mode: Mutex<Mode>,
     /// Every request's texts, in order.
     pub requests: Mutex<Vec<Vec<String>>>,
+    /// Every request's time limit, in order.
+    pub limits: Mutex<Vec<Duration>>,
     /// The tokens each answer reports.
     pub tokens: Mutex<Option<u64>>,
 }
@@ -38,6 +40,7 @@ impl Fake {
             mock: MockEmbedder::new(dims),
             mode: Mutex::new(Mode::Ok),
             requests: Mutex::new(Vec::new()),
+            limits: Mutex::new(Vec::new()),
             tokens: Mutex::new(None),
         }
     }
@@ -52,8 +55,14 @@ impl Fake {
 }
 
 impl Embedder for Fake {
-    fn embed(&self, key: Option<&str>, texts: &[String]) -> Result<Embedded, EmbedFail> {
+    fn embed(
+        &self,
+        key: Option<&str>,
+        texts: &[String],
+        limit: Duration,
+    ) -> Result<Embedded, EmbedFail> {
         self.requests.lock().unwrap().push(texts.to_vec());
+        self.limits.lock().unwrap().push(limit);
         let mode = *self.mode.lock().unwrap();
         match mode {
             Mode::Fail => Err(EmbedFail::new(
@@ -70,7 +79,7 @@ impl Embedder for Fake {
                 &format!("401 for Bearer {}", key.unwrap_or("")),
             )),
             Mode::Ok | Mode::WrongCount | Mode::WrongDims => {
-                let mut done = self.mock.embed(key, texts)?;
+                let mut done = self.mock.embed(key, texts, limit)?;
                 if let Some(t) = *self.tokens.lock().unwrap() {
                     done.tokens = t;
                 }

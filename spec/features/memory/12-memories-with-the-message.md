@@ -100,7 +100,7 @@ characters or more right after `:` or `=`, or a word of six or more with a digit
 is wrong` and `where is the password policy` are not. After the check `suggest` uses the first 1,000 characters only.
 (Amends MEI-R10.)
 Proves: Unit: vam-memory::gate::{a_password_in_plain_words_is_a_secret, talk_about_passwords_is_not}, vam-memory::suggest::{a_secret_is_neither_compared_nor_embedded, a_secret_behind_the_cut_still_refuses, a_long_text_is_cut}, vam-memory::ingest::a_password_in_plain_words_is_refused
-Status: pending
+Status: met
 
 **ME-R406** WHEN a fact is compared with the text THE SYSTEM SHALL judge it by meaning if both have a vector of the
 configured model: cosine 0.45 or more. Otherwise, also when the model fails, it SHALL judge it by words: two different words
@@ -323,3 +323,4 @@ time.
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-29 | ME-R405 | A | - | - | Spellings of `api key` (`api_key`, `api-key`, `apikey`) and quotes or `*` around the word count too. |
