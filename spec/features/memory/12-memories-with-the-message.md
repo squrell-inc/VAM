@@ -324,3 +324,4 @@ time.
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-29 | ME-R405 | A | - | - | Spellings of `api key` (`api_key`, `api-key`, `apikey`) and quotes or `*` around the word count too. |
+| 2026-12-29 | ME-R402 | A | - | - | Several messages that became one run: a later one with an app line or a file leaves nothing, because the parts are not kept. |

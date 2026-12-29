@@ -6,6 +6,9 @@
 //! put it in), VAM's lines for tagged people at the end, then what the app puts in front of a
 //! typed message: its app line and its attached files. All are cut only at the very start or
 //! end, so what a person typed further down stays theirs.
+//!
+//! A run made of several missed steers is one text of several messages, and the parts are not
+//! kept. When a line of what is left looks like the app's or a file's, nothing of it is theirs.
 
 use rusqlite::{params, OptionalExtension};
 
@@ -34,7 +37,38 @@ pub fn own_words<'a>(
     // Read first: `unframed` holds the connection's lock, which can't be taken twice.
     let ids = store.run_mentions(run_id).ok()?;
     let text = unframed(store, run_id, &spec, text)?;
-    Some(without_app_front(without_tag_lines(text, &ids)))
+    let text = without_app_front(without_tag_lines(text, &ids));
+    if several_messages(store, run_id)? && text.lines().any(app_or_file_line) {
+        return None;
+    }
+    Some(text)
+}
+
+/// Whether the run was made of more than one steered message (`inbox::merged_task`).
+fn several_messages(store: &SqliteWorkflowStore, run_id: &str) -> Option<bool> {
+    let connection = store.connection.lock().ok()?;
+    connection
+        .query_row(
+            "SELECT COUNT(*) > 1 FROM run_inbox WHERE started_run_id = ?1 AND mode = 'STEER'",
+            params![run_id],
+            |row| row.get(0),
+        )
+        .ok()
+}
+
+/// Whether the line is made as the app line, a file's tag line or the opening line of a
+/// file's content.
+fn app_or_file_line(line: &str) -> bool {
+    let line = first_line(line).0;
+    is_app_line(line) || between(line, "[Attachment: ", "]").is_some() || is_content_start(line)
+}
+
+fn is_app_line(line: &str) -> bool {
+    between(line, "[App: ", "]").is_some_and(|inside| !inside.contains(['[', ']']))
+}
+
+fn is_content_start(line: &str) -> bool {
+    between(line, "--- Attachment (", ") Content ---").is_some()
 }
 
 /// The text without the request frame VAM put in front of it.
@@ -105,7 +139,7 @@ pub(crate) fn without_app_front(text: &str) -> &str {
         return text;
     }
     rest = without_empty_lines(rest);
-    if between(first_line(rest).0, "--- Attachment (", ") Content ---").is_none() {
+    if !is_content_start(first_line(rest).0) {
         return rest;
     }
     // The last end line of any of the files: a file's content may hold one of its own.
@@ -124,9 +158,8 @@ pub(crate) fn without_app_front(text: &str) -> &str {
 /// Without `[App: ...]` and the empty line under it.
 fn without_app_line(text: &str) -> &str {
     let (line, rest) = first_line(text);
-    let app = between(line, "[App: ", "]").is_some_and(|inside| !inside.contains(['[', ']']));
     let (next, after) = first_line(rest);
-    if app && next.is_empty() {
+    if is_app_line(line) && next.is_empty() {
         after
     } else {
         text
@@ -216,6 +249,21 @@ mod tests {
         own_words(store, "run-1", Text::Stored, text)
             .unwrap()
             .to_string()
+    }
+
+    /// `count` steered messages that became run-1, as `merge_steers_into_queued` leaves them.
+    fn steers_became_the_run(store: &SqliteWorkflowStore, count: i64) {
+        let connection = store.connection.lock().unwrap();
+        for seq in 1..=count {
+            connection
+                .execute(
+                    "INSERT INTO run_inbox (run_id, seq, mode, idempotency_key, owner_user_id, \
+                     text, state, created_at, started_run_id) \
+                     VALUES ('run-0', ?1, 'STEER', ?1, 'u1', '', 'started', 0, 'run-1')",
+                    params![seq],
+                )
+                .unwrap();
+        }
     }
 
     const TAG: &str = "[vam: mentioned Maya (@maya), user id u2]";
@@ -329,5 +377,52 @@ mod tests {
             typed(&store, "[Attachment: a]\n\nwords\n\n[Attachment: b]"),
             "words\n\n[Attachment: b]"
         );
+    }
+
+    #[test]
+    fn merged_messages_with_a_file_further_down_leave_nothing() {
+        let store = store_with_run(&["u2"]);
+        steers_became_the_run(&store, 2);
+        for later in [
+            "[App: x]",
+            "[App: x]\n\nhello",
+            "[Attachment: a]",
+            "[Attachment: a]\n\n--- Attachment (a) Content ---\nsecret\n--- End of a ---",
+            "--- Attachment (a) Content ---\r\nsecret",
+        ] {
+            for text in [
+                format!("hi\n\n{later}"),
+                format!("{}\n\n{later}\n\n{TAG}", APP_MESSAGES[0].0),
+            ] {
+                assert_eq!(own_words(&store, "run-1", Text::Stored, &text), None);
+            }
+        }
+        // Rows that can't be read.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute("DROP TABLE run_inbox", [])
+            .unwrap();
+        assert_eq!(own_words(&store, "run-1", Text::Stored, "hi"), None);
+    }
+
+    #[test]
+    fn merged_messages_without_files_are_kept() {
+        let store = store_with_run(&["u2"]);
+        steers_became_the_run(&store, 2);
+        let text = "add the totals\n\nand [Attachment: a] too";
+        assert_eq!(typed(&store, text), text);
+        assert_eq!(typed(&store, &format!("{text}\n\n{TAG}")), text);
+        let first = format!("{}\n\nthen send it", APP_MESSAGES[0].0);
+        assert_eq!(typed(&store, &first), "sum this up\n\nthen send it");
+    }
+
+    #[test]
+    fn one_steer_that_became_a_run_is_cut_as_usual() {
+        let store = store_with_run(&[]);
+        steers_became_the_run(&store, 1);
+        let text = format!("{}\n\n[App: x]", APP_MESSAGES[0].0);
+        assert_eq!(typed(&store, &text), "sum this up\n\n[App: x]");
     }
 }
