@@ -791,7 +791,7 @@ Setup: a node with this version, vamd and the memory service together (`vam upgr
 ### Phase ME4: Memories with your message
 
 **Spec (the authority):** `spec/features/memory/12-memories-with-the-message.md`, ME-R400 to ME-R417, 18 requirements.
-**Breakdown:** 2026-12-28, read against `7baf80f1`. Nothing was run. **Status:** breakdown, awaits the owner's approval.
+**Breakdown:** 2026-12-28, read against `7baf80f1`. Nothing was run. **Status:** approved by the owner 2026-12-29, all default answers.
 Paths: `mem/` is `brokers/vam-memory/src/`, `orch/` is `crates/vam-orchestrator/src/`, `inf/` is `crates/vam-inference/src/`.
 
 **The order is the service, then the parts in vamd that nothing calls yet, then the search with its switch.** A run can only turn the switch
