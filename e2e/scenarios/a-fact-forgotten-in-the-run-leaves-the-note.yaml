@@ -30,7 +30,7 @@ mock:
     reply: { toolCall: { name: remember, args: { forget: "{{last:f_}}" } } }
   - when: { step: x, afterTool: remember, anyContains: "personal): Client updates" }
     reply: { text: "still there" }
-  - when: { step: x, afterTool: remember }
+  - when: { step: x, toolName: remember }
     reply: { text: "gone after forget" }
   - when: { step: x }
     reply: { text: "no note" }
