@@ -201,9 +201,10 @@ async fn registers_over_uds_answers_rpcs_and_exits_on_shutdown() {
         let r = RunAppHandlerResponse::decode(&*resp.payload).unwrap();
         assert_eq!(r.exit_code, 0);
         assert!(r.snapshot_written, "{}", r.snapshot_error);
+        let written = std::fs::read(app.join("snapshot.json")).unwrap();
         assert_eq!(
-            std::fs::read_to_string(app.join("snapshot.json")).unwrap(),
-            r#"{"n":1}"#
+            serde_json::from_slice::<serde_json::Value>(&written).unwrap(),
+            serde_json::json!({"n": 1})
         );
     }
 

@@ -501,6 +501,7 @@ impl Test<'_> {
             timeout: prost_types::Duration::try_from(wall).ok(),
             max_output_bytes: 0,
             snapshot_path: self.manifest.snapshot.clone().unwrap_or_default(),
+            only_look: false,
         };
         let started = |group: u32| self.lease.running(group);
         let setup = HandlerSetup {

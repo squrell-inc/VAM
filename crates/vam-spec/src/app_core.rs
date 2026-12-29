@@ -40,6 +40,12 @@ pub const MAX_DATABASE_BYTES: u64 = 255 * 1024 * 1024;
 /// How long to wait for another writer (FA-R16).
 pub const BUSY_WAIT: Duration = Duration::from_secs(1);
 
+/// What the core says is wrong with a question that was not done in time, and with the one that
+/// gives the most of an answer that is too large. vamd tells by these words why a saved press has
+/// no data (FA-R44).
+pub const LATE: &str = "the time was over before this question was done";
+pub const TOO_MUCH: &str = "the answer is more than 256 KB, and this question gives the most of it";
+
 /// The codes of `error.code`.
 pub mod code {
     pub const NEEDS_PREPARE: &str = "needs_prepare";
