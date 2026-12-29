@@ -1036,6 +1036,28 @@ async fn a_change_names_something_to_change() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_address_in_a_text_or_a_search_is_only_text() {
+    // The service of `node` names no egress domain.
+    let (_store, app, seen, _dir) = node();
+    let text = "Reports go to https://reports.example.com/weekly, not http://10.0.0.7/in";
+    let body = json!({ "text": text }).to_string();
+    let answer = send(&app, MINE, "PATCH", &one(ID_A), Some("k"), &body).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.body["id"], ID_B);
+    assert_eq!(answer.body["text"], "Reports go to the blue desk");
+
+    let uri = format!("{LIST}?q=http%3A%2F%2F10.0.0.7%2Fin");
+    let answer = send(&app, MINE, "GET", &uri, None, "").await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(answer.body["available"], true);
+    assert_eq!(answer.body["memories"][0]["id"], ID_A);
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(args(&seen[0])["text"], text);
+    assert_eq!(args(&seen[1])["q"], "http://10.0.0.7/in");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn every_missing_id_answers_the_same() {
     let store = new_store();
     let (seen, _dir) = serve(&store, |_| said("memory_not_found: no such fact"));
