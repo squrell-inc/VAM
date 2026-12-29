@@ -14,7 +14,7 @@ use vam_spec::app_core::{
 use vam_spec::app_files::{App, Question};
 use vam_spec::app_output::clip_chars;
 
-use crate::fault::{self, At};
+use crate::fault::{self, At, Batch};
 use crate::rule::{self, List, Where};
 use crate::{answers, open, Run};
 
@@ -77,10 +77,10 @@ pub fn column_fault(question: &Question, bad: BadColumns) -> Failed {
 }
 
 /// The fault of a question that SQLite or the list stopped.
-pub fn question_fault(
+pub fn question_fault<'a>(
     conn: &mut Connection,
-    app: &App,
-    question: &Question,
+    app: &'a App,
+    question: &'a Question,
     stopped: rule::Stopped,
 ) -> Failed {
     let (name, line) = (&question.name, question.sql.line);
@@ -97,8 +97,9 @@ pub fn question_fault(
         sql: &question.sql,
         under: Where::Question,
     };
+    let spot = fault::locate(conn, &mut Batch::new(app), &at, &stopped);
     Failed {
-        fault: fault::of(conn, app, at, &stopped),
+        fault: fault::explain(conn, at, spot, &stopped),
         error: Some(stopped.error),
     }
 }
