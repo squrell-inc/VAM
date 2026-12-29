@@ -1,0 +1,39 @@
+id: a-message-on-its-way-is-not-kept-after-its-list-is-deleted
+title: A message still on its way is not kept after its list is deleted
+description: >
+  A run waits on a card, so its message is not kept yet. The person deletes the agent's list and then allows the card. When the run ends its message is refused and the list of messages is empty.
+tags: [chat, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - memory-broker
+  - agent-that-remembers-with-shell-and-guarded-edit
+when:
+  - chat: { text: "e2e-step:w Write the Pelicanmarker notes to notes.md, then edit them", agent: agent-that-remembers-with-shell-and-guarded-edit, as: member }
+  - expect: { approval: pending, tool: edit_file }
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories?kind=message", status: 200, fields: { memories: [] } }
+  - identity-request: { as: member, credential: key, method: delete, path: "/v1/me/memories?agentUrn={{urn:agent-that-remembers-with-shell-and-guarded-edit}}", status: 200 }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+then:
+  - expect: { event: memory.ingested, fields: { broker_id: vam.memory, outcome: refused } }
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories?kind=message", status: 200, fields: { memories: [] } }
+  - broker-files-lack: { broker: vam.memory, text: Pelicanmarker }
+guards:
+  - vam:brokers/vam-memory/src/broker.rs
+  - vam:brokers/vam-memory/src/store.rs
+  - vam:brokers/vam-memory/src/ingest.rs
+  - vam:crates/vam-orchestrator/src/memory_ingest.rs
+  - vam:brokers/vam-memory/src/list.rs
+  - vam:brokers/vam-memory/src/erase.rs
+mock:
+  - when: { step: w, notAfterTool: write_file }
+    reply: { toolCall: { name: write_file, args: { path: notes.md, content: "draft" } } }
+  - when: { step: w, notAfterTool: edit_file }
+    reply: { toolCall: { name: edit_file, args: { path: notes.md, old_string: draft, new_string: final } } }
+  - when: { step: w }
+    reply: { text: Done. }
+status: pending
+expectFail: { step: when.2, class: product }
+# Proves: ME-R516

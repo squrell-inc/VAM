@@ -1,0 +1,21 @@
+id: without-a-memory-service-the-list-says-so
+title: A node without a memory service says so on the list
+description: >
+  On a node without the memory service the list answers that it is not available and is empty, and a delete answers 503.
+tags: [chat]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - login: { as: member }
+then:
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories", status: 200, fields: { available: false, memories: [], nextPageToken: "" } }
+  - identity-request: { as: member, credential: key, method: delete, path: "/v1/me/memories?agentUrn=urn%3Avam%3Aagent%3Alocal.vam.dev%2Fe2e%2Fnobody", status: 503, fields: { code: memory_unavailable, retryable: false } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+mock: []
+status: pending
+expectFail: { step: then.0, class: product }
+# Proves: ME-R501

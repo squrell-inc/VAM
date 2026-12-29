@@ -118,7 +118,7 @@ Status: pending
 doesn't keep it alive. A fact past its 90 days is left out, as in ME-R404. WHILE `max_facts.about_you` is 0 the list still shows
 the About you facts, because they are still kept. (Amends ME-R301: "left out of every search" doesn't mean this list.)
 Proves: Unit: vam-memory::list::{reading_writes_nothing, an_expired_fact_is_left_out, about_you_off_is_still_listed}
-Status: pending
+Status: met
 
 ### Changing a fact
 

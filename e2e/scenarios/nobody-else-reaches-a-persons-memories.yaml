@@ -1,0 +1,70 @@
+id: nobody-else-reaches-a-persons-memories
+title: Nobody else reaches a person's memories
+description: >
+  One member has a fact, an About you fact and their kept messages. Another member and an org admin get empty lists, 404 for the id and nothing deleted, and an App key gets 403 on all four routes. The member still sees both facts and messages.
+tags: [chat, permissions, members]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - { piece: org-member-email, as: other }
+  - { piece: org-administrator, as: admin2 }
+  - org-publisher
+  - memory-broker
+  - agent-that-remembers
+  - shared-app-that-remembers
+when:
+  - chat: { text: "e2e-step:g Please share when the standup is", agent: agent-that-remembers, as: member }
+  - expect: { approval: pending, tool: remember, fields: { approvalMessage: { contains: "The standup is on Curlewday" } } }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - expect: { event: memory.ingested, fields: { broker_id: vam.memory, outcome: ingested } }
+  - chat: { text: "e2e-step:save Please remember where reports go", agent: agent-that-remembers, as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - expect: { event: memory.ingested, fields: { broker_id: vam.memory, outcome: ingested } }
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories", status: 200, fields: { memories.0.text: "Reports go to the Kestrelmarker" }, remember: { field: memories.0.id, as: fact } }
+then:
+  - identity-request: { as: other, credential: key, path: "/v1/me/memories", status: 200, fields: { memories: [] } }
+  - identity-request: { as: other, credential: key, path: "/v1/me/memories?agentUrn={{urn:agent-that-remembers}}", status: 200, fields: { memories: [] } }
+  - identity-request: { as: other, credential: key, path: "/v1/me/memories?scope=about_you", status: 200, fields: { memories: [] } }
+  - identity-request: { as: other, credential: key, path: "/v1/me/memories?kind=message", status: 200, fields: { memories: [] } }
+  - identity-request: { as: other, credential: key, method: patch, path: "/v1/me/memories/{{fact}}", status: 404, body: { pinned: true }, fields: { code: memory_not_found } }
+  - identity-request: { as: other, credential: key, method: delete, path: "/v1/me/memories/{{fact}}", status: 404, fields: { code: memory_not_found } }
+  - identity-request: { as: other, credential: key, method: delete, path: "/v1/me/memories?agentUrn={{urn:agent-that-remembers}}", status: 200, fields: { deleted: 0 } }
+  - identity-request: { as: other, credential: key, method: delete, path: "/v1/me/memories?scope=about_you", status: 200, fields: { deleted: 0 } }
+  - identity-request: { as: admin2, credential: key, path: "/v1/me/memories", status: 200, fields: { memories: [] } }
+  - identity-request: { as: admin2, credential: key, path: "/v1/me/memories?agentUrn={{urn:agent-that-remembers}}", status: 200, fields: { memories: [] } }
+  - identity-request: { as: admin2, credential: key, path: "/v1/me/memories?scope=about_you", status: 200, fields: { memories: [] } }
+  - identity-request: { as: admin2, credential: key, path: "/v1/me/memories?kind=message", status: 200, fields: { memories: [] } }
+  - identity-request: { as: admin2, credential: key, method: patch, path: "/v1/me/memories/{{fact}}", status: 404, body: { pinned: true }, fields: { code: memory_not_found } }
+  - identity-request: { as: admin2, credential: key, method: delete, path: "/v1/me/memories/{{fact}}", status: 404, fields: { code: memory_not_found } }
+  - identity-request: { as: admin2, credential: key, method: delete, path: "/v1/me/memories?agentUrn={{urn:agent-that-remembers}}", status: 200, fields: { deleted: 0 } }
+  - identity-request: { as: admin2, credential: key, method: delete, path: "/v1/me/memories?scope=about_you", status: 200, fields: { deleted: 0 } }
+  - identity-request: { as: shared-app-that-remembers, credential: app-key, path: "/v1/me/memories", status: 403, contains: "an App key reaches only its own App" }
+  - identity-request: { as: shared-app-that-remembers, credential: app-key, method: patch, path: "/v1/me/memories/{{fact}}", status: 403, body: { pinned: true }, contains: "an App key reaches only its own App" }
+  - identity-request: { as: shared-app-that-remembers, credential: app-key, method: delete, path: "/v1/me/memories/{{fact}}", status: 403, contains: "an App key reaches only its own App" }
+  - identity-request: { as: shared-app-that-remembers, credential: app-key, method: delete, path: "/v1/me/memories?agentUrn={{urn:agent-that-remembers}}", status: 403, contains: "an App key reaches only its own App" }
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories", status: 200, fields: { memories.0.id: "{{fact}}", memories.0.text: "Reports go to the Kestrelmarker", memories.0.pinned: false, "memories.text=The standup is on Curlewday.scope": about_you, memories.2: { absent: true } } }
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories?kind=message", status: 200, fields: { memories.0.kind: message, memories.1.kind: message, memories.2: { absent: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:brokers/vam-memory/src/gate.rs
+  - vam:brokers/vam-memory/src/broker.rs
+  - vam:brokers/vam-memory/src/store.rs
+  - vam:brokers/vam-memory/src/list.rs
+  - vam:brokers/vam-memory/src/erase.rs
+mock:
+  - when: { step: g, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "The standup is on Curlewday", category: preference, scope: about_you } } }
+  - when: { step: g }
+    reply: { text: Done. }
+  - when: { step: save, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "Reports go to the Kestrelmarker", category: preference, scope: personal } } }
+  - when: { step: save }
+    reply: { text: Done. }
+status: pending
+expectFail: { step: when.10, class: product }
+# Proves: ME-R500, ME-R519
