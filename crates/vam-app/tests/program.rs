@@ -1,8 +1,10 @@
 //! The program itself (full-apps FA-R6): one request on its input, one answer on its output.
 
 use std::io::Write;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -11,8 +13,11 @@ use tempfile::TempDir;
 const REFUSAL: &str = "vam-app reads one request from its input\n";
 const LIMIT: usize = 2 * 1024 * 1024;
 
-fn run(input: &[u8]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vam-app"))
+const PROGRAM: &str = env!("CARGO_BIN_EXE_vam-app");
+
+/// The program, started with no environment and given `input`.
+fn start(mut program: Command, input: &[u8]) -> Child {
+    let mut child = program
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -21,14 +26,25 @@ fn run(input: &[u8]) -> Output {
         .unwrap();
     // It may stop reading before all of a long input is written.
     let _ = child.stdin.take().unwrap().write_all(input);
-    child.wait_with_output().unwrap()
+    child
 }
 
-fn answer(request: &Value) -> Value {
-    let out = run(request.to_string().as_bytes());
+fn run(input: &[u8]) -> Output {
+    start(Command::new(PROGRAM), input)
+        .wait_with_output()
+        .unwrap()
+}
+
+/// The answer of a program that has read its request.
+fn answered(child: Child) -> Value {
+    let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{out:?}");
     assert!(out.stderr.is_empty(), "{out:?}");
     serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn answer(request: &Value) -> Value {
+    answered(start(Command::new(PROGRAM), request.to_string().as_bytes()))
 }
 
 /// A data folder with an `app.db` made by `sql`.
@@ -102,7 +118,7 @@ fn a_look_changes_nothing_even_when_the_question_asks_to() {
     let before = files(&folder);
     let got = answer(&look(
         &folder,
-        "-- name: gone :many\ndelete from todo returning id",
+        "-- name: gone :many\nwith w as (select 1) delete from todo returning id",
     ));
     assert_eq!(got["ok"], false);
     assert_eq!(got["error"]["code"], "app_faults");
@@ -134,23 +150,6 @@ fn what_can_not_be_looked_at_says_why() {
     let faulty = answer(&look(&folder, "select 1"));
     assert_eq!(faulty["error"]["code"], "app_faults");
     assert_eq!(faulty["core"]["faults"][0]["file"], "queries.sql");
-}
-
-#[test]
-fn the_kinds_that_are_not_built_change_nothing_and_say_so() {
-    let (_dir, folder) = data(TODO);
-    let before = files(&folder);
-    for ask in [
-        json!({"kind": "prepare", "data_folder": folder}),
-        json!({"kind": "press", "data_folder": folder, "action": "a", "values": {}}),
-    ] {
-        let mut request = look(&folder, "-- name: a :one\nselect 1");
-        request["ask"] = ask;
-        let got = answer(&request);
-        assert_eq!(got["ok"], false);
-        assert_eq!(got["error"]["code"], "refused");
-    }
-    assert_eq!(files(&folder), before);
 }
 
 #[test]
@@ -196,4 +195,174 @@ fn a_request_that_can_not_be_read_ends_with_code_2_and_a_fixed_line() {
         assert!(out.stdout.is_empty());
         assert_eq!(String::from_utf8(out.stderr).unwrap(), REFUSAL);
     }
+}
+
+/// A request to the to-do app.
+fn todo(ask: Value) -> Value {
+    json!({
+        "files": {
+            "app.blocks": "",
+            "queries.sql": "-- name: todos :many\nselect title from todo order by id",
+            "actions.sql": "-- name: add (title: text) :free \"Added {title}\"\n\
+                            insert into todo (title) values (:title)",
+            "tables.sql": "create table todo (id integer primary key, title text)",
+        },
+        "ask": ask,
+        "limit_ms": 5_000,
+    })
+}
+
+fn add(folder: &Path, title: &str) -> Value {
+    todo(
+        json!({"kind": "press", "data_folder": folder, "action": "add",
+                "values": {"title": title}}),
+    )
+}
+
+#[test]
+fn a_press_and_a_prepare_answer_with_the_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    assert_eq!(
+        answer(&add(&folder, "milk")),
+        json!({"ok": true, "result": {"message": "Added milk"},
+               "state": {"todos": [{"title": "milk"}]}})
+    );
+    for kind in ["prepare", "look"] {
+        assert_eq!(
+            answer(&todo(json!({"kind": kind, "data_folder": folder}))),
+            json!({"ok": true, "state": {"todos": [{"title": "milk"}]}})
+        );
+    }
+}
+
+#[test]
+fn a_prepare_or_a_press_without_its_data_folder_ends_with_code_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let gone = dir.path().canonicalize().unwrap().join("gone");
+    for request in [
+        todo(json!({"kind": "prepare", "data_folder": gone})),
+        add(&gone, "milk"),
+    ] {
+        let out = run(request.to_string().as_bytes());
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert_eq!(String::from_utf8(out.stderr).unwrap(), REFUSAL);
+        assert!(!gone.exists());
+    }
+}
+
+#[test]
+fn eight_at_once_make_the_tables_once() {
+    // The last time they also have to leave WAL mode, which SQLite does not wait for by itself.
+    for (press, wal) in [(false, false), (true, false), (false, true), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        if wal {
+            rusqlite::Connection::open(folder.join("app.db"))
+                .unwrap()
+                .execute_batch("pragma journal_mode = wal")
+                .unwrap();
+        }
+        let request = if press {
+            add(&folder, "milk")
+        } else {
+            todo(json!({"kind": "prepare", "data_folder": folder}))
+        };
+        let all: Vec<Child> = (0..8)
+            .map(|_| start(Command::new(PROGRAM), request.to_string().as_bytes()))
+            .collect();
+        for child in all {
+            let got = answered(child);
+            assert_eq!(got["ok"], true, "{got}");
+        }
+        let got = answer(&todo(json!({"kind": "look", "data_folder": folder})));
+        let rows = got["state"]["todos"].as_array().unwrap().len();
+        assert_eq!(rows, if press { 8 } else { 0 });
+    }
+}
+
+#[test]
+fn a_press_that_can_not_commit_saves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    assert_eq!(answer(&add(&folder, "milk"))["ok"], true);
+    // A reader keeps the commit waiting.
+    let reader = rusqlite::Connection::open(folder.join("app.db")).unwrap();
+    reader.execute_batch("begin; select * from todo;").unwrap();
+    let got = answer(&add(&folder, "bread"));
+    assert_eq!(got["error"]["code"], "busy", "{got}");
+    reader.execute_batch("rollback").unwrap();
+    let got = answer(&todo(json!({"kind": "look", "data_folder": folder})));
+    assert_eq!(got["state"]["todos"], json!([{"title": "milk"}]));
+}
+
+/// SQLite's memory limit holds for the whole process, so this runs the program.
+#[test]
+fn too_much_memory_refuses_an_action_and_is_a_fault_of_a_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    // More rows of 900 KB than fit in 64 MiB, sorted before the first one is given.
+    let sort = "with recursive n(i) as (select 1 union all select i + 1 from n where i < 100) \
+                select i, randomblob(900000) as b from n order by b";
+    let mut request = add(&folder, "milk");
+    request["files"]["actions.sql"] = json!(format!(
+        "-- name: add (title: text) :free\ninsert into todo (title) values (:title);\n{sort};"
+    ));
+    let got = answer(&request);
+    assert_eq!(got["error"]["code"], "refused", "{got}");
+    assert_eq!(
+        got["error"]["message"],
+        "out of memory. Nothing was changed."
+    );
+
+    let mut request = todo(json!({"kind": "prepare", "data_folder": folder}));
+    request["files"]["queries.sql"] = json!(format!("-- name: todos :many\n{sort}"));
+    let got = answer(&request);
+    assert_eq!(got["error"]["code"], "app_faults", "{got}");
+    assert_eq!(got["core"]["faults"][0]["wrong"], "out of memory");
+    let got = answer(&todo(json!({"kind": "look", "data_folder": folder})));
+    assert_eq!(got["state"]["todos"], json!([]));
+}
+
+/// Root may write anywhere, so then the program runs as `nobody`, from a copy that it can reach.
+#[test]
+fn a_folder_without_the_right_to_write_can_be_looked_at_and_stays_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let folder = root.join("data");
+    std::fs::create_dir(&folder).unwrap();
+    rusqlite::Connection::open(folder.join("app.db"))
+        .unwrap()
+        .execute_batch("create table todo (id integer primary key, title text)")
+        .unwrap();
+    let allow = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(&root, 0o755);
+    allow(&folder.join("app.db"), 0o444);
+    allow(&folder, 0o555);
+    let as_root = std::fs::metadata("/proc/self").unwrap().uid() == 0;
+    let program = if as_root {
+        let copy = root.join("vam-app");
+        std::fs::copy(PROGRAM, &copy).unwrap();
+        allow(&copy, 0o755);
+        copy
+    } else {
+        PathBuf::from(PROGRAM)
+    };
+    let ask = |request: Value| {
+        let mut command = Command::new(&program);
+        if as_root {
+            command.uid(65534).gid(65534);
+        }
+        answered(start(command, request.to_string().as_bytes()))
+    };
+    let before = files(&folder);
+    let got = ask(todo(json!({"kind": "look", "data_folder": folder})));
+    assert_eq!(got, json!({"ok": true, "state": {"todos": []}}));
+    let got = ask(add(&folder, "milk"));
+    assert_eq!(got["error"]["code"], "refused", "{got}");
+    assert_eq!(files(&folder), before);
+    allow(&folder, 0o755);
 }

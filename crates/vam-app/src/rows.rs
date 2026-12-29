@@ -12,6 +12,7 @@ use vam_spec::app_files::{App, Question};
 
 use crate::fault::{self, At};
 use crate::rule::{self, Where};
+use crate::Run;
 
 /// A statement that did not run: the fault that it may be, and SQLite's error, if it was SQLite
 /// that stopped it.
@@ -35,9 +36,12 @@ pub fn columns(statement: &Statement<'_>) -> Result<Vec<Column>, BadColumns> {
     let mut columns = Vec::new();
     for column in statement.columns() {
         let name = column.name();
-        let plain = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let plain =
+            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
         let wrong = if !plain {
-            format!("`{name}` is not a name for a column: it takes only a to z, A to Z, digits and _")
+            format!(
+                "`{name}` is not a name for a column: it takes only a to z, A to Z, digits and _"
+            )
         } else if !seen.insert(name.to_string()) {
             format!("two columns are named `{name}`")
         } else {
@@ -87,9 +91,10 @@ pub fn question_fault(
 }
 
 /// The data, by question. No part of it when one fails.
-pub fn run(conn: &mut Connection, app: &App) -> Result<Map<String, Value>, Box<Failed>> {
+pub fn run(conn: &mut Connection, app: &App, run: &Run) -> Result<Map<String, Value>, Box<Failed>> {
     let mut state = Map::new();
     for question in &app.questions {
+        run.running(&question.name);
         let answer = rule::under(conn, Where::Question, |conn| ask(conn, question));
         match answer {
             Ok(Ok(answer)) => state.insert(question.name.clone(), answer),
