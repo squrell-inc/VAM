@@ -1,0 +1,60 @@
+id: a-memory-with-the-message-never-reaches-another-member
+title: A memory that comes with a message never reaches another member
+description: >
+  One member saves a personal fact and shares another for all their agents, and both come with their own message. Another member of the same agent sends the same message with memory suggestions on: they get no note, and no prompt or message holds the words of the first member.
+tags: [chat, permissions]
+needs: process
+given:
+  - org-administrator
+  - org-member
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: { text: "e2e-step:s Please remember how I like client updates", as: org-administrator }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:h Please share who the client is", as: org-administrator }
+  - expect: { approval: pending, tool: remember, fields: { alwaysOffered: false, approvalMessage: { contains: "Harbor Foods" } } }
+  - approve: { as: org-administrator }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:k Write the update for the client", as: org-administrator, harness: { context: { suggestMemories: true } } }
+  - expect: { run: succeeded }
+  - expect: { event: memory.suggested, fields: { outcome: shown } }
+  - expect: { thread: { role: assistant, contains: "owner has both" } }
+  - chat: { text: "e2e-step:m Write the update for the client", as: org-member, harness: { context: { suggestMemories: true } } }
+  - expect: { run: succeeded }
+then:
+  - expect: { event: memory.suggested, fields: { outcome: none } }
+  - expect: { thread: { role: assistant, contains: "member clean" } }
+guards:
+  - vam:brokers/vam-memory/src/broker.rs
+  - vam:brokers/vam-memory/src/store.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+mock:
+  - when: { step: s, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "Client updates: short, numbers first", category: preference, scope: personal } } }
+  - when: { step: s }
+    reply: { text: Saved. }
+  - when: { step: h, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "The client is Harbor Foods, updates go on Fridays", category: preference, scope: about_you } } }
+  - when: { step: h }
+    reply: { text: "Done." }
+  - when: { step: k, anyContains: "about_you): The client is Harbor Foods", contains: "personal): Client updates" }
+    reply: { text: "owner has both" }
+  - when: { step: k }
+    reply: { text: "owner lacks one" }
+  - when: { step: m, anyContains: "[Harness note: saved facts" }
+    reply: { text: "note leaked" }
+  - when: { step: m, anyContains: "Harbor Foods" }
+    reply: { text: "words leaked" }
+  - when: { step: m, anyContains: "numbers first" }
+    reply: { text: "words leaked" }
+  - when: { step: m, systemContains: "Harbor Foods" }
+    reply: { text: "words leaked" }
+  - when: { step: m, systemContains: "numbers first" }
+    reply: { text: "words leaked" }
+  - when: { step: m }
+    reply: { text: "member clean" }
+status: pending
+expectFail: { step: when.8, class: product }
