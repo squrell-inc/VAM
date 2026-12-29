@@ -429,7 +429,10 @@ fn action(entry: Entry, faults: &mut Vec<Fault>) -> Option<Action> {
     let mut undeclared = HashSet::new();
     for sql in &entry.statements {
         for (param, at) in statement::params(sql) {
-            let value = param.strip_prefix(':');
+            // `:name` alone; `:x(1)` and `:x::y` are written wrongly.
+            let value = param
+                .strip_prefix(':')
+                .filter(|name| name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
             if let Some(known) = value.and_then(|value| declared.get(value)) {
                 used.insert(known);
                 continue;

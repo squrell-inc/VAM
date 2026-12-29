@@ -16,7 +16,8 @@ pub enum Kind {
     Text,
     /// `"..."`, `[...]` or in backticks.
     Name,
-    /// `?`, `?1`, `:x`, `@x` or `$x`.
+    /// What SQLite takes as a parameter: `?`, `?1`, or `:x`, `@x`, `$x` and `#x`, also with a
+    /// suffix, as in `:x::y` and `:x(1)`.
     Param,
     Semi,
     /// Any other single character.
@@ -121,6 +122,33 @@ fn quoted(rest: &[u8], close: u8, doubles: bool) -> Option<usize> {
     None
 }
 
+/// The length of the named parameter that starts `rest`, which starts with `:`, `@`, `$` or `#`;
+/// `None` when SQLite takes it for none. It goes by `sqlite3GetToken`: a name of at least one
+/// byte, in which `::` may stand anywhere, and after it `(` and all up to a `)` or white space,
+/// whatever that is, a quote or a `;` too.
+fn named_param(rest: &[u8]) -> Option<usize> {
+    let mut at = 1;
+    let mut named = false;
+    while let Some(&byte) = rest.get(at) {
+        if is_word_byte(byte) {
+            named = true;
+        } else if byte == b':' && rest.get(at + 1) == Some(&b':') {
+            at += 1;
+        } else {
+            if byte == b'(' && named {
+                // Here SQLite counts the vertical tab as white space too.
+                let ends = |b: &u8| *b == 0 || *b == b')' || *b == b'\x0b' || is_space(*b);
+                at += 1;
+                at += rest[at..].iter().take_while(|b| !ends(b)).count();
+                at += usize::from(rest.get(at) == Some(&b')'));
+            }
+            break;
+        }
+        at += 1;
+    }
+    named.then_some(at)
+}
+
 /// The tokens of `source`, comments too. A byte order mark at its start is left out.
 pub fn tokens(source: &str) -> Result<Vec<Token<'_>>, CutError> {
     let bytes = source.as_bytes();
@@ -133,6 +161,12 @@ pub fn tokens(source: &str) -> Result<Vec<Token<'_>>, CutError> {
         let byte = rest[0];
         if byte == 0 {
             return Err(CutError::ZeroCharacter { line });
+        }
+        // Where a token starts, SQLite takes a byte order mark for white space. Elsewhere it is
+        // part of a word.
+        if rest.starts_with("\u{feff}".as_bytes()) {
+            at += 3;
+            continue;
         }
         if is_space(byte) {
             if byte == b'\n' {
@@ -177,11 +211,18 @@ pub fn tokens(source: &str) -> Result<Vec<Token<'_>>, CutError> {
                 quoted(rest, b']', false).ok_or_else(|| unclosed("quoted name"))?,
             ),
             b';' => (Kind::Semi, 1),
-            b'?' | b':' | b'@' | b'$' if byte == b'?' || word_after(1) > 0 => {
-                (Kind::Param, 1 + word_after(1))
+            b'?' => {
+                let digits = rest[1..].iter().take_while(|b| b.is_ascii_digit());
+                (Kind::Param, 1 + digits.count())
             }
-            byte if is_word_byte(byte) => (Kind::Word, word_after(0)),
-            _ => (Kind::Punct, 1),
+            byte => {
+                let starts_one = matches!(byte, b':' | b'@' | b'$' | b'#');
+                match starts_one.then(|| named_param(rest)).flatten() {
+                    Some(len) => (Kind::Param, len),
+                    None if is_word_byte(byte) => (Kind::Word, word_after(0)),
+                    None => (Kind::Punct, 1),
+                }
+            }
         };
         let mut text = &source[at..at + len];
         if kind == Kind::LineComment {
@@ -437,6 +478,47 @@ mod tests {
             cut("select 1\n\0", true),
             Err(CutError::ZeroCharacter { line: 2 })
         );
+    }
+
+    #[test]
+    fn a_parameter_with_a_suffix_is_one_token_as_in_sqlite() {
+        for param in [
+            "#x",
+            "#1",
+            ":x(1)",
+            ":x(;)",
+            "$x('--/*)",
+            ":x::y",
+            "$::x",
+            "@x::::(a",
+            ":a$b",
+        ] {
+            let source = format!("select {param} ; select 2");
+            let got: Vec<&str> = tokens(&source)
+                .unwrap()
+                .into_iter()
+                .filter(|token| token.kind == Kind::Param)
+                .map(|token| token.text)
+                .collect();
+            assert_eq!(got, [param], "{source:?}");
+            assert_eq!(texts(&source).len(), 2, "{source:?}");
+        }
+        // These are no parameter: SQLite has no name for them.
+        for source in [
+            "select :",
+            "select # x",
+            "select @;",
+            "select :(1)",
+            "select '#x'",
+        ] {
+            assert!(
+                tokens(source)
+                    .unwrap()
+                    .iter()
+                    .all(|token| token.kind != Kind::Param),
+                "{source:?}"
+            );
+        }
     }
 
     #[test]

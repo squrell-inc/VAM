@@ -2,7 +2,7 @@
 
 use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::{Batch, Connection};
-use vam_spec::app_files::sql::cut;
+use vam_spec::app_files::sql::{cut, tokens, Kind};
 
 const SCHEMA: &str = "create table t (\"a;b\" text, c integer);
                       create table log (n integer);
@@ -81,4 +81,41 @@ fn an_unclosed_comment_is_refused_by_the_reader_though_sqlite_takes_it() {
     let source = "select 1 /* ; select 2";
     assert!(database().prepare(source).is_ok());
     assert!(cut(source, false).is_err());
+}
+
+/// The second half of the same: what SQLite takes as a parameter is a parameter of the reader, as
+/// written.
+#[test]
+fn a_parameter_of_sqlite_is_a_parameter_of_the_cutter() {
+    for param in [
+        "?",
+        "?1",
+        ":x",
+        "@x",
+        "$x",
+        "#x",
+        ":x(1)",
+        ":x(;)",
+        "$x('--/*)",
+        ":x::y",
+        ":x::",
+        "$::x",
+        "#::x",
+        "@x::::(a)",
+        ":a$b",
+        ":é",
+    ] {
+        let sql = format!("select {param} ");
+        let conn = database();
+        let statement = conn.prepare(&sql).expect(&sql);
+        assert_eq!(statement.parameter_count(), 1, "{sql:?}");
+        let by_sqlite = statement.parameter_name(1).unwrap_or("?");
+        let by_cutter: Vec<&str> = tokens(&sql)
+            .unwrap()
+            .into_iter()
+            .filter(|token| token.kind == Kind::Param)
+            .map(|token| token.text)
+            .collect();
+        assert_eq!(by_cutter, [by_sqlite], "{sql:?}");
+    }
 }
