@@ -55,7 +55,7 @@ None new. Presses use `POST /v1/pages/{id}/calls` with its codes of today.
 ### Publishing: the files
 
 **FA-R30** WHEN `page_publish` gets kind `app` THE SYSTEM SHALL take a path that is exactly `apps/<name>/app.blocks`, where the name is 1 to 64 of `a-z`, `0-9`, `-` and `_`, as a small app, and a path that ends in `/page.json` as an old app, as today. Any other path is refused with both forms. The path alone tells the two apart, also later, so no field is stored for it (question 6).
-Proves: an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it; Unproven (unit test: vam-orchestrator each path)
+Proves: an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it; unit test: vam-spec `small_app::tests::only_apps_name_app_blocks_is_an_app_made_of_files`; Unproven (unit test: vam-orchestrator each path)
 Status: pending
 
 **FA-R31** WHEN a small app is published THE SYSTEM SHALL read its folder from the newest saved step, as today, never from the live files. So an edit made in the same step as the publish is not in it, as for every page today, and a missing file gets the fix "write it, then publish in a later step". It leaves out `data/`, checks names and sizes from the list before it reads any file, and gives the rest to the shared reader. A saved step holds no links, so a linked file counts as missing.
@@ -126,7 +126,7 @@ Proves: an-unpublished-edit-does-not-change-an-app-made-of-files (the folder's f
 Status: pending
 
 **FA-R41** WHEN a request is marked `only_look` (a check or a look) THE SYSTEM SHALL save nothing after it: no freeze, no checkpoint, no picture, no version, and vamd does not allow the save either. The mark is a new field of the message, false by default, so old apps don't notice it. A prepare and a press are not marked. A request over 64 KB goes in pieces, as answers do today, up to 2 MiB, and a shorter one in one frame as today.
-Proves: an-app-made-of-files-says-that-there-are-more-rows (its files are over 64 KB); Unproven (unit tests: vam-runtime no save call and no picture, both sides of 64 KB and of 2 MiB, a stream that breaks off; vam-orchestrator a save after a look is refused)
+Proves: an-app-made-of-files-says-that-there-are-more-rows (its files are over 64 KB); unit tests: vam-runtime `app_handler::tests::` `a_request_in_one_frame_and_in_pieces_reads_the_same`, `a_request_in_pieces_holds_2_mib_of_input_and_no_more_than_that`, `a_request_that_breaks_off_or_changes_on_the_way_is_refused`; vam-orchestrator `driver::app_handler_client_tests::` `an_old_apps_request_is_byte_for_byte_as_before`, `a_request_goes_in_pieces_only_over_one_frame`, `a_request_over_2_mib_is_not_sent`; Unproven (unit tests: vam-runtime no save call and no picture; vam-orchestrator a save after a look is refused)
 Status: pending
 
 **FA-R42** WHEN the guest starts the core THE SYSTEM SHALL give it the agent's user, no environment, 256 MiB of memory, no network and only the data folder, read-only for a look, and none for a check or for a look whose folder is missing, besides its own program and `/dev/urandom`. If a lock can't be set, the core does not start. It may write files up to 256 MiB, where a press today stops at 100 MiB. `app.db` itself stops at 255 MiB, because VAM saves at most 256 MiB after a press and the picture counts too (question 7). The guest kills it 1 s after its time is over, and vamd waits 10 s longer than that, as today.
@@ -150,7 +150,7 @@ Status: pending
 | Saved the press, but a question failed after it (FA-R15) | 200 without `state`. `result.message` is "Saved, but the screen could not be updated: `<question>` failed", or "took too long", or "gives too much data" (question 6). A damaged or busy file counts as "failed". The page is drawn as a page open would, and the last picture stays |
 
 The words say that nothing was changed only when the core said so. If the change is or may be saved, they say that, so that nobody presses twice.
-Proves: a-refused-press-of-an-app-made-of-files-changes-nothing (`refused`, and a saved press whose screen is too large); Unproven (unit test: vam-orchestrator each row)
+Proves: a-refused-press-of-an-app-made-of-files-changes-nothing (`refused`, and a saved press whose screen is too large); unit tests: vam-spec `small_app::tests::` `why_a_saved_press_has_no_data_is_read_from_the_fault`, `each_message_of_a_saved_press_says_that_it_is_saved`; Unproven (unit test: vam-orchestrator each row)
 Status: pending
 
 **FA-R45** WHEN something goes wrong around a press THE SYSTEM SHALL do this:
