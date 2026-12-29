@@ -33,7 +33,7 @@ As in the designs. Phases and their order are in the designs too.
 | TM3 | Send in Teams after a card whose words can be edited. Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has TM-R250 to R252 | vam-marketplace, VAM, Squrell-App | built 2026-12-28 (vam-marketplace #56, #599, Squrell-App #171), released with v0.1.0-rc.11 |
 | ME3 | About you: a list that a person shares with all their agents, after a card, and pins only for agents that may use memory | VAM | verified 2026-12-28 (#598, #602, #603, #604), released with v0.1.0-rc.11 |
 | ME4 | Memories with your message: up to three saved facts that fit the person's message go to the model beside it, as data. Behind a switch that is off | VAM | verified 2026-12-29 (#606 to #612), not released |
-| ME5 | Memory routes: a person lists, changes and deletes what memory keeps about them. Spec: `spec/features/memory/13-memory-routes.md` | VAM | spec approved 2026-12-29, not built |
+| ME5 | Memory routes: a person lists, changes and deletes what memory keeps about them. Spec: `spec/features/memory/13-memory-routes.md` | VAM | spec and breakdown approved 2026-12-29, being built |
 
 ### Phase ME2: All eight listings may search and save memory
 
@@ -1025,6 +1025,231 @@ start the chat with `POST /v1/runs` and `inputs.harness` `{"context": {"suggestM
 6. In the app, send "my password is hunter2", and in a new thread ask what you said about a password. **See:** it finds nothing.
 
 **Report:** pass, or the step number with the text you saw.
+
+### Phase ME5: Memory routes
+
+**Spec (the authority):** `spec/features/memory/13-memory-routes.md`, ME-R500 to ME-R522, 23 requirements.
+**Breakdown:** 2026-12-29, read against `aa6beaf8`. Nothing was run. **Status:** approved by the owner 2026-12-29, question 1 as in its default.
+Paths: `mem/` is `brokers/vam-memory/src/`, `orch/` is `crates/vam-orchestrator/src/`.
+
+**The order is the service, then the parts in vamd that nothing calls yet, then all four routes at once.** Until wave 5 no route exists, and nothing in vamd calls
+the new forms. The routes, their checks, the notes, the saved machines and the contract reach the lane together, so no state on the lane shows a route without its checks.
+
+#### Scenario delta
+
+The spec's eleven, all new, layer `process`, `needs: process`. The usual limit of 3 to 8 gives way to the approved spec's list. All also have `org-admin`, `org-member` and
+`memory-broker`, unless the table says otherwise.
+
+| # | Scenario | Proves | Given | Why |
+|---|---|---|---|---|
+| S1 | `a-person-sees-what-every-agent-keeps` | ME-R503, R504, R505, R506 | `agent-that-remembers`, `agent-with-every-tool-and-memory` | The list, with each filter and two pages |
+| S2 | `a-person-corrects-a-memory` | ME-R508, R509, R517 | `agent-that-remembers` | A new text, once, and the old words off the disk |
+| S3 | `a-person-shares-a-memory-and-takes-it-back` | ME-R509, R510 | S1's two agents | Sharing works both ways, without a card |
+| S4 | `a-person-deletes-a-memory-and-its-message` | ME-R514, R517 | `agent-that-remembers` | Deleted is as gone as forgotten |
+| S5 | `a-person-deletes-everything-one-agent-keeps` | ME-R515 | S1's two agents | A whole list goes, and no other |
+| S6 | `a-message-on-its-way-is-not-kept-after-its-list-is-deleted` | ME-R516 | `agent-that-remembers-with-shell-and-guarded-edit` (its `edit_file` asks) | The race with a run that goes on |
+| S7 | `a-memory-deleted-on-the-list-leaves-a-waiting-run` | ME-R520 | S6's agent | The note of a run that waits |
+| S8 | `nobody-else-reaches-a-persons-memories` | ME-R500, R519 | `agent-that-remembers`, `org-member-email` (the other member), `org-administrator`, `org-publisher`, `shared-app-that-remembers` | The security case |
+| S9 | `memory-routes-refuse-what-they-do-not-take` | ME-R502, R503, R508, R512, R515 | `agent-that-remembers` | Each code, and nothing changed |
+| S10 | `without-a-memory-service-the-list-says-so` | ME-R501 | no `memory-broker`, no agent | A node without the service |
+| S11 | `a-stopped-memory-service-is-said-on-the-list` | ME-R501 | `agent-that-remembers` | A service that is down is no empty list |
+
+Nothing is changed or retired. By unit only: ME-R507, R511, R513, R518, R521, R522.
+
+#### Wave 0: the scenarios, red for the right reason
+
+All eleven land as `status: pending` with `expectFail: { step, class: product }`. None of the paths has a route today, so each is red at its **first `identity-request` that wants
+a 2xx**: it gets a 404, which the runner calls `product`. That is the right reason only for today, so the last column names what keeps it red if the routes merely existed
+(right status, nothing behind it).
+
+| # | Fails today at | Still red with only the routes, at |
+|---|---|---|
+| S1 | the first `GET` | the two rows with `agentName`, `scope` and `pinned`; then the second page with the other id |
+| S2 | the `GET` that reads the id | the new id in `PATCH`, the same id again, `broker-files-lack` for the marker, and the agent's answer with the new text |
+| S3 | the `GET` that reads the id | the second agent finds the fact, and after the second change it doesn't |
+| S4 | the `GET` that reads the id | `deleted: 2` twice, then the 404 with its code, and `broker-files-lack` |
+| S5 | the `GET` before the first delete, which shows all three facts | which facts the lists show after each delete |
+| S6 | `DELETE` by `agentUrn` | the event `memory.ingested` with `outcome: refused` |
+| S7 | the `GET` that reads the id | the model request after Allow, which must lack the fact |
+| S8 | the member's own `GET`, which shows the fact | the empty lists of the others, `memory_not_found` for the id, `deleted: 0`, and the fact in the member's own list at the end |
+| S9 | the `GET` that shows the fact and the message | each code; then the same fact and message again |
+| S10 | the `GET` | `available: false`, then the 503 with `memory_unavailable` and `retryable: false` |
+| S11 | the `GET` before the service stops | 503 twice with `retryable: true`, then the same fact after the start |
+
+**Two things pass today for the wrong reason.** Every 403 for the App key (its list denies by default), and every 404 (there is no route). So a 2xx for the owner of the fact stands
+before them in S4 and S8, and every refusal is checked with its `code`, never by the status alone.
+
+**Runner.** No gap found, so no new step and no new event name. `identity-request` (`crates/vam-e2e/src/identity.rs:146`, run at :905) has all methods, a session, a key or an App key, a fixed
+`idempotencyKey` or `false`, `remember`, `fields`, `lacks` and `headers`. `{{urn:piece}}` and `{{word}}` are encoded in paths (`engine.rs:4151`). `get_path` (`engine.rs:3682`) takes an index or `key=value`.
+`stop-broker`, `start-broker` and `broker-files-lack` (`cleanup.rs:215`) exist; `memory.ingested` is a known event. Three limits: no matcher counts a list, so say `memories.2: { absent: true }`;
+`broker-files-lack` wants 8 bytes or more (`check.rs:1068`); a fixed key is refused on a `get`. If the builder finds a gap, it reports it and adds no step on its own.
+
+**Details that decide right or wrong**
+
+- **Wait for `memory.ingested`** of a run before a message is listed, counted or deleted. A message is kept after its run ends, so `deleted: 2` is 1 without the wait.
+- **A marker stands in one message only.** A later chat that holds it is kept again, and `broker-files-lack` is then red for the wrong reason. Ask for the fact with other words. Prove
+  first that the marker is there (`present: true`), in the same step form.
+- S1 and S5: share the fact in the chat, with its card, not with `PATCH`, so a fault in `PATCH` isn't read as a fault of the list. For `pageSize=1` keep the first id and check that the second page lacks it.
+- S6: the delete comes while the card is open, and the `kind=message` list is empty **before** it too. The proof is the event, not the empty list.
+- S7: a control in `when` shows the fact in the request before the card. Without it the scenario passes when the switch does nothing. The rules of ME4 for step labels and `anyContains` hold.
+- S8: the other member and the administrator use the same agent as the member, and delete with that `agentUrn`. The App key belongs to the shared App, and all four routes are tried.
+- S9: the password has no digits and no symbol (`password: sunflower`), so only the wider check catches it. The text of 301 characters holds no secret.
+
+#### Items
+
+Commands: with the settings of `scripts/ci/local.sh` (one shared `target`). Then `scripts/ci/local.sh --fast --base origin/feat/assistant --scenarios <the wave's>`. The names are filters, and some
+stand in more than one module (`no_words_are_logged`), so the older tests of that name run too.
+New code: `mem/list.rs`, `mem/change.rs`, `orch/api/memories.rs`.
+
+**ME-5.1 The export `list` (ME-R519, reading).** `mem/tools.rs` :10, `tool_specs` :173; `mem/manifest.rs` `manifest_json` :15 and the label :46; `mem/broker.rs` `run_once` :134; the four pieces `e2e/world/memory-broker*.yaml`.
+- `manifest_json` gives the embedding key to every tool: leave out `list`. The tests at `mem/manifest.rs` :159 and :268 say "every tool" and "`suggest` is the last": change them.
+- `run_once` calls `mark_asked` :92, which writes. `list` skips it, as `suggest` does (question 6), but keeps the `at_work` check and the lock.
+- Gate: `locked_gate` as for `ingest` (`mem/ingest.rs`), and an empty Space. A `run_source`, an App or a missing id is `memory_scope_refused:`. The agent `urn:vam:host:me` means "all agents" and **never** goes into
+  `scope_for` (`mem/gate.rs:104`): that would make a list of its own.
+- `cargo test -p vam-memory --lib -- the_person_comes_from_the_stamp no_person_or_an_app_is_refused equals_the_e2e_piece_manifest`
+
+**ME-5.2 Which rows, and their shape (ME-R503, R504, R507; ME-R521, the service's list).** A query of its own in `mem/list.rs`, from the stamped person: the About you key, and one agent's key or the range `personal:<length>:<user>:`.
+- **The range has an exact upper bound, never `LIKE`:** a user id may hold `_` or `%`. The length in the key keeps `ann` and `anna` apart; test exactly that.
+- Expiry as in `facts_to_suggest` (`mem/store/vectors.rs:274`): `COALESCE(last_used, recorded)` inside the retention days. Pinned facts and messages never expire. About you is listed whatever `about_you_on` says.
+- A tenant without a file gets an empty list, and no file is made. Never `retire_unused`, `finish_removals` or `mark_used`.
+- `cargo test -p vam-memory --lib -- filters_are_joined another_persons_rows_are_never_read a_person_id_that_starts_alike_is_another_person a_message_is_whole reading_writes_nothing an_expired_fact_is_left_out about_you_off_is_still_listed no_words_are_logged`
+
+**ME-5.3 Pages and words (ME-R505, R506, the service).** Newest first by `valid_from`, then `id`, with "before (time, id)" as the start; one row more than asked says if there is a next page.
+- Never `rowid`: a rewrite of the file may change it. Compare the time as it is stored, and give it back unchanged for the token.
+- `search_lists` (`mem/store.rs:763`) joins words with "or" and can't be used. Here it is "and" of quoted words, each with `*` behind the quote. Split as the index does, so that an accent written as a mark of its own doesn't cut a word.
+- `cargo test -p vam-memory --lib -- pages_have_no_gap_and_no_repeat a_row_deleted_between_pages_moves_none a_rewrite_of_the_file_moves_none every_word_must_be_there the_start_of_a_word_is_enough search_signs_are_only_text`
+
+**ME-5.4 The export `change`, text and scope (ME-R508, R509, R511; ME-R519, changing).** `mem/remember.rs`: `replace` :472, `save` :319, `other_list` :306. The manifest, label, pieces and pins of ME-5.1 once more, with `change` as the seventh tool.
+- Read the row by id first. Its `scope_key` must be the key made from the stamped **person** and the row's own agent, else `memory_not_found:`. Only then build a `Caller` with the stored agent. A Space row fails this check by itself.
+- `fact` :244 takes the run and thread of the call; here both are empty. The category comes from the old row.
+- For a text that is saved already, `replace` can pin the fact that stays but not unpin it, and it answers early when both are the same fact. `pinned: false` needs its own way, in the same transaction.
+- `other_list` leaves About you out while it is off. That is right for ME-R511; the refusal of ME-R512 must come before it.
+- `cargo test -p vam-memory --lib -- list_and_change_are_host_only a_message_cannot_be_changed an_expired_fact_is_not_found text_scope_and_pin_change_in_one_step a_change_keeps_category_agent_and_pin a_moved_fact_goes_back_to_its_own_agent the_messages_of_its_run_go_too an_existing_text_leaves_one_copy the_same_text_changes_nothing a_similar_fact_does_not_stop_a_change`
+
+**ME-5.5 The checks of a change (ME-R512, R513; ME-R521, the service's change).** `check_save` (`mem/rules.rs:94`), `check_cap` and `check_pinned_cap` (`mem/remember.rs` :283, :265), `refuse_secret_in_words` (`mem/gate.rs:167`) for a new text only.
+- The cap counts the list that grows: a correction in a full list passes, a move into one doesn't. All checks come before the first write.
+- `cargo test -p vam-memory --lib -- the_checks_of_a_save_hold a_password_in_plain_words_is_refused a_full_list_and_full_pins_say_so a_correction_works_in_a_full_list about_you_off_takes_no_change a_changed_fact_waits_for_its_vector no_words_are_logged`
+
+**ME-5.6 Only the pin (ME-R510).** `set_pinned_under` (`mem/store.rs:566`) and `pin_in_tx` :1189 don't touch `last_used`. Set it in the same transaction, only when an event is written, and only for this export.
+- `cargo test -p vam-memory --lib -- a_pin_keeps_the_id an_eleventh_pin_is_refused a_fact_that_was_just_unpinned_stays`
+
+**ME-5.7 The same change again (ME-R517, changing).** Table `idempotency` (`mem/store.rs:83`), `record_idem` :939, under the person's About you key.
+- `event_id` is `NOT NULL`, and a call that changes nothing has no event: write an empty text there. The result of a change is the bare id, so its rows can be found by the fact and told from `Remembered f_...`.
+- **Every way a fact goes takes the digest along:** do it in `delete_words` or `remove_in_tx` (`mem/store/removal.rs:82`), which forget, replace, expiry, `erase` and the marks all use.
+- `finish_removals` :342 comes before the key is read. A key row can exist while words are still on the disk, and the answer is then still a 503.
+- `cargo test -p vam-memory --lib -- a_repeated_change_answers_the_same_fact the_digest_goes_with_the_fact`
+
+**ME-5.8 Delete one (ME-R514; ME-R518, the service; ME-R519, deleting).** `mem/erase.rs` `erase` :15 with exactly one of three forms; `forget` (`mem/store/removal.rs:383`) with the count and the stored agent.
+- `{before}` needs a Space and the new forms need an empty one. Check the form against the stamp before anything is read.
+- A message takes nothing along: `going_with` :188 is for facts.
+- An unfinished delete that is asked again with another key: `is_unconfirmed` :523 leaves messages out, and nothing gives a count. See question 3.
+- `cargo test -p vam-memory --lib -- an_id_takes_its_messages_along a_message_leaves_the_facts about_you_off_still_deletes an_unfinished_delete_is_finished_when_asked_again a_space_call_reaches_no_person a_persons_call_reaches_no_space`
+
+**ME-5.9 Delete a list (ME-R515; ME-R517, deleting).** `{all: "agent"}` is the list of the stamped agent, and `urn:vam:host:me` is refused there. `{all: "about_you"}` goes through `going_with` for each fact. One transaction, cause `forgotten`.
+- Today `erase` answers `Erased 0` early when the tenant has no file. **The new forms must not:** the key and the mark of ME-5.10 are written for an empty list and a new tenant too.
+- `cargo test -p vam-memory --lib -- one_agents_list_goes_and_no_other about_you_goes_with_its_messages all_agents_at_once_is_refused no_file_holds_the_words_after_a_list_is_deleted a_repeated_delete_answers_the_first_count a_repeated_empty_delete_deletes_nothing_new`
+
+**ME-5.10 The mark (ME-R516, the service).** Migration 7 in `MIGRATIONS` (`mem/store.rs:31`): list key and time, one row for each list, overwritten by the next delete. Written in the transaction of ME-5.9, for `{all: "agent"}` only.
+- `ingest_with` (`mem/ingest.rs:91`) knows `said_at` only after `parse`: check the mark right after it, before the key, the cap and the embedding. Compare whole seconds, "up to" included.
+- `replay` (`mem/store.rs:1023`) empties only the derived tables. Leave the new one alone.
+- `cargo test -p vam-memory --lib -- a_message_from_before_the_delete_is_refused a_message_from_after_it_is_kept the_list_mark_survives_a_restart_and_a_rebuild`
+
+**ME-5.11 The notes and the searches (ME-R520).** `orch/suggested_memories.rs`: `Removal` :646, `removal_starts` :656, `apply` :789, table `memory_note_removals` :632. A way in that takes ids or "the whole list" instead of the arguments of a `remember` call.
+- `answered` :709 reads ids from the words `Remembered ..., replaced ...` and `Forgot ...`. Let the service give those words beside its data.
+- **A whole list** needs a mark in the record: a column through `add_column_if_missing` (`orch/spaces.rs:369`), because a new table is pinned by `orch/app_retention/tests.rs:1157`. An old record reads as "not a whole list".
+- It empties the rows of all the person's runs and drops their searches under way, under one lock: the notes first, then the database, as `apply` does. If the rows can't be rewritten, nothing of them is served all the same.
+- After a lost answer the person's searches show nothing for one minute. Use a clock that a test can move.
+- `cargo test -p vam-orchestrator --lib -- a_fact_deleted_by_a_route_leaves_the_notes a_deleted_list_empties_the_persons_notes a_lost_list_delete_keeps_searches_quiet_for_a_minute a_request_that_never_left_changes_no_note another_persons_notes_stay_after_a_route`
+
+**ME-5.12 The saved machines, and a restart (ME-R520).** `drop_for_person` (`orch/suspend.rs:1514`). In a run, the machines are dropped beside the `Removal` and not by it (`orch/memory_tool.rs` :406, :417), so its `Drop` leaves them.
+- For a route both belong together, also when the answer is lost. A pin-only change does neither.
+- `finish_removals` :860, called at `orch/bin/vamd.rs:815`, cleans only the notes today. It must also drop the person's saved machines, and start the quiet minute for a whole list (question 5).
+- `cargo test -p vam-orchestrator --lib -- a_route_that_removes_drops_the_persons_snapshots`
+
+**ME-5.13 When a message was sent (ME-R516, vamd).** `build_request` (`orch/memory_ingest.rs:172`) takes the time the run was made. For a queued message that is when it was queued. For steers that became a run of their own it is when they were
+joined (`merge_steers_into_queued`, `orch/inbox_store.rs:590`), which can be after the delete. Their rows keep their own `created_at` and name the new run in `started_run_id`, so the first time can be read there. See question 1.
+- The spec names no test for this: add `a_steer_that_became_a_run_counts_from_its_first_message`, with a row in the spec's change table.
+- `cargo test -p vam-orchestrator --lib -- a_steer_that_became_a_run_counts_from_its_first_message`
+
+**ME-5.14 The call (ME-R501, R513, R517, R518, R519, vamd).** `orch/api/memories.rs`. The model for a stamp made by the host is `erase_request` (`orch/memory_erase.rs:158`): tenant, person, agent, all else empty.
+- **Read the approval and the address yourself** (`orch/hsp_store.rs` :123, :275): a read error is the usual storage 503, a missing, disabled or older approval is "not usable". `require_enabled_approval` (`orch/hsp_registry.rs:378`) gives an `Hsp` error, which `orch/api/error.rs:343` makes a 403. No `Hsp` error may leave by `?`.
+- `preflight_invoke` :272, then `invoke_with_retry` (`orch/hsp.rs:112`). Its timeout is for one try and doesn't cover the dial: put **one** limit of 10 or 30 seconds around it all.
+- **`NotSent` does nothing, everything else counts as lost.** Start the `Removal` just before the send, after the dial; a `Removal` that is dropped counts as lost.
+- A client that goes away ends the handler. Run a write and what follows it in a task of its own, and only wait for it there.
+- The digest covers key, route, id or filter, and body, each with its length, so that two requests can't give the same bytes. No secret is bound to the call.
+- `cargo test -p vam-orchestrator --lib -- an_older_approval_is_no_service a_wrong_answer_is_unavailable an_unreadable_approval_is_not_no_service no_key_goes_with_a_route another_request_is_another_key an_unfinished_removal_is_unavailable a_slow_service_is_unavailable the_stamp_holds_the_person_and_one_agent`
+
+**ME-5.15 Who may call, and with what (ME-R500, R502; ME-R503, R505, R508, R517, vamd).** `authorize` for `runs:write`, `ensure_ready` (`orch/api/mod.rs:433`), `require_idempotency_key` (`orch/api/auth.rs:977`). No row in `app_key_allowlist` :168.
+- **Codes:** `ApiError.code` is a fixed set, so use the shape of `typed` (`orch/api/pins.rs:52`), with `retryable` as an argument. The service's `memory_bad_request:` is a 400 only for a message, else a 503.
+- **Paging:** `orch/api/paging.rs` allows 1,000 and refuses with another code. Map its errors to `memory_bad_request`, clamp to 100, and give the token a kind of its own.
+- Read the query by hand: unknown names, a name that comes twice and wrong values are a 400 of ours. The extractors of axum answer with their own body and may repeat the value.
+- The shape of an id: `is_fact_id` (`orch/hook_context.rs:427`); another shape is the 404, without a call. The order of refusals is question 2.
+- `cargo test -p vam-orchestrator --lib -- an_app_key_cannot_reach_memories the_scope_is_needed a_space_fact_is_not_found each_refusal_has_its_code every_missing_id_answers_the_same wrong_filters_are_refused a_foreign_token_shows_own_rows_only a_page_is_at_most_100 a_change_names_something_to_change the_key_is_needed`
+
+**ME-5.16 The answer (ME-R504, R521, vamd).** The rule for names is in `your_agent_author` (`orch/delegation/report.rs:1227`), but its fallback is the whole URN; here it is `agent_label_of` (`orch/notifications.rs:1831`), and the URN itself if that is empty. One read for each agent of a page.
+- Check every row of the service before it is used: id, kind, scope, times. A wrong one makes the whole answer a 503.
+- `TraceLayer` (`orch/api/mod.rs:353`): give its span the path alone. An error of the service or `Debug` of a request can hold words: log a cause, never the error. The test reads the log at `TRACE`.
+- `Cache-Control: private, no-store` stands on refusals too.
+- `cargo test -p vam-orchestrator --lib -- the_shape_of_a_fact_and_a_message a_hidden_or_missing_agent_has_the_end_of_its_urn neither_text_nor_q_is_logged answers_are_not_cached`
+
+**ME-5.17 The routes and the contract (ME-R522).** `.merge(memories::routes())` beside `orch/api/mod.rs:288`, `docs/api/openapi.yaml` beside `/v1/me...` :96, `crates/vam-spec/tests/openapi_yaml.rs`, then `npm run gen` in `sdk/typescript`. S1 to S11 become `active`.
+- One commit for all of it: `crates/vam-orchestrator/tests/apps_api.rs` (from :888) wants a `.route("...")` literal for each path in the contract, and tries every route with an App key.
+- `cargo test -p vam-spec --test openapi_yaml -- openapi_has_the_memory_routes`; `cargo test -p vam-orchestrator --test apps_api -- the_route_sweep_finds_the_routes_and_an_app_key_reaches_none_but_its_own`; `npm run check:gen` in `sdk/typescript`
+
+**ME-5.18 Docs and spec rows (the spec's "Docs and trackers to change").** `hosted/memory.md`, `hosted/overview.md`, `orchestrator/api.md`, `orchestrator/user-isolation.md`; change rows in `4-`, `8-`, `9-`, `10-`, `11-` and `12-*.md`; here the ME5 row, the team checklist and the note for ME6.
+- Accept: read in review; `scripts/ci/local.sh --fast` green.
+
+#### Waves
+
+| Wave | Items | Turns green | Repo | Model | Budget | Depends on | CI | Status | PR |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 | scenarios | none (S1 to S11 red, right reason) | vam | Sonnet low: known steps and pieces. Reviewer Sonnet medium | 75 min | none | `CI: scenarios=S1..S11` (ids above) | [ ] | |
+| 1 | ME-5.1 to ME-5.3 | none: nobody calls `list` | vam | Sonnet medium: one module that only reads. Reviewer Sonnet high: whose rows | 100 min | 0 | `recall-is-never-offered-to-the-model`, `ingest-is-never-offered-to-the-model`, `erase-is-never-offered-to-the-model`, `a-memory-with-the-message-is-found-by-meaning`, `a-similar-fact-is-found-by-meaning`, `node-init-installs-and-registers-the-memory-broker`, `node-init-installs-the-memory-broker-with-an-embedding-model` | [ ] | |
+| 2 | ME-5.4 to ME-5.7 | none: nobody calls `change` | vam | Sonnet high, security-critical: a fact moves between lists, and digests of words must go. Reviewer Sonnet high | 150 min | 1 | wave 1's, `a-correction-replaces-the-saved-fact`, `sharing-a-saved-fact-leaves-one-copy`, `an-about-you-fact-never-reaches-another-member`, `the-similar-check-never-shows-another-members-fact`, `a-pinned-fact-is-in-the-next-threads-prompt` | [ ] | |
+| 3 | ME-5.8 to ME-5.10 | none: nobody calls the new forms | vam | Sonnet high, security-critical: deletes, and the race with a message on its way. Reviewer Sonnet high | 150 min | 2 | `erase-is-never-offered-to-the-model`, `a-deleted-workspaces-facts-are-erased-when-memory-is-back`, `forgetting-a-fact-removes-the-message-it-came-from`, `a-message-that-asks-to-forget-is-not-kept`, `a-message-with-a-secret-is-not-kept`, `the-assistant-recalls-what-the-person-said-in-an-earlier-thread` | [ ] | |
+| 4 | ME-5.11 to ME-5.13 | none: no route calls them | vam | Sonnet high, security-critical: a lock, a restart and a lost answer that could bring a deleted fact back. Reviewer Sonnet high | 120 min | 0 | the ME4 eight, `the-assistant-recalls-what-the-person-said-mid-task`, `approval-suspends-and-resumes`, `steer-changes-the-running-task` | [ ] | |
+| 5 | ME-5.14 to ME-5.17 | S1 to S11 | vam | Sonnet high, security-critical: who gets whose memories. Reviewer Sonnet high | 210 min | 3, 4 | S1 to S11, the ME4 eight, waves 2's and 3's, `a-saved-choice-is-only-the-owners`, `a-shared-app-run-cannot-reach-personal-memory`, and the others with the memory service | [ ] | |
+| 6 | ME-5.18 | none | vam | Sonnet low: docs and tables. Reviewer Sonnet medium | 45 min | 5 | S1, S10 | [ ] | |
+
+**Where a requirement is complete.** Wave 1: R507. Wave 2: R511. Wave 5: all others. They have service units in waves 1 to 3 (R503 to R506, R508 to R510, R512 to R519, R521) and vamd units in wave 4 (R516, R520). Each is set to `met` with its
+scenarios or last units.
+
+- `lane=yes` in no wave: no VM path changes, and the guest image stays. The orchestrating thread runs the tests of the CI column itself; a lane gets no CI run.
+- One commit for each item. Wave 4 shares no file with waves 1 to 3 but may not run beside them on one `target`; the table's order is the default.
+- If wave 5 gets tight, don't merge a part of it. ME-5.14 to ME-5.16 can stand in a pull request of their own only while no route is merged into the router.
+- The orchestrator reads ME-5.2's query, the owner check of ME-5.4 and ME-5.8, the digest rows of ME-5.7, the mark of ME-5.10, the lock of ME-5.11 and `NotSent` in ME-5.14 itself before a merge.
+
+#### Open questions
+
+| # | Question | Default |
+|---|---|---|
+| 1 | ME-R516 counts a message by when it was sent. Steers that missed their task and became one run are stamped with the time they were joined | Approved by the owner 2026-12-29: use the time of the first of them, so a delete in between refuses them all. `savedAt` and `recall` then show that time too. The other way keeps a message that was typed before the delete |
+| 2 | A request is wrong and the service isn't usable: which answer? | Scope, then key, then the request (400), then the id's shape (404), then the service (503). The same request is then refused the same way on every node |
+| 3 | An unfinished delete is asked again with a new key (ME-R518): what is `deleted`, and does it work for a message? | The ids that went in the same transaction and that nobody was told of, so the first count. It works for a message too |
+| 4 | `pageSize=0`, and a parameter that comes twice | 0 is the default, 50, as in every list. A parameter that comes twice is a 400 |
+| 5 | vamd stops while a list is deleted, so the answer is lost and one minute may have passed or not | At the start it counts as lost: all notes emptied, saved machines dropped, and the quiet minute starts then |
+| 6 | Each call to the service first marks runs in which a forget could not be written down. That is a write, and ME-R507 says that the list writes nothing | `list` skips it, as `suggest` does (ME4, question 3). The next other call does it |
+| 7 | After a `rebuild` every fact has the time of the rebuild as `lastUsedAt` | Leave it. One line in the docs |
+
+None changes a route or a locked decision. **Question 1 changes behaviour** (the time shown on some messages); the owner chose the default on 2026-12-29. Questions 2 to 7 fill in what the spec leaves open.
+
+**Where the spec and the code differ.** Between `47f0c2b2` and `aa6beaf8` nothing changed that the spec builds on. Two sentences don't hold yet and are built here: "a message that waited in the queue counts as sent when it was queued" holds for
+queued messages, not for joined steers (ME-5.13); "a restart finishes what was cut off" holds for the notes, not for the saved machines (ME-5.12). "The usual token" needs its own limit and error code (ME-5.15).
+
+#### Risks and traps
+
+**Other open work.** TM6 is in Squrell App and vam-marketplace, so it shares no file. ME6 needs this contract: freeze it with wave 5. `docs/api/openapi.yaml`, the SDK's types and `orch/api/mod.rs` are shared with every lane: after a merge of `main`, make the types
+again, never merge them by hand. Other branches were not looked for on the remote.
+
+- **The host's agent value.** `urn:vam:host:me` in `scope_for` gives a list that belongs to nobody. Then an id is "not found" for its owner, or a fact is saved where no one sees it.
+- **A 403 for a service that is down.** Any `Hsp` error that leaves by `?`. The same path hides whether the request left.
+- **The early return for a tenant without a file** (ME-5.9): no mark and no key, so a message comes back and a repeated delete deletes something new.
+- **Digest rows.** One way of removing a fact that forgets them leaves a digest that can be guessed. The test must go through forget, replace, expiry and both list deletes.
+- **Many deletes in a row** make other calls wait, because each rewrites the tenant's file. That is accepted in the spec; ME6 uses "delete all".
+- **Logs.** The query holds `q`. Check the request span, the error paths, the text of a gRPC status and the runner's own output.
+- **Assumed, not read** (the sources of the libraries aren't here): that the default span of `TraceLayer` holds the query; that an answer of 100 messages with 4,000 characters stays under gRPC's default limit, also with four bytes for each character; that a lost connection gives
+  a text that `is_transport_error` (`orch/hsp.rs:443`) knows. Wave 1 tests the second with a full page, wave 5 the other two.
+- **Tests that change:** the label and the tool count in `mem/manifest.rs` (:185, :243, :268), `mem/broker.rs:461` and `orch/suggested_memories.rs:954`; the number of migrations in `mem/store.rs:1728`; the label in the four pieces and in `hosted/memory.md`. Waves 1 and 2 each add one name.
 
 ## Progress log
 
