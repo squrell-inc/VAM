@@ -25,7 +25,7 @@ mod removal;
 pub(crate) use removal::{finish, owes_work, rewrite_all};
 pub use removal::{Asker, Correction, Named};
 mod vectors;
-pub use vectors::{PendingText, VectorIndex, VectorRow};
+pub use vectors::{PendingText, Suggestable, VectorIndex, VectorRow};
 
 /// Schema versions, applied in order and tracked by `PRAGMA user_version`. Add, never edit.
 pub const MIGRATIONS: &[&str] = &[
