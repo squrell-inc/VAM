@@ -17,6 +17,7 @@ use vam_spec::validation::Validate;
 use crate::error::OrchestratorError;
 use crate::hsp::{HspClient, HspEndpoint};
 use crate::hsp_store::{HspBrokerApproval, HspBrokerToolSnapshot};
+use crate::memory_tool::MEMORY_BROKER;
 use crate::ssrf_guard::{is_restricted_ip, resolve_and_classify_host};
 use crate::web_admission::{AdmissionEnv, Refusal};
 use crate::workflow::SqliteWorkflowStore;
@@ -265,7 +266,8 @@ impl<'a> HspRegistry<'a> {
     ///   rule.
     /// - `ALLOWLIST` on a web-labelled broker: arguments are search text, not
     ///   destinations. The query rule applies instead of the allowlist.
-    /// - `ALLOWLIST` elsewhere: URLs in args must match `egress_domains`.
+    /// - `ALLOWLIST` elsewhere: URLs in args must match `egress_domains`, except for the calls
+    ///   whose arguments are text ([`args_are_text`]).
     ///
     /// A web-labelled broker is refused (`web_disabled`) unless the session's
     /// agent has `permissions.web.enabled`.
@@ -311,7 +313,7 @@ impl<'a> HspRegistry<'a> {
             .await?;
         } else if is_web {
             crate::web_admission::check_query_args(request.args.as_ref(), None)?;
-        } else {
+        } else if !args_are_text(broker_id, &request.tool_name) {
             assert_invoke_egress_for_tool(manifest, &request.tool_name, request.args.as_ref())?;
         }
         Ok(())
@@ -414,6 +416,15 @@ fn assert_unbound_secrets(manifest: &CapabilityManifest) -> Result<(), Orchestra
         }
     }
     Ok(())
+}
+
+/// The two calls whose arguments are a person's own words about their memories (ME-R519). The
+/// memory service keeps and searches them and fetches nothing, so an address in them is text, not
+/// a destination. Only the egress scan is left out; every other check of a call holds. Matched on
+/// the id that vamd dials and the tool's exact name, never on anything a manifest or a request
+/// says about itself.
+fn args_are_text(broker_id: &str, tool_name: &str) -> bool {
+    broker_id == MEMORY_BROKER && matches!(tool_name, "list" | "change")
 }
 
 /// Egress scan for one tool call. The top-level `run` object of a call to a tool in the
@@ -1197,6 +1208,135 @@ mod tests {
         let mut plain = approved_manifest();
         plain.egress_domains = vec![];
         assert!(assert_invoke_egress_for_tool(&plain, "echo.ping", Some(&args)).is_err());
+    }
+
+    const ADDRESSED: [&str; 4] = [
+        "Reports go to https://reports.example.com/weekly",
+        "see http://127.0.0.1/secret",
+        "the printer is at http://10.0.0.7:631, the wiki at https://[fd00::1]/x",
+        "http://169.254.169.254/latest/meta-data",
+    ];
+
+    /// A node with one approved broker that exports every call of the memory service.
+    fn node_with(broker_id: &str, egress_domains: &[&str]) -> SqliteWorkflowStore {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let mut manifest = approved_manifest();
+        manifest.broker_id = broker_id.to_string();
+        manifest.secret_bindings = vec![];
+        manifest.egress_domains = egress_domains.iter().map(|d| (*d).to_string()).collect();
+        manifest.tools = [
+            "remember", "recall", "ingest", "suggest", "erase", "list", "change",
+        ]
+        .into_iter()
+        .map(|name| ToolExport {
+            tool_name: name.to_string(),
+            ..Default::default()
+        })
+        .collect();
+        store.upsert_hsp_broker_approval(&manifest).unwrap();
+        store
+    }
+
+    /// The preflight of `tool` with `text` as an argument, the refusal's words.
+    async fn preflight_text(
+        store: &SqliteWorkflowStore,
+        broker_id: &str,
+        tool: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let request = InvokeRequest {
+            tool_name: tool.to_string(),
+            args: Some(Struct {
+                fields: [("text".to_string(), str_val(text))].into(),
+            }),
+            ..Default::default()
+        };
+        HspRegistry::new(store)
+            .preflight_invoke(
+                broker_id,
+                &HspEndpoint::Unix("/tmp/memory.sock".into()),
+                &request,
+                &AdmissionEnv::none(),
+            )
+            .await
+            .map_err(|err| err.into_orchestrator().to_string())
+    }
+
+    #[tokio::test]
+    async fn an_address_in_list_and_change_of_memory_is_text() {
+        for domains in [&[][..], &["api.openai.com"]] {
+            let store = node_with("vam.memory", domains);
+            for tool in ["list", "change"] {
+                for text in ADDRESSED {
+                    let got = preflight_text(&store, "vam.memory", tool, text).await;
+                    assert_eq!(got, Ok(()), "{tool} {text}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn every_other_call_still_has_its_addresses_scanned() {
+        let memory = ["remember", "recall", "ingest", "suggest", "erase"];
+        let others = ["vam.other", "vam.memory2", "vam-memory"];
+        let calls = memory
+            .iter()
+            .map(|tool| ("vam.memory", *tool))
+            .chain(others.iter().flat_map(|b| [(*b, "list"), (*b, "change")]));
+        for (broker_id, tool) in calls {
+            let store = node_with(broker_id, &[]);
+            for text in ADDRESSED {
+                let got = preflight_text(&store, broker_id, tool, text).await;
+                assert!(
+                    got.as_ref()
+                        .is_err_and(|e| e.contains("egress not allowlisted")),
+                    "{broker_id} {tool} {text}: {got:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn list_and_change_of_memory_keep_every_other_check() {
+        let text = ADDRESSED[0];
+        let refused = |got: Result<(), String>, why: &str| {
+            assert!(
+                got.as_ref().is_err_and(|e| e.contains(why)),
+                "{why}: {got:?}"
+            );
+        };
+        for tool in ["list", "change"] {
+            let store = node_with("vam.memory", &[]);
+            let mut manifest = store
+                .get_hsp_broker_approval("vam.memory")
+                .unwrap()
+                .unwrap()
+                .manifest;
+
+            store.disable_hsp_broker_approval("vam.memory").unwrap();
+            let got = preflight_text(&store, "vam.memory", tool, text).await;
+            refused(got, "unapproved broker");
+
+            manifest.identity_requirement = Some(IdentityRequirement {
+                user_id: true,
+                ..Default::default()
+            });
+            store.upsert_hsp_broker_approval(&manifest).unwrap();
+            let got = preflight_text(&store, "vam.memory", tool, text).await;
+            refused(got, "identity");
+
+            manifest.identity_requirement = None;
+            manifest.trust_tier = 4;
+            store.upsert_hsp_broker_approval(&manifest).unwrap();
+            let got = preflight_text(&store, "vam.memory", tool, text).await;
+            refused(got, "vsock required");
+
+            manifest.trust_tier = 2;
+            manifest.tools.retain(|t| t.tool_name != tool);
+            store.upsert_hsp_broker_approval(&manifest).unwrap();
+            let got = preflight_text(&store, "vam.memory", tool, text).await;
+            refused(got, "undeclared tool");
+        }
     }
 
     #[test]
