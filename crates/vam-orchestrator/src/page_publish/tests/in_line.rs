@@ -1182,3 +1182,99 @@ async fn the_kept_picture_after_a_session_goes_by_the_published_version() {
     let kept = world.page("snacks").snapshot_manifest.unwrap();
     assert_eq!(serde_json::from_str::<Value>(&kept).unwrap(), state());
 }
+
+// ---- the other readers (FA-R39) --------------------------------------------------------------
+
+/// What the page's owner gets from a route of `routes`.
+async fn owner_calls(
+    world: &World,
+    routes: axum::Router<crate::api::AppState>,
+    method: &str,
+    uri: &str,
+    body: Value,
+) -> Value {
+    use tower::ServiceExt;
+    let state = crate::api::decide::tests::app(world.chat.node.store.clone());
+    let record = crate::keys::ApiKeyRecord {
+        key_id: "owner-key".into(),
+        owner_user_id: world.page(SNACKS).owner_user_id,
+        scopes: vec!["runs:write".into()],
+        ..Default::default()
+    };
+    let auth = crate::api::auth::AuthContext {
+        key: crate::keys::AuthenticatedKey {
+            record,
+            source: crate::keys::AuthSource::ApiKey,
+            role: crate::users::UserRole::Publisher,
+        },
+    };
+    let request = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .extension(auth)
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    let response = routes.with_state(state).oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(status.is_success(), "{method} {uri}: {status} {text}");
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn every_other_reader_takes_the_page_json_of_the_published_version() {
+    let world = published().await;
+    let page = world.page(SNACKS);
+    crate::app_call::test_layout::set(Some(world.chat.node.wm.layout().clone()));
+    // The workspace has lost the data folder, and never had a `page.json`.
+    let tree = world.chat.node.tree(SESSION).join("apps/snacks");
+    std::fs::remove_dir_all(tree.join("data")).unwrap();
+    assert!(!tree.join("page.json").exists());
+
+    // Opening, with what the share dialog lists and a download takes.
+    let uri = format!("/v1/pages/{}", page.page_id);
+    let pages = crate::api::pages::routes();
+    let open = owner_calls(&world, pages, "GET", &uri, Value::Null).await;
+    let listed: Vec<&str> = open["version"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "actions.sql",
+            "app.blocks",
+            "page.json",
+            "queries.sql",
+            "tables.sql"
+        ]
+    );
+    assert_eq!(open["version"]["effects"], json!([]));
+    let html = open["version"]["html"].as_str().unwrap();
+    assert!(html.contains("Snack money"), "{html}");
+
+    // A pin, and the pin in the list of pins.
+    let body = json!({"kind": "page", "pageId": page.page_id});
+    let pins = crate::api::pins::routes();
+    let pin = owner_calls(&world, pins.clone(), "POST", "/v1/pins", body).await;
+    assert_eq!(pin["page"]["pageId"], page.page_id.as_str(), "{pin}");
+    assert_eq!(pin["page"]["kind"], "app", "{pin}");
+    let all = owner_calls(&world, pins, "GET", "/v1/pins", Value::Null).await;
+    assert!(all.to_string().contains(&page.page_id), "{all}");
+
+    // The data folder is known although the workspace has none of it.
+    let store = &world.chat.node.store;
+    let app = store.apps_in_space(SPACE).unwrap().remove(0);
+    let layout = world.chat.node.wm.layout();
+    let folder = crate::data_sets::page_folder(layout, &app).ok().flatten();
+    assert_eq!(folder.as_deref(), Some("apps/snacks/data"));
+    assert_eq!(
+        snapshot_path(layout, &world.page(SNACKS), &app.manifest_hash).as_deref(),
+        Some("workspace/apps/snacks/data/screen.json")
+    );
+}
