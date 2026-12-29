@@ -104,11 +104,78 @@ pub fn scan_proc_for_firecracker_pids() -> Vec<u32> {
 /// A parked run is rows in the store: no VM, so there is nothing to adopt.
 /// Repairing a dead session and releasing its Drive9 `write.lock` must not
 /// drop or replace that run's workspace reservation.
+/// A process is this slot's when its jail root is the canonical jail base or a
+/// path under it. Component-wise, so `/srv/slots/a` does not own `/srv/slots/ab`.
+/// An unreadable root (the process ended, or permission was refused) is not ours.
+/// A `jailer` still in setup has root `/` and is not ours either.
+/// A live jailed Firecracker also shows `/` after the jailer's pivot; the live
+/// scan matches that process by the inode of the directory the root opens.
+pub fn pid_belongs_to_jail(root: Option<&Path>, jail_base: &Path) -> bool {
+    match root {
+        Some(root) => root == jail_base || root.starts_with(jail_base),
+        None => false,
+    }
+}
+
+/// Unadopted pids this vamd may signal, and how many it left alone.
+///
+/// `own_jail_base == None` is an unjailed node: every unadopted pid is reaped.
+/// A jailed node reaps only pids whose root belongs to that base.
+pub fn pids_to_reap(
+    running: &std::collections::HashMap<u32, u64>,
+    roots: &std::collections::HashMap<u32, Option<std::path::PathBuf>>,
+    adopted: &std::collections::HashSet<u32>,
+    own_jail_base: Option<&Path>,
+) -> (Vec<u32>, usize) {
+    let mut reap = Vec::new();
+    let mut ignored = 0usize;
+    let mut pids: Vec<u32> = running.keys().copied().collect();
+    pids.sort_unstable();
+    for pid in pids {
+        if adopted.contains(&pid) {
+            continue;
+        }
+        match own_jail_base {
+            None => reap.push(pid),
+            Some(base) => {
+                let root = roots.get(&pid).and_then(|r| r.as_deref());
+                if pid_belongs_to_jail(root, base) {
+                    reap.push(pid);
+                } else {
+                    ignored += 1;
+                }
+            }
+        }
+    }
+    (reap, ignored)
+}
+
+fn proc_root(pid: u32) -> Option<std::path::PathBuf> {
+    fs::read_link(format!("/proc/{pid}/root")).ok()
+}
+
+/// The root used to decide whether `pid` belongs to `base`.
+///
+/// A jailed Firecracker often shows `/proc/<pid>/root` as `/` after the jailer's
+/// pivot. When that happens, the directory the link opens is matched by inode
+/// against the jail roots under `base`. An unreadable root stays `None`.
+fn ownership_root(pid: u32, base: &Path) -> Option<std::path::PathBuf> {
+    let shown = proc_root(pid)?;
+    if pid_belongs_to_jail(Some(&shown), base) {
+        return Some(shown);
+    }
+    if vam_core::jail::pid_root_under_base(pid, base) {
+        return Some(base.to_path_buf());
+    }
+    Some(shown)
+}
+
 pub fn run_startup_reconciliation(
     store: &SqliteWorkflowStore,
     cid_allocator: &CidAllocator,
     mock_pids: Option<Vec<(u32, u64)>>,
     drive9_root: Option<&Path>,
+    own_jail_base: Option<&Path>,
 ) -> Result<ReconciliationReport, OrchestratorError> {
     let start_time = std::time::Instant::now();
 
@@ -142,16 +209,25 @@ pub fn run_startup_reconciliation(
     // did not drop or replace them while repairing other sessions.
     let reservations_before = store.list_workspace_reservations()?;
 
-    // 1. Gather running process CIDs and start-times from /proc (or mock)
+    // 1. Gather running process CIDs and start-times from /proc (or mock).
+    // A jailed node also records each process's jail root so it can ignore neighbours.
     let mut running_procs = std::collections::HashMap::new();
+    let mut roots = std::collections::HashMap::new();
     if let Some(mock) = mock_pids {
         for (pid, st) in mock {
             running_procs.insert(pid, st);
+            if own_jail_base.is_some() {
+                // Injected pids have no root. Callers that need a root use [`pids_to_reap`].
+                roots.insert(pid, None);
+            }
         }
     } else {
         for pid in scan_proc_for_firecracker_pids() {
             if let Ok(st) = get_process_start_time(pid) {
                 running_procs.insert(pid, st);
+                if let Some(base) = own_jail_base {
+                    roots.insert(pid, ownership_root(pid, base));
+                }
             }
         }
     }
@@ -186,18 +262,25 @@ pub fn run_startup_reconciliation(
         }
     }
 
-    // 4. Reap unadopted Orphans (running processes that don't belong to any active session)
-    for (pid, _) in running_procs {
-        if !adopted_pids.contains(&pid) {
-            // Reaping orphan! (Bypass mock PID 12345 in tests)
-            if pid != 12345 {
-                #[cfg(unix)]
-                {
-                    unsafe { libc::kill(pid as i32, 9) };
-                }
+    // 4. Reap unadopted orphans. A jailed node signals only processes jailed under
+    // its own base and logs how many firecracker or jailer processes it left alone.
+    let (to_reap, ignored) = pids_to_reap(&running_procs, &roots, &adopted_pids, own_jail_base);
+    if let Some(base) = own_jail_base {
+        tracing::info!(
+            ignored,
+            jail_base = %base.display(),
+            "ignored {ignored} firecracker or jailer process(es) outside this jail base"
+        );
+    }
+    for pid in to_reap {
+        // Reaping orphan! (Bypass mock PID 12345 in tests)
+        if pid != 12345 {
+            #[cfg(unix)]
+            {
+                unsafe { libc::kill(pid as i32, 9) };
             }
-            reaped_orphans += 1;
         }
+        reaped_orphans += 1;
     }
 
     // 5. Repair non-terminal sessions whose processes are dead
@@ -347,7 +430,8 @@ mod tests {
         let crate::page_calls::Begun::New { call_id } = begun else {
             panic!("a new row");
         };
-        run_startup_reconciliation(&store, &CidAllocator::default(), Some(vec![]), None).unwrap();
+        run_startup_reconciliation(&store, &CidAllocator::default(), Some(vec![]), None, None)
+            .unwrap();
         let row = store.app_call(&call_id).unwrap().unwrap();
         assert_eq!(row.status, "failed");
         assert_eq!(row.error_code.as_deref(), Some("machine_unavailable"));
@@ -389,7 +473,8 @@ mod tests {
             )
             .unwrap();
         }
-        run_startup_reconciliation(&store, &CidAllocator::default(), Some(vec![]), None).unwrap();
+        run_startup_reconciliation(&store, &CidAllocator::default(), Some(vec![]), None, None)
+            .unwrap();
         assert!(!store.session_has_task_allow("dead", "a.vendor.com"));
         assert!(!store.session_has_task_allow("missing", "a.vendor.com"));
         let row = store.get_change_row("p1").unwrap().unwrap();
@@ -420,7 +505,8 @@ mod tests {
         .unwrap();
 
         let report =
-            run_startup_reconciliation(&store, &cids, Some(vec![]), Some(root.path())).unwrap();
+            run_startup_reconciliation(&store, &cids, Some(vec![]), Some(root.path()), None)
+                .unwrap();
 
         assert_eq!(
             report.dead_trees,
@@ -463,8 +549,106 @@ mod tests {
         std::fs::write(root.path().join("workspaces/ws-x/write.lock"), "sess-new").unwrap();
         std::fs::create_dir_all(root.path().join("sessions/sess-old/materialized")).unwrap();
         let report =
-            run_startup_reconciliation(&store, &cids, Some(vec![]), Some(root.path())).unwrap();
+            run_startup_reconciliation(&store, &cids, Some(vec![]), Some(root.path()), None)
+                .unwrap();
         assert!(report.dead_trees.is_empty());
+    }
+
+    #[test]
+    fn a_process_under_another_base_is_not_ours() {
+        let base = Path::new("/srv/slots/a");
+        assert!(!pid_belongs_to_jail(
+            Some(Path::new("/srv/slots/b/firecracker/9/root")),
+            base
+        ));
+        assert!(pid_belongs_to_jail(
+            Some(Path::new("/srv/slots/a/firecracker/9/root")),
+            base
+        ));
+        assert!(pid_belongs_to_jail(Some(base), base));
+    }
+
+    #[test]
+    fn a_sibling_prefix_base_is_not_ours() {
+        assert!(!pid_belongs_to_jail(
+            Some(Path::new("/srv/slots/ab/firecracker/1/root")),
+            Path::new("/srv/slots/a")
+        ));
+    }
+
+    #[test]
+    fn a_jailer_in_setup_is_not_ours() {
+        assert!(!pid_belongs_to_jail(
+            Some(Path::new("/")),
+            Path::new("/srv/slots/a")
+        ));
+    }
+
+    #[test]
+    fn a_pivoted_jailed_root_counts_as_this_slot_once_matched() {
+        // After the jailer's pivot the link reads `/`. The live scan replaces that
+        // with this slot's base when the opened directory is a jail under it.
+        let base = Path::new("/srv/slots/a");
+        assert!(!pid_belongs_to_jail(Some(Path::new("/")), base));
+        assert!(pid_belongs_to_jail(Some(base), base));
+        let mut running = std::collections::HashMap::new();
+        running.insert(1, 10);
+        let roots = std::collections::HashMap::from([(1, Some(base.to_path_buf()))]);
+        let (reap, ignored) = pids_to_reap(
+            &running,
+            &roots,
+            &std::collections::HashSet::new(),
+            Some(base),
+        );
+        assert_eq!(reap, vec![1]);
+        assert_eq!(ignored, 0);
+    }
+
+    #[test]
+    fn unreadable_root_is_not_ours() {
+        assert!(!pid_belongs_to_jail(None, Path::new("/srv/slots/a")));
+    }
+
+    #[test]
+    fn only_own_orphans_are_killed() {
+        let base = Path::new("/srv/slots/a");
+        let mut running = std::collections::HashMap::new();
+        running.insert(1, 10);
+        running.insert(2, 20);
+        running.insert(3, 30);
+        let mut roots = std::collections::HashMap::new();
+        roots.insert(
+            1,
+            Some(std::path::PathBuf::from("/srv/slots/a/firecracker/1/root")),
+        );
+        roots.insert(
+            2,
+            Some(std::path::PathBuf::from("/srv/slots/b/firecracker/2/root")),
+        );
+        roots.insert(3, Some(std::path::PathBuf::from("/")));
+        let (reap, ignored) = pids_to_reap(
+            &running,
+            &roots,
+            &std::collections::HashSet::new(),
+            Some(base),
+        );
+        assert_eq!(reap, vec![1]);
+        assert_eq!(ignored, 2);
+    }
+
+    #[test]
+    fn unjailed_node_reaps_as_before() {
+        let mut running = std::collections::HashMap::new();
+        running.insert(1, 10);
+        running.insert(2, 20);
+        let roots = std::collections::HashMap::from([
+            (1, Some(std::path::PathBuf::from("/srv/slots/b/root"))),
+            (2, None),
+        ]);
+        let (reap, ignored) =
+            pids_to_reap(&running, &roots, &std::collections::HashSet::new(), None);
+        assert_eq!(reap, vec![1, 2]);
+        assert_eq!(ignored, 0);
     }
 
     #[test]

@@ -151,7 +151,8 @@ fn test_reconciliation_logic() {
     // 105 is an untracked orphan firecracker process
     let mock_pids = vec![(101_u32, 11111_u64), (105_u32, 55555_u64)];
 
-    let report = run_startup_reconciliation(&store, &cid_allocator, Some(mock_pids), None).unwrap();
+    let report =
+        run_startup_reconciliation(&store, &cid_allocator, Some(mock_pids), None, None).unwrap();
 
     assert_eq!(report.adopted_sessions, 1);
     assert_eq!(report.reaped_orphans, 1); // 105 reaped
@@ -209,6 +210,7 @@ fn test_reconciliation_releases_locks_for_dead_sessions() {
         &cid_allocator,
         Some(mock_pids),
         Some(drive9.as_path()),
+        None,
     )
     .unwrap();
     assert_eq!(report.adopted_sessions, 1);
@@ -416,6 +418,7 @@ fn parked_run_survives_vamd_restart_and_reconcile() {
         &cid_allocator,
         Some(vec![(201, 11111), (12345, 33333)]),
         Some(drive9.as_path()),
+        None,
     )
     .unwrap();
 

@@ -578,7 +578,7 @@ async fn main() {
         .unwrap_or_else(|_| std::path::PathBuf::from("/var/lib/vam/drive9"));
     // The jailer: on by default on a microVM node. A node that cannot jail refuses to
     // start unless the operator opted out (`--no-jailer` / `VAMD_USE_JAILER=0`).
-    let jail_cfg = vam_core::JailConfig {
+    let mut jail_cfg = vam_core::JailConfig {
         uid: config.jailer_uid,
         gid: config.jailer_gid,
         cgroup_version: config.jailer_cgroup_version,
@@ -598,12 +598,38 @@ async fn main() {
         }
     }
     let jailed_node = vm_node && config.use_jailer;
+    let slot_paths =
+        match vam_orchestrator::daemon::slot_paths_from_env(jailed_node, |k| std::env::var(k).ok())
+        {
+            Ok(paths) => paths,
+            Err(e) => {
+                tracing::error!("{e}");
+                eprintln!("vamd: {e}");
+                std::process::exit(1);
+            }
+        };
+    jail_cfg.base_dir = slot_paths.jail_base.clone();
+    if slot_paths.run_dir_ignored {
+        tracing::warn!("VAMD_RUN_DIR is set but the jailer is off; ignoring it");
+    }
+    // Kept for the VM factory: Firecracker socket and logs move here only when the
+    // operator set VAMD_RUN_DIR. Unset leaves those files in /tmp.
+    let host_run_dir = slot_paths.run_dir.clone();
     if jailed_node {
         let kernel = vam_orchestrator::golden::resolve_guest_kernel_path();
         let rootfs = vam_orchestrator::golden::resolve_rootfs_path();
         // The vsock sockets: the host's listener sockets are hard-linked into each jail, so
         // they live beside the jails (`/tmp` is often a tmpfs), in a root-only directory.
-        let run_dir = jail_cfg.base_dir.join("run");
+        // VAMD_RUN_DIR replaces that directory and also holds the API socket and jailer logs.
+        let run_dir = slot_paths
+            .run_dir
+            .clone()
+            .unwrap_or_else(|| jail_cfg.base_dir.join("run"));
+        let run_label = if slot_paths.run_dir.is_some() {
+            "VAMD_RUN_DIR"
+        } else {
+            "vsock run dir"
+        };
         let inputs = vam_core::PreflightInputs {
             firecracker_bin: &config.firecracker_bin,
             jailer_bin: &config.jailer_bin,
@@ -613,7 +639,7 @@ async fn main() {
             ],
             same_fs: &[
                 ("Drive9 root", drive9_root.as_path()),
-                ("vsock run dir", run_dir.as_path()),
+                (run_label, run_dir.as_path()),
             ],
         };
         if let Err(e) = jail_cfg.preflight(&inputs) {
@@ -647,9 +673,15 @@ async fn main() {
         );
     }
 
-    let report =
-        run_startup_reconciliation(&store, &cid_allocator, None, Some(drive9_root.as_path()))
-            .or_exit("startup reconciliation failed");
+    let own_jail_base = jailed_node.then_some(jail_cfg.base_dir.as_path());
+    let report = run_startup_reconciliation(
+        &store,
+        &cid_allocator,
+        None,
+        Some(drive9_root.as_path()),
+        own_jail_base,
+    )
+    .or_exit("startup reconciliation failed");
 
     tracing::info!("{}", report.to_json());
     // Read once at start, so an invalid value warns here (PA-R208, owner decision 6).
@@ -695,11 +727,14 @@ async fn main() {
         if let Some(exec) = config.firecracker_bin.file_name() {
             let tmp = std::env::temp_dir();
             let run = vam_core::jail::run_dir();
-            let swept = vam_core::jail::sweep_stale_jails(
-                &jail_cfg.base_dir,
-                exec,
-                &[tmp.as_path(), run.as_path()],
-            );
+            // VAMD_RUN_DIR holds this slot's host files, so /tmp is not a link dir.
+            // Unset keeps today's sweep of /tmp and `<jail base>/run`.
+            let link_dirs: Vec<&std::path::Path> = if host_run_dir.is_some() {
+                vec![run.as_path()]
+            } else {
+                vec![tmp.as_path(), run.as_path()]
+            };
+            let swept = vam_core::jail::sweep_stale_jails(&jail_cfg.base_dir, exec, &link_dirs);
             if !swept.is_empty() {
                 tracing::info!(jails = ?swept, "removed stale jail directories");
             }
@@ -786,16 +821,18 @@ async fn main() {
     });
 
     let vmm_factory: VmmFactory = Arc::new(move |vm_id, guest_cid| {
-        Box::new(
-            vam_core::FirecrackerVmm::new(
-                vm_id.to_string(),
-                fc_bin.clone(),
-                jl_bin.clone(),
-                use_jl,
-                guest_cid,
-            )
-            .with_jail(factory_jail_cfg.clone()),
+        let mut vmm = vam_core::FirecrackerVmm::new(
+            vm_id.to_string(),
+            fc_bin.clone(),
+            jl_bin.clone(),
+            use_jl,
+            guest_cid,
         )
+        .with_jail(factory_jail_cfg.clone());
+        if let Some(dir) = host_run_dir.clone() {
+            vmm = vmm.with_host_run_dir(dir);
+        }
+        Box::new(vmm)
     });
 
     #[cfg(feature = "process-guest")]

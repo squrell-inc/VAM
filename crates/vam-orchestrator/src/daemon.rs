@@ -720,6 +720,65 @@ impl DaemonConfig {
     }
 }
 
+/// Jail folder for this vamd (`VAMD_JAIL_BASE`). Unset keeps [`vam_core::jail::DEFAULT_CHROOT_BASE`].
+pub const ENV_JAIL_BASE: &str = "VAMD_JAIL_BASE";
+/// Host directory for this slot's vsock sockets and, when set on a jailed node, the
+/// Firecracker API socket and jailer stdout/stderr (`VAMD_RUN_DIR`).
+pub const ENV_RUN_DIR: &str = "VAMD_RUN_DIR";
+
+/// Paths a slot reads once at start. No API can change them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotPaths {
+    pub jail_base: PathBuf,
+    /// Set only when this node is jailed and `VAMD_RUN_DIR` is non-empty.
+    pub run_dir: Option<PathBuf>,
+    /// `VAMD_RUN_DIR` was set on a node that is not jailed. The caller logs one warning.
+    pub run_dir_ignored: bool,
+}
+
+/// `VAMD_JAIL_BASE` and `VAMD_RUN_DIR` (VS-R1, VS-R2, VS-R3).
+///
+/// A relative or unresolvable jail base is an error that names `VAMD_JAIL_BASE`.
+/// `VAMD_RUN_DIR` is kept only for a jailed node; otherwise it is ignored.
+pub fn slot_paths_from_env(
+    jailed: bool,
+    getenv: impl Fn(&str) -> Option<String>,
+) -> Result<SlotPaths, String> {
+    let jail_base = match nonempty(getenv(ENV_JAIL_BASE)) {
+        None => PathBuf::from(vam_core::jail::DEFAULT_CHROOT_BASE),
+        Some(raw) => {
+            let path = PathBuf::from(&raw);
+            if !path.is_absolute() {
+                return Err(format!(
+                    "VAMD_JAIL_BASE must be an absolute path (got {raw})"
+                ));
+            }
+            std::fs::canonicalize(&path).map_err(|e| {
+                format!(
+                    "VAMD_JAIL_BASE cannot be resolved: {} ({e})",
+                    path.display()
+                )
+            })?
+        }
+    };
+    let (run_dir, run_dir_ignored) = match nonempty(getenv(ENV_RUN_DIR)) {
+        Some(raw) if jailed => (Some(PathBuf::from(raw)), false),
+        Some(_) => (None, true),
+        None => (None, false),
+    };
+    Ok(SlotPaths {
+        jail_base,
+        run_dir,
+        run_dir_ignored,
+    })
+}
+
+fn nonempty(value: Option<String>) -> Option<String> {
+    value
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -752,6 +811,79 @@ mod tests {
         assert_eq!(blank.len(), 3);
         let all = missing_vm_node_vars(|_| Some("/x".to_string()), true);
         assert!(all.is_empty());
+    }
+
+    fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| {
+            pairs
+                .iter()
+                .find(|(name, _)| *name == k)
+                .map(|(_, v)| (*v).to_string())
+        }
+    }
+
+    #[test]
+    fn jail_base_defaults_to_srv_jailer() {
+        let paths = slot_paths_from_env(true, |_| None).unwrap();
+        assert_eq!(
+            paths.jail_base,
+            PathBuf::from(vam_core::jail::DEFAULT_CHROOT_BASE)
+        );
+        assert_eq!(paths.run_dir, None);
+        assert!(!paths.run_dir_ignored);
+    }
+
+    #[test]
+    fn relative_jail_base_is_refused() {
+        let err = slot_paths_from_env(true, env_of(&[("VAMD_JAIL_BASE", "slots/a")])).unwrap_err();
+        assert!(err.contains("VAMD_JAIL_BASE"), "{err}");
+        assert!(err.contains("slots/a"), "{err}");
+    }
+
+    #[test]
+    fn unresolvable_jail_base_is_refused() {
+        let missing = std::env::temp_dir().join(format!(
+            "vam-slots-missing-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&missing);
+        let raw = missing.display().to_string();
+        let err =
+            slot_paths_from_env(true, env_of(&[("VAMD_JAIL_BASE", raw.as_str())])).unwrap_err();
+        assert!(err.contains("VAMD_JAIL_BASE"), "{err}");
+        assert!(err.contains(&raw), "{err}");
+    }
+
+    #[test]
+    fn jail_base_from_env_is_canonical() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let via_dotdot = real.join("extra").join("..");
+        std::fs::create_dir(real.join("extra")).unwrap();
+        let raw = via_dotdot.display().to_string();
+        let paths = slot_paths_from_env(true, env_of(&[("VAMD_JAIL_BASE", raw.as_str())])).unwrap();
+        assert_eq!(paths.jail_base, std::fs::canonicalize(&real).unwrap());
+    }
+
+    #[test]
+    fn run_dir_from_env() {
+        let paths =
+            slot_paths_from_env(true, env_of(&[("VAMD_RUN_DIR", "/srv/slots/a/run")])).unwrap();
+        assert_eq!(paths.run_dir, Some(PathBuf::from("/srv/slots/a/run")));
+        assert!(!paths.run_dir_ignored);
+    }
+
+    #[test]
+    fn run_dir_ignored_without_jailer() {
+        let paths =
+            slot_paths_from_env(false, env_of(&[("VAMD_RUN_DIR", "/srv/slots/a/run")])).unwrap();
+        assert_eq!(paths.run_dir, None);
+        assert!(paths.run_dir_ignored);
     }
 
     #[test]

@@ -115,6 +115,10 @@ fn jailed_vmm_is_confined_and_torn_down() {
     let exec_name = exec.file_name().unwrap();
     let jail_root = base.join(exec_name).join(&id).join("root");
     assert_confined(pid, &jail_root, uid);
+    // A vamd that starts beside this machine (a restart that adopts it) keeps its jail.
+    let swept = vam_core::jail::sweep_stale_jails(&base, exec_name, &[Path::new("/tmp")]);
+    assert_eq!(swept, Vec::<String>::new(), "a live machine keeps its jail");
+    assert!(jail_root.is_dir());
     assert!(
         fs::symlink_metadata(&vsock_link)
             .unwrap()

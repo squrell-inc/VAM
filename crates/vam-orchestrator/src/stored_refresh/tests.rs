@@ -341,7 +341,7 @@ async fn stored_call_restart() {
         .unwrap();
     }
     let cids = vam_core::CidAllocator::default();
-    crate::reconcile::run_startup_reconciliation(&store, &cids, Some(vec![]), None).unwrap();
+    crate::reconcile::run_startup_reconciliation(&store, &cids, Some(vec![]), None, None).unwrap();
     let n: i64 = store
         .connection
         .lock()

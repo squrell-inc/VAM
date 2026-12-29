@@ -417,12 +417,61 @@ pub fn read_pid_file(jail_root: &Path, exec_name: &OsStr) -> Option<u32> {
     fs::read_to_string(file).ok()?.trim().parse().ok()
 }
 
+/// True when two paths open the same directory.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+/// True when `pid`'s root directory is `base` or a jail directory under it.
+///
+/// The jailer pivots into a new mount namespace, so `readlink /proc/<pid>/root`
+/// is `/` for a live jailed Firecracker. The directory that link opens is still
+/// the jail, and that is what this compares. An unreadable root is not under
+/// the base.
+pub fn pid_root_under_base(pid: u32, base: &Path) -> bool {
+    let link = PathBuf::from(format!("/proc/{pid}/root"));
+    let Ok(shown) = fs::read_link(&link) else {
+        return false;
+    };
+    if shown == base || shown.starts_with(base) {
+        return true;
+    }
+    root_inode_under_base(&link, base)
+}
+
+/// True when the directory opened by `root_link` is `base` or `<base>/<exec>/<id>/root`.
+pub fn root_inode_under_base(root_link: &Path, base: &Path) -> bool {
+    let Ok(theirs) = fs::metadata(root_link) else {
+        return false;
+    };
+    let key = (theirs.dev(), theirs.ino());
+    if fs::metadata(base)
+        .map(|m| (m.dev(), m.ino()) == key)
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let Ok(execs) = fs::read_dir(base) else {
+        return false;
+    };
+    execs
+        .flatten()
+        .filter_map(|exec| fs::read_dir(exec.path()).ok())
+        .flat_map(|ids| ids.flatten())
+        .filter_map(|id| fs::metadata(id.path().join("root")).ok())
+        .any(|m| (m.dev(), m.ino()) == key)
+}
+
 /// True when `pid` is a process whose root directory is this jail. Needs root;
 /// anything unreadable is "no", so a reused pid is never signalled.
+///
+/// Compared by inode: after the jailer's pivot, `readlink` of the process root
+/// is `/`, not the host jail path.
 pub fn pid_is_in_jail(pid: u32, jail_root: &Path) -> bool {
-    fs::read_link(format!("/proc/{pid}/root"))
-        .map(|r| r == jail_root)
-        .unwrap_or(false)
+    same_dir(Path::new(&format!("/proc/{pid}/root")), jail_root)
 }
 
 /// Replaces whatever is at `link` with a symlink to `target`. Fails closed if
@@ -1120,6 +1169,92 @@ mod tests {
             .unwrap()
             .next()
             .is_none());
+    }
+
+    #[test]
+    fn jail_root_inode_is_under_its_own_base_only() {
+        let d = tempfile::tempdir().unwrap();
+        let base_a = d.path().join("slots").join("a");
+        let base_b = d.path().join("slots").join("b");
+        let root_a = base_a.join("firecracker").join("vm-1").join("root");
+        let root_b = base_b.join("firecracker").join("vm-1").join("root");
+        fs::create_dir_all(&root_a).unwrap();
+        fs::create_dir_all(&root_b).unwrap();
+        assert!(root_inode_under_base(&root_a, &base_a));
+        assert!(!root_inode_under_base(&root_a, &base_b));
+        assert!(!root_inode_under_base(&root_b, &base_a));
+        assert!(root_inode_under_base(&base_a, &base_a));
+    }
+
+    #[test]
+    fn pid_is_in_jail_follows_the_opened_root() {
+        let pid = std::process::id();
+        let d = tempfile::tempdir().unwrap();
+        let other_name = d.path().join("root");
+        symlink("/", &other_name).unwrap();
+        // The jailer pivots, so a live Firecracker's root link reads `/`. The
+        // opened directory is still the jail, including under another name.
+        assert!(pid_is_in_jail(pid, Path::new("/")));
+        assert!(pid_is_in_jail(pid, &other_name));
+        assert!(!pid_is_in_jail(pid, d.path()));
+        assert!(!pid_is_in_jail(pid, &d.path().join("gone")));
+        assert!(!pid_is_in_jail(u32::MAX / 2, Path::new("/")));
+        assert!(pid_root_under_base(pid, Path::new("/")));
+        assert!(!pid_root_under_base(pid, d.path()));
+    }
+
+    #[test]
+    fn sweep_stays_in_own_base_and_run_dir() {
+        let d = tempfile::tempdir().unwrap();
+        let base_a = d.path().join("slots").join("a");
+        let base_b = d.path().join("slots").join("b");
+        let run_a = d.path().join("run-a");
+        let elsewhere = d.path().join("elsewhere");
+        fs::create_dir_all(&run_a).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        let exec = OsStr::new("firecracker");
+        for base in [&base_a, &base_b] {
+            let root = base.join("firecracker").join("vm-dead").join("root");
+            fs::create_dir_all(&root).unwrap();
+        }
+        fs::write(run_a.join("vam-vsock-vm-dead.socket"), b"").unwrap();
+        fs::write(elsewhere.join("vam-vsock-vm-dead.socket"), b"").unwrap();
+        let removed = sweep_stale_jails(&base_a, exec, &[run_a.as_path()]);
+        assert_eq!(removed, vec!["vm-dead".to_string()]);
+        assert!(!base_a.join("firecracker").join("vm-dead").exists());
+        assert!(base_b.join("firecracker").join("vm-dead").exists());
+        assert!(!run_a.join("vam-vsock-vm-dead.socket").exists());
+        assert!(elsewhere.join("vam-vsock-vm-dead.socket").exists());
+    }
+
+    #[test]
+    fn run_dir_label_names_the_setting() {
+        let d = tempfile::tempdir().unwrap();
+        let (fc, jl) = (exe(d.path(), "firecracker"), exe(d.path(), "jailer"));
+        let other = Path::new("/proc");
+        if fs::metadata(other).is_err() {
+            let msg = JailRefusal::DifferentFilesystem {
+                what: "VAMD_RUN_DIR".to_string(),
+                path: PathBuf::from("/run/slot-a"),
+                base: d.path().join("jail-base"),
+            }
+            .to_string();
+            assert!(msg.contains("VAMD_RUN_DIR"), "{msg}");
+            return;
+        }
+        let inputs = PreflightInputs {
+            firecracker_bin: &fc,
+            jailer_bin: &jl,
+            shared_assets: &[],
+            same_fs: &[("VAMD_RUN_DIR", other)],
+        };
+        let err = cfg(d.path()).preflight_as(0, &inputs).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            matches!(err.0, JailRefusal::DifferentFilesystem { .. }),
+            "{msg}"
+        );
+        assert!(msg.contains("VAMD_RUN_DIR"), "{msg}");
     }
 
     // ---- snapshot files ------------------------------------------------------
