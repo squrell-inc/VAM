@@ -147,9 +147,9 @@ pub fn read_core(resp: &RunAppHandlerResponse) -> Option<CorePart> {
             None => {}
         }
     }
+    // Every question is kept: the whole answer is 256 KB at most.
     core.columns = std::mem::take(&mut core.columns)
         .into_iter()
-        .take(MAX_CORE_LIST)
         .map(|(mut name, mut columns)| {
             cut(&mut name);
             columns.truncate(MAX_CORE_LIST);
@@ -301,5 +301,17 @@ mod tests {
         assert_eq!(got.faults[0].wrong.len(), MAX_WRONG_CHARS);
         assert_eq!(got.faults[0].fix.len(), MAX_WRONG_CHARS);
         assert_eq!(got.more.len(), MAX_CORE_LIST);
+    }
+
+    /// An app may have more questions than any other list holds, and a publish checks the page
+    /// against the columns of each.
+    #[test]
+    fn core_keeps_the_columns_of_every_question() {
+        let columns: Map<String, Value> = (0..MAX_CORE_LIST + 100)
+            .map(|i| (format!("q{i:04}"), json!([{"name": "a", "type": ""}])))
+            .collect();
+        let core = json!({"columns": columns});
+        let got = read_core(&answered(json!({"ok": true, "core": core}))).unwrap();
+        assert_eq!(got.columns.len(), MAX_CORE_LIST + 100);
     }
 }
