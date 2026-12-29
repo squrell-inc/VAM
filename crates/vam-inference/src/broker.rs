@@ -3555,6 +3555,38 @@ data: [DONE]\n\n";
     }
 
     #[tokio::test]
+    async fn the_moving_mark_counts_the_hosts_notes() {
+        // The messages that carry a cache mark, on an entry with explicit breakpoints.
+        async fn marked(memory: Option<MemoryNoteSource>) -> (Vec<bool>, serde_json::Value) {
+            let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
+            let mut entry = think_entry(port, true);
+            entry.provider = "openrouter".to_string();
+            entry.cache_mode = crate::cache::CacheMode::ExplicitBreakpoints;
+            let mut rig = rig_with_notes(entry, "drop", Some(board_note()), memory).await;
+            rig.model = ("openrouter", "think-test");
+            let body = one_body(rig, &mut bodies).await;
+            let marks = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["content"][0].get("cache_control").is_some())
+                .collect();
+            (marks, body)
+        }
+
+        // Memory and plan note: the mark is before both.
+        let (marks, body) = marked(Some(memory_note())).await;
+        assert_eq!(marks, [true, false, false], "{body}");
+        // The plan note alone is not counted: the body is the one without memories, with the
+        // mark on the note.
+        let (marks, body) = marked(None).await;
+        assert_eq!(marks, [false, true], "{body}");
+        assert_eq!(body["messages"][0]["content"], "hi");
+        let empty: MemoryNoteSource = Arc::new(|| Ok(None));
+        assert_eq!(marked(Some(empty)).await.1, body);
+    }
+
+    #[tokio::test]
     async fn memories_come_before_the_guests_todo_note() {
         let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
         let mut rig = rig_with_notes(
