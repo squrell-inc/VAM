@@ -125,10 +125,20 @@ pub(crate) fn without_tag_lines<'a>(text: &'a str, ids: &[String]) -> &'a str {
     }
 }
 
-/// The text without what the app puts in front of a typed message: the app line, one tag line
-/// for each attached file, then the files' content. Empty when a file's content has no end.
+/// The text without what the app puts in front of a typed message: the app line, then blocks
+/// of attached files. The app can stack blocks: an edited message with a new file has the new
+/// block in front of the old one. Empty when a file's content has no end.
 pub(crate) fn without_app_front(text: &str) -> &str {
-    let text = without_app_line(text);
+    let mut text = without_app_line(text);
+    while let Some(rest) = without_file_block(text) {
+        text = rest;
+    }
+    text
+}
+
+/// The text without one block in front: a tag line for each file, then the files' content.
+/// `None` when the text does not start with a tag line.
+fn without_file_block(text: &str) -> Option<&str> {
     let mut rest = text;
     let mut names = Vec::new();
     while let Some(path) = between(first_line(rest).0, "[Attachment: ", "]") {
@@ -136,11 +146,11 @@ pub(crate) fn without_app_front(text: &str) -> &str {
         rest = first_line(rest).1;
     }
     if names.is_empty() {
-        return text;
+        return None;
     }
     rest = without_empty_lines(rest);
     if !is_content_start(first_line(rest).0) {
-        return rest;
+        return Some(rest);
     }
     // The last end line of any of the files: a file's content may hold one of its own.
     let mut after = None;
@@ -152,7 +162,7 @@ pub(crate) fn without_app_front(text: &str) -> &str {
         }
         left = next;
     }
-    after.map_or("", without_empty_lines)
+    Some(after.map_or("", without_empty_lines))
 }
 
 /// Without `[App: ...]` and the empty line under it.
@@ -291,6 +301,22 @@ mod tests {
                     assert_eq!(typed(&store, &format!("{line}\n\n{message}")), words);
                 }
             }
+        }
+        // Blocks stacked in front, the newer one first: an edit that added a file.
+        let old = "[Attachment: workspace/a.txt]\n\n--- Attachment (a.txt) Content ---\n\
+                   secret\n--- End of a.txt ---";
+        for new in [
+            "[Attachment: workspace/b.txt]\n\n--- Attachment (b.txt) Content ---\n\
+             new\n--- End of b.txt ---",
+            "[Attachment: workspace/b.png]",
+        ] {
+            for (front, words) in [("", "words"), ("[App: x]\n\n", "")] {
+                let text = format!("{front}{new}\n\n{old}\n\n{words}");
+                assert_eq!(typed(&store, &text), words, "{text}");
+                assert_eq!(typed(&store, &text.replace('\n', "\r\n")), words);
+            }
+            let unclosed = old.replace("--- End of a.txt ---", "words");
+            assert_eq!(typed(&store, &format!("{new}\n\n{unclosed}")), "");
         }
         assert_eq!(typed(&store, "[App: x]"), "");
         assert_eq!(
