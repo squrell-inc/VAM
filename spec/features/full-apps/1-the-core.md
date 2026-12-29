@@ -56,12 +56,12 @@ None new or changed.
 ### The files
 
 **FA-R1** WHEN vamd or the core reads an app's files THE SYSTEM SHALL use one shared reader in `vam-spec`, which never runs SQL and needs no SQLite. It gives the questions, the actions with their values, mark, message and description, the notes, and each SQL statement with its line, or all faults (FA-R4). The types of the request and the answer live in `vam-spec` too.
-Proves: Unproven (unit test: vam-spec the to-do app; it builds without default features)
-Status: pending
+Proves: unit test: vam-spec `app_files::tests::the_to_do_app_is_read`; it builds without default features (`cargo check -p vam-spec --no-default-features`)
+Status: met
 
 **FA-R2** WHEN the files are read THE SYSTEM SHALL accept only `app.blocks`, `queries.sql`, `actions.sql`, `tables.sql` (all four needed) and `sample.sql`, at most 256 KB together. `queries.sql` and `actions.sql` hold at least one entry each, because without an action nothing could ever fill the tables. `tables.sql` makes at least one table, else the fault is "make at least one table", because a look would ask for a prepare forever. `data/` belongs to VAM: whoever collects the files leaves it out, and the reader refuses it with "VAM makes it". `changes/` and the folders and files under Out of scope get "not in this part yet", `page.json` gets "VAM makes it" too, and any other name is refused with a near name if there is one.
-Proves: Unproven (unit test: vam-spec each refused name, a missing file, `query.sql`, `tables.sql` empty and with only a view, both sides of 256 KB)
-Status: pending
+Proves: unit tests: vam-spec `app_files::tests::` `a_file_that_an_app_does_not_have_is_refused_by_name`, `a_missing_file_is_named_and_only_the_sample_may_be_left_out`, `tables_sql_makes_a_table`, `all_files_together_hold_at_most_256_kb`, `a_question_is_a_name_many_or_one_and_one_statement`, `an_action_takes_values_one_mark_a_message_and_a_description` (no entry)
+Status: met
 
 **FA-R3** WHEN the reader reads an SQL file THE SYSTEM SHALL follow this grammar:
 
@@ -78,16 +78,16 @@ Status: pending
 | Words | The message and the description are one line of 1 to 200 characters. `{value}` in the message must be a value of that action. The message is read as a JSON text, so it may hold a quote as `\"` |
 
 A line that starts with `--` and `name:`, in any case or spacing, is a header. Inside text and `/* */` it is not, and in `tables.sql` and `sample.sql` it is a plain comment. A statement ends at `;`, at the next header or at the end of the file, but not at a `;` inside text, a comment, a quoted name or the body of a trigger. The core gives SQLite one statement at a time, and more than one is a fault.
-Proves: Unproven (unit tests: vam-spec each row and its faults, each name kept free, no mark and both marks, a note on a table, a column and neither, a default with a comma, a quote in the message, `--name:`, `-- name:` in `tables.sql`, line ends of Windows; vam-app a list of tricky texts is cut as SQLite cuts them: `;` in text, in both kinds of comment, in `""`, `[]` and backticks, in a trigger with `case ... end`, a doubled quote, an unclosed text)
-Status: pending
+Proves: unit tests: vam-spec `app_files::tests::` `a_question_is_a_name_many_or_one_and_one_statement`, `an_action_takes_values_one_mark_a_message_and_a_description`, `an_app_has_at_most_32_actions_and_an_action_32_values`, `a_default_is_json_of_exactly_the_declared_type`, `a_value_has_a_name_and_one_of_five_types`, `the_message_and_description_are_one_short_line`, `a_note_belongs_to_a_table_a_column_or_neither`, `a_note_keeps_the_limits_of_page_json`, `tables_and_sample_take_no_values_and_a_name_line_there_is_a_comment`, `line_ends_of_windows_give_the_same_app_and_the_same_lines`, and `app_files::sql::tests`; vam-app `tricky_texts_are_cut_where_sqlite_cuts_them`, `an_unclosed_text_is_refused_by_both`
+Status: met
 
 **FA-R4** WHEN there are faults THE SYSTEM SHALL list up to 20 at once, each with the file, the line, the question or action, what is wrong in at most 500 characters, and a fix, such as "actions.sql, line 4, action add: table todo has no column named titel. Did you mean title?" Near names come from the tables, columns, values, types or file names, with the measure that the page check uses. A value that is used but not declared, or declared but used in neither the SQL nor the message, is a fault.
 Proves: Unproven (unit tests: vam-spec; vam-app each SQLite message for a wrong table, column, value, function and syntax, one without a position, 21 faults)
 Status: pending
 
 **FA-R5** WHEN a statement is read THE SYSTEM SHALL check its first word: `select`, `with` or `values` in a question; also `insert`, `replace`, `update` or `delete` in an action; `insert` or `with` in `sample.sql`; and `create` with `table`, `index`, `unique index`, `view` or `trigger` in `tables.sql`. `create table ... as` is refused, because it brings rows. Tested: SQLite's list (FA-R10) misses this one, `explain`, `reindex`, and `vacuum` in a check.
-Proves: Unproven (unit test: vam-spec each word in each file, behind a comment too)
-Status: pending
+Proves: unit tests: vam-spec `app_files::tests::` `each_file_allows_its_first_words`, `only_some_things_can_be_created_and_no_table_brings_rows`
+Status: met
 
 ### Request and answer
 

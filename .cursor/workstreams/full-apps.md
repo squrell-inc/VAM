@@ -92,11 +92,11 @@ requirement's `Proves` line names the tests.
 
 **W2: the reader, all in `vam-spec`**
 
-- [ ] `FA-1.6` **Files and grammar** (FA-R1, FA-R2, FA-R3, FA-R5). `app_files/mod.rs`, `header.rs`, `notes.rs`. Tests: the to-do
+- [x] `FA-1.6` **Files and grammar** (FA-R1, FA-R2, FA-R3, FA-R5). `app_files/mod.rs`, `header.rs`, `notes.rs`. Tests: the to-do
   app; builds without default features; each refused name, a missing file, `query.sql`, both sides of 256 KB; each row of the
   grammar and its faults, each name kept free, no mark and both marks, a note on a table, a column and neither, a default with
   a comma; each first word in each file, behind a comment too.
-- [ ] `FA-1.7` **Faults** (FA-R4, reader). `app_files/fault.rs`; used but not declared, declared but not used. Tests: file, line,
+- [x] `FA-1.7` **Faults** (FA-R4, reader). `app_files/fault.rs`; used but not declared, declared but not used. Tests: file, line,
   name, words and fix for each; near names for values, types and files; 21 faults.
 
 **W3: what SQL may do, and the check**
@@ -154,7 +154,7 @@ after W6. Size is code and tests together.
 | Wave | Items | Model | Why | Needs | Size | Checks | Status |
 |---|---|---|---|---|---|---|---|
 | W1 | 1.1 to 1.5 | Sonnet medium | New crate and shared types; takes away the build risk first | none | M, 900 lines | B, `T1` | [x] |
-| W2 | 1.6, 1.7 | Sonnet medium | Pure text work with many cases, no SQL runs | W1 | M, 1,100 lines | B, `T2` | [ ] |
+| W2 | 1.6, 1.7 | Sonnet medium | Pure text work with many cases, no SQL runs | W1 | M, 1,100 lines | B, `T2` | [x] |
 | W3 | 1.8 to 1.10 | Sonnet high | SQL permissions | W2 | M, 1,000 lines | B, `T3` | [ ] |
 | W4 | 1.11 to 1.13 | Sonnet high | Handles the person's data file; repair and transactions | W3 | L, 1,200 lines | B, `T3` | [ ] |
 | W5 | 1.14 to 1.16 | Sonnet high | The lock between commit and watchdog | W4 | M, 700 lines | B, `T3`, `T5` | [ ] |
@@ -327,3 +327,4 @@ None touches a route or a locked decision.
 | 2026-12-29 | FA1 | Spec approved by the coordinator under the owner's delegation; tracker opened. Nothing built |
 | 2026-12-29 | FA1 W1 | Types, the SQL cutter, shared locks and near names, and `vam-app` answering a look. Static musl `vam-app`: 1,626,608 bytes. B and T1 green (vam-spec 912, vam-ask 20 + 1, vam-app 9); scenarios: none in FA1; fix cycles 0 |
 | 2026-12-29 | FA2 | Spec approved by the coordinator under the owner's delegation. Nothing built |
+| 2026-12-29 | FA1 W2 | The whole reader in `vam-spec` (`app_files`): files, grammar, notes and faults; FA-R1, R2, R3 and R5 met. `MAX_DATABASE_BYTES` is 255 MiB, so that the saved screen fits in VAM's 256 MiB too. B and T2 green (vam-spec 931, vam-app 1 + 2 + 6); scenarios: none in FA1; fix cycles 0 |
