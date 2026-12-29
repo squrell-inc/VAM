@@ -24,6 +24,7 @@ pub mod marketplaces;
 pub mod mcp_connections;
 pub mod mcp_oauth;
 pub mod me;
+mod memories;
 pub mod models;
 pub mod node_copies;
 pub mod node_notify;
@@ -286,6 +287,7 @@ pub fn router(state: AppState) -> Router {
         .merge(page_actions::routes())
         .merge(page_templates::routes())
         .merge(pins::routes())
+        .merge(memories::routes())
         .merge(dashboards::routes())
         .merge(connectors::routes())
         .merge(marketplaces::routes())
@@ -350,7 +352,9 @@ pub fn router(state: AppState) -> Router {
             async move { crate::api::auth::bearer_auth_middleware(store, req, next).await }
         }))
         .layer(middleware::from_fn_with_state(limits, rate_limit::ip_layer))
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(memories::request_span))
+        // Outside of the sign-in check and the limits, so that their refusals get it too.
+        .layer(middleware::from_fn(memories::no_store))
         // Outside of everything that logs, counts or checks a sign-in.
         .layer(middleware::from_fn(voice_live::protocol_sign_in))
         .with_state(state)

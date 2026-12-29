@@ -285,6 +285,215 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiError"
 
+  /v1/me/memories:
+    get:
+      summary: List what memory keeps about the caller
+      description: |
+        Every fact and kept message that the memory service holds about the caller, for all their
+        agents, newest first by `savedAt`, then by id. The person is the one of the session or
+        key; no parameter names one, and no role or scope opens another person's list. Space
+        facts are not on it. Reading writes nothing, so it keeps no fact alive; a fact past its
+        90 days is left out. The filters are joined by "and". An unknown name or value, or a name
+        that comes twice, is a 400. Scope `runs:write`; an App key is refused (403). The answer
+        carries `Cache-Control: private, no-store`.
+      parameters:
+        - name: scope
+          in: query
+          required: false
+          schema: { type: string, enum: [agent, about_you] }
+          description: Without it both. A message is never in `about_you`.
+        - name: kind
+          in: query
+          required: false
+          schema: { type: string, enum: [fact, message], default: fact }
+        - name: agentUrn
+          in: query
+          required: false
+          schema: { type: string, pattern: "^urn:vam:agent:" }
+          description: That agent's list only; not with `scope=about_you`. An unknown agent gives an empty list.
+        - name: q
+          in: query
+          required: false
+          schema: { type: string, maxLength: 500 }
+          description: |
+            Keeps the memories whose text has every word of `q`, each at the start of a word,
+            letter case not counted. Accents of Latin letters with one mark are not counted; other
+            accented letters are matched as typed. Trimmed; empty is the same as none, and a `q`
+            without a letter or digit finds nothing. No model is asked.
+        - name: pageSize
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0, default: 50 }
+          description: Rows per page. 0 is 50; more than 100 counts as 100.
+        - name: pageToken
+          in: query
+          required: false
+          schema: { type: string }
+          description: The `nextPageToken` of the previous page. It holds a time and an id, and gives no right.
+      responses:
+        "200":
+          description: One page, or `available` false when the node has no usable memory service.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ListMyMemoriesResponse" }
+        "400":
+          description: "`memory_bad_request`: a filter, a page size or a page token that the route does not take."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503":
+          description: |
+            `memory_unavailable`. `retryable` false when the node does not let the request reach
+            the memory service. `retryable` true when the service did not answer, was too slow or
+            answered in a wrong shape. Also the usual 503 for vamd's own storage.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+    delete:
+      summary: Delete one whole list of memories
+      description: |
+        Name exactly one list, and nothing else: `agentUrn`, every fact (pinned ones too) and
+        every kept message of that agent's list; or `scope=about_you`, every About you fact and
+        the caller's messages of the runs that saved them. What an agent was told and then shared
+        is in About you and stays when its list is deleted. An empty list or an unknown agent
+        answers `deleted: 0`. After an agent's list is deleted, a message that was sent before and
+        is still on its way is not kept.
+
+        The same `Idempotency-Key` with the same filter deletes nothing again and gives the first
+        count. Scope `runs:write`; an App key is refused (403).
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+        - name: agentUrn
+          in: query
+          required: false
+          schema: { type: string, pattern: "^urn:vam:agent:" }
+        - name: scope
+          in: query
+          required: false
+          schema: { type: string, enum: [about_you] }
+      responses:
+        "200":
+          description: The words are gone.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeleteMyMemoriesResponse" }
+        "400":
+          description: "Missing Idempotency-Key, or `memory_bad_request`: none or both of `agentUrn` and `scope=about_you`, `scope=agent`, or any other filter. Nothing is deleted."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503":
+          description: |
+            `memory_unavailable`. `retryable` false when the node has no usable memory service,
+            or does not let the request reach it. `retryable` true when the service did not
+            answer: the change may then have been made, and the same request again finishes it.
+            Also the usual 503 for a node that drains and for vamd's own storage.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+
+  /v1/me/memories/{id}:
+    patch:
+      summary: Correct, share, take back or pin one fact
+      description: |
+        A new `text` or `scope` replaces the fact, all named changes in one step: the answer has a
+        new `id`, and the old fact goes with its words and the messages of the run that saved it.
+        When the new words are saved already, one copy stays and the answer is that one. A change
+        of `pinned` alone keeps the `id`. `scope: agent` puts a shared fact back with the agent
+        that was told. A new text passes the checks of any save and the secret check of typed
+        messages. There is no approval card and no model call, so a changed fact is found by its
+        words until an agent's next call embeds it.
+
+        The same `Idempotency-Key` with the same id and body changes nothing and answers the fact
+        that the first call made, or 404 once that is gone. Scope `runs:write`; an App key is
+        refused (403).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChangeMyMemoryRequest" }
+      responses:
+        "200":
+          description: The fact as it is now.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Memory" }
+        "400":
+          description: "Missing Idempotency-Key; `memory_bad_request` (an empty change, another field, a wrong type, a query, or an id that names a message); or `memory_refused` (a rule of memory, such as a secret or a text over 300 characters)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404":
+          description: "`memory_not_found`, the same for an unknown, gone, expired or foreign id and for a Space fact."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "409":
+          description: "`memory_full`: the list that grows is full, or its ten pins are used. Nothing changed."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503":
+          description: |
+            `memory_unavailable`. `retryable` false when the node has no usable memory service,
+            or does not let the request reach it. `retryable` true when the service did not
+            answer: the change may then have been made, and the same request again finishes it.
+            Also the usual 503 for a node that drains and for vamd's own storage.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+    delete:
+      summary: Delete one memory
+      description: |
+        A fact goes as after "forget" in the chat: it and the caller's messages of the run that
+        saved it, and messages of that run that arrive later are refused. A message takes nothing
+        with it. `deleted` counts what went. The same `Idempotency-Key` again gives the first
+        count; a new key for an id that is gone is a 404, unless its removal was unfinished.
+        Scope `runs:write`; an App key is refused (403).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      responses:
+        "200":
+          description: The words are gone.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeleteMyMemoriesResponse" }
+        "400":
+          description: Missing Idempotency-Key, or `memory_bad_request` for a query.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "Missing `runs:write`, or an App key." }
+        "404":
+          description: "`memory_not_found`, the same for an unknown, gone, expired or foreign id and for a Space fact."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503":
+          description: |
+            `memory_unavailable`. `retryable` false when the node has no usable memory service,
+            or does not let the request reach it. `retryable` true when the service did not
+            answer: the change may then have been made, and the same request again finishes it.
+            Also the usual 503 for a node that drains and for vamd's own storage.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+
   /v1/node:
     get:
       summary: Get node status
@@ -9532,6 +9741,48 @@ components:
           format: int64
           description: When the password changed, Unix seconds, as a JSON string (proto3 int64).
           example: "1760000000"
+
+    Memory:
+      type: object
+      description: One fact or kept message that memory holds about the caller.
+      required: [id, kind, text, scope, agentUrn, agentName, pinned, savedAt]
+      properties:
+        id: { type: string, description: "`f_<ULID>`. A new text or scope gives a fact a new id." }
+        kind: { type: string, enum: [fact, message] }
+        text: { type: string, description: "The whole text. A message has up to 4,000 characters." }
+        category: { type: string, description: Of a fact; left out for a message. }
+        scope: { type: string, enum: [agent, about_you], description: A message is never in `about_you`. }
+        agentUrn: { type: string, description: The agent that was told, also for an About you fact. }
+        agentName: { type: string, description: "That agent's display name now if the caller may see it, else the last part of its URN. Never empty." }
+        pinned: { type: boolean, description: A message is never pinned. }
+        savedAt: { type: string, format: date-time, description: "When it was saved; for a message, when it was sent. UTC." }
+        lastUsedAt: { type: string, format: date-time, description: Left out when it was never used. }
+
+    ListMyMemoriesResponse:
+      type: object
+      required: [available, memories, nextPageToken]
+      properties:
+        available: { type: boolean, description: False when the node has no usable memory service; the list is then empty. }
+        memories:
+          type: array
+          items: { $ref: "#/components/schemas/Memory" }
+        nextPageToken: { type: string, description: Empty on the last page. }
+
+    ChangeMyMemoryRequest:
+      type: object
+      description: At least one of the three.
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        text: { type: string, minLength: 1, maxLength: 300, description: Not empty after trimming. }
+        pinned: { type: boolean }
+        scope: { type: string, enum: [agent, about_you] }
+
+    DeleteMyMemoriesResponse:
+      type: object
+      required: [deleted]
+      properties:
+        deleted: { type: integer, minimum: 0, description: "The memories that went, messages taken along with a fact included." }
 
     AdminMintUserApiKeyRequest:
       type: object

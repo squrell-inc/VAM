@@ -51,7 +51,7 @@ before anything is read. No role or scope opens another person's list, `users:ad
 names a person. A Space fact is on none of these routes: its id is a 404, like any id that isn't the person's.
 Contract: openapi, the four routes (401, 403)
 Proves: nobody-else-reaches-a-persons-memories; Unit: vam-orchestrator::api::auth::an_app_key_cannot_reach_memories, vam-orchestrator::api::memories::{the_scope_is_needed, a_space_fact_is_not_found}
-Status: pending
+Status: met
 
 **ME-R501** WHEN the service isn't usable on this node THE SYSTEM SHALL answer `GET` with 200 and `{"available": false,
 "memories": [], "nextPageToken": ""}`, and the other three with 503 `memory_unavailable`, `retryable: false`. WHEN it is usable
@@ -59,7 +59,7 @@ but doesn't answer, is too slow, cleans the file (ME-R112) or answers in a wrong
 `memory_unavailable`, `retryable: true`. An approval that can't be read is the usual storage 503, not "no service".
 Contract: openapi `ListMyMemoriesResponse.available`, the four routes (503)
 Proves: without-a-memory-service-the-list-says-so, a-stopped-memory-service-is-said-on-the-list; Unit: vam-orchestrator::api::memories::{an_older_approval_is_no_service, a_wrong_answer_is_unavailable, an_unreadable_approval_is_not_no_service}
-Status: pending
+Status: met
 
 **ME-R502** WHEN a memory route refuses THE SYSTEM SHALL answer `{code, message, retryable}` with the word of the design in
 `code`, as the pin routes do: 400 `memory_bad_request`, 400 `memory_refused`, 404 `memory_not_found`, 409 `memory_full`, 503
@@ -69,7 +69,7 @@ before it calls. So the only `memory_bad_request:` of the service that becomes a
 other is a 503.
 Contract: openapi `ApiError` (400, 404, 409, 503)
 Proves: memory-routes-refuse-what-they-do-not-take; Unit: vam-orchestrator::api::memories::{each_refusal_has_its_code, every_missing_id_answers_the_same}
-Status: pending
+Status: met
 
 ### The list
 
@@ -82,7 +82,7 @@ Status: pending
 An unknown name or value is a 400 `memory_bad_request`.
 Contract: openapi `GET /v1/me/memories` (200, 400)
 Proves: a-person-sees-what-every-agent-keeps, memory-routes-refuse-what-they-do-not-take; Unit: vam-memory::list::{filters_are_joined, another_persons_rows_are_never_read, a_person_id_that_starts_alike_is_another_person}, vam-orchestrator::api::memories::wrong_filters_are_refused
-Status: pending
+Status: met
 
 **ME-R504** WHEN a memory is answered THE SYSTEM SHALL give `id`, `kind`, `text`, `category`, `scope`, `agentUrn`, `agentName`,
 `pinned`, `savedAt` and `lastUsedAt`:
@@ -94,7 +94,7 @@ Status: pending
 
 Contract: openapi `Memory`
 Proves: a-person-sees-what-every-agent-keeps; Unit: vam-orchestrator::api::memories::{the_shape_of_a_fact_and_a_message, a_hidden_or_missing_agent_has_the_end_of_its_urn}, vam-memory::list::a_message_is_whole
-Status: pending
+Status: met
 
 **ME-R505** WHEN there are more memories than `pageSize` (50 by default, 1 to 100, more counts as 100) THE SYSTEM SHALL give the
 newest first by `savedAt`, then by id, and a `nextPageToken`, which is empty on the last page. The token is the usual one
@@ -104,7 +104,7 @@ that are saved or deleted between two pages move no other row. A token of anothe
 a 400 `memory_bad_request`.
 Contract: openapi `GET /v1/me/memories` (`pageSize`, `pageToken`, `nextPageToken`)
 Proves: a-person-sees-what-every-agent-keeps; Unit: vam-memory::list::{pages_have_no_gap_and_no_repeat, a_row_deleted_between_pages_moves_none, a_rewrite_of_the_file_moves_none}, vam-orchestrator::api::memories::{a_foreign_token_shows_own_rows_only, a_page_is_at_most_100}
-Status: pending
+Status: met
 
 **ME-R506** WHEN `q` is given (at most 500 characters, trimmed; empty is the same as none) THE SYSTEM SHALL keep the memories
 whose text has every word of `q`, each at the start of a word, letter case not counted. Accents of Latin letters with one
@@ -141,14 +141,14 @@ it, and it stays on the list until it is deleted or expires. There is no card (M
 rule after flagged text (MS-R8) doesn't apply: there is no run.
 Contract: openapi `PATCH /v1/me/memories/{id}` (200)
 Proves: a-person-corrects-a-memory, a-person-shares-a-memory-and-takes-it-back; Unit: vam-memory::change::{text_scope_and_pin_change_in_one_step, a_change_keeps_category_agent_and_pin, a_moved_fact_goes_back_to_its_own_agent, the_messages_of_its_run_go_too}
-Status: pending
+Status: met
 
 **ME-R510** WHEN only `pinned` changes THE SYSTEM SHALL keep the id and append `pinned` or `unpinned`; a value that is the same
 appends nothing. A pin beyond the ten of its list is a 409 `memory_full`. Every call that changes something sets `last_used` to
 now: without that, a fact that was pinned for longer than 90 days would be gone right after the person unpins it. A call that
 changes nothing writes no event and no `last_used`. (Extends ME-R116.)
 Proves: a-person-shares-a-memory-and-takes-it-back; Unit: vam-memory::change::{a_pin_keeps_the_id, an_eleventh_pin_is_refused, a_fact_that_was_just_unpinned_stays}
-Status: pending
+Status: met
 
 **ME-R511** WHEN the new text is already saved in either of the two lists (About you only while it is on) THE SYSTEM SHALL keep
 one copy by the rules of ME-R305: the answer is the fact that stays, with its own id and scope, and `pinned` as the call says,
@@ -170,7 +170,7 @@ Status: pending
 could be recorded for (MEB-R17). The new fact has no vector and is found and compared by its words, until a later call of a run
 embeds it with its own text (MEB-R9). (Amends MEB-R8.)
 Proves: Unit: vam-memory::change::a_changed_fact_waits_for_its_vector, vam-orchestrator::api::memories::no_key_goes_with_a_route
-Status: pending
+Status: met
 
 ### Deleting
 
@@ -180,7 +180,7 @@ the person's messages of the run that saved it go, and messages of that run that
 for an About you fact also while the list is off.
 Contract: openapi `DELETE /v1/me/memories/{id}` (`DeleteMyMemoriesResponse`, 404)
 Proves: a-person-deletes-a-memory-and-its-message; Unit: vam-memory::erase::{an_id_takes_its_messages_along, a_message_leaves_the_facts, about_you_off_still_deletes}
-Status: pending
+Status: met
 
 **ME-R515** WHEN `DELETE /v1/me/memories` is called THE SYSTEM SHALL take exactly one of `agentUrn` and `scope=about_you`, and
 nothing else; none, both, `scope=agent`, or a filter such as `kind` or `q` is a 400 `memory_bad_request` that deletes nothing.
@@ -192,7 +192,7 @@ It is one transaction, and the words are off the disk before the answer `{"delet
 nobody knows, answers `{"deleted": 0}`.
 Contract: openapi `DELETE /v1/me/memories` (200, 400)
 Proves: a-person-deletes-everything-one-agent-keeps, memory-routes-refuse-what-they-do-not-take; Unit: vam-memory::erase::{one_agents_list_goes_and_no_other, about_you_goes_with_its_messages, all_agents_at_once_is_refused, no_file_holds_the_words_after_a_list_is_deleted}
-Status: pending
+Status: met
 
 **ME-R516** WHEN an agent's list is deleted THE SYSTEM SHALL keep a mark for that list with the time, in the same transaction.
 `ingest` answers `memory_refused:` to a message for that list that was sent up to that time (by its `said_at`, to the second),
@@ -200,7 +200,7 @@ before it embeds anything. So a message whose run still goes on, or that is just
 later is kept, and a fact that an agent saves later too. The mark survives a restart and a rebuild, and holds ids and a time
 only. A message that waited in the queue counts as sent when it was queued. (Amends MEI-R10, ME-R110, ME-R111.)
 Proves: a-message-on-its-way-is-not-kept-after-its-list-is-deleted; Unit: vam-memory::ingest::{a_message_from_before_the_delete_is_refused, a_message_from_after_it_is_kept, the_list_mark_survives_a_restart_and_a_rebuild}
-Status: pending
+Status: met
 
 ### Asking again
 
@@ -215,14 +215,14 @@ that is gone is a 404, which a client may read as done, unless its removal is un
 answer, because it holds the person's words. (Extends MB-R13.)
 Contract: openapi `Idempotency-Key` on the three routes
 Proves: a-person-corrects-a-memory, a-person-deletes-a-memory-and-its-message; Unit: vam-memory::change::{a_repeated_change_answers_the_same_fact, the_digest_goes_with_the_fact}, vam-memory::erase::{a_repeated_delete_answers_the_first_count, a_repeated_empty_delete_deletes_nothing_new}, vam-orchestrator::api::memories::{the_key_is_needed, another_request_is_another_key}
-Status: pending
+Status: met
 
 **ME-R518** WHEN the words can't all be removed, or no answer comes, THE SYSTEM SHALL answer 503 `memory_unavailable` and say
 that the change may have been made. ME-R108 holds: the fact is in no answer any more, the service finishes the removal later,
 and the same request again finishes it and gives the result. vamd waits at most 10 seconds for a list and 30 for a change or
 delete, dialing included. A change that a route gave up on is never undone.
 Proves: Unit: vam-memory::erase::an_unfinished_delete_is_finished_when_asked_again, vam-orchestrator::api::memories::{an_unfinished_removal_is_unavailable, a_slow_service_is_unavailable}
-Status: pending
+Status: met
 
 ### Between vamd and the service
 
@@ -239,7 +239,7 @@ so the stamp holds the `agentUrn` of the request, or without one the fixed value
 a request. The service reads it as "all agents of this person" for `list` and "the agent stored on the fact" for an id, and
 refuses it for `{all: "agent"}`. The person never comes from the arguments. (Amends MB-R1, ME-R115, ME-R300, ME-R403.)
 Proves: nobody-else-reaches-a-persons-memories; Unit: vam-memory::manifest::{equals_the_e2e_piece_manifest, list_and_change_are_host_only}, vam-memory::erase::{a_space_call_reaches_no_person, a_persons_call_reaches_no_space}, vam-memory::list::{the_person_comes_from_the_stamp, no_person_or_an_app_is_refused}, vam-orchestrator::api::memories::the_stamp_holds_the_person_and_one_agent
-Status: pending
+Status: met
 
 **ME-R520** WHEN a route changed, replaced or deleted facts, or may have (ME-R518), THE SYSTEM SHALL do for that person what
 follows a forget in a run: take the facts out of the notes of their runs and out of searches under way (ME-R414), and drop the
@@ -249,21 +249,21 @@ minute, twice the time a delete may take. A request that never left does none of
 pin-only change does none of this. A run that goes on or waits keeps its pins until it ends (MPB-R20) and what it has read; a
 new run gets the pins as they are now.
 Proves: a-memory-deleted-on-the-list-leaves-a-waiting-run; Unit: vam-orchestrator::suggested_memories::{a_fact_deleted_by_a_route_leaves_the_notes, a_deleted_list_empties_the_persons_notes, a_lost_list_delete_keeps_searches_quiet_for_a_minute, a_request_that_never_left_changes_no_note, another_persons_notes_stay_after_a_route}, vam-orchestrator::suspend::a_route_that_removes_drops_the_persons_snapshots
-Status: pending
+Status: met
 
 **ME-R521** WHEN either process logs or traces a memory route THE SYSTEM SHALL write ids, counts, times and causes only: no
 text, no `q`, and the address of the request without its query, at every log level. The answers carry `Cache-Control: private,
 no-store`. The service's own log of events has the change, with cause `replaced` or `forgotten`. There is no receipt, run event
 or audit event. (Extends MB-R21, ME-R117.)
 Proves: Unit: vam-memory::list::no_words_are_logged, vam-memory::change::no_words_are_logged, vam-orchestrator::api::memories::{neither_text_nor_q_is_logged, answers_are_not_cached}
-Status: pending
+Status: met
 
 **ME-R522** WHEN this phase ships THE SYSTEM SHALL have the four routes and the schemas `Memory`, `ListMyMemoriesResponse`,
 `ChangeMyMemoryRequest` and `DeleteMyMemoriesResponse` in `docs/api/openapi.yaml`, with every status above, and the types of the
 TypeScript SDK made from it.
 Contract: openapi, the four routes
 Proves: Unit: vam-spec::openapi_yaml::openapi_has_the_memory_routes; the SDK's `check:gen`
-Status: pending
+Status: met
 
 ## Scenarios
 
