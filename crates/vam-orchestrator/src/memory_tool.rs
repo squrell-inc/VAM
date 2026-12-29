@@ -528,6 +528,7 @@ pub fn receipt_facts(
     let events = store.read_outbox_for_run(run_id, 0)?;
     agents_facts(&events, &mut facts);
     crate::hook_context::brief_facts(&events, &mut facts);
+    crate::suggested_memories::receipt_ids(&events, &mut facts);
     Ok(facts)
 }
 

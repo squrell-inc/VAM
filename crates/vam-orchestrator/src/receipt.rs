@@ -387,6 +387,9 @@ pub struct MemoryFacts {
     pub agents: Vec<String>,
     /// The fact ids of the pinned brief that reached the prompt, in brief order (MPB-R19).
     pub brief: Vec<String>,
+    /// The fact ids of the lines that came with the message, in the order of the note
+    /// (ME-R415). They count in no `reads`.
+    pub suggested: Vec<String>,
 }
 
 /// Everything the builder reads; plain data so the builder is a pure function.
@@ -1295,10 +1298,11 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
     // MC-R13, MS-R21: counts per kind, never a query or a returned text. The block is there when
     // the run has an answered read or a write; `reads` is then always present (`{}` with only
     // writes). With neither it is absent. A brief alone makes it present, with `reads` `{}`
-    // (MPB-R19; the one rule, not a second one).
+    // (MPB-R19; the one rule, not a second one), and so do suggested ids alone (ME-R415).
     if input.memory.reads.values().any(|n| *n > 0)
         || !input.memory.writes.is_empty()
         || !input.memory.brief.is_empty()
+        || !input.memory.suggested.is_empty()
     {
         let mut memory = Map::new();
         memory.insert("reads".into(), json!(input.memory.reads));
@@ -1316,6 +1320,9 @@ pub fn build(input: &Input) -> Result<(Value, Value), OrchestratorError> {
         }
         if !input.memory.brief.is_empty() {
             memory.insert("brief".into(), json!(input.memory.brief));
+        }
+        if !input.memory.suggested.is_empty() {
+            memory.insert("suggested".into(), json!(input.memory.suggested));
         }
         r.insert("memory".into(), Value::Object(memory));
     }
@@ -2127,6 +2134,41 @@ mod tests {
         assert_eq!(r["memory"]["reads"], json!({}));
         assert_eq!(r["memory"]["brief"].as_array().unwrap().len(), 1);
         assert!(r["memory"].get("writes").is_none());
+    }
+
+    #[test]
+    fn the_memory_block_lists_suggested_ids() {
+        let mut i = input();
+        i.memory.reads.insert("personal".into(), 1);
+        i.memory.suggested = vec![
+            "f_01HZZZZZZZZZZZZZZZZZZZZZZB".into(),
+            "f_01HZZZZZZZZZZZZZZZZZZZZZZA".into(),
+        ];
+        let r = build(&i).unwrap().0;
+        assert_eq!(
+            r["memory"],
+            json!({
+                "reads": {"personal": 1},
+                "suggested": ["f_01HZZZZZZZZZZZZZZZZZZZZZZB", "f_01HZZZZZZZZZZZZZZZZZZZZZZA"]
+            })
+        );
+        // None: no `suggested` key.
+        i.memory.suggested.clear();
+        assert_eq!(
+            build(&i).unwrap().0["memory"],
+            json!({"reads": {"personal": 1}})
+        );
+    }
+
+    #[test]
+    fn a_run_with_only_suggested_has_the_block() {
+        let mut i = input();
+        i.memory.suggested = vec!["f_01HZZZZZZZZZZZZZZZZZZZZZZA".into()];
+        let r = build(&i).unwrap().0;
+        assert_eq!(
+            r["memory"],
+            json!({"reads": {}, "suggested": ["f_01HZZZZZZZZZZZZZZZZZZZZZZA"]})
+        );
     }
 
     #[test]

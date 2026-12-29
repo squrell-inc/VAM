@@ -47,5 +47,4 @@ mock:
     reply: { text: "same note" }
   - when: { step: w }
     reply: { text: "no note" }
-status: pending
-expectFail: { step: when.4, class: product }
+status: active
