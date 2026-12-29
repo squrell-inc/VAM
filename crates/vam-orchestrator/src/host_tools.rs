@@ -4551,18 +4551,9 @@ async fn invoke_hosted_tool(
         }
     }
 
-    // ME-R108: for a failed `remember` that removes something. `None` is a lost answer.
-    let drop_after_unfinished_forget = |error: Option<&str>| {
-        if broker_id == crate::memory_tool::MEMORY_BROKER
-            && call.export_tool_name == crate::memory_tool::REMEMBER_TOOL
-        {
-            let person = &call.caller.user_id;
-            crate::memory_tool::forget_unfinished(store, person, call.args, error);
-        }
-    };
-
-    // ME-R414: what this `remember` removes leaves the person's memory notes, whatever comes
-    // back. Recorded before the send; dropped unsettled, it counts as a lost answer.
+    // ME-R414, ME-R108, ME-R113: what this `remember` removes leaves the person's memory notes
+    // and saved machines, whatever comes back. Recorded before the send; dropped unsettled, it
+    // counts as a lost answer.
     let removal = (broker_id == crate::memory_tool::MEMORY_BROKER
         && call.export_tool_name == crate::memory_tool::REMEMBER_TOOL)
         .then(|| crate::suggested_memories::removal_starts(store, &call.caller.user_id, call.args));
@@ -4588,9 +4579,6 @@ async fn invoke_hosted_tool(
             res
         }
         Err((err, fate)) => {
-            if fate == crate::hsp::InvokeFate::Lost {
-                drop_after_unfinished_forget(None);
-            }
             if let Some(removal) = removal {
                 match fate {
                     crate::hsp::InvokeFate::Lost => removal.lost(),
@@ -4638,7 +4626,6 @@ async fn invoke_hosted_tool(
             if let Some(journal) = call.journal {
                 journal.settle_failed(&error.message);
             }
-            drop_after_unfinished_forget(Some(&error.message));
             if let Some(removal) = removal {
                 removal.failed(&error.message);
             }
@@ -4657,7 +4644,6 @@ async fn invoke_hosted_tool(
         // MEB-R17: the broker's `usage` never reaches the model; it is recorded against the
         // run, priced from the record the approved label names.
         crate::memory_embedding::absorb_usage(store, &approval.manifest, call.run_id, &mut output);
-        // SU-R11, ME-R113: an answered forget or replace drops the saved machines of the person's parked runs.
         if call.export_tool_name == crate::memory_tool::REMEMBER_TOOL {
             // ME-R414: before the answer goes to the guest, whose next request then has no line
             // of a fact it names. No output says nothing, so it counts as a lost answer.
@@ -4669,11 +4655,6 @@ async fn invoke_hosted_tool(
             }
             if let Some(answer) = &output {
                 let answer = struct_to_value(answer);
-                crate::memory_tool::forget_answered(
-                    store,
-                    &call.caller.user_id,
-                    &answer.to_string(),
-                );
                 // ME-R308: a share that found a similar fact covers one retry.
                 crate::security::about_you::note_answer(
                     store,

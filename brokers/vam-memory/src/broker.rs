@@ -14,8 +14,9 @@ use vam_spec::v1::{
 };
 
 use crate::brief::{self, Brief};
+use crate::change::{self, ChangeCall};
 use crate::embed::{Embedder, Embedding, EmbeddingConfig, KEY_NAME};
-use crate::erase;
+use crate::erase::{self, EraseCall};
 use crate::error::ToolError;
 use crate::gate::Caller;
 use crate::ingest::{self, IngestCall};
@@ -153,6 +154,15 @@ impl MemoryBroker {
             return list::list(&inner.store, &inner.rules, &caller, &args);
         }
         self.mark_asked(&caller.tenant)?;
+        // ME-R513: no embedder and no key, so there is no use to record for a run.
+        if req.tool_name == tools::CHANGE {
+            let call = ChangeCall {
+                caller: &caller,
+                args: &args,
+                idempotency_key: &req.idempotency_key,
+            };
+            return change::change(&inner.store, &inner.rules, &call);
+        }
         let embedding = self.embedding_for(req);
         let embedding = embedding.as_ref();
         let mut out = match req.tool_name.as_str() {
@@ -189,9 +199,14 @@ impl MemoryBroker {
                 embedding,
             )
             .map(|answer| json!({ "result": answer })),
-            tools::ERASE => {
-                erase::erase(&inner.store, &caller, &args).map(|answer| json!({ "result": answer }))
-            }
+            tools::ERASE => erase::erase(
+                &inner.store,
+                &EraseCall {
+                    caller: &caller,
+                    args: &args,
+                    idempotency_key: &req.idempotency_key,
+                },
+            ),
             _ => Err(ToolError::bad_request("unknown tool")),
         }?;
         // MEB-R16: one entry per embedding request this call sent, on success and fallback alike.
@@ -463,7 +478,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_tools_answers_all_six() {
+    async fn list_tools_answers_all_seven() {
         let (b, _d) = broker();
         let r = b
             .list_tools(tonic::Request::new(ListToolsRequest::default()))
@@ -473,7 +488,7 @@ mod tests {
         let names: Vec<_> = r.tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
             names,
-            ["remember", "recall", "ingest", "erase", "suggest", "list"]
+            ["remember", "recall", "ingest", "erase", "suggest", "list", "change"]
         );
         assert!(r.tools[0].description.contains("Allowed categories"));
     }
@@ -498,6 +513,31 @@ mod tests {
         assert_eq!(*b.inner.asked.lock().unwrap(), [waits]);
         b.at_work().insert("acme".into());
         assert_eq!(b.run(&list).unwrap_err(), ToolError::at_work());
+    }
+
+    #[test]
+    fn change_marks_waiting_runs_and_waits_for_cleanup() {
+        let (b, _d) = broker();
+        let saved = b
+            .run(&request(
+                "remember",
+                json!({"text": "Reply in German", "category": "preference", "scope": "personal"}),
+                "",
+            ))
+            .unwrap();
+        let id = saved["result"].as_str().unwrap();
+        let id = id.split_whitespace().nth(1).unwrap();
+        let waits = ("acme".to_string(), "u1".to_string(), "run1".to_string());
+        b.inner.asked.lock().unwrap().push(waits);
+        let mut change = request("change", json!({"id": id, "text": "Reply in French"}), "");
+        let ctx = change.caller_context.as_mut().unwrap();
+        ctx.space_id.clear();
+        ctx.thread_id.clear();
+        let out = b.run(&change).unwrap();
+        assert_eq!(out["memory"]["text"], "Reply in French", "{out}");
+        assert!(b.inner.asked.lock().unwrap().is_empty());
+        b.at_work().insert("acme".into());
+        assert_eq!(b.run(&change).unwrap_err(), ToolError::at_work());
     }
 
     #[tokio::test]

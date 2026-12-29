@@ -11,8 +11,9 @@
 //!   agent's list is read, so `"about_you"` is then a bad request.
 //! - `kind`: `"fact"` (the default) or `"message"`.
 //! - `q`: at most 500 characters, trimmed; empty is as absent. A memory is kept when its text has
-//!   every word of it, each at the start of a word, letter case and accents not counted. Without a
-//!   letter or digit it finds nothing. Only the word index is read, no model.
+//!   every word of it, each at the start of a word, letter case not counted. Accents of Latin
+//!   letters with one mark are not counted; other accented letters are matched as typed. Without
+//!   a letter or digit it finds nothing. Only the word index is read, no model.
 //! - `page_size`: a whole number. Absent or 0 is 50, and more than 100 counts as 100.
 //! - `before`: `{"at": string, "id": string}`, the `next` of the page before. Only memories that
 //!   come after that row in the order are answered. It gives no right: the person still comes
@@ -35,7 +36,7 @@
 //!
 //! A fact past its unused days is left out. Pinned facts and messages do not expire.
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
 
 use crate::error::{MemoryError, ToolError};
@@ -53,8 +54,9 @@ const MAX_QUERY_CHARS: usize = 500;
 /// The stamp's agent when a call names none. It is no agent and goes into no key.
 pub const ALL_AGENTS: &str = "urn:vam:host:me";
 
-/// A person must be present, outside a shared app, with no Space.
-fn locked_gate(caller: &Caller) -> Result<(), ToolError> {
+/// The gate of a person's own memories, for `list` and `change`: a person must be present, outside a
+/// shared app, with no Space.
+pub(crate) fn person_gate(caller: &Caller) -> Result<(), ToolError> {
     if !caller.run_source.is_empty() {
         return Err(ToolError::scope_refused(
             "no person is present in this run (locked rule)",
@@ -62,7 +64,7 @@ fn locked_gate(caller: &Caller) -> Result<(), ToolError> {
     }
     if !caller.app_id.is_empty() {
         return Err(ToolError::scope_refused(
-            "memories are not listed in a shared app (locked rule)",
+            "a person's memories are not reached from a shared app (locked rule)",
         ));
     }
     if caller.tenant.is_empty() || !valid_tenant(&caller.tenant) {
@@ -75,7 +77,7 @@ fn locked_gate(caller: &Caller) -> Result<(), ToolError> {
     }
     if !caller.space.is_empty() {
         return Err(ToolError::scope_refused(
-            "a person's memories are listed with no Space (locked rule)",
+            "a person's memories are reached with no Space (locked rule)",
         ));
     }
     Ok(())
@@ -249,6 +251,22 @@ fn keys_of(caller: &Caller, scope: Option<ListScope>) -> Result<Keys, ToolError>
     })
 }
 
+/// The columns of `facts` that [`memory_from_row`] reads, in its order.
+const MEMORY_COLS: &str =
+    "id, scope, text, category, lobe, agent_urn, pinned, valid_from, last_used";
+
+/// One live memory by id, in the shape `list` answers it. The caller has checked whose it is.
+pub(crate) fn memory_by_id(
+    store: &Store,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<Value>, MemoryError> {
+    store.with_conn(tenant, |conn| {
+        let sql = format!("SELECT {MEMORY_COLS} FROM facts WHERE id = ?1 AND retired_at IS NULL");
+        Ok(conn.query_row(&sql, [id], memory_from_row).optional()?)
+    })
+}
+
 fn memory_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     let message = r.get::<_, String>(4)? == MESSAGE_LOBE;
     let scope = match r.get::<_, String>(1)?.as_str() {
@@ -280,7 +298,7 @@ pub fn list(
     caller: &Caller,
     args: &Value,
 ) -> Result<Value, ToolError> {
-    locked_gate(caller)?;
+    person_gate(caller)?;
     let filters = parse(args)?;
     let keys = keys_of(caller, filters.scope)?;
     let fts = match filters.words {
@@ -307,8 +325,7 @@ pub fn list(
         };
         // Never `rowid`: a rewrite of the file may change it.
         let mut st = conn.prepare(&format!(
-            "SELECT id, scope, text, category, lobe, agent_urn, pinned, valid_from, last_used \
-             FROM facts WHERE retired_at IS NULL \
+            "SELECT {MEMORY_COLS} FROM facts WHERE retired_at IS NULL \
              AND (scope_key = ?1 OR scope_key = ?2 OR (scope_key >= ?3 AND scope_key < ?4)) \
              AND (lobe = ?5) = ?6 \
              AND (lobe = ?5 OR pinned = 1 OR COALESCE(last_used, recorded) >= ?7) \
@@ -336,7 +353,8 @@ pub fn list(
     })?;
     let more = memories.len() > filters.page_size;
     memories.truncate(filters.page_size);
-    tracing::info!(found = memories.len(), more, "memory list");
+    let tenant = caller.tenant.as_str();
+    tracing::info!(tenant, found = memories.len(), more, "memory list");
     let next = memories
         .last()
         .filter(|_| more)
@@ -761,8 +779,11 @@ mod tests {
 
     /// The texts of every page, in order, `size` at a time.
     fn pages(s: &Store, who: &Caller, size: usize) -> Vec<Vec<String>> {
+        pages_of(s, who, json!({ "page_size": size }))
+    }
+
+    fn pages_of(s: &Store, who: &Caller, mut args: Value) -> Vec<Vec<String>> {
         let mut pages = Vec::new();
-        let mut args = json!({ "page_size": size });
         loop {
             let out = list(s, &Rules::default(), who, &args).unwrap();
             pages.push(in_order(&out));
@@ -826,6 +847,32 @@ mod tests {
         }
         // A full last page says there is no next one.
         assert_eq!(pages(&s, &all("ana"), 60).len(), 2);
+    }
+
+    /// A message that was typed first may be kept last: the time decides, not the id.
+    #[test]
+    fn the_order_is_by_the_time_saved_not_by_id() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let who = person("ana", "a1", "");
+        let first = say(&s, &clock, &who, "kept first");
+        let hour = chrono::Duration::hours(1);
+        clock.advance(hour);
+        let said_at = (clock.now() - hour - hour).to_rfc3339();
+        let args = json!({"text": "kept second, said before", "said_at": said_at});
+        let call = IngestCall {
+            caller: &who,
+            args: &args,
+            run_id: "run3",
+            idempotency_key: "",
+        };
+        let answer = ingest(&s, &Rules::default(), &call).unwrap();
+        assert!(answer.split_whitespace().nth(1).unwrap() > first.as_str());
+        let ask = json!({"kind": "message", "page_size": 1});
+        assert_eq!(
+            pages_of(&s, &all("ana"), ask),
+            [["kept first"], ["kept second, said before"]]
+        );
     }
 
     #[test]
@@ -909,6 +956,66 @@ mod tests {
             [LUNCHES, REPORTS]
         );
         assert!(second.get("next").is_none());
+    }
+
+    #[test]
+    fn q_is_joined_with_the_other_filters() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let (one, two) = (person("ana", "a1", ""), person("ana", "a2", ""));
+        save(&s, &one, "lunch at noon", "personal");
+        save(&s, &two, "lunch at one", "personal");
+        save(&s, &one, "lunch is vegetarian", "about_you");
+        save(&s, &one, "standup at nine", "personal");
+        say(&s, &clock, &one, "book lunch");
+        say(&s, &clock, &two, "cancel lunch");
+        say(&s, &clock, &one, "book a room");
+        let ben = person("ben", "a1", "");
+        save(&s, &ben, "lunch with Ben", "personal");
+        say(&s, &clock, &ben, "Ben asks about lunch");
+        for (user, agent, args, want) in [
+            (
+                "ana",
+                ALL_AGENTS,
+                json!({}),
+                vec!["lunch at noon", "lunch at one", "lunch is vegetarian"],
+            ),
+            (
+                "ana",
+                ALL_AGENTS,
+                json!({"kind": "message"}),
+                vec!["book lunch", "cancel lunch"],
+            ),
+            ("ana", "a1", json!({}), vec!["lunch at noon"]),
+            ("ana", "a1", json!({"kind": "message"}), vec!["book lunch"]),
+            (
+                "ana",
+                ALL_AGENTS,
+                json!({"scope": "agent"}),
+                vec!["lunch at noon", "lunch at one"],
+            ),
+            (
+                "ana",
+                ALL_AGENTS,
+                json!({"scope": "about_you"}),
+                vec!["lunch is vegetarian"],
+            ),
+            ("ben", ALL_AGENTS, json!({}), vec!["lunch with Ben"]),
+            (
+                "ben",
+                "a1",
+                json!({"kind": "message"}),
+                vec!["Ben asks about lunch"],
+            ),
+        ] {
+            let mut args = args;
+            args["q"] = json!("lunch");
+            assert_eq!(
+                found(&s, &host(user, agent), args.clone()),
+                want,
+                "{user} {agent} {args}"
+            );
+        }
     }
 
     #[test]

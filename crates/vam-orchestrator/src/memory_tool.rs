@@ -399,53 +399,6 @@ pub(crate) fn names_removal(args: &prost_types::Struct) -> Option<Named> {
     })
 }
 
-/// SU-R11, ME-R113: a `remember` call answered a forget or a replace for `person`. A saved machine holds what the guest
-/// had in memory, the forgotten fact included, so every snapshot of that person's suspended runs
-/// goes (their runs then resume on a fresh machine). Returns how many went; `0` for an answer that
-/// removed nothing.
-pub fn forget_answered(store: &crate::SqliteWorkflowStore, person: &str, answer: &str) -> usize {
-    if removed_ids(answer).is_empty() {
-        return 0;
-    }
-    drop_snapshots(store, person)
-}
-
-/// ME-R108: the service took the fact out of its answers but could not finish removing its words,
-/// or no answer came back (`None`) and it may have. A save to About you counts too: without
-/// `replaces` it can move a personal fact (ME-R314). The saved machines go now: the call that
-/// finishes it may never come. Returns how many went.
-pub fn forget_unfinished(
-    store: &crate::SqliteWorkflowStore,
-    person: &str,
-    args: &prost_types::Struct,
-    error: Option<&str>,
-) -> usize {
-    if names_removal(args).is_none() || error.is_some_and(|e| !e.starts_with("memory_unavailable:"))
-    {
-        return 0;
-    }
-    drop_snapshots(store, person)
-}
-
-fn drop_snapshots(store: &crate::SqliteWorkflowStore, person: &str) -> usize {
-    match crate::suspend::drop_for_person(store, person) {
-        Ok(dropped) => {
-            if dropped > 0 {
-                tracing::info!(
-                    "[suspend] a memory was removed: dropped {dropped} snapshot(s) of the person's runs"
-                );
-            }
-            dropped
-        }
-        Err(e) => {
-            tracing::warn!(
-                "[suspend] could not drop the snapshots after a memory was removed: {e}"
-            );
-            0
-        }
-    }
-}
-
 /// The run's outbox event vamd writes for each agents call it answered: the call id and the URNs
 /// it returned (MD-R11). Host-observed, so the receipt never signs URNs the guest wrote.
 pub const EVENT_AGENTS_ANSWERED: &str = "vam.v1.memory.agents_answered";
@@ -3032,8 +2985,9 @@ mod tests {
         ] {
             let root = tempfile::tempdir().unwrap();
             let (store, dirs) = crate::suspend::tests::waiting_runs(root.path());
-            assert_eq!(forget_answered(&store, "alice", &answer), 1, "{answer}");
-            assert!(!dirs[0].exists() && dirs[1].exists());
+            let args = prost_types::Struct::default();
+            crate::suggested_memories::removal_starts(&store, "alice", &args).answered(&answer);
+            assert!(!dirs[0].exists() && dirs[1].exists(), "{answer}");
         }
     }
 
@@ -3061,9 +3015,13 @@ mod tests {
         ] {
             let root = tempfile::tempdir().unwrap();
             let (store, dirs) = crate::suspend::tests::waiting_runs(root.path());
-            let went = forget_unfinished(&store, "alice", &args(scope), error);
-            assert_eq!(went, usize::from(gone), "{scope} {error:?}");
-            assert_eq!(dirs[0].exists(), !gone);
+            let args = args(scope);
+            let removal = crate::suggested_memories::removal_starts(&store, "alice", &args);
+            match error {
+                Some(error) => removal.failed(error),
+                None => removal.lost(),
+            }
+            assert_eq!(dirs[0].exists(), !gone, "{scope} {error:?}");
             assert!(dirs[1].exists());
         }
     }
