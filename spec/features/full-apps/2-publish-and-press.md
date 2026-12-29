@@ -253,13 +253,13 @@ stand-in is needed.
 | 2026-12-29 | FA-R32 | A | coordinator 2026-12-29 14:13Z | | No answer to the check: nothing is stored, `page_not_saved: the app could not be checked; publish again in a few seconds` |
 | 2026-12-29 | FA-R46 | A | coordinator 2026-12-29 14:13Z | | A press that waited counts once for the rate |
 | 2026-12-29 | FA-R37 | A | coordinator 2026-12-29 16:43Z | | An app whose made `page.json` would be over the 256 KB that its readers take is refused: `page_refused: the app has too many questions, columns and buttons. Use fewer.` |
-| 2026-12-29 | FA-R35 | B | pending | | Data that the app has and the machine has lost counts as data that can't be used; the publish warns (DS-R238) |
-| 2026-12-29 | FA-R36 | B | pending | | Lost data counts as data that VAM can't tell of, so changed tables are refused |
-| 2026-12-29 | FA-R38 | B | pending | | No prepare for a machine that the look found without the app's data |
-| 2026-12-29 | FA-R40 | B | pending | | For an app with data the guest starts nothing and makes nothing without a non-empty `app.db`: FAILED_PRECONDITION |
-| 2026-12-29 | FA-R41 | B | pending | | `RunAppHandlerRequest.has_data`, false by default; such a refusal is followed by no checkpoint |
-| 2026-12-29 | FA-R43 | B | pending | | A press says whether the app has data |
-| 2026-12-29 | FA-R44 | B | pending | | One more row: 503 `app_data_unavailable`, reason `missing`, for data that is missing on the machine |
+| 2026-12-29 | FA-R35 | B | coordinator 2026-12-29 17:37Z | | Data that the app has and the machine has lost counts as data that can't be used; the publish warns (DS-R238) |
+| 2026-12-29 | FA-R36 | B | coordinator 2026-12-29 17:37Z | | Lost data counts as data that VAM can't tell of, so changed tables are refused |
+| 2026-12-29 | FA-R38 | B | coordinator 2026-12-29 17:37Z | | No prepare for a machine that the look found without the app's data |
+| 2026-12-29 | FA-R40 | B | coordinator 2026-12-29 17:37Z | | For an app with data the guest starts nothing and makes nothing without a non-empty `app.db`: FAILED_PRECONDITION |
+| 2026-12-29 | FA-R41 | B | coordinator 2026-12-29 17:37Z | | `RunAppHandlerRequest.has_data`, false by default; such a refusal is followed by no checkpoint |
+| 2026-12-29 | FA-R43 | B | coordinator 2026-12-29 17:37Z | | A press says whether the app has data |
+| 2026-12-29 | FA-R44 | B | coordinator 2026-12-29 17:37Z | | One more row: 503 `app_data_unavailable`, reason `missing`, for data that is missing on the machine |
 
 ## Questions to the owner
 
