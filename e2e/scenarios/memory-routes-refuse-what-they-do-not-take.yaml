@@ -38,11 +38,12 @@ guards:
   - vam:brokers/vam-memory/src/store.rs
   - vam:brokers/vam-memory/src/list.rs
   - vam:brokers/vam-memory/src/erase.rs
+  - vam:crates/vam-orchestrator/src/api/memories.rs
+  - vam:brokers/vam-memory/src/change.rs
 mock:
   - when: { step: save, stepStart: true }
     reply: { toolCall: { name: remember, args: { text: "Reports go to the Curlewdesk", category: preference, scope: personal } } }
   - when: { step: save }
     reply: { text: Done. }
-status: pending
-expectFail: { step: when.4, class: product }
+status: active
 # Proves: ME-R502, ME-R503, ME-R508, ME-R512, ME-R515

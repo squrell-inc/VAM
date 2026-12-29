@@ -36,6 +36,8 @@ guards:
   - vam:crates/vam-orchestrator/src/api/auth.rs
   - vam:brokers/vam-memory/src/remember.rs
   - vam:brokers/vam-memory/src/list.rs
+  - vam:crates/vam-orchestrator/src/api/memories.rs
+  - vam:brokers/vam-memory/src/change.rs
 mock:
   - when: { step: save, stepStart: true }
     reply: { toolCall: { name: remember, args: { text: "The reports go to Otterquillmarker", category: preference, scope: personal } } }
@@ -49,6 +51,5 @@ mock:
     reply: { toolCall: { name: memory, args: { kind: personal, query: "reports go to" }, unoffered: true } }
   - when: { step: again }
     reply: { text: Looked. }
-status: pending
-expectFail: { step: when.4, class: product }
+status: active
 # Proves: ME-R509, ME-R510

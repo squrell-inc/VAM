@@ -567,3 +567,75 @@ fn openapi_has_dashboards() {
     let list = &body("/v1/pins/order", "put")["list"];
     assert_eq!(list["enum"], serde_json::json!(["sidebar"]));
 }
+
+/// ME-R522 (`spec/features/memory/13-memory-routes.md`).
+#[test]
+fn openapi_has_the_memory_routes() {
+    let spec: serde_json::Value = serde_json::to_value(load()).unwrap();
+    let paths = &spec["paths"];
+    let writes = ["400", "401", "403", "429", "503"];
+    for (path, method, more) in [
+        ("/v1/me/memories", "get", &[][..]),
+        ("/v1/me/memories", "delete", &[]),
+        ("/v1/me/memories/{id}", "patch", &["404", "409"]),
+        ("/v1/me/memories/{id}", "delete", &["404"]),
+    ] {
+        let route = &paths[path][method];
+        for answer in ["200"].iter().chain(&writes).chain(more) {
+            let known = &route["responses"][answer];
+            assert!(known.is_object(), "{method} {path} {answer}");
+        }
+        let key = route["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["$ref"] == "#/components/parameters/IdempotencyKeyHeader");
+        assert_eq!(key, method != "get", "{method} {path}");
+    }
+    let names = |method: &str| -> Vec<String> {
+        paths["/v1/me/memories"][method]["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["name"].as_str().map(str::to_string))
+            .collect()
+    };
+    assert_eq!(
+        names("get"),
+        ["scope", "kind", "agentUrn", "q", "pageSize", "pageToken"]
+    );
+    assert_eq!(names("delete"), ["agentUrn", "scope"]);
+    let schemas = &spec["components"]["schemas"];
+    assert_eq!(
+        schemas["Memory"]["required"],
+        serde_json::json!([
+            "id",
+            "kind",
+            "text",
+            "scope",
+            "agentUrn",
+            "agentName",
+            "pinned",
+            "savedAt"
+        ])
+    );
+    for field in ["category", "lastUsedAt"] {
+        assert!(
+            schemas["Memory"]["properties"][field].is_object(),
+            "{field}"
+        );
+    }
+    let list = &schemas["ListMyMemoriesResponse"];
+    assert_eq!(
+        list["required"],
+        serde_json::json!(["available", "memories", "nextPageToken"])
+    );
+    let change = &schemas["ChangeMyMemoryRequest"];
+    assert_eq!(change["additionalProperties"], false);
+    assert_eq!(change["minProperties"], 1);
+    for field in ["text", "pinned", "scope"] {
+        assert!(change["properties"][field].is_object(), "{field}");
+    }
+    let deleted = &schemas["DeleteMyMemoriesResponse"]["properties"]["deleted"];
+    assert_eq!(deleted["type"], "integer");
+}

@@ -27,6 +27,7 @@ guards:
   - vam:crates/vam-orchestrator/src/memory_ingest.rs
   - vam:brokers/vam-memory/src/list.rs
   - vam:brokers/vam-memory/src/erase.rs
+  - vam:crates/vam-orchestrator/src/api/memories.rs
 mock:
   - when: { step: w, notAfterTool: write_file }
     reply: { toolCall: { name: write_file, args: { path: notes.md, content: "draft" } } }
@@ -34,6 +35,5 @@ mock:
     reply: { toolCall: { name: edit_file, args: { path: notes.md, old_string: draft, new_string: final } } }
   - when: { step: w }
     reply: { text: Done. }
-status: pending
-expectFail: { step: when.2, class: product }
+status: active
 # Proves: ME-R516
