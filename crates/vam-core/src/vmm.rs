@@ -2,7 +2,7 @@ use crate::config::MicroVmConfig;
 use crate::jail::{self, Jail, JailConfig, JailError};
 use crate::VamCoreError;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -507,8 +507,20 @@ pub struct FirecrackerVmm {
     booted: bool,
     stdout_path: PathBuf,
     stderr_path: PathBuf,
+    /// Set when `VAMD_RUN_DIR` holds this VM's API socket and jailer logs.
+    /// Unset keeps those files in `/tmp`.
+    host_run_dir: Option<PathBuf>,
     adopted_pid: Option<u32>,
     detached: bool,
+}
+
+/// Firecracker API socket, stdout and stderr for one VM under `run_dir`.
+pub fn host_vm_files(id: &str, run_dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    (
+        run_dir.join(format!("vam-fc-{id}.socket")),
+        run_dir.join(format!("vam-fc-{id}.stdout")),
+        run_dir.join(format!("vam-fc-{id}.stderr")),
+    )
 }
 
 impl FirecrackerVmm {
@@ -539,6 +551,7 @@ impl FirecrackerVmm {
             booted: false,
             stdout_path,
             stderr_path,
+            host_run_dir: None,
             adopted_pid: None,
             detached: false,
         }
@@ -583,6 +596,16 @@ impl FirecrackerVmm {
         self
     }
 
+    /// Put the API socket and jailer stdout/stderr in `dir` (a jailed node with `VAMD_RUN_DIR`).
+    pub fn with_host_run_dir(mut self, dir: PathBuf) -> Self {
+        let (socket, stdout, stderr) = host_vm_files(&self.id, &dir);
+        self.socket_path = socket;
+        self.stdout_path = stdout;
+        self.stderr_path = stderr;
+        self.host_run_dir = Some(dir);
+        self
+    }
+
     fn exec_name(&self) -> Result<std::ffi::OsString, VamCoreError> {
         self.firecracker_bin
             .file_name()
@@ -612,9 +635,13 @@ impl FirecrackerVmm {
         if let Some(dir) = self.jail_dir() {
             let _ = fs::remove_dir_all(dir);
         }
-        jail::remove_host_links(&std::env::temp_dir(), &self.id);
-        if let Some(run) = self.vsock_uds_path.parent() {
-            jail::remove_host_links(run, &self.id);
+        if let Some(dir) = &self.host_run_dir {
+            jail::remove_host_links(dir, &self.id);
+        } else {
+            jail::remove_host_links(&std::env::temp_dir(), &self.id);
+            if let Some(run) = self.vsock_uds_path.parent() {
+                jail::remove_host_links(run, &self.id);
+            }
         }
         for link in self.host_links.drain(..) {
             // Only symlinks: never a regular file that happens to share the name.
@@ -1507,6 +1534,44 @@ impl Drop for FirecrackerVmm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jailed_vm_paths_live_under_the_run_dir() {
+        let run = Path::new("/srv/slots/a/run");
+        let (socket, stdout, stderr) = host_vm_files("vm-1", run);
+        for path in [&socket, &stdout, &stderr] {
+            assert!(path.starts_with(run), "{}", path.display());
+            assert!(!path.starts_with("/tmp"), "{}", path.display());
+        }
+        assert_eq!(socket, run.join("vam-fc-vm-1.socket"));
+        assert_eq!(stdout, run.join("vam-fc-vm-1.stdout"));
+        assert_eq!(stderr, run.join("vam-fc-vm-1.stderr"));
+    }
+
+    #[test]
+    fn remove_jail_artifacts_skips_tmp_when_run_dir_is_set() {
+        let d = tempfile::tempdir().unwrap();
+        let run = d.path().join("run");
+        fs::create_dir(&run).unwrap();
+        let id = format!("slot{}", std::process::id());
+        let mut vmm = FirecrackerVmm::new(
+            id.clone(),
+            PathBuf::from("firecracker"),
+            PathBuf::from("jailer"),
+            true,
+            3,
+        )
+        .with_host_run_dir(run.clone());
+        vmm.detached = true;
+        let decoy = std::env::temp_dir().join(format!("vam-fc-log-{id}.log"));
+        fs::write(&decoy, b"keep").unwrap();
+        let owned = run.join(format!("vam-fc-log-{id}.log"));
+        fs::write(&owned, b"drop").unwrap();
+        vmm.remove_jail_artifacts();
+        assert!(decoy.exists(), "a /tmp link is not this slot's");
+        assert!(!owned.exists(), "the run dir link is removed");
+        let _ = fs::remove_file(&decoy);
+    }
 
     #[test]
     fn preserve_previous_log_renames_instead_of_truncating() {
