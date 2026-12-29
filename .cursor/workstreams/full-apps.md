@@ -112,14 +112,14 @@ requirement's `Proves` line names the tests.
 
 **W4: look, prepare, press**
 
-- [ ] `FA-1.11` **Values** (FA-R8, FA-R9 the way back). `values.rs`, on `app_input::check_input` (`app_input.rs:98`). Tests: each type,
+- [x] `FA-1.11` **Values** (FA-R8, FA-R9 the way back). `values.rs`, on `app_input::check_input` (`app_input.rs:98`). Tests: each type,
   each refused value, both ends of 64 bits, a date that does not exist, a default for a missing, a blank and a null value,
   `{x}` inside a value, 9007199254740993 back from text, 5 / 2 is 2.5.
-- [ ] `FA-1.12` **Look and prepare** (FA-R11, FA-R12, FA-R13). `look.rs`, `prepare.rs`. Tests: a delete with `returning`, a link, a
+- [x] `FA-1.12` **Look and prepare** (FA-R11, FA-R12, FA-R13). `look.rs`, `prepare.rs`. Tests: a delete with `returning`, a link, a
   folder without the right to write; no file, 0 bytes, a killed press, a killed start, WAL with and without rows left, no
   database, other tables; each look leaves the folder as it was; `tables.sql` killed after each statement, 8 at once, without
   `if not exists` started twice, no sample row.
-- [ ] `FA-1.13` **Press** (FA-R14, FA-R15 a question that fails). `press.rs`. After the
+- [x] `FA-1.13` **Press** (FA-R14, FA-R15 a question that fails). `press.rs`. After the
   save the connection is set to query only and has the list for questions (FA-R11). Tests: a failing second statement,
   `raise(rollback)`, `insert or rollback`, a foreign key, an unknown action; a question that fails after a press, the row is there.
 
@@ -156,7 +156,7 @@ after W6. Size is code and tests together.
 | W1 | 1.1 to 1.5 | Sonnet medium | New crate and shared types; takes away the build risk first | none | M, 900 lines | B, `T1` | [x] |
 | W2 | 1.6, 1.7 | Sonnet medium | Pure text work with many cases, no SQL runs | W1 | M, 1,100 lines | B, `T2` | [x] |
 | W3 | 1.8 to 1.10 | Sonnet high | SQL permissions | W2 | M, 1,000 lines | B, `T3` | [x] |
-| W4 | 1.11 to 1.13 | Sonnet high | Handles the person's data file; repair and transactions | W3 | L, 1,200 lines | B, `T3` | [ ] |
+| W4 | 1.11 to 1.13 | Sonnet high | Handles the person's data file; repair and transactions | W3 | L, 1,200 lines | B, `T3` | [x] |
 | W5 | 1.14 to 1.16 | Sonnet high | The lock between commit and watchdog | W4 | M, 700 lines | B, `T3`, `T5` | [ ] |
 | W6 | 1.17 to 1.19 | Sonnet low | Copies the way of `vam-ask` line by line | W1 | M, 400 lines | B, `T6` | [ ] |
 
@@ -329,3 +329,4 @@ None touches a route or a locked decision.
 | 2026-12-29 | FA2 | Spec approved by the coordinator under the owner's delegation. Nothing built |
 | 2026-12-29 | FA1 W2 | The whole reader in `vam-spec` (`app_files`): files, grammar, notes and faults; FA-R1, R2, R3 and R5 met. `MAX_DATABASE_BYTES` is 255 MiB, so that the saved screen fits in VAM's 256 MiB too. B and T2 green (vam-spec 931, vam-app 1 + 2 + 6); scenarios: none in FA1; fix cycles 0 |
 | 2026-12-29 | FA1 W3 | The list of what SQL may do per place (`rule.rs`), a check, and SQLite's errors as faults; a `/*` that is not closed is now a fault (lane approver). The list also refuses `fts3_tokenizer`, which takes an address in memory as a bound value. FA-R4, R7 and R10 met; R9's way back is W4. B and T3 green (vam-app 69, vam-spec `app_` 84); scenarios: none in FA1; fix cycles 0 |
+| 2026-12-29 | FA1 W4 | A press's values, a look, a prepare and a press (`values.rs`, `look.rs`, `prepare.rs`, `press.rs`); a column name is now ASCII only. A link or folder in place of `app.db-journal` or `-wal` is `damaged` too. FA-R8, R9, R11 to R14 met; FA-R15 waits for W5 (too slow, too much). B and T3 green (vam-app 121, vam-ask 20 + 1, vam-spec `app_` 84); scenarios: none in FA1; fix cycles 0 |
