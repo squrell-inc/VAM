@@ -4,7 +4,8 @@ code: FA
 lane: feat/full-apps
 phase: FA7 (size S), the part in VAM
 title: Typed text stays when new data comes in
-status: approved
+status: verified
+verified: 2026-12-29   # unit tests and a trial in Chromium; not yet with a real node
 approved_by: "the coordinator, under Roshan's delegation of 2026-12-29 10:59Z: yes to typed text that stays, by name"
 approved_at: 2026-12-29T12:23Z
 design: "design/full-apps-small-app.md (approved 2026-12-29), section 2"

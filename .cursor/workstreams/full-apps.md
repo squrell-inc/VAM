@@ -46,7 +46,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 | [ ] | FA4 Agents test and use it | FA2; its part on changed tables FA3 | `4-agents-test-and-use.md`, approved 2026-12-29 |
 | [ ] | FA5 Every agent | FA4 | `5-every-agent.md`, approved 2026-12-29 |
 | [ ] | FA6 Open and wake | FA2; FA3 for changed tables | `6-open-and-wake.md`, approved 2026-12-29 |
-| [~] | FA7 In Squrell App | FA6; FA5 for the permissions screen | `7-in-squrell-app.md` in Squrell-App and `7-typed-text.md` here (the page script), approved 2026-12-29 |
+| [x] | FA7 In Squrell App | FA6; FA5 for the permissions screen | `7-in-squrell-app.md` in Squrell-App and `7-typed-text.md` here (the page script), approved 2026-12-29 |
 | [ ] | FA8 The speed goals | FA7 | |
 | [ ] | FA9 Company rules | FA4 | `9-company-rules.md` here and in Squrell-App (the Look screen), approved 2026-12-29 |
 
@@ -602,35 +602,35 @@ runs each once without it and notes why it is red. The wave that turns one green
 
 ### Items
 
-- [ ] `FA-7.0` **Scenarios and made-up node.** The mock wraps `pageAppsMock.ts` and doesn't change what that answers. It has a count that is newer
+- [x] `FA-7.0` **Scenarios and made-up node.** The mock wraps `pageAppsMock.ts` and doesn't change what that answers. It has a count that is newer
   than its saved picture, an open that can be held back, one failure per call, rows with buttons, and a log of opens and stays with their bodies.
   The spec file goes into `E2E_SPECS` of `pr-tests.yml`. First run the unit tests and the four page suites once, as the base line.
-- [ ] `FA-7.1` **Typed text stays** (FA-R186). `pageframe/spec/runtime.js` and VAM `spec/page/runtime.js`, byte for byte the same; `specDigest.ts:13`;
+- [x] `FA-7.1` **Typed text stays** (FA-R186). `pageframe/spec/runtime.js` and VAM `spec/page/runtime.js`, byte for byte the same; `specDigest.ts:13`;
   the hash in `nginx.conf` (3 places) and `tauri.conf.json`; dated rows for PL-R9 and PL-R11 in VAM `page-live-update/1`. Tests in `runtime.test.ts`: the spec's list.
   The trial is `full-app/fa7/tests` in the project files; run it again on the real file, with choices in a new order added.
-- [ ] `FA-7.2` **Calls** (FA-R197, R190 the answers). `services/pageApps.ts`: `openApp`, `stayAwake`, 90 s; `src-tauri/src/vamd.rs:3657` one more arm, `:3681` the limit.
-- [ ] `FA-7.3` **Words** (FA-R188 the table, R191 the texts, R196). `utils/appOpenText.ts` new, `utils/appFix.ts`, `services/appDataText.ts:62`. Pure functions.
-- [ ] `FA-7.4` **Permissions screen** (FA-R198). `AgentPermissionsCard.tsx`, both views of a row.
-- [ ] `FA-7.5` **The frame** (FA-R184, R192 the frame's part). `pageframe/PageFrame.tsx`.
-- [ ] `FA-7.6` **Which screen a read brings** (FA-R183). A pure function beside `usePageContent.ts`, each row of the table a test.
-- [ ] `FA-7.7` **Opening** (FA-R180, R181, R182, R185, R187, R189, R190). `components/pages/useAppOpen.ts` new, `PageView.tsx`, `usePageActions.ts`, `PageSidePanel.tsx`, `ChatPage.tsx`, `AppPane.tsx`.
-- [ ] `FA-7.8` **The line** (FA-R188). Beside `AppDataStatus.tsx`.
-- [ ] `FA-7.9` **Fix this, and a press without a screen** (FA-R191, R192). `AppErrorLine.tsx`, `usePageActions.ts`.
-- [ ] `FA-7.10` **Staying awake** (FA-R193, R194). In `useAppOpen.ts`.
-- [ ] `FA-7.11` **Widgets** (FA-R195). `PinTile.tsx`.
-- [ ] `FA-7.12` **Close.** `e2e/full-apps.live.spec.ts` (written, not run), all page suites, the specs' status and `Proves` lines, the rows in the changed specs.
+- [x] `FA-7.2` **Calls** (FA-R197, R190 the answers). `services/pageApps.ts`: `openApp`, `stayAwake`, 90 s; `src-tauri/src/vamd.rs:3657` one more arm, `:3681` the limit.
+- [x] `FA-7.3` **Words** (FA-R188 the table, R191 the texts, R196). `utils/appOpenText.ts` new, `utils/appFix.ts`, `services/appDataText.ts:62`. Pure functions.
+- [x] `FA-7.4` **Permissions screen** (FA-R198). `AgentPermissionsCard.tsx`, both views of a row.
+- [x] `FA-7.5` **The frame** (FA-R184, R192 the frame's part). `pageframe/PageFrame.tsx`.
+- [x] `FA-7.6` **Which screen a read brings** (FA-R183). A pure function beside `usePageContent.ts`, each row of the table a test.
+- [x] `FA-7.7` **Opening** (FA-R180, R181, R182, R185, R187, R189, R190). `components/pages/useAppOpen.ts` new, `PageView.tsx`, `usePageActions.ts`, `PageSidePanel.tsx`, `ChatPage.tsx`, `AppPane.tsx`.
+- [x] `FA-7.8` **The line** (FA-R188). Beside `AppDataStatus.tsx`.
+- [x] `FA-7.9` **Fix this, and a press without a screen** (FA-R191, R192). `AppErrorLine.tsx`, `usePageActions.ts`.
+- [x] `FA-7.10` **Staying awake** (FA-R193, R194). In `useAppOpen.ts`.
+- [x] `FA-7.11` **Widgets** (FA-R195). `PinTile.tsx`.
+- [x] `FA-7.12` **Close.** `e2e/full-apps.live.spec.ts` (written, not run), all page suites, the specs' status and `Proves` lines, the rows in the changed specs.
 
 ### Waves
 
 | Wave | Items | Model | Why | Needs | Checks | Status |
 |---|---|---|---|---|---|---|
-| W0 | 7.0 | Sonnet low | Scenarios are written out in the spec; copies an existing mock | none | T0 | [ ] |
-| W1 | 7.1 | Sonnet medium | Both repos and a hash in four places; the script has been tried | none, beside W0 | T1 | [ ] |
-| W2 | 7.2 to 7.4 | Sonnet medium | Several small parts, Rust and web, no shared state | W0 | T2 | [ ] |
-| W3 | 7.5, 7.6 | Sonnet high | Order of late answers in the frame; a mistake shows old data or loses typed text | W1, W2 | T3 | [ ] |
-| W4 | 7.7, 7.8 | Sonnet high | Presses, reads and opens cross each other | W3 | T4 | [ ] |
-| W5 | 7.9 to 7.11 | Sonnet medium | Builds on W4's hook, clear rules | W4 | T5 | [ ] |
-| W6 | 7.12 | Sonnet low | Runs suites and keeps the papers | W5 | T6 | [ ] |
+| W0 | 7.0 | Sonnet low | Scenarios are written out in the spec; copies an existing mock | none | T0 | [x] |
+| W1 | 7.1 | Sonnet medium | Both repos and a hash in four places; the script has been tried | none, beside W0 | T1 | [x] |
+| W2 | 7.2 to 7.4 | Sonnet medium | Several small parts, Rust and web, no shared state | W0 | T2 | [x] |
+| W3 | 7.5, 7.6 | Sonnet high | Order of late answers in the frame; a mistake shows old data or loses typed text | W1, W2 | T3 | [x] |
+| W4 | 7.7, 7.8 | Sonnet high | Presses, reads and opens cross each other | W3 | T4 | [x] |
+| W5 | 7.9 to 7.11 | Sonnet medium | Builds on W4's hook, clear rules | W4 | T5 | [x] |
+| W6 | 7.12 | Sonnet low | Runs suites and keeps the papers | W5 | T6 | [x] |
 
 Three pull requests, as the spec says: VAM with W1, Squrell-App with W1, Squrell-App with the rest (one or more commits per wave).
 A read-only Sonnet reviewer checks W1 (medium) and the last one (high, for the crossing answers) against the spec. No CI on the lane.
@@ -702,6 +702,10 @@ None touches a route, a message or a locked decision.
   with VAM's own `materialize` on ext4, gives an image where both names are one inode with a link count of 2; the folder backend gives two. App
   data with a history is safe. A background job's copy, and data that was never published, are not. Proposed: copy there, never link.
 - **FA7: a check on a real node.** Once FA2 to FA6 are in the lane, run `e2e/full-apps.live.spec.ts` of Squrell-App, and look at the desktop app by hand.
+- **FA7: one page scenario of Squrell-App fails, not from this lane's FA7.** `a-chat-from-an-app-has-the-item-as-its-name`
+  (`e2e/app-home.spec.ts:691`): the second message of the chat is never sent. 6 of 6 runs fail, also on the code before FA7, though it passed
+  once earlier the same day. The cause is not looked into; do it before the release, where CI runs it.
+- **For FA8, from FA7's build:** the app sends the open only after its read has answered, so the time to new data is both together.
 - **Before any release: FA3.** Until then a publish with changed tables is refused while the app has data (FA2 question 2).
 - **Decide before any release: room to try a change.** A microVM's disk starts with about 64 MiB free (read in code), so a change
   works on up to about 60 MiB of data, or 30 MiB if it rewrites every row. An app may hold 255 MiB (FA3 question 6).
@@ -746,3 +750,4 @@ None touches a route, a message or a locked decision.
 | 2026-12-29 | FA2 W0 | 11 scenarios, all pending. The ten process ones run red at their first look at the published page, class product; the microVM one not run (no KVM). The apps' SQL was tried on the real core. Scenarios: 0 green, 10 red; fix cycles 0 |
 | 2026-12-29 | FA2 W1 | FA-2.1 to 2.4: the `only_look` mark, long requests in pieces, `vam_spec::small_app`, a hard linked `app.db` is damaged, a static core in `run.sh`. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for the four changed crates, e2e check (930); vam-vsock 14, `small_app` 4, vam-spec without features, vam-app, `driver::` 22, `app_handler` 26, `process_guest` 3 (after mending one old assertion that also failed without this wave: the picture is written pretty). Not run: the rest of the orchestrator's tests, a microVM, macOS and arm64. The two old app scenarios green. One fix cycle (a wrong expected bytes literal in a new test). |
 | 2026-12-29 | FA2 W2 | FA-2.5 to 2.7: `core_run.rs` starts the guest's `vam-app` for `vam:app` (program only from the runtime's own places), saves nothing after a marked request and refuses a mark that doesn't fit, and locks the core (`landlock::apply_for_core`: its program, `/dev/urandom` and the opened data folder; no TCP, no socket, no environment, 256 MiB, 256 MiB files; any lock that fails stops the start). No process limit for the core: it would count the threads of a live run. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for `vam-runtime` (also with `process-guest`), e2e check (930), lib `core_run app_handler app_ask landlock exec try_app` 113, `process_guest` 3, scenarios: the two old app ones and `an-app-handler-that-fails…`, `…runs-too-long…` green. The real static `vam-app` tried once under the locks (check, look, prepare, press, a refused one, a WAL repair), not kept as a test. Not run: `an-app-handler-cannot-reach…` (KVM), a microVM, a kernel without Landlock, a runtime that is not root, macOS, arm64; fix cycles 0 |
+| 2026-12-29 | FA7 | Built and verified against a made-up node, all seven waves: VAM #616 (the page script), Squrell-App #176 (the same script) and #177 (the rest). FA-R180 to R198 met. Ran: `tsc`, vitest 3179 passed and 2 skipped, `cargo test page_apps` 3, `vite build`, the page, app and dashboard suites on Desktop Web 182 of 184, then one more passed alone; the last fails before FA7 too, see the follow-ups. Not run: a real node, the desktop app, Mobile Web, WebKit, the other `src-tauri` tests, CI |
