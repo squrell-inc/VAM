@@ -923,6 +923,15 @@ impl Drop for Removal<'_> {
     }
 }
 
+/// The codes with which the service says that a route's call removed nothing.
+const REFUSALS: [&str; 5] = [
+    "memory_not_found:",
+    "memory_refused:",
+    "memory_full:",
+    "memory_bad_request:",
+    "memory_scope_refused:",
+];
+
 /// What a memory route asks the service for, as far as a fact can go by it (ME-R520).
 // Wave 5 of ME5 calls this; it takes the `allow` away.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -1064,10 +1073,10 @@ impl RouteRemoval<'_> {
         self.settled = true;
     }
 
-    /// The service answered with an error of the tool. `memory_unavailable:` is a change it may
-    /// have made; any other error removed nothing.
+    /// The service answered with an error of the tool. One of [`REFUSALS`] removed nothing; any
+    /// other, `memory_unavailable:` too, is a change it may have made.
     pub(crate) fn failed(mut self, error: &str) {
-        if !error.starts_with("memory_unavailable:") {
+        if REFUSALS.iter().any(|code| error.starts_with(code)) {
             self.settled = true;
             forget_record(self.store, self.record);
         }
@@ -3473,6 +3482,21 @@ mod tests {
         assert_eq!(outcome, Outcome::Shown(vec![ID_B.to_string()]));
         minute_ends(&next);
         assert_eq!(node.records(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_route_error_that_is_no_refusal_counts_as_lost() {
+        let node = Node::new();
+        node.noted("run-a", "sess-a", "u1").await;
+        for code in REFUSALS {
+            route(&node.store, RouteCall::Delete { id: ID_A }).failed(&format!("{code} no"));
+        }
+        assert_eq!(node.holds("run-a", "sess-a"), BOTH);
+        assert_eq!(node.records(), 0);
+        route(&node.store, RouteCall::Delete { id: ID_A }).failed("memory_internal: no");
+        assert_eq!(node.holds("run-a", "sess-a"), A_GONE);
+        route(&node.store, words_of(ID_B)).failed("the stream broke");
+        assert_eq!(node.holds("run-a", "sess-a"), (false, false));
     }
 
     #[test]
