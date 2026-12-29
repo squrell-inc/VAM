@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{
-    answer, db, error, files, folder, names, needs, request, rows, trial_ask, wal_with_rows, TABLES,
+    answer, db, error, files, folder, names, needs, prepare_ask, request, rows, trial_ask,
+    wal_with_rows, TABLES,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -339,4 +340,104 @@ fn data_over_256_mib_and_no_folder_to_copy_into_are_no_room() {
     journal.set_len((256 << 20) - database + 1).unwrap();
     no_room(&data, asked(&data), 257);
     assert_eq!(rows(&data.folder, "pragma user_version"), [[json!(0)]]);
+}
+
+/// A data folder that goes through a link, at its end or before it.
+#[test]
+fn a_data_folder_that_is_a_link_is_refused_as_a_prepare_refuses_it() {
+    let data = made();
+    let links = folder();
+    let link = links.1.join("data");
+    std::os::unix::fs::symlink(&data.folder, &link).unwrap();
+    let above = links.1.join("above");
+    std::os::unix::fs::symlink(data.folder.parent().unwrap(), &above).unwrap();
+    let under = above.join(data.folder.file_name().unwrap());
+    for folder in [&link, &under] {
+        let prepared = unchanged(&data.folder, &request(&TWO, prepare_ask(folder)));
+        assert_eq!(error(&prepared).0, "refused", "{prepared:?}");
+        let got = unchanged(&data.folder, &request(&TWO, trial_ask(folder, &data.copy)));
+        assert_eq!(got, prepared);
+        assert_eq!(names(&data.copy), [""; 0]);
+    }
+    // Also when there is nothing in it yet.
+    let empty = empty();
+    let link = links.1.join("empty");
+    std::os::unix::fs::symlink(&empty.folder, &link).unwrap();
+    let got = answer(&request(&TWO, trial_ask(&link, &empty.copy)));
+    assert_eq!(got, answer(&request(&TWO, prepare_ask(&link))));
+    assert_eq!(names(&empty.folder), [""; 0]);
+}
+
+/// Makes rows of 200 KB each.
+fn grows(rows: u32) -> String {
+    format!(
+        "with recursive n(i) as (select 1 union all select i + 1 from n where i < {rows})
+         insert into todo (title) select printf('%.*c', 200000, 'x') from n;"
+    )
+}
+
+/// SQLite says the same when the database passes its own size limit (FA-R16): that is a fault of
+/// the change.
+#[test]
+fn a_change_that_passes_the_size_limit_of_the_database_is_a_failed_change() {
+    let data = made();
+    let got = tried(&data, &[("changes/001-c.sql", &grows(1_500))]);
+    assert_eq!(
+        error(&got),
+        (
+            "change_failed",
+            "changes/001-c.sql, line 1: database or disk is full. Change this statement. \
+             Nothing was changed."
+        )
+    );
+    assert_eq!(got.core.as_ref().unwrap().faults.len(), 1, "{got:?}");
+}
+
+/// A small disk of its own for the copy, in namespaces of the program's own.
+#[cfg(target_os = "linux")]
+fn on_a_small_disk(copy: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("unshare");
+    command.args(["-rm", "sh", "-c"]);
+    command.arg("mount -t tmpfs -o size=4m none \"$1\" && shift && exec \"$@\"");
+    command.arg("sh").arg(copy);
+    command
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_disk_that_fills_while_the_changes_run_is_no_room() {
+    use std::process::Stdio;
+
+    let data = made();
+    // Some systems let no user make namespaces.
+    let can = on_a_small_disk(&data.copy).arg("true").output();
+    if !can.as_ref().is_ok_and(|out| out.status.success()) {
+        eprintln!("not run: no small disk can be made here: {can:?}");
+        return;
+    }
+    let before = files(&data.folder);
+    let mut child = on_a_small_disk(&data.copy)
+        .arg(env!("CARGO_BIN_EXE_vam-app"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let change = grows(40);
+    let request = request(&[("changes/001-c.sql", &change)], asked(&data));
+    let input = serde_json::to_vec(&request).unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), &input).unwrap();
+    let got = common::printed(child);
+    assert_eq!(
+        error(&got),
+        (
+            "change_failed",
+            "this machine has no room to try the change on a copy of the app's data (1 MB). \
+             Nothing was changed."
+        )
+    );
+    assert_eq!(got.core, None);
+    assert_eq!(files(&data.folder), before);
 }

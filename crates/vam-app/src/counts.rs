@@ -48,6 +48,16 @@ fn of<'a>(tables: &'a Tables, name: &str) -> Option<&'a [String]> {
     found.map(|(_, columns)| columns.as_slice())
 }
 
+/// Adds `more` to the held `columns`. Two that have one name now are one, with the values of both.
+fn add(columns: &mut Vec<(String, i64)>, more: impl IntoIterator<Item = (String, i64)>) {
+    for (name, values) in more {
+        match columns.iter_mut().find(|(column, _)| same(column, &name)) {
+            Some(column) => column.1 += values,
+            None => columns.push((name, values)),
+        }
+    }
+}
+
 /// The names of the tables that are in `one` and not in `other`.
 fn only_in<'a>(one: &'a Tables, other: &Tables) -> Vec<&'a str> {
     let names = one.iter().map(|(name, _)| name.as_str());
@@ -139,6 +149,23 @@ fn values_lost(table: &str, column: &str, had: i64, lost: i64) -> Fault {
 }
 
 impl Kept {
+    /// What was held under `old` is under `new`. A table that is held under `new` already was
+    /// dropped, and what it had must be there too: the two are one, with the rows of both.
+    fn rename(&mut self, old: &str, new: &str) {
+        let Some(at) = self.held.iter().position(|table| same(&table.name, old)) else {
+            return;
+        };
+        let mut moved = self.held.remove(at);
+        moved.name = new.to_string();
+        match self.held.iter_mut().find(|table| same(&table.name, new)) {
+            Some(table) => {
+                table.rows += moved.rows;
+                add(&mut table.columns, moved.columns);
+            }
+            None => self.held.insert(at, moved),
+        }
+    }
+
     /// Counts what there is, before the first change.
     pub fn of(conn: &Connection) -> rusqlite::Result<Kept> {
         let now = tables(conn)?;
@@ -177,9 +204,8 @@ impl Kept {
             only_in(&before, &self.now).as_slice(),
             only_in(&self.now, &before).as_slice(),
         ) {
-            for table in self.held.iter_mut().filter(|table| same(&table.name, old)) {
-                table.name = new.to_string();
-            }
+            let new = new.to_string();
+            self.rename(old, &new);
             return Ok(Ok(()));
         }
         for (name, columns) in &before {
@@ -191,10 +217,17 @@ impl Kept {
                 // A column that has a new name is still at its place.
                 let renamed = columns.iter().zip(after).find(|(old, new)| !same(old, new));
                 if let Some((old, new)) = renamed {
-                    for column in held.flat_map(|table| &mut table.columns) {
-                        if same(&column.0, old) {
-                            column.0.clone_from(new);
-                        }
+                    for table in held {
+                        let columns = std::mem::take(&mut table.columns);
+                        let named = columns.into_iter().map(|(column, values)| {
+                            let column = if same(&column, old) {
+                                new.clone()
+                            } else {
+                                column
+                            };
+                            (column, values)
+                        });
+                        add(&mut table.columns, named);
                     }
                 }
                 continue;
