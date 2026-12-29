@@ -28,16 +28,16 @@ pub struct BadColumns {
 }
 
 /// The columns of a question, each with the declared type if SQLite knows it. A name is made of
-/// letters, digits and `_`, and is there once.
+/// ASCII letters, digits and `_`, the names that a page can use, and is there once.
 pub fn columns(statement: &Statement<'_>) -> Result<Vec<Column>, BadColumns> {
     const FIX: &str = "Add `as total`, or another name of its own, after that column.";
     let mut seen = HashSet::new();
     let mut columns = Vec::new();
     for column in statement.columns() {
         let name = column.name();
-        let plain = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+        let plain = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
         let wrong = if !plain {
-            format!("`{name}` is not a name for a column: only letters, digits and _ are")
+            format!("`{name}` is not a name for a column: it takes only a to z, A to Z, digits and _")
         } else if !seen.insert(name.to_string()) {
             format!("two columns are named `{name}`")
         } else {

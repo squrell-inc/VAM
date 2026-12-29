@@ -62,6 +62,7 @@ fn a_check_finds_a_bad_column_name_without_any_row() {
             "`the title` is not a name",
         ),
         ("select 1 as \"\"", "`` is not a name"),
+        ("select 1 as é", "`é` is not a name"),
     ] {
         let queries = format!("-- name: q :many\n{select}");
         let got = fault(&[("queries.sql", &queries)]);
