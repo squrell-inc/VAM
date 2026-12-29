@@ -150,10 +150,15 @@ CREATE INDEX facts_run ON facts (run_id);
     // 7 (ME5): what a person's own changes and deletes need. Not derived: a rebuild leaves it alone.
     // `batch` is one value for the ids that went in one transaction (ME-R518). `gone` stands beside
     // the key of such a call: the ids of the facts a `change` made gone, or the batches a delete
-    // counted (ME-R517). Ids only, no words.
+    // counted (ME-R517). `deleted_lists` holds when each agent's list was last deleted (ME-R516).
+    // Ids and times only, no words.
     r#"
 ALTER TABLE idempotency ADD COLUMN gone TEXT;
 ALTER TABLE unconfirmed ADD COLUMN batch TEXT;
+CREATE TABLE deleted_lists (
+    scope_key TEXT PRIMARY KEY,
+    at        TEXT NOT NULL
+);
 "#,
 ];
 
@@ -731,6 +736,27 @@ impl Store {
                 })
                 .optional()?)
         })
+    }
+
+    /// ME-R516: whether the list was deleted at `sent` or later, to the second.
+    pub(crate) fn deleted_since(
+        &self,
+        tenant: &str,
+        scope: &Scope,
+        sent: DateTime<Utc>,
+    ) -> Result<bool, MemoryError> {
+        let at: Option<String> = self.with_conn(tenant, |conn| {
+            let sql = "SELECT at FROM deleted_lists WHERE scope_key = ?1";
+            Ok(conn
+                .query_row(sql, [scope.key()], |r| r.get(0))
+                .optional()?)
+        })?;
+        let Some(at) = at else {
+            return Ok(false);
+        };
+        let at = DateTime::parse_from_rfc3339(&at)
+            .map_err(|_| MemoryError::Internal("a deleted list's time cannot be read".into()))?;
+        Ok(sent.timestamp() <= at.timestamp())
     }
 
     /// Whether a fact is past its unused days: what [`Store::retire_unused`] removes.

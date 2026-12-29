@@ -9,7 +9,9 @@
 //!   and stay.
 //! - `{"id": "f_<ULID>"}`: one fact or message of the stamped person (ME-R514).
 //! - `{"all": "agent"}`: every fact, pinned ones too, and every message in the list of the stamped
-//!   agent (ME-R515). What that agent was told and is shared now is in About you and stays.
+//!   agent (ME-R515). What that agent was told and is shared now is in About you and stays. The
+//!   time is kept for that list, and `ingest` refuses a message for it that was sent up to then
+//!   (ME-R516).
 //! - `{"all": "about_you"}`: every About you fact, and the person's messages of the runs that saved
 //!   them.
 //!
@@ -898,6 +900,13 @@ mod tests {
         assert!(e.message.starts_with("memory_unavailable:"), "{e:?}");
         assert_eq!(event_count(&s), before);
         assert!(kept.iter().all(|id| live(&s, id)));
+        // Nor is the list marked as deleted.
+        let list = Scope::Personal {
+            user_id: "ana".into(),
+            agent_urn: "a1".into(),
+        };
+        let long_ago = s.clock().now() - chrono::Duration::hours(1);
+        assert!(!s.deleted_since("acme", &list, long_ago).unwrap());
     }
 
     #[test]
