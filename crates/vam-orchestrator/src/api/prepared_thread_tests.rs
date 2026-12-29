@@ -186,7 +186,9 @@ fn guest(vm_id: &str, told: mpsc::UnboundedSender<String>) {
 }
 
 /// A manager that boots sessions without a VM, each with a [`guest`].
-fn manager(store: &Arc<SqliteWorkflowStore>) -> (SessionManager, mpsc::UnboundedReceiver<String>) {
+pub(crate) fn manager(
+    store: &Arc<SqliteWorkflowStore>,
+) -> (SessionManager, mpsc::UnboundedReceiver<String>) {
     use crate::manager::ManagerCommand;
 
     let (manager, mut commands) = SessionManager::new(
@@ -212,7 +214,7 @@ fn manager(store: &Arc<SqliteWorkflowStore>) -> (SessionManager, mpsc::Unbounded
     (manager, prompts)
 }
 
-async fn told(prompts: &mut mpsc::UnboundedReceiver<String>) -> String {
+pub(crate) async fn told(prompts: &mut mpsc::UnboundedReceiver<String>) -> String {
     tokio::time::timeout(Duration::from_secs(30), prompts.recv())
         .await
         .expect("no task reached the guest")
@@ -249,11 +251,48 @@ async fn lifecycle(
         None,
         None,
         None,
+        None,
     )
     .await;
 }
 
-fn drive9_env(root: &std::path::Path) -> std::sync::MutexGuard<'static, ()> {
+/// Starts a recorded run of `session` in workspace `ws` with a search of memories beside it, for
+/// the tests of `suggested_memories`.
+pub(crate) async fn lifecycle_with_search(
+    store: Arc<SqliteWorkflowStore>,
+    manager: SessionManager,
+    (run, session, ws): (&str, &str, &str),
+    spec_json: String,
+    search: Option<crate::suggested_memories::Pending>,
+) {
+    store
+        .create_session(session, None, &format!("vm-{session}"), ws, "default")
+        .unwrap();
+    run_lifecycle(
+        manager,
+        store,
+        run.to_string(),
+        session.to_string(),
+        ws.to_string(),
+        "main".to_string(),
+        format!("idem-{run}"),
+        spec_json,
+        AGENT.to_string(),
+        "digest".to_string(),
+        WORDS.to_string(),
+        Some(inputs(WORDS)),
+        "mock".to_string(),
+        "User::\"ada\"".to_string(),
+        OWNER.to_string(),
+        None,
+        None,
+        None,
+        search,
+    )
+    .await;
+}
+
+pub(crate) fn drive9_env(root: &std::path::Path) -> std::sync::MutexGuard<'static, ()> {
     let guard = crate::skill_packages::DRIVE9_ENV_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());

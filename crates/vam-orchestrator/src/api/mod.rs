@@ -3179,6 +3179,7 @@ async fn run_lifecycle(
     timer: Option<crate::timing::SharedPhaseTimer>,
     inbound_parent: Option<vam_telemetry::Traceparent>,
     pool_claim: Option<crate::warm_pool::PoolClaim>,
+    search: Option<crate::suggested_memories::Pending>,
 ) {
     let run_span = tracing::info_span!(
         "run",
@@ -3296,6 +3297,12 @@ async fn run_lifecycle(
         recorder
             .record_task_start(&user_prompt, &model, &agent_digest, false, source)
             .await;
+    }
+
+    // ME-R408: the memories are taken before the task goes to the machine, so their lines are
+    // stored before its first model request. A return above drops the search.
+    if let Some(search) = search {
+        search.take().await;
     }
 
     let dispatch_span =
@@ -8432,6 +8439,7 @@ mod thread_start_tests {
             None,
             None,
             None,
+            None,
         )
         .await;
         assert_eq!(store.get_run_state(RUN).unwrap(), "FAILED");
@@ -8721,7 +8729,7 @@ mod approval_card_tests {
 
 #[cfg(test)]
 #[path = "prepared_thread_tests.rs"]
-mod prepared_thread;
+pub(crate) mod prepared_thread;
 
 #[cfg(test)]
 mod suspend_end_tests;

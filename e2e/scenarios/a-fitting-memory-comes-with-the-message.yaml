@@ -33,5 +33,4 @@ mock:
     reply: { text: "both requests had it" }
   - when: { step: u }
     reply: { text: "a request lacked it" }
-status: pending
-expectFail: { step: when.3, class: product }
+status: active

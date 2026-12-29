@@ -34,5 +34,4 @@ mock:
     reply: { text: "gone after forget" }
   - when: { step: x }
     reply: { text: "no note" }
-status: pending
-expectFail: { step: when.3, class: product }
+status: active
