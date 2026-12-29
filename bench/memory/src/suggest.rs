@@ -212,6 +212,12 @@ mod tests {
     }
 
     #[test]
+    fn the_word_search_passes_the_line() {
+        let (score, _) = score(&set()).unwrap();
+        assert!(score.passes(), "{score:?}");
+    }
+
+    #[test]
     fn the_set_is_complete() {
         let set = set();
         assert!((13..=17).contains(&set.facts.len()));
