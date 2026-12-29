@@ -5,11 +5,12 @@
 //! node's rules file (`rules`). `remember` saves, forgets, pins and unpins; `recall` is a keyword
 //! search (with the org's embedding model, a hybrid of keyword and vector search) only vamd calls; `ingest` keeps a person's own message as an episode, also only vamd;
 //! `suggest` answers the facts that fit a message, also only vamd; `list` answers what is kept about
-//! one person, also only vamd.
+//! one person and `change` corrects, shares or pins one of their facts, both also only vamd.
 
 pub mod bench;
 pub mod brief;
 pub mod broker;
+pub mod change;
 pub mod cleanup;
 pub mod cli;
 pub mod clock;

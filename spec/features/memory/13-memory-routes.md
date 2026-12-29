@@ -107,7 +107,8 @@ Proves: a-person-sees-what-every-agent-keeps; Unit: vam-memory::list::{pages_hav
 Status: pending
 
 **ME-R506** WHEN `q` is given (at most 500 characters, trimmed; empty is the same as none) THE SYSTEM SHALL keep the memories
-whose text has every word of `q`, each at the start of a word, letter case and accents not counted. It reads the word index,
+whose text has every word of `q`, each at the start of a word, letter case not counted. Accents of Latin letters with one
+mark aren't counted; other accented letters are matched as typed. It reads the word index,
 never a model, so `q` goes to no provider. It searches the text only, not the agent's name or the category. The order stays
 newest first. A `q` without a letter or digit finds nothing.
 Contract: openapi `GET /v1/me/memories` (`q`)
@@ -154,7 +155,7 @@ one copy by the rules of ME-R305: the answer is the fact that stays, with its ow
 or pinned if one of the two was. The same text and scope as before change nothing. A fact that is only similar never stops a
 change (no `memory_similar:`): the person sees both on the list and decides.
 Proves: Unit: vam-memory::change::{an_existing_text_leaves_one_copy, the_same_text_changes_nothing, a_similar_fact_does_not_stop_a_change}
-Status: pending
+Status: met
 
 **ME-R512** WHEN a fact gets a new text or scope THE SYSTEM SHALL apply the checks of any save: 300 characters, categories, the
 caps of the list that grows and the ten pins. A new text also passes the wider secret check of ME-R405, because a person typed
@@ -372,3 +373,6 @@ older approval, a slow service, expiry, `about_you: 0`, full lists, crashes, Spa
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-29 | ME-R506 | A | - | - | Coordinator's pick, open to the owner: only the accents of Latin letters with one mark aren't counted, as the word index does it. A rebuild of the index for all accents is a follow-up in the tracker. |
+| 2026-12-29 | ME-R516 | B | Roshan, 2026-12-29, with the build plan | - | Messages that missed their task and became one run count as sent when the first of them was received, not when they were joined. `savedAt` and `recall` show that time. Test: `vam-orchestrator::memory_ingest::a_steer_that_became_a_run_counts_from_its_first_message`. |
+| 2026-12-29 | ME-R515 | A | - | - | Implementation note, not a change of behaviour the owner chose: a forget in a chat that could not answer and was never asked again is counted by a later delete of the list it was in (question 3's default, ME-R518). |

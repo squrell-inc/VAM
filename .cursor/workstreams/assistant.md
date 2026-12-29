@@ -1236,6 +1236,10 @@ None changes a route or a locked decision. **Question 1 changes behaviour** (the
 **Where the spec and the code differ.** Between `47f0c2b2` and `aa6beaf8` nothing changed that the spec builds on. Two sentences don't hold yet and are built here: "a message that waited in the queue counts as sent when it was queued" holds for
 queued messages, not for joined steers (ME-5.13); "a restart finishes what was cut off" holds for the notes, not for the saved machines (ME-5.12). "The usual token" needs its own limit and error code (ME-5.15).
 
+#### Follow-ups
+
+- Rebuild the word index so that all accents fold. Today `q` folds only the accents of Latin letters with one mark (ME-R506).
+
 #### Risks and traps
 
 **Other open work.** TM6 is in Squrell App and vam-marketplace, so it shares no file. ME6 needs this contract: freeze it with wave 5. `docs/api/openapi.yaml`, the SDK's types and `orch/api/mod.rs` are shared with every lane: after a merge of `main`, make the types

@@ -1360,6 +1360,8 @@ async fn main() {
                 }
                 Err(e) => tracing::error!("[vamd] HITL expiry sweeper error: {}", e),
             }
+            // Records of lost memory removals whose minute has ended (ME-R520).
+            vam_orchestrator::suggested_memories::end_removals(&store_sweeper);
             // After the approval sweep, so a run it just expired loses its hook context row now.
             match vam_orchestrator::hook_context::sweep_finished_rows(&store_sweeper) {
                 Ok(0) => {}
