@@ -27,6 +27,10 @@
 //!   saved already, and one copy stays.
 //! - `Remembered f_<id> (<scope>, already saved)`: nothing changed.
 //!
+//! A new text passes the checks of a save and the wider secret check of typed messages; a new
+//! scope passes the checks of a save and the caps of the list that grows. While
+//! `max_facts.about_you` is 0 an About you fact takes no change and nothing moves there.
+//!
 //! # Refusals
 //!
 //! The message starts with one of:
@@ -40,7 +44,7 @@
 use serde_json::{json, Value};
 
 use crate::error::{MemoryError, ToolError};
-use crate::gate::{Caller, ScopeKind};
+use crate::gate::{self, Caller, ScopeKind};
 use crate::list::{memory_by_id, person_gate};
 use crate::remember::{replace, RememberCall, Saving};
 use crate::rules::Rules;
@@ -144,11 +148,23 @@ pub fn change(store: &Store, rules: &Rules, call: &ChangeCall<'_>) -> Result<Val
         _ => ScopeKind::Personal,
     };
     let kind = asked.scope.unwrap_or(was);
+    // ME-R512: while About you is off, its facts can only be deleted.
+    if !rules.about_you_on() && [was, kind].contains(&ScopeKind::AboutYou) {
+        return Err(ToolError::refused(
+            "max_facts.about_you is 0: an About you fact can only be deleted",
+        ));
+    }
     let text = asked.text.as_deref().unwrap_or(&fact.text);
     if text == fact.text && kind == was {
         let result = format!("Remembered {} ({}, already saved)", fact.id, list.kind());
         return answer(store, tenant, result);
     }
+    // The checks of a save, before the first write; the caps are checked by the replace. A person
+    // typed a new text, so it gets the wider secret check too (ME-R405).
+    if text != fact.text {
+        gate::refuse_secret_in_words(text)?;
+    }
+    rules.check_save(text, &fact.category, kind)?;
     // The fact is replaced as its own agent would: the lists are About you and that agent's.
     let own = Caller {
         tenant: caller.tenant.clone(),
