@@ -134,12 +134,12 @@ requirement's `Proves` line names the tests.
 
 **W6: the way to the machine** (FA-R18)
 
-- [ ] `FA-1.17` **Image and release.** `scripts/build-rootfs.sh:29-31, 180-199, 206-208, 429-437`; `scripts/release/package.sh:5, 10, 30, 37, 95-106`;
+- [x] `FA-1.17` **Image and release.** `scripts/build-rootfs.sh:29-31, 180-199, 206-208, 429-437`; `scripts/release/package.sh:5, 10, 30, 37, 95-106`;
   `.github/workflows/release-build.yml:173-185, 234-238, 255, 268`; `scripts/e2e/run.sh:86,97`; `scripts/e2e/firecracker-assets.sh:120,146`.
   Tests: `package.test.sh:18-72`, `rootfs-reader.test.sh:72-92`.
-- [ ] `FA-1.18` **`vam node init` and `vam node check`.** `node_install.rs:307-411`, `node_check.rs:189-266`. Tests: install with and
+- [x] `FA-1.18` **`vam node init` and `vam node check`.** `node_install.rs:307-411`, `node_check.rs:189-266`. Tests: install with and
   without it (`:1455`), the rebuild (`:1411`), the row (`:1021`).
-- [ ] `FA-1.19` **The scenario and the papers.** The scenario above; `NOTICE:81`; `AGENTS.md:66` (17 crates) and the table at `:134`;
+- [x] `FA-1.19` **The scenario and the papers.** The scenario above; `NOTICE:81`; `AGENTS.md:66` (17 crates) and the table at `:134`;
   `installation.md:157`; the two "Same row there" rows in `harness-hardening/1-reader-in-the-kit.md` and `5-node-check.md`;
   the spec's `Proves` lines; `cargo deny`.
 
@@ -158,7 +158,7 @@ after W6. Size is code and tests together.
 | W3 | 1.8 to 1.10 | Sonnet high | SQL permissions | W2 | M, 1,000 lines | B, `T3` | [x] |
 | W4 | 1.11 to 1.13 | Sonnet high | Handles the person's data file; repair and transactions | W3 | L, 1,200 lines | B, `T3` | [x] |
 | W5 | 1.14 to 1.16 | Sonnet high | The lock between commit and watchdog | W4 | M, 700 lines | B, `T3`, `T5` | [x] |
-| W6 | 1.17 to 1.19 | Sonnet low | Copies the way of `vam-ask` line by line | W1 | M, 400 lines | B, `T6` | [ ] |
+| W6 | 1.17 to 1.19 | Sonnet low | Copies the way of `vam-ask` line by line | W1 | M, 400 lines | B, `T6` | [x] |
 
 W6 shares no file with W2 to W5, so it may run beside W2. The default is last, because all waves share one build folder.
 After W6, one read-only reviewer (Sonnet medium) reads the diff against the spec, and `rule.rs`, `prepare.rs` and `run.rs` in full.
@@ -445,6 +445,7 @@ None touches a route, a message or a locked decision.
 | 2026-12-29 | FA3 | Spec approved by the coordinator under the owner's delegation. Nothing built |
 | 2026-12-29 | FA4 | Spec approved by the coordinator under the owner's delegation. Nothing built |
 | 2026-12-29 | FA6 | Spec approved by the coordinator under the owner's delegation. Nothing built |
+| 2026-12-29 | FA1 W6 | `vam-app` goes to the machine the way of `vam-ask`: image, release bundle, `vam node init`, the base manifest and the `app core` row of `vam node check`. FA-R18 met. B and T6 green (package 57, rootfs-reader 39, workflow 116 with actionlint skipped, vam-cli `node_` 68, vam-orchestrator `node_base` 25, 7 scenarios, `cargo deny --exclude-dev check`, because plain `cargo deny check` panics on the self dev-dependency of `vam-orchestrator`, as `guards.sh` notes); not run: an image build with Docker, a microVM; fix cycles 0 |
 | 2026-12-29 | FA5 | Spec approved by the coordinator under the owner's delegation. Nothing built |
 | 2026-12-29 | FA7 | Spec approved by the coordinator under the owner's delegation, in Squrell-App and one part here. Nothing built |
 | 2026-12-29 | FA7 | Wave plan approved by the coordinator under the owner's delegation, with three answers. Waves start |

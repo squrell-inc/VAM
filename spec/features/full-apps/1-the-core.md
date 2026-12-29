@@ -162,8 +162,8 @@ Status: met
 ### Build
 
 **FA-R18** WHEN VAM is built THE SYSTEM SHALL make `vam-app` a workspace crate and one static file, and bring it to the machine the way of `vam-ask` (UA-R99): `build-reader.sh app`; `/usr/local/bin/vam-app` in the image; `VAM_APP_PATH` for the image build; the release bundle, where `package.sh` needs `--app`; `vam node init`, where a new one rebuilds the image; `vamApp` in the base manifest's `tools`; and an optional row `app core` in `vam node check`. Without one in the bundle, `vam node init` goes on and says that apps made of files can't run. The order of lookup, which FA2 uses, is `VAM_APP_BIN`, beside `vam-runtime`, the image.
-Proves: Unproven (tests: `package.test.sh`, `rootfs-reader.test.sh`; unit tests: vam-cli install with and without it, the rebuild, the row; `cargo deny`)
-Status: pending
+Proves: `scripts/release/test/package.test.sh`, `rootfs-reader.test.sh`; unit tests: vam-cli `cmd::node_install::tests::a_kit_without_the_reader_says_so` (install with and without it), `kit_stamp_changes_with_the_reader` (the rebuild), `cmd::node_check::tests::reader_rows_follow_the_manifest_tools` (the row); scenario `node-check-with-no-key-shows-the-local-features-and-changes-nothing`; `cargo deny`
+Status: met
 
 ## Scenarios
 
