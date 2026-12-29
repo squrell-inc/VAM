@@ -40,7 +40,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 
 | | Phase | Needs | Spec |
 |---|---|---|---|
-| [ ] | FA1 The core | | `1-the-core.md`, approved 2026-12-29 |
+| [x] | FA1 The core | | `1-the-core.md`, approved 2026-12-29 |
 | [ ] | FA2 Publish and press | FA1 | `2-publish-and-press.md`, approved 2026-12-29 |
 | [ ] | FA3 Tables that change | FA2 | `3-tables-that-change.md`, approved 2026-12-29 |
 | [ ] | FA4 Agents test and use it | FA2; its part on changed tables FA3 | `4-agents-test-and-use.md`, approved 2026-12-29 |
@@ -414,6 +414,12 @@ None touches a route, a message or a locked decision.
 
 ## Follow-ups
 
+- **FA2, which starts the core, from FA1's build:**
+  - Pass the data folder's path without a link in it: a link anywhere in the path is refused.
+  - The core ends itself 250 ms after its limit, so wait a little over 10.25 s for a press.
+  - Code 2 also means that the core broke down with nothing saved. The error stream then says "vam-app could not finish the request".
+  - **To decide in FA2:** a hard link to another `app.db` is read as this app's data. The core refuses only soft links.
+- **FA1: an app with some 10,000 tables** passes a check, but a prepare may run out of its 5 s. Nothing is lost.
 - **FA7: a check on a real node.** Once FA2 to FA6 are in the lane, run `e2e/full-apps.live.spec.ts` of Squrell-App, and look at the desktop app by hand.
 - **Before any release: FA3.** Until then a publish with changed tables is refused while the app has data (FA2 question 2).
 - **Decide before any release: room to try a change.** A microVM's disk starts with about 64 MiB free (read in code), so a change

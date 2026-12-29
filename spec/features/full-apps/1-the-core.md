@@ -4,7 +4,8 @@ code: FA
 lane: feat/full-apps
 phase: FA1 (size M)
 title: The core, a small program that runs an app made of files
-status: approved
+status: verified
+verified: 2026-12-29   # tests in the thread, and a separate review; not yet in a real machine
 approved_by: "the coordinator, under Roshan's delegation of 2026-12-29 10:59Z: yes to all five questions, by name"
 approved_at: 2026-12-29T11:16Z
 spec_page: https://claude.ai/artifact/EeeXyg5d9SmFYcTedgM9x4
@@ -95,13 +96,13 @@ Status: met
 Proves: unit tests: vam-spec `app_output::tests::` `core_is_kept_for_each_kind_of_answer`, `an_old_answer_reads_as_before_also_one_with_a_core_of_its_own`; tests of the program: vam-app `tests/program.rs` (no environment) `a_look_answers_with_no_environment_and_changes_nothing`, `a_check_answers_the_columns_or_the_faults_and_opens_no_file`, `a_press_and_a_prepare_answer_with_the_data`, `a_request_that_can_not_be_read_ends_with_code_2_and_a_fixed_line`, `no_stream_holds_what_the_answer_is_not_about`; `tests/end.rs` `a_panic_ends_with_code_2_a_fixed_line_and_no_answer`; vam-spec `app_output::tests::core_keeps_the_columns_of_every_question`
 Status: met
 
-**FA-R7** WHEN a check comes THE SYSTEM SHALL build the tables in memory, prepare every question and action, run the questions with no rows, then add `sample.sql`, if there is one, and run them again, and open no file. Column names (FA-R9) are checked here too, without any row. It answers all faults, or the columns of each question with the declared type if SQLite knows it, so a publish can check the page before there are rows.
+**FA-R7** WHEN a check comes THE SYSTEM SHALL build the tables in memory, prepare every question and action, run the questions with no rows, then add `sample.sql`, if there is one, and run them again, and open no file. Column names (FA-R9) are checked here too, without any row. It answers all faults, or only those of `tables.sql` if it has any, since the rest would just say that the tables are missing. Without faults it answers the columns of each question with the declared type if SQLite knows it, so a publish can check the page before there are rows.
 Proves: unit tests: vam-app `tests/check.rs`: `a_check_with_no_rows_gives_each_column_with_its_declared_type`, `a_check_finds_a_bad_column_name_without_any_row`, `every_part_of_an_app_is_checked_and_all_faults_are_listed`, `a_check_runs_the_questions_again_with_the_sample_rows`, `a_sample_row_that_breaks_a_rule_is_named_with_its_line`, `an_action_whose_trigger_is_wrong_points_at_the_trigger`, `a_check_touches_no_file`
 Status: met
 
 ### Values and data
 
-**FA-R8** WHEN a press comes THE SYSTEM SHALL check its values with the check that vamd uses (`app_input`, where `text` is `string`), fill in the default for a value that is missing, null or, unless it is `text`, blank, and give SQLite: `text` and `date` as text, `integer` as a whole number, `number` always as a real one, so that 5 / 2 is 2.5, and `boolean` as 1 or 0. Values never become SQL text. A whole number that does not fit 64 bits is refused. In the message null is shown as nothing, a boolean as `true` or `false`, and a number as it was sent. The message is filled in one pass, so braces inside a value stay as they are, and is cut at 200 characters.
+**FA-R8** WHEN a press comes THE SYSTEM SHALL check its values with the check that vamd uses (`app_input`, where `text` is `string`), fill in the default for a value that is missing, null or, unless it is `text`, blank, and give SQLite: `text` and `date` as text, `integer` as a whole number, `number` always as a real one, so that 5 / 2 is 2.5, and `boolean` as 1 or 0. Values never become SQL text. A whole number that does not fit 64 bits is refused. In the message null is shown as nothing, a boolean as `true` or `false`, and a number as JSON writes it, so 2.50 shows as 2.5. The message is filled in one pass, so braces inside a value stay as they are, and is cut at 200 characters.
 Proves: unit tests: vam-app `tests/values.rs`: `each_type_reaches_sqlite_as_its_own`, `a_value_that_is_sent_as_text_becomes_its_type_and_shows_as_sent`, `a_number_is_always_a_real_one`, `a_whole_number_holds_64_bits_and_comes_back_from_text`, `a_value_of_the_wrong_type_is_refused`, `a_missing_a_null_and_a_blank_value_get_the_default`, `null_reaches_sqlite_as_null_and_shows_as_nothing`, `a_value_without_a_default_is_required`, `braces_inside_a_value_stay_and_the_message_is_cut`; `tests/program.rs` `a_large_value_that_the_message_uses_often_stays_within_the_memory`
 Status: met
 
@@ -111,7 +112,7 @@ Status: met
 
 ### What SQL may do
 
-**FA-R10** WHEN SQL from the files runs THE SYSTEM SHALL let SQLite allow only what its place needs, on `main` alone. Everywhere: select, read, recursion and functions, never `load_extension`. In an action also insert, update and delete, and in `sample.sql` insert, but not on SQLite's own tables. A trigger of the app may insert, update and delete there too, so sample rows can set it off. In `tables.sql` also making tables, indexes, views and triggers. So these are refused: other database files, extensions, `PRAGMA` and the `pragma_` functions, `VACUUM`, temporary and virtual tables (question 1), dropping, altering, and `begin`, `commit` or `savepoint`. Code in the file's schema is not trusted, the schema can't be written directly, foreign keys count, and `"text"` in double quotes is a name and never a text, with one exception: SQLite always reads `default "abc"` in `create table` as a text, and that stays so.
+**FA-R10** WHEN SQL from the files runs THE SYSTEM SHALL let SQLite allow only what its place needs, on `main` alone. Everywhere: select, read, recursion and functions, never `load_extension` or `fts3_tokenizer`, which gives and takes a memory address. In an action also insert, update and delete, and in `sample.sql` insert, but not on SQLite's own tables. A trigger of the app may insert, update and delete there too, so sample rows can set it off. In `tables.sql` also making tables, indexes, views and triggers. So these are refused: other database files, extensions, `PRAGMA` and the `pragma_` functions, `VACUUM`, temporary and virtual tables (question 1), dropping, altering, and `begin`, `commit` or `savepoint`. Code in the file's schema is not trusted, the schema can't be written directly, foreign keys count, and `"text"` in double quotes is a name and never a text, with one exception: SQLite always reads `default "abc"` in `create table` as a text, and that stays so.
 Proves: unit tests: vam-app `tests/rule.rs` (the hash of `app.db` before and after): `what_no_place_may_do_is_refused_in_each_plain_behind_a_comment_and_inside_with`, `a_with_name_that_hides_a_refused_step_is_refused_too`, `each_of_these_is_stopped_by_the_list_itself`, `inside_a_trigger_the_same_is_refused_when_it_is_set_off`, `a_question_only_reads`, `an_action_writes_rows_of_the_app_and_nothing_else`, `sample_sql_only_inserts_outside_a_trigger`, `a_sample_row_that_sets_off_an_updating_trigger_works`, `tables_sql_makes_tables_indexes_views_and_triggers_and_writes_no_row`, `a_schema_that_an_app_db_brings_along_is_not_trusted`, `a_call_that_was_written_into_the_schema_by_force_is_not_run`, `virtual_tables_of_the_file_and_their_helper_tables_stay_as_they_are`, `extensions_and_direct_writes_to_the_schema_are_locked_without_the_list_too`, `foreign_keys_count`, `double_quotes_are_a_name_and_never_a_text_but_in_a_default`; `rule::tests::an_action_code_that_is_not_named_is_refused_everywhere`; `tests/rule.rs` `a_table_or_view_of_the_app_whose_name_starts_with_pragma_is_its_own`, `a_pragma_function_stays_refused_beside_a_table_of_a_similar_name`, `a_batch_keeps_a_virtual_table_of_the_file_on_the_list`; `tests/check.rs` `a_table_that_takes_the_name_of_a_virtual_table_is_its_own_at_once`
 Status: met
 
@@ -203,6 +204,9 @@ No process scenario can exist until FA2, because nothing in VAM starts the core 
 | 2026-12-29 | FA-R3, FA-R8, FA-R12, FA-R16 | B | coordinator 2026-12-29 11:27Z | | Gaps closed: no new code for a full disk, a too large file, memory or a value; how a message shows a value; `-- name:` in `tables.sql` and `sample.sql` is a comment; a missing data folder. |
 | 2026-12-29 | FA-R16 | B | coordinator 2026-12-29 11:36Z; Roshan 12:13Z, on a decision card | | `app.db` stops at 255 MiB, not 256: a full file could not be saved (FA-R42). |
 | 2026-12-29 | FA-R3 | B | coordinator 2026-12-29 11:41Z; Roshan 12:13Z, on the same card | | A `/*` that is never closed is a fault. |
+| 2026-12-29 | FA-R10 | B | coordinator 2026-12-29 13:13Z, as approver for this lane by Roshan's message of 10:59Z | | `fts3_tokenizer` is refused like `load_extension`. |
+| 2026-12-29 | FA-R7 | B | coordinator 2026-12-29 13:13Z, the same way | | When `tables.sql` has faults, a check answers only those. |
+| 2026-12-29 | FA-R8 | A | coordinator 2026-12-29 13:13Z, the same way | | A number in a message shows as JSON writes it. |
 
 ## Questions to the owner
 
