@@ -293,6 +293,7 @@ so `press.rs` doesn't change. `question` is the one that runs now, so the watchd
 
 ### Open questions
 
+Plan and all defaults approved by the coordinator under the owner's delegation, 2026-12-29 11:27Z. They are in the spec.
 None touches a route or a locked decision.
 
 1. **Changes behaviour (FA-R2).** `tables.sql` with no `create table`, for example empty or with only a view: the look would answer
