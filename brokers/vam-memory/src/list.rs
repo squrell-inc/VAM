@@ -11,8 +11,9 @@
 //!   agent's list is read, so `"about_you"` is then a bad request.
 //! - `kind`: `"fact"` (the default) or `"message"`.
 //! - `q`: at most 500 characters, trimmed; empty is as absent. A memory is kept when its text has
-//!   every word of it, each at the start of a word, letter case and accents not counted. Without a
-//!   letter or digit it finds nothing. Only the word index is read, no model.
+//!   every word of it, each at the start of a word, letter case not counted. Accents of Latin
+//!   letters with one mark are not counted; other accented letters are matched as typed. Without
+//!   a letter or digit it finds nothing. Only the word index is read, no model.
 //! - `page_size`: a whole number. Absent or 0 is 50, and more than 100 counts as 100.
 //! - `before`: `{"at": string, "id": string}`, the `next` of the page before. Only memories that
 //!   come after that row in the order are answered. It gives no right: the person still comes
