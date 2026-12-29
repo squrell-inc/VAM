@@ -5,12 +5,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, Statement};
 use vam_ask::Clock;
 use vam_spec::app_ask::Column;
-use vam_spec::app_core::{Fault, Place, MAX_QUESTION_ROWS};
+use vam_spec::app_core::{Fault, Place, MAX_QUESTION_ROWS, MAX_WRONG_CHARS};
 use vam_spec::app_files::sql::Sql;
-use vam_spec::app_files::{self, App, Question};
+use vam_spec::app_files::{self, App, Question, ValueDef};
+use vam_spec::app_output::clip_chars;
 
 use crate::fault::{self, At};
 use crate::open;
@@ -86,10 +87,12 @@ pub fn check(app: &App, clock: &Arc<Clock>) -> rusqlite::Result<Result<Checked, 
                 under: Where::Action,
             };
             let prepared = rule::under(&mut conn, at.under, |conn| {
-                conn.prepare(&sql.text).map(drop)
+                Ok(unknown_param(&conn.prepare(&sql.text)?, &action.values))
             });
-            if let Err(stopped) = prepared {
-                failed.push(of(&mut conn, app, at, stopped));
+            match prepared {
+                Ok(None) => {}
+                Ok(Some(name)) => failed.push(param_fault(at, &name)),
+                Err(stopped) => failed.push(of(&mut conn, app, at, stopped)),
             }
         }
     }
@@ -127,15 +130,50 @@ fn of(conn: &mut Connection, app: &App, at: At<'_>, stopped: rule::Stopped) -> F
     }
 }
 
-/// Prepares and runs one statement, and drops the rows that it gives.
+/// The second lock of the parameters, after the reader's (FA-R3): the first one that SQLite found
+/// in `statement` and that is not `:name` of one of the `values`, by its name in SQLite. A
+/// parameter without a name is `?`.
+fn unknown_param(statement: &Statement<'_>, values: &[ValueDef]) -> Option<String> {
+    (1..=statement.parameter_count()).find_map(|at| {
+        let name = statement.parameter_name(at).unwrap_or("?");
+        let known = name
+            .strip_prefix(':')
+            .is_some_and(|name| values.iter().any(|value| value.name == name));
+        (!known).then(|| name.to_string())
+    })
+}
+
+fn param_fault(at: At<'_>, name: &str) -> Failed {
+    let wrong = format!("`{name}` is read as a value, and none of this name is given here");
+    Failed {
+        fault: Fault {
+            file: at.file.to_string(),
+            line: Some(at.sql.line),
+            place: at.place,
+            wrong: clip_chars(&wrong, MAX_WRONG_CHARS),
+            fix: "Write the text or number itself, or in an action `:name` of a value of its header."
+                .to_string(),
+        },
+        error: None,
+    }
+}
+
+/// Prepares and runs one statement that takes no values, and drops the rows that it gives.
 fn step(conn: &mut Connection, app: &App, at: At<'_>) -> Option<Failed> {
     let done = rule::under(conn, at.under, |conn| {
         let mut statement = conn.prepare(&at.sql.text)?;
+        if let Some(name) = unknown_param(&statement, &[]) {
+            return Ok(Some(name));
+        }
         let mut rows = statement.raw_query();
         while rows.next()?.is_some() {}
-        Ok(())
+        Ok(None)
     });
-    done.err().map(|stopped| of(conn, app, at, stopped))
+    match done {
+        Ok(None) => None,
+        Ok(Some(name)) => Some(param_fault(at, &name)),
+        Err(stopped) => Some(of(conn, app, at, stopped)),
+    }
 }
 
 fn prepare_question(
@@ -144,11 +182,24 @@ fn prepare_question(
     question: &Question,
 ) -> Result<Vec<Column>, Box<Failed>> {
     let prepared = rule::under(conn, Where::Question, |conn| {
-        Ok(rows::columns(&conn.prepare(&question.sql.text)?))
+        let statement = conn.prepare(&question.sql.text)?;
+        Ok((
+            unknown_param(&statement, &[]),
+            rows::columns(&statement),
+        ))
     });
     match prepared {
-        Ok(Ok(columns)) => Ok(columns),
-        Ok(Err(bad)) => Err(Box::new(rows::column_fault(question, bad))),
+        Ok((Some(name), _)) => {
+            let at = At {
+                file: "queries.sql",
+                place: Some(Place::Question(question.name.clone())),
+                sql: &question.sql,
+                under: Where::Question,
+            };
+            Err(Box::new(param_fault(at, &name)))
+        }
+        Ok((None, Ok(columns))) => Ok(columns),
+        Ok((None, Err(bad))) => Err(Box::new(rows::column_fault(question, bad))),
         Err(stopped) => Err(Box::new(rows::question_fault(conn, app, question, stopped))),
     }
 }

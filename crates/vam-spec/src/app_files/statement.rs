@@ -97,7 +97,7 @@ pub(super) fn first_word(sql: &Sql, of: Of) -> Result<(), Bad> {
     }
 }
 
-/// The values that `sql` names (`:x`, `?`, `@x`, `$x`), each as written and with its line.
+/// The parameters that `sql` names ([`Kind::Param`]), each as written and with its line.
 pub(super) fn params(sql: &Sql) -> Vec<(String, u32)> {
     code(sql)
         .iter()

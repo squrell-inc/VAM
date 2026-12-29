@@ -4,10 +4,15 @@ mod common;
 
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
 
 use common::{answer, faults, request};
 use serde_json::{json, Value};
+use vam_app::check;
+use vam_ask::Clock;
 use vam_spec::app_core::{CoreAnswer, CoreAsk};
+use vam_spec::app_files::App;
 
 fn check(files: &[(&str, &str)]) -> CoreAnswer {
     answer(&request(files, CoreAsk::Check))
@@ -289,4 +294,48 @@ fn a_check_refuses_tables_sql_that_ends_with_no_table() {
         fault(&NO_TABLE),
         "tables.sql: make at least one table. Write a `create table`."
     );
+}
+
+/// Puts other SQL in the place of one statement of an app that was read.
+type Put = fn(&mut App, String);
+
+/// The second lock of the parameters: should the reader miss one, a check does not. SQLite would
+/// bind it as null, or a press would be refused.
+#[test]
+fn a_parameter_that_the_reader_did_not_find_is_a_fault_of_a_check() {
+    let sample = [("sample.sql", "insert into todo (title) values ('a');")];
+    let read = vam_spec::app_files::read(&request(&sample, CoreAsk::Check).files).unwrap();
+    let cases: [(&str, Put, &str); 3] = [
+        (
+            "queries.sql, line 2, question todos: ",
+            |app, sql| app.questions[0].sql.text = sql,
+            "select :title as title",
+        ),
+        (
+            "actions.sql, line 2, action add: ",
+            |app, sql| app.actions[0].statements[0].text = sql,
+            "insert into todo (title) values (:titel)",
+        ),
+        (
+            "sample.sql, line 1: ",
+            |app, sql| app.sample[0].text = sql,
+            "insert into todo (title) values (:title)",
+        ),
+    ];
+    for (place, change, sql) in cases {
+        for sql in [sql.to_string(), sql.replace(":titel", "?").replace(":title", "?")] {
+            let mut app = read.clone();
+            change(&mut app, sql.clone());
+            let clock = Arc::new(Clock::new(Duration::from_secs(10)));
+            let Ok(Err(failed)) = check::check(&app, &clock) else {
+                panic!("{sql:?} passed");
+            };
+            let got: Vec<String> = failed.iter().map(|bad| bad.fault.to_string()).collect();
+            assert!(!got.is_empty(), "{sql:?}");
+            for fault in &got {
+                assert!(fault.starts_with(place), "{fault}");
+                assert!(fault.contains("is read as a value"), "{fault}");
+            }
+        }
+    }
 }

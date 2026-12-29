@@ -502,6 +502,56 @@ fn a_value_is_declared_and_used() {
     );
 }
 
+/// SQLite reads more as a parameter than `:x`, `@x` and `$x`, also with a suffix. Each is refused,
+/// in every file.
+#[test]
+fn everything_that_sqlite_reads_as_a_parameter_is_refused_in_every_file() {
+    for param in [
+        "#x",
+        "#1",
+        ":x(1)",
+        ":x(;)",
+        ":x::y",
+        ":x::",
+        "@x(a)",
+        "$x(--)",
+        "$::x",
+        "#::x",
+        "::::x",
+        ":é",
+        "\u{feff}$x",
+        ":x(",
+        ":x(1",
+    ] {
+        let token = param
+            .trim_start_matches('\u{feff}')
+            .trim_start_matches("::::");
+        let token = if param.starts_with("::::") {
+            "::x"
+        } else {
+            token
+        };
+        for (file, text) in [
+            (QUERIES, format!("-- name: q :one\nselect {param} as a")),
+            (
+                ACTIONS,
+                format!("-- name: a (x: text) :free\nselect :x, {param}"),
+            ),
+            (TABLES, format!("create table t (x default ({param} ))")),
+            (
+                SAMPLE,
+                format!("insert into todo (title) values ({param} )"),
+            ),
+        ] {
+            let got = faults(file, &text);
+            assert!(
+                got.iter().any(|fault| fault.wrong.contains(token)),
+                "{file} {param:?}: {got:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn each_file_allows_its_first_words() {
     let file_of = |file: &str, sql: &str| match file {
