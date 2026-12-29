@@ -251,7 +251,7 @@ stand-in is needed.
 | 2026-12-29 | FA-R44 | A | coordinator 2026-12-29 14:13Z | | A saved press whose file is then damaged or busy says "failed" after "Saved, but". If a change is or may be saved, the words say so |
 | 2026-12-29 | FA-R32 | A | coordinator 2026-12-29 14:13Z | | No answer to the check: nothing is stored, `page_not_saved: the app could not be checked; publish again in a few seconds` |
 | 2026-12-29 | FA-R46 | A | coordinator 2026-12-29 14:13Z | | A press that waited counts once for the rate |
-| 2026-12-29 | FA-R37 | A | pending | | An app whose made `page.json` would be over the 256 KB that its readers take is refused: `page_refused: the app has too many questions, columns and buttons. Use fewer.` |
+| 2026-12-29 | FA-R37 | A | coordinator 2026-12-29 16:43Z | | An app whose made `page.json` would be over the 256 KB that its readers take is refused: `page_refused: the app has too many questions, columns and buttons. Use fewer.` |
 
 ## Questions to the owner
 
