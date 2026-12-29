@@ -50,6 +50,10 @@ pub(crate) fn capture_logs<T>(f: impl FnOnce() -> T) -> (T, String) {
             self.clone()
         }
     }
+    // With one dispatcher only, a thread without it can mark a new log line as never wanted, and
+    // the capture misses it. A second one that stays alive prevents that.
+    static SECOND: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+    SECOND.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
     let buf = Buf::default();
     let sub = tracing_subscriber::fmt()
         .with_writer(buf.clone())

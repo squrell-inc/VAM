@@ -360,6 +360,12 @@ impl Store {
         &self.state_dir
     }
 
+    /// A fact whose last use, or recorded time when never used, is before this has expired. The
+    /// mirror of `<` in `remove_unused`.
+    pub(crate) fn expiry_cutoff(&self) -> String {
+        fmt_ts(self.clock.now() - Duration::days(self.retention_days))
+    }
+
     fn next_ulid(&self, now: DateTime<Utc>) -> Result<String, MemoryError> {
         new_ulid(&self.ids, now)
     }
