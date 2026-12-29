@@ -178,6 +178,7 @@ pub mod skill_package_admit;
 pub mod skill_package_deps;
 pub mod skill_package_resolve;
 pub mod skill_packages;
+pub(crate) mod small_app;
 pub mod space_upgrade;
 pub mod spaces;
 pub mod spend_limit;
