@@ -116,8 +116,8 @@ Proves: an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it (the sc
 Status: met
 
 **FA-R39** WHEN VAM reads a small app's `page.json` elsewhere THE SYSTEM SHALL work as for an old app, from the published version: pins, opening, sharing, templates, downloads, receipts and the data page. Three readers change. An emptied workspace that is filled again gets no `page.json`, the kept last picture goes by the published version, and a copy of a template gets the app's files in its workspace without `page.json`, but its version keeps it. Else its next publish would be refused by FA-R32 (question 6). A copy opens empty, and its first press makes the tables.
-Proves: a-copy-of-an-app-made-of-files-starts-empty-and-works; Unproven (unit test: vam-orchestrator a copy published again, share dialog, download, pin, a removed data folder)
-Status: pending
+Proves: a-copy-of-an-app-made-of-files-starts-empty-and-works; unit tests: vam-orchestrator `page_publish::tests::small::` `a_copy_gets_no_page_json_in_its_workspace_and_can_be_published_again`, `every_other_reader_takes_the_page_json_of_the_published_version` (share dialog, download, pin, a removed data folder); `page_publish::tests::in_line::the_kept_picture_after_a_session_goes_by_the_published_version`; `app_retention::tests::an_emptied_workspace_gets_no_page_json_of_an_app_made_of_files`
+Status: met
 
 ### VAM and the machine
 
@@ -136,7 +136,7 @@ Status: pending
 ### Pressing
 
 **FA-R43** WHEN someone presses a button THE SYSTEM SHALL check owner, agent, action, values, size, rate and line as today, send one press, and answer in today's shape: `result.message`, `state`, `durable`, `page`. The core makes missing tables or a repair by itself, so no press needs a prepare before it. vamd says with the press whether the app has data (FA-R40), so that lost data is never made again empty. A press that changed the data adds one version to the history as today, cause "press", with `app.db` and the picture together, and one that changed nothing adds none.
-Proves: an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it; a-refused-press-of-an-app-made-of-files-changes-nothing; unit tests: vam-orchestrator `page_publish::tests::in_line::presses::` `a_press_asks_the_core_with_the_published_files_and_answers_as_always`, `a_press_on_a_machine_that_lost_the_data_changes_nothing`
+Proves: an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it; a-refused-press-of-an-app-made-of-files-changes-nothing; an-app-made-of-files-whose-data-folder-was-removed-keeps-its-data; unit tests: vam-orchestrator `page_publish::tests::in_line::presses::` `a_press_asks_the_core_with_the_published_files_and_answers_as_always`, `a_press_on_a_machine_that_lost_the_data_changes_nothing`
 Status: met
 
 **FA-R44** WHEN the core's answer names an error or a fault THE SYSTEM SHALL use the codes of the route:
@@ -151,7 +151,7 @@ Status: met
 | Saved the press, but a question failed after it (FA-R15) | 200 without `state`. `result.message` is "Saved, but the screen could not be updated: `<question>` failed", or "took too long", or "gives too much data" (question 6). A damaged or busy file counts as "failed". The page is drawn as a page open would, and the last picture stays |
 
 The words say that nothing was changed only when the core said so. If the change is or may be saved, they say that, so that nobody presses twice.
-Proves: a-refused-press-of-an-app-made-of-files-changes-nothing (`refused`, and a saved press whose screen is too large); unit tests: vam-spec `small_app::tests::` `why_a_saved_press_has_no_data_is_read_from_the_fault`, `each_message_of_a_saved_press_says_that_it_is_saved`; vam-orchestrator `app_call::tests::a_press_on_a_machine_that_lost_the_data_says_so_and_that_nothing_changed`; vam-orchestrator `page_publish::tests::in_line::presses::` `each_answer_of_the_core_has_its_code_and_says_when_it_may_be_saved`, `a_press_that_fails_after_it_was_sent_says_that_it_may_be_saved`, `a_saved_press_without_data_says_that_it_is_saved_and_shows_the_last_screen`, `a_press_on_a_machine_that_lost_the_data_changes_nothing`, `a_press_cut_short_by_a_stop_of_vamd_says_that_it_may_be_saved`
+Proves: a-refused-press-of-an-app-made-of-files-changes-nothing (`refused`, and a saved press whose screen is too large); an-app-made-of-files-whose-data-folder-was-removed-keeps-its-data (lost data); unit tests: vam-spec `small_app::tests::` `why_a_saved_press_has_no_data_is_read_from_the_fault`, `each_message_of_a_saved_press_says_that_it_is_saved`; vam-orchestrator `app_call::tests::a_press_on_a_machine_that_lost_the_data_says_so_and_that_nothing_changed`; vam-orchestrator `page_publish::tests::in_line::presses::` `each_answer_of_the_core_has_its_code_and_says_when_it_may_be_saved`, `a_press_that_fails_after_it_was_sent_says_that_it_may_be_saved`, `a_saved_press_without_data_says_that_it_is_saved_and_shows_the_last_screen`, `a_press_on_a_machine_that_lost_the_data_changes_nothing`, `a_press_cut_short_by_a_stop_of_vamd_says_that_it_may_be_saved`
 Status: met
 
 **FA-R45** WHEN something goes wrong around a press THE SYSTEM SHALL do this:
@@ -185,8 +185,8 @@ Status: pending
 ### Agents and old apps
 
 **FA-R49** WHEN an agent lists, reads, presses or asks a small app with `use_app` THE SYSTEM SHALL work as for an old app, because `use_app` reads `page.json`: `:ask` asks the person first, the values show their defaults, and an ask opens `data/app.db` with the notes of `tables.sql`. A list of buttons that is too long names `actions.sql` under `buttonsIn`, not `app.blocks`. `try_app` keeps refusing a small app until FA4, as today.
-Proves: an-agent-uses-an-app-made-of-files; Unproven (unit test: vam-orchestrator a long list of buttons)
-Status: pending
+Proves: an-agent-uses-an-app-made-of-files; unit tests: vam-orchestrator `use_app::tests::a_long_button_list_gives_names_and_where_to_read_the_rest`; vam-runtime `try_app::tests` (a path of `app.blocks` is refused)
+Status: met
 
 **FA-R50** WHEN an old app is published or pressed THE SYSTEM SHALL work as before. An old and a small app in one folder are two pages with the same data folder, so the second publish is refused as today, in words that name the folder and not `/dataFolder`.
 Proves: an-owner-presses-an-app-button-and-the-data-changes; an-agent-finds-reads-and-presses-an-app; unit tests: vam-orchestrator `page_publish::tests::in_line::` `an_app_made_of_files_after_an_old_app_of_its_folder_is_refused_by_the_folders_name`, `an_old_app_after_an_app_made_of_files_of_its_folder_is_refused_by_the_folders_name`; `page_publish::tests::an_overlapping_data_folder_is_refused` (two old apps, as before)
@@ -210,6 +210,7 @@ stand-in is needed.
 | `going-back-works-for-an-app-made-of-files` | Two presses, back to the first, a third builds on it |
 | `an-agent-uses-an-app-made-of-files` | With `agent-that-uses-apps`: list, read, press `:free`, `:ask` parks for a yes, ask by SQL with a note |
 | `a-copy-of-an-app-made-of-files-starts-empty-and-works` | With `org-member`: copy a template, open it, press |
+| `an-app-made-of-files-whose-data-folder-was-removed-keeps-its-data` | With `agent-that-builds-apps-with-shell-and-asks`: a script removes the data folder and the run stays live. A press answers 503 and adds no version. After the run it works and the first row is there |
 | `an-app-made-of-files-works-on-a-microvm` | `needs: firecracker` (KVM): publish and press under the real locks, with the program of the image. First run in the release PR. The unit test of FA-R42 shows what the locks refuse |
 
 ## Safety
@@ -260,6 +261,8 @@ stand-in is needed.
 | 2026-12-29 | FA-R41 | B | coordinator 2026-12-29 17:37Z | | `RunAppHandlerRequest.has_data`, false by default; such a refusal is followed by no checkpoint |
 | 2026-12-29 | FA-R43 | B | coordinator 2026-12-29 17:37Z | | A press says whether the app has data |
 | 2026-12-29 | FA-R44 | B | coordinator 2026-12-29 17:37Z | | One more row: 503 `app_data_unavailable`, reason `missing`, for data that is missing on the machine |
+| 2026-12-29 | DS-R716 (data-sets) | B | approval pending | | A workspace made again at a node's restore gets no `page.json` of an app made of files (FA-R39) |
+| 2026-12-29 | TU-R201 (tool-use) | A | approval pending | | `page_publish`'s description also names `apps/<name>/app.blocks` (FA-R49) |
 
 ## Questions to the owner
 
