@@ -223,8 +223,9 @@ fn build_steer_request(
     ))
 }
 
-/// Every MEI-R3 gate, and the host stamp; `None` when one fails or any read fails.
-fn gated_caller(
+/// Every MEI-R3 gate, and the host stamp; `None` when one fails or any read fails. The search of
+/// ME-R401 has the same gates (`suggested_memories`).
+pub(crate) fn gated_caller(
     store: &SqliteWorkflowStore,
     run_id: &str,
     session_id: &str,
