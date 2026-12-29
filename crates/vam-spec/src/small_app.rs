@@ -15,7 +15,7 @@ use crate::app_manifest::{is_risky_name, DEFAULT_TIMEOUT_SECS, FORMAT};
 use crate::{
     app_core::{Fault, MAX_FAULTS},
     app_files::Files,
-    blocks::{check_asking, CheckOptions, Checked, Kind, Severity},
+    blocks::{check_asking, CheckOptions, Checked, Issue, Kind, Severity},
 };
 #[cfg(feature = "blocks")]
 use vam_page::{FileSource, ReadError};
@@ -241,6 +241,19 @@ pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checke
     faults.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
     faults.truncate(MAX_FAULTS);
     Err(faults)
+}
+
+/// A warning of [`page_faults`] as a publish shows it: `app.blocks, line 2: what. Fix.`
+#[cfg(feature = "blocks")]
+pub fn warning_line(warning: &Issue) -> String {
+    Fault {
+        file: SCREEN.into(),
+        line: (warning.line > 0).then_some(warning.line),
+        place: None,
+        wrong: warning.message.clone(),
+        fix: sentence(warning.fix.clone()),
+    }
+    .to_string()
 }
 
 /// `text` with a capital first letter, when it starts with a plain word: a fault puts it after a
