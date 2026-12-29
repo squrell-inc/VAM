@@ -107,7 +107,8 @@ Proves: a-person-sees-what-every-agent-keeps; Unit: vam-memory::list::{pages_hav
 Status: pending
 
 **ME-R506** WHEN `q` is given (at most 500 characters, trimmed; empty is the same as none) THE SYSTEM SHALL keep the memories
-whose text has every word of `q`, each at the start of a word, letter case and accents not counted. It reads the word index,
+whose text has every word of `q`, each at the start of a word, letter case not counted. Accents of Latin letters with one
+mark aren't counted; other accented letters are matched as typed. It reads the word index,
 never a model, so `q` goes to no provider. It searches the text only, not the agent's name or the category. The order stays
 newest first. A `q` without a letter or digit finds nothing.
 Contract: openapi `GET /v1/me/memories` (`q`)
@@ -372,3 +373,4 @@ older approval, a slow service, expiry, `about_you: 0`, full lists, crashes, Spa
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-29 | ME-R506 | A | - | - | Coordinator's pick, open to the owner: only the accents of Latin letters with one mark aren't counted, as the word index does it. A rebuild of the index for all accents is a follow-up in the tracker. |
