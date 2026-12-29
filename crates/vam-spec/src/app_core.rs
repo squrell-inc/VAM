@@ -12,6 +12,8 @@ use serde_json::{Map, Value};
 use crate::app_ask;
 use crate::app_files::Files;
 
+/// Most bytes of all files of an app together (FA-R2).
+pub const MAX_APP_BYTES: usize = 256 * 1024;
 /// Largest request that `vam-app` reads (FA-R6).
 pub const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 /// Most faults of one answer, and the longest words of one (FA-R4).
@@ -32,8 +34,9 @@ pub const LOOK_LIMIT: Duration = Duration::from_secs(5);
 /// Memory for SQLite, and the largest value (FA-R16).
 pub const MAX_HEAP_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_VALUE_BYTES: usize = 1_000_000;
-/// Largest `app.db` (FA-R16).
-pub const MAX_DATABASE_BYTES: u64 = 256 * 1024 * 1024;
+/// Largest `app.db` (FA-R16). VAM saves at most 256 MiB after a press, and the saved screen counts
+/// too, so the database may not take it all.
+pub const MAX_DATABASE_BYTES: u64 = 255 * 1024 * 1024;
 /// How long to wait for another writer (FA-R16).
 pub const BUSY_WAIT: Duration = Duration::from_secs(1);
 
