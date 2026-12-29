@@ -329,3 +329,4 @@ time.
 | 2026-12-29 | ME-R405 | A | - | - | Spellings of `api key` (`api_key`, `api-key`, `apikey`) and quotes or `*` around the word count too. |
 | 2026-12-29 | ME-R402 | A | - | - | Several messages that became one run: a later one with an app line or a file leaves nothing, because the parts are not kept. |
 | 2026-12-29 | ME-R401 | A | - | - | The harness input is refused for a message to a busy workspace, so a waited message gets a search only once a profile has the switch on (ME7). |
+| 2026-12-29 | ME-R414 | A | - | - | A share whose answer was lost keeps its text out of all of the person's searches until a share of it is answered or `vamd` restarts; removals under way are recorded in the table `memory_note_removals`, ids and digests only, and finished at the next start. |
