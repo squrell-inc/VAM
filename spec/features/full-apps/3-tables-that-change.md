@@ -231,7 +231,7 @@ All new and `needs: process`, with `org-admin` and `agent-that-builds-apps`. No 
 | 2026-12-29 | FA-R74 | B | coordinator 2026-12-29 22:12Z | | Saved, but a question fails: the words of FA-R44 (plan question 5) |
 | 2026-12-29 | FA-R73, FA-R74 | B | coordinator 2026-12-29 22:12Z | | The prepare is sent also after a failed trial of a published change, one warning. Rests on a failed change being undone whole on the real data (plan question 6) |
 | 2026-12-29 | FA-R73 | B | coordinator 2026-12-29 22:12Z | | Data that the machine has lost counts as data that can't be read (plan question 7) |
-| 2026-12-29 | FA-R64 | B | coordinator told 2026-12-29, approval pending | | After `default` the case also counts in a bare word, in `[...]` and in backticks, as SQLite reads all of them as a text; not in SQLite's own words there |
+| 2026-12-29 | FA-R64 | B | coordinator 2026-12-29 22:57Z | | After `default` the case also counts in a bare word, in `[...]` and in backticks, as SQLite reads all of them as a text; not in SQLite's own words there |
 
 FA-R46 stays: a press that waited runs the new version, after the prepare of FA-R74. `sample.sql` stays: it only fills the new tables.
 
