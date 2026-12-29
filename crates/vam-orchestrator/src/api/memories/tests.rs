@@ -581,7 +581,7 @@ const OTHERS: &str = "vam_sk_others";
 const NARROW: &str = "vam_sk_narrow";
 const OTHER: &str = "u2";
 
-/// The routes over `store`, with two people who may write runs and a key of the first one that
+/// The node's router over `store`, with two people who may write runs and a key of the first one that
 /// may not.
 pub(super) fn app(store: &Arc<SqliteWorkflowStore>) -> Router {
     store.create_user(OTHER, OTHER).unwrap();
@@ -611,14 +611,7 @@ pub(super) fn app(store: &Arc<SqliteWorkflowStore>) -> Router {
         ready: Arc::new(AtomicBool::new(true)),
         e2e_mock_scripts: false,
     };
-    let auth = store.clone();
-    routes()
-        .layer(axum::middleware::from_fn(move |request, next| {
-            crate::api::auth::bearer_auth_middleware(auth.clone(), request, next)
-        }))
-        .layer(tower_http::trace::TraceLayer::new_for_http().make_span_with(request_span))
-        .layer(axum::middleware::from_fn(no_store))
-        .with_state(state)
+    crate::api::router(state)
 }
 
 pub(super) struct Answer {

@@ -31,11 +31,11 @@ guards:
   - vam:brokers/vam-memory/src/store/removal.rs
   - vam:brokers/vam-memory/src/list.rs
   - vam:brokers/vam-memory/src/erase.rs
+  - vam:crates/vam-orchestrator/src/api/memories.rs
 mock:
   - when: { step: save, stepStart: true }
     reply: { toolCall: { name: remember, args: { text: "My boat is berthed at Otterfactriver", category: preference, scope: personal } } }
   - when: { step: save }
     reply: { text: Done. }
-status: pending
-expectFail: { step: when.6, class: product }
+status: active
 # Proves: ME-R514, ME-R517
