@@ -65,7 +65,7 @@ Run it again whenever you like. Registration is idempotent, a re-run changes onl
 * `vam.web` gives agents `web_search` and `web_fetch`. See [Web Broker](/hosted/web/).
 * `vam.schedule` starts runs at a set time or on a repeat. See [Schedule Broker](/hosted/schedule/).
 * `vam.notify` sends notification records to channels (Slack first) and relays decisions back. See [Notify Broker](/hosted/notify/).
-* `vam.memory` keeps the facts a person told an agent, and gives the model `remember`. See [Memory Broker](/hosted/memory/). A person can [share a fact with all their agents](/hosted/memory/#about-you), after a card.
+* `vam.memory` keeps the facts a person told an agent, and gives the model `remember`. See [Memory Broker](/hosted/memory/). A person can [share a fact with all their agents](/hosted/memory/#about-you), after a card. With a harness switch that is off by default, a person's message can bring [saved facts that fit it](/hosted/memory/#memories-with-a-message).
 * Two TypeScript examples show how to write a broker: `examples/hsp-echo-ts` and `examples/hsp-files-ts`. They have a README and no test.
 
 ## Planned
