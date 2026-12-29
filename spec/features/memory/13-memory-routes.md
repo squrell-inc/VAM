@@ -113,7 +113,7 @@ never a model, so `q` goes to no provider. It searches the text only, not the ag
 newest first. A `q` without a letter or digit finds nothing.
 Contract: openapi `GET /v1/me/memories` (`q`)
 Proves: a-person-sees-what-every-agent-keeps; Unit: vam-memory::list::{every_word_must_be_there, the_start_of_a_word_is_enough, search_signs_are_only_text}
-Status: met
+Status: pending
 
 **ME-R507** WHEN the list is read THE SYSTEM SHALL write nothing: no `last_used`, no event, no removal. So looking at a fact
 doesn't keep it alive. A fact past its 90 days is left out, as in ME-R404. WHILE `max_facts.about_you` is 0 the list still shows
@@ -130,7 +130,7 @@ An id of another shape is a 404, without a call to the service. A fact past its 
 change and a delete: it is on no list, and the service removes it (ME-R107).
 Contract: openapi `PATCH /v1/me/memories/{id}` (`ChangeMyMemoryRequest`, `Memory`, 400, 404)
 Proves: a-person-corrects-a-memory, memory-routes-refuse-what-they-do-not-take; Unit: vam-memory::change::{a_message_cannot_be_changed, an_expired_fact_is_not_found}, vam-orchestrator::api::memories::a_change_names_something_to_change
-Status: met
+Status: pending
 
 **ME-R509** WHEN `text` or `scope` differs from what is saved THE SYSTEM SHALL replace the fact as ME-R104 to ME-R109 and
 ME-R305 say, all named changes in one transaction: a new fact with a new id, and the old one gone with its words and the
@@ -164,7 +164,7 @@ it. A rule that says no is a 400 `memory_refused`, a full list or full pins a 40
 be deleted. (Amends ME-R301, extends ME-R405.)
 Contract: openapi `PATCH /v1/me/memories/{id}` (400, 409)
 Proves: memory-routes-refuse-what-they-do-not-take; Unit: vam-memory::change::{the_checks_of_a_save_hold, a_password_in_plain_words_is_refused, a_full_list_and_full_pins_say_so, a_correction_works_in_a_full_list, about_you_off_takes_no_change}
-Status: met
+Status: pending
 
 **ME-R513** WHEN a route changes a fact THE SYSTEM SHALL send no embedding key and call no model: there is no run that the use
 could be recorded for (MEB-R17). The new fact has no vector and is found and compared by its words, until a later call of a run
