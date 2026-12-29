@@ -658,7 +658,9 @@ pub(crate) fn removal_starts<'a>(
     person: &str,
     args: &Struct,
 ) -> Removal<'a> {
-    let names = crate::memory_tool::names_removal(args);
+    // Only ids and digests are kept: a call that gives neither needs no record.
+    let names = crate::memory_tool::names_removal(args)
+        .filter(|names| !names.ids.is_empty() || names.share_text.is_some());
     let record = names.as_ref().and_then(|names| {
         let record = write_removal(store, person, &names.ids, &share_digests(names));
         if record.is_none() {
@@ -2022,6 +2024,30 @@ mod tests {
             sql(&store, "DROP TRIGGER stuck");
             finish_removals(&store).unwrap();
         }
+        // Words where an id belongs are not logged, held or stored.
+        let store = Arc::new(store());
+        for name in ["forget", "replaces"] {
+            let args = output(serde_json::json!({ name: "Ravi likes mangoes" }));
+            let removal = removal_starts(&store, "u1", &args);
+            let rows: i64 = store
+                .connection
+                .lock()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM memory_note_removals", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(rows, 0, "{name}");
+            removal.lost();
+            // The answer is still read: what it names goes.
+            let answered = format!("{{\"result\":\"Forgot {ID_A} (personal)\"}}");
+            removal_starts(&store, "u1", &args).answered(&answered);
+        }
+        let held: Vec<String> = store.memory_notes.lock().gone["u1"]
+            .iter()
+            .cloned()
+            .collect();
+        assert_eq!(held, [ID_A]);
         let log = String::from_utf8_lossy(&cap.0.lock().unwrap()).into_owned();
         // Whether tracing delivers to a thread's subscriber depends on callsite caching under
         // parallel tests, so only the absence of words is asserted.
