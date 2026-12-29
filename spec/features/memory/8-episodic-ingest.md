@@ -268,6 +268,7 @@ unchanged).
 | 2026-12-07 | MB-R22, MB-R23 | A | pending | spec | Personal recall returns episodes in the same ranked list, `category: "episode"`, long ones as a 300-char snippet (MEI-R15, MEI-R16). |
 | 2026-12-07 | design memory-personal.md §2, §6 | A (FYI) | Roshan 2026-12-07 (broker Q1) | spec | "Not automatic extraction" and "memory learns only from `remember`" are amended by broker Q1: the person's own messages are kept as episodes. No route, proto or locked-decision change. |
 | 2026-12-08 | MEI-R6 (scenario `the-assistant-recalls-what-the-person-said-in-an-earlier-thread`) | A | orchestrator (fast-track) | M8 W0 | The scenario leaves out the check that run 1's receipt has no `memory.ingested` field: the harness has no way to assert a missing receipt field. The point is proven by the unit test `memory_ingest::the_receipt_is_unchanged_by_ingest`. |
+| 2026-12-29 | MEI-R10 | B | Roshan 2026-12-29 (ME5 spec) | ME5 | `ingest` refuses a message for an agent's list that was sent up to the time that list was deleted (ME-R516, `spec/features/memory/13-memory-routes.md`). |
 
 ## Open questions (each with a recommended answer)
 
@@ -310,3 +311,4 @@ No requirement needs a new route, proto change or locked-decision change.
 | 2026-12-29 | MEI-R3 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | `ingest` gets only the words the person typed: no lines for tagged people, app line or attached files, also for messages sent while a run works (ME-R402). |
 | 2026-12-29 | MEI-R10 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | A message with a password in plain words is refused too (ME-R405). |
 | 2026-12-29 | MEI-R18 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | Logs about a search or a note hold ids, counts, times and causes only (ME-R416). |
+| 2026-12-29 | MEI-R4 | B | Roshan, 2026-12-29, with the build plan | - | For a turn made of joined messages `said_at` is the time the first of them was received, not the run's `created_at` (ME-R516, `spec/features/memory/13-memory-routes.md`). |

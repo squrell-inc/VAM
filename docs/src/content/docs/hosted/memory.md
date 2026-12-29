@@ -58,9 +58,20 @@ proves:
   - a-run-that-waited-gets-the-same-note
   - a-fact-forgotten-in-the-run-leaves-the-note
   - a-stopped-memory-service-sends-the-message-alone
+  - a-person-sees-what-every-agent-keeps
+  - a-person-corrects-a-memory
+  - a-person-shares-a-memory-and-takes-it-back
+  - a-person-deletes-a-memory-and-its-message
+  - a-person-deletes-everything-one-agent-keeps
+  - a-message-on-its-way-is-not-kept-after-its-list-is-deleted
+  - a-memory-deleted-on-the-list-leaves-a-waiting-run
+  - nobody-else-reaches-a-persons-memories
+  - memory-routes-refuse-what-they-do-not-take
+  - without-a-memory-service-the-list-says-so
+  - a-stopped-memory-service-is-said-on-the-list
 ---
 
-`vam.memory` is a first-party HSP broker (package `vam-memory`, binary `vam-memory-broker`, source in `brokers/vam-memory`). It keeps facts a person told an agent, so a later conversation can use them. A person can also share a fact with all their agents ([About you](#about-you)). It holds only what a person said: nothing about how VAM works, and nothing an agent worked out alone.
+`vam.memory` is a first-party HSP broker (package `vam-memory`, binary `vam-memory-broker`, source in `brokers/vam-memory`). It keeps facts a person told an agent, so a later conversation can use them. A person can also share a fact with all their agents ([About you](#about-you)). It holds only what a person said: nothing about how VAM works, and nothing an agent worked out alone. A person can see, change and delete what it keeps about them ([Your memories](#your-memories)).
 
 ## Tools
 
@@ -69,8 +80,12 @@ proves:
 | `remember` | Local write, idempotent | The model, when its agent's policy allows `builtin:remember`. |
 | `recall` | Read only | `vamd` alone, from M5 (the `memory` tool's personal and Space kinds). The manifest names it in the label `vam.host_only`, so `vamd` never offers it to a model and refuses a model call to it. |
 | `ingest` | Local write, idempotent | `vamd` alone, when a person's run ends (see [Episodes](#episodes)). Also named in the label `vam.host_only`. |
-| `erase` | Local write, idempotent | `vamd` alone, when a Space is deleted or emptied (see [When a Space is deleted](#when-a-space-is-deleted)). Also named in the label `vam.host_only`. |
-| `suggest` | Read only | `vamd` alone, when a person's message starts a run with the switch on (see [Memories with a message](#memories-with-a-message)). Also named in the label `vam.host_only` (`recall,ingest,erase,suggest`). |
+| `erase` | Local write, idempotent | `vamd` alone, when a Space is deleted or emptied (see [When a Space is deleted](#when-a-space-is-deleted)), and when a person [deletes a memory or a list](#your-memories). Also named in the label `vam.host_only`. |
+| `suggest` | Read only | `vamd` alone, when a person's message starts a run with the switch on (see [Memories with a message](#memories-with-a-message)). Also named in the label `vam.host_only`. |
+| `list` | Read only | `vamd` alone, for [a person's own list](#your-memories). Also named in the label `vam.host_only`. |
+| `change` | Local write, idempotent | `vamd` alone, when a person [changes a fact](#changing-a-fact). Also named in the label `vam.host_only` (`recall,ingest,erase,suggest,list,change`). |
+
+`erase` has three forms, and a call takes exactly one: `{before}` removes a Space's facts saved up to that time; `{id}` removes one memory (for a fact, also the person's messages of the run that saved it); `{all: "agent"}` or `{all: "about_you"}` removes one whole list.
 
 The manifest is first party tier, needs no secrets and names no egress domains unless the broker was installed with an embedding model (see [Embeddings](#embeddings)), declares one hook (`OnRequest`, not required; see [The pinned brief](#the-pinned-brief)), and requires the tenant, user and agent identity. `vam-memory-broker manifest` prints it.
 
@@ -116,13 +131,13 @@ Each tenant has its own SQLite file, `<state-dir>/tenants/<tenant>.db`, mode `06
 * **The text**, one row per fact in its own table, so the words can be removed on their own.
 * **The facts** and a keyword index, derived from the log in the same transaction as each event.
 
-`vam-memory-broker rebuild --state-dir <dir>` drops the derived tables and replays them from the log. It is refused while the broker runs. It gives the same facts and the same search answers, except `last_used`, which becomes the later of the rebuild time and the fact's newest event time, so no fact retires because of a rebuild.
+`vam-memory-broker rebuild --state-dir <dir>` drops the derived tables and replays them from the log. It is refused while the broker runs. It gives the same facts and the same search answers, except `last_used`, which becomes the later of the rebuild time and the fact's newest event time, so no fact retires because of a rebuild. [The list](#your-memories) then shows that time as `lastUsedAt`, also for a fact that was never used.
 
 A fact is scoped to a person and an agent (`personal`), to a person (`about_you`) or to a Space (`space`). An About you fact also records the agent that was told. The tenant, user, agent and Space always come from the context `vamd` stamps on the call. A model cannot name them, and an id in the arguments is ignored.
 
 ## What a delete removes
 
-A fact is gone when it is forgotten, replaced, [unused for too long](#unused-facts), or its Space is deleted. Before the broker answers, its words leave every file in the state directory: the text, the keyword index, the vectors, the journal and the free space in the database. The event log keeps ids, the cause and dates.
+A fact is gone when it is forgotten, replaced, changed or deleted by the person ([Your memories](#your-memories)), [unused for too long](#unused-facts), or its Space is deleted. Before the broker answers, its words leave every file in the state directory: the text, the keyword index, the vectors, the journal and the free space in the database. The event log keeps ids, the cause and dates.
 
 * **The message goes too.** Forgetting or replacing a fact also removes the messages that this person sent in the run that saved it (see [Episodes](#episodes)). If the run had several, all of them go: the broker can't tell which one the fact came from. Other facts from that run stay. A Space fact somebody else saved takes no message with it.
 * **A request to forget isn't kept either.** A run in which a person asked to forget something keeps none of its messages, whatever the answer was.
@@ -164,7 +179,55 @@ Forgetting, pinning, unpinning and stopping to share need no share card. Any of 
 
 ### The cap and switching it off
 
-The optional rules key `max_facts.about_you` caps the list: 0 to 10000, 100 without the key. Pins are capped per list by `max_facts.pinned`. With `0` the scope is not offered, a save to it answers `memory_refused:`, and its facts are left out of every search, comparison and brief. They stay stored until they expire or are forgotten by id. `pin`, `unpin` and `replaces` answer `memory_not_found:` for them.
+The optional rules key `max_facts.about_you` caps the list: 0 to 10000, 100 without the key. Pins are capped per list by `max_facts.pinned`. With `0` the scope is not offered, a save to it answers `memory_refused:`, and its facts are left out of every search, comparison and brief. They stay stored until they expire or are forgotten by id. `pin`, `unpin` and `replaces` answer `memory_not_found:` for them. [The person's own list](#your-memories) still shows them and can delete them, but not change them.
+
+## Your memories
+
+A signed-in person reads and edits what memory keeps about them through four routes of `vamd`. No screen uses them yet. The fields and every status are in `docs/api/openapi.yaml`.
+
+| Route | Does |
+|---|---|
+| `GET /v1/me/memories` | Lists the facts and kept messages |
+| `PATCH /v1/me/memories/{id}` | Changes the text, the pin or the list of one fact |
+| `DELETE /v1/me/memories/{id}` | Deletes one fact or message |
+| `DELETE /v1/me/memories` | Deletes one whole list |
+
+**Who.** The scope is `runs:write`. A session and a personal API key are the same here; an App key gets a 403. The person is always the one of the request. No parameter names one, and no role or scope opens another person's list, `users:admin` and `keys:admin` included. Space facts are on none of these routes.
+
+**The list.** Newest first. The optional filters are joined by "and": `scope` (`agent` or `about_you`), `kind` (`fact`, the default, or `message`), `agentUrn` (one agent's list), and `q` (at most 500 characters). `q` keeps the memories whose text has every word of it, each at the start of a word, letter case not counted; accents of Latin letters with one mark aren't counted. It reads the word index, never a model. Pages are 50 rows by default and at most 100 (`pageSize`, `pageToken`, `nextPageToken`). Each row has the agent that was told, also for an About you fact, and that agent's name only when the person may see the agent.
+
+**Looking is not use.** The list writes nothing, so it keeps no fact alive, and a fact [past its unused days](#unused-facts) is not on it. About you facts are listed also while `max_facts.about_you` is 0.
+
+**Without the service.** On a node with no usable memory service (none, or an approval that doesn't name `list` and `change`), `GET` answers `available: false` with an empty list, and the three writes answer 503 `memory_unavailable`. A service that does not answer is a 503 on all four.
+
+### Changing a fact
+
+`PATCH` takes at least one of `text`, `pinned` and `scope`, and answers the fact as it is now. All named changes are one step.
+
+* A new `text` or `scope` replaces the fact as [a replace](#corrections-and-similar-facts) does: a new id, the old words gone, and with them the person's messages of the run that saved it. The new fact keeps the category, the agent and the pin. `scope: agent` puts a shared fact back with the agent that was told, also when that agent is gone or hidden.
+* A change of `pinned` alone keeps the id.
+* A change that changes something counts as use. The same text, scope and pin as before change nothing.
+* A new text or scope passes the checks of a save: 300 characters, the category rules, the caps and the ten pins. A new text also passes the check for [a password in plain words](#a-password-in-plain-words). A fact that is only similar does not stop a change; a text that is saved already leaves one copy.
+* There is no approval card, also for a move to About you, and no model call. A changed fact is found by its words until an agent's next call embeds it.
+* A message can't be changed.
+
+### Deleting
+
+* **One memory.** A fact goes as after a forget: the person's messages of the run that saved it go too, and `deleted` counts them all. A message takes nothing with it.
+* **One list.** Name `agentUrn` (every fact, pinned ones too, and every message of that agent's list) or `scope=about_you` (every About you fact, and the messages of the runs that saved them), and no other filter. What an agent was told and then shared is in About you and stays when its list is deleted. There is no call that deletes every list at once.
+* **Messages still on their way.** Deleting an agent's list leaves a mark with its time. A message for that list that was sent up to then is refused by `ingest`, also when its run ends later. Several waiting messages that became one run count as sent when the first of them was received. The mark survives a restart and a rebuild and holds ids and a time only.
+
+[What a delete removes](#what-a-delete-removes) holds here too.
+
+### Asking again
+
+`PATCH` and both `DELETE`s need an `Idempotency-Key`. The same call with the same key changes nothing and gives the first result: the fact that was made (404 once that is gone), or the first count. The same key with another request is a new call. A 503 with `retryable: true` after a write means the change may have been made: send the same request with the same key.
+
+A run that goes on or waits also loses what was removed: after a change or delete of facts, their lines leave the [memory notes](#memories-with-a-message) of the person's runs, and the saved machines of their waiting runs are dropped. After a deleted list, all the notes of the person's runs are emptied, and after a lost answer to that, no search of theirs shows a fact for a minute. A change of the pin alone does none of this. A run keeps the [pins](#the-pinned-brief) it started with and what it has read.
+
+### Refusals of these routes
+
+A refusal is `{code, message, retryable}`: 400 `memory_bad_request` or `memory_refused`, 404 `memory_not_found` (the same for an unknown, gone or foreign id), 409 `memory_full`, 503 `memory_unavailable`. Answers carry `Cache-Control: private, no-store`. `vamd` and the broker log ids, counts, times and causes only, never a text or `q`. No receipt, run event or audit event is written; the broker's own event log has the change.
 
 ## The rules file
 
@@ -311,7 +374,7 @@ The free test of the word match is in `bench/memory/README.md`.
 
 When a run that a person started ends (and, for a message sent to the running task, when the task has taken it in), `vamd` sends that person's own message to the broker's `ingest` export, and the broker keeps it as an **episode**, so a later conversation can find what the person said. An episode is one row of lobe `episode` beside the facts, found by `memory {kind: personal}` and marked `category: "episode"` (never pinned).
 
-**What is kept.** The message that started the run (the run's `prompt` input), [typed words only](#typed-words-only), trimmed, with the time the run was created as its date. The question of [a prepared thread](/runtime/tools/#opening-a-thread-that-waits) is never in the run's text. Also each message the person sends to the running task (a steer), kept when the task has taken it in: the words as typed (a tag such as `@Maya` stays as typed), with the time it was received as its date, under the same rules as the first message and only when the steer is the run's own person's. The steer is sent in the background, so it never slows the task; a retried acknowledgement keeps one episode, not two. It is kept per person and agent, in the personal scope, with the ids `vamd` stamps on the call. Nothing else is kept: no tool, web or model text, no file, no answer typed inside a run.
+**What is kept.** The message that started the run (the run's `prompt` input), [typed words only](#typed-words-only), trimmed, with the time the run was created as its date (for a turn made of joined messages, the time the first of them was received). The question of [a prepared thread](/runtime/tools/#opening-a-thread-that-waits) is never in the run's text. Also each message the person sends to the running task (a steer), kept when the task has taken it in: the words as typed (a tag such as `@Maya` stays as typed), with the time it was received as its date, under the same rules as the first message and only when the steer is the run's own person's. The steer is sent in the background, so it never slows the task; a retried acknowledgement keeps one episode, not two. It is kept per person and agent, in the personal scope, with the ids `vamd` stamps on the call. Nothing else is kept: no tool, web or model text, no file, no answer typed inside a run.
 
 ### Typed words only
 
@@ -330,7 +393,7 @@ Both rules hold for kept messages whether the switch is on or off.
 * A steer in a shared App, in a triggered, delegated or report run, or from anyone but the run's own person, and a queued message (it starts its own run, whose first message is kept).
 * A run whose `vam.memory` broker is not registered with an enabled approval, or whose message is empty.
 
-**Refusals.** The broker stores nothing, and records no idempotency key, when the message is over 4000 characters (`memory_refused: episode over 4000 chars (locked)`; it is refused whole, not cut), when it looks like a credential as a whole or in any word, or holds [a password in plain words](#a-password-in-plain-words) (`memory_refused: no secrets (locked rule)`), when the 20000-episode cap of the person and agent is reached (`memory_full:`), or when the arguments are bad (`memory_bad_request:`). The run is never affected: `vamd` records the outcome (`ingested`, `refused` or `unavailable`) in the outbox event `vam.v1.memory.ingested`, with no text and no fact id, and a `source` of `prompt` (the first message) or `steer` (a message sent to the running task). The receipt has no field for it.
+**Refusals.** The broker stores nothing, and records no idempotency key, when the message is over 4000 characters (`memory_refused: episode over 4000 chars (locked)`; it is refused whole, not cut), when it looks like a credential as a whole or in any word, or holds [a password in plain words](#a-password-in-plain-words) (`memory_refused: no secrets (locked rule)`), when the 20000-episode cap of the person and agent is reached (`memory_full:`), when the message was sent before the person [deleted that agent's list](#deleting) (`memory_refused:`), or when the arguments are bad (`memory_bad_request:`). The run is never affected: `vamd` records the outcome (`ingested`, `refused` or `unavailable`) in the outbox event `vam.v1.memory.ingested`, with no text and no fact id, and a `source` of `prompt` (the first message) or `steer` (a message sent to the running task). The receipt has no field for it.
 
 **The `episode_memory` switch.** The optional rules key `episode_memory` (boolean, default `true`, also when a rules file omits it) turns episodes off: with `false`, `ingest` answers `memory_refused: episode memory is off (rules file)`. A value that is not a boolean stops the broker at start.
 
@@ -344,7 +407,7 @@ Both rules hold for kept messages whether the switch is on or off.
 
 ## Unused facts
 
-A fact nobody reads goes away. Episodes never retire this way. Every `remember` and `recall` call first retires, with the reason `unused`, the unpinned live facts of the scopes it uses whose `last_used` (or recorded time, when never used) is older than `retention_days_unused`. Pinned facts never retire this way. The broker also looks at every scope at its start and once a day. An unused fact loses its words like a forgotten one, but the message it came from stays: nobody asked to remove it.
+A fact nobody reads goes away. Episodes never retire this way. Every `remember` and `recall` call first retires, with the reason `unused`, the unpinned live facts of the scopes it uses whose `last_used` (or recorded time, when never used) is older than `retention_days_unused`. Pinned facts never retire this way. The broker also looks at every scope at its start and once a day. An unused fact loses its words like a forgotten one, but the message it came from stays: nobody asked to remove it. Reading [your own list](#your-memories) is not use; changing or pinning a fact there is.
 
 ## Upgrading
 
@@ -354,6 +417,7 @@ A fact nobody reads goes away. Episodes never retire this way. Every `remember` 
 * **Spaces deleted before the upgrade** are not on `vamd`'s list, so their facts are not erased. Nobody can read them any more, and unpinned ones go when they expire.
 * **Memories with a message.** Upgrade `vamd` first or both together. `suggest` changes the manifest, so register the broker once more; until then there are no memories and no error. The guest image changes too: an earlier one can't read a harness with the switch on. To go back, end runs that have the switch on first. The new column and the table `memory_note_removals` do no harm.
 * **About you.** Upgrade `vamd` first or both together: the share card is `vamd`'s part, so never run a broker that offers About you with an earlier `vamd`. The tool text is stored at registration, so register the broker again if it was registered before this version, and after changing `max_facts.about_you` to or from 0. The first start changes each tenant's file once so it can hold the new scope. The guest image changes too.
+* **Your memories.** Upgrade `vamd` and the broker together, as `vam upgrade` does. `list` and `change` change the manifest, so register the broker once more (one registration covers `suggest` too). Until then `GET` answers `available: false` and nothing else changes. The first start adds a table to each tenant's file. Going back needs a copy of the state directory from before. The guest image and the rules file don't change.
 * **Going back** to an earlier version needs `vamd` and the broker together, a copy of the state directory from before the upgrade, and a rules file without `max_facts.about_you`.
 
 ## Logs

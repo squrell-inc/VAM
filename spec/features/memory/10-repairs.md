@@ -232,3 +232,8 @@ Unit only: use by schedules (e2e has no clock for the service), files of an earl
 | 2026-12-29 | ME-R113 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | A removed fact's line also leaves the memory notes of that person's running and waiting runs (ME-R414). |
 | 2026-12-29 | ME-R115 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | The label is `recall,ingest,erase,suggest` (ME-R403). |
 | 2026-12-29 | ME-R116 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | `suggest` is not use: it sets no `last_used` (ME-R404). |
+| 2026-12-29 | ME-R110, ME-R111 | B | Roshan 2026-12-29 (ME5 spec) | ME5 | A deleted agent list keeps a mark with its time, which a rebuild leaves alone; `ingest` refuses messages sent up to it (ME-R516, `spec/features/memory/13-memory-routes.md`). |
+| 2026-12-29 | ME-R115 | B | Roshan 2026-12-29 (ME5 spec) | ME5 | `erase` gets two more forms, `{id}` and `{all}`; `{before}` stays the form for a Space (ME-R519). |
+| 2026-12-29 | ME-R116 | B | Roshan 2026-12-29 (ME5 spec) | ME5 | Changing or pinning a fact through a route counts as use; looking at the list does not (ME-R507, ME-R510). |
+| 2026-12-29 | ME-R117 | B | Roshan 2026-12-29 (ME5 spec) | ME5 | Logs and traces of a memory route hold ids, counts, times and causes only (ME-R521). |
+| 2026-12-29 | ME-R113 | A | - | - | Implementation, ME5: a forget in a chat whose answer is lost keeps its record for a minute, and a restart within it drops the person's saved machines and cleans the notes again. |

@@ -26,6 +26,7 @@ proves:
   - crates/vam-orchestrator/tests/me_tests.rs
   - crates/vam-orchestrator/tests/node_login_probe_tests.rs
   - crates/vam-orchestrator/tests/isolation_coverage_map_tests.rs
+  - nobody-else-reaches-a-persons-memories
 ---
 
 Every durable row on the host carries an `owner_user_id`. Reads and writes filter on it, so one
@@ -92,6 +93,8 @@ host as `{owner}--{agent}--{name}`; the guest supplies only the name and cannot 
 prefix. Secrets are stored by `(scope, owner_user_id, binding_id)` (`secrets.rs`), and there is
 no fallback from a user-scope secret to an org-scope one. The two-user walk in
 `isolation_coverage_map_tests.rs` checks that Alice cannot list, read or change Bob's rows.
+
+What the memory service keeps about a person ([Your memories](/hosted/memory/#your-memories)) is read, changed and deleted by that person alone. `vamd` stamps the person of the request on each call, and no parameter, role or scope names another, `users:admin` and `keys:admin` included. Another person's id is a 404, their list is not reached by the same `agentUrn`, and an App key is refused with 403 before anything is read.
 
 Secrets imported from the environment at start (`VAMD_IMPORT_ENV_SECRETS`, `process_mode.rs:39`)
 are org-scope, and user rows are ignored (test `import_env_secrets_are_org_scope_and_ignore_user_rows`).
