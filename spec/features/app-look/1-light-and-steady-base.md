@@ -4,7 +4,7 @@ code: AL (AL1 uses AL-R100 to AL-R199)
 lane: feat/app-look
 phase: AL1 (size M)
 title: Light and steady base
-status: verified
+status: shipped
 approved_by: Roshan
 approved_at: 2026-12-27 11:31 IST
 owner_page: https://claude.ai/artifact/WbQuuUPJ9d1yyjJsRyMfev

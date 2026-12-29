@@ -4,7 +4,7 @@ code: TD (this phase uses TD-R50 to TD-R69)
 lane: feat/app-look in VAM and Squrell-App (holds App home); feat/assistant in vam-marketplace, after OA1
 phase: Start button, taken out of T2 (size S to M)
 title: A button in an app that opens a chat
-status: verified
+status: shipped
 approved_by: Roshan
 approved_at: 2026-12-27 19:06 IST
 owner_page: https://claude.ai/artifact/YNJ23r3Tus9iQPkgh7eXWe

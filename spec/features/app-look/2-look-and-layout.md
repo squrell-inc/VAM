@@ -4,7 +4,7 @@ code: AL (AL2 uses AL-R200 to AL-R299)
 lane: feat/app-look
 phase: AL2 (size M)
 title: Look and layout
-status: verified
+status: shipped
 approved_by: Roshan
 approved_at: 2026-12-27 19:05 IST
 design: design/app-look-components.md (approved by Roshan, 2026-12-27 11:16 IST); https://claude.ai/artifact/7Z4MBeCcVpP1z2BnA1HtoX

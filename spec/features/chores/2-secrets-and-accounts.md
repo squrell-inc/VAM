@@ -4,7 +4,7 @@ code: CH (CH1 uses CH-R100 to CH-R199)
 lane: feat/chores
 phase: CH1 (size M)
 title: Secrets and accounts in VAM
-status: verified
+status: shipped
 approved_by: the coordinator, under Roshan's instruction of 2026-12-26 19:16Z and 19:20Z, with another key type accepted at confirming (CH-R120), a new secret in every open chat (CH-R140), a fresh machine after an account (CH-R142), and the rule for three requests only (CH-R102)
 approved_at: 2026-12-26T19:40:01Z
 owner_page: https://claude.ai/artifact/Jb3XNH9Ysb8pex9Cvww8to

@@ -4,7 +4,7 @@ code: PM (PM1 uses PM-R1 to PM-R99; PM2 starts at PM-R100)
 lane: feat/private-marketplaces
 phase: PM1 (size M)
 title: VAM reads private repos
-status: verified
+status: shipped
 approved_by: the coordinator, under Roshan's instruction of 2026-12-26 19:16Z and 19:20Z, with all three recommendations (R8, R16, R22)
 approved_at: 2026-12-26T22:10:04Z
 owner_page: https://claude.ai/artifact/X4K84naN2qJDnYsXhthfhx

@@ -4,7 +4,7 @@ code: KT (KT1 uses KT-R100 to KT-R199)
 lane: feat/chores
 phase: KT1 (size M)
 title: Simple key types
-status: verified
+status: shipped
 approved_by: the coordinator, under Roshan's instruction of 2026-12-26 19:16Z and 19:20Z, with KT-R118 also for older secrets, "By its name (older way)" as the last key type, and `Authorization` allowed in the Header type
 approved_at: 2026-12-26T19:25:37Z
 owner_page: https://claude.ai/artifact/MkPaxRpAMAJo5cJoqjBpCk

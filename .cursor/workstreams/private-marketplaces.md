@@ -1,7 +1,7 @@
 # Workstream: Private marketplaces
 
 ```yaml
-status: active
+status: shipped   # 2026-12-29, v0.1.0-rc.11
 slug: private-marketplaces
 current_phase: PM1
 branch: feat/private-marketplaces

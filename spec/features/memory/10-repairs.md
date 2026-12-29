@@ -4,7 +4,7 @@ code: ME
 lane: assistant
 phase: ME1
 title: Memory repairs
-status: verified
+status: shipped
 approved_by: Roshan, 2026-12-27 12:50Z, with the five points under "Beyond the design" that were the owner's choice
 depends_on: [M4, M5, M6, M8, M9]
 design: design/memory-every-agent.md (approved by Roshan 2026-12-27; sections 2, 3, 4, 6, 7 and row ME1 of section 8) and design/memory-broker.md (section 3.5, section 4 "Text is kept apart from the log" and "Erase", rows M11 and M12); memory-every-agent.md wins where they differ

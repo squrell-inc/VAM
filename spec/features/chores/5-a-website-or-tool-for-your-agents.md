@@ -4,7 +4,7 @@ code: CH (CH4 uses CH-R400 to CH-R499)
 lane: feat/chores
 phase: CH4 (size S to M)
 title: A website or a tool for your agents
-status: verified
+status: shipped
 approved_by: the coordinator, under Roshan's overnight instruction of 2026-12-26 19:16Z and 19:20Z, with a rule that someone wrote never undone from the chat (CH-R412), a general "asks first" that a card may turn off (CH-R420), and agents named by name among the person's own (CH-R401). Roshan has not read it yet.
 approved_at: 2026-12-26T23:09:33Z
 open_for_roshan:

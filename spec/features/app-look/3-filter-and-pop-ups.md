@@ -4,7 +4,7 @@ code: AL (AL3 uses AL-R300 to AL-R399)
 lane: feat/app-look
 phase: AL3 (size M)
 title: Filter and pop-ups
-status: verified
+status: shipped
 approved_by: Roshan
 approved_at: 2026-12-28 01:54 IST
 design: design/app-look-components.md (approved by Roshan, 2026-12-27 11:16 IST); https://claude.ai/artifact/7Z4MBeCcVpP1z2BnA1HtoX

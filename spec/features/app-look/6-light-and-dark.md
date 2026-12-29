@@ -4,7 +4,7 @@ code: AL (AL6 uses AL-R600 to AL-R699)
 lane: feat/app-look
 phase: AL6 (size M)
 title: Light and dark
-status: verified
+status: shipped
 approved_by: Roshan
 approved_at: 2026-12-28 01:53 IST
 design: design/app-look-themes.md (approved by Roshan, 2026-12-27 18:22 IST, with yes to its three questions); https://claude.ai/artifact/5ffB3Up9gDJaiFNPcjhX9U

@@ -1,7 +1,7 @@
 # Workstream: Chores and key types
 
 ```yaml
-status: active
+status: shipped   # 2026-12-29, v0.1.0-rc.11
 slug: chores
 current_phase: KT4
 design: design/chores.md
@@ -312,7 +312,7 @@ instruction of 2026-12-26
 - [x] `CH-5.2` `pin_app.rs`: who may call, the app, the place, one transaction with its event (CH-R500 to R506)
 - [x] `CH-5.3` the receipt, `vam run`, the tool's words and the docs (CH-R507, R508)
 - [x] `CH-5.4` the line in the chat and its Undo (CH-R520 to R525)
-- [ ] `CH-5.5` Squrell PA's rule and sentence, version 1.10.0, after CH3 (CH-R530)
+- [x] `CH-5.5` Squrell PA's rule and sentence, version 1.10.0, after CH3 (CH-R530)
 
 **Waves**
 
