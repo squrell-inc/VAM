@@ -73,19 +73,19 @@ requirement's `Proves` line names the tests.
 
 **W1: types, shared parts, a static look**
 
-- [ ] `FA-1.1` **Request and answer** (FA-R1 types, FA-R6 `app_output`). New `crates/vam-spec/src/app_core.rs`; `lib.rs:5-9`;
+- [x] `FA-1.1` **Request and answer** (FA-R1 types, FA-R6 `app_output`). New `crates/vam-spec/src/app_core.rs`; `lib.rs:5-9`;
   `app_output.rs:73-128`: a new `read_core` beside `read_answer`. The enum `HandlerAnswer` stays as it is, so `vam-orchestrator`
   (`app_call.rs:1360-1407`) and `vam-runtime` (`try_app/mod.rs:460-482`) don't change.
   Tests: `core` is kept for each kind of answer; an old answer reads as before, also one with a `core` of its own.
-- [ ] `FA-1.2` **Near names** (FA-R4, the measure). Move `nearest` and `matching` from `blocks/schema.rs:80-134` to a new
+- [x] `FA-1.2` **Near names** (FA-R4, the measure). Move `nearest` and `matching` from `blocks/schema.rs:80-134` to a new
   `near.rs` with no feature; `blocks/schema.rs` re-exports `nearest`, so `blocks/check.rs:11` stays. Tests: the block tests, unchanged.
-- [ ] `FA-1.3` **Shared locks and clock** (Delivery). New public `crates/vam-ask/src/lock.rs`: `uri`, `settle`, `json_bytes`,
+- [x] `FA-1.3` **Shared locks and clock** (Delivery). New public `crates/vam-ask/src/lock.rs`: `uri`, `settle`, `json_bytes`,
   `json_value` from `door.rs:23-74, 247-261`. `Clock` (`lib.rs:20-56`) is public already. No change in behaviour.
   Tests: the 20 tests and the program test of `vam-ask`, unchanged.
-- [ ] `FA-1.4` **The cutter** (FA-R3, statements). New `crates/vam-spec/src/app_files/sql.rs`: tokens, header lines, where a
+- [x] `FA-1.4` **The cutter** (FA-R3, statements). New `crates/vam-spec/src/app_files/sql.rs`: tokens, header lines, where a
   statement ends. Tests: `--name:`, Windows line ends, `;` in text, in both kinds of comment, in `""`, `[]` and backticks,
   in a trigger with `case ... end`, a doubled quote, an unclosed text.
-- [ ] `FA-1.5` **The crate and a static look** (FA-R6, FA-R18 `build-reader.sh app`). New `crates/vam-app`; `Cargo.toml:19`;
+- [x] `FA-1.5` **The crate and a static look** (FA-R6, FA-R18 `build-reader.sh app`). New `crates/vam-app`; `Cargo.toml:19`;
   `scripts/release/build-reader.sh:8-31`. The program reads a request, opens `app.db` read-only, runs the questions, prints
   the answer. Tests: a look answers with no environment; a broken request and one over 2 MiB end with code 2 and the fixed line.
   Done: the musl file is static, answers a look by hand, and its size is in the progress log (about 1.7 MB is expected).
@@ -153,7 +153,7 @@ after W6. Size is code and tests together.
 
 | Wave | Items | Model | Why | Needs | Size | Checks | Status |
 |---|---|---|---|---|---|---|---|
-| W1 | 1.1 to 1.5 | Sonnet medium | New crate and shared types; takes away the build risk first | none | M, 900 lines | B, `T1` | [ ] |
+| W1 | 1.1 to 1.5 | Sonnet medium | New crate and shared types; takes away the build risk first | none | M, 900 lines | B, `T1` | [x] |
 | W2 | 1.6, 1.7 | Sonnet medium | Pure text work with many cases, no SQL runs | W1 | M, 1,100 lines | B, `T2` | [ ] |
 | W3 | 1.8 to 1.10 | Sonnet high | SQL permissions | W2 | M, 1,000 lines | B, `T3` | [ ] |
 | W4 | 1.11 to 1.13 | Sonnet high | Handles the person's data file; repair and transactions | W3 | L, 1,200 lines | B, `T3` | [ ] |
@@ -324,3 +324,4 @@ None touches a route or a locked decision.
 | Date | Phase | What landed |
 |---|---|---|
 | 2026-12-29 | FA1 | Spec approved by the coordinator under the owner's delegation; tracker opened. Nothing built |
+| 2026-12-29 | FA1 W1 | Types, the SQL cutter, shared locks and near names, and `vam-app` answering a look. Static musl `vam-app`: 1,626,608 bytes. B and T1 green (vam-spec 912, vam-ask 20 + 1, vam-app 9); scenarios: none in FA1; fix cycles 0 |
