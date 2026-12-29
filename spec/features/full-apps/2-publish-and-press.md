@@ -55,24 +55,24 @@ None new. Presses use `POST /v1/pages/{id}/calls` with its codes of today.
 ### Publishing: the files
 
 **FA-R30** WHEN `page_publish` gets kind `app` THE SYSTEM SHALL take a path that is exactly `apps/<name>/app.blocks`, where the name is 1 to 64 of `a-z`, `0-9`, `-` and `_`, as a small app, and a path that ends in `/page.json` as an old app, as today. Any other path is refused with both forms. The path alone tells the two apart, also later, so no field is stored for it (question 6).
-Proves: an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it; unit test: vam-spec `small_app::tests::only_apps_name_app_blocks_is_an_app_made_of_files`; Unproven (unit test: vam-orchestrator each path)
+Proves: an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it; unit tests: vam-spec `small_app::tests::only_apps_name_app_blocks_is_an_app_made_of_files`; vam-orchestrator `page_publish::tests::small::each_path_of_kind_app_is_an_app_made_of_files_an_old_app_or_refused`
 Status: pending
 
 **FA-R31** WHEN a small app is published THE SYSTEM SHALL read its folder from the newest saved step, as today, never from the live files. So an edit made in the same step as the publish is not in it, as for every page today, and a missing file gets the fix "write it, then publish in a later step". It leaves out `data/`, checks names and sizes from the list before it reads any file, and gives the rest to the shared reader. A saved step holds no links, so a linked file counts as missing.
-Proves: an-unpublished-edit-does-not-change-an-app-made-of-files; Unproven (unit test: vam-orchestrator a link, 257 KB, a file in `data/`, an edit and a new file in the same step, from both kinds of saved step)
+Proves: an-unpublished-edit-does-not-change-an-app-made-of-files; unit tests: vam-orchestrator `page_publish::tests::small::` `a_linked_file_counts_as_missing`, `an_app_over_256_kb_is_refused_before_it_is_read`, `a_file_in_data_is_neither_counted_nor_judged_nor_pinned`, `an_edit_and_a_new_file_of_the_same_step_are_not_published`
 Status: pending
 
 **FA-R32** WHEN the folder is read THE SYSTEM SHALL first let the shared reader judge it in vamd, and then send a check to the machine of the agent's own run. Either one's faults refuse the publish as `page_refused:`, up to 20, one per line, as FA-R4 writes them. `changes/` and the folders under Out of scope get "not in this part yet", and `page.json` gets "VAM makes it". The check has no data folder, takes no place in the line and saves nothing. Without an answer nothing is stored: `page_not_saved: the app could not be checked; publish again in a few seconds`. vamd does not trust its answer: columns only for questions of the files, names as FA-R9 allows, at most 256 KB.
-Proves: an-app-made-of-files-with-mistakes-is-not-published-and-each-has-a-fix (a missing file, `screens/`, `page.json`, a wrong column in SQL); Unproven (unit test: vam-orchestrator an answer with foreign questions, bad names, too long)
-Status: pending
+Proves: an-app-made-of-files-with-mistakes-is-not-published-and-each-has-a-fix (a missing file, `screens/`, `page.json`, a wrong column in SQL); unit tests: vam-orchestrator `page_publish::tests::small::` `the_reader_names_every_fault_of_the_files_before_the_machine_is_asked`, `a_good_app_is_checked_on_the_runs_machine_and_pinned_with_a_page_json`, `the_faults_of_the_machine_refuse_the_publish`, `without_an_answer_to_the_check_nothing_is_stored`, `an_answer_that_cant_be_believed_stores_nothing`; `small_app::tests::` `columns_are_believed_only_for_questions_of_the_files_and_with_good_names`, `a_check_tells_what_is_wrong_or_nothing`, `what_cant_be_used_is_no_answer`
+Status: met
 
 **FA-R33** WHEN the machine has no `vam-app`, or its runtime is older than FA2, THE SYSTEM SHALL refuse the publish: "this node can't run apps made of files yet. The node needs the new image. Your files are fine." The guest says "no program" with code 12, as for `vam-ask`. The command is written `vam:app`, a name that no file on the path has, so an old runtime can't start it by chance under the old locks: it answers code 13. An old runtime can't read a request over 64 KB, so before the first long one vamd sends a check without files. A press on such a node answers 503 `machine_unavailable` with the same reason.
-Proves: unit tests: vam-runtime `core_run::tests::` `a_guest_without_vam_app_answers_code_12`, `only_the_guests_own_vam_app_is_started` (`vam:app` as an ordinary command fails); Unproven (unit tests: vam-orchestrator each code at publish and at a press, a long request to an old guest)
+Proves: unit tests: vam-runtime `core_run::tests::` `a_guest_without_vam_app_answers_code_12`, `only_the_guests_own_vam_app_is_started` (`vam:app` as an ordinary command fails); vam-orchestrator `page_publish::tests::small::a_machine_that_cant_run_the_core_is_told_to_the_agent`, `small_app::tests::` `codes_12_and_13_say_that_the_machine_cant_run_it`, `a_long_request_to_an_old_guest_sends_the_short_check_first_and_nothing_after_it`; Unproven (unit test: vam-orchestrator each code at a press)
 Status: pending
 
 **FA-R34** WHEN the SQL is fine THE SYSTEM SHALL check `app.blocks` with today's page check, against the questions with their columns and the actions with their values (FA-R37). All faults come at once: a wrong column, an unknown action, a missing or foreign value, a wrong type, and an action marked `:free` where the page asks (`confirm`, or tone `danger`). The words name `app.blocks`, `queries.sql` or `actions.sql` with the line, never `page.json`, `askFirst` or a pointer. An unknown action also gets "buttons for connected tools are not in this part". The warnings of today stay, in the same sentences, with the names of the new files.
-Proves: an-app-made-of-files-with-mistakes-is-not-published-and-each-has-a-fix (a wrong column in a table, an unknown button, `:free` with `confirm`); unit tests: vam-spec `small_app::page_tests::` `each_fault_of_the_page_names_its_file_and_line`, `the_mistakes_of_one_screen_and_its_marks_come_at_once`, `a_free_action_that_the_page_asks_about_is_the_only_fault`, `every_code_of_the_check_says_no_old_word`, `the_warnings_stay_and_name_the_files`; Unproven (unit test: vam-orchestrator each fault, no old word in any answer)
-Status: pending
+Proves: an-app-made-of-files-with-mistakes-is-not-published-and-each-has-a-fix (a wrong column in a table, an unknown button, `:free` with `confirm`); unit tests: vam-spec `small_app::page_tests::` `each_fault_of_the_page_names_its_file_and_line`, `the_mistakes_of_one_screen_and_its_marks_come_at_once`, `a_free_action_that_the_page_asks_about_is_the_only_fault`, `every_code_of_the_check_says_no_old_word`, `the_warnings_stay_and_name_the_files`; vam-orchestrator `page_publish::tests::small::` `all_faults_of_the_page_come_in_one_answer`, `of_21_faults_of_the_page_20_are_listed`, `the_warnings_of_a_publish_name_the_files`
+Status: met
 
 ### Publishing: the app's data
 
@@ -108,7 +108,7 @@ Status: pending
 | `database` | `file` `data/app.db`, and the notes of `tables.sql` |
 
 The message of an action is not in it, because the core fills it in. The file passes today's check of `page.json` before it is stored. Tested: the check accepts such a file, also with `default`; the page check finds a wrong column with "did you mean"; and the page draws with no data, empty lists, and 1 or 0 in a `boolean` column.
-Proves: an-agent-uses-an-app-made-of-files; unit tests: vam-spec `small_app::page_tests::` `page_json_says_what_the_files_say`, `each_type_of_value_and_of_column_keeps_its_meaning`, `a_node_with_a_shorter_maximum_gives_its_own`, `page_json_passes_the_checks_of_a_publish`
+Proves: an-agent-uses-an-app-made-of-files; unit tests: vam-spec `small_app::page_tests::` `page_json_says_what_the_files_say`, `each_type_of_value_and_of_column_keeps_its_meaning`, `a_node_with_a_shorter_maximum_gives_its_own`, `page_json_passes_the_checks_of_a_publish`; vam-orchestrator `page_publish::tests::small::` `a_good_app_is_checked_on_the_runs_machine_and_pinned_with_a_page_json`, `an_app_whose_page_json_would_be_too_big_is_refused`
 Status: pending
 
 **FA-R38** WHEN the version is stored and the data set exists (DS-R243) THE SYSTEM SHALL, still in its place in the line, send one prepare that saves. So the tables and the picture exist, and the first open shows the whole screen before any press. The prepare is no press: it writes no press row and no receipt line. The history shows its save as an "agent edit" by this run (question 3), and only if something changed; so the permit to save now carries the cause, where today every save after a handler is a "press". If the prepare fails, the publish stands and the answer warns; the first press then makes the tables. A background job's copy has no data set, so it gets no prepare.
@@ -251,6 +251,7 @@ stand-in is needed.
 | 2026-12-29 | FA-R44 | A | coordinator 2026-12-29 14:13Z | | A saved press whose file is then damaged or busy says "failed" after "Saved, but". If a change is or may be saved, the words say so |
 | 2026-12-29 | FA-R32 | A | coordinator 2026-12-29 14:13Z | | No answer to the check: nothing is stored, `page_not_saved: the app could not be checked; publish again in a few seconds` |
 | 2026-12-29 | FA-R46 | A | coordinator 2026-12-29 14:13Z | | A press that waited counts once for the rate |
+| 2026-12-29 | FA-R37 | A | pending | | An app whose made `page.json` would be over the 256 KB that its readers take is refused: `page_refused: the app has too many questions, columns and buttons. Use fewer.` |
 
 ## Questions to the owner
 
