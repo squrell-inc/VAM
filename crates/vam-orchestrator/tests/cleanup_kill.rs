@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use vam_orchestrator::app_queue::SpaceQueues;
@@ -39,6 +39,7 @@ const QUIET: &str = "alice--quiet";
 const EARLY: &str = "alice--early";
 const MODE: &str = "VAM_KILL_MODE";
 const ROOT: &str = "VAM_KILL_ROOT";
+const FIRST_DAY: &str = "VAM_KILL_FIRST_DAY";
 const RANDOM_KILLS: u64 = 100;
 const THREADS: usize = 4;
 
@@ -62,6 +63,19 @@ fn open(root: &Path) -> Arc<SqliteWorkflowStore> {
     Arc::new(SqliteWorkflowStore::open(root.join("vam.db")).unwrap())
 }
 
+/// The start of day 0. It is today: the move of the apps' data saves its version with the real
+/// date, and the passes compare it with theirs. A child gets the day of the test that starts it.
+fn first_day_ms() -> i64 {
+    static FIRST: OnceLock<i64> = OnceLock::new();
+    *FIRST.get_or_init(|| {
+        if let Ok(given) = std::env::var(FIRST_DAY) {
+            return given.parse().unwrap();
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        now.as_millis() as i64 / DAY_MS * DAY_MS
+    })
+}
+
 /// The computer's clocks on a day after the node was made.
 struct OnDay(i64);
 
@@ -70,7 +84,7 @@ impl Clocks for OnDay {
         Some(Reading {
             boot_id: "boot".into(),
             running_ms: 1000 + self.0 * DAY_MS,
-            date_ms: 1_798_070_400_000 + self.0 * DAY_MS,
+            date_ms: first_day_ms() + self.0 * DAY_MS,
         })
     }
 }
@@ -323,6 +337,7 @@ fn run(root: &Path, mode: &str, after: Option<Duration>) -> Vec<String> {
         .args(["killed_child", "--exact", "--nocapture", "--test-threads=1"])
         .env(MODE, mode)
         .env(ROOT, root)
+        .env(FIRST_DAY, first_day_ms().to_string())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()

@@ -14,7 +14,8 @@ use crate::remember::remember;
 use crate::rules::Rules;
 use crate::testkit::{call, person};
 
-/// The files at or below `dir` that hold `words`.
+/// The files at or below `dir` that hold `words`. A file that goes while this reads, such as
+/// SQLite's journal under a running store, holds nothing any more.
 pub(crate) fn files_with(dir: &Path, words: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
@@ -23,7 +24,11 @@ pub(crate) fn files_with(dir: &Path, words: &str) -> Vec<PathBuf> {
             found.extend(files_with(&path, words));
             continue;
         }
-        let bytes = std::fs::read(&path).unwrap();
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("{}: {e}", path.display()),
+        };
         if bytes.windows(words.len()).any(|w| w == words.as_bytes()) {
             found.push(path);
         }
