@@ -27,6 +27,10 @@ const SCREEN: &str = "app.blocks";
 /// can't start it by chance (FA-R33).
 pub const COMMAND: &str = "vam:app";
 
+/// The key of the page's data that names the questions with more rows than it holds (FA-R48).
+/// A question starts with a letter, so no question has this name.
+pub const MORE: &str = "_more";
+
 /// The name of the app whose page is at `page_path`: `Some("todo")` for `apps/todo/app.blocks`,
 /// and nothing for any other path (FA-R30).
 pub fn app_name(page_path: &str) -> Option<&str> {
@@ -43,9 +47,12 @@ pub fn is_small_app(page_path: &str) -> bool {
     app_name(page_path).is_some()
 }
 
-/// The data of a page as it is kept and drawn: `state` by question. `more` names the questions
-/// that have more rows; they are not kept yet.
-pub fn page_data(state: Map<String, Value>, _more: &[String]) -> Value {
+/// The data of a page as it is kept and drawn: `state` by question, and `_more` with the names of
+/// the questions that have more rows, when there are any (FA-R48).
+pub fn page_data(mut state: Map<String, Value>, more: &[String]) -> Value {
+    if !more.is_empty() {
+        state.insert(MORE.to_string(), json!(more));
+    }
     Value::Object(state)
 }
 
@@ -336,12 +343,16 @@ mod tests {
     }
 
     #[test]
-    fn page_data_is_the_state_as_it_is() {
+    fn page_data_names_the_questions_with_more_rows_only_when_there_are_any() {
         let state = json!({"todos": [{"id": 1}], "total": null});
         let Value::Object(map) = state.clone() else {
             unreachable!()
         };
-        assert_eq!(page_data(map, &["todos".into()]), state);
+        assert_eq!(page_data(map.clone(), &[]), state);
+        assert_eq!(
+            page_data(map, &["todos".into()]),
+            json!({"todos": [{"id": 1}], "total": null, "_more": ["todos"]})
+        );
     }
 
     fn core(place: Option<Place>, wrong: &str) -> CorePart {

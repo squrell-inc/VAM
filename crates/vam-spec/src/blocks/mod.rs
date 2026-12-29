@@ -107,6 +107,9 @@ pub struct Checked {
     /// The ones the page asks the person about: a `Form` or `Button` that uses the action, a row
     /// button included, has a `confirm` or the tone "danger".
     pub asking_actions: Vec<String>,
+    /// The `page.json` starts the core of an app made of files, so the data may name lists that
+    /// are cut (FA-R48). The data of other pages is theirs alone.
+    pub made_of_files: bool,
     /// Never blocking; at most [`MAX_ISSUES`].
     pub warnings: Vec<Issue>,
     /// How many warnings were left out of `warnings`.
@@ -254,6 +257,9 @@ pub(crate) fn check_asking(
         schema,
         actions: used,
         asking_actions: asking.clone(),
+        made_of_files: manifest
+            .and_then(|m| m.pointer("/handler/command"))
+            .is_some_and(|c| *c == serde_json::json!([crate::small_app::COMMAND])),
         warnings: issues,
         warnings_omitted: omitted,
         catalog_digest: catalog_digest(),
