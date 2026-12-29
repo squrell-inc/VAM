@@ -57,6 +57,11 @@ impl Guest {
         self.seen.lock().unwrap().clone()
     }
 
+    /// Takes the machine's socket away: the next dial reaches nobody.
+    pub fn unplug(&self) {
+        std::fs::remove_file(&self.socket).unwrap();
+    }
+
     pub fn target(&self) -> Target {
         Target {
             session_id: "sess-core".into(),

@@ -1041,6 +1041,11 @@ async fn prepare_small_app(
     };
     let target = crate::use_app::press::own_machine(store, session_id, run_id, space_id)
         .map_err(|_| not_checked("the run's machine is not there".to_string()))?;
+    // Nothing is saved after a check (FA-R41), also not by what an earlier request left open. A
+    // press holds the Space's line while it runs, and its permit is its own then.
+    if let Some(_turn) = crate::app_queue::queues().try_idle_turn(space_id) {
+        store.app_data.take_back(&target.session_id);
+    }
     let answered = small_app::ask(&target, path, files.clone(), CoreAsk::Check, false)
         .await
         .map_err(|e| match e {
@@ -1637,12 +1642,13 @@ fn check_data_folder(
 ) -> Result<(), PublishError> {
     let unread = |_| typed("page_not_saved: the page could not be recorded");
     let apps = store.apps_in_space(space_id).map_err(unread)?;
-    let page = apps.iter().find(|page| page.path == path);
+    // By its path, whatever kind it shows now: a page that was an app keeps its own data set.
+    let page = store.page_at(space_id, path).map_err(unread)?;
     let refusal = crate::data_sets::publishing::check_folder(
         store,
         layout,
         space_id,
-        page.map(|page| page.page_id.as_str()),
+        page.as_ref().map(|page| page.page_id.as_str()),
         folder,
         has_files,
     )
