@@ -97,5 +97,4 @@ mock:
     reply: { text: Published. }
   - when: { step: wreck }
     reply: { text: Done. }
-status: pending
-expectFail: { step: when.4, class: product }
+status: active

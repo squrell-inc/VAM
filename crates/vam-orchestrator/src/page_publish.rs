@@ -49,7 +49,7 @@ use crate::data_sets::starting::report_moves;
 use crate::page_clean::{guarded, CHECK_BUDGET, CHECK_FAILED};
 use crate::pages::{NewVersion, PageRow, Published, MAX_PAGES_PER_SPACE};
 use crate::session::ToolCatalogEntry;
-use crate::small_app::{self, CheckFound, NoAnswer};
+use crate::small_app::{self, CheckFound, NoAnswer, CANT_RUN};
 use crate::workflow::SqliteWorkflowStore;
 
 mod in_the_line;
@@ -874,9 +874,6 @@ fn app_version(
 /// The publish when the machine gave no answer to the check (FA-R32).
 const NOT_CHECKED: &str =
     "page_not_saved: the app could not be checked; publish again in a few seconds";
-/// The publish on a machine that can't start the core (FA-R33).
-const CANT_RUN: &str = "this node can't run apps made of files yet. The node needs the new image. \
-     Your files are fine.";
 /// The publish of an app whose `page.json` would be over what its readers take.
 const TOO_BIG: &str =
     "page_refused: the app has too many questions, columns and buttons. Use fewer.";
@@ -6316,7 +6313,7 @@ more = Card([Text("More")])
         conn.execute(sql, [&page, &kept]).unwrap();
         drop(conn);
         assert_eq!(
-            node.store.newest_call_state(&page).unwrap().unwrap()["count"],
+            node.store.newest_call_state(&page, None).unwrap().unwrap()["count"],
             json!(9)
         );
         let newest = node.versions(&page).into_iter().map(|v| v.0).max().unwrap();

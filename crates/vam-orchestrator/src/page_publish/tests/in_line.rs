@@ -11,7 +11,9 @@ use vam_storage::Cause;
 
 use super::*;
 use crate::app_queue::queues;
-use crate::small_app::tests::{guest, Guest, Reply};
+use crate::small_app::tests::{guest, old_guest, Guest, Reply};
+
+mod presses;
 
 const SNACKS: &str = "snacks";
 const TABLES: &str = "create table snack (id integer primary key, title text, cost integer);\n";
@@ -44,7 +46,26 @@ enum Prepares {
     Waits(Arc<tokio::sync::Notify>),
 }
 
+/// What the machine does with a press.
+#[derive(Clone)]
+enum Presses {
+    /// Writes the data and the picture, has vamd save them, and answers with the data.
+    Saves,
+    /// Does that, and then answers this.
+    SavesAndSays(Value),
+    /// Answers this without having asked for a save.
+    Says(Value),
+    /// The guest's response, without a save.
+    Responds(vam_spec::v1::RunAppHandlerResponse),
+    /// The guest's error.
+    Fails(i32),
+    Closes,
+    /// Takes the data folder away, then asks for the save.
+    LosesTheFolder,
+}
+
 struct Machine {
+    presses: Presses,
     /// What a look answers. `None`: whether there is data decides.
     look: Option<Value>,
     /// Closes the connection on a look.
@@ -107,6 +128,7 @@ impl World {
         let one = ONE_AT_A_TIME.lock().await;
         let chat = Chat::new();
         let machine = Arc::new(Mutex::new(Machine {
+            presses: Presses::Saves,
             look: None,
             silent_look: false,
             lost: false,
@@ -296,7 +318,48 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
                 })),
             }
         }
-        CoreAsk::Press { .. } => unreachable!("a publish presses nothing"),
+        CoreAsk::Press {
+            data_folder,
+            action,
+            values,
+        } => {
+            machine.asked.push("press");
+            let presses = machine.presses.clone();
+            let folder = folder(data_folder);
+            let saver = saver.clone();
+            let message = format!(
+                "Did {action} {}",
+                values.get("title").unwrap_or(&Value::Null)
+            );
+            let done = json!({"ok": true, "result": {"message": message}, "state": state()});
+            let write = move |folder: &std::path::Path| {
+                std::fs::create_dir_all(folder).unwrap();
+                let database = folder.join("app.db");
+                let mut rows = std::fs::read(&database).unwrap_or_default();
+                rows.extend_from_slice(b"a row\n");
+                std::fs::write(database, rows).unwrap();
+                std::fs::write(folder.join("screen.json"), state().to_string()).unwrap();
+            };
+            match presses {
+                Presses::Saves | Presses::SavesAndSays(_) => Reply::After(Box::pin(async move {
+                    write(&folder);
+                    saver.save().await;
+                    Reply::Says(match presses {
+                        Presses::SavesAndSays(answer) => answer,
+                        _ => done,
+                    })
+                })),
+                Presses::Says(answer) => Reply::Says(answer),
+                Presses::Responds(response) => Reply::Response(response),
+                Presses::Fails(code) => Reply::Code(code),
+                Presses::Closes => Reply::Close,
+                Presses::LosesTheFolder => Reply::After(Box::pin(async move {
+                    let _ = std::fs::remove_dir_all(&folder);
+                    saver.save().await;
+                    Reply::Says(done)
+                })),
+            }
+        }
     }
 }
 

@@ -34,6 +34,9 @@ const OLD_RUNTIME: i32 = 13;
 /// The code of the guest that did not start the core: the app has data, and its folder on the
 /// machine has no `app.db` (DS-R238).
 pub(crate) const NO_DATA: i32 = 9;
+/// What a publish and a press say on a machine that can't start the core (FA-R33).
+pub(crate) const CANT_RUN: &str = "this node can't run apps made of files yet. The node needs \
+     the new image. Your files are fine.";
 /// The most machines that are remembered as able to start the core.
 const MAX_KNOWN: usize = 4096;
 
@@ -74,18 +77,49 @@ fn known() -> &'static Mutex<HashSet<(String, String)>> {
 
 /// Asks the core on `target` about the app of the page at `page_path`, with the files of a
 /// version. The data folder of `ask` is filled in here; `has_data` says that the app has data
-/// that the machine must have (DS-R238). The first time for a machine, a short
-/// check without files goes first: an old runtime can't read a long request, and it looks for
-/// the folder before the command, so that one goes to the workspace itself (FA-R33).
+/// that the machine must have (DS-R238).
 pub(crate) async fn ask(
     target: &Target,
     page_path: &str,
     files: Files,
-    mut ask: CoreAsk,
+    ask: CoreAsk,
     has_data: bool,
 ) -> Result<Answered, NoAnswer> {
+    greet(target).await?;
     let root = guest_workspace_root(&target.session_id);
     let cwd = app_folder_in(&root, page_path);
+    let (request, wait) = request(&cwd, files, ask, has_data)?;
+    judge(dial(&target.vm_id, &request, wait).await)
+}
+
+/// The first time for a machine, sends a short check without files: an old runtime can't read a
+/// long request, and it looks for the folder before the command, so this one goes to the
+/// workspace itself (FA-R33). Nothing is saved after a check.
+pub(crate) async fn greet(target: &Target) -> Result<(), NoAnswer> {
+    let machine = (target.session_id.clone(), target.vm_id.clone());
+    let lock = || known().lock().unwrap_or_else(PoisonError::into_inner);
+    if lock().contains(&machine) {
+        return Ok(());
+    }
+    let root = guest_workspace_root(&target.session_id);
+    let (request, wait) = request(&root, Files::new(), CoreAsk::Check, false)?;
+    judge(dial(&target.vm_id, &request, wait).await)?;
+    let mut known = lock();
+    if known.len() >= MAX_KNOWN {
+        known.clear();
+    }
+    known.insert(machine);
+    Ok(())
+}
+
+/// The request that asks the core about the app in the folder `cwd`, and how long the host waits
+/// for its answer. The data folder of `ask` is filled in here.
+pub(crate) fn request(
+    cwd: &Path,
+    files: Files,
+    mut ask: CoreAsk,
+    has_data: bool,
+) -> Result<(RunAppHandlerRequest, Duration), NoAnswer> {
     match &mut ask {
         CoreAsk::Check => {}
         CoreAsk::Look { data_folder }
@@ -94,27 +128,6 @@ pub(crate) async fn ask(
             *data_folder = cwd.join(DATA).to_string_lossy().into_owned();
         }
     }
-    let machine = (target.session_id.clone(), target.vm_id.clone());
-    let lock = || known().lock().unwrap_or_else(PoisonError::into_inner);
-    if !lock().contains(&machine) {
-        send(target, &root, Files::new(), CoreAsk::Check, false).await?;
-        let mut known = lock();
-        if known.len() >= MAX_KNOWN {
-            known.clear();
-        }
-        known.insert(machine);
-    }
-    send(target, &cwd, files, ask, has_data).await
-}
-
-/// One request and its answer.
-async fn send(
-    target: &Target,
-    cwd: &Path,
-    files: Files,
-    ask: CoreAsk,
-    has_data: bool,
-) -> Result<Answered, NoAnswer> {
     let kind = match ask {
         CoreAsk::Check => CHECK_LIMIT,
         CoreAsk::Look { .. } | CoreAsk::Prepare { .. } => LOOK_LIMIT,
@@ -146,18 +159,26 @@ async fn send(
         only_look,
         has_data,
     };
-    let vsock = vam_core::jail::vsock_uds_path(&target.vm_id);
-    let wait = limit + KILL_AFTER + GUEST_GRACE;
-    // A dial that fails sent nothing, so it may be tried again while the guest settles.
-    let mut response = driver::run_app_handler_on_guest(&vsock, &request, wait).await;
+    Ok((request, limit + KILL_AFTER + GUEST_GRACE))
+}
+
+/// Sends `request` to the machine and waits for its answer. A dial that fails sent nothing, so it
+/// may be tried again while the guest settles; a request that was sent is never sent again.
+pub(crate) async fn dial(
+    vm_id: &str,
+    request: &RunAppHandlerRequest,
+    wait: Duration,
+) -> Result<RunAppHandlerResponse, AppHandlerCallError> {
+    let vsock = vam_core::jail::vsock_uds_path(vm_id);
+    let mut response = driver::run_app_handler_on_guest(&vsock, request, wait).await;
     for _ in 0..10 {
         if !matches!(response, Err(AppHandlerCallError::Dial(_))) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
-        response = driver::run_app_handler_on_guest(&vsock, &request, wait).await;
+        response = driver::run_app_handler_on_guest(&vsock, request, wait).await;
     }
-    judge(response)
+    response
 }
 
 /// What a response of the guest, or the lack of one, means.
