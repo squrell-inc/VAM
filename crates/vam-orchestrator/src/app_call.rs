@@ -57,7 +57,7 @@ pub const RETRY_AFTER_SECS: u64 = 10;
 /// How long a replay waits for the first call to end, past the longest handler time.
 const REPLAY_WAIT_EXTRA: Duration = Duration::from_secs(120);
 /// How long the host waits for the guest past the handler's own limit.
-const GUEST_GRACE: Duration = Duration::from_secs(10);
+pub(crate) const GUEST_GRACE: Duration = Duration::from_secs(10);
 /// The most stdout the guest returns, 256 KiB (AP-R15, AP-R27); more is 413 `output_too_large`.
 /// A response over one 64 KiB vsock frame comes back chunked (`driver::run_app_handler_over`).
 /// Equals `vam_runtime::app_handler::MAX_STDOUT_BYTES` (checked by a test below).

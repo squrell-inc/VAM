@@ -220,7 +220,7 @@ async fn go(
         }
     };
     // Looked at only now: the press may have waited in line for a while.
-    let target = match own_machine(store, call, &page.space_id) {
+    let target = match own_machine(store, call.session_id, call.run_id, &page.space_id) {
         Ok(target) => target,
         Err(reply) => {
             refuse(store, call_id, reply);
@@ -283,22 +283,23 @@ pub(super) fn agent_name(store: &SqliteWorkflowStore, place: &Place) -> String {
 
 /// The machine of the agent's own run, and no other (UA-R31): a run that was stopped or has ended
 /// presses nothing.
-pub(super) fn own_machine(
+pub(crate) fn own_machine(
     store: &SqliteWorkflowStore,
-    call: &Call<'_>,
+    session_id: &str,
+    run_id: &str,
     space_id: &str,
 ) -> Result<Target, Reply> {
     let bound = store
-        .find_run_id_for_session(call.session_id)
+        .find_run_id_for_session(session_id)
         .map_err(|_| app_call::storage_unavailable())?;
     let live = store
         .live_session_on_workspace(space_id)
         .map_err(|_| app_call::storage_unavailable())?;
     live.filter(|live| {
-        live.session_id == call.session_id
+        live.session_id == session_id
             && live.state == ObservedState::Running
-            && bound.as_deref() == Some(call.run_id)
-            && !run_is_ending(store, call.session_id)
+            && bound.as_deref() == Some(run_id)
+            && !run_is_ending(store, session_id)
     })
     .map(|live| Target {
         session_id: live.session_id,
