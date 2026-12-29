@@ -102,12 +102,12 @@ Status: met
 ### Values and data
 
 **FA-R8** WHEN a press comes THE SYSTEM SHALL check its values with the check that vamd uses (`app_input`, where `text` is `string`), fill in the default for a value that is missing, null or, unless it is `text`, blank, and give SQLite: `text` and `date` as text, `integer` as a whole number, `number` always as a real one, so that 5 / 2 is 2.5, and `boolean` as 1 or 0. Values never become SQL text. A whole number that does not fit 64 bits is refused. In the message null is shown as nothing, a boolean as `true` or `false`, and a number as it was sent. The message is filled in one pass, so braces inside a value stay as they are, and is cut at 200 characters.
-Proves: Unproven (unit test: vam-app each type, each refused value, both ends of 64 bits, a date that does not exist, a default for a missing, a blank and a null value, `{x}` inside a value, null, a boolean and a number in a message)
-Status: pending
+Proves: unit tests: vam-app `tests/values.rs`: `each_type_reaches_sqlite_as_its_own`, `a_value_that_is_sent_as_text_becomes_its_type_and_shows_as_sent`, `a_number_is_always_a_real_one`, `a_whole_number_holds_64_bits_and_comes_back_from_text`, `a_value_of_the_wrong_type_is_refused`, `a_missing_a_null_and_a_blank_value_get_the_default`, `null_reaches_sqlite_as_null_and_shows_as_nothing`, `a_value_without_a_default_is_required`, `braces_inside_a_value_stay_and_the_message_is_cut`
+Status: met
 
 **FA-R9** WHEN a question gives rows THE SYSTEM SHALL answer `:many` as a list and `:one` as its first row, or null without one. Whole numbers stay exact beyond 2^53: VAM draws them as text and a button sends them back as text. Null and infinite numbers read null, and a blob `"<n bytes>"` (UA-R91). Two columns with one name, or a name that is not made of letters, digits and `_`, are a fault in a check and in every run: "add `as total`".
-Proves: Unproven (unit test: vam-app each kind of value, 9007199254740993 there and back, `count(*)`, two `id`)
-Status: pending
+Proves: unit tests: vam-app `tests/rows.rs`: `each_kind_of_value_reads_as_json`, `a_whole_number_beyond_2_to_the_53_comes_out_exact`, `many_is_a_list_and_one_is_the_first_row_or_null`, `a_bad_column_name_is_a_fault_in_a_look_too_with_no_part_of_the_data`, `two_names_that_differ_only_in_case_are_two_names`; `tests/check.rs` `a_check_finds_a_bad_column_name_without_any_row`; `tests/values.rs` `a_whole_number_holds_64_bits_and_comes_back_from_text`
+Status: met
 
 ### What SQL may do
 
@@ -116,22 +116,22 @@ Proves: unit tests: vam-app `tests/rule.rs` (the hash of `app.db` before and aft
 Status: met
 
 **FA-R11** WHEN a look, or the questions after a press, run THE SYSTEM SHALL make a change impossible: for a look the file is opened read-only, SQLite is set to query only, and only the list for questions holds. A link in place of `app.db` is not followed.
-Proves: Unproven (unit test: vam-app a delete with `returning`, a link, the folder without the right to write)
-Status: pending
+Proves: unit tests: vam-app `tests/look.rs` `a_question_can_not_change_the_file` (a delete with `returning`), `a_link_or_a_folder_in_place_of_a_file_of_the_database_is_damaged`; `tests/press.rs` `a_question_can_not_write_after_a_press`; `tests/program.rs` `a_folder_without_the_right_to_write_can_be_looked_at_and_stays_as_it_is`
+Status: met
 
 ### Tables, look and press
 
 **FA-R12** WHEN a look finds that it would have to write THE SYSTEM SHALL change nothing and answer `needs`: `tables` when `app.db` is missing, empty or has no tables, or `repair` when a write was cut off or the file is in WAL mode. VAM then sends a prepare. A prepare lets SQLite repair the file, leaves WAL mode, makes the tables if there are none, and answers like a look. A press does the same first. A damaged file gives `damaged` with the advice to go back to older data, and is never replaced; a link or a folder in place of `app.db` gives `damaged` too. When the data folder itself is missing, a look answers `needs: tables`, and a prepare or a press ends with code 2 (FA-R6): VAM makes the folder, not the core. When a question fails on a look or a prepare, for example because the tables are not the ones it expects, the answer is `app_faults` with the question (FA-R4), and no part of the data.
-Proves: Unproven (unit tests: vam-app no file, 0 bytes, a killed press, a killed start, WAL with and without rows left, a file that is no database, an `app.db` with other tables, no data folder; each look leaves the folder as it was)
-Status: pending
+Proves: unit tests: vam-app `tests/look.rs` (each look leaves the folder as it was): `no_file_and_an_empty_one_have_no_tables`, `a_database_has_tables_when_one_of_them_is_not_sqlites_own`, `a_database_with_other_tables_names_the_question_and_gives_no_data`, `a_file_that_is_no_database_is_damaged_and_never_replaced`, `a_page_that_is_damaged_inside_the_file_is_found_when_it_is_read`, `a_file_in_wal_mode_is_not_opened_by_a_look`, `rows_that_are_still_in_the_wal_file_are_kept`, `a_wal_file_beside_a_file_that_is_not_in_wal_mode_is_not_opened_by_a_look`, `a_link_or_a_folder_in_place_of_a_file_of_the_database_is_damaged`, `a_data_folder_that_is_not_there_has_no_tables`, `a_journal_of_a_running_write_is_no_reason_to_repair`; `tests/between.rs` (a killed process) `a_start_that_is_killed_after_any_statement_leaves_all_tables_or_none`, `a_press_that_is_killed_after_any_statement_keeps_all_of_it_or_nothing`, `a_first_press_that_is_killed_leaves_no_half_of_anything`; `tests/program.rs` `a_prepare_or_a_press_without_its_data_folder_ends_with_code_2`
+Status: met
 
 **FA-R13** WHEN the tables are made THE SYSTEM SHALL run all of `tables.sql` once, in one transaction, and in it set `user_version` to the number of change files the app has, which is 0 in FA1. Two at once make them once. It never runs on this file again, and `sample.sql` never touches it.
-Proves: Unproven (unit test: vam-app killed after each statement, 8 at once, `tables.sql` without `if not exists` started twice, no sample row)
-Status: pending
+Proves: unit tests: vam-app `tests/between.rs` `a_start_that_is_killed_after_any_statement_leaves_all_tables_or_none`, `of_two_starts_the_second_finds_the_tables_that_the_first_made_meanwhile`; `tests/program.rs` `eight_at_once_make_the_tables_once`; `tests/prepare.rs` `a_prepare_makes_the_tables_and_answers_like_a_look` (no sample row), `tables_sql_does_not_run_again_on_a_file_that_has_tables` (without `if not exists`), `when_one_statement_of_tables_sql_fails_nothing_of_it_stays`
+Status: met
 
 **FA-R14** WHEN a press runs THE SYSTEM SHALL run all statements of the action in one transaction, stop at the first that fails, and undo everything. The answer is then `refused`, with the text of the app's own `raise` or SQLite's words for a broken rule, and says that nothing was changed. An unknown action gives a near name.
-Proves: Unproven (unit test: vam-app a failing second statement, `raise(rollback)`, `insert or rollback`, a foreign key, an unknown action)
-Status: pending
+Proves: unit tests: vam-app `tests/press.rs` `a_statement_that_fails_undoes_the_whole_action` (a second statement, `raise(rollback)`, `insert or rollback`, a foreign key, also a deferred one), `an_unknown_action_gives_a_near_name`, `what_can_not_run_makes_and_repairs_nothing`, `a_press_saves_and_answers_with_its_message_and_the_data`
+Status: met
 
 **FA-R15** WHEN the action is saved THE SYSTEM SHALL run the questions after it, and a question that fails SHALL NOT undo the press: the answer has `ok` and the message, but no `state`, and the fault names the question. Otherwise an app with too much data could not delete any.
 Proves: Unproven (unit test: vam-app a question that fails, runs out of time or gives too much after a press; the row is there)
