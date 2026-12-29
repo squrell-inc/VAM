@@ -2,6 +2,7 @@
 //! every connection, how a transaction ends, and what an error of SQLite means to the answer.
 
 use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -34,15 +35,17 @@ pub enum Found {
 /// Why `app.db` must not be opened.
 #[derive(Debug)]
 pub enum Unusable {
-    /// A link, a folder or the like stands where a file belongs: its name.
+    /// A link, a folder or the like stands where a file belongs, or the file has a second name
+    /// (a hard link): its name.
     NotAFile(&'static str),
     Unreadable(std::io::Error),
 }
 
-/// The size of the plain file at `path`, `None` when nothing is there.
+/// The size of the plain file at `path`, `None` when nothing is there. A file with more than one
+/// name is not plain (FA-R12): another app that shares it could undo a saved press.
 fn plain_size(path: &Path, name: &'static str) -> Result<Option<u64>, Unusable> {
     match path.symlink_metadata() {
-        Ok(meta) if meta.is_file() => Ok(Some(meta.len())),
+        Ok(meta) if meta.is_file() && meta.nlink() == 1 => Ok(Some(meta.len())),
         Ok(_) => Err(Unusable::NotAFile(name)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(Unusable::Unreadable(e)),

@@ -1059,6 +1059,7 @@ pub fn handler_request(
         }),
         max_output_bytes: MAX_STDOUT_BYTES,
         snapshot_path: ctx.manifest.snapshot.clone().unwrap_or_default(),
+        only_look: false,
     }
 }
 

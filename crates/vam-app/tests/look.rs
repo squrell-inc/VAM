@@ -183,6 +183,29 @@ fn a_link_or_a_folder_in_place_of_a_file_of_the_database_is_damaged() {
 }
 
 #[test]
+fn a_database_with_a_second_name_is_damaged_and_stays_as_it_is() {
+    let (_dir, other) = folder();
+    db(&other, TABLES);
+    let (_mine, mine) = folder();
+    std::fs::hard_link(other.join("app.db"), mine.join("app.db")).unwrap();
+    // Both names are one file, so neither app may use it.
+    for folder in [&mine, &other] {
+        let before = files(folder);
+        for got in [
+            look(folder, &[]),
+            prepare(folder, &[]),
+            press(folder, &[], "add", json!({"title": "milk"})),
+        ] {
+            let (code, message) = error(&got);
+            assert_eq!(code, "damaged", "{message}");
+            assert!(message.starts_with("app.db is a link"), "{message}");
+            assert!(message.ends_with("Go back to older data."), "{message}");
+        }
+        assert_eq!(files(folder), before);
+    }
+}
+
+#[test]
 fn a_data_folder_that_is_not_there_has_no_tables() {
     let (_dir, folder) = folder();
     let gone = folder.join("gone");

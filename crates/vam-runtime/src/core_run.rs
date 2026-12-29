@@ -1,0 +1,405 @@
+//! Guest side of an app made of files (full-apps FA-R40 to FA-R42): `RunAppHandler` with the
+//! command `vam:app` starts the guest's own `vam-app`, the core, for one request.
+//!
+//! The core runs SQL that an agent wrote, so it gets the agent's user, no environment, 256 MiB,
+//! no network and only the app's data folder. If one of these can't be set, it does not start.
+//! The data folder is opened from the workspace one name after another, without links, and the
+//! lock is set on the opened folder, so a folder that is swapped afterwards is not reached.
+//!
+//! This never answers code 13: that is what a runtime answers that is too old for the command.
+
+use std::ffi::{CStr, CString, OsStr};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use vam_spec::app_core::{
+    CoreAnswer, CoreAsk, CoreRequest, CHECK_LIMIT, LOOK_LIMIT, MAX_REQUEST_BYTES, PRESS_LIMIT,
+};
+use vam_spec::v1::{RunAppHandlerRequest, RunAppHandlerResponse};
+
+use crate::app_handler::{
+    capture, cstring, network_deny_available, response, AppHandlerError, Captured, SnapshotTarget,
+    GUEST_UID, MAX_STDOUT_BYTES,
+};
+
+/// Where the image has `vam-app`.
+const ROOTFS_VAM_APP: &str = "/usr/local/bin/vam-app";
+/// The app's data folder, in the app folder.
+const DATA: &str = "data";
+/// The picture, as a request names it, and its name in the data folder.
+const PICTURE: &str = "data/screen.json";
+const PICTURE_FILE: &CStr = c"screen.json";
+/// How long after its time the core is killed; it ends itself before.
+const GRACE: Duration = Duration::from_secs(1);
+/// Address space of the core, as for the other readers (RA-R10).
+#[cfg(target_os = "linux")]
+const MEMORY_BYTES: u64 = 256 * 1024 * 1024;
+/// Largest file the core may write (FA-R42).
+#[cfg(target_os = "linux")]
+const FILE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Runs the core once for `req`, whose `argv` is `vam:app`.
+pub(crate) async fn run(
+    req: &RunAppHandlerRequest,
+    workspace_root: &Path,
+) -> Result<RunAppHandlerResponse, AppHandlerError> {
+    // Only the runtime's own places, never the workspace (FA-R18).
+    let program = crate::docs::find_helper("VAM_APP_BIN", "vam-app", ROOTFS_VAM_APP)
+        .ok_or(AppHandlerError::NoProgram)?;
+    run_with(&program, req, workspace_root).await
+}
+
+async fn run_with(
+    program: &Path,
+    req: &RunAppHandlerRequest,
+    workspace_root: &Path,
+) -> Result<RunAppHandlerResponse, AppHandlerError> {
+    // 1. Refuse what does not fit, before anything is made or started.
+    let mut request = read_request(req)?;
+    let writes = matches!(request.ask, CoreAsk::Prepare { .. } | CoreAsk::Press { .. });
+    // A check and a look are marked, a prepare and a press are not (FA-R41).
+    if req.only_look == writes {
+        return Err(broken("only_look does not fit the kind of the request"));
+    }
+    if !matches!(req.snapshot_path.as_str(), "" | PICTURE) {
+        return Err(broken("snapshot_path must be data/screen.json"));
+    }
+    let inside = app_folder(&req.cwd, workspace_root)?;
+    if !network_deny_available() {
+        return Err(unavailable(
+            "the guest kernel lacks Landlock ABI 4 or seccomp, so the core can't be locked",
+        ));
+    }
+
+    // 2. The data folder: opened, and its real path for the core. A check has none.
+    let data = match &mut request.ask {
+        CoreAsk::Check => None,
+        CoreAsk::Look { data_folder }
+        | CoreAsk::Prepare { data_folder }
+        | CoreAsk::Press { data_folder, .. } => {
+            if Path::new(data_folder.as_str()).as_os_str()
+                != Path::new(&req.cwd).join(DATA).as_os_str()
+            {
+                return Err(broken("data_folder must be the data folder of cwd"));
+            }
+            let (path, folder) = open_data(workspace_root, &inside, writes)?;
+            *data_folder = path
+                .into_os_string()
+                .into_string()
+                .map_err(|_| broken("the data folder's path is not UTF-8"))?;
+            folder
+        }
+    };
+
+    // 3. Its time: what the kind may take, or less if the request says so.
+    let kind = match request.ask {
+        CoreAsk::Check => CHECK_LIMIT,
+        CoreAsk::Look { .. } | CoreAsk::Prepare { .. } => LOOK_LIMIT,
+        CoreAsk::Press { .. } => PRESS_LIMIT,
+    };
+    let mut time = kind.min(Duration::from_millis(request.limit_ms));
+    if let Some(d) = req
+        .timeout
+        .as_ref()
+        .filter(|d| d.seconds > 0 || d.nanos > 0)
+    {
+        time = time.min(Duration::new(
+            d.seconds.max(0) as u64,
+            d.nanos.max(0) as u32,
+        ));
+    }
+    request.limit_ms = time.as_millis() as u64;
+    let cap = match req.max_output_bytes {
+        0 => MAX_STDOUT_BYTES,
+        n => (n as usize).min(MAX_STDOUT_BYTES),
+    };
+    let input =
+        serde_json::to_vec(&request).map_err(|e| unavailable(&format!("no request: {e}")))?;
+
+    let lock = data.as_ref().map(|folder| (folder.as_raw_fd(), writes));
+    let started = Instant::now();
+    let child = start(program, lock)?;
+    let run = capture(child, input, started, time + GRACE, cap, &|_| true)
+        .await
+        .map_err(|e| unavailable(&e.to_string()))?;
+
+    // 4. The picture, after a prepare or a press that answered with data.
+    let mut written = false;
+    let mut error = String::new();
+    if let Some(folder) = data
+        .as_ref()
+        .filter(|_| !req.only_look && !req.snapshot_path.is_empty())
+    {
+        if let Some(picture) = picture(&run) {
+            match SnapshotTarget::file(PICTURE_FILE).write(folder, &picture) {
+                Ok(()) => written = true,
+                Err(e) => error = format!("snapshot not written: {e}"),
+            }
+        }
+    }
+    Ok(response(run, written, error))
+}
+
+fn broken(why: &str) -> AppHandlerError {
+    AppHandlerError::InvalidArgument(why.to_string())
+}
+
+fn unavailable(why: &str) -> AppHandlerError {
+    AppHandlerError::MachineUnavailable(why.to_string())
+}
+
+fn read_request(req: &RunAppHandlerRequest) -> Result<CoreRequest, AppHandlerError> {
+    if req.stdin.len() > MAX_REQUEST_BYTES {
+        return Err(broken("the request is over 2 MiB"));
+    }
+    // The parser's own words could quote the request, which no log may hold.
+    serde_json::from_slice(&req.stdin).map_err(|_| broken("stdin is not a request for the core"))
+}
+
+/// The names that lead from the workspace to `cwd`. The folder itself may be missing.
+fn app_folder<'a>(cwd: &'a str, workspace_root: &Path) -> Result<Vec<&'a OsStr>, AppHandlerError> {
+    let outside = || broken("cwd must be an absolute path inside the workspace");
+    let cwd = Path::new(cwd);
+    let inside = cwd
+        .strip_prefix(workspace_root)
+        .ok()
+        .or_else(|| {
+            let real = workspace_root.canonicalize().ok()?;
+            cwd.strip_prefix(real).ok()
+        })
+        .ok_or_else(outside)?;
+    inside
+        .components()
+        .map(|part| match part {
+            Component::Normal(name) => Ok(name),
+            _ => Err(outside()),
+        })
+        .collect()
+}
+
+const FOLDER: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+
+/// Opens `name` under `parent`, or the path `name` itself without a parent, as a folder and not
+/// through a link. `None` when nothing is there.
+fn open_folder(parent: Option<&OwnedFd>, name: &CStr) -> Result<Option<OwnedFd>, AppHandlerError> {
+    let at = parent.map_or(libc::AT_FDCWD, AsRawFd::as_raw_fd);
+    // SAFETY: a valid descriptor or AT_FDCWD, and a C string; the result is checked.
+    let raw = unsafe { libc::openat(at, name.as_ptr(), FOLDER) };
+    if raw >= 0 {
+        // SAFETY: a fresh descriptor that nothing else owns.
+        return Ok(Some(unsafe { OwnedFd::from_raw_fd(raw) }));
+    }
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::ENOENT) => Ok(None),
+        Some(libc::ENOTDIR | libc::ELOOP) => Err(broken(
+            "there is a link, or something that is no folder, on the way to the data folder",
+        )),
+        _ => Err(unavailable(&format!("a folder can't be opened: {e}"))),
+    }
+}
+
+/// Makes the folder `name` in `parent`, owned by the agent's user, and opens it. A new folder
+/// that can't be opened or given to that user is removed again.
+fn make_folder(parent: &OwnedFd, name: &CString) -> Result<OwnedFd, AppHandlerError> {
+    // SAFETY: a valid descriptor and C string. mkdirat follows no link.
+    let made = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o755) } == 0;
+    if !made {
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(not_made(e));
+        }
+    }
+    let folder = open_folder(Some(parent), name)
+        .and_then(|found| found.ok_or_else(|| unavailable("the data folder is gone")))
+        .and_then(|folder| {
+            if made {
+                give_to_agent(&folder).map_err(not_made)?;
+            } else {
+                mend(&folder)?;
+            }
+            Ok(folder)
+        });
+    if made && folder.is_err() {
+        // SAFETY: a valid descriptor and C string. This removes an empty folder only. The
+        // error to report is the one above, so this result is not read.
+        unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
+    }
+    folder
+}
+
+fn not_made(e: std::io::Error) -> AppHandlerError {
+    unavailable(&format!("the data folder can't be made: {e}"))
+}
+
+/// Gives the opened folder to the agent's user. A runtime that is not root keeps it.
+fn give_to_agent(folder: &OwnedFd) -> std::io::Result<()> {
+    // SAFETY: a valid descriptor; the results are checked. The mode again, whatever the umask
+    // took away.
+    let given = unsafe {
+        libc::fchmod(folder.as_raw_fd(), 0o755) == 0
+            && (libc::geteuid() != 0
+                || libc::fchown(folder.as_raw_fd(), GUEST_UID, crate::app_handler::GUEST_GID) == 0)
+    };
+    if given {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// A stop between making a folder and giving it away leaves it to root, and empty. Such a folder
+/// is given to the agent's user now. One with content, or of another owner, stays as it is.
+fn mend(folder: &OwnedFd) -> Result<(), AppHandlerError> {
+    // SAFETY: no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        return Ok(());
+    }
+    // The opened folder itself, whatever has its name by now.
+    let opened = format!("/proc/self/fd/{}", folder.as_raw_fd());
+    let left = std::fs::metadata(&opened).is_ok_and(|meta| meta.uid() == 0)
+        && std::fs::read_dir(&opened).is_ok_and(|mut entries| entries.next().is_none());
+    if left {
+        give_to_agent(folder).map_err(not_made)?;
+    }
+    Ok(())
+}
+
+/// The data folder of the app folder that `inside` leads to: its real path, and the opened folder,
+/// which is `None` when it is missing and `make` is off. No name from the workspace on may be a
+/// link; links above the workspace are the machine's own.
+fn open_data(
+    workspace_root: &Path,
+    inside: &[&OsStr],
+    make: bool,
+) -> Result<(PathBuf, Option<OwnedFd>), AppHandlerError> {
+    let (Some(above), Some(name)) = (workspace_root.parent(), workspace_root.file_name()) else {
+        return Err(unavailable("the workspace root has no parent"));
+    };
+    let mut path = above
+        .canonicalize()
+        .map_err(|e| unavailable(&format!("the workspace is not readable: {e}")))?
+        .join(name);
+    let mut folder = open_folder(None, &cstring(path.as_os_str().as_bytes())?)?;
+    if folder.is_none() {
+        return Err(unavailable("the workspace is missing"));
+    }
+    for name in inside.iter().copied().chain([OsStr::new(DATA)]) {
+        path.push(name);
+        if let Some(parent) = folder.take() {
+            let name = cstring(name.as_bytes())?;
+            folder = match open_folder(Some(&parent), &name)? {
+                None if make => Some(make_folder(&parent, &name)?),
+                Some(found) if make => {
+                    mend(&found)?;
+                    Some(found)
+                }
+                found => found,
+            };
+        }
+    }
+    Ok((path, folder))
+}
+
+/// Starts `program` under the core's locks (FA-R42). `data` is the opened data folder and whether
+/// it may be written to. A lock, a limit or a change of user that fails stops the start.
+fn start(
+    program: &Path,
+    data: Option<(i32, bool)>,
+) -> Result<tokio::process::Child, AppHandlerError> {
+    // Absolute and real: the lock and the start name the same file, and no search path is used.
+    let program = program
+        .canonicalize()
+        .map_err(|e| unavailable(&format!("the core can't be found: {e}")))?;
+    let mut command = tokio::process::Command::new(&program);
+    command
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(target_os = "linux")]
+    {
+        let limits = crate::exec::ChildLimits {
+            max_cpu_sec: 30,
+            max_cpu_hard: 32,
+            max_mem: MEMORY_BYTES,
+            limit_address_space: true,
+            // A limit would count every thread of the agent's user, also those of a live run,
+            // and the core needs one of its own for its clock.
+            max_procs: 0,
+            max_files: 64,
+            max_fsize: FILE_BYTES,
+        };
+        // Built before the fork: the closure must not allocate.
+        let socket_filter = crate::seccomp::SocketFilter::new();
+        // SAFETY: the closure allocates nothing and reads no env: everything is prepared above,
+        // and it only makes system calls. `data` names a descriptor that the caller holds open
+        // until the child has started.
+        unsafe {
+            command.pre_exec(move || {
+                let check = |result: libc::c_long| {
+                    if result < 0 {
+                        Err(std::io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    }
+                };
+                check(libc::setsid().into())?;
+                // Every inherited descriptor above 2 closes on exec.
+                check(libc::syscall(
+                    libc::SYS_close_range,
+                    3u32,
+                    u32::MAX,
+                    libc::CLOSE_RANGE_CLOEXEC,
+                ))?;
+                crate::exec::apply_rlimits(&limits)?;
+                crate::landlock::apply_for_core(&crate::landlock::CorePolicy {
+                    program: &program,
+                    data: data
+                        .map(|(fd, writable)| (std::os::fd::BorrowedFd::borrow_raw(fd), writable)),
+                })?;
+                socket_filter.install()?;
+                // As a press: a runtime that is not root keeps its own user.
+                if libc::geteuid() == 0 {
+                    check(libc::setgroups(0, std::ptr::null()).into())?;
+                    check(libc::setgid(crate::app_handler::GUEST_GID).into())?;
+                    check(libc::setuid(GUEST_UID).into())?;
+                }
+                Ok(())
+            });
+        }
+        command.spawn().map_err(|e| {
+            unavailable(&format!(
+                "the core could not be started under its locks: {e}"
+            ))
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (command, data);
+        Err(unavailable("apps made of files run on Linux guests only"))
+    }
+}
+
+/// The picture of a run that ended well with data: what the page keeps (FA-R48).
+fn picture(run: &Captured) -> Option<Vec<u8>> {
+    if run.exit_code != 0 || run.timed_out || run.stdout_truncated {
+        return None;
+    }
+    let answer: CoreAnswer = serde_json::from_slice(&run.stdout).ok()?;
+    let state = answer.state.filter(|_| answer.ok)?;
+    let more = answer.core.map(|core| core.more).unwrap_or_default();
+    let data = vam_spec::small_app::page_data(state, &more);
+    let mut bytes = serde_json::to_vec_pretty(&data).ok()?;
+    bytes.push(b'\n');
+    Some(bytes)
+}
+
+#[cfg(test)]
+mod tests;
