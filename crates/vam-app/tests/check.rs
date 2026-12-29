@@ -333,7 +333,7 @@ fn a_parameter_that_the_reader_did_not_find_is_a_fault_of_a_check() {
             let Ok(Err(failed)) = check::check(&app, &clock) else {
                 panic!("{sql:?} passed");
             };
-            let got: Vec<String> = failed.iter().map(|bad| bad.fault.to_string()).collect();
+            let got: Vec<String> = failed.iter().map(ToString::to_string).collect();
             assert!(!got.is_empty(), "{sql:?}");
             for fault in &got {
                 assert!(fault.starts_with(place), "{fault}");

@@ -60,7 +60,7 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
 }
 
 fn check(app: &App, run: &Arc<Run>) -> CoreAnswer {
-    let failed = match check::check(app, &run.clock) {
+    match check::check(app, &run.clock) {
         Ok(Ok(Checked::Columns(columns))) => {
             let answer = CoreAnswer {
                 ok: true,
@@ -70,24 +70,11 @@ fn check(app: &App, run: &Arc<Run>) -> CoreAnswer {
                 }),
                 ..CoreAnswer::default()
             };
-            return within(app, answer);
+            within(app, answer)
         }
-        Ok(Ok(Checked::TooMuch(fault))) => {
-            return answers::failed(code::TOO_MUCH_DATA, fault.to_string())
-        }
-        Ok(Err(failed)) => failed,
-        Err(e) => return answers::sqlite(&e),
-    };
-    // A check that ran out of time says nothing about the files.
-    let late = failed
-        .iter()
-        .filter_map(|bad| bad.error.as_ref())
-        .find(|e| open::stopped(e).0 == Some(code::TOO_SLOW));
-    match late {
-        Some(late) => answers::sqlite(late),
-        None => answers::with_faults(fault::listed(
-            failed.into_iter().map(|bad| bad.fault).collect(),
-        )),
+        Ok(Ok(Checked::TooMuch(fault))) => answers::failed(code::TOO_MUCH_DATA, fault.to_string()),
+        Ok(Err(faults)) => answers::with_faults(faults),
+        Err(e) => answers::sqlite(&e),
     }
 }
 

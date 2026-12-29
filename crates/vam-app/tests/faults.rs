@@ -198,3 +198,60 @@ fn a_wrong_function_or_table_in_a_trigger_points_at_the_trigger() {
         );
     }
 }
+
+/// Only the faults that are listed are worked out: each is looked into the tables for a near name.
+#[test]
+fn an_app_with_thousands_of_faults_is_checked_in_a_short_time() {
+    let tables: String = (0..1_000)
+        .map(|i| format!("create table t{i:04}(c{i:04});\n"))
+        .collect();
+    let failing = "insert into t0000 (c0009x) values (1);\n".repeat(3_000);
+    let actions = format!("-- name: a :free\n{failing}");
+    let queries: String = (0..1_000)
+        .map(|i| format!("-- name: q{i:04} :one\nselect d{i:04} from t0000;\n"))
+        .collect();
+    let started = std::time::Instant::now();
+    let got = faults(&answer(&request(
+        &[
+            ("tables.sql", &tables),
+            ("actions.sql", &actions),
+            ("queries.sql", &queries),
+        ],
+        CoreAsk::Check,
+    )));
+    let took = started.elapsed();
+    assert_eq!(got.len(), 20);
+    for (i, fault) in got.iter().enumerate() {
+        let at = format!("actions.sql, line {}, action a: ", i + 2);
+        assert!(fault.starts_with(&at), "{fault}");
+    }
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+}
+
+/// The faults come by file and line, also when those of an earlier file are found last: the rows
+/// of `sample.sql` are added after it, and a trigger is in `tables.sql`.
+#[test]
+fn the_20_faults_that_are_listed_are_the_first_by_file_and_line() {
+    let mut tables = TABLES.to_string();
+    tables.push_str("create trigger g after delete on todo begin select uper(old.title); end;\n");
+    let queries: String = (1..=12)
+        .map(|i| format!("-- name: q{i} :many\nselect json(title) as j{i} from todo;\n"))
+        .collect();
+    let sample = format!(
+        "insert into todo (title) values ('not json');\n{}",
+        "insert into todo (title) values (null);\n".repeat(30)
+    );
+    let got = faults(&answer(&request(
+        &[
+            ("tables.sql", &tables),
+            ("queries.sql", &queries),
+            ("actions.sql", "-- name: a :free\ndelete from todo;\n"),
+            ("sample.sql", &sample),
+        ],
+        CoreAsk::Check,
+    )));
+    let files: Vec<&str> = got.iter().map(|f| f.split_once(',').unwrap().0).collect();
+    // The one of the action points into tables.sql, so it comes last of all and is not listed.
+    let wanted = [vec!["queries.sql"; 12], vec!["sample.sql"; 8]].concat();
+    assert_eq!(files, wanted, "{got:#?}");
+}
