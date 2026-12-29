@@ -357,7 +357,8 @@ pub(crate) fn says_shared(answer: &str) -> bool {
 /// What a `remember` call that may remove a fact names (ME-R108): read before the answer, for a
 /// removal that is unfinished or whose answer is lost.
 pub(crate) struct Named {
-    /// The ids in `forget` and `replaces`.
+    /// The fact ids in `forget` and `replaces`. The model may put any words there, so only what
+    /// has the shape of an id is kept, logged or stored.
     pub(crate) ids: Vec<String>,
     /// The text of a save to About you: the person's own copy of these words goes too, and its id
     /// is not in the call.
@@ -389,7 +390,7 @@ pub(crate) fn names_removal(args: &prost_types::Struct) -> Option<Named> {
         ids: ["forget", "replaces"]
             .iter()
             .filter_map(|name| string(name))
-            .filter(|id| !id.is_empty())
+            .filter(|id| crate::hook_context::is_fact_id(id))
             .collect(),
         share_text: shares
             .then(|| string("text"))
