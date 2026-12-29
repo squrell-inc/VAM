@@ -183,7 +183,9 @@ async fn each_request_is_filled_in_after_one_short_check() {
             data_folder: String::new(),
         },
     ] {
-        ask(&target, page(), files(10), ask_for).await.unwrap();
+        ask(&target, page(), files(10), ask_for, false)
+            .await
+            .unwrap();
     }
 
     let root = guest_workspace_root(&target.session_id);
@@ -236,9 +238,15 @@ async fn each_request_is_filled_in_after_one_short_check() {
 #[tokio::test]
 async fn a_long_request_reaches_a_new_guest_in_pieces() {
     let machine = guest(|_| Reply::Says(json!({"ok": true})));
-    ask(&machine.target(), page(), files(100 * 1024), CoreAsk::Check)
-        .await
-        .unwrap();
+    ask(
+        &machine.target(),
+        page(),
+        files(100 * 1024),
+        CoreAsk::Check,
+        false,
+    )
+    .await
+    .unwrap();
     let pieces: Vec<bool> = machine.seen().iter().map(|s| s.in_pieces).collect();
     assert_eq!(pieces, [false, true]);
 }
@@ -246,7 +254,14 @@ async fn a_long_request_reaches_a_new_guest_in_pieces() {
 #[tokio::test]
 async fn a_long_request_to_an_old_guest_sends_the_short_check_first_and_nothing_after_it() {
     let machine = old_guest();
-    let got = ask(&machine.target(), page(), files(100 * 1024), CoreAsk::Check).await;
+    let got = ask(
+        &machine.target(),
+        page(),
+        files(100 * 1024),
+        CoreAsk::Check,
+        false,
+    )
+    .await;
     assert_eq!(got.unwrap_err(), NoAnswer::CantRun);
     let seen = machine.seen();
     assert_eq!(seen.len(), 1);
@@ -257,7 +272,7 @@ async fn a_long_request_to_an_old_guest_sends_the_short_check_first_and_nothing_
 async fn codes_12_and_13_say_that_the_machine_cant_run_it() {
     for code in [12, 13] {
         let machine = guest(move |_| Reply::Code(code));
-        let got = ask(&machine.target(), page(), files(10), CoreAsk::Check).await;
+        let got = ask(&machine.target(), page(), files(10), CoreAsk::Check, false).await;
         assert_eq!(got.unwrap_err(), NoAnswer::CantRun, "{code}");
     }
     // Code 13 also when the guest can't start the core any more.
@@ -268,7 +283,7 @@ async fn codes_12_and_13_say_that_the_machine_cant_run_it() {
             Reply::Code(12)
         }
     });
-    let got = ask(&machine.target(), page(), files(10), CoreAsk::Check).await;
+    let got = ask(&machine.target(), page(), files(10), CoreAsk::Check, false).await;
     assert_eq!(got.unwrap_err(), NoAnswer::CantRun);
 }
 
@@ -282,7 +297,7 @@ async fn what_cant_be_used_is_no_answer() {
                 Reply::Response(response.clone())
             }
         });
-        ask(&machine.target(), page(), files(10), CoreAsk::Check).await
+        ask(&machine.target(), page(), files(10), CoreAsk::Check, false).await
     };
     let ok = |stdout: String| RunAppHandlerResponse {
         stdout: stdout.into_bytes(),
@@ -314,11 +329,11 @@ async fn what_cant_be_used_is_no_answer() {
     }
     for reply in [3, 14] {
         let machine = guest(move |_| Reply::Code(reply));
-        let got = ask(&machine.target(), page(), files(10), CoreAsk::Check).await;
+        let got = ask(&machine.target(), page(), files(10), CoreAsk::Check, false).await;
         assert!(matches!(got, Err(NoAnswer::Unreachable(_))), "{reply}");
     }
     let machine = guest(|_| Reply::Close);
-    let got = ask(&machine.target(), page(), files(10), CoreAsk::Check).await;
+    let got = ask(&machine.target(), page(), files(10), CoreAsk::Check, false).await;
     assert!(matches!(got, Err(NoAnswer::Unreachable(_))));
 }
 

@@ -192,6 +192,9 @@ message RunAppHandlerRequest {
   string snapshot_path = 6;
   // A check or a look (FA-R41): nothing is saved after it. False for every old app.
   bool only_look = 7;
+  // The app has data (DS-R238): without a non-empty app.db in the data folder the core is not
+  // started, nothing is made or saved, and the guest answers FAILED_PRECONDITION.
+  bool has_data = 8;
 }
 
 message RunAppHandlerResponse {

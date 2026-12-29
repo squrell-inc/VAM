@@ -38,7 +38,8 @@ use vam_storage::app_data_state::{read_session_data, HeldSet, SessionData};
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_manifest::{self, AppManifest};
 use crate::app_queue::{queues, Busy, Turn};
-use crate::data_sets::pressing::{PressBlock, DELETING};
+use crate::data_sets::pressing::{unreadable_word, PressBlock, DELETING};
+use crate::data_sets::reading;
 use crate::driver::{self, AppHandlerCallError};
 use crate::error::OrchestratorError;
 use crate::manager::SessionManager;
@@ -48,6 +49,7 @@ use crate::page_calls::{
 };
 use crate::pages::PageRow;
 use crate::session::{AppSessionError, LiveSession, ObservedState};
+use crate::small_app;
 use crate::workflow::SqliteWorkflowStore;
 
 /// The node's cap of live sessions an app session counts in (AP-R22).
@@ -648,6 +650,42 @@ fn data_blocked(block: PressBlock) -> Reply {
     }
 }
 
+/// The press whose app has data that the machine does not have (DS-R238): 503 as for data that
+/// can't be used (DS-R228).
+fn data_missing() -> Reply {
+    Reply::error(
+        503,
+        "Unavailable",
+        "app_data_unavailable",
+        "The app's data is missing from the agent's machine. Nothing was changed. It comes back \
+         when the agent's work ends.",
+    )
+    .with("reason", Value::String("missing".to_string()))
+}
+
+/// Whether the app has data that the machine must have before its core is started (DS-R238).
+/// A history that can't be read refuses the press, as before (DS-R228).
+fn has_data(
+    store: &SqliteWorkflowStore,
+    layout: &vam_storage::Drive9Layout,
+    ctx: &CallContext,
+) -> Result<bool, Reply> {
+    let set = store
+        .data_set_of_page(&ctx.page.page_id)
+        .map_err(|_| storage_unavailable())?;
+    let Some(set) = set else {
+        return Ok(false);
+    };
+    off_the_runtime(|| reading::has_database(layout, &set)).map_err(|reason| {
+        if reason.is_unreadable() {
+            let word = unreadable_word(Some(reason.as_str()));
+            data_blocked(PressBlock::Unavailable(word))
+        } else {
+            storage_unavailable()
+        }
+    })
+}
+
 /// The app's data folder, relative to the workspace.
 fn data_folder(ctx: &CallContext) -> Option<String> {
     data_folder_of(&ctx.page, &ctx.manifest)
@@ -1060,6 +1098,8 @@ pub fn handler_request(
         max_output_bytes: MAX_STDOUT_BYTES,
         snapshot_path: ctx.manifest.snapshot.clone().unwrap_or_default(),
         only_look: false,
+        // Set for an app made of files that has data.
+        has_data: false,
     }
 }
 
@@ -1069,7 +1109,13 @@ pub(crate) async fn forward(
     ctx: &CallContext,
     target: &Target,
 ) -> Reply {
-    let req = handler_request(ctx, &guest_workspace_root(&target.session_id));
+    let mut req = handler_request(ctx, &guest_workspace_root(&target.session_id));
+    if vam_spec::small_app::is_small_app(&ctx.page.path) {
+        req.has_data = match has_data(store, &crate::manager::drive9_layout(), ctx) {
+            Ok(has_data) => has_data,
+            Err(reply) => return refuse(store, &ctx.call_id, reply),
+        };
+    }
     // The guest checkpoints the data folders after the handler, before it answers (DF-R7,
     // DF-R30). vamd allows that one checkpoint now, and forgets the previous call's outcome, so
     // the outcome read after the answer is this call's (DF-R10, DF-R13).
@@ -1103,7 +1149,20 @@ pub(crate) async fn forward(
         tokio::time::sleep(Duration::from_millis(200)).await;
         answer = driver::run_app_handler_on_guest(&vsock, &req, wait).await;
     }
-    let unsent_press = by_agent(ctx) && matches!(answer, Err(AppHandlerCallError::Dial(_)));
+    // Nothing ran on a machine that has lost the app's data: no save is wanted, and an agent's
+    // press never reached the app.
+    let no_data = matches!(
+        answer,
+        Err(AppHandlerCallError::Guest {
+            code: small_app::NO_DATA,
+            ..
+        })
+    );
+    if no_data {
+        store.app_data.take_back(&target.session_id);
+    }
+    let unsent_press =
+        by_agent(ctx) && (no_data || matches!(answer, Err(AppHandlerCallError::Dial(_))));
     if unsent_press {
         let _ = store.set_agent_press_session(&ctx.call_id, None);
     }
@@ -1148,6 +1207,10 @@ pub(crate) async fn forward(
 /// replays this answer instead of running the call again.
 fn error_verdict(err: AppHandlerCallError) -> Verdict {
     match err {
+        AppHandlerCallError::Guest {
+            code: small_app::NO_DATA,
+            ..
+        } => Verdict::failed(status::REFUSED, data_missing()),
         AppHandlerCallError::Timeout(m) => Verdict::failed(
             status::TIMEOUT,
             Reply::error(504, "DeadlineExceeded", "handler_timeout", m),
@@ -1858,6 +1921,24 @@ mod tests {
         assert!(failed[0].payload.contains("over_entries"));
     }
 
+    #[test]
+    fn a_press_on_a_machine_that_lost_the_data_says_so_and_that_nothing_changed() {
+        let v = error_verdict(AppHandlerCallError::Guest {
+            code: small_app::NO_DATA,
+            message: "the app's data is missing".into(),
+        });
+        assert_eq!(v.status, "refused");
+        assert_eq!(v.reply.http_status, 503);
+        assert_eq!(v.reply.error_code(), Some("app_data_unavailable"));
+        assert_eq!(v.reply.body["reason"], "missing");
+        assert_eq!(v.reply.body["code"], "Unavailable");
+        assert_eq!(
+            v.reply.body["message"],
+            "The app's data is missing from the agent's machine. Nothing was changed. It comes \
+             back when the agent's work ends."
+        );
+    }
+
     // ---- data that can't be used (DS-R213, R221, R228, R257) ----
 
     use crate::data_sets::test_node::Node;
@@ -1994,6 +2075,27 @@ mod tests {
             refused(inside(&node, &call).await),
             unavailable("move_failed")
         );
+    }
+
+    #[tokio::test]
+    async fn an_app_has_data_only_when_its_newest_version_holds_a_database() {
+        for (files, want) in [
+            (&[("app.db", &b"rows"[..])][..], true),
+            (&[("app.db", b"")], false),
+            (&[("screen.json", b"{}")], false),
+            (&[], false),
+        ] {
+            let (node, page) = Node::with_bills(files);
+            let call = call_of(&page, "bills", Some("data"));
+            let got = has_data(&node.store, node.wm.layout(), &call).unwrap();
+            assert_eq!(got, want, "{files:?}");
+        }
+        // Data that can't be read refuses the press, as it always did (DS-R228).
+        let (node, page) = Node::with_bills(&[("app.db", b"rows")]);
+        node.damage(&page);
+        let call = call_of(&page, "bills", Some("data"));
+        let reply = has_data(&node.store, node.wm.layout(), &call).expect_err("refused");
+        assert_eq!(reply.body["reason"], "unreadable");
     }
 
     #[tokio::test]

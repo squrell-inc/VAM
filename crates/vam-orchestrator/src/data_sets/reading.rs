@@ -35,3 +35,10 @@ pub fn newest_file(
     let newest = history.newest()?.number;
     Ok(history.read_file(newest, inside, max_bytes)?)
 }
+
+/// Whether the newest version holds a database, a non-empty `app.db`: then a machine that has
+/// none has lost the app's data (DS-R238).
+pub fn has_database(layout: &Drive9Layout, set: &DataSet) -> Result<bool, Reason> {
+    let files = newest_files(layout, set)?;
+    Ok(files.iter().any(|f| f.path == "app.db" && f.size > 0))
+}

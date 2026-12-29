@@ -31,6 +31,9 @@ const KILL_AFTER: Duration = Duration::from_secs(1);
 /// does not know the command (FA-R33).
 const NO_PROGRAM: i32 = 12;
 const OLD_RUNTIME: i32 = 13;
+/// The code of the guest that did not start the core: the app has data, and its folder on the
+/// machine has no `app.db` (DS-R238).
+pub(crate) const NO_DATA: i32 = 9;
 /// The most machines that are remembered as able to start the core.
 const MAX_KNOWN: usize = 4096;
 
@@ -39,6 +42,8 @@ const MAX_KNOWN: usize = 4096;
 pub(crate) enum NoAnswer {
     /// The machine can't run apps made of files (FA-R33).
     CantRun,
+    /// The app's data is not on the machine, so the core was not started (DS-R238).
+    NoData,
     /// It did not answer in time.
     Hung(String),
     /// It was not reached, or what it said can't be used.
@@ -68,7 +73,8 @@ fn known() -> &'static Mutex<HashSet<(String, String)>> {
 }
 
 /// Asks the core on `target` about the app of the page at `page_path`, with the files of a
-/// version. The data folder of `ask` is filled in here. The first time for a machine, a short
+/// version. The data folder of `ask` is filled in here; `has_data` says that the app has data
+/// that the machine must have (DS-R238). The first time for a machine, a short
 /// check without files goes first: an old runtime can't read a long request, and it looks for
 /// the folder before the command, so that one goes to the workspace itself (FA-R33).
 pub(crate) async fn ask(
@@ -76,6 +82,7 @@ pub(crate) async fn ask(
     page_path: &str,
     files: Files,
     mut ask: CoreAsk,
+    has_data: bool,
 ) -> Result<Answered, NoAnswer> {
     let root = guest_workspace_root(&target.session_id);
     let cwd = app_folder_in(&root, page_path);
@@ -90,14 +97,14 @@ pub(crate) async fn ask(
     let machine = (target.session_id.clone(), target.vm_id.clone());
     let lock = || known().lock().unwrap_or_else(PoisonError::into_inner);
     if !lock().contains(&machine) {
-        send(target, &root, Files::new(), CoreAsk::Check).await?;
+        send(target, &root, Files::new(), CoreAsk::Check, false).await?;
         let mut known = lock();
         if known.len() >= MAX_KNOWN {
             known.clear();
         }
         known.insert(machine);
     }
-    send(target, &cwd, files, ask).await
+    send(target, &cwd, files, ask, has_data).await
 }
 
 /// One request and its answer.
@@ -106,6 +113,7 @@ async fn send(
     cwd: &Path,
     files: Files,
     ask: CoreAsk,
+    has_data: bool,
 ) -> Result<Answered, NoAnswer> {
     let kind = match ask {
         CoreAsk::Check => CHECK_LIMIT,
@@ -136,6 +144,7 @@ async fn send(
             PICTURE.to_string()
         },
         only_look,
+        has_data,
     };
     let vsock = vam_core::jail::vsock_uds_path(&target.vm_id);
     let wait = limit + KILL_AFTER + GUEST_GRACE;
@@ -160,6 +169,7 @@ fn judge(
             code: NO_PROGRAM | OLD_RUNTIME,
             ..
         } => NoAnswer::CantRun,
+        AppHandlerCallError::Guest { code: NO_DATA, .. } => NoAnswer::NoData,
         AppHandlerCallError::Timeout(why) => NoAnswer::Hung(why),
         AppHandlerCallError::Dial(why)
         | AppHandlerCallError::Transport(why)
