@@ -174,6 +174,8 @@ flowchart LR
 
 An agent that names one of these tools as blocked stays blocked. As today, background jobs get no `use_app`.
 
+**Narrowed on 29 December 2026 by the spec of FA5** (`spec/features/full-apps/5-every-agent.md`, approved by the coordinator under Roshan's delegation): without a permission of its own, an agent writes only a small app's own files, not all of `apps/` (FA-R124), and runs of shared Apps get nothing of this (FA-R128).
+
 **Your company's own rules for apps.** An admin writes one text, for example "Always show amounts in euros". Every agent gets it together with the guide, each time it makes or changes an app.
 
 - It is one new field, `appRules`, on the route that already holds the company look (`/v1/node/theme`), so there is no new route. The same admins may edit it, on the Look screen of Squrell App. Saving a look from an older app, which doesn't know the field, leaves the text as it is.

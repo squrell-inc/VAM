@@ -1,0 +1,50 @@
+---
+feature: full-apps
+code: FA
+lane: feat/full-apps
+phase: FA7 (size S), the part in VAM
+title: Typed text stays when new data comes in
+status: approved
+approved_by: "the coordinator, under Roshan's delegation of 2026-12-29 10:59Z: yes to typed text that stays, by name"
+approved_at: 2026-12-29T12:23Z
+design: "design/full-apps-small-app.md (approved 2026-12-29), section 2"
+tracker: .cursor/workstreams/full-apps.md
+repos: [VAM, Squrell-App]
+new_routes: []
+changed_messages: []   # `spec/page/bridge.schema.json` stays as it is
+changed_requirements: [PL-R9, PL-R11]
+id_range: FA7 uses FA-R180 to FA-R198 (FA-R199 stays free); all but FA-R186 are in Squrell-App's spec of the same phase
+depends_on_specs:
+  - page-live-update/1-rendered-page-and-render.md (PL-R8 to PL-R21), app-look/3-filter-and-pop-ups.md (AL-R302 to R304)
+---
+
+# FA7 in VAM: typed text stays when new data comes in
+
+FA7 is about Squrell App, and its spec is there. Only this requirement changes a file of VAM, the page script `spec/page/runtime.js`.
+
+## Intent
+
+An app that refreshes by itself keeps what you are typing, as long as its version stays the same.
+
+## Out of scope
+
+Any other change in VAM. A new message or field between the page and the app around it.
+
+## Requirements
+
+**FA-R186** WHEN new data is swapped into a page with forms (`render`) THE SYSTEM SHALL put back what the person typed, chose or ticked and has not sent yet, with the cursor at its place, and the text in the search of a list with its effect. A form is found again by its action and the hidden values VAM drew in it, and a choice or tick also by its value, so nothing moves to another row or choice. If the form, field or choice is gone, its text goes too. A form counts as sent from the press on, until it is changed again. So after a press that worked it is empty, and after a refused one it keeps its text only until other data is drawn, as today.
+Proves: Unproven (the script's tests are in Squrell-App, which carries the same file: a text, a long text, a choice, a tick, a search; rows and choices in a new order, a row that is gone; a form that was sent and worked, one that failed, another form beside it; the cursor in the middle of a word)
+Status: pending
+
+Tested in Chromium: today a swap empties every form. With about 30 lines more it keeps all of the above; choices in a new order were not tried.
+
+## Delivery
+
+One pull request with the script and a dated row in `page-live-update/1`. Squrell-App takes the same file, with its digest. Squrell App is released first.
+
+## Spec changes
+
+| date | requirement | class | approved by | PR | note |
+|---|---|---|---|---|---|
+| 2026-12-29 | PL-R9, PL-R11 (page-live-update) | B | coordinator 2026-12-29 12:23Z | | A swap keeps what was typed and not sent (FA-R186) |
+| 2026-12-29 | FA-R186 | B | coordinator 2026-12-29 12:27Z | | Forms that are exactly alike: if their number changes, what was typed in them goes, so that it never lands in the wrong one |
