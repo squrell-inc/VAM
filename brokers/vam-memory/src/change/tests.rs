@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 
 use super::*;
+use crate::broker::MemoryBroker;
 use crate::ingest::{ingest, IngestCall};
 use crate::list::{list, ALL_AGENTS};
 use crate::remember::remember;
@@ -490,4 +491,272 @@ fn a_similar_fact_does_not_stop_a_change() {
     assert!(!out["result"].as_str().unwrap().contains("memory_similar:"));
     assert_ne!(new_id(&out), near);
     assert!(live(&s, &near) && !live(&s, &old));
+}
+
+/// Small caps: two facts a list, one in About you, one pin.
+fn small() -> Rules {
+    let mut rules = Rules::default();
+    rules.max_facts.personal = 2;
+    rules.max_facts.about_you = 2;
+    rules.max_facts.pinned = 1;
+    rules
+}
+
+/// The call is refused with a message that starts with `code`, and nothing changes.
+fn refused(s: &Store, rules: &Rules, args: Value, code: &str) {
+    let before = (ids(s), event_count(s));
+    let e = run_as(s, rules, &host("ana"), args.clone()).unwrap_err();
+    assert!(e.message.starts_with(code), "{args}: {e:?}");
+    assert_eq!((ids(s), event_count(s)), before, "{args}");
+}
+
+#[test]
+fn the_checks_of_a_save_hold() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    let rules = Rules::default();
+    let who = person("ana", "a1", "");
+    let id = save(&s, &who, "Ana likes tea", "personal");
+    let long = "x".repeat(301);
+    refused(
+        &s,
+        &rules,
+        json!({"id": id, "text": long}),
+        "memory_refused:",
+    );
+    let token = format!("the token is ghp_{}", "a1B2".repeat(9));
+    refused(
+        &s,
+        &rules,
+        json!({"id": id, "text": token}),
+        "memory_refused:",
+    );
+    // A category that the rules no longer take: no new text and no move.
+    for rules in [
+        Rules {
+            may: vec![],
+            ..Rules::default()
+        },
+        Rules {
+            must_not: vec!["preference".into()],
+            ..Rules::default()
+        },
+    ] {
+        for args in [
+            json!({"id": id, "text": "Ana likes coffee"}),
+            json!({"id": id, "scope": "about_you"}),
+        ] {
+            refused(&s, &rules, args, "memory_refused:");
+        }
+    }
+    let args = json!({"id": id, "text": "x".repeat(300)});
+    assert!(ana(&s, args).is_ok());
+}
+
+#[test]
+fn a_password_in_plain_words_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    let rules = Rules::default();
+    let who = person("ana", "a1", "");
+    let id = save(&s, &who, "Ana likes tea", "personal");
+    for text in ["password: sunflower", "My passwort is: Sonnenblume"] {
+        refused(
+            &s,
+            &rules,
+            json!({"id": id, "text": text}),
+            "memory_refused:",
+        );
+    }
+    // Words that a `remember` saved are moved as they are: a move has no new text.
+    let old = save(&s, &who, "password: sunflower", "personal");
+    let out = ana(&s, json!({"id": old, "scope": "about_you"})).unwrap();
+    let args = json!({"id": new_id(&out), "text": "password: sunflower", "scope": "agent"});
+    assert!(ana(&s, args).is_ok());
+}
+
+#[test]
+fn a_full_list_and_full_pins_say_so() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    let who = person("ana", "a1", "");
+    let own = save(&s, &who, "own one", "personal");
+    let pinned = save(&s, &who, "own two", "personal");
+    pin(&s, &who, &pinned);
+    let shared = save(&s, &who, "shared one", "about_you");
+    save(&s, &who, "shared two", "about_you");
+    for args in [
+        json!({"id": own, "scope": "about_you"}),
+        json!({"id": own, "scope": "about_you", "text": "other words"}),
+        json!({"id": shared, "scope": "agent"}),
+        // The pins of the list are full.
+        json!({"id": own, "text": "other words", "pinned": true}),
+    ] {
+        refused(&s, &small(), args, "memory_full:");
+    }
+    // A pinned fact does not move into a list whose pins are full.
+    let other = save(&s, &person("ana", "a2", ""), "of another agent", "personal");
+    pin(&s, &person("ana", "a2", ""), &other);
+    let free = save(&s, &person("ana", "a3", ""), "of a third", "personal");
+    pin(&s, &person("ana", "a3", ""), &free);
+    let mut one_shared_pin = small();
+    one_shared_pin.max_facts.about_you = 9;
+    let out = run_as(
+        &s,
+        &one_shared_pin,
+        &host("ana"),
+        json!({"id": other, "scope": "about_you"}),
+    );
+    assert!(out.is_ok());
+    let args = json!({"id": free, "scope": "about_you"});
+    refused(&s, &one_shared_pin, args, "memory_full:");
+}
+
+#[test]
+fn a_correction_works_in_a_full_list() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    let who = person("ana", "a1", "");
+    let own = save(&s, &who, "own one", "personal");
+    save(&s, &who, "own two", "personal");
+    let shared = save(&s, &who, "shared one", "about_you");
+    save(&s, &who, "shared two", "about_you");
+    pin(&s, &who, &own);
+    pin(&s, &who, &shared);
+    for (id, text) in [(own, "own, corrected"), (shared, "shared, corrected")] {
+        let out = run_as(&s, &small(), &host("ana"), json!({"id": id, "text": text})).unwrap();
+        assert_eq!(out["memory"]["text"], text);
+        assert_eq!(out["memory"]["pinned"], true);
+    }
+}
+
+#[test]
+fn about_you_off_takes_no_change() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    let who = person("ana", "a1", "");
+    let own = save(&s, &who, "own", "personal");
+    let shared = save(&s, &who, "shared", "about_you");
+    let mut off = Rules::default();
+    off.max_facts.about_you = 0;
+    for args in [
+        json!({"id": shared, "text": "other words"}),
+        json!({"id": shared, "text": "shared"}),
+        json!({"id": shared, "pinned": true}),
+        json!({"id": shared, "pinned": false}),
+        json!({"id": shared, "scope": "agent"}),
+        json!({"id": shared, "scope": "about_you"}),
+        json!({"id": own, "scope": "about_you"}),
+    ] {
+        refused(&s, &off, args, "memory_refused:");
+    }
+    let args = json!({"id": own, "text": "own, corrected"});
+    assert!(run_as(&s, &off, &host("ana"), args).is_ok());
+}
+
+/// The call through the broker, with the key vamd would send to a tool that lists it.
+fn invoke(tool: &str, agent: &str, args: &[(&str, &str)]) -> vam_spec::v1::InvokeRequest {
+    let fields = args
+        .iter()
+        .map(|(name, value)| {
+            let kind = prost_types::value::Kind::StringValue(value.to_string());
+            let value = prost_types::Value { kind: Some(kind) };
+            (name.to_string(), value)
+        })
+        .collect();
+    let mut request = vam_spec::v1::InvokeRequest {
+        tool_name: tool.into(),
+        args: Some(prost_types::Struct { fields }),
+        caller_context: Some(vam_spec::v1::CallerContext {
+            tenant_id: "acme".into(),
+            user_id: "ana".into(),
+            agent_urn: agent.into(),
+            ..Default::default()
+        }),
+        run_id: "run9".into(),
+        ..Default::default()
+    };
+    request
+        .resolved_secrets
+        .insert(crate::embed::KEY_NAME.into(), "k".into());
+    request
+}
+
+#[test]
+fn a_changed_fact_waits_for_its_vector() {
+    use crate::embed::testing::{config, Fake};
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    let fake = std::sync::Arc::new(Fake::new(64));
+    let embedder: std::sync::Arc<dyn crate::embed::Embedder> = fake.clone();
+    let broker = MemoryBroker::with_embedding(s, Rules::default(), Some((config(64), embedder)));
+    let save = [
+        ("text", "Ana likes tea"),
+        ("category", "preference"),
+        ("scope", "personal"),
+    ];
+    let saved = broker.run(&invoke("remember", "a1", &save)).unwrap();
+    let old = saved["result"].as_str().unwrap();
+    let old = old.split_whitespace().nth(1).unwrap().to_string();
+    // Another fact of the list keeps a vector, so that a search embeds what is pending.
+    let also = [
+        ("text", "Lunch is at noon"),
+        ("category", "preference"),
+        ("scope", "personal"),
+    ];
+    broker.run(&invoke("remember", "a1", &also)).unwrap();
+    let s = broker.store();
+    assert_eq!(s.vector_count("acme", &old), 1);
+    let sent = fake.request_count();
+    let args = [("id", old.as_str()), ("text", "Ana likes coffee")];
+    let out = broker.run(&invoke("change", ALL_AGENTS, &args)).unwrap();
+    // No model is called, so there is no use to record for a run.
+    assert_eq!(fake.request_count(), sent);
+    assert!(out.get("usage").is_none(), "{out}");
+    let new = new_id(&out);
+    assert_eq!(s.vector_count("acme", &old), 0);
+    assert_eq!(s.vector_count("acme", &new), 0);
+    // It is found by its words until a call of a run embeds it.
+    let ask = [("query", "coffee"), ("scope", "personal")];
+    let found = broker.run(&invoke("recall", "a1", &ask)).unwrap();
+    assert!(found.to_string().contains(&new), "{found}");
+    assert_eq!(s.vector_count("acme", &new), 1);
+}
+
+#[test]
+fn no_words_are_logged() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    let who = person("ana", "a1", "");
+    let id = save(&s, &who, "Zanzibar updates", "personal");
+    let other = save(&s, &who, "quokka facts", "about_you");
+    let ((), log) = crate::testkit::capture_logs(|| {
+        let out = ana(&s, json!({"id": id, "text": "wombat news", "pinned": true})).unwrap();
+        let id = new_id(&out);
+        ana(&s, json!({"id": id, "scope": "about_you"})).unwrap();
+        ana(&s, json!({"id": other, "scope": "agent"})).unwrap();
+        for args in [
+            json!({"id": other, "text": "numbat"}),
+            json!({"id": "f_1", "text": "bilby"}),
+            json!({"id": "f_1", "text": "bilby".repeat(100)}),
+            json!({"id": "f_1", "numbat": "bilby"}),
+            json!({"id": "f_1", "text": "password: sunflower"}),
+        ] {
+            let e = ana(&s, args).unwrap_err();
+            for word in ["numbat", "bilby", "sunflower"] {
+                assert!(!e.message.contains(word), "{e:?}");
+            }
+        }
+    });
+    assert!(log.contains("replaced"), "{log}");
+    for word in [
+        "anzibar",
+        "quokka",
+        "wombat",
+        "numbat",
+        "bilby",
+        "sunflower",
+    ] {
+        assert!(!log.contains(word), "{word}: {log}");
+    }
 }
