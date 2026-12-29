@@ -3374,6 +3374,121 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_route_that_removes_drops_the_persons_snapshots() {
+        use crate::suggested_memories::{
+            finish_removals, route_removal_starts, RouteCall, RouteRemoval,
+        };
+        const ID: &str = "f_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        const NEW: &str = "f_01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        fn change(new_text: bool, new_scope: bool) -> RouteCall<'static> {
+            RouteCall::Change {
+                id: ID,
+                new_text,
+                new_scope,
+            }
+        }
+        type End = fn(RouteRemoval<'_>);
+        let lost: End = |r| drop(r);
+        let unfinished: End = |r| r.failed("memory_unavailable: the memory store failed");
+        let not_found: End = |r| r.failed("memory_not_found: no such fact");
+        let not_sent: End = |r| r.not_sent();
+        let cases: [(RouteCall<'static>, End, bool); 13] = [
+            (
+                RouteCall::Delete { id: ID },
+                |r| r.answered(Some("Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)")),
+                true,
+            ),
+            (RouteCall::Delete { id: ID }, lost, true),
+            (RouteCall::Delete { id: ID }, unfinished, true),
+            (RouteCall::Delete { id: ID }, not_found, false),
+            (RouteCall::Delete { id: ID }, not_sent, false),
+            (RouteCall::DeleteList, |r| r.answered(None), true),
+            (RouteCall::DeleteList, lost, true),
+            (RouteCall::DeleteList, not_sent, false),
+            (change(true, false), lost, true),
+            (
+                change(false, true),
+                |r| {
+                    r.answered(Some(&format!(
+                        "Remembered {NEW} (about_you), replaced {ID} (personal)"
+                    )))
+                },
+                true,
+            ),
+            // The words were saved already and nothing went.
+            (
+                change(true, false),
+                |r| r.answered(Some(&format!("Remembered {ID} (personal, already saved)"))),
+                false,
+            ),
+            // A change of the pin alone, answered or lost.
+            (
+                change(false, false),
+                |r| r.answered(Some(&format!("Pinned {ID} (personal)"))),
+                false,
+            ),
+            (change(false, false), lost, false),
+        ];
+        for (at, (call, end, dropped)) in cases.into_iter().enumerate() {
+            let root = tempfile::tempdir().unwrap();
+            let (store, dirs) = waiting_runs(root.path());
+            let removal = route_removal_starts(&store, "alice", call);
+            assert!(dirs.iter().all(|d| d.exists()), "{at}: not at the start");
+            end(removal);
+            assert_eq!(dirs[0].exists(), !dropped, "{at}");
+            assert_eq!(get(&store, "run-a").unwrap().is_none(), dropped, "{at}");
+            assert!(
+                dirs[1].exists() && get(&store, "run-b").unwrap().is_some(),
+                "{at}"
+            );
+        }
+
+        // vamd dies between the send and the answer, of a route or of a run: the start drops them.
+        type Cut = fn(&SqliteWorkflowStore);
+        let cuts: [Cut; 3] = [
+            |s| {
+                std::mem::forget(route_removal_starts(
+                    s,
+                    "alice",
+                    RouteCall::Delete { id: ID },
+                ))
+            },
+            |s| std::mem::forget(route_removal_starts(s, "alice", RouteCall::DeleteList)),
+            |s| {
+                let kind = Some(prost_types::value::Kind::StringValue(ID.into()));
+                let args = prost_types::Struct {
+                    fields: [("forget".to_string(), prost_types::Value { kind })].into(),
+                };
+                std::mem::forget(crate::suggested_memories::removal_starts(s, "alice", &args));
+            },
+        ];
+        for cut in cuts {
+            let root = tempfile::tempdir().unwrap();
+            let (store, dirs) = waiting_runs(root.path());
+            cut(&store);
+            assert!(dirs.iter().all(|d| d.exists()));
+            assert_eq!(finish_removals(&store).unwrap(), 1);
+            assert!(!dirs[0].exists() && dirs[1].exists());
+            assert_eq!(finish_removals(&store).unwrap(), 0);
+        }
+
+        // A machine that could not be dropped keeps the record, for the next start.
+        let root = tempfile::tempdir().unwrap();
+        let (store, _dirs) = waiting_runs(root.path());
+        sql(
+            &store,
+            "CREATE TRIGGER stuck BEFORE DELETE ON run_suspend \
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        );
+        route_removal_starts(&store, "alice", RouteCall::DeleteList).answered(None);
+        assert_eq!(finish_removals(&store).unwrap(), 0);
+        assert!(get(&store, "run-a").unwrap().is_some());
+        sql(&store, "DROP TRIGGER stuck");
+        assert_eq!(finish_removals(&store).unwrap(), 1);
+        assert!(get(&store, "run-a").unwrap().is_none());
+    }
+
+    #[test]
     fn a_replace_drops_the_persons_snapshots() {
         let root = tempfile::tempdir().unwrap();
         let (store, dirs) = waiting_runs(root.path());
