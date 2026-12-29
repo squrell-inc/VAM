@@ -936,6 +936,13 @@ const REFUSALS: [&str; 5] = [
     "memory_scope_refused:",
 ];
 
+/// An answered removal that vamd could not finish: the route answers 503 `memory_unavailable`,
+/// as the change may have been made, and the same request again finishes it (ME-R518).
+// Wave 5 of ME5 reads this; it takes the `allow` away.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Unfinished;
+
 /// What a memory route asks the service for, as far as a fact can go by it (ME-R520).
 // Wave 5 of ME5 calls this; it takes the `allow` away.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -976,7 +983,9 @@ enum Going {
 ///    nothing was recorded: send nothing and answer the storage 503.
 /// 3. End it with [`answered`](Self::answered), [`failed`](Self::failed) or
 ///    [`not_sent`](Self::not_sent). Anything else is a lost answer: drop it. A timeout, a
-///    transport error, an answer of a wrong shape and a panic are all safe that way.
+///    transport error, an answer of a wrong shape and a panic are all safe that way. When
+///    [`answered`](Self::answered) gives [`Unfinished`], answer 503 `memory_unavailable` and not
+///    the result: the same request again finishes it.
 ///
 /// The send and this stand in a task of their own, so a client that goes away cuts off neither.
 #[must_use = "dropped unsettled, it counts as a lost answer"]
@@ -1052,10 +1061,14 @@ impl RouteRemoval<'_> {
     /// The service answered with a result. `words` is its `result` string: `change` and a delete
     /// by id give one, a list delete none. A `change` or a delete by id whose words are missing or
     /// not those of its kind counts as a lost answer.
-    pub(crate) fn answered(mut self, words: Option<&str>) {
+    ///
+    /// [`Unfinished`]: the words were such, or the saved machines could not be dropped. The record
+    /// of the removal stays.
+    pub(crate) fn answered(mut self, words: Option<&str>) -> Result<(), Unfinished> {
+        let mut finished = true;
         match &self.going {
             Going::Nothing => {}
-            Going::List => self.list_gone(false),
+            Going::List => finished = self.list_gone(false),
             Going::Fact { id, deleted, texts } => {
                 let known: &[&str] = if *deleted {
                     &["Forgot "]
@@ -1065,7 +1078,7 @@ impl RouteRemoval<'_> {
                 let said = |words: &&str| known.iter().any(|word| words.starts_with(word));
                 // Returned unsettled: dropped, it counts as lost.
                 let Some(words) = words.filter(said) else {
-                    return;
+                    return Err(Unfinished);
                 };
                 // The words name every fact that went; a delete's own id went whatever they say.
                 let mut ids = crate::memory_tool::removed_ids(words);
@@ -1075,7 +1088,7 @@ impl RouteRemoval<'_> {
                 if ids.is_empty() {
                     forget_record(self.store, self.record);
                 } else {
-                    self.facts_gone(&ids, &[], false);
+                    finished = self.facts_gone(&ids, &[], false);
                 }
                 if crate::memory_tool::says_shared(words) {
                     release(self.store, &self.person, texts);
@@ -1083,6 +1096,7 @@ impl RouteRemoval<'_> {
             }
         }
         self.settled = true;
+        finished.then_some(()).ok_or(Unfinished)
     }
 
     /// The service answered with an error of the tool. One of [`REFUSALS`] removed nothing; any
@@ -1108,18 +1122,23 @@ impl RouteRemoval<'_> {
             Going::Fact { id, texts, .. } => {
                 self.facts_gone(std::slice::from_ref(id), texts, true);
             }
-            Going::List => self.list_gone(true),
+            Going::List => {
+                self.list_gone(true);
+            }
         }
     }
 
-    fn facts_gone(&self, ids: &[String], texts: &[String], lost: bool) {
+    /// `false` when the saved machines could not be dropped.
+    fn facts_gone(&self, ids: &[String], texts: &[String], lost: bool) -> bool {
         let record = drop_machines(self.store, &self.person, self.record);
         apply(self.store, &self.person, ids, texts, record, lost);
+        record == self.record
     }
 
-    fn list_gone(&self, lost: bool) {
+    fn list_gone(&self, lost: bool) -> bool {
         let record = drop_machines(self.store, &self.person, self.record);
         empty(self.store, &self.person, lost, record);
+        record == self.record
     }
 }
 
@@ -3207,10 +3226,16 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_fact_deleted_by_a_route_leaves_the_notes() {
         type End = fn(RouteRemoval<'_>);
-        let deleted: End = |r| r.answered(Some(&format!("Forgot {ID_A} (personal)")));
+        let deleted: End = |r| {
+            let words = format!("Forgot {ID_A} (personal)");
+            assert_eq!(r.answered(Some(&words)), Ok(()));
+        };
         let lost: End = |r| drop(r);
         let unfinished: End = |r| r.failed("memory_unavailable: the memory store failed");
-        let wordless: End = |r| r.answered(None);
+        // A change of the pin alone reads no words; every other call is told.
+        let wordless: End = |r| {
+            let _ = r.answered(None);
+        };
         for end in [deleted, lost, unfinished, wordless] {
             let node = Node::new();
             node.noted("run-a", "sess-a", "u1").await;
@@ -3233,7 +3258,9 @@ mod tests {
         let words = format!(
             "Remembered {ID_C} (about_you), replaced {ID_A} (personal), replaced {ID_B} (personal)"
         );
-        route(&node.store, words_of(ID_A)).answered(Some(&words));
+        route(&node.store, words_of(ID_A))
+            .answered(Some(&words))
+            .unwrap();
         assert_eq!(node.holds("run-a", "sess-a"), (false, false));
 
         // With no answer to a change, the fact it names. A change of the scope alone too.
@@ -3247,7 +3274,9 @@ mod tests {
         drop(route(&node.store, shared));
         assert_eq!(node.holds("run-a", "sess-a"), B_GONE);
         // A change with no words in its answer is a lost one.
-        route(&node.store, words_of(ID_A)).answered(None);
+        route(&node.store, words_of(ID_A))
+            .answered(None)
+            .unwrap_err();
         assert_eq!(node.holds("run-a", "sess-a"), (false, false));
         minute_ends(&node.store);
         assert_eq!(node.records(), 0);
@@ -3257,7 +3286,9 @@ mod tests {
         let node = Node::new();
         node.noted("run-a", "sess-a", "u1").await;
         let same = format!("Remembered {ID_A} (personal, already saved)");
-        route(&node.store, words_of(ID_A)).answered(Some(&same));
+        route(&node.store, words_of(ID_A))
+            .answered(Some(&same))
+            .unwrap();
         route(&node.store, words_of(ID_A)).failed("memory_full: the list is full");
         route(&node.store, RouteCall::Delete { id: ID_A }).failed("memory_not_found: no such fact");
         let ends: [End; 3] = [|r| drop(r), unfinished, wordless];
@@ -3297,7 +3328,8 @@ mod tests {
         drop(route(&node.store, change));
         assert_eq!(node.holds("run-a", "sess-a"), (false, false));
         route(&node.store, RouteCall::Delete { id: ID_C })
-            .answered(Some(&format!("Forgot {ID_C} (about_you)")));
+            .answered(Some(&format!("Forgot {ID_C} (about_you)")))
+            .unwrap();
         assert_eq!(node.holds("run-a", "sess-a"), (false, false));
         let pending = under_way(&node, "run-after", "sess-after", "u1").await;
         node.suggest.open();
@@ -3338,7 +3370,8 @@ mod tests {
         )
         .answered(Some(&format!(
             "Remembered {ID_B} (about_you, already saved)"
-        )));
+        )))
+        .unwrap();
         node.noted("run-a", "sess-a", "u1").await;
         assert_eq!(node.holds("run-a", "sess-a"), BOTH);
     }
@@ -3351,7 +3384,7 @@ mod tests {
         let removal = route(&node.store, RouteCall::DeleteList);
         assert_eq!(node.records(), 1, "recorded before the send");
         let pending = under_way(&node, "run-u", "sess-u", "u1").await;
-        removal.answered(None);
+        removal.answered(None).unwrap();
         node.suggest.open();
         assert_eq!(pending.take().await, Outcome::None);
         for (run, session) in [
@@ -3379,7 +3412,9 @@ mod tests {
             "CREATE TRIGGER stuck BEFORE UPDATE ON run_hook_context \
              BEGIN SELECT RAISE(ABORT, 'disk full'); END",
         );
-        route(&node.store, RouteCall::DeleteList).answered(None);
+        route(&node.store, RouteCall::DeleteList)
+            .answered(None)
+            .unwrap();
         assert_eq!(served(&node.store, "sess-later"), None);
         assert!(stored(&node.store, "run-later").is_some());
         assert_eq!(node.records(), 1);
@@ -3411,7 +3446,9 @@ mod tests {
             "CREATE TRIGGER stuck BEFORE UPDATE ON run_hook_context \
              BEGIN SELECT RAISE(ABORT, 'disk full'); END",
         );
-        route(&node.store, RouteCall::DeleteList).answered(None);
+        route(&node.store, RouteCall::DeleteList)
+            .answered(None)
+            .unwrap();
         assert!(stored(&node.store, "run-a").is_some());
         sql(&node.store, "DROP TRIGGER stuck");
         // The search of another run, not a note of the run that has the lines.
@@ -3524,14 +3561,17 @@ mod tests {
         for (call, words) in cases {
             let node = Node::new();
             node.noted("run-a", "sess-a", "u1").await;
-            route(&node.store, call).answered(words);
+            let answered = route(&node.store, call).answered(words);
+            assert_eq!(answered, Err(Unfinished), "{words:?}");
             assert_eq!(node.holds("run-a", "sess-a"), A_GONE, "{words:?}");
             assert_eq!(node.records(), 1, "{words:?}");
         }
         for word in ["Pinned", "Unpinned"] {
             let node = Node::new();
             node.noted("run-a", "sess-a", "u1").await;
-            route(&node.store, words_of(ID_A)).answered(Some(&format!("{word} {ID_A} (personal)")));
+            route(&node.store, words_of(ID_A))
+                .answered(Some(&format!("{word} {ID_A} (personal)")))
+                .unwrap();
             assert_eq!(node.holds("run-a", "sess-a"), BOTH);
             assert_eq!(node.records(), 0);
         }
@@ -3610,7 +3650,9 @@ mod tests {
         node.noted("run-other", "sess-other", "u2").await;
         let pending = under_way(&node, "run-u", "sess-u", "u2").await;
         // The same id, a lost change, and a list that is deleted with no answer.
-        route(&node.store, RouteCall::Delete { id: ID_A }).answered(None);
+        route(&node.store, RouteCall::Delete { id: ID_A })
+            .answered(None)
+            .unwrap_err();
         drop(route(&node.store, words_of(ID_B)));
         drop(route(&node.store, RouteCall::DeleteList));
         node.suggest.open();
