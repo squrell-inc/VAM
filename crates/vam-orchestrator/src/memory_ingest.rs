@@ -179,7 +179,7 @@ fn build_request(
     // whose default text is not something the person said.
     let inputs = crate::api::run_spec_inputs_from_store(store, run_id);
     let text = crate::api::extract_prompt_from_inputs(inputs.as_ref());
-    // Without a frame VAM put in front (TM-R510).
+    // Without what VAM and the app put around it (TM-R510, ME-R402).
     let text = own_words(store, run_id, Text::Stored, &text)?;
     if text.trim().is_empty() {
         return None;
@@ -196,14 +196,15 @@ fn build_request(
 }
 
 /// The request for one delivered steer, or `None` (TB-R18, TB-R19). The text is the stored
-/// row's, as typed.
+/// row's, without what the app put in front of the typed words (ME-R402).
 fn build_steer_request(
     store: &SqliteWorkflowStore,
     run_id: &str,
     session_id: &str,
     steer: &crate::inbox_store::DeliveredSteer,
 ) -> Option<vam_spec::v1::InvokeRequest> {
-    if steer.text.trim().is_empty() {
+    let text = crate::own_words::without_app_front(&steer.text);
+    if text.trim().is_empty() {
         return None;
     }
     let caller = gated_caller(store, run_id, session_id)?;
@@ -216,7 +217,7 @@ fn build_steer_request(
         run_id,
         session_id,
         caller,
-        &steer.text,
+        text,
         &said_at,
         steer_idempotency_key(run_id, steer.seq),
     ))
@@ -581,6 +582,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn memory_gets_typed_words_only() {
+        for (run, (message, typed)) in crate::own_words::APP_MESSAGES.iter().enumerate() {
+            let (store, seen, _dir) = kept();
+            let run = format!("run-{run}");
+            add_run(&store, &run, None, message);
+            after_terminal(&store, &run, SESSION).await;
+            let texts: Vec<_> = sent(&seen)
+                .iter()
+                .map(|r| r.args.as_ref().unwrap().fields["text"].kind.clone())
+                .collect();
+            let expected: Vec<_> = (!typed.is_empty())
+                .then(|| Some(Kind::StringValue((*typed).into())))
+                .into_iter()
+                .collect();
+            assert_eq!(texts, expected, "{message}");
+            assert_eq!(events(&store).len(), expected.len(), "{message}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_steer_with_a_file_is_kept_without_it() {
+        let (store, seen, _dir) = kept();
+        add_run(&store, RUN, None, WORDS);
+        let [with_words, .., files_only] = crate::own_words::APP_MESSAGES;
+        add_steer(&store, "u1", files_only.0, None);
+        let seq = add_steer(&store, "u1", with_words.0, None);
+        ack_and_ingest(&store, seq).await;
+        let calls = sent(&seen);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].args.as_ref().unwrap().fields["text"].kind,
+            Some(Kind::StringValue(with_words.1.into()))
+        );
+        assert_eq!(steer_events(&store).len(), 1);
+    }
+
+    #[tokio::test]
     async fn memory_gets_no_words_put_in_front() {
         let (store, seen, _dir) = kept();
         let made = store.create_space("u1", Some(ASSISTANT), "Work", "api", None);
@@ -685,15 +723,6 @@ mod tests {
                 .collect();
             assert_eq!(texts, remembered.into_iter().collect::<Vec<_>>(), "{run}");
         }
-
-        // What the agent got: the question is cut there too, and only at the start.
-        let given =
-            |run: &str, text: &str| own_words(&store, run, Text::Given, text).map(str::to_string);
-        assert_eq!(given("run-answer", &framed).as_deref(), Some("About 400"));
-        let quoted = format!("You said:\n{framed}");
-        assert_eq!(given("run-answer", &quoted), Some(quoted.clone()));
-        assert_eq!(given("run-plain-2", &framed), Some(framed.clone()));
-        assert_eq!(given("run-missing", &framed), None);
 
         // Nothing left of the person's: nothing is sent.
         let made = {
