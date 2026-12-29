@@ -1,0 +1,44 @@
+id: a-person-corrects-a-memory
+title: A person corrects a memory, once, and the old words are gone
+description: >
+  A saved fact gets a new text on the list, sent twice with one key. Both answers have the same new id, no file of the memory service holds the old word, and the agent finds the new text.
+tags: [chat]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: { text: "e2e-step:save Please remember who gets the reports", agent: agent-that-remembers, as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - expect: { event: memory.ingested, fields: { broker_id: vam.memory, outcome: ingested } }
+  - broker-files-lack: { broker: vam.memory, text: Heronmarkerfen, present: true }
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories", status: 200, fields: { memories.0.text: "Reports go to Heronmarkerfen" }, remember: { field: memories.0.id, as: old } }
+  - identity-request: { as: member, credential: key, method: patch, path: "/v1/me/memories/{{old}}", status: 200, idempotencyKey: correct, body: { text: "Reports go to Plovermarkerbay" }, lacks: "{{old}}", fields: { id: { matches: "^f_" }, text: "Reports go to Plovermarkerbay" }, remember: { field: id, as: new } }
+then:
+  - identity-request: { as: member, credential: key, method: patch, path: "/v1/me/memories/{{old}}", status: 200, idempotencyKey: correct, body: { text: "Reports go to Plovermarkerbay" }, fields: { id: "{{new}}", text: "Reports go to Plovermarkerbay" } }
+  - broker-files-lack: { broker: vam.memory, text: Heronmarkerfen }
+  - chat: { text: "e2e-step:look Who gets the reports now?", agent: agent-that-remembers, as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Plovermarkerbay" } }
+  - expect: { thread: { role: tool, contains: "Heronmarkerfen", absent: true } }
+guards:
+  - vam:brokers/vam-memory/src/broker.rs
+  - vam:brokers/vam-memory/src/store.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:brokers/vam-memory/src/remember.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "Reports go to Heronmarkerfen", category: preference, scope: personal } } }
+  - when: { step: save }
+    reply: { text: Done. }
+  - when: { step: look, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "reports go to" }, unoffered: true } }
+  - when: { step: look }
+    reply: { text: Looked. }
+status: pending
+expectFail: { step: when.5, class: product }
+# Proves: ME-R508, ME-R509, ME-R517

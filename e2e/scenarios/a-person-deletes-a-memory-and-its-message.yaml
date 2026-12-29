@@ -1,0 +1,39 @@
+id: a-person-deletes-a-memory-and-its-message
+title: Deleting a memory also removes the message it came from
+description: >
+  A kept message with a marker word gave a fact. The person deletes the fact twice with one key and both answers count two, then with a new key and it is not found. No file of the memory service holds the words.
+tags: [chat]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: { text: "e2e-step:save Please remember my boat, the one called Heronmarkerlake", agent: agent-that-remembers, as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - expect: { event: memory.ingested, fields: { broker_id: vam.memory, outcome: ingested } }
+  - broker-files-lack: { broker: vam.memory, text: Heronmarkerlake, present: true }
+  - broker-files-lack: { broker: vam.memory, text: Otterfactriver, present: true }
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories", status: 200, fields: { memories.0.text: "My boat is berthed at Otterfactriver" }, remember: { field: memories.0.id, as: fact } }
+then:
+  - identity-request: { as: member, credential: key, method: delete, path: "/v1/me/memories/{{fact}}", status: 200, idempotencyKey: drop, fields: { deleted: 2 } }
+  - identity-request: { as: member, credential: key, method: delete, path: "/v1/me/memories/{{fact}}", status: 200, idempotencyKey: drop, fields: { deleted: 2 } }
+  - identity-request: { as: member, credential: key, method: delete, path: "/v1/me/memories/{{fact}}", status: 404, idempotencyKey: drop-again, fields: { code: memory_not_found } }
+  - broker-files-lack: { broker: vam.memory, text: Heronmarkerlake }
+  - broker-files-lack: { broker: vam.memory, text: Otterfactriver }
+guards:
+  - vam:brokers/vam-memory/src/broker.rs
+  - vam:brokers/vam-memory/src/store.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:brokers/vam-memory/src/store/removal.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "My boat is berthed at Otterfactriver", category: preference, scope: personal } } }
+  - when: { step: save }
+    reply: { text: Done. }
+status: pending
+expectFail: { step: when.6, class: product }
+# Proves: ME-R514, ME-R517
