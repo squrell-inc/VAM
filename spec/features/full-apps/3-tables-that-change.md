@@ -59,8 +59,8 @@ Proves: Unproven (unit test: vam-spec a gap, 001 twice, `1-x.sql`, a folder insi
 Status: pending
 
 **FA-R61** WHEN a change file is read THE SYSTEM SHALL cut it into statements as FA-R3 does, and need at least one. Each must begin with `create` (as in `tables.sql`, so never `create table ... as`), `alter table`, `drop` with `table`, `index`, `view` or `trigger`, `insert`, `replace`, `update`, `delete` or `with`. A parameter such as `:title` is a fault, because SQLite would silently read it as null. Every fault has file and line (FA-R4).
-Proves: Unproven (unit test: vam-spec each first word, behind a comment too, `create table ... as`, `pragma`, `begin`, a parameter, a file with only comments)
-Status: pending
+Proves: unit tests: vam-spec `app_files::tests::` `a_change_file_allows_its_first_words`, `a_change_file_takes_no_value_and_needs_a_statement`
+Status: met
 
 **FA-R62** WHEN an app is published again THE SYSTEM SHALL refuse if a change file of the published version is missing, has another name, or has other statements. Comments and spaces may change. The words are "changes/001-due-date.sql is published and can't change. Put it back, and add a new file for a new change". The fix holds the published text, if it has at most 4,000 characters. This holds with and without data, also after the owner deleted the data (question 3).
 Proves: a-wrong-change-to-the-tables-is-not-published-and-the-old-app-stays (an edited file); Unproven (unit test: vam-orchestrator a removed and a renamed file, only a comment changed, a long file, deleted data)
