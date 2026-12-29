@@ -1,22 +1,26 @@
 //! A check (full-apps FA-R7): the tables are made in memory, every question and action is
-//! prepared, and the questions run with no rows and then with those of `sample.sql`. No file is
-//! opened.
+//! prepared, and the questions run with no rows and then with those of `sample.sql`. When the app
+//! is published again, the new change files run on the old tables, and the result is compared with
+//! the new ones (FA-R63). No file is opened.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, Statement};
 use vam_ask::Clock;
 use vam_spec::app_ask::Column;
-use vam_spec::app_core::{code, Fault, Place, MAX_FAULTS, MAX_QUESTION_ROWS, MAX_WRONG_CHARS};
+use vam_spec::app_core::{
+    code, Fault, OldTables, Place, MAX_FAULTS, MAX_QUESTION_ROWS, MAX_WRONG_CHARS,
+};
 use vam_spec::app_files::sql::Sql;
 use vam_spec::app_files::{self, App, Question, ValueDef};
 use vam_spec::app_output::clip_chars;
 
 use crate::fault::{self, At, Batch};
-use crate::open;
 use crate::rows::{self, Sizes};
-use crate::rule::{self, Where};
+use crate::rule::{self, List, Step, Where};
+use crate::{changes, compare, open};
 
 /// The columns of each question, by its name.
 pub type Columns = BTreeMap<String, Vec<Column>>;
@@ -94,9 +98,57 @@ fn make_tables<'a>(conn: &mut Connection, batch: &mut Batch<'a>, failed: &mut Fa
     }
 }
 
-/// Checks `app` with SQLite: the columns of its questions, or the faults of what failed. An error
-/// is one that says nothing about the files, such as that the time is over.
-pub fn check(app: &App, clock: &Arc<Clock>) -> rusqlite::Result<Result<Checked, Vec<Fault>>> {
+/// Makes the old tables in a database of their own, runs the new change files on them, and notes
+/// where the result is not `want`, or the change that failed.
+fn compare_old<'a>(
+    want: &Connection,
+    batch: &mut Batch<'a>,
+    old: &OldTables,
+    clock: &Arc<Clock>,
+    failed: &mut Failures,
+) -> rusqlite::Result<()> {
+    let mut conn = open::memory(clock)?;
+    let mut list = List::default();
+    for sql in app_files::cut_tables(&old.tables) {
+        // It was published, so a failure says nothing about the new files.
+        list.under(&mut conn, Where::Tables, |conn| {
+            conn.prepare(&sql.text)?.raw_execute().map(drop)
+        })
+        .map_err(|stopped| stopped.error)?;
+    }
+    // The switch does nothing inside a transaction.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY, false)?;
+    conn.execute_batch("BEGIN")?;
+    let app = batch.app;
+    for change in app.changes.iter().skip(old.changes as usize) {
+        for sql in &change.statements {
+            if let Err(stopped) = changes::apply(&mut conn, &mut list, sql) {
+                let at = At {
+                    file: &change.file,
+                    place: None,
+                    sql,
+                    under: Where::Change(Step::of(sql)),
+                };
+                // What comes after would only fail because of it.
+                failed.stopped(&mut conn, batch, at, stopped);
+                return Ok(());
+            }
+        }
+    }
+    for fault in compare::differences(want, &conn)? {
+        failed.add(fault);
+    }
+    Ok(())
+}
+
+/// Checks `app` with SQLite: the columns of its questions, or the faults of what failed. `old` is
+/// what is published, if something is. An error is one that says nothing about the files, such as
+/// that the time is over.
+pub fn check(
+    app: &App,
+    old: Option<&OldTables>,
+    clock: &Arc<Clock>,
+) -> rusqlite::Result<Result<Checked, Vec<Fault>>> {
     let mut conn = open::memory(clock)?;
     let mut batch = Batch::new(app);
     let mut failed = Failures::default();
@@ -112,6 +164,9 @@ pub fn check(app: &App, clock: &Arc<Clock>) -> rusqlite::Result<Result<Checked, 
     }
     if !failed.first.is_empty() {
         return Ok(Err(failed.first));
+    }
+    if let Some(old) = old {
+        compare_old(&conn, &mut batch, old, clock, &mut failed)?;
     }
 
     let mut columns = Columns::new();

@@ -1,5 +1,6 @@
-//! What SQL from the files may do in each place (full-apps FA-R10). The list names what is
-//! allowed. Everything else is refused, an action that a later SQLite adds too.
+//! What SQL from the files may do in each place (full-apps FA-R10, and FA-R65 for the change
+//! files). The list names what is allowed. Everything else is refused, an action that a later
+//! SQLite adds too.
 //!
 //! SQLite asks the list while it prepares a statement, and again when it prepares one anew. So a
 //! statement is prepared and run under the same list, inside [`under`]. VAM's own `begin`,
@@ -10,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{ffi, Connection};
+use vam_spec::app_files::sql::{tokens, Kind, Sql};
 
 /// The place that SQL comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +20,34 @@ pub enum Where {
     Action,
     Sample,
     Tables,
+    /// A statement of a change file, by what it does.
+    Change(Step),
+}
+
+/// What a statement of a change file does, by its first word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Create,
+    Alter,
+    Drop,
+    /// Any other: it may do what an action does, and nothing to the tables.
+    Rows,
+}
+
+impl Step {
+    pub fn of(sql: &Sql) -> Step {
+        let first = tokens(&sql.text)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|t| !matches!(t.kind, Kind::LineComment | Kind::BlockComment))
+            .map(|t| t.text.to_ascii_lowercase());
+        match first.as_deref() {
+            Some("create") => Step::Create,
+            Some("alter") => Step::Alter,
+            Some("drop") => Step::Drop,
+            _ => Step::Rows,
+        }
+    }
 }
 
 impl Where {
@@ -27,6 +57,7 @@ impl Where {
             Where::Action => "an action",
             Where::Sample => "sample.sql",
             Where::Tables => "tables.sql",
+            Where::Change(_) => "a change file",
         }
     }
 }
@@ -63,9 +94,9 @@ impl From<rusqlite::Error> for Stopped {
 }
 
 /// The list for one connection and a batch of statements on it. What it must know of the file is
-/// worked out before the first one, and after that only what a `create` of `tables.sql` adds is
-/// read: to read the whole schema before each statement would take time with the square of the
-/// files.
+/// worked out before the first one, and after that only what a `create` adds is read: to read the
+/// whole schema before each statement would take time with the square of the files. After an
+/// `alter` or a `drop` all is read anew.
 #[derive(Default)]
 pub struct List {
     names: Option<Arc<Names>>,
@@ -85,10 +116,18 @@ impl List {
             Some(names) => names.clone(),
             None => self.names.insert(Arc::new(Names::of(conn)?)).clone(),
         };
-        let done = listed(conn, place, names, f)?;
-        // Only `tables.sql` can change the schema.
-        if let (Where::Tables, Some(names)) = (place, &mut self.names) {
-            Arc::make_mut(names).read_new(conn)?;
+        let done = listed(conn, place, names, f);
+        // An `alter` or a `drop` may change a row of the schema, or take it away, and SQLite may
+        // give its number again.
+        if matches!(place, Where::Change(Step::Alter | Step::Drop)) {
+            self.names = None;
+        }
+        let done = done?;
+        // What else can change the schema only adds rows.
+        if matches!(place, Where::Tables | Where::Change(Step::Create)) {
+            if let Some(names) = &mut self.names {
+                Arc::make_mut(names).read_new(conn)?;
+            }
         }
         Ok(done)
     }
@@ -173,8 +212,8 @@ impl Names {
         Ok(names)
     }
 
-    /// Reads the rows of the schema that are new. Nothing that SQL from the files may do takes a
-    /// row away, so a new one comes after all that were there.
+    /// Reads the rows of the schema that are new. A `create` takes no row away, so a new one comes
+    /// after all that were there.
     fn read_new(&mut self, conn: &Connection) -> rusqlite::Result<()> {
         // A virtual table is a `table` with no page of its own.
         let mut schema = conn.prepare(
@@ -207,19 +246,105 @@ impl Names {
     }
 }
 
+impl Names {
+    /// Whether `table` is one of the app's: not one of SQLite's own, and not a virtual one.
+    fn of_app(&self, table: &str) -> bool {
+        let table = table.to_ascii_lowercase();
+        !table.starts_with("sqlite_") && !self.hidden.contains(&table)
+    }
+}
+
+/// What SQLite asks for itself while it runs an `alter table`, beyond what every place may.
+fn altering(names: &Names, context: &AuthContext<'_>) -> bool {
+    let database = context.database_name;
+    let is = |table: &str, name: &str| table.eq_ignore_ascii_case(name);
+    match context.action {
+        // The database is named in the step. Beside it, SQLite puts the name of the column that
+        // goes or changes, whatever it is.
+        AuthAction::AlterTable {
+            database_name,
+            table_name,
+        } => database_name == "main" && names.of_app(table_name),
+        // It writes the new texts and names, and looks through `temp`, which is empty.
+        AuthAction::Update { table_name, .. } => match database {
+            Some("main") => is(table_name, "sqlite_master") || is(table_name, "sqlite_sequence"),
+            Some("temp") => is(table_name, "sqlite_temp_master"),
+            _ => false,
+        },
+        // A new `check`, or `not null` on a computed column, is tried on the rows with SQLite's
+        // own `quick_check` of that table.
+        AuthAction::Read { table_name, .. } => match database {
+            Some("main") => is(table_name, "pragma_quick_check"),
+            Some("temp") => is(table_name, "sqlite_temp_master"),
+            _ => false,
+        },
+        AuthAction::Pragma {
+            pragma_name,
+            pragma_value,
+        } => database == Some("main") && is(pragma_name, "quick_check") && pragma_value.is_some(),
+        _ => false,
+    }
+}
+
+/// What SQLite asks for a `drop`, beyond what every place may.
+fn dropping(names: &Names, context: &AuthContext<'_>) -> bool {
+    if context.database_name != Some("main") {
+        return false;
+    }
+    match context.action {
+        AuthAction::DropTable { table_name } => names.of_app(table_name),
+        AuthAction::DropIndex { .. }
+        | AuthAction::DropTrigger { .. }
+        | AuthAction::DropView { .. } => true,
+        // The rows of what goes, and what SQLite has noted of it: in the schema, the counters of
+        // `autoincrement`, and the numbers of an `analyze`.
+        AuthAction::Delete { table_name } => {
+            names.of_app(table_name)
+                || [
+                    "sqlite_master",
+                    "sqlite_sequence",
+                    "sqlite_stat1",
+                    "sqlite_stat2",
+                    "sqlite_stat3",
+                    "sqlite_stat4",
+                ]
+                .iter()
+                .any(|own| table_name.eq_ignore_ascii_case(own))
+        }
+        // Where a table or index starts in the file may move.
+        AuthAction::Update {
+            table_name,
+            column_name,
+        } => table_name.eq_ignore_ascii_case("sqlite_master") && column_name == "rootpage",
+        _ => false,
+    }
+}
+
 /// Whether the list of `place` allows what SQLite asks.
 fn allows(place: Where, names: &Names, context: &AuthContext<'_>) -> bool {
-    use Where::{Action, Question, Sample, Tables};
+    use Where::{Action, Change, Question, Sample, Tables};
+
+    // Only for the statement itself, never for a trigger.
+    if context.accessor.is_none() {
+        match place {
+            Change(Step::Alter) if altering(names, context) => return true,
+            Change(Step::Drop) if dropping(names, context) => return true,
+            _ => {}
+        }
+    }
+    // The rows of a change file are as an action's, and what it creates as `tables.sql` does.
+    let place = match place {
+        Change(Step::Rows) => Action,
+        Change(Step::Create) => Tables,
+        place => place,
+    };
 
     let main = context.database_name == Some("main");
     // Set for a trigger. For a view and a `with` name it is set too, but only for reads.
     let inside = context.accessor.is_some();
     let hidden = &names.hidden;
     // Rows of a table of the app: never of one of SQLite's own tables.
-    let rows_of = |table: &str| {
-        let table = table.to_ascii_lowercase();
-        !table.starts_with("sqlite_") && !hidden.contains(&table)
-    };
+    let rows_of = |table: &str| names.of_app(table);
     // What making a table, an index, a view or a trigger writes.
     let schema = |table: &str| !inside && table.eq_ignore_ascii_case("sqlite_master");
 
@@ -241,7 +366,7 @@ fn allows(place: Where, names: &Names, context: &AuthContext<'_>) -> bool {
             main && match place {
                 Action | Sample => rows_of(table_name),
                 Tables => schema(table_name),
-                Question => false,
+                Question | Change(_) => false,
             }
         }
         AuthAction::Update { table_name, .. } => {
@@ -249,14 +374,14 @@ fn allows(place: Where, names: &Names, context: &AuthContext<'_>) -> bool {
                 Action => rows_of(table_name),
                 Sample => inside && rows_of(table_name),
                 Tables => schema(table_name),
-                Question => false,
+                Question | Change(_) => false,
             }
         }
         AuthAction::Delete { table_name } => {
             main && match place {
                 Action => rows_of(table_name),
                 Sample => inside && rows_of(table_name),
-                Tables | Question => false,
+                Tables | Question | Change(_) => false,
             }
         }
         // `reindex` is what `create index` does; the statement of that name is refused by its
@@ -276,6 +401,18 @@ fn refusal(place: Where, context: &AuthContext<'_>) -> Refused {
     let temporary = "temporary tables, views and triggers are not allowed";
     let named = |words: String, name: &str| (words, Some(name.to_string()));
     let (words, name) = match context.action {
+        // SQLite makes the index of an added `unique` column before it says that there is none.
+        AuthAction::Insert { table_name }
+            if place == Where::Change(Step::Alter)
+                && table_name.eq_ignore_ascii_case("sqlite_master") =>
+        {
+            let words = "a column can't be added as `unique` or `primary key`";
+            (words.to_string(), None)
+        }
+        // Beside an `alter` stands the name of a column.
+        AuthAction::AlterTable { table_name, .. } => {
+            named(format!("{at} can't alter `{table_name}`"), table_name)
+        }
         _ if context.database_name == Some("temp") => (temporary.to_string(), None),
         AuthAction::Function { function_name } => named(
             format!("the function `{function_name}` is not allowed"),
@@ -306,6 +443,12 @@ fn refusal(place: Where, context: &AuthContext<'_>) -> Refused {
         | AuthAction::CreateTempView { .. }
         | AuthAction::CreateTempTrigger { .. } => (temporary.to_string(), None),
         AuthAction::CreateVtable { .. } => ("virtual tables are not allowed".to_string(), None),
+        AuthAction::DropVtable { table_name, .. } => {
+            named("virtual tables are not allowed".to_string(), table_name)
+        }
+        AuthAction::DropTable { table_name } => {
+            named(format!("{at} can't drop `{table_name}`"), table_name)
+        }
         _ => (format!("{at} can't do this"), None),
     };
     Refused { words, name }
@@ -315,7 +458,16 @@ fn refusal(place: Where, context: &AuthContext<'_>) -> Refused {
 mod tests {
     use super::*;
 
-    const PLACES: [Where; 4] = [Where::Question, Where::Action, Where::Sample, Where::Tables];
+    const PLACES: [Where; 8] = [
+        Where::Question,
+        Where::Action,
+        Where::Sample,
+        Where::Tables,
+        Where::Change(Step::Create),
+        Where::Change(Step::Alter),
+        Where::Change(Step::Drop),
+        Where::Change(Step::Rows),
+    ];
 
     #[test]
     fn an_action_code_that_is_not_named_is_refused_everywhere() {
@@ -330,8 +482,11 @@ mod tests {
                 pragma_name: "user_version",
                 pragma_value: None,
             },
-            AuthAction::DropTable { table_name: "t" },
             AuthAction::CreateVtable {
+                table_name: "t",
+                module_name: "fts5",
+            },
+            AuthAction::DropVtable {
                 table_name: "t",
                 module_name: "fts5",
             },
@@ -350,6 +505,60 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn dropping_and_altering_are_allowed_only_to_their_own_step_of_a_change() {
+        let alter = AuthAction::AlterTable {
+            database_name: "main",
+            table_name: "t",
+        };
+        let pragma = AuthAction::Pragma {
+            pragma_name: "quick_check",
+            pragma_value: Some("t"),
+        };
+        for (action, only) in [
+            (AuthAction::DropTable { table_name: "t" }, Step::Drop),
+            (alter, Step::Alter),
+            (pragma, Step::Alter),
+        ] {
+            for place in PLACES {
+                for accessor in [None, Some("a_trigger")] {
+                    let context = AuthContext {
+                        action,
+                        database_name: Some("main"),
+                        accessor,
+                    };
+                    let want = place == Where::Change(only) && accessor.is_none();
+                    let got = allows(place, &Names::default(), &context);
+                    assert_eq!(got, want, "{place:?} {action:?} {accessor:?}");
+                }
+            }
+        }
+    }
+
+    /// The other pragmas, and `quick_check` of the whole file, stay refused while altering.
+    #[test]
+    fn altering_allows_no_other_pragma() {
+        for (database, name, value) in [
+            (Some("main"), "quick_check", None),
+            (None, "quick_check", Some("t")),
+            (Some("temp"), "quick_check", Some("t")),
+            (Some("main"), "writable_schema", Some("1")),
+            (Some("main"), "foreign_keys", Some("1")),
+            (Some("main"), "integrity_check", Some("t")),
+        ] {
+            let context = AuthContext {
+                action: AuthAction::Pragma {
+                    pragma_name: name,
+                    pragma_value: value,
+                },
+                database_name: database,
+                accessor: None,
+            };
+            let place = Where::Change(Step::Alter);
+            assert!(!allows(place, &Names::default(), &context), "{name}");
         }
     }
 

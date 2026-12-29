@@ -5,12 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
-use vam_app::open;
-use vam_app::rule::{self, Stopped, Where, FUNCTION_TABLES};
+use vam_app::rule::{self, List, Step, Stopped, Where, FUNCTION_TABLES};
+use vam_app::{changes, open};
 use vam_ask::Clock;
+use vam_spec::app_files::sql::Sql;
 
 const PLACES: [Where; 4] = [Where::Question, Where::Action, Where::Sample, Where::Tables];
 
@@ -857,5 +859,326 @@ fn a_pragma_function_stays_refused_beside_a_table_of_a_similar_name() {
     ] {
         let got = rule::under(&mut conn, Where::Action, |conn| conn.prepare(sql).map(drop));
         assert!(got.is_err(), "{sql:?}");
+    }
+}
+
+/// What a change file finds: rows, a trigger on `log`, numbers of an `analyze`, a column and a
+/// named check that can go, and a virtual table as an agent's script could leave it.
+const CHANGED: &str = "
+    create table limits (x integer, constraint small check (x < 9));
+    create table extra (a, b);
+    create virtual table words using fts5(w);
+    insert into words values ('milk');
+    analyze;
+";
+
+fn changed_database() -> (TempDir, PathBuf) {
+    database(&format!("{SCHEMA}{CHANGED}"))
+}
+
+/// The file as a change file finds it: with foreign keys off.
+fn changing(file: &Path) -> Connection {
+    let conn = writing(file);
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY, false)
+        .unwrap();
+    conn
+}
+
+fn change(conn: &mut Connection, list: &mut List, sql: &str) -> Result<(), Stopped> {
+    let sql = Sql {
+        text: sql.to_string(),
+        line: 1,
+    };
+    changes::apply(conn, list, &sql)
+}
+
+/// `sql` as it is, and behind comments that name other first words.
+fn with_comments(sql: &str) -> [String; 2] {
+    [
+        sql.to_string(),
+        format!("/* drop table log; */ -- insert\n{sql}"),
+    ]
+}
+
+#[test]
+fn a_change_file_creates_alters_drops_and_writes_rows_plain_and_behind_a_comment() {
+    for sql in [
+        "create table t2 (a integer primary key autoincrement, b)",
+        "create index by_title on todo (title, done)",
+        "create unique index one_t on log (t)",
+        "create view v as select title from todo",
+        "create trigger g after insert on log begin delete from go; end",
+        "alter table todo rename to task",
+        "alter table todo rename column done to finished",
+        "alter table todo add column note text",
+        "alter table todo add column n integer not null default 1 check (n > 0)",
+        "alter table todo add column next integer generated always as (done + 1) not null",
+        "alter table todo add column owner integer references log",
+        "alter table todo add check (done < 9)",
+        "alter table todo add constraint low check (done < 9)",
+        "alter table todo alter column done set not null",
+        "alter table todo alter column done drop not null",
+        "alter table limits drop constraint small",
+        "alter table extra drop column b",
+        "alter table extra rename to sequence",
+        "drop table todo",
+        "drop table log",
+        "drop table if exists nope",
+        "drop index todo_done",
+        "drop view open_todo",
+        "drop trigger keep",
+        "drop trigger if exists nope",
+        "insert into log (t) values ('b')",
+        "replace into log (n, t) values (1, 'b')",
+        "insert into todo (title) values ('milk') on conflict (title) do update set done = 1",
+        "update todo set done = 1",
+        "delete from log",
+        "with a as (select 'x') insert into log (t) select * from a",
+        "with a as (select t from log) delete from log where t in a",
+    ] {
+        for form in with_comments(sql) {
+            let (_dir, file) = changed_database();
+            let mut conn = changing(&file);
+            if let Err(stopped) = change(&mut conn, &mut List::default(), &form) {
+                panic!("{form:?}: {stopped:?}");
+            }
+        }
+    }
+}
+
+/// A column with the name of a database: SQLite puts it where the list finds a database's name.
+#[test]
+fn a_column_named_as_a_database_can_be_dropped() {
+    for name in ["temp", "main", "x"] {
+        let (_dir, file) = database(&format!("create table t (a, {name} text)"));
+        let mut conn = changing(&file);
+        let sql = format!("alter table t drop column {name}");
+        change(&mut conn, &mut List::default(), &sql).unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+    }
+}
+
+/// A new `check` is tried on the rows, so it can fail on them: the list lets SQLite look.
+#[test]
+fn a_new_column_with_a_check_is_tried_on_the_rows() {
+    let (_dir, file) = changed_database();
+    let before = state(&file);
+    let mut conn = changing(&file);
+    for (sql, words) in [
+        (
+            "alter table todo add column m integer default 0 check (m > 0)",
+            "CHECK constraint failed",
+        ),
+        (
+            "alter table todo add column m integer as (nullif(done, 0)) not null",
+            "NOT NULL constraint failed",
+        ),
+    ] {
+        let got = change(&mut conn, &mut List::default(), sql).unwrap_err();
+        assert_eq!(got.refused, None, "{sql:?}");
+        assert!(got.error.to_string().contains(words), "{sql:?}: {got:?}");
+        assert_eq!(state(&file), before, "{sql:?}");
+    }
+}
+
+/// What FA-R10 refuses, a change file is refused too. Only dropping and altering are new.
+/// `create table ... as` is not here: the list can not see its rows, and the reader refuses it.
+#[test]
+fn a_change_file_is_refused_what_no_place_may_do() {
+    let (_dir, file) = changed_database();
+    let before = state(&file);
+    let mut conn = changing(&file);
+    let never = NEVER
+        .iter()
+        .copied()
+        .filter(|sql| !sql.starts_with("drop ") && !sql.starts_with("alter "));
+    for sql in never.chain([
+        // Virtual tables, and the tables that hold their data.
+        "create virtual table f2 using fts5(x)",
+        "select * from words",
+        "insert into words values ('x')",
+        "delete from words",
+        "insert into words_content values (9, 'z')",
+        "drop table words",
+        "drop table words_content",
+        "alter table words rename to w2",
+        "alter table words add column z",
+        "alter table words rename column w to z",
+        "alter table words drop column w",
+        "alter table words_content add column z",
+        "alter table words_content rename to z",
+        // SQLite's own tables.
+        "drop table sqlite_sequence",
+        "drop table sqlite_stat1",
+        "drop table sqlite_master",
+        "alter table sqlite_sequence add column z",
+        "alter table sqlite_master rename to z",
+        // Calls, also where the schema would keep them.
+        "alter table todo add column x check (load_extension('y') is null)",
+        "alter table todo add check (load_extension(title) is null)",
+        "alter table todo add column x default (load_extension('y'))",
+        "alter table todo add column x default (fts3_tokenizer('simple'))",
+        "create index i9 on todo (fts3_tokenizer(title))",
+        "create index i8 on todo (load_extension(title))",
+        "alter table todo add check (title in pragma_quick_check)",
+        "insert into log (t) values (:x)",
+    ]) {
+        for form in with_comments(sql) {
+            let got = change(&mut conn, &mut List::default(), &form);
+            assert!(got.is_err(), "{form:?}");
+            assert_eq!(state(&file), before, "{form:?}");
+        }
+    }
+}
+
+/// Also under the list of each step, and not only of the one that the first word picks.
+#[test]
+fn no_step_of_a_change_reaches_outside_the_tables() {
+    let (_dir, file) = changed_database();
+    let before = state(&file);
+    for step_of in [Step::Create, Step::Alter, Step::Drop, Step::Rows] {
+        let mut conn = changing(&file);
+        for sql in [
+            "attach ':memory:' as other",
+            "detach database other",
+            "select load_extension('x')",
+            "select fts3_tokenizer('simple')",
+            "pragma user_version = 7",
+            "pragma writable_schema = on",
+            "pragma foreign_keys = on",
+            "pragma quick_check",
+            "pragma quick_check('todo')",
+            "select * from pragma_quick_check",
+            "select * from pragma_table_info('todo')",
+            "select * from dbstat",
+            "vacuum",
+            "create virtual table f using fts5(x)",
+            "drop table words",
+            "alter table words rename to w2",
+            "create temp table t2 (x)",
+            "begin",
+            "commit",
+            "savepoint s",
+            "analyze",
+        ] {
+            let got = run(&mut conn, Where::Change(step_of), sql);
+            assert!(got.is_err(), "{step_of:?} {sql:?}");
+            assert_eq!(state(&file), before, "{step_of:?} {sql:?}");
+        }
+    }
+}
+
+#[test]
+fn a_refusal_in_a_change_file_says_what_it_was() {
+    let (_dir, file) = changed_database();
+    let mut conn = changing(&file);
+    for (sql, words) in [
+        ("alter table words rename to w2", "can't alter `words`"),
+        (
+            "alter table extra add column c unique",
+            "can't be added as `unique`",
+        ),
+        (
+            "alter table extra add column c primary key",
+            "or `primary key`",
+        ),
+        ("drop table words", "virtual tables are not allowed"),
+        ("drop table sqlite_stat1", "can't drop `sqlite_stat1`"),
+        (
+            "delete from sqlite_sequence",
+            "a change file can't delete from `sqlite_sequence`",
+        ),
+        ("pragma user_version = 1", "`PRAGMA`"),
+        ("attach ':memory:' as o", "other database files"),
+        ("insert into log (t) values (:x)", "`:x` is read as a value"),
+    ] {
+        let got = change(&mut conn, &mut List::default(), sql).unwrap_err();
+        let Some(refused) = &got.refused else {
+            panic!("{sql:?}: {got:?}");
+        };
+        assert!(refused.words.contains(words), "{sql:?}: {refused:?}");
+    }
+}
+
+/// The trigger is made as a change file can, and set off by a change of rows.
+#[test]
+fn a_trigger_that_a_change_sets_off_is_refused_the_same() {
+    for body in [
+        "select load_extension('x')",
+        "select fts3_tokenizer('simple')",
+        "select * from pragma_table_list",
+        "select * from pragma_quick_check('log')",
+        "select * from dbstat",
+        "insert into words values ('x')",
+        "delete from words",
+        "delete from sqlite_sequence",
+        "update sqlite_sequence set seq = 0",
+    ] {
+        let (_dir, file) = changed_database();
+        let mut conn = changing(&file);
+        let mut list = List::default();
+        let trigger = format!("create trigger g after insert on log begin {body}; end");
+        if let Err(stopped) = change(&mut conn, &mut list, &trigger) {
+            // SQLite itself keeps some of them out of a trigger.
+            let words = stopped.error.to_string();
+            assert!(words.contains("unsafe use of"), "{body:?}: {words}");
+            continue;
+        }
+        let before = state(&file);
+        let got = change(&mut conn, &mut list, "insert into log (t) values ('z')");
+        assert!(got.is_err(), "{body:?}");
+        assert_eq!(state(&file), before, "{body:?}");
+    }
+    // What a trigger may do for an action, it may do for a change.
+    let (_dir, file) = changed_database();
+    let mut conn = changing(&file);
+    let mut list = List::default();
+    for sql in [
+        "create trigger g after insert on log begin
+           insert into go values (new.n); update todo set done = 1; delete from go; end",
+        "insert into log (t) values ('z')",
+    ] {
+        change(&mut conn, &mut list, sql).unwrap_or_else(|e| panic!("{sql:?}: {e:?}"));
+    }
+}
+
+#[test]
+fn a_table_made_anew_keeps_the_rows_that_point_to_it_with_on_delete_cascade() {
+    let (_dir, file) = database(
+        "create table list (id integer primary key, name text);
+         create table item (list integer references list on delete cascade);
+         insert into list values (1, 'a');
+         insert into item values (1), (1), (1);",
+    );
+    let mut conn = changing(&file);
+    let mut list = List::default();
+    for sql in [
+        "create table list_new (id integer primary key, name text not null)",
+        "insert into list_new select * from list",
+        "drop table list",
+        "alter table list_new rename to list",
+    ] {
+        change(&mut conn, &mut list, sql).unwrap_or_else(|e| panic!("{sql:?}: {e:?}"));
+    }
+    let count = "select count(*) from item join list on list.id = item.list";
+    let kept: i64 = conn.query_row(count, [], |row| row.get(0)).unwrap();
+    assert_eq!(kept, 3);
+}
+
+/// After an `alter` or a `drop` what the list knows of the file is read anew: a name is another,
+/// and SQLite gives the number of a row that went to the next one.
+#[test]
+fn the_list_knows_the_tables_again_after_a_rename_and_after_a_drop() {
+    let (_dir, file) = database("create table log (t)");
+    let mut conn = changing(&file);
+    let mut list = List::default();
+    for sql in [
+        "create table a (x)",
+        "alter table a rename to pragma_z",
+        "insert into log select x from pragma_z",
+        "drop table pragma_z",
+        "create table pragma_w (x)",
+        "insert into log select x from pragma_w",
+    ] {
+        change(&mut conn, &mut list, sql).unwrap_or_else(|e| panic!("{sql:?}: {e:?}"));
     }
 }
