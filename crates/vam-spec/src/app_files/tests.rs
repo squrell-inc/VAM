@@ -808,3 +808,15 @@ fn the_values_of_an_action_become_fields_for_the_input_check() {
         })
     );
 }
+
+#[test]
+fn a_comment_that_is_not_closed_is_a_fault_with_its_line() {
+    for file in [QUERIES, ACTIONS, TABLES, SAMPLE] {
+        let text = todo()[file].clone() + "\n/* no end";
+        let line = u32::try_from(text.lines().count()).unwrap();
+        let got = faults(file, &text);
+        assert_eq!(got[0].file, file);
+        assert_eq!(got[0].line, Some(line), "{file}: {got:?}");
+        assert_eq!(got[0].wrong, "the comment that starts here is not closed");
+    }
+}
