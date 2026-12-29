@@ -43,7 +43,7 @@ fn then(words: &str, more: &str) -> String {
 /// The error `code` for `words`, with what that code tells the person.
 pub fn failed(code: &str, words: String) -> CoreAnswer {
     let message = match code {
-        code::REFUSED => then(&words, "Nothing was changed."),
+        code::REFUSED | code::CHANGE_FAILED => then(&words, "Nothing was changed."),
         code::DAMAGED => then(&words, "Go back to older data."),
         _ => words,
     };
@@ -99,6 +99,59 @@ pub fn saved_without_data(message: String, fault: Option<Fault>) -> CoreAnswer {
     }
 }
 
+/// The answer of a change that failed, after all of them are undone (FA-R68).
+pub fn change_failed(fault: Fault) -> CoreAnswer {
+    CoreAnswer {
+        core: Some(CorePart {
+            faults: vec![fault.clone()],
+            ..CorePart::default()
+        }),
+        ..failed(code::CHANGE_FAILED, fault.to_string())
+    }
+}
+
+/// The answer of saved changes without their data: `ok`, their files and why there is none
+/// (FA-R67).
+pub fn changed_without_data(files: Vec<String>, fault: Option<Fault>) -> CoreAnswer {
+    CoreAnswer {
+        ok: true,
+        core: Some(CorePart {
+            faults: fault.into_iter().collect(),
+            changes: files,
+            ..CorePart::default()
+        }),
+        ..CoreAnswer::default()
+    }
+}
+
+/// `answer` with the change files that passed on the copy of a trial (FA-R70).
+pub fn with_changes(mut answer: CoreAnswer, files: Vec<String>) -> CoreAnswer {
+    if !files.is_empty() {
+        answer.core.get_or_insert_with(CorePart::default).changes = files;
+    }
+    answer
+}
+
+/// The answer for data that says more changes were run than the app has, or less than none
+/// (FA-R66). It is not a mistake at a place in the files, so it has no fault in the list.
+pub fn wrong_number(number: i64, files: usize) -> CoreAnswer {
+    let run = if number == 1 {
+        "change was"
+    } else {
+        "changes were"
+    };
+    let has = if files == 1 {
+        "change file"
+    } else {
+        "change files"
+    };
+    let words = format!(
+        "data/app.db says that {number} {run} run, but the app has {files} {has}. Go back to \
+         older data in the history"
+    );
+    failed(code::APP_FAULTS, words)
+}
+
 pub fn unusable(unusable: &Unusable) -> CoreAnswer {
     match unusable {
         Unusable::NotAFile(name) => failed(
@@ -114,6 +167,7 @@ pub fn needs(needs: Needs) -> CoreAnswer {
     let words = match needs {
         Needs::Tables => "the data has no tables yet: it needs a prepare",
         Needs::Repair => "the data must be repaired first: it needs a prepare",
+        Needs::Changes => "the data is older than the app: it needs a prepare",
     };
     CoreAnswer {
         core: Some(CorePart {

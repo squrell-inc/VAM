@@ -7,7 +7,7 @@ use vam_spec::app_core::CoreAsk;
 
 /// The one fault of a check of the app with these files in place of its own.
 fn fault(files: &[(&str, &str)]) -> String {
-    let got = faults(&answer(&request(files, CoreAsk::Check)));
+    let got = faults(&answer(&request(files, CoreAsk::Check { old: None })));
     assert_eq!(got.len(), 1, "{got:?}");
     got[0].clone()
 }
@@ -155,7 +155,10 @@ fn a_broken_trigger_is_found_when_the_action_has_the_same_name() {
 fn the_words_of_a_fault_are_at_most_500_characters() {
     let long = "x".repeat(900);
     let queries = format!("-- name: q :many\nselect {long}");
-    let got = answer(&request(&[("queries.sql", &queries)], CoreAsk::Check));
+    let got = answer(&request(
+        &[("queries.sql", &queries)],
+        CoreAsk::Check { old: None },
+    ));
     assert_eq!(got.core.unwrap().faults[0].wrong.chars().count(), 500);
 }
 
@@ -166,7 +169,7 @@ fn of_21_faults_the_first_20_are_listed() {
         .collect();
     let got = faults(&answer(&request(
         &[("queries.sql", &queries)],
-        CoreAsk::Check,
+        CoreAsk::Check { old: None },
     )));
     assert_eq!(got.len(), 20);
     assert!(got[0].starts_with("queries.sql, line 2, question q1: no such column: c1."));
@@ -217,7 +220,7 @@ fn an_app_with_thousands_of_faults_is_checked_in_a_short_time() {
             ("actions.sql", &actions),
             ("queries.sql", &queries),
         ],
-        CoreAsk::Check,
+        CoreAsk::Check { old: None },
     )));
     let took = started.elapsed();
     assert_eq!(got.len(), 20);
@@ -248,7 +251,7 @@ fn the_20_faults_that_are_listed_are_the_first_by_file_and_line() {
             ("actions.sql", "-- name: a :free\ndelete from todo;\n"),
             ("sample.sql", &sample),
         ],
-        CoreAsk::Check,
+        CoreAsk::Check { old: None },
     )));
     let files: Vec<&str> = got.iter().map(|f| f.split_once(',').unwrap().0).collect();
     // The one of the action points into tables.sql, so it comes last of all and is not listed.

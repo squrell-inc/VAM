@@ -213,10 +213,7 @@ pub fn add(
     if !sizes.over() {
         answer.state = Some(state);
         if !more.is_empty() {
-            answer.core = Some(CorePart {
-                more,
-                ..CorePart::default()
-            });
+            answer.core.get_or_insert_with(CorePart::default).more = more;
         }
         // The exact size, of all that is printed.
         if json_size(&answer) <= MAX_ANSWER_BYTES {

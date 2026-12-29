@@ -19,9 +19,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use vam_spec::app_core::{
-    CoreAnswer, CoreAsk, CoreRequest, CHECK_LIMIT, LOOK_LIMIT, MAX_REQUEST_BYTES, PRESS_LIMIT,
-};
+use vam_spec::app_core::{CoreAnswer, CoreRequest, MAX_REQUEST_BYTES};
 use vam_spec::v1::{RunAppHandlerRequest, RunAppHandlerResponse};
 
 use crate::app_handler::{
@@ -65,7 +63,7 @@ async fn run_with(
 ) -> Result<RunAppHandlerResponse, AppHandlerError> {
     // 1. Refuse what does not fit, before anything is made or started.
     let mut request = read_request(req)?;
-    let writes = matches!(request.ask, CoreAsk::Prepare { .. } | CoreAsk::Press { .. });
+    let writes = !request.ask.only_looks();
     // A check and a look are marked, a prepare and a press are not (FA-R41).
     if req.only_look == writes {
         return Err(broken("only_look does not fit the kind of the request"));
@@ -81,11 +79,9 @@ async fn run_with(
     }
 
     // 2. The data folder: opened, and its real path for the core. A check has none.
-    let data = match &mut request.ask {
-        CoreAsk::Check => None,
-        CoreAsk::Look { data_folder }
-        | CoreAsk::Prepare { data_folder }
-        | CoreAsk::Press { data_folder, .. } => {
+    let data = match request.ask.data_folder_mut() {
+        None => None,
+        Some(data_folder) => {
             if Path::new(data_folder.as_str()).as_os_str()
                 != Path::new(&req.cwd).join(DATA).as_os_str()
             {
@@ -105,11 +101,7 @@ async fn run_with(
     };
 
     // 3. Its time: what the kind may take, or less if the request says so.
-    let kind = match request.ask {
-        CoreAsk::Check => CHECK_LIMIT,
-        CoreAsk::Look { .. } | CoreAsk::Prepare { .. } => LOOK_LIMIT,
-        CoreAsk::Press { .. } => PRESS_LIMIT,
-    };
+    let kind = request.ask.limit();
     let mut time = kind.min(Duration::from_millis(request.limit_ms));
     if let Some(d) = req
         .timeout

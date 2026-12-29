@@ -153,7 +153,11 @@ fn a_file_that_an_app_does_not_have_is_refused_by_name() {
         ("data/app.db", "VAM makes it", "Leave it out"),
         ("data", "VAM makes it", "Leave it out"),
         ("page.json", "VAM makes it", "Leave it out"),
-        ("changes/001.sql", "not in this part yet", "Remove it."),
+        (
+            "changes/001.sql",
+            "not the name of a change file",
+            "changes/001-",
+        ),
         ("screens/a.blocks", "not in this part yet", "Remove it."),
         ("parts/a.blocks", "not in this part yet", "Remove it."),
         ("logic/a.js", "not in this part yet", "Remove it."),
@@ -979,5 +983,236 @@ fn a_comment_that_is_not_closed_is_a_fault_with_its_line() {
         assert_eq!(got[0].file, file);
         assert_eq!(got[0].line, Some(line), "{file}: {got:?}");
         assert_eq!(got[0].wrong, "the comment that starts here is not closed");
+    }
+}
+
+/// The to-do app with these change files.
+fn changed(changes: &[(&str, &str)]) -> Files {
+    let mut files = todo();
+    for (name, text) in changes {
+        files.insert(name.to_string(), text.to_string());
+    }
+    files
+}
+
+fn said(files: &Files) -> Vec<String> {
+    let faults = read(files).expect_err("accepted");
+    faults.iter().map(ToString::to_string).collect()
+}
+
+const DUE: &str = "alter table todo add due2 text;\n";
+
+#[test]
+fn change_files_are_read_in_the_order_of_their_numbers() {
+    assert!(read(&todo()).unwrap().changes.is_empty());
+    let longest = format!("changes/002-{}.sql", "a".repeat(40));
+    let app = read(&changed(&[
+        (&longest, "delete from todo;\nupdate todo set done = 0;"),
+        ("changes/001-due-date.sql", DUE),
+    ]))
+    .unwrap();
+    let read: Vec<(&str, usize)> = app
+        .changes
+        .iter()
+        .map(|change| (change.file.as_str(), change.statements.len()))
+        .collect();
+    assert_eq!(
+        read,
+        [("changes/001-due-date.sql", 1), (longest.as_str(), 2)]
+    );
+    assert!(is_app_file("changes/999-0.sql") && is_app_file("sample.sql"));
+}
+
+#[test]
+fn a_change_file_has_a_number_and_a_short_name() {
+    let long = format!("changes/002-{}.sql", "a".repeat(41));
+    for name in [
+        "changes/1-x.sql",
+        "changes/0002-x.sql",
+        "changes/000-x.sql",
+        "changes/002.sql",
+        "changes/002-.sql",
+        "changes/002-X.sql",
+        "changes/002-a_b.sql",
+        "changes/002-a.SQL",
+        "changes/002-a.txt",
+        "changes/old/002-a.sql",
+        "changes",
+        long.as_str(),
+    ] {
+        assert!(!is_app_file(name), "{name}");
+        assert_eq!(
+            said(&changed(&[("changes/001-a.sql", DUE), (name, DUE)])),
+            [format!(
+                "{name}: not the name of a change file. Name it like changes/002-due-date.sql: \
+                 three digits, then 1 to 40 of a-z, 0-9 and -."
+            )]
+        );
+    }
+}
+
+#[test]
+fn change_numbers_have_no_gap_and_each_comes_once() {
+    assert_eq!(
+        said(&changed(&[
+            ("changes/001-a.sql", DUE),
+            ("changes/003-c.sql", DUE),
+            ("changes/004-d.sql", DUE),
+        ])),
+        [
+            "changes/003-c.sql: there is no file with the number 002 before it. \
+          Rename it to changes/002-c.sql."
+        ]
+    );
+    assert_eq!(
+        said(&changed(&[("changes/002-b.sql", DUE)])),
+        [
+            "changes/002-b.sql: there is no file with the number 001 before it. \
+          Rename it to changes/001-b.sql."
+        ]
+    );
+    assert_eq!(
+        said(&changed(&[
+            ("changes/001-a.sql", DUE),
+            ("changes/001-b.sql", DUE),
+        ])),
+        ["changes/001-b.sql: the number 001 is used twice. Rename it to changes/002-b.sql."]
+    );
+}
+
+#[test]
+fn up_to_999_change_files_are_read() {
+    let mut files = todo();
+    for n in 1..=999 {
+        files.insert(format!("changes/{n:03}-a.sql"), "delete from todo;".into());
+    }
+    assert_eq!(read(&files).unwrap().changes.len(), 999);
+}
+
+#[test]
+fn change_files_count_in_the_256_kb() {
+    let rest: usize = todo().values().map(String::len).sum();
+    let head = "delete from todo; --";
+    let most = format!("{head}{}", "x".repeat(MAX_APP_BYTES - rest - head.len()));
+    let file = "changes/001-a.sql";
+    assert!(read(&changed(&[(file, &most)])).is_ok());
+    let over = said(&changed(&[(file, &format!("{most}x"))]));
+    assert_eq!(over.len(), 1, "{over:?}");
+    assert!(
+        over[0].starts_with("changes/001-a.sql: the files are 262145 bytes"),
+        "{over:?}"
+    );
+}
+
+#[test]
+fn a_change_file_allows_its_first_words() {
+    let file = "changes/001-a.sql";
+    let read_one = |sql: &str| read(&changed(&[(file, sql)]));
+    for sql in [
+        "create table t (x)",
+        "create index i on todo (due)",
+        "create unique index i on todo (due)",
+        "create view v as select 1",
+        "create trigger g after insert on todo begin delete from todo; end",
+        "alter table todo add x",
+        "drop table todo",
+        "drop index i",
+        "drop view if exists v",
+        "drop trigger g",
+        "insert into todo default values",
+        "replace into todo default values",
+        "update todo set done = 1",
+        "delete from todo",
+        "with a as (select 1) delete from todo",
+    ] {
+        for text in [
+            sql.to_string(),
+            sql.to_uppercase(),
+            format!("/* select */ -- pragma\n{sql}"),
+        ] {
+            assert!(read_one(&text).is_ok(), "{text:?}");
+        }
+    }
+    for sql in [
+        "select 1",
+        "values (1)",
+        "pragma foreign_keys = off",
+        "begin",
+        "commit",
+        "rollback",
+        "savepoint s",
+        "attach 'x' as x",
+        "detach x",
+        "vacuum",
+        "reindex",
+        "analyze",
+        "explain delete from todo",
+        "create table t as select 1",
+        "create temp table t (x)",
+        "create virtual table t using fts5 (x)",
+        "alter view v",
+        "alter",
+        "drop",
+        "drop database x",
+        "drop \"table\" todo",
+        "\"delete\" from todo",
+    ] {
+        for text in [sql.to_string(), format!("-- drop table\n{sql}")] {
+            let text = format!("delete from todo;\n{text}");
+            let faults = read_one(&text).expect_err(&text);
+            assert_eq!(faults.len(), 1, "{text:?}: {faults:?}");
+            assert_eq!(faults[0].file, file);
+            assert!(faults[0].line >= Some(2), "{faults:?}");
+        }
+    }
+}
+
+#[test]
+fn a_change_file_takes_no_value_and_needs_a_statement() {
+    let file = "changes/001-a.sql";
+    assert_eq!(
+        said(&changed(&[(
+            file,
+            "delete from todo\nwhere title = :title;"
+        )])),
+        [
+            "changes/001-a.sql, line 2: `:title` is a value, and only an action takes values. \
+          Write the text or number itself."
+        ]
+    );
+    for text in ["", "-- only a note\n/* and one more */\n;"] {
+        assert_eq!(
+            said(&changed(&[(file, text)])),
+            ["changes/001-a.sql, line 1: there is no statement. Write the SQL of the change."]
+        );
+    }
+    let open = said(&changed(&[(file, "delete from todo;\n'x")]));
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert!(
+        open[0].starts_with("changes/001-a.sql, line 2:"),
+        "{open:?}"
+    );
+}
+
+#[test]
+fn published_tables_are_cut_and_compared_without_comments() {
+    let old = "create table t (a text); -- old\ncreate temp table u (x)";
+    let cut: Vec<String> = cut_tables(old).into_iter().map(|sql| sql.text).collect();
+    assert_eq!(cut.len(), 2, "not judged again: {cut:?}");
+    for same in [
+        "create table t (a text);create temp table u (x);",
+        "/* new */ create  table t\n(a text);\n\ncreate temp table u (x) -- end",
+    ] {
+        assert!(same_statements(old, same), "{same}");
+    }
+    for other in [
+        "create table t (a text)",
+        "create table t (a integer); create temp table u (x)",
+        "create table t (A text); create temp table u (x)",
+        "create temp table u (x); create table t (a text)",
+        "create table t ('a' text); create temp table u (x)",
+        "create table t (a text) '",
+    ] {
+        assert!(!same_statements(old, other), "{other}");
     }
 }

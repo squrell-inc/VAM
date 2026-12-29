@@ -29,6 +29,8 @@ const TABLES: &str = "tables.sql";
 const SAMPLE: &str = "sample.sql";
 /// The files that an app may have; all but the last are needed.
 pub const NAMES: [&str; 5] = [SCREEN, QUERIES, ACTIONS, TABLES, SAMPLE];
+/// The folder of the change files (FA-R60).
+const CHANGES: &str = "changes";
 /// What a fault says of a needed file that is not there.
 pub const MISSING: &str = "the file is missing";
 
@@ -40,6 +42,16 @@ pub struct App {
     pub tables: Vec<Sql>,
     pub sample: Vec<Sql>,
     pub notes: TableNotes,
+    /// The change files, by number.
+    pub changes: Vec<Change>,
+}
+
+/// One change file: what turns the tables of the version before into newer ones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    /// Its name inside the app folder, such as `changes/001-due-date.sql`.
+    pub file: String,
+    pub statements: Vec<Sql>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +159,12 @@ pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
     if let Some(source) = files.get(SAMPLE) {
         app.sample = statements(SAMPLE, source, Of::Sample, &mut faults);
     }
+    // The names come in order, and so do the numbers of three digits.
+    for (name, source) in files {
+        if change_name(name).is_some() {
+            app.changes.push(change(name, source, &mut faults));
+        }
+    }
     if faults.found() == 0 {
         Ok(app)
     } else {
@@ -154,13 +172,29 @@ pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
     }
 }
 
+/// The number and the name of a change file, `changes/001-due-date.sql`; `None` for any other.
+fn change_name(name: &str) -> Option<(u32, &str)> {
+    let file = name.strip_prefix(CHANGES)?.strip_prefix('/')?;
+    let (number, slug) = file.strip_suffix(".sql")?.split_once('-')?;
+    let three = number.len() == 3 && number.bytes().all(|b| b.is_ascii_digit());
+    let good = (1..=40).contains(&slug.len())
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let number: u32 = number.parse().ok().filter(|_| three && good)?;
+    (number > 0).then_some((number, slug))
+}
+
+/// Whether an app may have a file of this name: one of [`NAMES`], or a change file.
+pub fn is_app_file(name: &str) -> bool {
+    NAMES.contains(&name) || change_name(name).is_some()
+}
+
 /// The faults of files that are too large together, and those of their names. It goes by the
 /// names and sizes alone, so that a caller can refuse before it reads a file. `None` when they
 /// fit.
 pub fn too_large(listed: &[(&str, u64)]) -> Option<Vec<Fault>> {
-    let held = NAMES
-        .iter()
-        .filter_map(|name| listed.iter().find(|(held, _)| held == name));
+    let held = listed.iter().filter(|(name, _)| is_app_file(name));
     let bytes: u64 = held.clone().map(|(_, bytes)| *bytes).sum();
     if bytes <= MAX_APP_BYTES as u64 {
         return None;
@@ -179,15 +213,61 @@ pub fn too_large(listed: &[(&str, u64)]) -> Option<Vec<Fault>> {
     Some(faults.listed())
 }
 
-/// Refuses every file that is none of an app's (FA-R2).
+/// The smallest number that no change file has.
+fn next_free(used: &HashSet<u32>) -> u32 {
+    let mut free = 1;
+    while used.contains(&free) {
+        free += 1;
+    }
+    free
+}
+
+/// Refuses every file that is none of an app's (FA-R2), and change files whose numbers have a gap
+/// or come twice (FA-R60).
 fn check_names<'a>(names: impl Iterator<Item = &'a str>, faults: &mut Faults) {
-    for name in names.filter(|name| !NAMES.contains(name)) {
+    let mut names: Vec<&str> = names.collect();
+    names.sort_unstable();
+    let numbers: HashSet<u32> = names
+        .iter()
+        .filter_map(|name| change_name(name))
+        .map(|(number, _)| number)
+        .collect();
+    let free = next_free(&numbers);
+
+    let mut last = 0;
+    let mut gap = false;
+    for name in &names {
+        let Some((number, slug)) = change_name(name) else {
+            continue;
+        };
+        let wrong = if number == last {
+            format!("the number {number:03} is used twice")
+        } else if number > free && !gap {
+            // One fault says it; the files after it move along.
+            gap = true;
+            format!("there is no file with the number {free:03} before it")
+        } else {
+            last = number;
+            continue;
+        };
+        last = number;
+        let fix = format!("Rename it to {CHANGES}/{free:03}-{slug}.sql.");
+        faults.push(Bad::new(wrong, fix).at(name, None, None));
+    }
+
+    for name in names.into_iter().filter(|name| !is_app_file(name)) {
         let first = name.split('/').next().unwrap_or(name);
         let bad = if first == "data" || name == "page.json" {
             Bad::new("VAM makes it", "Leave it out of the app's files.")
-        } else if ["changes", "screens", "parts", "logic", "design"].contains(&first)
-            || name == "look.json"
-        {
+        } else if first == CHANGES {
+            Bad::new(
+                "not the name of a change file",
+                format!(
+                    "Name it like {CHANGES}/{free:03}-due-date.sql: three digits, then 1 to 40 of \
+                     a-z, 0-9 and -."
+                ),
+            )
+        } else if ["screens", "parts", "logic", "design"].contains(&first) || name == "look.json" {
             Bad::new("not in this part yet", "Remove it.")
         } else {
             Bad::new(
@@ -206,6 +286,54 @@ fn check_names<'a>(names: impl Iterator<Item = &'a str>, faults: &mut Faults) {
     }
 }
 
+/// The statements of the published `tables.sql`, cut and not judged again.
+pub fn cut_tables(text: &str) -> Vec<Sql> {
+    let parts = sql::cut(text, false).unwrap_or_default();
+    parts.into_iter().flat_map(|part| part.statements).collect()
+}
+
+/// Whether two SQL files say the same: comments and spaces don't count. A text that can't be cut
+/// is the same only as itself.
+pub fn same_statements(a: &str, b: &str) -> bool {
+    match (words(a), words(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// The statements of a file, each as its words without comments and spaces.
+fn words(source: &str) -> Option<Vec<Vec<(sql::Kind, String)>>> {
+    use sql::Kind;
+    let parts = sql::cut(source, false).ok()?;
+    parts
+        .iter()
+        .flat_map(|part| &part.statements)
+        .map(|sql| {
+            let words = sql::tokens(&sql.text).ok()?;
+            let comment = |kind| matches!(kind, Kind::LineComment | Kind::BlockComment);
+            let code = words.into_iter().filter(|word| !comment(word.kind));
+            Some(
+                code.map(|word| (word.kind, word.text.to_string()))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// One change file, checked; it needs a statement (FA-R61).
+fn change(file: &str, source: &str, faults: &mut Faults) -> Change {
+    let before = faults.found();
+    let statements = statements(file, source, Of::Change, faults);
+    if statements.is_empty() && faults.found() == before {
+        let bad = Bad::new("there is no statement", "Write the SQL of the change.");
+        faults.push(bad.at(file, Some(1), None));
+    }
+    Change {
+        file: file.to_string(),
+        statements,
+    }
+}
+
 /// Cuts a file; a text that is not closed is its one fault.
 fn cut(file: &str, source: &str, headers: bool, faults: &mut Faults) -> Option<Vec<sql::Part>> {
     match sql::cut(source, headers) {
@@ -218,7 +346,7 @@ fn cut(file: &str, source: &str, headers: bool, faults: &mut Faults) -> Option<V
     }
 }
 
-/// The statements of `tables.sql` or `sample.sql`, checked. They take no values.
+/// The statements of a file without headers, checked. They take no values.
 fn statements(file: &str, source: &str, of: Of, faults: &mut Faults) -> Vec<Sql> {
     let parts = cut(file, source, false, faults).unwrap_or_default();
     let statements: Vec<Sql> = parts.into_iter().flat_map(|part| part.statements).collect();

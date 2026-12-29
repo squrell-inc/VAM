@@ -12,8 +12,8 @@ use std::process::Command;
 use std::sync::Once;
 
 use common::{
-    answer, db, error, files, folder, look, names, prepare, prepare_ask, press_ask, request, rows,
-    state, TABLES,
+    answer, data, db, error, files, folder, look, names, prepare, prepare_ask, press_ask, request,
+    rows, state, TABLES,
 };
 use rusqlite::auto_extension::{init_auto_extension, register_auto_extension};
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
@@ -154,6 +154,7 @@ fn look_after(folder: &Path, own: &[(&str, &str)]) -> Looked {
     match common::needs(&got) {
         Needs::Tables => Looked::Tables,
         Needs::Repair => Looked::Repair,
+        Needs::Changes => panic!("the app has no change files"),
     }
 }
 
@@ -326,4 +327,60 @@ fn a_full_disk_refuses_the_tables_and_an_action_and_keeps_nothing() {
     );
     assert_eq!(counted(&small), json!([[0, null]]));
     assert_eq!(names(&small), ["app.db"]);
+}
+
+const DUE: (&str, &str) = (
+    "changes/001-due.sql",
+    "alter table todo add column due text;",
+);
+
+#[test]
+fn a_full_disk_fails_a_change_and_keeps_nothing_of_it() {
+    let (_dir, folder) = folder();
+    db(
+        &folder,
+        &format!("{TABLES}insert into todo (title) values ('a')"),
+    );
+    let before = data(&folder);
+    let grow = (
+        "changes/002-grow.sql",
+        "with recursive n(i) as (select 1 union all select i + 1 from n where i < 300)
+         insert into todo (title) select printf('%01000d', i) from n;",
+    );
+    hooked(Hook {
+        pragmas: "PRAGMA max_page_count = 20".to_string(),
+        ..Hook::default()
+    });
+    let got = prepare(&folder, &[DUE, grow]);
+    unhooked();
+    assert_eq!(
+        error(&got),
+        (
+            "change_failed",
+            "changes/002-grow.sql, line 1: database or disk is full. Change this statement. \
+             Nothing was changed."
+        )
+    );
+    assert_eq!(data(&folder), before);
+    assert_eq!(names(&folder), ["app.db"]);
+}
+
+#[test]
+fn of_two_prepares_the_second_finds_the_changes_that_the_first_ran_meanwhile() {
+    let (_dir, folder) = folder();
+    db(&folder, TABLES);
+    // Between its first look at the number and the lock, another prepare runs the change. Running
+    // it again would fail.
+    hooked(Hook {
+        first: Some((
+            folder.join("app.db"),
+            format!("{}; pragma user_version = 1", DUE.1.trim_end_matches(';')),
+        )),
+        ..Hook::default()
+    });
+    let got = prepare(&folder, &[DUE]);
+    unhooked();
+    assert_eq!(state(&got), json!({"todos": []}));
+    assert_eq!(got.core, None);
+    assert_eq!(rows(&folder, "pragma user_version"), [[json!(1)]]);
 }

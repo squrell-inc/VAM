@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 use serde_json::{Map, Value};
-use vam_spec::app_core::{code, CoreAnswer, CoreResult};
+use vam_spec::app_core::{code, CoreAnswer, CoreResult, Needs};
 use vam_spec::app_files::sql::Sql;
 use vam_spec::app_files::{Action, App};
 use vam_spec::app_output::clip_chars;
@@ -13,7 +13,7 @@ use vam_spec::near::nearest;
 
 use crate::rule::{self, List, Where};
 use crate::values::{self, Filled, MAX_NAME_CHARS};
-use crate::{answers, open, prepare, rows, Run};
+use crate::{answers, changes, open, prepare, rows, Run, Saved};
 
 pub fn press(
     app: &App,
@@ -34,6 +34,12 @@ pub fn press(
         Ok(conn) => conn,
         Err(answer) => return *answer,
     };
+    // An action never runs on tables that are older than the app (FA-R66).
+    match changes::missing(&conn, app) {
+        Err(answer) => return *answer,
+        Ok([]) => {}
+        Ok(_) => return answers::needs(Needs::Changes),
+    }
     if let Err(stopped) = save(&mut conn, action, &filled, run) {
         return answers::stopped(stopped);
     }
@@ -109,7 +115,8 @@ fn after(conn: &mut Connection, app: &App, message: String, run: &Run) -> CoreAn
     // Without the lock against changes no question runs.
     if let Err(e) = open::to_read(conn) {
         let (_, words) = open::stopped(&e);
-        return run.saved(&message, None, &words, "Open the app again.");
+        let saved = Saved::Press(message);
+        return run.saved(&saved, None, &words, "Open the app again.");
     }
     let saved = CoreAnswer {
         ok: true,

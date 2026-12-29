@@ -10,7 +10,7 @@ use vam_spec::app_core::{CoreAnswer, Needs};
 use vam_spec::app_files::App;
 
 use crate::open::{self, Found};
-use crate::{answers, Run};
+use crate::{answers, changes, Run};
 
 /// The file as it is opened for a look, and whether it has tables.
 fn open_to_look(file: &Path, clock: &Arc<Clock>) -> rusqlite::Result<(Connection, bool)> {
@@ -30,7 +30,11 @@ pub fn look(app: &App, data_folder: &Path, run: &Arc<Run>) -> CoreAnswer {
         Ok(Found::Database) => {}
     }
     match open_to_look(&data_folder.join(open::DATABASE), &run.clock) {
-        Ok((mut conn, true)) => answers::seen(&mut conn, app, run),
+        Ok((mut conn, true)) => match changes::missing(&conn, app) {
+            Err(answer) => *answer,
+            Ok([]) => answers::seen(&mut conn, app, run),
+            Ok(_) => answers::needs(Needs::Changes),
+        },
         Ok((_, false)) => answers::needs(Needs::Tables),
         Err(e) if open::cut_off(&e) => answers::needs(Needs::Repair),
         Err(e) => answers::sqlite(&e),
