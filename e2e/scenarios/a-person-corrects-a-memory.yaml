@@ -1,7 +1,7 @@
 id: a-person-corrects-a-memory
 title: A person corrects a memory, once, and the old words are gone
 description: >
-  A saved fact gets a new text on the list, sent twice with one key. Both answers have the same new id, no file of the memory service holds the old word, and the agent finds the new text.
+  A saved fact gets a new text on the list, sent twice with one key. Both answers have the same new id, no file of the memory service holds the old word, and the agent finds the new text. A text with web addresses is kept as text and found by one of them.
 tags: [chat]
 needs: process
 given:
@@ -25,6 +25,9 @@ then:
   - expect: { run: succeeded }
   - expect: { thread: { role: tool, contains: "Plovermarkerbay" } }
   - expect: { thread: { role: tool, contains: "Heronmarkerfen", absent: true } }
+  - identity-request: { as: member, credential: key, method: patch, path: "/v1/me/memories/{{new}}", status: 200, idempotencyKey: address, body: { text: "Reports go to http://10.0.0.7/plover and https://reports.example.com/weekly" }, fields: { id: { matches: "^f_" }, text: "Reports go to http://10.0.0.7/plover and https://reports.example.com/weekly" }, remember: { field: id, as: linked } }
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories?q=http%3A%2F%2F10.0.0.7%2Fplover", status: 200, fields: { memories.0.id: "{{linked}}", memories.0.text: "Reports go to http://10.0.0.7/plover and https://reports.example.com/weekly" } }
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories?q=http%3A%2F%2F10.0.0.8%2Fplover", status: 200, fields: { available: true, memories: [] } }
 guards:
   - vam:brokers/vam-memory/src/broker.rs
   - vam:brokers/vam-memory/src/store.rs
@@ -33,6 +36,7 @@ guards:
   - vam:brokers/vam-memory/src/remember.rs
   - vam:brokers/vam-memory/src/list.rs
   - vam:crates/vam-orchestrator/src/api/memories.rs
+  - vam:crates/vam-orchestrator/src/hsp_registry.rs
   - vam:brokers/vam-memory/src/change.rs
 mock:
   - when: { step: save, stepStart: true }
@@ -44,4 +48,4 @@ mock:
   - when: { step: look }
     reply: { text: Looked. }
 status: active
-# Proves: ME-R508, ME-R509, ME-R517
+# Proves: ME-R506, ME-R508, ME-R509, ME-R517, ME-R519
