@@ -183,19 +183,25 @@ pub fn load_suggested(store: &SqliteWorkflowStore, run_id: &str) -> Option<Strin
 
 // ---- fencing ---------------------------------------------------------------------------------
 
-/// The fenced form of one block. The nonce is the first 16 bytes of
-/// `SHA-256(broker_id || 0x00 || content)`, so the same brief gives the same bytes (the prompt
-/// prefix stays cacheable until a pin changes) and `("ab","c")` and `("a","bc")` stay apart.
+/// The fenced form of one block. The same brief gives the same bytes (the prompt prefix stays
+/// cacheable until a pin changes).
 pub fn fence_block(broker_id: &str, content: &str) -> String {
+    fence_from(broker_id, &format!("vam:hook:{broker_id}"), content)
+}
+
+/// `content` fenced as text from `source`. The nonce is the first 16 bytes of
+/// `SHA-256(id_key || 0x00 || content)`, so the same content gives the same bytes and `("ab","c")`
+/// and `("a","bc")` stay apart.
+pub(crate) fn fence_from(id_key: &str, source: &str, content: &str) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(broker_id.as_bytes());
+    hasher.update(id_key.as_bytes());
     hasher.update([0u8]);
     hasher.update(content.as_bytes());
     let digest = hasher.finalize();
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     fence(
-        &format!("vam:hook:{broker_id}"),
+        source,
         VendorTextKind::ToolResult,
         &FenceNonce::from_bytes(bytes),
         content,
