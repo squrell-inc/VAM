@@ -27,6 +27,7 @@ then:
   - expect: { thread: { role: tool, contains: "Heronmarkerfen", absent: true } }
   - identity-request: { as: member, credential: key, method: patch, path: "/v1/me/memories/{{new}}", status: 200, idempotencyKey: address, body: { text: "Reports go to http://10.0.0.7/plover and https://reports.example.com/weekly" }, fields: { id: { matches: "^f_" }, text: "Reports go to http://10.0.0.7/plover and https://reports.example.com/weekly" }, remember: { field: id, as: linked } }
   - identity-request: { as: member, credential: key, path: "/v1/me/memories?q=http%3A%2F%2F10.0.0.7%2Fplover", status: 200, fields: { memories.0.id: "{{linked}}", memories.0.text: "Reports go to http://10.0.0.7/plover and https://reports.example.com/weekly" } }
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories?q=http%3A%2F%2F10.0.0.8%2Fplover", status: 200, fields: { available: true, memories: [] } }
 guards:
   - vam:brokers/vam-memory/src/broker.rs
   - vam:brokers/vam-memory/src/store.rs

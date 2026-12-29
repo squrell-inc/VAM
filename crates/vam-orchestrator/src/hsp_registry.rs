@@ -313,7 +313,7 @@ impl<'a> HspRegistry<'a> {
             .await?;
         } else if is_web {
             crate::web_admission::check_query_args(request.args.as_ref(), None)?;
-        } else if !args_are_text(broker_id, &request.tool_name) {
+        } else if !args_are_text(manifest, broker_id, &request.tool_name) {
             assert_invoke_egress_for_tool(manifest, &request.tool_name, request.args.as_ref())?;
         }
         Ok(())
@@ -420,11 +420,13 @@ fn assert_unbound_secrets(manifest: &CapabilityManifest) -> Result<(), Orchestra
 
 /// The two calls whose arguments are a person's own words about their memories (ME-R519). The
 /// memory service keeps and searches them and fetches nothing, so an address in them is text, not
-/// a destination. Only the egress scan is left out; every other check of a call holds. Matched on
-/// the id that vamd dials and the tool's exact name, never on anything a manifest or a request
-/// says about itself.
-fn args_are_text(broker_id: &str, tool_name: &str) -> bool {
-    broker_id == MEMORY_BROKER && matches!(tool_name, "list" | "change")
+/// a destination. Only the egress scan is left out; every other check of a call holds. It takes the
+/// id that vamd dials, the tool's exact name, and the approved manifest naming that tool in
+/// `vam.host_only`, so that no model can make the call. Nothing a request says counts.
+fn args_are_text(manifest: &CapabilityManifest, broker_id: &str, tool_name: &str) -> bool {
+    broker_id == MEMORY_BROKER
+        && matches!(tool_name, "list" | "change")
+        && host_only_exports(manifest).contains(tool_name)
 }
 
 /// Egress scan for one tool call. The top-level `run` object of a call to a tool in the
@@ -1217,7 +1219,8 @@ mod tests {
         "http://169.254.169.254/latest/meta-data",
     ];
 
-    /// A node with one approved broker that exports every call of the memory service.
+    /// A node with one approved broker that exports every call of the memory service, all named
+    /// in `vam.host_only`.
     fn node_with(broker_id: &str, egress_domains: &[&str]) -> SqliteWorkflowStore {
         let store = SqliteWorkflowStore::in_memory().unwrap();
         let mut manifest = approved_manifest();
@@ -1233,6 +1236,10 @@ mod tests {
             ..Default::default()
         })
         .collect();
+        let names: Vec<_> = manifest.tools.iter().map(|t| t.tool_name.clone()).collect();
+        manifest
+            .labels
+            .insert(HOST_ONLY_LABEL.to_string(), names.join(","));
         store.upsert_hsp_broker_approval(&manifest).unwrap();
         store
     }
@@ -1272,6 +1279,41 @@ mod tests {
                     assert_eq!(got, Ok(()), "{tool} {text}");
                 }
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_address_is_scanned_unless_the_manifest_keeps_the_call_from_models() {
+        let text = ADDRESSED[0];
+        for tool in ["list", "change"] {
+            let store = node_with("vam.memory", &[]);
+            let mut manifest = store
+                .get_hsp_broker_approval("vam.memory")
+                .unwrap()
+                .unwrap()
+                .manifest;
+            let other = if tool == "list" { "change" } else { "list" };
+            for label in [None, Some(other)] {
+                manifest.labels.clear();
+                if let Some(names) = label {
+                    manifest
+                        .labels
+                        .insert(HOST_ONLY_LABEL.to_string(), names.to_string());
+                }
+                store.upsert_hsp_broker_approval(&manifest).unwrap();
+                let got = preflight_text(&store, "vam.memory", tool, text).await;
+                assert!(
+                    got.as_ref()
+                        .is_err_and(|e| e.contains("egress not allowlisted")),
+                    "{tool} {label:?}: {got:?}"
+                );
+            }
+            manifest
+                .labels
+                .insert(HOST_ONLY_LABEL.to_string(), tool.to_string());
+            store.upsert_hsp_broker_approval(&manifest).unwrap();
+            let got = preflight_text(&store, "vam.memory", tool, text).await;
+            assert_eq!(got, Ok(()), "{tool}");
         }
     }
 

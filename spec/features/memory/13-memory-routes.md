@@ -112,7 +112,7 @@ mark aren't counted; other accented letters are matched as typed. It reads the w
 never a model, so `q` goes to no provider. It searches the text only, not the agent's name or the category. The order stays
 newest first. A `q` without a letter or digit finds nothing.
 Contract: openapi `GET /v1/me/memories` (`q`)
-Proves: a-person-sees-what-every-agent-keeps; Unit: vam-memory::list::{every_word_must_be_there, the_start_of_a_word_is_enough, search_signs_are_only_text}
+Proves: a-person-sees-what-every-agent-keeps, a-person-corrects-a-memory; Unit: vam-memory::list::{every_word_must_be_there, the_start_of_a_word_is_enough, search_signs_are_only_text}
 Status: met
 
 **ME-R507** WHEN the list is read THE SYSTEM SHALL write nothing: no `last_used`, no event, no removal. So looking at a fact
@@ -239,8 +239,8 @@ so the stamp holds the `agentUrn` of the request, or without one the fixed value
 a request. The service reads it as "all agents of this person" for `list` and "the agent stored on the fact" for an id, and
 refuses it for `{all: "agent"}`. The person never comes from the arguments. (Amends MB-R1, ME-R115, ME-R300, ME-R403.)
 The arguments of `list` and `change` of `vam.memory` are text, not destinations: vamd doesn't scan them for web addresses.
-It knows the two calls by that id and the tool's name, and every other check of a call holds for them.
-Proves: nobody-else-reaches-a-persons-memories, a-person-corrects-a-memory; Unit: vam-memory::manifest::{equals_the_e2e_piece_manifest, list_and_change_are_host_only}, vam-memory::erase::{a_space_call_reaches_no_person, a_persons_call_reaches_no_space}, vam-memory::list::{the_person_comes_from_the_stamp, no_person_or_an_app_is_refused}, vam-orchestrator::api::memories::{the_stamp_holds_the_person_and_one_agent, an_address_in_a_text_or_a_search_is_only_text}, vam-orchestrator::hsp_registry::{an_address_in_list_and_change_of_memory_is_text, every_other_call_still_has_its_addresses_scanned, list_and_change_of_memory_keep_every_other_check}
+It knows the two calls by that id, the tool's name and the approved manifest naming the tool in `vam.host_only`, and every other check of a call holds for them.
+Proves: nobody-else-reaches-a-persons-memories, a-person-corrects-a-memory; Unit: vam-memory::manifest::{equals_the_e2e_piece_manifest, list_and_change_are_host_only}, vam-memory::erase::{a_space_call_reaches_no_person, a_persons_call_reaches_no_space}, vam-memory::list::{the_person_comes_from_the_stamp, no_person_or_an_app_is_refused}, vam-orchestrator::api::memories::{the_stamp_holds_the_person_and_one_agent, an_address_in_a_text_or_a_search_is_only_text}, vam-orchestrator::hsp_registry::{an_address_in_list_and_change_of_memory_is_text, an_address_is_scanned_unless_the_manifest_keeps_the_call_from_models, every_other_call_still_has_its_addresses_scanned, list_and_change_of_memory_keep_every_other_check}
 Status: met
 
 **ME-R520** WHEN a route changed, replaced or deleted facts, or may have (ME-R518), THE SYSTEM SHALL do for that person what
