@@ -3391,7 +3391,7 @@ pub(crate) mod tests {
         fn change(new_text: bool, new_scope: bool) -> RouteCall<'static> {
             RouteCall::Change {
                 id: ID,
-                new_text,
+                new_text: new_text.then_some("Something new"),
                 new_scope,
             }
         }

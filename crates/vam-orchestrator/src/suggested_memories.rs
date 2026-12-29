@@ -767,15 +767,7 @@ impl Removal<'_> {
         }
         if let Some(names) = &self.names {
             if crate::memory_tool::says_shared(answer) {
-                let texts = share_digests(names);
-                let mut notes = self.store.memory_notes.lock();
-                // A failed rewrite can have left a line of the text in a row. Rows first: the
-                // text is released only when no stored line can show again.
-                if rewrite_rows(self.store, &notes, &self.person, None).is_ok() {
-                    notes.shared(&self.person, &texts);
-                } else {
-                    tracing::warn!("a shared text stays out of notes: the database failed");
-                }
+                release(self.store, &self.person, &share_digests(names));
             }
         }
     }
@@ -818,6 +810,17 @@ impl Removal<'_> {
     }
 }
 
+/// A share of `texts` was answered: they may show again, once no stored line can.
+fn release(store: &SqliteWorkflowStore, person: &str, texts: &[String]) {
+    let mut notes = store.memory_notes.lock();
+    // A failed rewrite can have left a line of a text in a row. Rows first.
+    if rewrite_rows(store, &notes, person, None).is_ok() {
+        notes.shared(person, texts);
+    } else {
+        tracing::warn!("a shared text stays out of notes: the database failed");
+    }
+}
+
 /// Takes away the record of a removal that did not happen.
 fn forget_record(store: &SqliteWorkflowStore, record: Option<i64>) {
     let Some(record) = record else {
@@ -844,11 +847,11 @@ impl Drop for Removal<'_> {
 // Wave 5 of ME5 calls this; it takes the `allow` away.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum RouteCall<'a> {
-    /// `change` of the memory `id`. `new_text` and `new_scope` say what the body gives: with
-    /// neither it changes the pin alone, and nothing follows from it.
+    /// `change` of the memory `id`. `new_text` is the body's `text` and `new_scope` says that it
+    /// gives a `scope`: with neither it changes the pin alone, and nothing follows from it.
     Change {
         id: &'a str,
-        new_text: bool,
+        new_text: Option<&'a str>,
         new_scope: bool,
     },
     /// `erase` of one memory.
@@ -865,6 +868,9 @@ enum Going {
     Fact {
         id: String,
         deleted: bool,
+        /// The digest of a change's new text. A change with no answer can have taken along
+        /// another copy of those words, whose id is not known.
+        texts: Vec<String>,
     },
     List,
 }
@@ -900,7 +906,7 @@ pub(crate) fn route_removal_starts<'a>(
 ) -> RouteRemoval<'a> {
     let going = match call {
         RouteCall::Change {
-            new_text: false,
+            new_text: None,
             new_scope: false,
             ..
         } => Going::Nothing,
@@ -910,20 +916,26 @@ pub(crate) fn route_removal_starts<'a>(
         {
             Going::Nothing
         }
-        RouteCall::Change { id, .. } => Going::Fact {
+        RouteCall::Change { id, new_text, .. } => Going::Fact {
             id: id.to_string(),
             deleted: false,
+            // As the service saves it and a line holds it.
+            texts: new_text
+                .map(|text| digest(&one_line(text.trim())))
+                .into_iter()
+                .collect(),
         },
         RouteCall::Delete { id } => Going::Fact {
             id: id.to_string(),
             deleted: true,
+            texts: Vec::new(),
         },
         RouteCall::DeleteList => Going::List,
     };
     let record = match &going {
         Going::Nothing => None,
-        Going::Fact { id, .. } => {
-            write_removal(store, person, std::slice::from_ref(id), &[], false)
+        Going::Fact { id, texts, .. } => {
+            write_removal(store, person, std::slice::from_ref(id), texts, false)
         }
         Going::List => write_removal(store, person, &[], &[], true),
     };
@@ -948,7 +960,7 @@ impl RouteRemoval<'_> {
         match &self.going {
             Going::Nothing => {}
             Going::List => self.list_gone(false),
-            Going::Fact { id, deleted } => {
+            Going::Fact { id, deleted, texts } => {
                 if words.is_none() && !deleted {
                     return;
                 }
@@ -962,7 +974,10 @@ impl RouteRemoval<'_> {
                 if ids.is_empty() {
                     forget_record(self.store, self.record);
                 } else {
-                    self.facts_gone(&ids);
+                    self.facts_gone(&ids, &[]);
+                }
+                if words.is_some_and(crate::memory_tool::says_shared) {
+                    release(self.store, &self.person, texts);
                 }
             }
         }
@@ -989,14 +1004,14 @@ impl RouteRemoval<'_> {
         self.settled = true;
         match &self.going {
             Going::Nothing => {}
-            Going::Fact { id, .. } => self.facts_gone(std::slice::from_ref(id)),
+            Going::Fact { id, texts, .. } => self.facts_gone(std::slice::from_ref(id), texts),
             Going::List => self.list_gone(true),
         }
     }
 
-    fn facts_gone(&self, ids: &[String]) {
+    fn facts_gone(&self, ids: &[String], texts: &[String]) {
         let record = drop_machines(self.store, &self.person, self.record);
-        apply(self.store, &self.person, ids, &[], record);
+        apply(self.store, &self.person, ids, texts, record);
     }
 
     fn list_gone(&self, lost: bool) {
@@ -3065,7 +3080,7 @@ mod tests {
     fn words_of(id: &'static str) -> RouteCall<'static> {
         RouteCall::Change {
             id,
-            new_text: true,
+            new_text: Some("Something new"),
             new_scope: false,
         }
     }
@@ -3113,7 +3128,7 @@ mod tests {
         // With no answer to a change, the fact it names. A change of the scope alone too.
         let shared = RouteCall::Change {
             id: ID_B,
-            new_text: false,
+            new_text: None,
             new_scope: true,
         };
         let node = Node::new();
@@ -3137,7 +3152,7 @@ mod tests {
         for end in ends {
             let pin = RouteCall::Change {
                 id: ID_A,
-                new_text: false,
+                new_text: None,
                 new_scope: false,
             };
             let removal = route(&node.store, pin);
@@ -3155,6 +3170,65 @@ mod tests {
         assert_eq!(finish_removals(&next).unwrap(), 1);
         assert!(!served(&next, "sess-a").unwrap().contains(ID_A));
         assert!(served(&next, "sess-a").unwrap().contains(ID_B));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_lost_change_takes_the_copy_of_its_new_words() {
+        // The words of the other fact, so the service keeps one copy: one the route does not name.
+        let change = RouteCall::Change {
+            id: ID_A,
+            new_text: Some(CLIENT),
+            new_scope: true,
+        };
+        let node = Node::new();
+        node.noted("run-a", "sess-a", "u1").await;
+        drop(route(&node.store, change));
+        assert_eq!(node.holds("run-a", "sess-a"), (false, false));
+        route(&node.store, RouteCall::Delete { id: ID_C })
+            .answered(Some(&format!("Forgot {ID_C} (about_you)")));
+        assert_eq!(node.holds("run-a", "sess-a"), (false, false));
+        let pending = under_way(&node, "run-after", "sess-after", "u1").await;
+        node.suggest.open();
+        assert_eq!(pending.take().await, Outcome::None);
+
+        // Cut off: the next vamd has the digest from the record. A line holds the text in one line
+        // and without the spaces around it.
+        let node = Node::new();
+        node.noted("run-a", "sess-a", "u1").await;
+        let spaced = format!("  {CLIENT} ");
+        let change = RouteCall::Change {
+            id: ID_A,
+            new_text: Some(&spaced),
+            new_scope: false,
+        };
+        std::mem::forget(route(&node.store, change));
+        let next = SqliteWorkflowStore::open(node.dir.path().join("node.db")).unwrap();
+        assert_eq!(finish_removals(&next).unwrap(), 1);
+        assert_eq!(served(&next, "sess-a"), None);
+
+        // Asked again and answered as a share, the words show again.
+        let node = Node::new();
+        drop(route(
+            &node.store,
+            RouteCall::Change {
+                id: ID_C,
+                new_text: Some(CLIENT),
+                new_scope: true,
+            },
+        ));
+        route(
+            &node.store,
+            RouteCall::Change {
+                id: ID_C,
+                new_text: Some(CLIENT),
+                new_scope: true,
+            },
+        )
+        .answered(Some(&format!(
+            "Remembered {ID_B} (about_you, already saved)"
+        )));
+        node.noted("run-a", "sess-a", "u1").await;
+        assert_eq!(node.holds("run-a", "sess-a"), BOTH);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
