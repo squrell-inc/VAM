@@ -4,6 +4,7 @@
 
 mod door;
 mod files;
+pub mod lock;
 mod tables;
 
 use std::path::Path;
