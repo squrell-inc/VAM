@@ -9,7 +9,7 @@ use vam_spec::app_core::{code, CoreAnswer};
 use vam_spec::app_files::{self, App};
 
 use crate::open::{self, Found};
-use crate::rule::{self, Where};
+use crate::rule::{self, List, Where};
 use crate::{answers, Run};
 
 /// The change files that an app has in this part: none (FA-R13).
@@ -68,10 +68,11 @@ fn make(conn: &mut Connection, app: &App, run: &Run) -> Result<(), NotMade> {
     if open::has_tables(conn)? {
         return Ok(());
     }
+    let mut list = List::default();
     for sql in &app.tables {
         // The first failure ends it: after it SQLite may have left the transaction, and then a
         // later statement would be kept.
-        rule::under(conn, Where::Tables, |conn| {
+        list.under(conn, Where::Tables, |conn| {
             let mut statement = conn.prepare(&sql.text)?;
             let mut rows = statement.raw_query();
             while rows.next()?.is_some() {}

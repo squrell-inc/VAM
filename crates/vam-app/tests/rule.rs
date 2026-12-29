@@ -767,3 +767,29 @@ fn the_list_is_on_only_while_it_is_asked_for() {
     conn.execute_batch("pragma user_version = 3; begin; rollback")
         .unwrap();
 }
+
+/// A `create` that does nothing, as its table is there already, takes nothing off the list.
+#[test]
+fn a_batch_keeps_a_virtual_table_of_the_file_on_the_list() {
+    let (_dir, file) = database("create virtual table words using fts5(w)");
+    let mut conn = writing(&file);
+    let mut list = rule::List::default();
+    for sql in [
+        "create table if not exists words (x)",
+        "create table dbstat (x)",
+    ] {
+        list.under(&mut conn, Where::Tables, |conn| step(conn, sql))
+            .unwrap();
+    }
+    for (place, sql) in [
+        (Where::Question, "select * from words"),
+        (Where::Action, "delete from words"),
+    ] {
+        let got = list.under(&mut conn, place, |conn| step(conn, sql));
+        assert!(got.is_err(), "{sql:?}");
+    }
+    list.under(&mut conn, Where::Question, |conn| {
+        step(conn, "select x from dbstat")
+    })
+    .unwrap();
+}

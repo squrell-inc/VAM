@@ -15,7 +15,7 @@ use vam_spec::app_files::{App, Question};
 use vam_spec::app_output::clip_chars;
 
 use crate::fault::{self, At};
-use crate::rule::{self, Where};
+use crate::rule::{self, List, Where};
 use crate::{answers, open, Run};
 
 /// A statement that did not run: the fault that it may be, and SQLite's error, if it was SQLite
@@ -181,11 +181,12 @@ pub fn add(
     let mut state = Map::new();
     let mut more = Vec::new();
     let mut sizes = Sizes::default();
+    let mut list = List::default();
     for question in &app.questions {
         run.running(&question.name);
         // What may still be kept. Past it the rows are only measured, to name the largest.
         let room = MAX_ANSWER_BYTES.saturating_sub(sizes.total);
-        let asked = rule::under(conn, Where::Question, |conn| ask(conn, question, room));
+        let asked = list.under(conn, Where::Question, |conn| ask(conn, question, room));
         match asked {
             Ok(Ok(asked)) => {
                 sizes.add(question, asked.bytes);

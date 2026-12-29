@@ -11,7 +11,7 @@ use vam_spec::app_files::{Action, App};
 use vam_spec::app_output::clip_chars;
 use vam_spec::near::nearest;
 
-use crate::rule::{self, Where};
+use crate::rule::{self, List, Where};
 use crate::values::{self, Filled, MAX_NAME_CHARS};
 use crate::{answers, open, prepare, rows, Run};
 
@@ -67,8 +67,9 @@ fn save(
         .and_then(|()| {
             // It stops at the first that fails: `raise(rollback)` ends the transaction, and a
             // later statement would be kept.
+            let mut list = List::default();
             for sql in &action.statements {
-                step(conn, sql, filled)?;
+                step(conn, &mut list, sql, filled)?;
             }
             Ok(run.commit(conn, filled.message.clone())?)
         });
@@ -78,8 +79,13 @@ fn save(
 }
 
 /// Prepares, binds and runs one statement, and drops the rows that it gives.
-fn step(conn: &mut Connection, sql: &Sql, filled: &Filled) -> Result<(), rule::Stopped> {
-    rule::under(conn, Where::Action, |conn| {
+fn step(
+    conn: &mut Connection,
+    list: &mut List,
+    sql: &Sql,
+    filled: &Filled,
+) -> Result<(), rule::Stopped> {
+    list.under(conn, Where::Action, |conn| {
         let mut statement = conn.prepare(&sql.text)?;
         for at in 1..=statement.parameter_count() {
             let name = statement.parameter_name(at).unwrap_or_default();

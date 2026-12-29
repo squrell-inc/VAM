@@ -62,19 +62,57 @@ impl From<rusqlite::Error> for Stopped {
     }
 }
 
-/// Runs `f` with the list of `place` on, and takes it off again.
-///
-/// `f` fails when the list refused anything, also when SQLite went on after it.
+/// The list for one connection and a batch of statements on it. What it must know of the file is
+/// worked out before the first one, and after that only what a `create` of `tables.sql` adds is
+/// read: to read the whole schema before each statement would take time with the square of the
+/// files.
+#[derive(Default)]
+pub struct List {
+    names: Option<Arc<Names>>,
+}
+
+impl List {
+    /// Runs `f` with the list of `place` on, and takes it off again.
+    ///
+    /// `f` fails when the list refused anything, also when SQLite went on after it.
+    pub fn under<T>(
+        &mut self,
+        conn: &mut Connection,
+        place: Where,
+        f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> Result<T, Stopped> {
+        let names = match &self.names {
+            Some(names) => names.clone(),
+            None => self.names.insert(Arc::new(Names::of(conn)?)).clone(),
+        };
+        let done = listed(conn, place, names, f)?;
+        // Only `tables.sql` can change the schema.
+        if let (Where::Tables, Some(names)) = (place, &mut self.names) {
+            Arc::make_mut(names).read_new(conn)?;
+        }
+        Ok(done)
+    }
+}
+
+/// [`List::under`] for one statement by itself.
 pub fn under<T>(
     conn: &mut Connection,
     place: Where,
     f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
 ) -> Result<T, Stopped> {
-    let hidden = hidden(conn)?;
+    List::default().under(conn, place, f)
+}
+
+fn listed<T>(
+    conn: &mut Connection,
+    place: Where,
+    names: Arc<Names>,
+    f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> Result<T, Stopped> {
     let refused: Arc<Mutex<Option<Refused>>> = Arc::default();
     let note = refused.clone();
     conn.authorizer(Some(move |context: AuthContext<'_>| {
-        if allows(place, &hidden, &context) {
+        if allows(place, &names.hidden, &context) {
             return Authorization::Allow;
         }
         note.lock()
@@ -98,34 +136,57 @@ pub fn under<T>(
     }
 }
 
-/// The names, in small letters, of tables that no SQL may read or write: the virtual tables of
-/// the file, and those that SQLite has by itself, such as `dbstat`. A table or view of the app
-/// with such a name is its own.
-fn hidden(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
-    let mut hidden = HashSet::new();
-    let mut modules = conn.prepare("PRAGMA module_list")?;
-    let mut rows = modules.raw_query();
-    while let Some(row) = rows.next()? {
-        let name = row.get::<_, String>(0)?.to_ascii_lowercase();
-        if !FUNCTION_TABLES.contains(&name.as_str()) {
-            hidden.insert(name);
+/// What the list knows of the file and of SQLite, in small letters.
+#[derive(Clone, Default)]
+struct Names {
+    /// The tables that no SQL may read or write: the virtual tables of the file, and those that
+    /// SQLite has by itself, such as `dbstat`. A table or view of the app with the name of one of
+    /// SQLite's is its own.
+    hidden: HashSet<String>,
+    /// The last row of the schema that was read.
+    seen: i64,
+}
+
+impl Names {
+    fn of(conn: &Connection) -> rusqlite::Result<Self> {
+        let mut names = Names::default();
+        let mut modules = conn.prepare("PRAGMA module_list")?;
+        let mut rows = modules.raw_query();
+        while let Some(row) = rows.next()? {
+            let name = row.get::<_, String>(0)?.to_ascii_lowercase();
+            if !FUNCTION_TABLES.contains(&name.as_str()) {
+                names.hidden.insert(name);
+            }
         }
+        names.read_new(conn)?;
+        Ok(names)
     }
-    // A virtual table is a `table` with no page of its own.
-    let mut own = conn.prepare(
-        "SELECT name, type = 'table' AND ifnull(rootpage, 0) = 0
-         FROM main.sqlite_schema WHERE type IN ('table', 'view')",
-    )?;
-    let mut rows = own.raw_query();
-    while let Some(row) = rows.next()? {
-        let name = row.get::<_, String>(0)?.to_ascii_lowercase();
-        if row.get(1)? {
-            hidden.insert(name);
-        } else {
-            hidden.remove(&name);
+
+    /// Reads the rows of the schema that are new. Nothing that SQL from the files may do takes a
+    /// row away, so a new one comes after all that were there.
+    fn read_new(&mut self, conn: &Connection) -> rusqlite::Result<()> {
+        // A virtual table is a `table` with no page of its own.
+        let mut schema = conn.prepare(
+            "SELECT rowid, name, type IN ('table', 'view'),
+                    type = 'table' AND ifnull(rootpage, 0) = 0
+             FROM main.sqlite_schema WHERE rowid > ?1 ORDER BY rowid",
+        )?;
+        schema.raw_bind_parameter(1, self.seen)?;
+        let mut rows = schema.raw_query();
+        while let Some(row) = rows.next()? {
+            self.seen = row.get(0)?;
+            if !row.get(2)? {
+                continue;
+            }
+            let name = row.get::<_, String>(1)?.to_ascii_lowercase();
+            if row.get(3)? {
+                self.hidden.insert(name);
+            } else {
+                self.hidden.remove(&name);
+            }
         }
+        Ok(())
     }
-    Ok(hidden)
 }
 
 /// Whether the list of `place` allows what SQLite asks.
