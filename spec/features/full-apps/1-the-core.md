@@ -77,7 +77,7 @@ Status: pending
 | Values | `text`, `integer`, `number`, `date`, `boolean`. After `=`, a default as in JSON, of that type, or `null`. Without one the value is required |
 | Words | The message and the description are one line of 1 to 200 characters. `{value}` in the message must be a value of that action. The message is read as a JSON text, so it may hold a quote as `\"` |
 
-A line that starts with `--` and `name:`, in any case or spacing, is a header. Inside text and `/* */` it is not, and in `tables.sql` and `sample.sql` it is a plain comment. A statement ends at `;`, at the next header or at the end of the file, but not at a `;` inside text, a comment, a quoted name or the body of a trigger. The core gives SQLite one statement at a time, and more than one is a fault.
+A line that starts with `--` and `name:`, in any case or spacing, is a header. Inside text and `/* */` it is not, and in `tables.sql` and `sample.sql` it is a plain comment. A statement ends at `;`, at the next header or at the end of the file, but not at a `;` inside text, a comment, a quoted name or the body of a trigger. A `/*` that is never closed is a fault, because an entry after it would vanish. The core gives SQLite one statement at a time, and more than one is a fault.
 Proves: Unproven (unit tests: vam-spec each row and its faults, each name kept free, no mark and both marks, a note on a table, a column and neither, a default with a comma, a quote in the message, `--name:`, `-- name:` in `tables.sql`, line ends of Windows; vam-app a list of tricky texts is cut as SQLite cuts them: `;` in text, in both kinds of comment, in `""`, `[]` and backticks, in a trigger with `case ... end`, a doubled quote, an unclosed text)
 Status: pending
 
@@ -147,7 +147,7 @@ Status: pending
 | The whole answer | 256 KB, what the message carries today. Over it nothing is cut: `too_much_data`, with the largest question and "choose fewer columns". |
 | Time | 10 s for a press with its questions and for a check, 5 s for a look or a prepare, or less if the request says so |
 | Memory | 64 MiB for SQLite, 1 MB per value, temporary data in memory, all within the 256 MiB of RA-R10 |
-| `app.db` | 256 MiB (question 2) |
+| `app.db` | 255 MiB. VAM saves at most 256 MiB after a press, and the saved screen counts too |
 | Waiting for another writer | 1 s, then `busy` |
 
 A full disk, an `app.db` over its limit, too much memory and a value over 1 MB have no code of their own. In an action, and while the tables are made, the answer is `refused`; in a question it is `app_faults` with the question. Both carry SQLite's words.
@@ -201,6 +201,8 @@ No process scenario can exist until FA2, because nothing in VAM starts the core 
 | 2026-12-29 | FA-R2, FA-R12 | B | coordinator 2026-12-29 11:27Z | | `tables.sql` must make at least one table. |
 | 2026-12-29 | FA-R10 | B | coordinator 2026-12-29 11:27Z | | `default "abc"` in `create table` stays a text, as SQLite reads it. |
 | 2026-12-29 | FA-R3, FA-R8, FA-R12, FA-R16 | B | coordinator 2026-12-29 11:27Z | | Gaps closed: no new code for a full disk, a too large file, memory or a value; how a message shows a value; `-- name:` in `tables.sql` and `sample.sql` is a comment; a missing data folder. |
+| 2026-12-29 | FA-R16 | B | coordinator 2026-12-29 11:36Z; Roshan 12:13Z, on a decision card | | `app.db` stops at 255 MiB, not 256: a full file could not be saved (FA-R42). |
+| 2026-12-29 | FA-R3 | B | coordinator 2026-12-29 11:41Z; Roshan 12:13Z, on the same card | | A `/*` that is never closed is a fault. |
 
 ## Questions to the owner
 
