@@ -149,12 +149,14 @@ CREATE INDEX facts_run ON facts (run_id);
 "#,
     // 7 (ME5): what a person's own changes and deletes need. Not derived: a rebuild leaves it alone.
     // `batch` is one value for the ids that went in one transaction (ME-R518). `gone` stands beside
-    // the key of such a call: the ids of the facts a `change` made gone, or the batches a delete
+    // the key of such a call: the ids of the facts a `change` made gone, or the ids a delete
     // counted (ME-R517). `deleted_lists` holds when each agent's list was last deleted (ME-R516).
-    // Ids and times only, no words.
+    // A message row of `unconfirmed` from before has no batch and is owed to nobody: it goes, so
+    // that no delete counts it. Ids and times only, no words.
     r#"
 ALTER TABLE idempotency ADD COLUMN gone TEXT;
 ALTER TABLE unconfirmed ADD COLUMN batch TEXT;
+DELETE FROM unconfirmed WHERE message = 1;
 CREATE TABLE deleted_lists (
     scope_key TEXT PRIMARY KEY,
     at        TEXT NOT NULL

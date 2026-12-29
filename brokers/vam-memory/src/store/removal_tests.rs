@@ -7,6 +7,7 @@ use serde_json::json;
 
 use super::tests_support::*;
 use super::*;
+use crate::erase::{erase, EraseCall};
 use crate::error::ToolError;
 use crate::gate::Caller;
 use crate::ingest::{ingest, IngestCall};
@@ -620,4 +621,116 @@ fn the_time_of_a_forget_at_the_message_cap() {
     forget(&s, &me(), &id, "run-of-the-forget").unwrap();
     println!("{} MB: {:?}", size.len() >> 20, started.elapsed());
     assert!(files_with(d.path(), "Heronlake").is_empty());
+}
+
+// ---- a file of version 6 ----
+
+/// One agent's list of `u1`, as version 6 kept it. `rows` adds what a test needs.
+fn version_6_file(dir: &Path, rows: &str) {
+    std::fs::create_dir_all(dir.join("tenants")).unwrap();
+    let conn = Connection::open(tenant_db_path(dir, "acme")).unwrap();
+    for sql in &MIGRATIONS[..6] {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.execute_batch("PRAGMA user_version = 6").unwrap();
+    let rows = rows.replace("MINE", &mine().key());
+    conn.execute_batch(&rows).unwrap();
+}
+
+/// A live row of the list: `(id, lobe, run)`.
+fn kept(id: &str, lobe: &str, run: &str) -> String {
+    format!(
+        "INSERT INTO facts (id, tenant, scope_key, scope, user_id, agent_urn, text, category, \
+         lobe, source, run_id, valid_from, recorded) VALUES ('{id}', 'acme', 'MINE', 'personal', \
+         'u1', 'a1', 'text of {id}', 'preference', '{lobe}', 'said', '{run}', \
+         '2025-12-31T00:00:00.000Z', '2025-12-31T00:00:00.000Z');"
+    )
+}
+
+/// A row of the list that was forgotten and that nobody was told of.
+fn untold(id: &str, scope_key: &str, message: u8) -> String {
+    format!(
+        "INSERT INTO events (id, tenant, scope_key, kind, fact_id, why, valid_from, recorded) \
+         VALUES ('gone-{id}', 'acme', '{scope_key}', 'retired', '{id}', 'forgotten', \
+         '2025-12-31T00:00:00.000Z', '2025-12-31T00:00:00.000Z'); \
+         INSERT INTO unconfirmed (fact_id, scope_key, message) \
+         VALUES ('{id}', '{scope_key}', {message});"
+    )
+}
+
+fn delete_agent_list(s: &Store, agent: &str, key: &str) -> serde_json::Value {
+    let mut who = person("u1", agent, "");
+    who.thread.clear();
+    let args = json!({"all": "agent"});
+    let call = EraseCall {
+        caller: &who,
+        args: &args,
+        idempotency_key: key,
+    };
+    erase(s, &call).unwrap()
+}
+
+#[test]
+fn a_delete_counts_no_message_that_went_long_ago() {
+    let d = tempfile::tempdir().unwrap();
+    let other = Scope::Personal {
+        user_id: "u1".into(),
+        agent_urn: "a2".into(),
+    };
+    // `f_old` and `f_older` went in an earlier cleanup. Another one is still owed: the run of the
+    // forgotten `f_gone` has a message.
+    let rows = [
+        kept("f_live", "profile", "run1"),
+        untold("f_old", "MINE", 1),
+        untold("f_older", &other.key(), 1),
+        kept("f_said", EPISODE, "run2"),
+        "INSERT INTO events (id, tenant, scope_key, kind, fact_id, why, detail, valid_from, \
+         recorded) VALUES \
+         ('e1', 'acme', 'MINE', 'added', 'f_gone', NULL, \
+          json_object('scope', 'personal', 'lobe', 'profile', 'run_id', 'run2', 'user_id', 'u1'), \
+          'at', 'at'), \
+         ('e2', 'acme', 'MINE', 'retired', 'f_gone', 'forgotten', NULL, 'at', 'at'); \
+         INSERT INTO upkeep (task) VALUES ('earlier-file');"
+            .to_string(),
+    ];
+    version_6_file(d.path(), &rows.concat());
+    let (s, _) = store(d.path());
+    assert_eq!(delete_agent_list(&s, "a1", "k1"), json!({"deleted": 1}));
+    assert_eq!(delete_agent_list(&s, "a2", "k2"), json!({"deleted": 0}));
+}
+
+#[test]
+fn migration_7_keeps_keys_and_unanswered_facts() {
+    let d = tempfile::tempdir().unwrap();
+    let rows = [
+        untold("f_fact", "MINE", 0),
+        untold("f_message", "MINE", 1),
+        "INSERT INTO idempotency (scope_key, key, result, event_id, recorded) \
+         VALUES ('MINE', 'k0', 'Forgot f_fact', 'gone-f_fact', 'at');"
+            .to_string(),
+    ];
+    version_6_file(d.path(), &rows.concat());
+    let (s, _) = store(d.path());
+    let rows = |sql: &str| {
+        s.with_conn("acme", |c| {
+            let mut st = c.prepare(sql)?;
+            let rows = st.query_map([], |r| r.get(0))?;
+            Ok(rows.collect::<Result<Vec<String>, _>>()?)
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        rows("SELECT CAST(user_version AS TEXT) FROM pragma_user_version"),
+        ["7"]
+    );
+    assert_eq!(
+        rows("SELECT key || ' ' || result || ' ' || COALESCE(gone, '-') FROM idempotency"),
+        ["k0 Forgot f_fact -"]
+    );
+    assert_eq!(
+        rows("SELECT fact_id || ' ' || COALESCE(batch, '-') FROM unconfirmed"),
+        ["f_fact -"]
+    );
+    // The fact was not answered, so the next delete of its list counts it.
+    assert_eq!(delete_agent_list(&s, "a1", "k1"), json!({"deleted": 1}));
 }
