@@ -7,7 +7,9 @@ use super::fault::Bad;
 use super::header::is_short_line;
 use super::sql::{tokens, Kind, Token};
 use crate::app_ask::TableNotes;
+use crate::app_core::MAX_WRONG_CHARS;
 use crate::app_manifest::{MAX_DESCRIPTION_CHARS, MAX_NOTES_BYTES};
+use crate::app_output::clip_chars;
 
 /// The words that start a constraint of a table, which is no column.
 const CONSTRAINTS: [&str; 5] = ["constraint", "primary", "unique", "check", "foreign"];
@@ -60,8 +62,11 @@ fn created(code: &[&Token<'_>]) -> Option<(bool, String, usize)> {
 struct Found<'a> {
     /// The note of each table or view, and the line of its `create`.
     tables: BTreeMap<String, (Vec<&'a str>, u32)>,
-    /// The columns, each with its table.
-    columns: Vec<(String, String)>,
+    /// The name of each table whose columns were read.
+    names: Vec<String>,
+    /// The columns, each with the place of its table in `names`: a name may be long, and a table
+    /// may have thousands of columns.
+    columns: Vec<(usize, String)>,
     /// The column of the last code on each line.
     lines: HashMap<u32, usize>,
 }
@@ -71,6 +76,9 @@ impl Found<'_> {
     fn take(&mut self, code: &[&Token<'_>]) {
         let list = created(code)
             .filter(|(table, _, at)| *table && code.get(*at).is_some_and(|t| t.text == "("));
+        let table = self.names.len();
+        self.names
+            .extend(list.as_ref().map(|(_, name, _)| name.clone()));
         let mut depth = 0usize;
         // Whether the next token starts a column or a constraint, and the column in hand.
         let mut first = false;
@@ -104,9 +112,9 @@ impl Found<'_> {
                         .iter()
                         .any(|c| token.text.eq_ignore_ascii_case(c));
                 column = None;
-                if let (false, Some((_, table, _))) = (constraint, &list) {
+                if !constraint && list.is_some() {
                     column = Some(self.columns.len());
-                    self.columns.push((table.clone(), unquoted(token.text)));
+                    self.columns.push((table, unquoted(token.text)));
                 }
             }
             match column {
@@ -183,7 +191,8 @@ pub(super) fn read(source: &str) -> (TableNotes, Vec<(u32, Bad)>) {
 
     let mut notes = TableNotes::new();
     let mut wrong = Vec::new();
-    let mut joined = |of: String, parts: &[&str], line: u32| {
+    // `of` names what the note is on, and is asked only for a note that is wrong.
+    let mut joined = |of: &dyn Fn() -> String, parts: &[&str], line: u32| {
         let note = parts.join(" ");
         let note = note.trim();
         if note.is_empty() {
@@ -194,8 +203,9 @@ pub(super) fn read(source: &str) -> (TableNotes, Vec<(u32, Bad)>) {
                 line,
                 Bad::new(
                     format!(
-                        "the note on {of} is not one line of 1 to {MAX_DESCRIPTION_CHARS} \
-                         characters"
+                        "the note on {} is not one line of 1 to {MAX_DESCRIPTION_CHARS} \
+                         characters",
+                        of()
                     ),
                     "Keep what a reader can't guess from the names.",
                 ),
@@ -203,20 +213,40 @@ pub(super) fn read(source: &str) -> (TableNotes, Vec<(u32, Bad)>) {
         }
         Some(note.to_string())
     };
+    // No more of a name than the words of a fault hold.
+    let short = |name: &str| clip_chars(name, MAX_WRONG_CHARS);
     for (name, (parts, line)) in &found.tables {
-        if let Some(note) = joined(format!("`{name}`"), parts, *line) {
+        if let Some(note) = joined(&|| format!("`{}`", short(name)), parts, *line) {
             notes.entry(name.clone()).or_default().note = Some(note);
         }
     }
     let mut last_line = found.tables.values().map(|note| note.1).max().unwrap_or(1);
-    for (column, (parts, line)) in &column_notes {
-        let Some((table, column)) = found.columns.get(*column) else {
+    // The columns come in the order of the file, so those of one table stand together.
+    let noted: Vec<_> = column_notes
+        .iter()
+        .filter_map(|(column, note)| Some((found.columns.get(*column)?, note)))
+        .collect();
+    for of_table in noted.chunk_by(|a, b| a.0 .0 == b.0 .0) {
+        let Some(table) = of_table
+            .first()
+            .and_then(|((table, _), _)| found.names.get(*table))
+        else {
             continue;
         };
-        if let Some(note) = joined(format!("`{table}.{column}`"), parts, *line) {
-            let columns = &mut notes.entry(table.clone()).or_default().columns;
-            columns.insert(column.clone(), note);
-            last_line = last_line.max(*line);
+        let mut columns = BTreeMap::new();
+        for ((_, column), (parts, line)) in of_table {
+            let of = || format!("`{}.{}`", short(table), short(column));
+            if let Some(note) = joined(&of, parts, *line) {
+                columns.insert(column.clone(), note);
+                last_line = last_line.max(*line);
+            }
+        }
+        if !columns.is_empty() {
+            notes
+                .entry(table.clone())
+                .or_default()
+                .columns
+                .extend(columns);
         }
     }
     // Counted as `page.json` counts them (UA-R97).

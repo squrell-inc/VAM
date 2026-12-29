@@ -48,9 +48,41 @@ pub(super) fn near<'a>(word: &str, options: impl IntoIterator<Item = &'a str>) -
     nearest(word, options, 1).pop()
 }
 
-/// At most 20 of `faults`, by file and line.
-pub(super) fn listed(mut faults: Vec<Fault>) -> Vec<Fault> {
-    faults.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
-    faults.truncate(MAX_FAULTS);
-    faults
+/// The first 20 faults by file and line, those of one line in the order they were found. No more
+/// are kept, and it says before a fault is made whether it would be one of them: vamd reads the
+/// files with no limit of time, and a near name takes long to find.
+#[derive(Default)]
+pub(super) struct Faults {
+    first: Vec<Fault>,
+    found: usize,
+}
+
+fn order(fault: &Fault) -> (&str, Option<u32>) {
+    (&fault.file, fault.line)
+}
+
+impl Faults {
+    /// Whether a fault of `file` at `line` would be kept.
+    pub fn takes(&self, file: &str, line: Option<u32>) -> bool {
+        let last = self.first.last().map(order);
+        self.first.len() < MAX_FAULTS || last.is_some_and(|last| (file, line) < last)
+    }
+
+    pub fn push(&mut self, fault: Fault) {
+        self.found += 1;
+        let at = self
+            .first
+            .partition_point(|kept| order(kept) <= order(&fault));
+        self.first.insert(at, fault);
+        self.first.truncate(MAX_FAULTS);
+    }
+
+    /// How many were found, the ones that are not kept too.
+    pub fn found(&self) -> usize {
+        self.found
+    }
+
+    pub fn listed(self) -> Vec<Fault> {
+        self.first
+    }
 }

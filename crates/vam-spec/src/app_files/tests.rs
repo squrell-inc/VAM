@@ -517,20 +517,13 @@ fn everything_that_sqlite_reads_as_a_parameter_is_refused_in_every_file() {
         "$x(--)",
         "$::x",
         "#::x",
-        "::::x",
         ":é",
         "\u{feff}$x",
         ":x(",
         ":x(1",
     ] {
-        let token = param
-            .trim_start_matches('\u{feff}')
-            .trim_start_matches("::::");
-        let token = if param.starts_with("::::") {
-            "::x"
-        } else {
-            token
-        };
+        // A byte order mark that starts a token is white space.
+        let token = param.trim_start_matches('\u{feff}');
         for (file, text) in [
             (QUERIES, format!("-- name: q :one\nselect {param} as a")),
             (
@@ -842,6 +835,124 @@ fn a_large_app_is_read_in_a_short_time() {
         let _ = read(&with(file, &text));
     }
     assert!(started.elapsed().as_secs() < 60);
+}
+
+/// vamd reads the files with no limit of time, so no files may make the reader take long: each of
+/// these is the worst of its kind that 256 KB hold, and is read in 2 s also without optimisation.
+#[test]
+fn the_worst_files_are_read_in_2_s() {
+    const ROOM: usize = MAX_APP_BYTES - 1_000;
+    // As many `unit(i)` as fit.
+    fn many(room: usize, unit: impl Fn(usize) -> String) -> String {
+        let mut all = String::new();
+        for i in 0.. {
+            let next = unit(i);
+            if all.len() + next.len() > room {
+                break;
+            }
+            all.push_str(&next);
+        }
+        all
+    }
+    // 32 values with long names, each near to the unknown ones.
+    let declared = many(1_200, |i| format!("{}{i:02}: text, ", "v".repeat(30)));
+    let declared = declared.trim_end_matches(", ");
+    let unknown = many(ROOM - 2_000, |i| format!(":{}{i:05},\n", "v".repeat(70)));
+    let long = "n".repeat(ROOM / 2);
+    let cases = [
+        (
+            "unknown values, each with a near name",
+            with(
+                ACTIONS,
+                &format!("-- name: a ({declared}) :free\nselect {unknown}1"),
+            ),
+        ),
+        ("many unknown files", {
+            let mut files = todo();
+            for i in 0..30_000 {
+                files.insert(format!("{}{i:05}.sql", "queries".repeat(9)), String::new());
+            }
+            files
+        }),
+        (
+            "a long table name with many noted columns",
+            with(
+                TABLES,
+                &format!(
+                    "create table {long} (\n{}x)",
+                    many(ROOM / 2 - 100, |i| format!("c{i}, -- n\n"))
+                ),
+            ),
+        ),
+        (
+            "a long table name with many columns",
+            with(
+                TABLES,
+                &format!(
+                    "create table {long} ({}x)",
+                    many(ROOM / 2 - 100, |_| "a,".into())
+                ),
+            ),
+        ),
+        (
+            "a long table name with many long notes",
+            with(
+                TABLES,
+                &format!(
+                    "create table {long} (\n{}x)",
+                    many(ROOM / 2 - 100, |i| format!("c{i}, --{}\n", "n".repeat(201)))
+                ),
+            ),
+        ),
+        (
+            "many faults in one file",
+            with(
+                ACTIONS,
+                &many(ROOM, |i| format!("-- name: a{i} :free\ndrop;\n")),
+            ),
+        ),
+        (
+            "many wrong types",
+            with(
+                ACTIONS,
+                &many(ROOM, |i| format!("-- name: a{i} (x: txt) :free\n")),
+            ),
+        ),
+        (
+            "parameters with long suffixes",
+            with(TABLES, &many(ROOM, |_| "a(".into())),
+        ),
+        (
+            "many starts of a parameter",
+            with(TABLES, &many(ROOM, |_| "$a(".into())),
+        ),
+        (
+            "a run of colons",
+            with(TABLES, &format!("create table t (x){}", ":".repeat(ROOM))),
+        ),
+        (
+            "many comments under a name",
+            with(
+                TABLES,
+                &format!("{}create table t (x)", many(ROOM, |_| "-- n\n;\n".into())),
+            ),
+        ),
+    ];
+    let mut slow = Vec::new();
+    for (case, files) in cases {
+        let started = std::time::Instant::now();
+        let got = read(&files);
+        let took = started.elapsed();
+        // Files that are too large are not read at all.
+        let faults = got.err().unwrap_or_default();
+        let too_large = |f: &Fault| f.wrong.contains("together, at most 262144");
+        assert!(!faults.iter().any(too_large), "{case}");
+        println!("{case}: {took:?}");
+        if took.as_secs_f64() >= 2.0 {
+            slow.push(format!("{case}: {took:?}"));
+        }
+    }
+    assert!(slow.is_empty(), "{slow:#?}");
 }
 
 #[test]

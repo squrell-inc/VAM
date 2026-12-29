@@ -20,7 +20,7 @@ pub enum Kind {
     /// suffix, as in `:x::y` and `:x(1)`.
     Param,
     Semi,
-    /// Any other single character.
+    /// Any other single character, or a run such as `::::` that names no parameter.
     Punct,
     /// `-- ...`, without the line end.
     LineComment,
@@ -122,11 +122,11 @@ fn quoted(rest: &[u8], close: u8, doubles: bool) -> Option<usize> {
     None
 }
 
-/// The length of the named parameter that starts `rest`, which starts with `:`, `@`, `$` or `#`;
-/// `None` when SQLite takes it for none. It goes by `sqlite3GetToken`: a name of at least one
-/// byte, in which `::` may stand anywhere, and after it `(` and all up to a `)` or white space,
-/// whatever that is, a quote or a `;` too.
-fn named_param(rest: &[u8]) -> Option<usize> {
+/// What SQLite reads from the `:`, `@`, `$` or `#` that starts `rest`, by `sqlite3GetToken`: how
+/// many bytes, and whether they are a parameter. A parameter has a name of at least one byte, in
+/// which `::` may stand anywhere, and after it may come `(` and all up to a `)` or white space,
+/// whatever that is, a quote or a `;` too. Without a name it is one token that SQLite refuses.
+fn variable(rest: &[u8]) -> (usize, bool) {
     let mut at = 1;
     let mut named = false;
     while let Some(&byte) = rest.get(at) {
@@ -146,7 +146,7 @@ fn named_param(rest: &[u8]) -> Option<usize> {
         }
         at += 1;
     }
-    named.then_some(at)
+    (at, named)
 }
 
 /// The tokens of `source`, comments too. A byte order mark at its start is left out.
@@ -217,10 +217,12 @@ pub fn tokens(source: &str) -> Result<Vec<Token<'_>>, CutError> {
             }
             byte => {
                 let starts_one = matches!(byte, b':' | b'@' | b'$' | b'#');
-                match starts_one.then(|| named_param(rest)).flatten() {
-                    Some(len) => (Kind::Param, len),
-                    None if is_word_byte(byte) => (Kind::Word, word_after(0)),
-                    None => (Kind::Punct, 1),
+                match starts_one.then(|| variable(rest)) {
+                    Some((len, true)) => (Kind::Param, len),
+                    // Read as one, or a long run of `::` would be read again from each of them.
+                    Some((len, false)) if len > 1 => (Kind::Punct, len),
+                    _ if is_word_byte(byte) => (Kind::Word, word_after(0)),
+                    _ => (Kind::Punct, 1),
                 }
             }
         };
@@ -510,6 +512,7 @@ mod tests {
             "select @;",
             "select :(1)",
             "select '#x'",
+            "select ::::",
         ] {
             assert!(
                 tokens(source)
