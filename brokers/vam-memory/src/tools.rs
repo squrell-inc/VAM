@@ -1,4 +1,4 @@
-//! The four tools, with the side effects the manifest declares. The `remember` description and
+//! The five tools, with the side effects the manifest declares. The `remember` description and
 //! input schema are built from the rules in force (MB-R14); the others are fixed.
 
 use serde_json::json;
@@ -11,6 +11,7 @@ pub const REMEMBER: &str = "remember";
 pub const RECALL: &str = "recall";
 pub const INGEST: &str = "ingest";
 pub const ERASE: &str = "erase";
+pub const SUGGEST: &str = "suggest";
 
 const ADAPTER_ID: &str = "broker-memory";
 
@@ -159,7 +160,16 @@ fn erase_schema() -> serde_json::Value {
     })
 }
 
-/// The four tool specs, in manifest order.
+fn suggest_schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {"text": {"type": "string"}},
+        "required": ["text"],
+        "additionalProperties": false
+    })
+}
+
+/// The five tool specs, in manifest order.
 pub fn tool_specs(rules: &Rules) -> Vec<ToolSpec> {
     vec![
         spec(
@@ -185,6 +195,12 @@ pub fn tool_specs(rules: &Rules) -> Vec<ToolSpec> {
             "Erase the facts of a deleted Space. Only the host calls this.",
             &erase_schema().to_string(),
             SideEffectClass::MutableLocal,
+        ),
+        spec(
+            SUGGEST,
+            "Facts that fit a message. Only the host calls this.",
+            &suggest_schema().to_string(),
+            SideEffectClass::ReadOnly,
         ),
     ]
 }
