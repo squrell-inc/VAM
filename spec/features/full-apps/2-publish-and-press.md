@@ -15,7 +15,7 @@ new_routes: []
 changed_routes: []          # `state` of a press may hold one more key, question 1
 changed_internal_messages:
   - "`RunAppHandler` (vamd to the guest): the mark `only_look`, and a request over 64 KB (design, section 4)"
-changed_requirements: [AP-R1, AP-R4, AP-R6, AP-R27, AP-R28, AP-R35, AP-R43, DF-R7, DF-R30, DS-R204, DS-R220, AL-R333, UA-R44, FA-R12, FA-R16]
+changed_requirements: [AP-R1, AP-R4, AP-R6, AP-R27, AP-R28, AP-R35, AP-R43, DF-R7, DF-R30, DS-R204, DS-R220, AL-R333, UA-R44, FA-R12, FA-R16, DS-R716, TU-R201]
 id_range: FA2 uses FA-R30 to FA-R50 (FA-R51 to FA-R59 stay free); FA3 starts at FA-R60
 depends_on_specs:
   - full-apps/1-the-core.md (all of it)
@@ -92,7 +92,7 @@ Proves: unit tests: vam-orchestrator `page_publish::tests::in_line::` `the_look_
 Status: met
 
 **FA-R36** WHEN an app is published again, its data has tables or VAM can't tell, and the statements of `tables.sql` differ from the published ones THE SYSTEM SHALL refuse: "tables.sql changed, but the app already has data. VAM can't change tables that hold data yet. Put the old tables back, or ask the owner to delete the app's data first." Comments and spaces may change, and without tables everything may. Data that is missing on the machine (FA-R35) counts as data that VAM can't tell of. FA3 replaces this rule (question 2).
-Proves: changed-tables-are-refused-while-an-app-made-of-files-has-data; unit tests: vam-orchestrator `page_publish::tests::in_line::` `other_tables_are_refused_while_the_app_has_data_or_vam_cant_tell`, `comments_and_spaces_of_the_tables_may_change`, `an_app_published_as_a_document_in_between_can_be_published_as_an_app_again`; `page_publish::in_the_line::tests::only_comments_and_spaces_of_tables_may_change`; vam-orchestrator `page_publish::tests::in_line::` `a_publish_on_a_machine_that_lost_the_data_warns_and_prepares_nothing`, `after_the_owner_deleted_the_data_a_publish_makes_new_tables`
+Proves: changed-tables-are-refused-while-an-app-made-of-files-has-data; unit tests: vam-orchestrator `page_publish::tests::in_line::` `other_tables_are_refused_while_the_app_has_data_or_vam_cant_tell`, `comments_and_spaces_of_the_tables_may_change`, `tables_cant_be_told_of_once_no_app_version_is_kept`, `an_app_published_as_a_document_in_between_can_be_published_as_an_app_again`; `page_publish::in_the_line::tests::only_comments_and_spaces_of_tables_may_change`; vam-orchestrator `page_publish::tests::in_line::` `a_publish_on_a_machine_that_lost_the_data_warns_and_prepares_nothing`, `after_the_owner_deleted_the_data_a_publish_makes_new_tables`
 Status: met
 
 **FA-R37** WHEN the version is stored THE SYSTEM SHALL pin the files as they are, with a `page.json` that VAM makes:
