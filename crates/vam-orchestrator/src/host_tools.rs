@@ -4561,6 +4561,12 @@ async fn invoke_hosted_tool(
         }
     };
 
+    // ME-R414: what this `remember` removes leaves the person's memory notes, whatever comes
+    // back. Recorded before the send; dropped unsettled, it counts as a lost answer.
+    let removal = (broker_id == crate::memory_tool::MEMORY_BROKER
+        && call.export_tool_name == crate::memory_tool::REMEMBER_TOOL)
+        .then(|| crate::suggested_memories::removal_starts(store, &call.caller.user_id, call.args));
+
     // A non-read call is sent once: no reconnect-and-resend (a lost answer is `unknown`).
     let once = call
         .journal
@@ -4584,6 +4590,13 @@ async fn invoke_hosted_tool(
         Err((err, fate)) => {
             if fate == crate::hsp::InvokeFate::Lost {
                 drop_after_unfinished_forget(None);
+            }
+            if let Some(removal) = removal {
+                match fate {
+                    crate::hsp::InvokeFate::Lost => removal.lost(),
+                    crate::hsp::InvokeFate::NotSent => removal.not_sent(),
+                    crate::hsp::InvokeFate::Answered => removal.failed(&err.to_string()),
+                }
             }
             let category = if err.to_string().contains("timed out") {
                 "timeout"
@@ -4626,6 +4639,9 @@ async fn invoke_hosted_tool(
                 journal.settle_failed(&error.message);
             }
             drop_after_unfinished_forget(Some(&error.message));
+            if let Some(removal) = removal {
+                removal.failed(&error.message);
+            }
             return Err(HspFailure::Broker {
                 text: error.message.clone(),
                 lost: false,
@@ -4643,6 +4659,14 @@ async fn invoke_hosted_tool(
         crate::memory_embedding::absorb_usage(store, &approval.manifest, call.run_id, &mut output);
         // SU-R11, ME-R113: an answered forget or replace drops the saved machines of the person's parked runs.
         if call.export_tool_name == crate::memory_tool::REMEMBER_TOOL {
+            // ME-R414: before the answer goes to the guest, whose next request then has no line
+            // of a fact it names. No output says nothing, so it counts as a lost answer.
+            if let Some(removal) = removal {
+                match &output {
+                    Some(answer) => removal.answered(&struct_to_value(answer).to_string()),
+                    None => removal.lost(),
+                }
+            }
             if let Some(answer) = &output {
                 let answer = struct_to_value(answer);
                 crate::memory_tool::forget_answered(
@@ -9734,7 +9758,7 @@ mod capability_token_tests {
 }
 
 #[cfg(test)]
-mod effect_journal_tests {
+pub(crate) mod effect_journal_tests {
     //! AR-4.4: every host-mediated effect (host adapter, HSP broker tool, MCP tool) is `intended`
     //! when its token is minted and `sent` before the adapter, the broker or the server sees the
     //! request; a journal that cannot be written means nothing is sent (R1).
@@ -9749,10 +9773,10 @@ mod effect_journal_tests {
     use vam_spec::v1::{ExecutionLease, ResourceId, ToolIntentRequest};
     use vam_spec::validation::host_tool_digest;
 
-    pub(super) const SESSION: &str = "s-journal";
-    pub(super) const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-journal";
+    pub(crate) const SESSION: &str = "s-journal";
+    pub(crate) const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-journal";
 
-    pub(super) fn ctx(tool: &str) -> SessionSecurityContext {
+    pub(crate) fn ctx(tool: &str) -> SessionSecurityContext {
         let policy = format!(
             "permit (principal, action == Action::\"ExecuteTool\", resource == Tool::\"{tool}\");"
         );
@@ -9770,7 +9794,7 @@ mod effect_journal_tests {
         .with_effect_key_secret(crate::signing::NodeKeys::ephemeral().effect_key_secret())
     }
 
-    pub(super) fn lease() -> ExecutionLease {
+    pub(crate) fn lease() -> ExecutionLease {
         ExecutionLease {
             run_id: Some(ResourceId { urn: RUN.into() }),
             step_id: "agent".into(),
@@ -9790,7 +9814,7 @@ mod effect_journal_tests {
         }
     }
 
-    pub(super) fn seed(store: &SqliteWorkflowStore, tool: &str, adapter_id: &str) {
+    pub(crate) fn seed(store: &SqliteWorkflowStore, tool: &str, adapter_id: &str) {
         store
             .create_session(SESSION, None, "vm-j", "ws-j", "storage-default")
             .expect("session");
@@ -9831,7 +9855,7 @@ mod effect_journal_tests {
         intent_with(ctx, store, tool, adapter_id, call_id, args("Q4 plan"))
     }
 
-    fn intent_with(
+    pub(crate) fn intent_with(
         ctx: &SessionSecurityContext,
         store: &SqliteWorkflowStore,
         tool: &str,
@@ -9866,7 +9890,7 @@ mod effect_journal_tests {
         execute_with(ctx, store, registry, tool, call_id, token, args("Q4 plan")).await
     }
 
-    async fn execute_with(
+    pub(crate) async fn execute_with(
         ctx: &SessionSecurityContext,
         store: &SqliteWorkflowStore,
         registry: &HostToolRegistry,
