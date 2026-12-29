@@ -6,6 +6,7 @@ mod answers;
 pub mod changes;
 pub mod check;
 pub mod compare;
+pub mod counts;
 pub mod end;
 pub mod fault;
 pub mod look;
@@ -26,7 +27,7 @@ use vam_spec::app_core::{
 };
 use vam_spec::app_files::{self, App};
 
-pub use run::{Phase, Run};
+pub use run::{Phase, Run, Saved};
 
 use check::Checked;
 use rows::Sizes;

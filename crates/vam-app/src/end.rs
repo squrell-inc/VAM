@@ -50,8 +50,8 @@ pub fn watch(run: Arc<Run>, after: Duration) -> std::io::Result<()> {
 /// Makes the answer of `run` and prints it, unless the watchdog was first. Gives the code that
 /// the program ends with.
 ///
-/// A panic of `make` gives no answer and code 2, as for a request that can't be used. A press that
-/// was saved by then is still answered as saved (FA-R15), without its data.
+/// A panic of `make` gives no answer and code 2, as for a request that can't be used. A press or
+/// a change that was saved by then is still answered as saved (FA-R15), without its data.
 pub fn finish(run: &Run, make: impl FnOnce() -> CoreAnswer) -> u8 {
     let made = catch_unwind(AssertUnwindSafe(make));
     let Some(phase) = run.claim() else {
@@ -62,8 +62,8 @@ pub fn finish(run: &Run, make: impl FnOnce() -> CoreAnswer) -> u8 {
     };
     let answer = match (made, phase) {
         (Ok(answer), _) => answer,
-        (Err(_), Phase::Saved { message, question }) => run.saved(
-            &message,
+        (Err(_), Phase::Saved { what, question }) => run.saved(
+            &what,
             question.as_deref(),
             "the question could not be run",
             "Open the app again.",
