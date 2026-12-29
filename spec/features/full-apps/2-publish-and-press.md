@@ -71,7 +71,7 @@ Proves: unit tests: vam-runtime `core_run::tests::` `a_guest_without_vam_app_ans
 Status: pending
 
 **FA-R34** WHEN the SQL is fine THE SYSTEM SHALL check `app.blocks` with today's page check, against the questions with their columns and the actions with their values (FA-R37). All faults come at once: a wrong column, an unknown action, a missing or foreign value, a wrong type, and an action marked `:free` where the page asks (`confirm`, or tone `danger`). The words name `app.blocks`, `queries.sql` or `actions.sql` with the line, never `page.json`, `askFirst` or a pointer. An unknown action also gets "buttons for connected tools are not in this part". The warnings of today stay, in the same sentences, with the names of the new files.
-Proves: an-app-made-of-files-with-mistakes-is-not-published-and-each-has-a-fix (a wrong column in a table, an unknown button, `:free` with `confirm`); Unproven (unit test: vam-orchestrator each fault, no old word in any answer)
+Proves: an-app-made-of-files-with-mistakes-is-not-published-and-each-has-a-fix (a wrong column in a table, an unknown button, `:free` with `confirm`); unit tests: vam-spec `small_app::page_tests::` `each_fault_of_the_page_names_its_file_and_line`, `the_mistakes_of_one_screen_and_its_marks_come_at_once`, `a_free_action_that_the_page_asks_about_is_the_only_fault`, `every_code_of_the_check_says_no_old_word`, `the_warnings_stay_and_name_the_files`; Unproven (unit test: vam-orchestrator each fault, no old word in any answer)
 Status: pending
 
 ### Publishing: the app's data
@@ -108,7 +108,7 @@ Status: pending
 | `database` | `file` `data/app.db`, and the notes of `tables.sql` |
 
 The message of an action is not in it, because the core fills it in. The file passes today's check of `page.json` before it is stored. Tested: the check accepts such a file, also with `default`; the page check finds a wrong column with "did you mean"; and the page draws with no data, empty lists, and 1 or 0 in a `boolean` column.
-Proves: an-agent-uses-an-app-made-of-files; Unproven (unit test: vam-orchestrator each row of the table, a node maximum of 5 s)
+Proves: an-agent-uses-an-app-made-of-files; unit tests: vam-spec `small_app::page_tests::` `page_json_says_what_the_files_say`, `each_type_of_value_and_of_column_keeps_its_meaning`, `a_node_with_a_shorter_maximum_gives_its_own`, `page_json_passes_the_checks_of_a_publish`
 Status: pending
 
 **FA-R38** WHEN the version is stored and the data set exists (DS-R243) THE SYSTEM SHALL, still in its place in the line, send one prepare that saves. So the tables and the picture exist, and the first open shows the whole screen before any press. The prepare is no press: it writes no press row and no receipt line. The history shows its save as an "agent edit" by this run (question 3), and only if something changed; so the permit to save now carries the cause, where today every save after a handler is a "press". If the prepare fails, the publish stands and the answer warns; the first press then makes the tables. A background job's copy has no data set, so it gets no prepare.

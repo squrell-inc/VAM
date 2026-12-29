@@ -371,9 +371,9 @@ wave that turns a scenario green takes `pending` off and never edits what it exp
   the network, the environment, a write in a look, a 101 MiB file (allowed), 257 MiB (not), a lock that can't be set.
 
 **W3: what a publish is made of, all in `vam-spec`** (FA-R34, R37)
-- [ ] `FA-2.8` **The maker of `page.json`** (FA-R37). `small_app.rs`. Tests: each row of the table, a node maximum of 5 s, the result passes
+- [x] `FA-2.8` **The maker of `page.json`** (FA-R37). `small_app.rs`. Tests: each row of the table, a node maximum of 5 s, the result passes
   `app_manifest::validate` (`:620`) and `check_publish_rules` (`:115`), names with odd letters.
-- [ ] `FA-2.9` **The words of the page check** (FA-R34). `CheckOptions` (`blocks/mod.rs:77`) gets one more option, and `Action` of `app_files` its header's
+- [x] `FA-2.9` **The words of the page check** (FA-R34). `CheckOptions` (`blocks/mod.rs:77`) gets one more option, and `Action` of `app_files` its header's
   `line` (trap 4); the old words are in `blocks/check.rs:378, 397, 497-522, 819, 1296, 1371-1381, 1445, 1798, 2637-2646, 2837`, `blocks/mod.rs:155, 207`,
   `issue.rs:161`, `layout.rs:30`, `app_manifest.rs:115, 310`. Tests: each fault with its file and line; every code of `issue.rs:27` run once and no old word
   in the text; the tests of old pages unchanged.
@@ -427,7 +427,7 @@ scenarios.
 | W0 | 2.0 | Sonnet low | Each has a scenario to copy | none | M, 600 lines YAML | B0, S | [x] |
 | W1 | 2.1 to 2.4 | Sonnet medium | Small parts on both ends of one message | W0 | M, 600 | B, T1 | [x] |
 | W2 | 2.5 to 2.7 | Sonnet high | The locks around code that agents write | W1 | M, 900 | B, T2 | [x] |
-| W3 | 2.8, 2.9 | Sonnet medium | Pure text work with many cases | W1, beside W2 | M, 900 | B, T3 | [ ] |
+| W3 | 2.8, 2.9 | Sonnet medium | Pure text work with many cases | W1, beside W2 | M, 900 | B, T3 | [x] |
 | W4 | 2.10 to 2.12 | Sonnet high | Distrusts what the machine answers | W2, W3 | L, 1,100 | B, T4 | [ ] |
 | W5 | 2.13 to 2.15 | Sonnet high | Order of line, version, data set and save | W4 | M, 900 | B, T5 | [ ] |
 | W6 | 2.16 to 2.18 | Sonnet high | A press and a publish cross each other | W5 | L, 1,000 | B, T6 | [ ] |
@@ -746,3 +746,4 @@ None touches a route, a message or a locked decision.
 | 2026-12-29 | FA2 W0 | 11 scenarios, all pending. The ten process ones run red at their first look at the published page, class product; the microVM one not run (no KVM). The apps' SQL was tried on the real core. Scenarios: 0 green, 10 red; fix cycles 0 |
 | 2026-12-29 | FA2 W1 | FA-2.1 to 2.4: the `only_look` mark, long requests in pieces, `vam_spec::small_app`, a hard linked `app.db` is damaged, a static core in `run.sh`. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for the four changed crates, e2e check (930); vam-vsock 14, `small_app` 4, vam-spec without features, vam-app, `driver::` 22, `app_handler` 26, `process_guest` 3 (after mending one old assertion that also failed without this wave: the picture is written pretty). Not run: the rest of the orchestrator's tests, a microVM, macOS and arm64. The two old app scenarios green. One fix cycle (a wrong expected bytes literal in a new test). |
 | 2026-12-29 | FA2 W2 | FA-2.5 to 2.7: `core_run.rs` starts the guest's `vam-app` for `vam:app` (program only from the runtime's own places), saves nothing after a marked request and refuses a mark that doesn't fit, and locks the core (`landlock::apply_for_core`: its program, `/dev/urandom` and the opened data folder; no TCP, no socket, no environment, 256 MiB, 256 MiB files; any lock that fails stops the start). No process limit for the core: it would count the threads of a live run. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for `vam-runtime` (also with `process-guest`), e2e check (930), lib `core_run app_handler app_ask landlock exec try_app` 113, `process_guest` 3, scenarios: the two old app ones and `an-app-handler-that-fails…`, `…runs-too-long…` green. The real static `vam-app` tried once under the locks (check, look, prepare, press, a refused one, a WAL repair), not kept as a test. Not run: `an-app-handler-cannot-reach…` (KVM), a microVM, a kernel without Landlock, a runtime that is not root, macOS, arm64; fix cycles 0 |
+| 2026-12-29 | FA2 W3 | FA-2.8 and 2.9, all in `vam-spec`: `small_app::page_json` and `page_faults`, `CheckOptions.app` with the words of the check for an app made of files (`blocks/app_words.rs`), `Action.line`, `layout::warnings_in`, `small_app::risky_name_warnings`. vamd only got `app: None`. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for `vam-spec` and `vam-orchestrator`, e2e check (930), vam-spec lib 953, vam-spec without features, `page_publish` 83, `pages_skill` 17. Not run: scenarios (vamd does not use the new code before W4), the rest of the orchestrator's tests; fix cycles 0 |
