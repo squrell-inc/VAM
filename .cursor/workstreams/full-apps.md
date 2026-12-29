@@ -125,11 +125,11 @@ requirement's `Proves` line names the tests.
 
 **W5: limits and the lock on the commit**
 
-- [ ] `FA-1.14` **Limits** (FA-R16, FA-R15 too much). `open.rs`, `rows.rs`, `lib.rs`. Tests: both sides of each limit, an endless question, a sort over 64 MiB; a
+- [x] `FA-1.14` **Limits** (FA-R16, FA-R15 too much). `open.rs`, `rows.rs`, `lib.rs`. Tests: both sides of each limit, an endless question, a sort over 64 MiB; a
   question that gives too much after a press, the row is there.
-- [ ] `FA-1.15` **Watchdog and commit** (FA-R17, FA-R15 time). `run.rs`, `main.rs`. Tests of the program: a slow `like`, 400 presses
+- [x] `FA-1.15` **Watchdog and commit** (FA-R17, FA-R15 time). `run.rs`, `main.rs`. Tests of the program: a slow `like`, 400 presses
   that end around the commit, the next look after a cut-off press; a question that runs out of time after a press, the row is there.
-- [ ] `FA-1.16` **The whole program** (FA-R6). `tests/program.rs`. Tests: each kind of request, a broken one, no environment, and
+- [x] `FA-1.16` **The whole program** (FA-R6). `tests/program.rs`. Tests: each kind of request, a broken one, no environment, and
   neither output nor error stream holds a value, file or row that it should not.
 
 **W6: the way to the machine** (FA-R18)
@@ -157,7 +157,7 @@ after W6. Size is code and tests together.
 | W2 | 1.6, 1.7 | Sonnet medium | Pure text work with many cases, no SQL runs | W1 | M, 1,100 lines | B, `T2` | [x] |
 | W3 | 1.8 to 1.10 | Sonnet high | SQL permissions | W2 | M, 1,000 lines | B, `T3` | [x] |
 | W4 | 1.11 to 1.13 | Sonnet high | Handles the person's data file; repair and transactions | W3 | L, 1,200 lines | B, `T3` | [x] |
-| W5 | 1.14 to 1.16 | Sonnet high | The lock between commit and watchdog | W4 | M, 700 lines | B, `T3`, `T5` | [ ] |
+| W5 | 1.14 to 1.16 | Sonnet high | The lock between commit and watchdog | W4 | M, 700 lines | B, `T3`, `T5` | [x] |
 | W6 | 1.17 to 1.19 | Sonnet low | Copies the way of `vam-ask` line by line | W1 | M, 400 lines | B, `T6` | [ ] |
 
 W6 shares no file with W2 to W5, so it may run beside W2. The default is last, because all waves share one build folder.
@@ -441,6 +441,7 @@ None touches a route, a message or a locked decision.
 | 2026-12-29 | FA1 W2 | The whole reader in `vam-spec` (`app_files`): files, grammar, notes and faults; FA-R1, R2, R3 and R5 met. `MAX_DATABASE_BYTES` is 255 MiB, so that the saved screen fits in VAM's 256 MiB too. B and T2 green (vam-spec 931, vam-app 1 + 2 + 6); scenarios: none in FA1; fix cycles 0 |
 | 2026-12-29 | FA1 W3 | The list of what SQL may do per place (`rule.rs`), a check, and SQLite's errors as faults; a `/*` that is not closed is now a fault (lane approver). The list also refuses `fts3_tokenizer`, which takes an address in memory as a bound value. FA-R4, R7 and R10 met; R9's way back is W4. B and T3 green (vam-app 69, vam-spec `app_` 84); scenarios: none in FA1; fix cycles 0 |
 | 2026-12-29 | FA1 W4 | A press's values, a look, a prepare and a press (`values.rs`, `look.rs`, `prepare.rs`, `press.rs`); a column name is now ASCII only. A link or folder in place of `app.db-journal` or `-wal` is `damaged` too. FA-R8, R9, R11 to R14 met; FA-R15 waits for W5 (too slow, too much). B and T3 green (vam-app 121, vam-ask 20 + 1, vam-spec `app_` 84); scenarios: none in FA1; fix cycles 0 |
+| 2026-12-29 | FA1 W5 | The limits of a request, and the watchdog with its lock on the commit (`run.rs`, `end.rs`). A panic ends with code 2 and a fixed line, or answers as saved after the save. FA-R6, R15, R16 and R17 met. Static musl `vam-app`: 1,954,368 bytes, a look and a press tried by hand, about 65 MiB at most for large questions. B, T3 and T5 green (vam-app 152; `vam-ask` unchanged); of the 400 presses of one run 212 were saved (36 answered by the watchdog) and 188 cut off; scenarios: none in FA1; fix cycles 0 |
 | 2026-12-29 | FA3 | Spec approved by the coordinator under the owner's delegation. Nothing built |
 | 2026-12-29 | FA4 | Spec approved by the coordinator under the owner's delegation. Nothing built |
 | 2026-12-29 | FA6 | Spec approved by the coordinator under the owner's delegation. Nothing built |
