@@ -112,7 +112,7 @@ fn listed<T>(
     let refused: Arc<Mutex<Option<Refused>>> = Arc::default();
     let note = refused.clone();
     conn.authorizer(Some(move |context: AuthContext<'_>| {
-        if allows(place, &names.hidden, &context) {
+        if allows(place, &names, &context) {
             return Authorization::Allow;
         }
         note.lock()
@@ -143,6 +143,11 @@ struct Names {
     /// SQLite has by itself, such as `dbstat`. A table or view of the app with the name of one of
     /// SQLite's is its own.
     hidden: HashSet<String>,
+    /// The names of SQLite's `pragma_` functions, those too that it has not used yet.
+    pragmas: HashSet<String>,
+    /// The tables and views of the app whose name starts with `pragma_`, and is not a function's.
+    /// SQL may read them: with such a name SQLite has nothing of its own to read in their place.
+    own: HashSet<String>,
     /// The last row of the schema that was read.
     seen: i64,
 }
@@ -157,6 +162,12 @@ impl Names {
             if !FUNCTION_TABLES.contains(&name.as_str()) {
                 names.hidden.insert(name);
             }
+        }
+        let mut pragmas = conn.prepare("PRAGMA pragma_list")?;
+        let mut rows = pragmas.raw_query();
+        while let Some(row) = rows.next()? {
+            let name = row.get::<_, String>(0)?.to_ascii_lowercase();
+            names.pragmas.insert(format!("pragma_{name}"));
         }
         names.read_new(conn)?;
         Ok(names)
@@ -183,6 +194,13 @@ impl Names {
                 self.hidden.insert(name);
             } else {
                 self.hidden.remove(&name);
+                // A function's own name stays refused: `temp.` before it would read the function,
+                // and SQLite asks the list in the same words. Without the functions' names, so
+                // does every `pragma_` name.
+                let known = !self.pragmas.is_empty();
+                if known && name.starts_with("pragma_") && !self.pragmas.contains(&name) {
+                    self.own.insert(name);
+                }
             }
         }
         Ok(())
@@ -190,12 +208,13 @@ impl Names {
 }
 
 /// Whether the list of `place` allows what SQLite asks.
-fn allows(place: Where, hidden: &HashSet<String>, context: &AuthContext<'_>) -> bool {
+fn allows(place: Where, names: &Names, context: &AuthContext<'_>) -> bool {
     use Where::{Action, Question, Sample, Tables};
 
     let main = context.database_name == Some("main");
     // Set for a trigger. For a view and a `with` name it is set too, but only for reads.
     let inside = context.accessor.is_some();
+    let hidden = &names.hidden;
     // Rows of a table of the app: never of one of SQLite's own tables.
     let rows_of = |table: &str| {
         let table = table.to_ascii_lowercase();
@@ -214,7 +233,7 @@ fn allows(place: Where, hidden: &HashSet<String>, context: &AuthContext<'_>) -> 
             // A table of which no column is used has no database name, and neither has a `with`
             // name.
             context.database_name.is_none_or(|name| name == "main")
-                && !table.starts_with("pragma_")
+                && (!table.starts_with("pragma_") || names.own.contains(&table))
                 && !table.starts_with("sqlite_temp")
                 && !hidden.contains(&table)
         }
@@ -326,7 +345,7 @@ mod tests {
                         accessor,
                     };
                     assert!(
-                        !allows(place, &HashSet::new(), &context),
+                        !allows(place, &Names::default(), &context),
                         "{place:?} {action:?}"
                     );
                 }
@@ -352,7 +371,7 @@ mod tests {
                         database_name: database,
                         accessor: Some("a_trigger"),
                     };
-                    assert!(!allows(place, &HashSet::new(), &context), "{database:?}");
+                    assert!(!allows(place, &Names::default(), &context), "{database:?}");
                 }
             }
         }
