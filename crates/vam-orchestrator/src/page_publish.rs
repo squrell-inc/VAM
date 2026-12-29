@@ -1161,6 +1161,13 @@ pub struct CopyRequest<'a> {
     pub space_id: &'a str,
 }
 
+/// Whether `file` of the pinned version of the app at `page_path` stays out of a workspace that is
+/// filled from the pin: the `page.json` that VAM made for an app made of files, with which its
+/// next publish would be refused (FA-R39).
+pub(crate) fn stays_out_of_workspace(page_path: &str, file: &str) -> bool {
+    file == crate::app_manifest::MANIFEST_FILE && vam_spec::small_app::is_small_app(page_path)
+}
+
 /// Copies a template into a new Space: the pinned version's app files become the Space's first
 /// commit (workspace HEAD; the pin holds no data folder file and no snapshot), then the copy is
 /// published as an app page of the caller's. The version has no run and no chat card. The files
@@ -1196,7 +1203,10 @@ pub fn publish_copy(
 
     // The first commit: the files at the template's own path in the new workspace.
     let mut head = MerkleManifest::new(req.space_id.to_string(), None);
-    for (rel, bytes) in &files {
+    let in_workspace = files
+        .iter()
+        .filter(|(rel, _)| !stays_out_of_workspace(&template.path, rel));
+    for (rel, bytes) in in_workspace {
         let mut hashes = Vec::new();
         for payload in chunk_bytes(bytes) {
             hashes.push(
@@ -2666,8 +2676,8 @@ fn head_snapshot(
     Ok(read_file(&chunks, &manifest, &full)?.and_then(|bytes| serde_json::from_slice(&bytes).ok()))
 }
 
-/// The snapshot of the app whose `page.json` is `page_path`, read from the manifest `head_hash`:
-/// the file the HEAD's own `page.json` names, kept only when it is a JSON object within lane 4's
+/// The snapshot of the app at `page_path`, read from the manifest `head_hash`: the file that the
+/// HEAD's own `page.json` names (`pinned`, the published one, for an app made of files), kept only when it is a JSON object within lane 4's
 /// cap (DF-R23, DF-R24). `None` when the page file, the snapshot, or a good object is missing.
 fn good_snapshot_at(
     store: &SqliteWorkflowStore,
@@ -2675,6 +2685,7 @@ fn good_snapshot_at(
     space_id: &str,
     head_hash: &str,
     page_path: &str,
+    pinned: Option<Vec<u8>>,
 ) -> Option<String> {
     use crate::app_manifest as am;
     let chunks = ChunkStore::new(layout.clone());
@@ -2692,7 +2703,10 @@ fn good_snapshot_at(
         }
         read_file(&chunks, &manifest, &full).ok()?
     };
-    let raw = read(page_path, am::MAX_MANIFEST_BYTES as u64)?;
+    let raw = match pinned {
+        Some(raw) => raw,
+        None => read(page_path, am::MAX_MANIFEST_BYTES as u64)?,
+    };
     let value: Value = serde_json::from_slice(&raw).ok()?;
     let app = am::validate(&value).ok()?;
     let rel = join_path(&root_of(page_path), app.snapshot.as_deref()?)?;
@@ -2754,13 +2768,42 @@ pub fn refresh_app_snapshots(
 ) -> Result<usize, crate::error::OrchestratorError> {
     let mut updated = 0;
     for (page_id, path, _) in store.app_pages_in_space(space_id)? {
-        if let Some(text) = good_snapshot_at(store, layout, space_id, head_hash, &path) {
+        // A workspace holds no `page.json` of an app made of files (FA-R39).
+        let pinned = if vam_spec::small_app::is_small_app(&path) {
+            let Some(raw) = published_page_json(store, layout, &page_id)? else {
+                continue;
+            };
+            Some(raw)
+        } else {
+            None
+        };
+        if let Some(text) = good_snapshot_at(store, layout, space_id, head_hash, &path, pinned) {
             if store.set_page_snapshot(&page_id, &text, now_ms)? {
                 updated += 1;
             }
         }
     }
     Ok(updated)
+}
+
+/// The `page.json` of the page's current version.
+fn published_page_json(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    page_id: &str,
+) -> Result<Option<Vec<u8>>, crate::error::OrchestratorError> {
+    let Some(page) = store.get_page_any_owner(page_id)? else {
+        return Ok(None);
+    };
+    let Some(version) = store.get_page_version(page_id, page.current_version)? else {
+        return Ok(None);
+    };
+    let file = crate::app_manifest::MANIFEST_FILE;
+    Ok(
+        read_app_file(layout, &page.space_id, &version.manifest_hash, file)
+            .ok()
+            .flatten(),
+    )
 }
 
 /// Renders an app version's pinned `page.blocks` with `theme` and the data `data` names (AP-R35,

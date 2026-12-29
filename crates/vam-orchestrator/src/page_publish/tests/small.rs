@@ -591,3 +591,115 @@ fn an_app_whose_page_json_would_be_too_big_is_refused() {
         Some(TOO_BIG)
     );
 }
+
+/// The files of a Space's workspace, without `workspace/`.
+fn workspace_of(f: &Fixture, space: &str) -> Vec<(String, Vec<u8>)> {
+    let manager = ManifestManager::new(f.layout.clone(), ChunkStore::new(f.layout.clone()));
+    let head = manager.read_head(space).unwrap().unwrap();
+    let manifest = manager.get_manifest(space, &head).unwrap();
+    let chunks = ChunkStore::new(f.layout.clone());
+    manifest
+        .files
+        .iter()
+        .map(|file| {
+            let bytes = read_file(&chunks, &manifest, &file.path).unwrap().unwrap();
+            let path = file.path.strip_prefix("workspace/").unwrap().to_string();
+            (path, bytes)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_copy_gets_no_page_json_in_its_workspace_and_can_be_published_again() {
+    let machine = guest_with_columns(columns());
+    let f = with_app(&machine, &[]);
+    publish(&f, "call-1").await.unwrap();
+    let template = page_of(&f).await;
+    let version = f
+        .store
+        .get_page_version(&template.page_id, template.current_version)
+        .unwrap()
+        .unwrap();
+    let space = format!("{}_copy", f.space);
+    let request = CopyRequest {
+        template: &template,
+        manifest_hash: &version.manifest_hash,
+        owner: "",
+        space_id: &space,
+    };
+    publish_copy(&f.store, &f.layout, &request).unwrap();
+
+    let held = workspace_of(&f, &space);
+    let names: Vec<&str> = held.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "apps/snacks/actions.sql",
+            "apps/snacks/app.blocks",
+            "apps/snacks/queries.sql",
+            "apps/snacks/tables.sql"
+        ]
+    );
+    // Its version keeps the `page.json`.
+    let copy = f.store.page_at(&space, ENTRY).unwrap().unwrap();
+    let pin = f.store.get_page_version(&copy.page_id, 1).unwrap().unwrap();
+    assert!(
+        read_app_file(&f.layout, &space, &pin.manifest_hash, "page.json")
+            .unwrap()
+            .is_some()
+    );
+
+    // What the copy's agent finds in its workspace is published as it is.
+    let other = guest_with_columns(columns());
+    let mut again = on(&other);
+    let files: Vec<(&str, &[u8])> = held
+        .iter()
+        .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+        .collect();
+    again.commit_tree(&files, &[]);
+    publish(&again, "call-2").await.unwrap();
+}
+
+#[tokio::test]
+async fn every_other_reader_takes_the_page_json_of_the_published_version() {
+    let machine = guest_with_columns(columns());
+    let f = with_app(&machine, &[]);
+    publish(&f, "call-1").await.unwrap();
+    let page = page_of(&f).await;
+    let version = f.store.get_page_version(&page.page_id, 1).unwrap().unwrap();
+    let hash = version.manifest_hash.as_str();
+    // The workspace has none, and no data folder either.
+    write_head(&f, &[("apps/snacks/app.blocks", SCREEN.as_bytes())]);
+
+    // Opening and a pin draw it.
+    let theme = vam_spec::blocks::Theme::default();
+    let drawn =
+        read_app_rendered(&f.layout, &f.space, hash, ENTRY, &AppData::Nothing, &theme).unwrap();
+    assert!(drawn.html.contains("Snack money"), "{}", drawn.html);
+    // A download takes the pinned files.
+    let pinned = read_app_files(&f.layout, &f.space, hash).unwrap();
+    assert!(pinned.iter().any(|(name, _)| name == "page.json"));
+    // The share dialog reads the tools the app calls: none.
+    let raw = read_app_file(&f.layout, &f.space, hash, "page.json")
+        .unwrap()
+        .unwrap();
+    let manifest = crate::app_manifest::validate(&serde_json::from_slice(&raw).unwrap()).unwrap();
+    assert!(manifest.effects.is_empty());
+    // The data folder is known although the workspace has none of it.
+    let app = crate::data_sets::AppPage {
+        page_id: page.page_id.clone(),
+        owner_user_id: String::new(),
+        space_id: f.space.clone(),
+        path: page.path.clone(),
+        manifest_hash: hash.to_string(),
+        version: 1,
+    };
+    let folder = crate::data_sets::page_folder(&f.layout, &app)
+        .ok()
+        .flatten();
+    assert_eq!(folder.as_deref(), Some("apps/snacks/data"));
+    assert_eq!(
+        snapshot_path(&f.layout, &page, hash).as_deref(),
+        Some("workspace/apps/snacks/data/screen.json")
+    );
+}

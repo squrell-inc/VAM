@@ -18,6 +18,7 @@ use crate::data_sets::State;
 use crate::page_calls::Reply;
 use crate::page_data::turn::{finish_where_free, Changes, EndAppSession};
 use crate::page_data::{Changer, Refusal};
+use crate::pages::NewVersion;
 use crate::users::UserRole;
 
 #[test]
@@ -559,6 +560,54 @@ fn an_emptied_workspace_has_the_apps_with_data_and_nothing_else() {
     let read = world.read(S, "apps/bills/data/a");
     assert_eq!(read.as_deref(), Some(&b"newer data"[..]));
     assert_eq!(world.read(S, "notes.md"), None);
+}
+
+/// The `page.json` that VAM made for an app made of files is not written back (FA-R39).
+#[test]
+fn an_emptied_workspace_gets_no_page_json_of_an_app_made_of_files() {
+    let world = World::new();
+    let made = [
+        (
+            "app.blocks".to_string(),
+            b"root = Page(\"Todo\", [])".to_vec(),
+        ),
+        (
+            "page.json".to_string(),
+            br#"{"dataFolder":"data"}"#.to_vec(),
+        ),
+    ];
+    let stored = crate::page_publish::store_files(&world.layout, SPACE, &made, 2).unwrap();
+    let todo = world
+        .store
+        .publish_page_version(&NewVersion {
+            owner_user_id: "alice",
+            space_id: SPACE,
+            path: "apps/todo/app.blocks",
+            kind: "app",
+            title: "todo",
+            size: None,
+            refresh_note: None,
+            agent_urn: "urn:vam:agent:test",
+            agent_version: "1.0.0",
+            thread_id: "",
+            manifest_hash: &stored.manifest_hash,
+            source_manifest: None,
+            run_id: "run-1",
+            call_id: "",
+            bytes_total: stored.bytes_total,
+            asset_count: stored.asset_count,
+            clean_report: "[]",
+        })
+        .unwrap()
+        .page_id;
+    world.move_all();
+    world.add_version(&todo, &files(&[("app.db", b"rows")]));
+    let removed = world.remove(SpaceRemovalKind::Emptied).unwrap();
+    assert_eq!(removed, Removed::Emptied { apps_kept: 2 });
+    assert_eq!(
+        world.head(),
+        ["apps/bills/page.json", "apps/todo/app.blocks"]
+    );
 }
 
 /// A failure before the first row, file or HEAD goes takes the mark back, and no later round does

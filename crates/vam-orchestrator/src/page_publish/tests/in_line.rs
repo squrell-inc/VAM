@@ -970,3 +970,25 @@ async fn an_old_app_after_an_app_made_of_files_of_its_folder_is_refused_by_the_f
     names_the_folder(&text, "apps/snacks/data");
     assert_eq!(world.chat.node.store.apps_in_space(SPACE).unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn the_kept_picture_after_a_session_goes_by_the_published_version() {
+    let world = published().await;
+    let page = world.page("snacks");
+    let (store, layout) = (&world.chat.node.store, world.chat.node.wm.layout());
+    let sql = "UPDATE pages SET snapshot_manifest = NULL WHERE page_id = ?1";
+    store
+        .connection
+        .lock()
+        .unwrap()
+        .execute(sql, [&page.page_id])
+        .unwrap();
+    let manager = ManifestManager::new(layout.clone(), ChunkStore::new(layout.clone()));
+    // The saved files of the Space hold no `page.json` of the app.
+    let empty = MerkleManifest::new(SPACE.to_string(), None);
+    let head = manager.commit_manifest(&empty).unwrap();
+    let updated = refresh_app_snapshots(store, layout, SPACE, &head, 1).unwrap();
+    assert_eq!(updated, 1);
+    let kept = world.page("snacks").snapshot_manifest.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&kept).unwrap(), state());
+}
