@@ -15,5 +15,8 @@ vam-ask = { path = "../vam-ask" }
 vam-spec = { path = "../vam-spec", default-features = false }
 
 [dev-dependencies]
+libc = "0.2"
+# The tests act between two statements (tests/between.rs).
+rusqlite = { workspace = true, features = ["column_decltype", "trace"] }
 sha2.workspace = true
 tempfile = "3"
