@@ -124,7 +124,11 @@ fn parse(args: &Value) -> Result<Asked, ToolError> {
 /// The fact `id` names and its list, if it is the stamped person's own and not past its unused
 /// days. The list's key is made from that person, so every other id gets the one
 /// `memory_not_found:`, and nothing else is done with its row.
-fn own_fact(store: &Store, caller: &Caller, id: &str) -> Result<(Fact, Scope), ToolError> {
+pub(crate) fn own_fact(
+    store: &Store,
+    caller: &Caller,
+    id: &str,
+) -> Result<(Fact, Scope), ToolError> {
     let fact = store
         .get(&caller.tenant, id)?
         .ok_or_else(ToolError::not_found)?;
@@ -162,7 +166,7 @@ pub fn change(store: &Store, rules: &Rules, call: &ChangeCall<'_>) -> Result<Val
     .key();
     let key = (!call.idempotency_key.is_empty()).then_some((under.as_str(), call.idempotency_key));
     if let Some((under, key)) = key {
-        if let Some((made, gone)) = store.kept_change(tenant, under, key)? {
+        if let Some((made, gone)) = store.kept_result(tenant, under, key)? {
             // ME-R518: the words of what went may still be on the disk.
             if !finished {
                 return Err(MemoryError::Unfinished.into());
@@ -273,7 +277,7 @@ fn again(store: &Store, caller: &Caller, made: &str, gone: &[String]) -> Result<
     let mut result = format!("Remembered {made} ({})", list.kind());
     for id in gone {
         // The list the fact went from, which the fact that stands need not share.
-        let from = store.replaced_from(tenant, id)?;
+        let from = store.removed_from(tenant, id)?;
         let Some(was) = from.and_then(|key| own_list(caller, &key)) else {
             continue;
         };
@@ -284,7 +288,7 @@ fn again(store: &Store, caller: &Caller, made: &str, gone: &[String]) -> Result<
 }
 
 /// The list of a stored scope key, only if it is one of the stamped person's.
-fn own_list(caller: &Caller, key: &str) -> Option<Scope> {
+pub(crate) fn own_list(caller: &Caller, key: &str) -> Option<Scope> {
     let about_you = Scope::AboutYou {
         user_id: caller.user.clone(),
         agent_urn: String::new(),

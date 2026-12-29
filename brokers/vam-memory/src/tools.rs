@@ -155,9 +155,10 @@ fn erase_schema() -> serde_json::Value {
     json!({
         "type": "object",
         "properties": {
-            "before": {"type": "integer", "description": "Facts saved up to this time go, in Unix milliseconds."}
+            "before": {"type": "integer", "description": "Exactly one of `before`, `id` and `all`. A Space's facts saved up to this time go, in Unix milliseconds."},
+            "id": {"type": "string", "description": "One memory of the person."},
+            "all": {"type": "string", "enum": ["agent", "about_you"], "description": "One whole list of the person."}
         },
-        "required": ["before"],
         "additionalProperties": false
     })
 }
@@ -227,7 +228,7 @@ pub fn tool_specs(rules: &Rules) -> Vec<ToolSpec> {
         ),
         spec(
             ERASE,
-            "Erase the facts of a deleted Space. Only the host calls this.",
+            "Erase a deleted Space's facts, or a person's memories. Only the host calls this.",
             &erase_schema().to_string(),
             SideEffectClass::MutableLocal,
         ),

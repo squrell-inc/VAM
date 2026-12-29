@@ -1,28 +1,120 @@
-//! `erase`: remove the facts of a Space that is no more (ME-R115). The host alone calls it (the
-//! manifest's `vam.host_only` label hides it from the model). The Space comes from the stamp, never
-//! from the arguments.
+//! The `erase` tool: the host removes memories for good. Host-only (the manifest's
+//! `vam.host_only` label hides it from the model), and no text is ever logged.
+//!
+//! # The forms
+//!
+//! A call has exactly one, and the stamp must fit it; both are checked before anything is read.
+//! - `{"before": ms}`: the facts of the stamped Space saved up to then, in Unix milliseconds
+//!   (ME-R115). The stamp needs a Space. Messages people sent in the Space are in their own memory
+//!   and stay.
+//! - `{"id": "f_<ULID>"}`: one fact or message of the stamped person (ME-R514).
+//!
+//! `id` takes no other argument. Its stamp is the one of `change`: the tenant, the person and
+//! `urn:vam:host:me` or an agent, with no Space, run source or App. The person comes from the
+//! stamp alone, and a memory keeps its own agent, whatever the stamp's says.
+//!
+//! The Invoke's `idempotency_key` is the host's digest of the person's key, the route and the id
+//! or filter (ME-R517). With `id` it is kept under the person's About you key with ids and the
+//! count only, in the transaction of the delete. The same key again deletes nothing and gives the
+//! first answer. A refused call keeps nothing. `before` takes no key: asked again, it finds
+//! nothing.
+//!
+//! # Answers
+//!
+//! An answer comes only when the words are off the disk.
+//! - `before`: `{"result": "Erased <n>"}`.
+//! - `id`: `{"deleted": n, "result": "Forgot f_<id> (<scope>)"}`. `n` counts the memory and the
+//!   messages that went with it (ME-R109); a message takes nothing with it. `<scope>` is
+//!   `personal` or `about_you`.
+//!
+//! A removal that an earlier call could not finish is finished by the next one. Asked again with
+//! the same key or another, a delete or a forget that was not answered gives the count of what
+//! went then.
+//!
+//! # Refusals
+//!
+//! The message starts with one of:
+//! - `memory_bad_request:`, for arguments that are not one form.
+//! - `memory_scope_refused:`, for a stamp that does not fit the form.
+//! - `memory_not_found:`, by id: the same for an unknown, gone or expired id, another person's and
+//!   a Space fact.
+//! - `memory_unavailable:`. The delete may have been made.
 
 use chrono::{DateTime, Utc};
-use serde_json::Value;
+use serde_json::{json, Value};
 
+use crate::change::{own_fact, own_list};
 use crate::error::{MemoryError, ToolError};
 use crate::gate::Caller;
-use crate::store::{tenants, valid_tenant, Scope, Store};
+use crate::list::person_gate;
+use crate::store::{tenant_db_path, tenants, valid_tenant, Delete, Scope, Store};
 
-/// Remove every fact of the stamped Space saved up to `before` (Unix milliseconds) and answer
-/// `Erased <n>`. It answers only when their words are off the disk; asked again, `Erased 0`.
-/// Messages people sent in the Space are in their own memory and stay.
-pub fn erase(store: &Store, caller: &Caller, args: &Value) -> Result<String, ToolError> {
-    let before = before_arg(args)?;
+/// One `erase` Invoke: the host-stamped caller, the arguments and the idempotency key (empty when
+/// none).
+pub struct EraseCall<'a> {
+    pub caller: &'a Caller,
+    pub args: &'a Value,
+    pub idempotency_key: &'a str,
+}
+
+/// The one thing a call asks for.
+enum Form<'a> {
+    Space(DateTime<Utc>),
+    One(&'a str),
+}
+
+/// A refusal names the argument's rule, never its value.
+fn parse(args: &Value) -> Result<Form<'_>, ToolError> {
+    let args = args
+        .as_object()
+        .ok_or_else(|| ToolError::bad_request("the arguments must be an object"))?;
+    let given = |name: &str| args.get(name).filter(|v| !v.is_null());
+    match (given("before"), given("id")) {
+        // A Space erase takes its Space from the stamp and reads no other name.
+        (Some(before), None) => Ok(Form::Space(before_arg(before)?)),
+        (None, Some(id)) => {
+            if args.iter().any(|(k, v)| k != "id" && !v.is_null()) {
+                return Err(ToolError::bad_request("`erase` takes no such argument"));
+            }
+            let id = id.as_str().map(str::trim).filter(|id| !id.is_empty());
+            id.map(Form::One)
+                .ok_or_else(|| ToolError::bad_request("`id` must be an id"))
+        }
+        _ => Err(ToolError::bad_request(
+            "`erase` takes exactly one of `before` and `id`",
+        )),
+    }
+}
+
+fn before_arg(value: &Value) -> Result<DateTime<Utc>, ToolError> {
+    value
+        .as_f64()
+        .filter(|ms| ms.fract() == 0.0 && *ms >= 0.0)
+        .and_then(|ms| DateTime::from_timestamp_millis(ms as i64))
+        .ok_or_else(|| ToolError::bad_request("`before` must be a time in milliseconds"))
+}
+
+/// Run one `erase` call.
+pub fn erase(store: &Store, call: &EraseCall<'_>) -> Result<Value, ToolError> {
+    match parse(call.args)? {
+        Form::Space(before) => erase_space(store, call.caller, before),
+        Form::One(id) => delete_one(store, call, id),
+    }
+}
+
+/// Remove every fact of the stamped Space saved up to `before` and answer `Erased <n>`; asked
+/// again, `Erased 0`.
+fn erase_space(store: &Store, caller: &Caller, before: DateTime<Utc>) -> Result<Value, ToolError> {
     if !valid_tenant(&caller.tenant) {
         return Err(MemoryError::BadTenant.into());
     }
     if caller.space.is_empty() {
         return Err(ToolError::scope_refused("the caller has no Space"));
     }
+    let erased = |n: usize| Ok(json!({ "result": format!("Erased {n}") }));
     // A node that never saved anything has no file, and this makes none.
     if !tenants(store.state_dir())?.contains(&caller.tenant) {
-        return Ok("Erased 0".into());
+        return erased(0);
     }
     if !store.finish_removals(&caller.tenant)? {
         return Err(MemoryError::Unfinished.into());
@@ -30,25 +122,80 @@ pub fn erase(store: &Store, caller: &Caller, args: &Value) -> Result<String, Too
     let scope = Scope::Space {
         space_id: caller.space.clone(),
     };
-    let erased = store.erase(&caller.tenant, &scope, before)?;
-    Ok(format!("Erased {erased}"))
+    erased(store.erase(&caller.tenant, &scope, before)?)
 }
 
-fn before_arg(args: &Value) -> Result<DateTime<Utc>, ToolError> {
-    args.get("before")
-        .and_then(Value::as_f64)
-        .filter(|ms| ms.fract() == 0.0 && *ms >= 0.0)
-        .and_then(|ms| DateTime::from_timestamp_millis(ms as i64))
-        .ok_or_else(|| ToolError::bad_request("`before` must be a time in milliseconds"))
+/// The key a person's delete is kept under: their About you key and the host's digest.
+fn kept_under(caller: &Caller) -> String {
+    Scope::AboutYou {
+        user_id: caller.user.clone(),
+        agent_urn: String::new(),
+    }
+    .key()
+}
+
+fn delete_one(store: &Store, call: &EraseCall<'_>, id: &str) -> Result<Value, ToolError> {
+    let caller = call.caller;
+    person_gate(caller)?;
+    let tenant = caller.tenant.as_str();
+    // A tenant that never saved anything has no file, and this makes none.
+    let path = tenant_db_path(store.state_dir(), tenant);
+    if !path.try_exists().map_err(|e| MemoryError::io(&path, e))? {
+        return Err(ToolError::not_found());
+    }
+    // ME-R108: what an earlier call left is finished first.
+    let finished = store.finish_removals(tenant)?;
+    let under = kept_under(caller);
+    let key = (!call.idempotency_key.is_empty()).then_some((under.as_str(), call.idempotency_key));
+    if let Some((under, key)) = key {
+        if let Some((count, gone)) = store.kept_result(tenant, under, key)? {
+            // ME-R518: the words of what went may still be on the disk.
+            if !finished {
+                return Err(MemoryError::Unfinished.into());
+            }
+            store.told(tenant, &gone)?;
+            let count = count
+                .parse()
+                .map_err(|_| MemoryError::Internal("a delete's key holds no count".into()))?;
+            let from = store.removed_from(tenant, id)?;
+            return forgot(caller, id, count, from.as_deref());
+        }
+    }
+    let what = match own_fact(store, caller, id) {
+        Ok(_) => Delete::One(id),
+        Err(e) if e == ToolError::not_found() => Delete::Gone(id),
+        Err(e) => return Err(e),
+    };
+    let Some(gone) = store.delete_own(tenant, &caller.user, what, key)? else {
+        // What could not be finished may be the words of this id.
+        if !finished {
+            return Err(MemoryError::Unfinished.into());
+        }
+        return Err(ToolError::not_found());
+    };
+    let from = gone.iter().find(|(gone, _)| gone == id);
+    forgot(caller, id, gone.len(), from.map(|(_, key)| key.as_str()))
+}
+
+/// The count, and the words of a forget beside it, from which the host reads the id.
+fn forgot(caller: &Caller, id: &str, count: usize, from: Option<&str>) -> Result<Value, ToolError> {
+    let list = from
+        .and_then(|key| own_list(caller, key))
+        .ok_or_else(ToolError::not_found)?;
+    Ok(json!({
+        "deleted": count,
+        "result": format!("Forgot {id} ({})", list.kind()),
+    }))
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use std::sync::atomic::Ordering::SeqCst;
 
     use super::*;
     use crate::clock::Clock;
     use crate::ingest::{ingest, IngestCall};
+    use crate::list::ALL_AGENTS;
     use crate::remember::remember;
     use crate::rules::Rules;
     use crate::store::removal_tests::files_with;
@@ -60,6 +207,21 @@ mod tests {
             json!({"text": text, "category": "preference", "scope": scope, "keep_both": true});
         let answer = remember(s, &Rules::default(), &call(who, &args, "run1", "")).unwrap();
         answer.split_whitespace().nth(1).unwrap().to_string()
+    }
+
+    /// A Space erase's words.
+    fn erase_as(s: &Store, who: &Caller, args: &Value) -> Result<String, ToolError> {
+        let out = run(s, who, args, "")?;
+        Ok(out["result"].as_str().unwrap().to_string())
+    }
+
+    fn run(s: &Store, who: &Caller, args: &Value, key: &str) -> Result<Value, ToolError> {
+        let call = EraseCall {
+            caller: who,
+            args,
+            idempotency_key: key,
+        };
+        erase(s, &call)
     }
 
     fn live(s: &Store, id: &str) -> bool {
@@ -96,7 +258,7 @@ mod tests {
             .replace("Ingested ", "");
         // The arguments name another Space; the stamp decides.
         let args = json!({"before": clock.now().timestamp_millis(), "space_id": "sp2"});
-        let (answer, log) = capture_logs(|| erase(&s, &host("sp1"), &args).unwrap());
+        let (answer, log) = capture_logs(|| erase_as(&s, &host("sp1"), &args).unwrap());
         assert_eq!(answer, "Erased 2");
         for id in &gone {
             assert!(!live(&s, id));
@@ -120,7 +282,7 @@ mod tests {
         let before = clock.now().timestamp_millis();
         clock.advance(chrono::Duration::milliseconds(1));
         let new = save(&s, &who, "Desk at Ibisfloor", "space");
-        let answer = erase(&s, &host("sp1"), &json!({ "before": before })).unwrap();
+        let answer = erase_as(&s, &host("sp1"), &json!({ "before": before })).unwrap();
         assert_eq!(answer, "Erased 1");
         assert!(!live(&s, &old) && live(&s, &new));
     }
@@ -140,16 +302,16 @@ mod tests {
         let fail = &s.fail_rewrite;
         fail.store(true, std::sync::atomic::Ordering::SeqCst);
         for _ in 0..2 {
-            let err = erase(&s, &host("sp1"), &args).unwrap_err();
+            let err = erase_as(&s, &host("sp1"), &args).unwrap_err();
             assert!(err.message.starts_with("memory_unavailable:"), "{err:?}");
         }
         fail.store(false, std::sync::atomic::Ordering::SeqCst);
         for _ in 0..2 {
-            assert_eq!(erase(&s, &host("sp1"), &args).unwrap(), "Erased 0");
+            assert_eq!(erase_as(&s, &host("sp1"), &args).unwrap(), "Erased 0");
             assert!(files_with(d.path(), "Otterriver").is_empty());
         }
         let n = s.events("acme").unwrap().len();
-        erase(&s, &host("sp1"), &args).unwrap();
+        erase_as(&s, &host("sp1"), &args).unwrap();
         assert_eq!(s.events("acme").unwrap().len(), n);
     }
 
@@ -158,7 +320,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (s, _) = store(d.path());
         let refused = |who: &Caller, args: Value, code: &str| {
-            let err = erase(&s, who, &args).unwrap_err();
+            let err = erase_as(&s, who, &args).unwrap_err();
             assert!(err.message.starts_with(code), "{args}: {err:?}");
         };
         refused(&host(""), json!({"before": 1}), "memory_scope_refused:");
@@ -172,8 +334,320 @@ mod tests {
             refused(&host("sp1"), args, "memory_bad_request:");
         }
         // No file is made for a tenant that has none.
-        let answer = erase(&s, &host("sp1"), &json!({"before": 1})).unwrap();
+        let answer = erase_as(&s, &host("sp1"), &json!({"before": 1})).unwrap();
         assert_eq!(answer, "Erased 0");
         assert!(tenants(d.path()).unwrap().is_empty());
+    }
+
+    /// The call as vamd sends it for a person: no agent of their own, no Space and no thread.
+    fn me(user: &str) -> Caller {
+        let mut c = person(user, ALL_AGENTS, "");
+        c.thread.clear();
+        c
+    }
+
+    fn pin(s: &Store, who: &Caller, id: &str) {
+        let args = json!({ "pin": id });
+        remember(s, &Rules::default(), &call(who, &args, "run1", "")).unwrap();
+    }
+
+    fn save_run(s: &Store, who: &Caller, text: &str, scope: &str, run: &str) -> String {
+        let args =
+            json!({"text": text, "category": "preference", "scope": scope, "keep_both": true});
+        let answer = remember(s, &Rules::default(), &call(who, &args, run, "")).unwrap();
+        answer.split_whitespace().nth(1).unwrap().to_string()
+    }
+
+    fn say(s: &Store, who: &Caller, text: &str, run: &str) -> String {
+        try_say(s, who, text, run).unwrap()
+    }
+
+    fn try_say(s: &Store, who: &Caller, text: &str, run: &str) -> Result<String, ToolError> {
+        let args = json!({"text": text, "said_at": s.clock().now().to_rfc3339()});
+        let call = IngestCall {
+            caller: who,
+            args: &args,
+            run_id: run,
+            idempotency_key: "",
+        };
+        ingest(s, &Rules::default(), &call).map(|a| a.replace("Ingested ", ""))
+    }
+
+    fn delete(s: &Store, user: &str, id: &str, key: &str) -> Result<Value, ToolError> {
+        run(s, &me(user), &json!({ "id": id }), key)
+    }
+
+    fn forgot(id: &str, scope: &str, count: usize) -> Value {
+        json!({"deleted": count, "result": format!("Forgot {id} ({scope})")})
+    }
+
+    fn event_count(s: &Store) -> usize {
+        s.events("acme").unwrap().len()
+    }
+
+    #[test]
+    fn an_id_takes_its_messages_along() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let (one, two) = (person("ana", "a1", ""), person("ana", "a2", ""));
+        let said = say(&s, &one, "Keep Otterriver in mind", "run7");
+        let also = say(&s, &one, "And Ibisfloor", "run7");
+        let other = say(&s, &one, "Another day", "run8");
+        let theirs = say(&s, &person("ben", "a1", ""), "Ben in the same run", "run7");
+        let fact = save_run(&s, &one, "Berth at Otterriver", "personal", "run7");
+        let beside = save_run(&s, &one, "Tea at four", "personal", "run7");
+        pin(&s, &one, &fact);
+        let elsewhere = say(&s, &two, "To the other agent", "run9");
+        let (out, log) = capture_logs(|| delete(&s, "ana", &fact, "k1").unwrap());
+        assert_eq!(out, forgot(&fact, "personal", 3));
+        for id in [&fact, &said, &also] {
+            assert!(!live(&s, id));
+            assert_eq!(gone_why(&s, "acme", id).as_deref(), Some("forgotten"));
+        }
+        for id in [&beside, &other, &theirs, &elsewhere] {
+            assert!(live(&s, id));
+        }
+        for word in ["Ibisfloor", "ibisfloor"] {
+            assert!(files_with(d.path(), word).is_empty(), "{word}");
+        }
+        assert!(!log.contains("tterriver"), "{log}");
+        // Messages of that run that arrive later are refused.
+        let e = try_say(&s, &one, "Once more", "run7").unwrap_err();
+        assert!(e.message.starts_with("memory_refused:"), "{e:?}");
+        assert_eq!(delete(&s, "ana", &fact, "k1").unwrap(), out);
+        assert_eq!(
+            delete(&s, "ana", &fact, "k2").unwrap_err(),
+            ToolError::not_found()
+        );
+    }
+
+    #[test]
+    fn a_message_leaves_the_facts() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let who = person("ana", "a1", "");
+        let said = say(&s, &who, "Keep this in mind", "run7");
+        let also = say(&s, &who, "And this", "run7");
+        let fact = save_run(&s, &who, "Berth at Otterriver", "personal", "run7");
+        assert_eq!(
+            delete(&s, "ana", &said, "k1").unwrap(),
+            forgot(&said, "personal", 1)
+        );
+        assert!(!live(&s, &said));
+        assert!(live(&s, &fact) && live(&s, &also));
+        // Its run goes on keeping messages.
+        assert!(try_say(&s, &who, "Once more", "run7").is_ok());
+    }
+
+    #[test]
+    fn about_you_off_still_deletes() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let who = person("ana", "a1", "");
+        let shared = save(&s, &who, "Berth at Otterriver", "about_you");
+        // The rules are not read: the same call whether About you is on or off.
+        let mut rules = Rules::default();
+        rules.max_facts.about_you = 0;
+        let broker = crate::broker::MemoryBroker::new(s, rules);
+        let mut request = vam_spec::v1::InvokeRequest {
+            tool_name: crate::tools::ERASE.into(),
+            caller_context: Some(vam_spec::v1::CallerContext {
+                tenant_id: "acme".into(),
+                user_id: "ana".into(),
+                agent_urn: ALL_AGENTS.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let id = prost_types::Value {
+            kind: Some(prost_types::value::Kind::StringValue(shared.clone())),
+        };
+        request.args = Some(prost_types::Struct {
+            fields: [("id".to_string(), id)].into(),
+        });
+        let out = broker.run(&request).unwrap();
+        assert_eq!(out["deleted"], 1);
+        assert_eq!(out["result"], format!("Forgot {shared} (about_you)"));
+        assert!(!live(broker.store(), &shared));
+    }
+
+    #[test]
+    fn an_id_that_is_not_the_persons_is_not_found() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let ben = person("ben", "a1", "sp1");
+        let mine = person("ana", "a1", "sp1");
+        let mut elsewhere = person("ana", "a1", "");
+        elsewhere.tenant = "other".into();
+        let old = save(&s, &mine, "Unused", "personal");
+        clock.advance(chrono::Duration::days(91));
+        let foreign = [
+            save(&s, &ben, "Ben alone", "personal"),
+            save(&s, &ben, "Ben shared", "about_you"),
+            say(&s, &ben, "Ben said", "run1"),
+            save(&s, &mine, "For the Space", "space"),
+            save(&s, &person("anna", "a1", ""), "Anna alone", "personal"),
+            save(&s, &elsewhere, "Ana elsewhere", "personal"),
+            old,
+            "f_01JUNKNOWN0000000000000000".to_string(),
+            "nonsense".to_string(),
+        ];
+        let before = event_count(&s);
+        for id in &foreign {
+            let e = delete(&s, "ana", id, "k1").unwrap_err();
+            assert_eq!(e, ToolError::not_found(), "{id}");
+        }
+        assert_eq!(event_count(&s), before);
+        // A refused call keeps no key, and a tenant without a file gets none.
+        assert_eq!(
+            s.kept_result("acme", &kept_under(&me("ana")), "k1")
+                .unwrap(),
+            None
+        );
+        let mut new = me("ana");
+        new.tenant = "new".into();
+        let e = run(&s, &new, &json!({"id": foreign[0]}), "k1").unwrap_err();
+        assert_eq!(e, ToolError::not_found());
+        assert!(!tenant_db_path(d.path(), "new").exists());
+    }
+
+    #[test]
+    fn a_call_has_one_form() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let id = save(&s, &person("ana", "a1", ""), "Ana likes tea", "personal");
+        let before = event_count(&s);
+        for args in [
+            json!([]),
+            json!({}),
+            json!({"id": null}),
+            json!({"id": id, "before": 1}),
+            json!({"id": id, "user": "ben"}),
+            json!({"id": 1}),
+            json!({"id": " "}),
+        ] {
+            for who in [me("ana"), host("sp1")] {
+                let e = run(&s, &who, &args, "").unwrap_err();
+                assert!(
+                    e.message.starts_with("memory_bad_request:"),
+                    "{args}: {e:?}"
+                );
+            }
+        }
+        assert_eq!(event_count(&s), before);
+    }
+
+    #[test]
+    fn a_space_call_reaches_no_person() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let who = person("ana", "a1", "sp1");
+        let kept = [
+            save(&s, &who, "Lunch at noon", "personal"),
+            save(&s, &who, "Tea at four", "about_you"),
+            say(&s, &who, "My boat is red", "run1"),
+        ];
+        let before = json!({"before": clock.now().timestamp_millis()});
+        // As vamd sends it, and with a person in the stamp.
+        for caller in [host("sp1"), who] {
+            assert_eq!(erase_as(&s, &caller, &before).unwrap(), "Erased 0");
+        }
+        // With no Space it does nothing, so it cannot do the other forms' work.
+        let e = run(&s, &me("ana"), &before, "").unwrap_err();
+        assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+        for id in &kept {
+            assert!(live(&s, id));
+        }
+    }
+
+    #[test]
+    fn a_persons_call_reaches_no_space() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let who = person("ana", "a1", "sp1");
+        let in_space = save(&s, &who, "Berth at Otterriver", "space");
+        let own = save(&s, &who, "Lunch at noon", "personal");
+        let before = event_count(&s);
+        let mut triggered = me("ana");
+        triggered.run_source = "broker:vam.schedule".into();
+        let mut app = me("ana");
+        app.app_id = "app_1".into();
+        let mut with_space = me("ana");
+        with_space.space = "sp1".into();
+        let mut no_agent = me("ana");
+        no_agent.agent.clear();
+        let mut bad_tenant = me("ana");
+        bad_tenant.tenant = "../acme".into();
+        for caller in [triggered, app, with_space, no_agent, bad_tenant, me("")] {
+            for id in [&in_space, &own] {
+                let e = run(&s, &caller, &json!({ "id": id }), "k1").unwrap_err();
+                assert!(
+                    e.message.starts_with("memory_scope_refused:"),
+                    "{caller:?}: {e:?}"
+                );
+            }
+        }
+        // The Space's fact is nobody's own, not even its writer's.
+        let e = delete(&s, "ana", &in_space, "k1").unwrap_err();
+        assert_eq!(e, ToolError::not_found());
+        assert_eq!(event_count(&s), before);
+    }
+
+    #[test]
+    fn an_unfinished_delete_is_finished_when_asked_again() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let who = person("ana", "a1", "");
+        // Each with its words, a message of its run and the count its delete must give.
+        let made = |text: &str, run: &str| {
+            say(&s, &who, &format!("Said {text}"), run);
+            save_run(&s, &who, text, "personal", run)
+        };
+        let facts = [made("Otterriver", "run1"), made("Ibisfloor", "run2")];
+        let message = say(&s, &who, "Herongate", "run3");
+        let cases = [
+            (&facts[0], 2, "Otterriver"),
+            (&facts[1], 2, "Ibisfloor"),
+            (&message, 1, "Herongate"),
+        ];
+        for (i, (id, count, word)) in cases.into_iter().enumerate() {
+            let first = format!("first-{i}");
+            s.fail_rewrite.store(true, SeqCst);
+            // The second ask finds the key, the third has another.
+            for key in [first.as_str(), &first, "other"] {
+                let e = delete(&s, "ana", id, key).unwrap_err();
+                assert!(e.message.starts_with("memory_unavailable:"), "{e:?}");
+            }
+            assert!(!live(&s, id));
+            s.fail_rewrite.store(false, SeqCst);
+            // Another person learns nothing of it.
+            let e = delete(&s, "ben", id, "bens").unwrap_err();
+            assert_eq!(e, ToolError::not_found());
+            // By another key or the first one: the case's turn decides which comes first.
+            let key = if i == 1 { "second" } else { &first };
+            let out = delete(&s, "ana", id, key).unwrap();
+            assert_eq!(out, forgot(id, "personal", count), "{i}");
+            assert!(files_with(d.path(), word).is_empty(), "{word}");
+            // It has been said, so a further key finds nothing, and the first key its answer.
+            let e = delete(&s, "ana", id, "third").unwrap_err();
+            assert_eq!(e, ToolError::not_found());
+            assert_eq!(delete(&s, "ana", id, &first).unwrap(), out);
+        }
+    }
+
+    #[test]
+    fn an_unfinished_forget_is_answered_to_a_delete() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let who = person("ana", "a1", "");
+        say(&s, &who, "Keep this in mind", "run1");
+        let fact = save_run(&s, &who, "Berth at Otterriver", "personal", "run1");
+        let forget = json!({ "forget": fact });
+        s.fail_rewrite.store(true, SeqCst);
+        assert!(remember(&s, &Rules::default(), &call(&who, &forget, "run2", "")).is_err());
+        s.fail_rewrite.store(false, SeqCst);
+        let out = delete(&s, "ana", &fact, "k1").unwrap();
+        assert_eq!(out, forgot(&fact, "personal", 2));
+        assert_eq!(delete(&s, "ana", &fact, "k1").unwrap(), out);
     }
 }

@@ -23,7 +23,7 @@ mod episode;
 pub use episode::{EPISODE_CAP, SNIPPET_CHARS};
 mod removal;
 pub(crate) use removal::{finish, owes_work, rewrite_all};
-pub use removal::{Asker, ByPerson, Correction, Named};
+pub use removal::{Asker, ByPerson, Correction, Delete, Named};
 mod vectors;
 pub use vectors::{PendingText, Suggestable, VectorIndex, VectorRow};
 
@@ -147,9 +147,13 @@ CREATE INDEX facts_scope ON facts (scope_key, retired_at);
 CREATE INDEX facts_lobe ON facts (scope_key, lobe, retired_at);
 CREATE INDEX facts_run ON facts (run_id);
 "#,
-    // 7 (ME5): beside the key of a person's `change`, the ids of the facts it made gone, so that
-    // asking again names them all (ME-R517). Ids only.
-    "ALTER TABLE idempotency ADD COLUMN gone TEXT;",
+    // 7 (ME5): what a person's own changes and deletes need. Not derived: a rebuild leaves it alone.
+    // `gone` holds, beside the key of such a call, the ids it made gone (ME-R517). `batch` is one
+    // value for the ids that went in one transaction (ME-R518). Ids only, no words.
+    r#"
+ALTER TABLE idempotency ADD COLUMN gone TEXT;
+ALTER TABLE unconfirmed ADD COLUMN batch TEXT;
+"#,
 ];
 
 /// The caller's memory scope: (user, agent) for personal, the user for About you, the Space for
@@ -707,9 +711,9 @@ impl Store {
         })
     }
 
-    /// What a person's `change` kept under its key: the id of the fact that stood then, and the
-    /// ids of the facts it made gone (ME-R517).
-    pub(crate) fn kept_change(
+    /// What a person's `change` or delete kept under its key: its result (the id of the fact that
+    /// stood then, or the count) and the ids it made gone (ME-R517).
+    pub(crate) fn kept_result(
         &self,
         tenant: &str,
         scope_key: &str,
@@ -734,15 +738,14 @@ impl Store {
         !fact.pinned && fact.lobe != EPISODE && *used < self.expiry_cutoff()
     }
 
-    /// The scope key of a fact that a replace made gone; `None` when none did.
-    pub(crate) fn replaced_from(
+    /// The scope key of a fact that is gone; `None` when it is not.
+    pub(crate) fn removed_from(
         &self,
         tenant: &str,
         fact_id: &str,
     ) -> Result<Option<String>, MemoryError> {
         self.with_conn(tenant, |conn| {
-            let sql = "SELECT scope_key FROM events \
-                       WHERE fact_id = ?1 AND kind = 'retired' AND why = 'replaced'";
+            let sql = "SELECT scope_key FROM events WHERE fact_id = ?1 AND kind = 'retired'";
             Ok(conn.query_row(sql, [fact_id], |r| r.get(0)).optional()?)
         })
     }
