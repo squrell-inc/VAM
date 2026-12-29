@@ -41,7 +41,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 | | Phase | Needs | Spec |
 |---|---|---|---|
 | [x] | FA1 The core | | `1-the-core.md`, approved 2026-12-29 |
-| [x] | FA2 Publish and press | FA1 | `2-publish-and-press.md`, approved 2026-12-29; #619, #623, part 3 |
+| [x] | FA2 Publish and press | FA1 | `2-publish-and-press.md`, approved 2026-12-29; #619, #623, #624 |
 | [ ] | FA3 Tables that change | FA2 | `3-tables-that-change.md`, approved 2026-12-29 |
 | [ ] | FA4 Agents test and use it | FA2; its part on changed tables FA3 | `4-agents-test-and-use.md`, approved 2026-12-29 |
 | [ ] | FA5 Every agent | FA4 | `5-every-agent.md`, approved 2026-12-29 |

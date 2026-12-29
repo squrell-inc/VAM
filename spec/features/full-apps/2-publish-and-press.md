@@ -246,7 +246,7 @@ stand-in is needed.
 | 2026-12-29 | UA-R44 (agent-apps) | A | coordinator 2026-12-29 11:36Z | #623 | `try_app` takes only `page.json` until FA4 (FA-R49) |
 | 2026-12-29 | FA-R16 (full-apps) | B | coordinator 2026-12-29 11:36Z | #617 | `app.db` at most 255 MiB, not 256 (FA-R42) |
 | 2026-12-29 | DS-R220 (data-sets) | B | coordinator 2026-12-29 11:36Z | #623 | A save after a publish's prepare has cause "agent edit" and the run (FA-R38) |
-| 2026-12-29 | AL-R333 (app-look) | B | coordinator 2026-12-29 11:36Z | FA2 part 3 | "There are more rows" when the question itself was cut (FA-R48) |
+| 2026-12-29 | AL-R333 (app-look) | B | coordinator 2026-12-29 11:36Z | #624 | "There are more rows" when the question itself was cut (FA-R48) |
 | 2026-12-29 | FA-R12 (full-apps) | B | coordinator 2026-12-29 14:13Z | #619 | An `app.db` with more than one name (a hard link) is `damaged` |
 | 2026-12-29 | FA-R34 | A | coordinator 2026-12-29 14:13Z | #623 | Warnings keep their sentences, but name `app.blocks`, `queries.sql` or `actions.sql` |
 | 2026-12-29 | FA-R39 | B | coordinator 2026-12-29 14:13Z | #623 | Two more readers change: an emptied workspace that is filled again gets no `page.json`, and the kept last picture goes by the published version |
