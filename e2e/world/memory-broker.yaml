@@ -13,7 +13,7 @@ body:
     secretBindings: []
     egressDomains: []
     identityRequirement: { tenantId: true, userId: true, agent: true }
-    labels: { vam.host_only: "recall,ingest,erase" }
+    labels: { vam.host_only: "recall,ingest,erase,suggest" }
     hooks:
       - { phase: HOOK_PHASE_ON_REQUEST, required: false }
     tools:
@@ -27,4 +27,5 @@ body:
       - toolName: erase
         sideEffect: SIDE_EFFECT_CLASS_MUTABLE_LOCAL
         effect: { class: EFFECT_CLASS_IDEMPOTENT }
+      - { toolName: suggest, sideEffect: SIDE_EFFECT_CLASS_READ_ONLY }
   unixPath: "{{socket}}"

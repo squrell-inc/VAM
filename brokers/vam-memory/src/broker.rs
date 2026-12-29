@@ -23,6 +23,7 @@ use crate::recall::{self, RecallCall};
 use crate::remember::{self, RememberCall};
 use crate::rules::Rules;
 use crate::store::{Asker, Store};
+use crate::suggest::{self, SuggestCall};
 use crate::tools;
 use crate::usage;
 
@@ -138,22 +139,16 @@ impl MemoryBroker {
             .as_ref()
             .map(struct_to_json)
             .unwrap_or_else(|| json!({}));
+        // `suggest` takes the lock itself, so that it can let go of it while it embeds.
+        if req.tool_name == tools::SUGGEST {
+            return self.suggest_once(req, &caller, &args);
+        }
         if self.at_work().contains(&caller.tenant) {
             return Err(ToolError::at_work());
         }
         let _one_at_a_time = self.one_at_a_time();
         self.mark_asked(&caller.tenant)?;
-        // The call's key (MEB-R6): borrowed from the request for this call only, held by nothing
-        // that outlives this frame, never logged, stored or returned.
-        let key = req
-            .resolved_secrets
-            .get(KEY_NAME)
-            .map(String::as_str)
-            .filter(|k| !k.is_empty());
-        let embedding = inner
-            .embedding
-            .as_ref()
-            .map(|(config, embedder)| Embedding::new(config, embedder.as_ref(), key));
+        let embedding = self.embedding_for(req);
         let embedding = embedding.as_ref();
         let mut out = match req.tool_name.as_str() {
             tools::REMEMBER => remember::remember_with(
@@ -196,6 +191,46 @@ impl MemoryBroker {
         }?;
         // MEB-R16: one entry per embedding request this call sent, on success and fallback alike.
         if let Some(e) = embedding {
+            usage::attach(&mut out, &e.usage());
+        }
+        Ok(out)
+    }
+
+    /// The embedding of one call, with the call's key (MEB-R6): borrowed from the request for this
+    /// call only, held by nothing that outlives it, never logged, stored or returned.
+    fn embedding_for<'a>(&'a self, req: &'a InvokeRequest) -> Option<Embedding<'a>> {
+        let key = req
+            .resolved_secrets
+            .get(KEY_NAME)
+            .map(String::as_str)
+            .filter(|k| !k.is_empty());
+        self.inner
+            .embedding
+            .as_ref()
+            .map(|(config, embedder)| Embedding::new(config, embedder.as_ref(), key))
+    }
+
+    fn suggest_once(
+        &self,
+        req: &InvokeRequest,
+        caller: &Caller,
+        args: &Value,
+    ) -> Result<Value, ToolError> {
+        let embedding = self.embedding_for(req);
+        let hold = || {
+            if self.at_work().contains(&caller.tenant) {
+                return Err(ToolError::at_work());
+            }
+            Ok(self.one_at_a_time())
+        };
+        let mut out = suggest::suggest_with(
+            &self.inner.store,
+            &self.inner.rules,
+            &SuggestCall { caller, args },
+            embedding.as_ref(),
+            hold,
+        )?;
+        if let Some(e) = &embedding {
             usage::attach(&mut out, &e.usage());
         }
         Ok(out)
@@ -423,7 +458,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_tools_answers_all_three() {
+    async fn list_tools_answers_all_five() {
         let (b, _d) = broker();
         let r = b
             .list_tools(tonic::Request::new(ListToolsRequest::default()))
@@ -431,7 +466,7 @@ mod tests {
             .unwrap()
             .into_inner();
         let names: Vec<_> = r.tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["remember", "recall", "ingest", "erase"]);
+        assert_eq!(names, ["remember", "recall", "ingest", "erase", "suggest"]);
         assert!(r.tools[0].description.contains("Allowed categories"));
     }
 

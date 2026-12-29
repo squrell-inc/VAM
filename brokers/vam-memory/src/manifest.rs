@@ -35,15 +35,15 @@ pub fn manifest_json(embedding: Option<&EmbeddingConfig>) -> String {
     serde_json::to_string_pretty(&m).unwrap_or_default()
 }
 
-/// The manifest body with no embedding config. `recall`, `ingest` and `erase` are host-only: vamd
-/// hides them from the model (MB-R17, MEI-R1, ME-R115).
+/// The manifest body with no embedding config. `recall`, `ingest`, `erase` and `suggest` are host-only:
+/// vamd hides them from the model (MB-R17, MEI-R1, ME-R115).
 pub const MANIFEST_JSON: &str = r#"{
   "brokerId": "vam.memory",
   "trustTier": "TRUST_TIER_FIRST_PARTY",
   "secretBindings": [],
   "egressDomains": [],
   "identityRequirement": { "tenantId": true, "userId": true, "agent": true },
-  "labels": { "vam.host_only": "recall,ingest,erase" },
+  "labels": { "vam.host_only": "recall,ingest,erase,suggest" },
   "hooks": [{ "phase": "HOOK_PHASE_ON_REQUEST", "required": false }],
   "tools": [
     {
@@ -61,7 +61,8 @@ pub const MANIFEST_JSON: &str = r#"{
       "toolName": "erase",
       "sideEffect": "SIDE_EFFECT_CLASS_MUTABLE_LOCAL",
       "effect": { "class": "EFFECT_CLASS_IDEMPOTENT" }
-    }
+    },
+    { "toolName": "suggest", "sideEffect": "SIDE_EFFECT_CLASS_READ_ONLY" }
   ]
 }"#;
 
@@ -179,7 +180,10 @@ mod tests {
                 "{provider}"
             );
             assert_eq!(got["labels"]["vam.embedding_model"], "rec-1");
-            assert_eq!(got["labels"]["vam.host_only"], "recall,ingest,erase");
+            assert_eq!(
+                got["labels"]["vam.host_only"],
+                "recall,ingest,erase,suggest"
+            );
             for tool in got["tools"].as_array().unwrap() {
                 assert_eq!(
                     tool["requiredSecrets"],
@@ -236,14 +240,14 @@ mod tests {
     #[test]
     fn ingest_is_host_only() {
         let m = manifest();
-        assert_eq!(m["labels"]["vam.host_only"], "recall,ingest,erase");
+        assert_eq!(m["labels"]["vam.host_only"], "recall,ingest,erase,suggest");
         let names: Vec<&str> = m["tools"]
             .as_array()
             .unwrap()
             .iter()
             .map(|t| t["toolName"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["remember", "recall", "ingest", "erase"]);
+        assert_eq!(names, ["remember", "recall", "ingest", "erase", "suggest"]);
         let ingest = &m["tools"][2];
         assert_eq!(ingest["sideEffect"], "SIDE_EFFECT_CLASS_MUTABLE_LOCAL");
         assert_eq!(ingest["effect"]["class"], "EFFECT_CLASS_IDEMPOTENT");
@@ -258,6 +262,16 @@ mod tests {
         assert_eq!(erase["toolName"], tools::ERASE);
         assert_eq!(erase["sideEffect"], "SIDE_EFFECT_CLASS_MUTABLE_LOCAL");
         assert_eq!(erase["effect"]["class"], "EFFECT_CLASS_IDEMPOTENT");
+    }
+
+    #[test]
+    fn suggest_is_host_only() {
+        let m = manifest();
+        let hidden = m["labels"]["vam.host_only"].as_str().unwrap();
+        assert!(hidden.split(',').any(|name| name == tools::SUGGEST));
+        let last = m["tools"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["toolName"], tools::SUGGEST);
+        assert_eq!(last["sideEffect"], "SIDE_EFFECT_CLASS_READ_ONLY");
     }
 
     #[test]
