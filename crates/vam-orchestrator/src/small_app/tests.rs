@@ -357,10 +357,33 @@ fn columns(question: &str, names: &[&str]) -> CorePart {
     }
 }
 
+/// `core` with plain columns for each question of [`app`] that it has none for.
+fn with_the_rest(mut core: CorePart) -> CorePart {
+    for question in ["items", "total", "more"] {
+        let plain = columns(question, &["id"]).columns;
+        for (name, columns) in plain {
+            core.columns.entry(name).or_insert(columns);
+        }
+    }
+    core
+}
+
+#[test]
+fn an_answer_without_the_columns_of_a_question_is_no_answer() {
+    let app = app();
+    for core in [
+        CorePart::default(),
+        columns("items", &["id"]),
+        columns("other", &["id"]),
+    ] {
+        assert_eq!(judge_check(&app, &answered(true, None, core)), None);
+    }
+}
+
 #[test]
 fn columns_are_believed_only_for_questions_of_the_files_and_with_good_names() {
     let app = app();
-    let good = columns("items", &["id", "Title_2"]);
+    let good = with_the_rest(columns("items", &["id", "Title_2"]));
     assert_eq!(
         judge_check(&app, &answered(true, None, good.clone())),
         Some(CheckFound::Columns(good.columns.clone()))
@@ -383,6 +406,7 @@ fn columns_are_believed_only_for_questions_of_the_files_and_with_good_names() {
         columns("items", &["id", "id"]),
         over,
     ] {
+        let core = with_the_rest(core);
         assert_eq!(judge_check(&app, &answered(true, None, core)), None);
     }
 }
