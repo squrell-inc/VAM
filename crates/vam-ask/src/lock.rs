@@ -1,7 +1,10 @@
-//! What `vam-ask` and `vam-app` share about a connection to an app's data: how its URI is written,
-//! the settings that hold for it, and how its values become JSON.
+//! What `vam-ask` and `vam-app` share about a connection to an app's data: how its file is looked
+//! at and its URI is written, the settings that hold for it, and how its values become JSON.
 
+use std::fs::{File, OpenOptions};
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,6 +23,31 @@ const HEAP_BYTES: i64 = 64 * 1024 * 1024;
 const MAX_VALUE_BYTES: i32 = 1_000_000;
 /// SQLite looks at the clock once per this many steps of a query.
 const STEPS_PER_LOOK: i32 = 1000;
+/// The header of a SQLite file. It holds a counter that each change of a file without `-wal`
+/// moves on.
+const HEADER_BYTES: usize = 100;
+
+/// Opens a plain file: not through a link, and without waiting on a pipe.
+pub fn open_plain(path: &Path) -> std::io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("it is not a plain file"));
+    }
+    Ok(file)
+}
+
+/// The first bytes of a file, fewer when it is shorter. Closing a file drops the locks that SQLite
+/// holds on it in this process, so call this only while no connection of it is open.
+pub fn head(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(HEADER_BYTES);
+    open_plain(path)?
+        .take(HEADER_BYTES as u64)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
 
 /// A URI for `path`. Every byte that could mean something in a URI is written as `%xx`.
 pub fn uri(path: &Path, options: &str) -> String {
@@ -36,11 +64,7 @@ pub fn uri(path: &Path, options: &str) -> String {
 
 /// The settings that hold for every connection, the one that repairs a copy too.
 pub fn settle(conn: &mut Connection, clock: &Arc<Clock>) -> rusqlite::Result<()> {
-    let watched = clock.clone();
-    conn.progress_handler(
-        STEPS_PER_LOOK,
-        Some(move || watched.late(Duration::ZERO).is_some()),
-    )?;
+    watch(conn, clock)?;
     // Nothing in the file may use a function that has an effect or switch a guard off.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
@@ -50,6 +74,15 @@ pub fn settle(conn: &mut Connection, clock: &Arc<Clock>) -> rusqlite::Result<()>
          PRAGMA trusted_schema = OFF;
          PRAGMA temp_store = MEMORY;"
     ))
+}
+
+/// Has SQLite stop what runs when the time of `clock` is over.
+pub fn watch(conn: &mut Connection, clock: &Arc<Clock>) -> rusqlite::Result<()> {
+    let watched = clock.clone();
+    conn.progress_handler(
+        STEPS_PER_LOOK,
+        Some(move || watched.late(Duration::ZERO).is_some()),
+    )
 }
 
 /// The size of `value` as JSON.

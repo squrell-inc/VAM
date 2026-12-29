@@ -2,7 +2,7 @@
 //! of one that needs a repair (UA-R90).
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use vam_spec::app_ask::{AskInput, Stop, Stopped};
 
+use crate::lock::{head, open_plain};
 use crate::Clock;
 
 /// Files and folders that a search for the database looks at.
@@ -19,9 +20,6 @@ const MAX_NAMES: usize = 5;
 /// Most bytes to copy, the three files together: the default limit of a data folder.
 const MAX_COPY_BYTES: u64 = 256 * 1024 * 1024;
 const MAGIC: &[u8; 16] = b"SQLite format 3\0";
-/// The header of a SQLite file. It holds a counter that each change of a file without `-wal`
-/// moves on.
-const HEADER_BYTES: usize = 100;
 
 fn io_failed(e: std::io::Error) -> Stopped {
     match e.raw_os_error() {
@@ -31,27 +29,6 @@ fn io_failed(e: std::io::Error) -> Stopped {
             detail: format!("the data file could not be read ({e})"),
         },
     }
-}
-
-/// Opens a plain file: not through a link, and without waiting on a pipe.
-fn open_plain(path: &Path) -> std::io::Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::other("it is not a plain file"));
-    }
-    Ok(file)
-}
-
-/// The first bytes of a file, fewer when it is shorter.
-fn head(path: &Path) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(HEADER_BYTES);
-    open_plain(path)?
-        .take(HEADER_BYTES as u64)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
 }
 
 fn is_sqlite(path: &Path) -> bool {

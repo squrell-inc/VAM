@@ -15,6 +15,7 @@ use crate::app_ask::TableNotes;
 use crate::app_core::{Fault, Place, MAX_APP_BYTES};
 use crate::app_manifest::{MAX_ACTIONS, MAX_DESCRIPTION_CHARS};
 use fault::{listed, near, Bad};
+pub use header::slots;
 pub use sql::Sql;
 use statement::Of;
 
@@ -414,7 +415,12 @@ fn action(entry: Entry, faults: &mut Vec<Fault>) -> Option<Action> {
     };
 
     let declared: HashSet<&str> = head.values.iter().map(|v| v.name.as_str()).collect();
-    let mut used: HashSet<&str> = head.message.iter().flat_map(|m| header::slots(m)).collect();
+    let mut used: HashSet<&str> = head
+        .message
+        .iter()
+        .flat_map(|m| header::slots(m))
+        .map(|(_, name)| name)
+        .collect();
     let mut undeclared = HashSet::new();
     for sql in &entry.statements {
         for (param, at) in statement::params(sql) {
