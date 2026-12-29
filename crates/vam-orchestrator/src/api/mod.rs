@@ -24,6 +24,9 @@ pub mod marketplaces;
 pub mod mcp_connections;
 pub mod mcp_oauth;
 pub mod me;
+// ME-5.17 merges its routes and takes the `allow` away.
+#[cfg_attr(not(test), allow(dead_code))]
+mod memories;
 pub mod models;
 pub mod node_copies;
 pub mod node_notify;
