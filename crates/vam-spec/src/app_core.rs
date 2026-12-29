@@ -19,7 +19,7 @@ pub const MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 /// Most faults of one answer, and the longest words of one (FA-R4).
 pub const MAX_FAULTS: usize = 20;
 pub const MAX_WRONG_CHARS: usize = 500;
-/// Most names in `more`, and most questions and columns in `columns`, that are handed on.
+/// Most names in `more`, and most columns of a question in `columns`, that are handed on.
 pub const MAX_CORE_LIST: usize = 200;
 
 /// Most rows of a question (FA-R16).
