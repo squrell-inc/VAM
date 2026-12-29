@@ -32,7 +32,7 @@ As in the designs. Phases and their order are in the designs too.
 | TM5 | Prepared threads: an agent opens a thread with its question, and it waits for the person | VAM | verified 2026-12-28 (#594, #597), not released |
 | TM3 | Send in Teams after a card whose words can be edited. Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has TM-R250 to R252 | vam-marketplace, VAM, Squrell-App | built 2026-12-28 (vam-marketplace #56, #599, Squrell-App #171), not released |
 | ME3 | About you: a list that a person shares with all their agents, after a card, and pins only for agents that may use memory | VAM | verified 2026-12-28 (#598, #602, #603, #604), not released |
-| ME4 | Memories with your message: up to three saved facts that fit the person's message go to the model beside it, as data. Behind a switch that is off | VAM | built 2026-12-29 (#606 to #611), ME-R417 open |
+| ME4 | Memories with your message: up to three saved facts that fit the person's message go to the model beside it, as data. Behind a switch that is off | VAM | verified 2026-12-29 (#606 to #612), not released |
 
 ### Phase ME2: All eight listings may search and save memory
 
@@ -791,7 +791,7 @@ Setup: a node with this version, vamd and the memory service together (`vam upgr
 ### Phase ME4: Memories with your message
 
 **Spec (the authority):** `spec/features/memory/12-memories-with-the-message.md`, ME-R400 to ME-R417, 18 requirements.
-**Breakdown:** 2026-12-28, read against `7baf80f1`. Nothing was run. **Status:** approved by the owner 2026-12-29, all default answers. Built 2026-12-29 (#606 to #611); ME-R417 waits for the owner (the word bar for long messages).
+**Breakdown:** 2026-12-28, read against `7baf80f1`. Nothing was run. **Status:** approved by the owner 2026-12-29, all default answers. Verified 2026-12-29 (#606 to #612).
 Paths: `mem/` is `brokers/vam-memory/src/`, `orch/` is `crates/vam-orchestrator/src/`, `inf/` is `crates/vam-inference/src/`.
 
 **The order is the service, then the parts in vamd that nothing calls yet, then the search with its switch.** A run can only turn the switch
@@ -986,15 +986,16 @@ touch `mem/broker.rs`, `mem/tools.rs`, `mem/manifest.rs`, the four pieces and `h
 
 #### Phase close
 
-ME-R400 to R416 are met, the eight scenarios are active and green, and each wave and the whole phase had a review.
-**Open: ME-R417.** The free test misses its line by one message with two shared words: 2 of 20 messages that nothing fits get a fact
-(at most 1), 9 of 11 shown facts are right (9 of 10), 8 of 20 fitting messages get theirs (8). The list stays. The owner decides on the bar.
+ME-R400 to R417 are met, the eight scenarios are active and green, and each wave and the whole phase had a review.
+**The free test (ME-R417) passes, with no margin:** 1 of 20 messages that nothing fits gets a fact (at most 1), 9 of 10 shown facts are right
+(9 of 10), 8 of 20 fitting messages get theirs (8). With two shared words for every message it missed (2, 9 of 11, 8), so the owner chose on
+2026-12-29 that a message with more than 12 different words must share three (#612).
 
 | Check | Result |
 |---|---|
 | `cargo test -p vam-orchestrator --lib` | 4740 pass |
 | `vam-memory`, `vam-inference`, `vam-spec`, `vam-e2e` | pass |
-| The 51 scenarios with the memory service or a plan note | 50 pass; 1 shared a call counter with a new scenario, fixed, passes |
+| The 51 scenarios with the memory service or a plan note | 50 pass; 1 shared a call counter with a new scenario, fixed, passes. After #612 only the eight of this phase ran again: 8 pass |
 
 Not run: `local.sh --fast` as a whole (`vam-orchestrator --test cleanup_kill` fails in it, and ME4 doesn't touch that code), the smoke set, a real
 model or embedding provider (ME7), a microVM.
@@ -1036,4 +1037,5 @@ start the chat with `POST /v1/runs` and `inputs.harness` `{"context": {"suggestM
 | 2026-12-28 | TM5 | Scenarios first (#594), opening a thread, answering it, memory, upgrades and the docs (#597). Scenarios: 6 green, 0 red, 0 fix cycles |
 | 2026-12-28 | TM3 | A changed method is refused, no early "Done", and the scenario of an edited message (#599). The rest is in vam-marketplace (#56) and Squrell-App (#171). Scenarios: 1 green, 0 red |
 | 2026-12-28 | ME3 | Scenarios first (#598), the card and the pins rule (#602), the list (#603), texts and docs (#604). Scenarios: 7 green, 0 red, 2 fix rounds after review |
-| 2026-12-29 | ME4 | Scenarios first (#606), the search in the service (#607), typed words and the note's place (#608), the switch, the search and forgetting (#609), docs (#610), fixes after the last review (#611). Scenarios: 8 green, 0 red. ME-R417 is open |
+| 2026-12-29 | ME4 | Scenarios first (#606), the search in the service (#607), typed words and the note's place (#608), the switch, the search and forgetting (#609), docs (#610), fixes after the last review (#611). Scenarios: 8 green, 0 red |
+| 2026-12-29 | ME4 | Three shared words for long messages, the owner's choice (#612). The free test passes, the phase is verified. Scenarios: 8 green, 0 red |

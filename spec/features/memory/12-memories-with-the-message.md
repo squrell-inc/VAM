@@ -4,7 +4,7 @@ code: ME
 lane: assistant
 phase: ME4
 title: Memories with your message
-status: approved
+status: verified
 approved_by: Roshan, 2026-12-28 18:39Z, with the six owner's choices under "Beyond the design" as recommended
 depends_on: [ME1, ME3, TM5]
 design: design/memory-every-agent.md (approved by Roshan 2026-12-27; sections 2 to 7, row ME4 and "The test" of section 8)
