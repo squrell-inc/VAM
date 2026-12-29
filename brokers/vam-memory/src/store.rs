@@ -147,6 +147,9 @@ CREATE INDEX facts_scope ON facts (scope_key, retired_at);
 CREATE INDEX facts_lobe ON facts (scope_key, lobe, retired_at);
 CREATE INDEX facts_run ON facts (run_id);
 "#,
+    // 7 (ME5): beside the key of a person's `change`, the ids of the facts it made gone, so that
+    // asking again names them all (ME-R517). Ids only.
+    "ALTER TABLE idempotency ADD COLUMN gone TEXT;",
 ];
 
 /// The caller's memory scope: (user, agent) for personal, the user for About you, the Space for
@@ -700,6 +703,27 @@ impl Store {
                     params![scope_key, key],
                     |r| r.get(0),
                 )
+                .optional()?)
+        })
+    }
+
+    /// What a person's `change` kept under its key: the id of the fact that stood then, and the
+    /// ids of the facts it made gone (ME-R517).
+    pub(crate) fn kept_change(
+        &self,
+        tenant: &str,
+        scope_key: &str,
+        key: &str,
+    ) -> Result<Option<(String, Vec<String>)>, MemoryError> {
+        self.with_conn(tenant, |conn| {
+            let sql = "SELECT result, COALESCE(gone, '') FROM idempotency \
+                       WHERE scope_key = ?1 AND key = ?2";
+            Ok(conn
+                .query_row(sql, params![scope_key, key], |r| {
+                    let gone: String = r.get(1)?;
+                    let gone = gone.split_whitespace().map(str::to_string).collect();
+                    Ok((r.get(0)?, gone))
+                })
                 .optional()?)
         })
     }
@@ -1795,7 +1819,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(v as usize, MIGRATIONS.len());
-        assert_eq!(MIGRATIONS.len(), 6);
+        assert_eq!(MIGRATIONS.len(), 7);
         let n: i64 = s
             .with_conn("acme", |c| {
                 Ok(c.query_row(

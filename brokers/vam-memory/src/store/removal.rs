@@ -336,7 +336,7 @@ pub struct ByPerson<'a> {
     /// Unpin the live fact that stays.
     pub unpin: bool,
     /// The scope key the call's key is kept under, and the key itself. Its result is the id of the
-    /// fact that stands (ME-R517).
+    /// fact that stands, and the ids of the facts that went are kept beside it (ME-R517).
     pub key: Option<(&'a str, &'a str)>,
 }
 
@@ -520,6 +520,9 @@ impl Store {
             if let Some((under, key)) = by_person.and_then(|p| p.key) {
                 let event = removal_event(&tx, named.id)?;
                 record_idem(&tx, under, key, &id, &event, &ts)?;
+                let gone: Vec<&str> = old.iter().map(|o| o.id).collect();
+                let sql = "UPDATE idempotency SET gone = ?1 WHERE scope_key = ?2 AND key = ?3";
+                tx.execute(sql, params![gone.join(" "), under, key])?;
             }
             if let Some(key) = idem_key {
                 let event = removal_event(&tx, named.id)?;

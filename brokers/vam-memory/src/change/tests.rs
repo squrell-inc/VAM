@@ -770,15 +770,41 @@ fn no_words_are_logged() {
         let out = ana(&s, json!({"id": id, "text": "wombat news", "pinned": true})).unwrap();
         let id = new_id(&out);
         ana(&s, json!({"id": id, "scope": "about_you"})).unwrap();
-        ana(&s, json!({"id": other, "scope": "agent"})).unwrap();
-        for args in [
-            json!({"id": other, "text": "numbat"}),
-            json!({"id": "f_1", "text": "bilby"}),
-            json!({"id": "f_1", "text": "bilby".repeat(100)}),
-            json!({"id": "f_1", "numbat": "bilby"}),
-            json!({"id": "f_1", "text": "password: sunflower"}),
+        let out = ana(&s, json!({"id": other, "scope": "agent"})).unwrap();
+        // Each refusal is of a live fact, so that its check really runs.
+        let live = new_id(&out);
+        let mut full = small();
+        full.max_facts.about_you = 1;
+        let rules = Rules::default();
+        for (rules, args, code) in [
+            (
+                &rules,
+                json!({"id": live, "text": "bilby".repeat(100)}),
+                "memory_refused:",
+            ),
+            (
+                &rules,
+                json!({"id": live, "text": "password: sunflower"}),
+                "memory_refused:",
+            ),
+            (
+                &full,
+                json!({"id": live, "text": "numbat", "scope": "about_you"}),
+                "memory_full:",
+            ),
+            (
+                &rules,
+                json!({"id": live, "numbat": "bilby"}),
+                "memory_bad_request:",
+            ),
+            (
+                &rules,
+                json!({"id": "f_1", "text": "bilby"}),
+                "memory_not_found:",
+            ),
         ] {
-            let e = ana(&s, args).unwrap_err();
+            let e = run_as(&s, rules, &host("ana"), args.clone()).unwrap_err();
+            assert!(e.message.starts_with(code), "{args}: {e:?}");
             for word in ["numbat", "bilby", "sunflower"] {
                 assert!(!e.message.contains(word), "{e:?}");
             }
@@ -970,14 +996,73 @@ fn an_unfinished_change_is_answered_once_its_words_are_off_the_disk() {
     for _ in 0..2 {
         let out = keyed(&s, &args, "k1").unwrap();
         let new = new_id(&out);
-        let words = out["result"].as_str().unwrap();
-        assert!(words.starts_with(&format!(
-            "Remembered {new} (about_you), replaced {old} (about_you)"
-        )));
+        // The agent's copy is named by the first answer that can be given, and by every one after.
+        assert_eq!(
+            out["result"],
+            format!(
+                "Remembered {new} (about_you), replaced {old} (about_you), \
+                 replaced {copy} (personal)"
+            )
+        );
         assert!(files_with(d.path(), "Ibisfloor").is_empty());
     }
-    // The agent's copy was named by the first answer that could be given.
     assert!(!live(&s, &copy));
+}
+
+/// Told to two agents: a fact and a copy of agent `a1`, and a shared fact that `a2` was told,
+/// whose words the change takes. Returns the change and the words of its first and later answers.
+fn onto_another_agents_words(s: &Store, share: bool) -> (Value, String, String) {
+    let (one, two) = (person("ana", "a1", ""), person("ana", "a2", ""));
+    // The copy is saved first: once the words are shared, `a1` cannot save them again.
+    let copy = share.then(|| save(s, &one, "Reports go to Cy", "personal"));
+    let kept = save(s, &two, "Reports go to Cy", "about_you");
+    let old = save(s, &one, "Reports go to Bo", "personal");
+    let mut args = json!({"id": old, "text": "Reports go to Cy"});
+    let mut went = format!(", replaced {old} (personal)");
+    if let Some(copy) = copy {
+        args["scope"] = json!("about_you");
+        went.push_str(&format!(", replaced {copy} (personal)"));
+    }
+    let first = format!("Remembered {kept} (about_you, already saved){went}");
+    let later = format!("Remembered {kept} (about_you){went}");
+    (args, first, later)
+}
+
+#[test]
+fn a_repeated_change_names_what_went_from_another_agents_list() {
+    for share in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let (args, first, later) = onto_another_agents_words(&s, share);
+        assert_eq!(keyed(&s, &args, "k1").unwrap()["result"], first);
+        // The first answer may not have reached the host.
+        for _ in 0..2 {
+            assert_eq!(keyed(&s, &args, "k1").unwrap()["result"], later);
+        }
+    }
+}
+
+#[test]
+fn an_unfinished_change_onto_another_agents_words_names_what_went() {
+    use std::sync::atomic::Ordering::SeqCst;
+    for share in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let (args, _, later) = onto_another_agents_words(&s, share);
+        s.fail_rewrite.store(true, SeqCst);
+        let e = keyed(&s, &args, "k1").unwrap_err();
+        assert!(e.message.starts_with("memory_unavailable:"), "{e:?}");
+        s.fail_rewrite.store(false, SeqCst);
+        assert_eq!(keyed(&s, &args, "k1").unwrap()["result"], later);
+        // All are told, so none is left as removed without an answer.
+        let left: i64 = s
+            .with_conn("acme", |c| {
+                let sql = "SELECT COUNT(*) FROM unconfirmed WHERE message = 0";
+                Ok(c.query_row(sql, [], |r| r.get(0))?)
+            })
+            .unwrap();
+        assert_eq!(left, 0);
+    }
 }
 
 #[test]
