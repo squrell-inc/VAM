@@ -21,7 +21,7 @@ when:
   - expect: { run: succeeded }
 then:
   - expect: { thread: { role: tool, contains: "\"title\":\"Orders in a column\",\"size\":\"4x3\",\"warnings\":[\"The Page at page.blocks:1:8 has 4 boxes under one another: put the main ones in two thirds" } }
-  - expect: { thread: { role: tool, contains: "\"The Form at page.blocks:2:7 stands before the Table or List that people come for: put that first and the form beside it, with Grid([Column([...], span: 2), Column([...], span: 1)], cols: 3).\"" } }
+  - expect: { thread: { role: tool, contains: "\"The Form at page.blocks:2:7 stands before the Table or List that people come for: put that first and the form beside it, with Grid([Column([...], span: 2), Column([...], span: 1)], cols: 3), or in a Dialog.\"" } }
   - expect: { thread: { role: tool, contains: "\"title\":\"Orders side by side\",\"size\":\"4x3\"}" } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0.title: Orders side by side }, remember: { field: pages.0.pageId, as: pg } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.version: 2, version.clean.body: { contains: "vam-b-wide" } } }
