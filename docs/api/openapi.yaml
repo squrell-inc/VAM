@@ -345,7 +345,10 @@ paths:
         "403": { description: "Missing `runs:write`, or an App key." }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503":
-          description: "`memory_unavailable` with `retryable` true: the service did not answer, was too slow or answered in a wrong shape. Also the usual 503 for vamd's own storage."
+          description: |
+            `memory_unavailable`. `retryable` false when the node does not let the request reach
+            the memory service. `retryable` true when the service did not answer, was too slow or
+            answered in a wrong shape. Also the usual 503 for vamd's own storage.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ApiError" }
