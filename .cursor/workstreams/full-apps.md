@@ -719,13 +719,13 @@ The other FA2 scenarios stay as they are. No world piece is missing: the mock wr
   once and note the red step. The `not null` change makes the table anew: new table, copy, drop, rename.
 
 **W1: the reader, the message, the shared copy**
-- [ ] `FA-3.1` **Change files are read** (R60, R61). `vam-spec/src/app_files/mod.rs`: `App.changes`, `check_names` (`:183`, "changes" leaves the list at `:188`),
+- [x] `FA-3.1` **Change files are read** (R60, R61). `vam-spec/src/app_files/mod.rs`: `App.changes`, `check_names` (`:183`, "changes" leaves the list at `:188`),
   `too_large` (`:160`, counts them), `is_app_file`. `statement.rs:8` `Of::Change`: the check of `create` is that of `Of::Tables`. `page_publish.rs:984` asks
   `is_app_file`, else a change file is read as empty. Tests in `app_files/tests.rs`: the lists in R60 and R61; `tests.rs:156` and `page_publish/tests/small.rs:355` change.
-- [ ] `FA-3.2` **The types** (R63, R66, R67, R68, R69, R70: the words only). `app_core.rs:71-134`: see Interfaces. The limit of a kind and "only looks" move into
+- [x] `FA-3.2` **The types** (R63, R66, R67, R68, R69, R70: the words only). `app_core.rs:71-134`: see Interfaces. The limit of a kind and "only looks" move into
   `CoreAsk`, because three places have them now: `vam-app/src/lib.rs:34`, `core_run.rs:108`, `small_app.rs:131`. `app_output.rs:131` cuts `changes`. All
   `match` on `CoreAsk` get an arm; a trial is answered `refused` until W4, and a prepare has 10 s until W4 brings back its 5 s. Tests: a trial, `old` and `changes` as JSON; an old check reads as before.
-- [ ] `FA-3.3` **One way to copy** (R70). `vam-ask/src/files.rs:165` `copy` and the three tries of `lib.rs:66` become `private_copy`; `Clock::set_query_end`
+- [x] `FA-3.3` **One way to copy** (R70). `vam-ask/src/files.rs:165` `copy` and the three tries of `lib.rs:66` become `private_copy`; `Clock::set_query_end`
   gets `pub`. `vam-ask` behaves as before: its tests stay unchanged. New test: a writer beside it, then the fourth try is not made.
 
 **W2: what a change may do, and the check**
@@ -785,7 +785,7 @@ One after the other, each in a fresh agent. A wave edits only the files in its r
 | Wave | Items | Model | Why | Needs | Owns | Checks | CI | Status |
 |---|---|---|---|---|---|---|---|---|
 | W0 | 3.0 | Sonnet low | Each has a scenario to copy | none | `e2e/scenarios/` | T0 | `CI: none` (red run noted) | [x] |
-| W1 | 3.1 to 3.3 | Sonnet medium | Crosses five crates, clear rules | W0 | `vam-spec` `app_files/`, `app_core.rs`, `app_output.rs`; `vam-ask/src/`; one arm each in `vam-app`, `vam-runtime`, vamd | B, T1 | `CI: none` | [ ] |
+| W1 | 3.1 to 3.3 | Sonnet medium | Crosses five crates, clear rules | W0 | `vam-spec` `app_files/`, `app_core.rs`, `app_output.rs`; `vam-ask/src/`; one arm each in `vam-app`, `vam-runtime`, vamd | B, T1 | `CI: none` | [x] |
 | W2 | 3.4 to 3.6 | Sonnet high | SQL of an agent may now alter and drop | W1 | `vam-app` `rule.rs`, `compare.rs`, `check.rs`, `fault.rs`, `changes.rs` (`apply`) | B, T2 | `CI: none` | [ ] |
 | W3 | 3.7 to 3.9 | Sonnet high | Rewrites a person's data | W2 | `vam-app` `changes.rs`, `counts.rs`, `prepare.rs`, `look.rs`, `press.rs`, `run.rs`, `answers.rs` | B, T3 | `CI: none` | [ ] |
 | W4 | 3.10 to 3.12 | Sonnet high | Commit against watchdog, kills | W3 | `vam-app` `end.rs`, `run.rs`, `trial.rs`, `lib.rs`, `main.rs` | B, T4 | `CI: scenarios=an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it` | [ ] |
@@ -1034,3 +1034,4 @@ failed change being undone whole on the real data: if a test shows otherwise, st
 | 2026-12-29 | FA2 W8, part 3 | FA-2.22 and 2.23: `small_app::page_data` adds `_more`; a `Table` or `List` of a cut question of an app made of files ends with "There are more rows" in the 12 languages, also in a `Filter`; the data of an old app is not read for it (`Checked::made_of_files`). The spec is `verified`: FA-R30 to R50 met but R42, whose microVM scenario runs in the release PR. Dated rows in the changed specs. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for `vam-spec`, vam-spec without features, e2e check (931), vam-spec lib 959, lib `app_call page_calls app_queue use_app small_app page_publish` 280, 13 scenarios green (11 of apps made of files, the two old app ones). Not run: the rest of the orchestrator's tests, other crates' tests, a microVM, macOS, arm64; fix cycles 0 |
 | 2026-12-29 | FA3 | Wave plan approved by the coordinator under the owner's delegation, with seven answers. Waves start |
 | 2026-12-29 | FA3 W0 | Five scenarios, all pending, and the microVM one grown. The five run red at `then.0`, class product: the page stays at version 1. The microVM one not run (no KVM); fix cycles 0 |
+| 2026-12-29 | FA3 W1 | FA-3.1 to 3.3: change files are read (`App.changes`, `is_app_file`, `cut_tables`, `same_statements`), the types of `old`, `trial`, `changes` and `change_failed`, `CoreAsk` says its own time and whether it only looks, and `vam_ask::private_copy` does the copying. FA-R61 met. Until W4 a trial answers `refused` and a prepare has 10 s; a look that needs changes counts as one that needs a repair until W6. R60's "not towards the 40 files" is not built: `page_publish.rs` still counts them (W6). Ran: fmt, check of the workspace, clippy 1.97.0 for spec, ask, app, runtime, orchestrator, vam-spec without features, vam-spec lib 970, vam-ask 22, all of vam-app, runtime `core_run` 17, orchestrator `page_publish::tests::small` and `small_app` 25, `in_line` and `app_call` 86. Not run: other tests of the orchestrator and runtime, scenarios, a microVM, macOS, arm64; fix cycles 0 |
