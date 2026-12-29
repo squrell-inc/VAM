@@ -50,7 +50,7 @@ fn a_slow_like_is_ended_by_the_watchdog() {
         format!("-- name: add :free\ninsert into todo (title) values ('milk');\n{SLOW};\n");
     for (own, asked) in [
         (("queries.sql", &queries), look_ask(&folder)),
-        (("queries.sql", &queries), CoreAsk::Check),
+        (("queries.sql", &queries), CoreAsk::Check { old: None }),
         (
             ("actions.sql", &actions),
             press_ask(&folder, "add", json!({})),

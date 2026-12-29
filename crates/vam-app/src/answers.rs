@@ -114,6 +114,7 @@ pub fn needs(needs: Needs) -> CoreAnswer {
     let words = match needs {
         Needs::Tables => "the data has no tables yet: it needs a prepare",
         Needs::Repair => "the data must be repaired first: it needs a prepare",
+        Needs::Changes => "the data is older than the app: it needs a prepare",
     };
     CoreAnswer {
         core: Some(CorePart {

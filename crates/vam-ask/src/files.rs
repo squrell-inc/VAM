@@ -161,8 +161,20 @@ impl Stamp {
     }
 }
 
+/// [`copy`] the files that `stamp` saw; `None` when they changed meanwhile, whatever the copying
+/// said.
+pub(crate) fn copy_unchanged(
+    file: &Path,
+    stamp: &Stamp,
+    folder: Option<&str>,
+    clock: &Clock,
+) -> Option<Result<PathBuf, Stopped>> {
+    let copy = copy(file, stamp, folder, clock);
+    (Stamp::of(file) == *stamp).then_some(copy)
+}
+
 /// Copies the database and its helper files, so that SQLite can repair the copy.
-pub(crate) fn copy(
+fn copy(
     file: &Path,
     stamp: &Stamp,
     folder: Option<&str>,

@@ -238,7 +238,7 @@ async fn a_good_app_is_checked_on_the_runs_machine_and_pinned_with_a_page_json()
     let asked = machine.seen().swap_remove(1);
     assert_eq!(asked.core.files, kept);
     assert_eq!(kept.len(), 5);
-    assert_eq!(asked.core.ask, CoreAsk::Check);
+    assert_eq!(asked.core.ask, CoreAsk::Check { old: None });
     assert!(asked.request.only_look);
     assert!(
         asked.request.cwd.ends_with("apps/snacks"),
@@ -246,6 +246,24 @@ async fn a_good_app_is_checked_on_the_runs_machine_and_pinned_with_a_page_json()
         asked.request.cwd
     );
     assert_eq!(f.cards().len(), 1);
+}
+
+#[tokio::test]
+async fn a_change_file_is_read_and_published_with_the_app() {
+    let machine = guest_with_columns(columns());
+    let mut f = on(&machine);
+    let change = ("changes/001-note.sql", "alter table items add note text;\n");
+    assert!(save(&mut f, Saved::Tree, &app_files(&[change]), &[]));
+    publish(&f, "call-1").await.unwrap();
+
+    let version = f
+        .store
+        .page_versions_for_run(&f.run)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let kept = crate::small_app::pinned_files(&f.layout, &f.space, &version.manifest_hash).unwrap();
+    assert_eq!(kept[change.0], change.1);
 }
 
 #[tokio::test]
@@ -352,7 +370,8 @@ async fn the_reader_names_every_fault_of_the_files_before_the_machine_is_asked()
     let text = text_of(publish(&f, "call-1").await);
     assert_eq!(
         text,
-        "page_refused: changes/1.sql: not in this part yet. Remove it.\n\
+        "page_refused: changes/1.sql: not the name of a change file. Name it like \
+         changes/001-due-date.sql: three digits, then 1 to 40 of a-z, 0-9 and -.\n\
          page.json: VAM makes it. Leave it out of the app's files.\n\
          screens/more.blocks: not in this part yet. Remove it.\n\
          tables.sql: the file is missing. Write it, then publish in a later step."

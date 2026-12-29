@@ -3,6 +3,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Map, Value};
+use vam_spec::app_core::CoreAsk;
 
 use super::*;
 use crate::app_handler::{
@@ -97,7 +98,7 @@ impl Machine {
         let cwd = self.app().to_str().unwrap().to_string();
         let data_folder = format!("{cwd}/data");
         let ask = match kind {
-            Kind::Check => CoreAsk::Check,
+            Kind::Check => CoreAsk::Check { old: None },
             Kind::Look => CoreAsk::Look { data_folder },
             Kind::Prepare => CoreAsk::Prepare { data_folder },
             Kind::Press => CoreAsk::Press {

@@ -154,6 +154,7 @@ fn look_after(folder: &Path, own: &[(&str, &str)]) -> Looked {
     match common::needs(&got) {
         Needs::Tables => Looked::Tables,
         Needs::Repair => Looked::Repair,
+        Needs::Changes => panic!("the app has no change files"),
     }
 }
 

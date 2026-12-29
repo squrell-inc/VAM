@@ -7,7 +7,7 @@ mod files;
 pub mod lock;
 mod tables;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -32,7 +32,8 @@ impl Clock {
         }
     }
 
-    fn set_query_end(&self, end: Option<Instant>) {
+    /// Sets when the query that runs now must be done; `None` when none runs.
+    pub fn set_query_end(&self, end: Option<Instant>) {
         *self
             .query_end
             .lock()
@@ -63,8 +64,17 @@ pub fn answer(input: &AskInput, clock: &Arc<Clock>) -> AskAnswer {
 
 fn find_and_ask(input: &AskInput, clock: &Arc<Clock>) -> Result<AskAnswer, Stopped> {
     let file = files::find(input)?;
+    tries(clock, || try_once(input, &file, clock))
+}
+
+/// Runs `once` until the data stood still under it, [`TRIES`] times at most: `once` gives `None`
+/// when the files changed meanwhile.
+fn tries<T>(
+    clock: &Clock,
+    mut once: impl FnMut() -> Option<Result<T, Stopped>>,
+) -> Result<T, Stopped> {
     for tried in 1..=TRIES {
-        let result = try_once(input, &file, clock);
+        let result = once();
         if clock.late(Duration::ZERO) == Some(Stop::OutOfTime) {
             return Err(Stop::OutOfTime.into());
         }
@@ -78,6 +88,14 @@ fn find_and_ask(input: &AskInput, clock: &Arc<Clock>) -> Result<AskAnswer, Stopp
     Err(Stop::KeptChanging.into())
 }
 
+/// A copy of the database `file` and its helper files in the private `folder`, taken while nothing
+/// changed them (UA-R90). Plain reading and writing: the file is not opened as a database.
+pub fn private_copy(file: &Path, folder: Option<&str>, clock: &Clock) -> Result<PathBuf, Stopped> {
+    tries(clock, || {
+        files::copy_unchanged(file, &files::Stamp::of(file), folder, clock)
+    })
+}
+
 /// One try; `None` when the data changed while it was read. An error is thrown away then too:
 /// "malformed" may only mean that someone was writing.
 fn try_once(
@@ -86,18 +104,17 @@ fn try_once(
     clock: &Arc<Clock>,
 ) -> Option<Result<AskAnswer, Stopped>> {
     let before = files::Stamp::of(file);
-    let same = || files::Stamp::of(file) == before;
     if before.needs_repair() {
-        let copy = files::copy(file, &before, input.copy_folder.as_deref(), clock);
+        let folder = input.copy_folder.as_deref();
         // From here on the copy is asked, so later changes of the app's own file don't matter.
-        return same().then(|| {
+        return files::copy_unchanged(file, &before, folder, clock).map(|copy| {
             let copy = copy?;
             door::repair(&copy, clock)?;
             ask(input, &copy, clock)
         });
     }
     let result = ask(input, file, clock);
-    same().then_some(result)
+    (files::Stamp::of(file) == before).then_some(result)
 }
 
 fn ask(input: &AskInput, file: &Path, clock: &Arc<Clock>) -> Result<AskAnswer, Stopped> {

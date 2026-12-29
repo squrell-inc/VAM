@@ -137,6 +137,8 @@ pub fn read_core(resp: &RunAppHandlerResponse) -> Option<CorePart> {
     let cut = |text: &mut String| *text = clip_chars(text, MAX_WRONG_CHARS);
     core.more.truncate(MAX_CORE_LIST);
     core.more.iter_mut().for_each(cut);
+    core.changes.truncate(MAX_CORE_LIST);
+    core.changes.iter_mut().for_each(cut);
     core.faults.truncate(MAX_FAULTS);
     for fault in &mut core.faults {
         cut(&mut fault.file);

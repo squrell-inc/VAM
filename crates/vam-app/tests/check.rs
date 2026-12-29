@@ -15,7 +15,7 @@ use vam_spec::app_core::{CoreAnswer, CoreAsk};
 use vam_spec::app_files::App;
 
 fn check(files: &[(&str, &str)]) -> CoreAnswer {
-    answer(&request(files, CoreAsk::Check))
+    answer(&request(files, CoreAsk::Check { old: None }))
 }
 
 /// The one fault of a check.
@@ -243,7 +243,7 @@ fn a_check_that_runs_out_of_time_is_too_slow() {
     let endless =
         "-- name: q :one\nwith recursive c(n) as (select 1 union all select n + 1 from c) \
                    select sum(n) as s from c;";
-    let mut request = request(&[("queries.sql", endless)], CoreAsk::Check);
+    let mut request = request(&[("queries.sql", endless)], CoreAsk::Check { old: None });
     request.limit_ms = 100;
     let got = answer(&request);
     assert_eq!(got.error.unwrap().code, "too_slow");
@@ -263,7 +263,7 @@ fn a_check_touches_no_file() {
         .unwrap();
     let asked = request(
         &[("sample.sql", "insert into todo (title) values ('a');")],
-        CoreAsk::Check,
+        CoreAsk::Check { old: None },
     );
     let mut input = child.stdin.take().unwrap();
     input
@@ -304,7 +304,8 @@ type Put = fn(&mut App, String);
 #[test]
 fn a_parameter_that_the_reader_did_not_find_is_a_fault_of_a_check() {
     let sample = [("sample.sql", "insert into todo (title) values ('a');")];
-    let read = vam_spec::app_files::read(&request(&sample, CoreAsk::Check).files).unwrap();
+    let read =
+        vam_spec::app_files::read(&request(&sample, CoreAsk::Check { old: None }).files).unwrap();
     let cases: [(&str, Put, &str); 3] = [
         (
             "queries.sql, line 2, question todos: ",
