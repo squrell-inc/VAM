@@ -19,10 +19,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use vam_spec::app_core::{
-    code, CoreAnswer, CoreAsk, CorePart, CoreRequest, CHECK_LIMIT, LOOK_LIMIT, MAX_ANSWER_BYTES,
-    PRESS_LIMIT,
-};
+use vam_spec::app_core::{code, CoreAnswer, CoreAsk, CorePart, CoreRequest, MAX_ANSWER_BYTES};
 use vam_spec::app_files::{self, App};
 
 pub use run::{Phase, Run};
@@ -32,11 +29,7 @@ use rows::Sizes;
 
 /// The time of `request`: what its kind may take, or less if it says so (FA-R16).
 pub fn time_limit(request: &CoreRequest) -> Duration {
-    let most = match request.ask {
-        CoreAsk::Check => CHECK_LIMIT,
-        CoreAsk::Look { .. } | CoreAsk::Prepare { .. } => LOOK_LIMIT,
-        CoreAsk::Press { .. } => PRESS_LIMIT,
-    };
+    let most = request.ask.limit();
     most.min(Duration::from_millis(request.limit_ms))
 }
 
@@ -48,7 +41,10 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
     };
     run.note_questions(&app.questions);
     match &request.ask {
-        CoreAsk::Check => check(&app, run),
+        // W2 compares the new tables with `old`.
+        CoreAsk::Check { .. } => check(&app, run),
+        // W4 runs it on a copy.
+        CoreAsk::Trial { .. } => answers::failed(code::REFUSED, "not in this part yet".to_string()),
         CoreAsk::Look { data_folder } => look::look(&app, Path::new(data_folder), run),
         CoreAsk::Prepare { data_folder } => prepare::prepare(&app, Path::new(data_folder), run),
         CoreAsk::Press {

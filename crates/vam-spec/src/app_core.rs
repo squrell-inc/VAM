@@ -31,6 +31,8 @@ pub const PRESS_LIMIT: Duration = Duration::from_secs(10);
 pub const CHECK_LIMIT: Duration = Duration::from_secs(10);
 /// Longest run of a look or a prepare (FA-R16).
 pub const LOOK_LIMIT: Duration = Duration::from_secs(5);
+/// Longest run of a prepare that runs changes, and of a whole trial (FA-R69).
+pub const CHANGE_LIMIT: Duration = Duration::from_secs(10);
 /// Memory for SQLite, and the largest value (FA-R16).
 pub const MAX_HEAP_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_VALUE_BYTES: usize = 1_000_000;
@@ -55,6 +57,15 @@ pub mod code {
     pub const TOO_MUCH_DATA: &str = "too_much_data";
     pub const TOO_SLOW: &str = "too_slow";
     pub const BUSY: &str = "busy";
+    pub const CHANGE_FAILED: &str = "change_failed";
+}
+
+/// What the core says when a trial has no room for its copy of `bytes` (FA-R72).
+pub fn no_room(bytes: u64) -> String {
+    let megabytes = bytes.div_ceil(1024 * 1024);
+    format!(
+        "this machine has no room to try the change on a copy of the app's data ({megabytes} MB)"
+    )
 }
 
 /// What `vam-app` reads from its input.
@@ -69,7 +80,18 @@ pub struct CoreRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CoreAsk {
-    Check,
+    /// `old` is what is published, when the app is published again (FA-R63).
+    Check {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old: Option<OldTables>,
+    },
+    /// Does on a copy of the data all that a prepare does (FA-R70).
+    Trial {
+        data_folder: String,
+        /// A private folder for the copy; the machine fills it in (FA-R72).
+        #[serde(default)]
+        copy_folder: String,
+    },
     Look {
         data_folder: String,
     },
@@ -81,6 +103,57 @@ pub enum CoreAsk {
         action: String,
         values: Map<String, Value>,
     },
+}
+
+/// What a check compares the new tables with (FA-R63).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OldTables {
+    /// The published `tables.sql`.
+    pub tables: String,
+    /// How many change files the published version has.
+    pub changes: u32,
+}
+
+impl CoreAsk {
+    /// The longest that this kind may run (FA-R16, FA-R69). A prepare that runs no change stops
+    /// at [`LOOK_LIMIT`]; the core sees to that.
+    pub fn limit(&self) -> Duration {
+        match self {
+            Self::Look { .. } => LOOK_LIMIT,
+            Self::Prepare { .. } | Self::Trial { .. } => CHANGE_LIMIT,
+            Self::Check { .. } => CHECK_LIMIT,
+            Self::Press { .. } => PRESS_LIMIT,
+        }
+    }
+
+    /// Whether it writes nothing into the data folder, so nothing is saved after it.
+    pub fn only_looks(&self) -> bool {
+        matches!(
+            self,
+            Self::Check { .. } | Self::Look { .. } | Self::Trial { .. }
+        )
+    }
+
+    /// The data folder that it names; a check names none.
+    pub fn data_folder(&self) -> Option<&str> {
+        match self {
+            Self::Check { .. } => None,
+            Self::Look { data_folder }
+            | Self::Prepare { data_folder }
+            | Self::Trial { data_folder, .. }
+            | Self::Press { data_folder, .. } => Some(data_folder),
+        }
+    }
+
+    pub fn data_folder_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::Check { .. } => None,
+            Self::Look { data_folder }
+            | Self::Prepare { data_folder }
+            | Self::Trial { data_folder, .. }
+            | Self::Press { data_folder, .. } => Some(data_folder),
+        }
+    }
 }
 
 /// What `vam-app` prints: the shape that an app's program gives (AP-R31), and `core`.
@@ -123,6 +196,9 @@ pub struct CorePart {
     /// The columns of each question, by its name (FA-R7).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub columns: BTreeMap<String, Vec<app_ask::Column>>,
+    /// The change files that ran (FA-R67).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<String>,
 }
 
 /// Why a look did not look: it would have had to write (FA-R12).
@@ -131,6 +207,8 @@ pub struct CorePart {
 pub enum Needs {
     Tables,
     Repair,
+    /// Change files have not run (FA-R66).
+    Changes,
 }
 
 /// A mistake in the app's files (FA-R4).
@@ -193,9 +271,96 @@ mod tests {
         .unwrap();
         assert!(matches!(request.ask, CoreAsk::Press { .. }));
         assert_eq!(
-            serde_json::to_value(CoreAsk::Check).unwrap(),
+            serde_json::to_value(CoreAsk::Check { old: None }).unwrap(),
             json!({"kind": "check"})
         );
+        // A check of a VAM that knows no `old` reads as before.
+        assert_eq!(
+            serde_json::from_value::<CoreAsk>(json!({"kind": "check"})).unwrap(),
+            CoreAsk::Check { old: None }
+        );
+    }
+
+    #[test]
+    fn a_trial_old_tables_and_changes_are_written_as_agreed() {
+        for (ask, json) in [
+            (
+                CoreAsk::Trial {
+                    data_folder: "/d".into(),
+                    copy_folder: "/c".into(),
+                },
+                json!({"kind": "trial", "data_folder": "/d", "copy_folder": "/c"}),
+            ),
+            (
+                CoreAsk::Check {
+                    old: Some(OldTables {
+                        tables: "create table t (x)".into(),
+                        changes: 2,
+                    }),
+                },
+                json!({"kind": "check", "old": {"tables": "create table t (x)", "changes": 2}}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&ask).unwrap(), json);
+            assert_eq!(serde_json::from_value::<CoreAsk>(json).unwrap(), ask);
+        }
+        let without = json!({"kind": "trial", "data_folder": "/d"});
+        assert_eq!(
+            serde_json::from_value::<CoreAsk>(without).unwrap(),
+            CoreAsk::Trial {
+                data_folder: "/d".into(),
+                copy_folder: String::new(),
+            }
+        );
+        let part = CorePart {
+            needs: Some(Needs::Changes),
+            changes: vec!["changes/001-a.sql".into()],
+            ..CorePart::default()
+        };
+        let written = json!({"needs": "changes", "changes": ["changes/001-a.sql"]});
+        assert_eq!(serde_json::to_value(&part).unwrap(), written);
+        assert_eq!(serde_json::from_value::<CorePart>(written).unwrap(), part);
+    }
+
+    #[test]
+    fn each_kind_has_its_time_and_says_whether_it_only_looks() {
+        let data_folder = || "/d".to_string();
+        let press = CoreAsk::Press {
+            data_folder: data_folder(),
+            action: "a".into(),
+            values: Map::new(),
+        };
+        let look = CoreAsk::Look {
+            data_folder: data_folder(),
+        };
+        let prepare = CoreAsk::Prepare {
+            data_folder: data_folder(),
+        };
+        let trial = CoreAsk::Trial {
+            data_folder: data_folder(),
+            copy_folder: "/c".into(),
+        };
+        for (mut ask, secs, only_looks, folder) in [
+            (CoreAsk::Check { old: None }, 10, true, None),
+            (look, 5, true, Some("/d")),
+            (trial, 10, true, Some("/d")),
+            (prepare, 10, false, Some("/d")),
+            (press, 10, false, Some("/d")),
+        ] {
+            assert_eq!(ask.limit(), Duration::from_secs(secs), "{ask:?}");
+            assert_eq!(ask.only_looks(), only_looks, "{ask:?}");
+            assert_eq!(ask.data_folder(), folder);
+            assert_eq!(ask.data_folder_mut().map(|f| f.as_str()), folder);
+        }
+    }
+
+    #[test]
+    fn the_words_for_no_room_name_the_size() {
+        assert_eq!(
+            no_room(180 * 1024 * 1024),
+            "this machine has no room to try the change on a copy of the app's data (180 MB)"
+        );
+        assert!(no_room(1).ends_with("(1 MB)"));
     }
 
     #[test]

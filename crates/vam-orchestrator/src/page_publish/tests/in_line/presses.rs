@@ -366,7 +366,7 @@ async fn a_machine_that_cant_run_the_core_is_not_sent_the_press() {
     // Only the short check went out.
     let seen = old.seen();
     assert_eq!(seen.len(), 1);
-    assert!(matches!(seen[0].core.ask, CoreAsk::Check));
+    assert!(matches!(seen[0].core.ask, CoreAsk::Check { .. }));
     assert!(world.save_is_refused().await);
 }
 

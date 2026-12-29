@@ -21,12 +21,7 @@ fn read_request() -> Option<CoreRequest> {
         return None;
     }
     let request: CoreRequest = serde_json::from_slice(&input).ok()?;
-    let data_folder = match &request.ask {
-        CoreAsk::Check => None,
-        CoreAsk::Look { data_folder }
-        | CoreAsk::Prepare { data_folder }
-        | CoreAsk::Press { data_folder, .. } => Some(data_folder),
-    };
+    let data_folder = request.ask.data_folder();
     if data_folder.is_some_and(|folder| !Path::new(folder).is_absolute()) {
         return None;
     }

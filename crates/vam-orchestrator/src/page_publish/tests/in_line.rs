@@ -276,7 +276,7 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
         tree.join(data)
     };
     match &request.ask {
-        CoreAsk::Check => {
+        CoreAsk::Check { .. } => {
             machine.asked.push("check");
             let answer = json!({"ok": true, "core": {"columns": columns()}});
             if !machine.saves_after_a_check {
@@ -288,6 +288,7 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
                 Reply::Says(answer)
             }))
         }
+        CoreAsk::Trial { .. } => panic!("vamd sends no trial yet"),
         CoreAsk::Look { data_folder } => {
             machine.asked.push("look");
             if machine.silent_look {

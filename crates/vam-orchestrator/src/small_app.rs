@@ -8,10 +8,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use vam_spec::app_ask::Column;
-use vam_spec::app_core::{
-    CoreAnswer, CoreAsk, CorePart, CoreRequest, CHECK_LIMIT, LOOK_LIMIT, MAX_ANSWER_BYTES,
-    PRESS_LIMIT,
-};
+use vam_spec::app_core::{CoreAnswer, CoreAsk, CorePart, CoreRequest, MAX_ANSWER_BYTES};
 use vam_spec::app_files::{App, Files};
 use vam_spec::app_output::{clip_chars, read_core, MAX_APP_MESSAGE_CHARS};
 use vam_spec::small_app::COMMAND;
@@ -102,7 +99,7 @@ pub(crate) async fn greet(target: &Target) -> Result<(), NoAnswer> {
         return Ok(());
     }
     let root = guest_workspace_root(&target.session_id);
-    let (request, wait) = request(&root, Files::new(), CoreAsk::Check, false)?;
+    let (request, wait) = request(&root, Files::new(), CoreAsk::Check { old: None }, false)?;
     judge(dial(&target.vm_id, &request, wait).await)?;
     let mut known = lock();
     if known.len() >= MAX_KNOWN {
@@ -120,21 +117,12 @@ pub(crate) fn request(
     mut ask: CoreAsk,
     has_data: bool,
 ) -> Result<(RunAppHandlerRequest, Duration), NoAnswer> {
-    match &mut ask {
-        CoreAsk::Check => {}
-        CoreAsk::Look { data_folder }
-        | CoreAsk::Prepare { data_folder }
-        | CoreAsk::Press { data_folder, .. } => {
-            *data_folder = cwd.join(DATA).to_string_lossy().into_owned();
-        }
+    if let Some(data_folder) = ask.data_folder_mut() {
+        *data_folder = cwd.join(DATA).to_string_lossy().into_owned();
     }
-    let kind = match ask {
-        CoreAsk::Check => CHECK_LIMIT,
-        CoreAsk::Look { .. } | CoreAsk::Prepare { .. } => LOOK_LIMIT,
-        CoreAsk::Press { .. } => PRESS_LIMIT,
-    };
+    let kind = ask.limit();
     let limit = kind.min(Duration::from_secs(crate::app_manifest::call_max_secs()));
-    let only_look = matches!(ask, CoreAsk::Check | CoreAsk::Look { .. });
+    let only_look = ask.only_looks();
     let request = CoreRequest {
         files,
         ask,

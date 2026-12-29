@@ -180,7 +180,7 @@ async fn each_request_is_filled_in_after_one_short_check() {
     let machine = guest(|_| Reply::Says(json!({"ok": true})));
     let target = machine.target();
     for ask_for in [
-        CoreAsk::Check,
+        CoreAsk::Check { old: None },
         CoreAsk::Look {
             data_folder: String::new(),
         },
@@ -202,10 +202,10 @@ async fn each_request_is_filled_in_after_one_short_check() {
     let short = &seen[0];
     assert_eq!(short.request.cwd, root.to_string_lossy());
     assert!(short.core.files.is_empty());
-    assert_eq!(short.core.ask, CoreAsk::Check);
+    assert_eq!(short.core.ask, CoreAsk::Check { old: None });
 
     let kinds = [
-        (&seen[1], CoreAsk::Check, true, "", 10_000),
+        (&seen[1], CoreAsk::Check { old: None }, true, "", 10_000),
         (
             &seen[2],
             CoreAsk::Look {
@@ -222,7 +222,7 @@ async fn each_request_is_filled_in_after_one_short_check() {
             },
             false,
             "data/screen.json",
-            5_000,
+            10_000,
         ),
     ];
     for (seen, ask, only_look, picture, limit_ms) in kinds {
@@ -247,7 +247,7 @@ async fn a_long_request_reaches_a_new_guest_in_pieces() {
         &machine.target(),
         page(),
         files(100 * 1024),
-        CoreAsk::Check,
+        CoreAsk::Check { old: None },
         false,
     )
     .await
@@ -263,7 +263,7 @@ async fn a_long_request_to_an_old_guest_sends_the_short_check_first_and_nothing_
         &machine.target(),
         page(),
         files(100 * 1024),
-        CoreAsk::Check,
+        CoreAsk::Check { old: None },
         false,
     )
     .await;
@@ -277,7 +277,14 @@ async fn a_long_request_to_an_old_guest_sends_the_short_check_first_and_nothing_
 async fn codes_12_and_13_say_that_the_machine_cant_run_it() {
     for code in [12, 13] {
         let machine = guest(move |_| Reply::Code(code));
-        let got = ask(&machine.target(), page(), files(10), CoreAsk::Check, false).await;
+        let got = ask(
+            &machine.target(),
+            page(),
+            files(10),
+            CoreAsk::Check { old: None },
+            false,
+        )
+        .await;
         assert_eq!(got.unwrap_err(), NoAnswer::CantRun, "{code}");
     }
     // Code 13 also when the guest can't start the core any more.
@@ -288,7 +295,14 @@ async fn codes_12_and_13_say_that_the_machine_cant_run_it() {
             Reply::Code(12)
         }
     });
-    let got = ask(&machine.target(), page(), files(10), CoreAsk::Check, false).await;
+    let got = ask(
+        &machine.target(),
+        page(),
+        files(10),
+        CoreAsk::Check { old: None },
+        false,
+    )
+    .await;
     assert_eq!(got.unwrap_err(), NoAnswer::CantRun);
 }
 
@@ -302,7 +316,14 @@ async fn what_cant_be_used_is_no_answer() {
                 Reply::Response(response.clone())
             }
         });
-        ask(&machine.target(), page(), files(10), CoreAsk::Check, false).await
+        ask(
+            &machine.target(),
+            page(),
+            files(10),
+            CoreAsk::Check { old: None },
+            false,
+        )
+        .await
     };
     let ok = |stdout: String| RunAppHandlerResponse {
         stdout: stdout.into_bytes(),
@@ -334,11 +355,25 @@ async fn what_cant_be_used_is_no_answer() {
     }
     for reply in [3, 14] {
         let machine = guest(move |_| Reply::Code(reply));
-        let got = ask(&machine.target(), page(), files(10), CoreAsk::Check, false).await;
+        let got = ask(
+            &machine.target(),
+            page(),
+            files(10),
+            CoreAsk::Check { old: None },
+            false,
+        )
+        .await;
         assert!(matches!(got, Err(NoAnswer::Unreachable(_))), "{reply}");
     }
     let machine = guest(|_| Reply::Close);
-    let got = ask(&machine.target(), page(), files(10), CoreAsk::Check, false).await;
+    let got = ask(
+        &machine.target(),
+        page(),
+        files(10),
+        CoreAsk::Check { old: None },
+        false,
+    )
+    .await;
     assert!(matches!(got, Err(NoAnswer::Unreachable(_))));
 }
 

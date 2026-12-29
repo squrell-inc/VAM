@@ -87,7 +87,12 @@ fn a_check_reads_no_more_rows_than_a_look_would() {
         );
         questions(&[("q", "many", &sql)])
     };
-    let check = |queries: &str| answer(&request(&[("queries.sql", queries)], CoreAsk::Check));
+    let check = |queries: &str| {
+        answer(&request(
+            &[("queries.sql", queries)],
+            CoreAsk::Check { old: None },
+        ))
+    };
     assert!(faults(&check(&fails_at(201)))[0].contains("integer overflow"));
     let started = Instant::now();
     assert!(check(&fails_at(202)).ok);
@@ -210,7 +215,7 @@ fn the_columns_of_a_check_count_too() {
         .collect();
     let request = request(
         &[("tables.sql", &tables), ("queries.sql", &queries)],
-        CoreAsk::Check,
+        CoreAsk::Check { old: None },
     );
     let got = answer(&request);
     let (code, message) = error(&got);
@@ -251,10 +256,10 @@ fn each_kind_of_request_has_its_time_or_less_if_it_says_so() {
     };
     let prepare = CoreAsk::Prepare { data_folder };
     for (asked, most) in [
-        (CoreAsk::Check, 10_000),
+        (CoreAsk::Check { old: None }, 10_000),
         (press, 10_000),
         (look, 5_000),
-        (prepare, 5_000),
+        (prepare, 10_000),
     ] {
         for (says, has) in [(most - 1, most - 1), (most, most), (most + 1, most), (0, 0)] {
             let mut request = request(&[], asked.clone());
@@ -283,7 +288,11 @@ fn a_question_without_end_is_stopped() {
     let (_dir, folder) = made();
     let queries = questions(&[("q", "one", &endless())]);
     let own = [("queries.sql", queries.as_str())];
-    for asked in [look_ask(&folder), prepare_ask(&folder), CoreAsk::Check] {
+    for asked in [
+        look_ask(&folder),
+        prepare_ask(&folder),
+        CoreAsk::Check { old: None },
+    ] {
         let got = hurried(&own, asked);
         assert_eq!(error(&got), ("too_slow", "it took longer than it may"));
         assert_eq!(got.core, None);
@@ -436,7 +445,7 @@ fn many_tables_are_checked_in_a_short_time() {
             ("actions.sql", "-- name: a :free\ndelete from t00000"),
             ("tables.sql", &tables),
         ],
-        CoreAsk::Check,
+        CoreAsk::Check { old: None },
     ));
     assert!(got.ok, "{got:?}");
     let took = started.elapsed();
