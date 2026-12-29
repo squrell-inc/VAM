@@ -108,6 +108,8 @@ pub fn scan_proc_for_firecracker_pids() -> Vec<u32> {
 /// path under it. Component-wise, so `/srv/slots/a` does not own `/srv/slots/ab`.
 /// An unreadable root (the process ended, or permission was refused) is not ours.
 /// A `jailer` still in setup has root `/` and is not ours either.
+/// A live jailed Firecracker also shows `/` after the jailer's pivot; the live
+/// scan matches that process by the inode of the directory the root opens.
 pub fn pid_belongs_to_jail(root: Option<&Path>, jail_base: &Path) -> bool {
     match root {
         Some(root) => root == jail_base || root.starts_with(jail_base),
@@ -150,6 +152,22 @@ pub fn pids_to_reap(
 
 fn proc_root(pid: u32) -> Option<std::path::PathBuf> {
     fs::read_link(format!("/proc/{pid}/root")).ok()
+}
+
+/// The root used to decide whether `pid` belongs to `base`.
+///
+/// A jailed Firecracker often shows `/proc/<pid>/root` as `/` after the jailer's
+/// pivot. When that happens, the directory the link opens is matched by inode
+/// against the jail roots under `base`. An unreadable root stays `None`.
+fn ownership_root(pid: u32, base: &Path) -> Option<std::path::PathBuf> {
+    let shown = proc_root(pid)?;
+    if pid_belongs_to_jail(Some(&shown), base) {
+        return Some(shown);
+    }
+    if vam_core::jail::pid_root_under_base(pid, base) {
+        return Some(base.to_path_buf());
+    }
+    Some(shown)
 }
 
 pub fn run_startup_reconciliation(
@@ -207,8 +225,8 @@ pub fn run_startup_reconciliation(
         for pid in scan_proc_for_firecracker_pids() {
             if let Ok(st) = get_process_start_time(pid) {
                 running_procs.insert(pid, st);
-                if own_jail_base.is_some() {
-                    roots.insert(pid, proc_root(pid));
+                if let Some(base) = own_jail_base {
+                    roots.insert(pid, ownership_root(pid, base));
                 }
             }
         }
@@ -564,6 +582,26 @@ mod tests {
             Some(Path::new("/")),
             Path::new("/srv/slots/a")
         ));
+    }
+
+    #[test]
+    fn a_pivoted_jailed_root_counts_as_this_slot_once_matched() {
+        // After the jailer's pivot the link reads `/`. The live scan replaces that
+        // with this slot's base when the opened directory is a jail under it.
+        let base = Path::new("/srv/slots/a");
+        assert!(!pid_belongs_to_jail(Some(Path::new("/")), base));
+        assert!(pid_belongs_to_jail(Some(base), base));
+        let mut running = std::collections::HashMap::new();
+        running.insert(1, 10);
+        let roots = std::collections::HashMap::from([(1, Some(base.to_path_buf()))]);
+        let (reap, ignored) = pids_to_reap(
+            &running,
+            &roots,
+            &std::collections::HashSet::new(),
+            Some(base),
+        );
+        assert_eq!(reap, vec![1]);
+        assert_eq!(ignored, 0);
     }
 
     #[test]
