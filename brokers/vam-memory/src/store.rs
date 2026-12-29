@@ -598,13 +598,15 @@ impl Store {
         Ok(outcome)
     }
 
-    /// A person's change of the pin alone (ME-R510): the event and `last_used` in one
-    /// transaction. A value that is the same writes nothing.
+    /// A person's change of the pin alone (ME-R510): the event, `last_used` and the call's key in
+    /// one transaction. A value that is the same writes the key only, with no event (ME-R517).
+    /// `key` is the scope key it is kept under and the key itself.
     pub fn change_pin(
         &self,
         tenant: &str,
         fact_id: &str,
         pinned: bool,
+        key: Option<(&str, &str)>,
     ) -> Result<PinOutcome, MemoryError> {
         let now = self.clock.now();
         let ts = fmt_ts(now);
@@ -612,10 +614,18 @@ impl Store {
         let outcome = self.with_conn(tenant, |conn| {
             let tx = conn.transaction()?;
             let (outcome, _) = pin_in_tx(&tx, tenant, fact_id, pinned, &event_id, &ts)?;
-            if outcome == PinOutcome::Changed {
-                use_in_tx(&tx, fact_id, &ts)?;
-                tx.commit()?;
+            let event = match outcome {
+                PinOutcome::NotFound => return Ok(outcome),
+                PinOutcome::Unchanged => "",
+                PinOutcome::Changed => {
+                    use_in_tx(&tx, fact_id, &ts)?;
+                    event_id.as_str()
+                }
+            };
+            if let Some((under, key)) = key {
+                record_idem(&tx, under, key, fact_id, event, &ts)?;
             }
+            tx.commit()?;
             Ok(outcome)
         })?;
         if outcome == PinOutcome::Changed {
@@ -698,6 +708,19 @@ impl Store {
     pub(crate) fn is_expired(&self, fact: &Fact) -> bool {
         let used = fact.last_used.as_ref().unwrap_or(&fact.recorded);
         !fact.pinned && fact.lobe != EPISODE && *used < self.expiry_cutoff()
+    }
+
+    /// The scope key of a fact that a replace made gone; `None` when none did.
+    pub(crate) fn replaced_from(
+        &self,
+        tenant: &str,
+        fact_id: &str,
+    ) -> Result<Option<String>, MemoryError> {
+        self.with_conn(tenant, |conn| {
+            let sql = "SELECT scope_key FROM events \
+                       WHERE fact_id = ?1 AND kind = 'retired' AND why = 'replaced'";
+            Ok(conn.query_row(sql, [fact_id], |r| r.get(0)).optional()?)
+        })
     }
 
     /// Any fact by id, live or retired.
