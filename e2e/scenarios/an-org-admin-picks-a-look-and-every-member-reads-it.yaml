@@ -1,0 +1,20 @@
+id: an-org-admin-picks-a-look-and-every-member-reads-it
+title: An org admin picks a look and every member reads it
+description: >
+  A theme without a look answers none, and normal motion. The admin stores a look and calm motion with the theme, and a member reads both. A later theme that leaves them out unsets them.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/theme, status: 200, body: { tokens: { brand: "#0B5FFF", brandText: "#FFFFFF", surface: "#FFFFFF", surfaceAlt: "#F6F7F9", text: "#1A1D21", muted: "#5B6470", border: "#E3E6EA", success: "#1A7F37", warning: "#9A6700", danger: "#CF222E", info: "#0969DA", fontBody: "Hanken Grotesk", fontHeading: "Hanken Grotesk", fontMono: "IBM Plex Mono", radius: "8px", spaceS: "8px", spaceM: "16px", spaceL: "32px" }, locked: [brand] }, fields: { look: { absent: true }, motion: normal } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/theme, status: 200, body: { tokens: { brand: "#0B5FFF", brandText: "#FFFFFF", surface: "#FFFFFF", surfaceAlt: "#F6F7F9", text: "#1A1D21", muted: "#5B6470", border: "#E3E6EA", success: "#1A7F37", warning: "#9A6700", danger: "#CF222E", info: "#0969DA", fontBody: "Hanken Grotesk", fontHeading: "Hanken Grotesk", fontMono: "IBM Plex Mono", radius: "8px", spaceS: "8px", spaceM: "16px", spaceL: "32px" }, locked: [brand], look: paper, motion: calm }, fields: { look: paper, motion: calm } }
+then:
+  - identity-request: { as: member, credential: key, path: /v1/node/theme, status: 200, fields: { look: paper, motion: calm, tokens.brand: "#0B5FFF", locked.0: brand } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/theme, status: 200, body: { tokens: { brand: "#0B5FFF", brandText: "#FFFFFF", surface: "#FFFFFF", surfaceAlt: "#F6F7F9", text: "#1A1D21", muted: "#5B6470", border: "#E3E6EA", success: "#1A7F37", warning: "#9A6700", danger: "#CF222E", info: "#0969DA", fontBody: "Hanken Grotesk", fontHeading: "Hanken Grotesk", fontMono: "IBM Plex Mono", radius: "8px", spaceS: "8px", spaceM: "16px", spaceL: "32px" }, locked: [brand] } }
+  - identity-request: { as: member, credential: key, path: /v1/node/theme, status: 200, fields: { look: { absent: true }, motion: normal, tokens.brand: "#0B5FFF" } }
+guards:
+  - vam:crates/vam-orchestrator/src/node_theme.rs
+  - vam:crates/vam-orchestrator/src/api/node_theme.rs
+status: active

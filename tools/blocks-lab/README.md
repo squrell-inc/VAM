@@ -14,7 +14,7 @@ Run `./start.sh`, then open http://localhost:4810. It needs Rust and Node 20.11 
 
 | File | Holds |
 |---|---|
-| `app.blocks` | The frame around every screen, with `Menu([...])` and `screen`. In a small app the whole page |
+| `app.blocks` | The frame around every screen, with `Nav([...])` and `screen`. In a small app the whole page |
 | `screens/person.blocks` | One screen. Its first line is its route: `route person(id: integer)` |
 | `parts/*.blocks`, `parts/*.html` | Own blocks: `PersonCard(p) = Card(...)`, or HTML with holes |
 | `queries.sql` or `queries/` | Questions, read only. `-- name: people :page 25`. A screen loads the ones it uses, as `data.people` |
@@ -24,9 +24,11 @@ Run `./start.sh`, then open http://localhost:4810. It needs Rust and Node 20.11 
 | `tables.sql` | Tables, and allowed steps: `-- moves: deal.stage Lead > Offer` |
 | `design/app.css` | The look. It may `@import` other files of the folder |
 
-Built in for moving: `Menu([a, b])`, `Go(label, screen, id: ...)`, `Back()`, `Pages(data.people)`.
+Built in for moving: `Nav([a, b])`, `Go(label, screen, id: ...)`, `Back()`, `Pages(data.people)`.
 
 In the design everything is a class: a name (`.table`), a column (`.last-talk`), an own block (`.personcard`), a `class:` (`.stage-won`) and a piece of VAM (`.Stat-value`). `rules.mjs` holds the house rules.
+
+Charts show their values under the mouse, with CSS alone (`crates/vam-spec/src/blocks/svg.rs`). All pieces of `feat/app-look` work in an app, `Menu`, `Dialog` and `Filter` too.
 
 Motion: `class: "fx-rise"`, `fx-draw` and `fx-lift` are ready. For your own, start a rule with `:opening`: it plays when a screen opens, not after a press. Use `--h-fast`, `--h-slow` and `--h-ease`.
 

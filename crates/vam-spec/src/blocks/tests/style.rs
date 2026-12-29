@@ -115,6 +115,22 @@ const PIECES: &[(&str, &str)] = &[
         r#"root = Page("T", [Banner("a", title: "b", tone: "warning")])"#,
     ),
     (
+        "Filter",
+        r#"root = Page("T", [Filter("note", [Table(data.rows, [Col("A", item.note)], limit: 1), List(data.rows, Text(item.note))])])"#,
+    ),
+    (
+        "Detail",
+        r#"root = Page("T", [Table(data.rows, [Col("A", item.note)], detail: Detail(item.note, [Text("a")])), List(data.rows, Text(item.note), detail: Detail(item.note, [Text("a")]))])"#,
+    ),
+    (
+        "Menu",
+        r#"root = Page("T", [Menu([Button("Go", "go"), Link("a", "https://example.com/"), Ask("b", "c")])])"#,
+    ),
+    (
+        "Dialog",
+        r#"root = Page("T", [Dialog("a", [Text("a")], icon: "home")])"#,
+    ),
+    (
         "Nav",
         r#"root = Page("T", [Nav([Screen("a", [Text("a")], icon: "home", actions: [Button("Go", "go")]), Screen("b", [Text("a")], count: 4), Screen("c", [Text("a")]), Screen("d", [Text("a")]), Screen("e", [Text("a")]), Screen("f", [Text("a")])])], subtitle: "s", updated: data.due)"#,
     ),
@@ -304,7 +320,7 @@ fn an_html_block_that_borrows_a_look_gets_the_whole_style() {
     assert!(css("<p>x</p>").len() < whole.len() / 2);
 }
 
-/// AL-R104
+/// AL-R104, R350
 #[test]
 fn the_style_stays_small() {
     const KIB: usize = 1024;
@@ -342,5 +358,17 @@ fn the_style_stays_small() {
     )
     .css;
     println!("every piece: {} bytes", css.len());
-    assert!(css.len() <= 24 * KIB, "every piece: {} bytes", css.len());
+    // A page without the pieces of AL3 has none of their rules.
+    let own = [
+        "dialog", "detail", "box-", "menu", "opener", "opens", "filter", "pick", "slide",
+    ];
+    for (name, src) in PIECES {
+        if ["Html", "Filter", "Detail", "Menu", "Dialog"].contains(name) {
+            continue;
+        }
+        let css = drawn(src, &rows(3)).css;
+        let found = own.iter().find(|c| css.contains(&format!("vam-b-{c}")));
+        assert_eq!(found, None, "{name}");
+    }
+    assert!(css.len() <= 32 * KIB, "every piece: {} bytes", css.len());
 }

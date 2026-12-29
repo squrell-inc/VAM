@@ -25,7 +25,11 @@ const CHART: &[&str] = &["chart", "legend", "legend-item", "key", "note", "empty
 const SERIES: &[&str] = &["s0", "s1", "s2", "s3", "s4", "s5"];
 const COLS: &[&str] = &["cols-1", "cols-2", "cols-3", "cols-4"];
 const ICON: &[&str] = &["icon"];
+/// The value shown under the mouse.
+const TIP: &[&str] = &["at", "hit", "tip", "tipbox", "tiptext", "dot"];
+const SLICES: &[&str] = &["at0", "at1", "at2", "at3", "at4", "at5", "at6", "at7"];
 const AXES: &[&str] = &["axis", "axisline", "grid-line"];
+const BOX: &[&str] = &["box-head", "box-title", "box-body"];
 const FIELD: &[&str] = &["field", "label"];
 /// A button, its question ("Are you sure?") and the line for an error.
 const SUBMIT: &[&str] = &[
@@ -102,9 +106,9 @@ pub(super) fn classes(piece: &str) -> Option<Vec<&'static [&'static str]>> {
             EMPTY,
         ],
         "List" => &[&["listwrap", "list", "item", "more"], EMPTY],
-        "BarChart" => &[CHART, SERIES, AXES, &["bar"]],
-        "LineChart" => &[CHART, SERIES, AXES, &["line", "area", "dot"]],
-        "PieChart" => &[CHART, SERIES, &["pie", "slice"]],
+        "BarChart" => &[CHART, SERIES, AXES, TIP, &["bar"]],
+        "LineChart" => &[CHART, SERIES, AXES, TIP, &["line", "area", "guide"]],
+        "PieChart" => &[CHART, SERIES, TIP, SLICES, &["pie", "slice"]],
         "Form" => &[&["form", "formactions"], SUBMIT],
         "Button" => &[&["bform"], SUBMIT],
         "Ask" => &[&["bform", "btn"]],
@@ -114,6 +118,10 @@ pub(super) fn classes(piece: &str) -> Option<Vec<&'static [&'static str]>> {
         "Card" => &[&["card", "card-head", "card-body", "section-title"]],
         "Icon" => &[ICON, &["size-small", "size-large"]],
         "Avatar" => &[&["avatar", "initials", "said"], SERIES],
+        "Dialog" => &[BOX, &["dialog", "opens", "bform", "btn", "quiet"]],
+        "Detail" => &[BOX, &["detail", "opener", "btn", "quiet"]],
+        "Menu" => &[&["menu", "opens", "bform", "btn", "quiet"]],
+        "Filter" => &[&["filter", "filterbar", "pick"], EMPTY],
         "Banner" => &[ICON, &["banner", "banner-title", "banner-text"]],
         _ => return None,
     };

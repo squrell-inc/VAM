@@ -3,10 +3,10 @@ route people(q: text = "", page: integer = 1)
 screen = Column([top, table, Pages(data.people)])
 top = Row([find, add])
 find = Form("go_people", [Input("q", "Find a person or company", value: data.here.q)], submit: "Find")
-add = Section("Add a person", [Form("add_person", [
+add = Dialog("Add a person", [Form("add_person", [
   Input("name", "Name", required: true),
   Input("company", "Company", required: true),
-], submit: "Add")], collapsed: true)
+], submit: "Add")], label: "Add a person", icon: "plus")
 table = Table(data.people, [
   Col("Name", Avatar(item.name, label: item.name)),
   Col("Company", item.company),

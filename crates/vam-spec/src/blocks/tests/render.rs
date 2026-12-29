@@ -1522,7 +1522,12 @@ mod golden {
             Kind::App,
             Some(&manifest),
         );
-        compare(&format!("recipe-{name}"), page.unwrap())
+        let file = match name {
+            // Its page has the name that AL3's spec gives it.
+            "work list" => "app-work-list".to_string(),
+            _ => format!("recipe-{name}"),
+        };
+        compare(&file, page.unwrap())
     }
 
     fn compare(name: &str, page: CleanPage) -> CleanPage {
@@ -1627,6 +1632,16 @@ mod golden {
         }
     }
 
+    /// AL-R361: a Filter around a table whose rows open, and the form behind a button.
+    #[test]
+    fn the_work_list_has_a_filter_and_rows_that_open() {
+        let p = check_recipe("work list");
+        assert_eq!(count(&p.body, "class=\"vam-b-dialog\""), 1);
+        assert_eq!(count(&p.body, "class=\"vam-b-detail\""), 3);
+        assert_eq!(count(&p.body, "data-vam-pick="), 1 + 3);
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    }
+
     /// An agent's own HTML between VAM's pieces: a dark page puts it on a light panel (AL-R621).
     #[test]
     fn app_html_works_out_the_colours_again_in_the_agents_part() {
@@ -1637,6 +1652,20 @@ mod golden {
                 || p.css
                     .contains(":root,:root[data-vam-mode=dark] .vam-b-html")
         );
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    }
+
+    /// The pop-ups and filters of AL3 (AL-R300 to R342): what the scenarios in Squrell-App ask of
+    /// this page.
+    #[test]
+    fn app_pop_ups_has_a_dialog_a_menu_a_filter_and_rows_that_open() {
+        let p = check_golden("app-pop-ups");
+        assert_eq!(count(&p.body, "class=\"vam-b-dialog\""), 1);
+        assert_eq!(count(&p.body, "class=\"vam-b-detail\""), 30 + 3 + 3 + 2);
+        assert_eq!(count(&p.body, "class=\"vam-b-menu\""), 1);
+        assert_eq!(count(&p.body, "data-vam-pick="), 1 + 3);
+        assert_eq!(count(&p.body, "data-vam-is="), 30 + 3);
+        assert_eq!(count(&p.body, "data-vam-none"), 2);
         assert!(p.warnings.is_empty(), "{:?}", p.warnings);
     }
 

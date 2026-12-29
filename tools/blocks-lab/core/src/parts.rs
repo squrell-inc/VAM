@@ -109,7 +109,7 @@ impl Maker<'_> {
         while i < t.len() {
             let name = t[i];
             let part = self.app.parts.get(name);
-            let built_in = matches!(name, "Menu" | "Go" | "Back" | "Pages");
+            let built_in = matches!(name, "Nav" | "Go" | "Back" | "Pages");
             if (part.is_none() && !built_in) || t.get(i + 1) != Some(&"(") {
                 out.push_str(name);
                 i += 1;
@@ -150,14 +150,14 @@ impl Maker<'_> {
 
     fn built_in(&self, name: &str, args: &[String]) -> Result<String, String> {
         Ok(match name {
-            "Menu" => {
+            "Nav" => {
                 let on = self.here.for_page()["context"].as_str().unwrap_or_default().to_string();
                 let list = args.first().map(|a| a.trim_matches(|c| c == '[' || c == ']').to_string()).unwrap_or_default();
                 let items: Vec<String> = list.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|s| {
                     let label = s[..1].to_uppercase() + &s[1..].replace('_', " ");
                     format!("Button(\"{label}\", \"go_{s}\", quiet: true, class: \"{}\")", if s == on { "on" } else { "off" })
                 }).collect();
-                format!("Row([{}], class: \"menu\")", items.join(", "))
+                format!("Row([{}], class: \"nav\")", items.join(", "))
             }
             "Back" => "Button(\"Back\", \"back\", quiet: true, when: data.here.back, class: \"back\")".into(),
             "Go" => {

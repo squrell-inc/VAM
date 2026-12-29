@@ -148,7 +148,7 @@ impl App {
             });
         }
         layout = crate::parts::take_parts(&layout, &mut parts)?;
-        let menu_at = Regex::new(r"Menu\(\[([\w\s,]*)\]\)").unwrap();
+        let menu_at = Regex::new(r"Nav\(\[([\w\s,]*)\]\)").unwrap();
         if screens.is_empty() {
             // A small app: `app.blocks` is the whole page.
             screens.insert("home".into(), Screen { name: "home".into(), params: vec![], text: String::new() });
@@ -156,7 +156,7 @@ impl App {
         let menu: Vec<String> = match menu_at.captures(&layout) {
             Some(c) => c[1].split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
             None if screens.len() == 1 => screens.keys().cloned().collect(),
-            None => return Err("app.blocks: with several screens it needs Menu([first_screen, ...])".into()),
+            None => return Err("app.blocks: with several screens it needs Nav([first_screen, ...])".into()),
         };
         for m in &menu {
             let s: &Screen = screens.get(m).ok_or_else(|| format!("app.blocks: the menu names {m}, but there is no screens/{m}.blocks"))?;

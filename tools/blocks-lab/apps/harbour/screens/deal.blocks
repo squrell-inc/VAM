@@ -5,10 +5,10 @@ sum = Row([
   Stat("Worth", money(data.deal.value, "EUR")),
   Stat("Stage", data.deal.stage),
 ])
-moves = Row([
+moves = Menu([
   Move("Send offer", "Offer", data.deal),
   Move("Won", "Won", data.deal),
   Move("Lost", "Lost", data.deal),
-])
+], label: "Move to")
 person = Go("See {data.deal.name}", person, id: data.deal.person)
 Move(label, to, deal) = Button(label, "move_deal", values: {id: deal.id, to: to}, tone: "neutral")

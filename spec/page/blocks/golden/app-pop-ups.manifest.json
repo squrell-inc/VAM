@@ -1,0 +1,71 @@
+{
+ "format": "blocks/1",
+ "actions": {
+  "add": {
+   "input": {
+    "what": {
+     "type": "string",
+     "required": true
+    },
+    "team": {
+     "type": "string"
+    },
+    "why": {
+     "type": "string"
+    }
+   }
+  },
+  "remind": {
+   "input": {}
+  },
+  "close_month": {
+   "input": {}
+  },
+  "approve": {
+   "input": {
+    "id": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "refuse": {
+   "input": {
+    "id": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "send_back": {
+   "input": {
+    "id": {
+     "type": "string",
+     "required": true
+    }
+   }
+  },
+  "note": {
+   "input": {
+    "id": {
+     "type": "string",
+     "required": true
+    },
+    "text": {
+     "type": "string"
+    }
+   }
+  },
+  "call": {
+   "input": {
+    "id": {
+     "type": "string",
+     "required": true
+    },
+    "day": {
+     "type": "string"
+    }
+   }
+  }
+ }
+}

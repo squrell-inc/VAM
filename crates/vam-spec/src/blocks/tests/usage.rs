@@ -7,7 +7,7 @@ mod components {
     use super::*;
 
     #[test]
-    fn the_35_names_are_the_catalog() {
+    fn the_40_names_are_the_catalog() {
         let names: Vec<&str> = crate::blocks::catalog()
             .unwrap()
             .components
@@ -52,7 +52,11 @@ mod components {
                 "Icon",
                 "Avatar",
                 "Banner",
-                "Ask"
+                "Ask",
+                "Filter",
+                "Detail",
+                "Menu",
+                "Dialog"
             ]
         );
     }

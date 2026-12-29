@@ -1478,6 +1478,32 @@ mod reserved {
         }
     }
 
+    /// AL-R301: the marks of pop-ups and filters.
+    #[test]
+    fn only_a_drawn_page_may_open_boxes() {
+        for attr in [
+            "data-vam-open=\"x\"",
+            "data-vam-close",
+            "data-vam-pick=\"x\"",
+            "data-vam-is=\"x\"",
+            "data-vam-none",
+            "DATA-VAM-OPEN=\"x\"",
+        ] {
+            let html = doc(&format!("<p>a</p><button {attr}>x</button>"));
+            let files = page(&html);
+            let issues = errors(&files);
+            assert_eq!(issues[0].kind, IssueKind::ReservedAttribute, "{attr}");
+            assert!(issues[0].fix.contains("Dialog"), "{}", issues[0].fix);
+            let drawn = CleanOptions {
+                drawn: true,
+                ..CleanOptions::default()
+            };
+            let page = clean("index.html", &files, &drawn).unwrap();
+            let kept = attr.to_lowercase();
+            assert!(page.body.contains(&kept), "{}", page.body);
+        }
+    }
+
     #[test]
     fn names_near_the_reserved_ones_are_free() {
         refused("<p DATA-VAM-EVAL=\"x\">x</p>", IssueKind::ReservedAttribute);

@@ -197,6 +197,8 @@ VAM `e2e/scenarios/` (process):
 | 2026-12-24 | HP-R6 (harness-pages) | A | coordinator 2026-12-24 19:42Z | #526 | The guide teaches the marks, `by` and one list (UA-R14, UA-R15). |
 | 2026-12-26 | UA-R5 | B | coordinator for Roshan, 2026-12-26 19:43Z (AH3 spec, `spec/features/app-home/3-widget-sizes.md` in Squrell-App) | AH3 | In `warnings`, a line about the size can follow the settings warnings, and a card can have that line too (AH-R310). |
 | 2026-12-27 | UA-R5 | B | Roshan, 2026-12-27 (AL1 spec, `spec/features/app-look/1-light-and-steady-base.md`) | AL1 | In `warnings`, one line about the rows shown can stand before the notes from Blocks (AL-R113). |
+| 2026-12-28 | UA-R2 | B | Roshan, 2026-12-28 (AL3 spec, `spec/features/app-look/3-filter-and-pop-ups.md`) | AL3 | A button or a form in a pop-up counts as any other (AL-R351). |
+| 2026-12-28 | UA-R5 | B | Roshan, 2026-12-28 (AL3 spec, `spec/features/app-look/3-filter-and-pop-ups.md`) | AL3 | In `warnings`, a line for each `Filter` with too many values can stand before the notes from Blocks (AL-R330). |
 
 ## Questions to the owner
 

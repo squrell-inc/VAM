@@ -12562,10 +12562,19 @@ components:
           type: string
           default: EUR
           description: Three capital letters.
+        look:
+          type: string
+          enum: [clean, paper, soft, slate, bold]
+          description: The look of the company's apps. Without one, apps have the saved colours.
+        motion:
+          type: string
+          enum: [normal, calm, none]
+          default: normal
+          description: How much apps move.
 
     NodeTheme:
       type: object
-      required: [tokens, locked, locale, currency, fonts, bundledFonts]
+      required: [tokens, locked, locale, currency, motion, fonts, bundledFonts]
       properties:
         tokens:
           $ref: "#/components/schemas/ThemeTokens"
@@ -12576,6 +12585,13 @@ components:
           items: { type: string, enum: [logo, brand] }
         locale: { type: string }
         currency: { type: string }
+        look:
+          type: string
+          enum: [clean, paper, soft, slate, bold]
+          description: Absent when no look is saved.
+        motion:
+          type: string
+          enum: [normal, calm, none]
         fonts:
           type: array
           items:

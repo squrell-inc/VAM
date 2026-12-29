@@ -1,4 +1,4 @@
 # The frame around every screen. `screen` is the open one.
 root = Page("Harbour", [frame])
-frame = Row([Menu([today, people, deals, reports]), stage], class: "at-{data.here.screen}")
+frame = Row([Nav([today, people, deals, reports]), stage], class: "at-{data.here.screen}")
 stage = Column([Back(), screen])

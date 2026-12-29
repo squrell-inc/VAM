@@ -980,7 +980,11 @@ impl<'w, 'a> Walker<'w, 'a> {
                 IssueKind::ReservedAttribute,
                 line,
                 format!("`{name}` works only in an app made from Blocks"),
-                "remove it, or make the page an app and use Ask(label, text)",
+                if name.starts_with("data-vam-ask") {
+                    "remove it, or make the page an app and use Ask(label, text)"
+                } else {
+                    "remove it, or make the page an app and use Dialog, Detail or Filter"
+                },
             );
             return None;
         }

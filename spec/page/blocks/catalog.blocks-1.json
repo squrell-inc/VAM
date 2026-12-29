@@ -748,6 +748,10 @@
      "name": "limit",
      "type": "int:1-200",
      "default": 50
+    },
+    {
+     "name": "detail",
+     "type": "detail"
     }
    ],
    "placement": "not_in_row"
@@ -810,6 +814,10 @@
     {
      "name": "cols",
      "type": "int:1-4"
+    },
+    {
+     "name": "detail",
+     "type": "detail"
     }
    ],
    "placement": "not_in_row"
@@ -1424,6 +1432,104 @@
     }
    ],
    "placement": "app"
+  },
+  {
+   "name": "Filter",
+   "group": "Data",
+   "painted": true,
+   "positional": [
+    "field",
+    "children"
+   ],
+   "props": [
+    {
+     "name": "field",
+     "type": "string",
+     "required": true
+    },
+    {
+     "name": "children",
+     "type": "children",
+     "required": true
+    },
+    {
+     "name": "options",
+     "type": "options"
+    }
+   ],
+   "placement": "filter"
+  },
+  {
+   "name": "Detail",
+   "group": "Data",
+   "painted": false,
+   "positional": [
+    "title",
+    "children"
+   ],
+   "props": [
+    {
+     "name": "title",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "children",
+     "type": "children",
+     "required": true
+    }
+   ],
+   "placement": "detail"
+  },
+  {
+   "name": "Menu",
+   "group": "Actions",
+   "painted": true,
+   "positional": [
+    "items"
+   ],
+   "props": [
+    {
+     "name": "items",
+     "type": "menuitems",
+     "required": true
+    },
+    {
+     "name": "label",
+     "type": "text"
+    }
+   ],
+   "placement": "pop_up"
+  },
+  {
+   "name": "Dialog",
+   "group": "Actions",
+   "painted": true,
+   "positional": [
+    "title",
+    "children"
+   ],
+   "props": [
+    {
+     "name": "title",
+     "type": "text",
+     "required": true
+    },
+    {
+     "name": "children",
+     "type": "children",
+     "required": true
+    },
+    {
+     "name": "label",
+     "type": "text"
+    },
+    {
+     "name": "icon",
+     "type": "icon"
+    }
+   ],
+   "placement": "pop_up"
   }
  ]
 }

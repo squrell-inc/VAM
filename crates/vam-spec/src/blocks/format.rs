@@ -43,6 +43,15 @@ pub(crate) struct Locale {
     menu: &'static str,
     /// The button for the screens that a phone has no room for.
     others: &'static str,
+    /// The choices of a `Filter` and its lists (AL-R330, R331, R333).
+    all: &'static str,
+    none: &'static str,
+    yes: &'static str,
+    no: &'static str,
+    /// The x of a pop-up.
+    close: &'static str,
+    /// `{n}`.
+    more_unfiltered: &'static str,
     /// `{n}` and `{total}`.
     points: &'static str,
 }
@@ -74,6 +83,12 @@ static LOCALES: [Locale; 12] = [
         cancel: "Cancel",
         menu: "Menu",
         others: "More",
+        all: "All",
+        none: "Nothing here",
+        yes: "Yes",
+        no: "No",
+        close: "Close",
+        more_unfiltered: "and {n} more, not in this filter",
         points: "{n} of {total} points",
     },
     Locale {
@@ -109,6 +124,12 @@ static LOCALES: [Locale; 12] = [
         cancel: "Abbrechen",
         menu: "Men\u{fc}",
         others: "Mehr",
+        all: "Alle",
+        none: "Nichts vorhanden",
+        yes: "Ja",
+        no: "Nein",
+        close: "Schlie\u{df}en",
+        more_unfiltered: "und {n} weitere, nicht in diesem Filter",
         points: "{n} von {total} Punkten",
     },
     Locale {
@@ -144,6 +165,12 @@ static LOCALES: [Locale; 12] = [
         cancel: "Annuler",
         menu: "Menu",
         others: "Plus",
+        all: "Tout",
+        none: "Rien ici",
+        yes: "Oui",
+        no: "Non",
+        close: "Fermer",
+        more_unfiltered: "et {n} de plus, hors de ce filtre",
         points: "{n} points sur {total}",
     },
     Locale {
@@ -168,6 +195,12 @@ static LOCALES: [Locale; 12] = [
         cancel: "Cancelar",
         menu: "Men\u{fa}",
         others: "M\u{e1}s",
+        all: "Todo",
+        none: "Nada aqu\u{ed}",
+        yes: "S\u{ed}",
+        no: "No",
+        close: "Cerrar",
+        more_unfiltered: "y {n} m\u{e1}s, fuera de este filtro",
         points: "{n} de {total} puntos",
     },
     Locale {
@@ -192,6 +225,12 @@ static LOCALES: [Locale; 12] = [
         cancel: "Annulla",
         menu: "Menu",
         others: "Altro",
+        all: "Tutto",
+        none: "Niente qui",
+        yes: "S\u{ec}",
+        no: "No",
+        close: "Chiudi",
+        more_unfiltered: "e altri {n}, non in questo filtro",
         points: "{n} di {total} punti",
     },
     Locale {
@@ -216,6 +255,12 @@ static LOCALES: [Locale; 12] = [
         cancel: "Annuleren",
         menu: "Menu",
         others: "Meer",
+        all: "Alles",
+        none: "Niets hier",
+        yes: "Ja",
+        no: "Nee",
+        close: "Sluiten",
+        more_unfiltered: "en {n} meer, niet in dit filter",
         points: "{n} van {total} punten",
     },
     Locale {
@@ -241,6 +286,12 @@ static LOCALES: [Locale; 12] = [
         cancel: "Cancelar",
         menu: "Menu",
         others: "Mais",
+        all: "Tudo",
+        none: "Nada aqui",
+        yes: "Sim",
+        no: "N\u{e3}o",
+        close: "Fechar",
+        more_unfiltered: "e mais {n}, fora deste filtro",
         points: "{n} de {total} pontos",
     },
     Locale {
@@ -266,6 +317,12 @@ static LOCALES: [Locale; 12] = [
         cancel: "Avbryt",
         menu: "Meny",
         others: "Mer",
+        all: "Alla",
+        none: "Inget h\u{e4}r",
+        yes: "Ja",
+        no: "Nej",
+        close: "St\u{e4}ng",
+        more_unfiltered: "och {n} till, inte i det h\u{e4}r filtret",
         points: "{n} av {total} punkter",
     },
     Locale {
@@ -291,6 +348,12 @@ static LOCALES: [Locale; 12] = [
         cancel: "Annuller",
         menu: "Menu",
         others: "Mere",
+        all: "Alle",
+        none: "Intet her",
+        yes: "Ja",
+        no: "Nej",
+        close: "Luk",
+        more_unfiltered: "og {n} mere, ikke i dette filter",
         points: "{n} af {total} punkter",
     },
     Locale {
@@ -316,6 +379,12 @@ static LOCALES: [Locale; 12] = [
         cancel: "Avbryt",
         menu: "Meny",
         others: "Mer",
+        all: "Alle",
+        none: "Ingenting her",
+        yes: "Ja",
+        no: "Nei",
+        close: "Lukk",
+        more_unfiltered: "og {n} til, ikke i dette filteret",
         points: "{n} av {total} punkter",
     },
     Locale {
@@ -351,6 +420,12 @@ static LOCALES: [Locale; 12] = [
         cancel: "Peruuta",
         menu: "Valikko",
         others: "Lis\u{e4}\u{e4}",
+        all: "Kaikki",
+        none: "Ei mit\u{e4}\u{e4}n t\u{e4}\u{e4}ll\u{e4}",
+        yes: "Kyll\u{e4}",
+        no: "Ei",
+        close: "Sulje",
+        more_unfiltered: "ja {n} muuta, ei t\u{e4}ss\u{e4} suodattimessa",
         points: "{n} / {total} pistett\u{e4}",
     },
     Locale {
@@ -386,6 +461,12 @@ static LOCALES: [Locale; 12] = [
         cancel: "Anuluj",
         menu: "Menu",
         others: "Wi\u{119}cej",
+        all: "Wszystkie",
+        none: "Nic tu nie ma",
+        yes: "Tak",
+        no: "Nie",
+        close: "Zamknij",
+        more_unfiltered: "i {n} wi\u{119}cej, poza tym filtrem",
         points: "{n} z {total} punkt\u{f3}w",
     },
 ];
@@ -445,6 +526,28 @@ impl Locale {
     }
     pub(crate) fn others(&self) -> &'static str {
         self.others
+    }
+    /// The choice of a `Filter` that leaves nothing out.
+    pub(crate) fn all(&self) -> &'static str {
+        self.all
+    }
+    /// What a list says when a choice leaves no row.
+    pub(crate) fn none(&self) -> &'static str {
+        self.none
+    }
+    pub(crate) fn yes_or_no(&self, yes: bool) -> &'static str {
+        if yes {
+            self.yes
+        } else {
+            self.no
+        }
+    }
+    pub(crate) fn close(&self) -> &'static str {
+        self.close
+    }
+    /// [`Self::more`] in a `Filter`, which finds only the rows that are in the page.
+    pub(crate) fn more_unfiltered(&self, n: usize) -> String {
+        fill(self.more_unfiltered, &[("n", &n.to_string())])
     }
     pub(crate) fn points(&self, n: usize, total: usize) -> String {
         fill(

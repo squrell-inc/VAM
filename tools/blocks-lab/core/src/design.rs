@@ -49,7 +49,7 @@ fn joined(dir: &Path, file: &str, seen: &mut BTreeSet<String>) -> Result<String,
 
 /// Every class a design may use.
 fn known(app: &App) -> BTreeSet<String> {
-    let mut all: BTreeSet<String> = ["menu", "on", "off", "back", "go", "pages", "fx-rise", "fx-draw", "fx-lift"].map(String::from).into();
+    let mut all: BTreeSet<String> = ["nav", "on", "off", "back", "go", "pages", "fx-rise", "fx-draw", "fx-lift"].map(String::from).into();
     let name = Regex::new(r"(?m)^(\w+)\s*=").unwrap();
     let col = Regex::new(r#"Col\("([^"]+)""#).unwrap();
     let class = Regex::new(r#"class:\s*"([^"]*)""#).unwrap();

@@ -6,7 +6,7 @@
 //! |---|---|
 //! | `session.rs` | Where the person is: one trail of places for each menu entry |
 //! | `app.rs` | Reads the folder: screens, parts, questions, actions |
-//! | `parts.rs` | Puts own blocks and the built-in moves (`Menu`, `Go`, `Back`, `Pages`) into a program |
+//! | `parts.rs` | Puts own blocks and the built-in moves (`Nav`, `Go`, `Back`, `Pages`) into a program |
 //! | `store.rs` | The app's database: tables, allowed moves, questions, actions |
 //! | `logic.rs` | Runs an action written in JavaScript, in a small locked engine |
 //! | `design.rs` | Joins the CSS files and checks every class name |
