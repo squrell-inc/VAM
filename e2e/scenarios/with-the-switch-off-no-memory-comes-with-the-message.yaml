@@ -34,5 +34,4 @@ mock:
     reply: { text: "note leaked" }
   - when: { step: v }
     reply: { text: "no note" }
-status: pending
-expectFail: { step: when.3, class: product }
+status: active

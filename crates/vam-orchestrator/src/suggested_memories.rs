@@ -31,12 +31,16 @@ use sha2::{Digest, Sha256};
 use vam_spec::harness::Harness;
 use vam_spec::v1::CallerContext;
 
-use crate::error::OrchestratorError;
+use crate::error::{OrchestratorError, OutboxEvent};
 use crate::hsp_store::HspBrokerApproval;
 use crate::memory_tool::{Named, MEMORY_BROKER};
 use crate::own_words::{own_words, Text};
+use crate::receipt::MemoryFacts;
 use crate::workflow::SqliteWorkflowStore;
 
+/// The one event of a search: how it ended, and the ids of the lines when it showed some
+/// (ME-R415).
+pub const EVENT_SUGGESTED: &str = "vam.v1.memory.suggested";
 /// The memory broker's host-only export (ME-R403).
 pub const SUGGEST_TOOL: &str = "suggest";
 /// The time a search has, from the moment it starts, dialing included (ME-R408).
@@ -237,6 +241,63 @@ pub(crate) enum Outcome {
     Late,
 }
 
+impl Outcome {
+    fn name(&self) -> &'static str {
+        match self {
+            Outcome::Shown(_) => "shown",
+            Outcome::None => "none",
+            Outcome::Refused => "refused",
+            Outcome::Unavailable => "unavailable",
+            Outcome::Late => "late",
+        }
+    }
+}
+
+/// The search's one event and log line: ids, a count, the time and how it ended (ME-R416).
+fn record(store: &SqliteWorkflowStore, run_id: &str, outcome: &Outcome, ms: u128) {
+    let ids: &[String] = match outcome {
+        Outcome::Shown(ids) => ids,
+        _ => &[],
+    };
+    let payload = serde_json::json!({
+        "broker_id": MEMORY_BROKER,
+        "outcome": outcome.name(),
+        "fact_ids": ids,
+    });
+    tracing::info!(
+        run_id,
+        outcome = outcome.name(),
+        facts = ids.len(),
+        ms,
+        "the search for memories ended"
+    );
+    if store
+        .append_outbox_event(run_id, EVENT_SUGGESTED, &payload.to_string())
+        .is_err()
+    {
+        tracing::warn!(run_id, "the event of the search was not written");
+    }
+}
+
+/// Adds the ids of the lines a run showed to the receipt's memory facts, in the order of the note
+/// (ME-R415). Anything that is not a fact id is skipped.
+pub(crate) fn receipt_ids(events: &[OutboxEvent], facts: &mut MemoryFacts) {
+    for event in events.iter().filter(|e| e.event_type == EVENT_SUGGESTED) {
+        let Ok(payload) = serde_json::from_str::<serde_json::Value>(&event.payload) else {
+            continue;
+        };
+        if payload["outcome"] != "shown" {
+            continue;
+        }
+        let ids = payload["fact_ids"].as_array().into_iter().flatten();
+        facts.suggested.extend(
+            ids.filter_map(|id| id.as_str())
+                .filter(|id| crate::hook_context::is_fact_id(id))
+                .map(str::to_string),
+        );
+    }
+}
+
 /// A search that was started and not yet taken. Dropped untaken, its call is ended.
 pub(crate) struct Pending {
     store: Arc<SqliteWorkflowStore>,
@@ -244,6 +305,8 @@ pub(crate) struct Pending {
     person: String,
     search: Registered,
     task: Option<tokio::task::JoinHandle<Answer>>,
+    started: tokio::time::Instant,
+    reported: bool,
 }
 
 /// Starts the search of the run's message, beside whatever the caller does next; `None` when no
@@ -268,7 +331,8 @@ fn start_within(
     let person = question.caller.user_id.clone();
     // Registered before the request leaves, so no removal can fall between.
     let search = Registered::new(store, &person);
-    let deadline = tokio::time::Instant::now() + limit;
+    let started = tokio::time::Instant::now();
+    let deadline = started + limit;
     let task = tokio::spawn(ask(
         store.clone(),
         run_id.to_string(),
@@ -282,6 +346,8 @@ fn start_within(
         person,
         search,
         task: Some(task),
+        started,
+        reported: false,
     })
 }
 
@@ -294,12 +360,20 @@ impl Pending {
             Some(task) => task.await.unwrap_or(Answer::Unavailable),
             None => Answer::Unavailable,
         };
-        match answer {
+        let outcome = match answer {
             Answer::Facts(facts) => self.keep(facts),
             Answer::Refused => Outcome::Refused,
             Answer::Unavailable => Outcome::Unavailable,
             Answer::Late => Outcome::Late,
-        }
+        };
+        self.report(&outcome);
+        outcome
+    }
+
+    fn report(&mut self, outcome: &Outcome) {
+        self.reported = true;
+        let ms = self.started.elapsed().as_millis();
+        record(&self.store, &self.run_id, outcome, ms);
     }
 
     /// Writes the lines of a good answer for the run (ME-R413). `Shown` only once they are
@@ -344,10 +418,14 @@ impl Pending {
     }
 }
 
+/// A search that was never taken: the run stopped, or did not get to its task.
 impl Drop for Pending {
     fn drop(&mut self) {
         if let Some(task) = &self.task {
             task.abort();
+        }
+        if !self.reported {
+            self.report(&Outcome::Late);
         }
     }
 }
@@ -1793,6 +1871,140 @@ mod tests {
         assert_eq!(store.memory_notes.lock().searches.len(), 1);
         drop(pending);
         assert!(store.memory_notes.lock().searches.is_empty());
+    }
+
+    // ---- the event and the logs (ME-R415, ME-R416) ----
+
+    /// The payloads of a run's search events.
+    fn events(store: &SqliteWorkflowStore, run: &str) -> Vec<serde_json::Value> {
+        store
+            .read_outbox_for_run(run, 0)
+            .unwrap()
+            .iter()
+            .filter(|e| e.event_type == EVENT_SUGGESTED)
+            .map(|e| serde_json::from_str(&e.payload).unwrap())
+            .collect()
+    }
+
+    fn event(outcome: &str, ids: &[&str]) -> serde_json::Value {
+        serde_json::json!({"broker_id": "vam.memory", "outcome": outcome, "fact_ids": ids})
+    }
+
+    #[tokio::test]
+    async fn only_stored_lines_count_as_shown() {
+        // Lines that are stored: their ids, in the order of the note.
+        let store = one_run();
+        let _service = serve(&store, |_| two_facts());
+        search(&store, RUN).await;
+        assert_eq!(events(&store, RUN), [event("shown", &[ID_A, ID_B])]);
+        let mut facts = MemoryFacts::default();
+        receipt_ids(&store.read_outbox_for_run(RUN, 0).unwrap(), &mut facts);
+        assert_eq!(facts.suggested, [ID_A, ID_B]);
+        assert!(facts.reads.is_empty() && facts.brief.is_empty());
+
+        // Every other end has no id.
+        type Says = fn() -> Reply;
+        let cases: [(&str, Says); 3] = [
+            ("none", || found(&[])),
+            ("refused", || error("memory_refused: no")),
+            ("unavailable", || error("memory_unavailable: no")),
+        ];
+        for (outcome, reply) in cases {
+            let store = one_run();
+            let _service = serve(&store, move |_| reply());
+            search(&store, RUN).await;
+            assert_eq!(events(&store, RUN), [event(outcome, &[])], "{outcome}");
+            let mut facts = MemoryFacts::default();
+            receipt_ids(&store.read_outbox_for_run(RUN, 0).unwrap(), &mut facts);
+            assert!(facts.suggested.is_empty(), "{outcome}");
+        }
+
+        // Lines that cannot be stored are not shown.
+        let store = one_run();
+        let _service = serve(&store, |_| two_facts());
+        sql(
+            &store,
+            "CREATE TRIGGER no_lines BEFORE INSERT ON run_hook_context \
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        );
+        search(&store, RUN).await;
+        assert_eq!(events(&store, RUN), [event("unavailable", &[])]);
+
+        // Dropped untaken, as when the run never got to its task.
+        let store = one_run();
+        let _dir = serve_hanging(&store);
+        drop(start(&store, RUN, SESSION, true));
+        assert_eq!(events(&store, RUN), [event("late", &[])]);
+
+        // No search, no event.
+        let store = one_run();
+        assert!(start(&store, RUN, SESSION, false).is_none());
+        assert!(events(&store, RUN).is_empty());
+    }
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Capture {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+        type Writer = Capture;
+        fn make_writer(&'a self) -> Capture {
+            self.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn no_words_are_logged() {
+        let cap = Capture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(cap.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let words = "Mia paints watercolours with sk-0123456789abcdefghijklmnop";
+        let told = "Ravi likes mangoes";
+        let replies: [fn() -> Reply; 5] = [
+            || found(&[fact(ID_A, "personal", "Ravi likes mangoes")]),
+            || answer(serde_json::json!({"facts": [{"text": "Ravi likes mangoes"}]})),
+            || error("memory_unavailable: Ravi likes mangoes"),
+            || error("memory_refused: Mia paints watercolours"),
+            || Err(tonic::Status::internal("Mia paints, Ravi likes mangoes")),
+        ];
+        for reply in replies {
+            let store = Arc::new(store());
+            add_run(&store, RUN, None, words);
+            let _service = serve(&store, move |_| reply());
+            search(&store, RUN).await;
+            note_for_session(&store, SESSION).unwrap();
+            // A removal by text, whose rewrite fails, and one that works.
+            sql(
+                &store,
+                "CREATE TRIGGER stuck BEFORE UPDATE ON run_hook_context \
+                 BEGIN SELECT RAISE(ABORT, 'Ravi likes mangoes'); END",
+            );
+            let args = output(serde_json::json!({
+                "text": told, "scope": "about_you", "replaces": ID_A
+            }));
+            removal_starts(&store, "u1", &args).lost();
+            sql(&store, "DROP TRIGGER stuck");
+            finish_removals(&store).unwrap();
+        }
+        let log = String::from_utf8_lossy(&cap.0.lock().unwrap()).into_owned();
+        // Whether tracing delivers to a thread's subscriber depends on callsite caching under
+        // parallel tests, so only the absence of words is asserted.
+        for needle in ["Mia", "watercolours", "sk-0123", "Ravi", "mangoes"] {
+            assert!(!log.contains(needle), "{needle} in the log: {log}");
+        }
     }
 
     // ---- forgetting (ME-R414) ----

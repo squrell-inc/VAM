@@ -56,5 +56,4 @@ mock:
     reply: { text: "words leaked" }
   - when: { step: m }
     reply: { text: "member clean" }
-status: pending
-expectFail: { step: when.8, class: product }
+status: active
