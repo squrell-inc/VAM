@@ -691,6 +691,70 @@ mod tests {
         )
     }
 
+    /// The mock, which stops at a message with `waits` in it until the test lets it go.
+    struct Stops {
+        entered: std::sync::mpsc::Sender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl Embedder for Stops {
+        fn embed(
+            &self,
+            key: Option<&str>,
+            texts: &[String],
+            limit: std::time::Duration,
+        ) -> Result<crate::embed::Embedded, crate::embed::EmbedFail> {
+            if texts.iter().any(|t| t.contains("waits")) {
+                self.entered.send(()).unwrap();
+                self.release.lock().unwrap().recv().unwrap();
+            }
+            crate::embed::MockEmbedder::new(64).embed(key, texts, limit)
+        }
+    }
+
+    #[test]
+    fn other_calls_go_on_while_suggest_waits() {
+        use std::sync::mpsc::channel;
+        let patience = std::time::Duration::from_secs(10);
+        let (entered, is_in) = channel();
+        let (release, held) = channel();
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = test_store(dir.path());
+        let stops = Stops {
+            entered,
+            release: Mutex::new(held),
+        };
+        let b = MemoryBroker::with_embedding(
+            store,
+            Rules::default(),
+            Some((config(64), Arc::new(stops))),
+        );
+        b.run(&with_key(save_req("Client updates hold numbers"), "k"))
+            .unwrap();
+
+        let waiting = {
+            let b = b.clone();
+            let ask = request(
+                "suggest",
+                json!({"text": "waits for client updates numbers"}),
+                "",
+            );
+            std::thread::spawn(move || b.run(&with_key(ask, "k")))
+        };
+        is_in.recv_timeout(patience).expect("suggest embeds");
+        let (done, other) = channel();
+        {
+            let b = b.clone();
+            std::thread::spawn(move || done.send(b.run(&save_req("Lunch is vegetarian"))));
+        }
+        let saved = other.recv_timeout(patience);
+        release.send(()).unwrap();
+        saved.expect("a save goes on while suggest waits").unwrap();
+        let out = waiting.join().unwrap().unwrap();
+        assert_eq!(out["facts"].as_array().unwrap().len(), 1, "{out}");
+        assert_eq!(out["usage"].as_array().unwrap().len(), 1, "{out}");
+    }
+
     #[tokio::test]
     async fn usage_lists_one_entry_per_request() {
         let fake = Arc::new(Fake::new(64));

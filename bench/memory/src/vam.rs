@@ -239,10 +239,11 @@ mod tests {
             &self,
             key: Option<&str>,
             texts: &[String],
+            limit: std::time::Duration,
         ) -> Result<vam_memory::embed::Embedded, vam_memory::embed::EmbedFail> {
             self.requests
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.inner.embed(key, texts)
+            self.inner.embed(key, texts, limit)
         }
     }
 
