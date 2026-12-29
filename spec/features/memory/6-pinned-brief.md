@@ -250,6 +250,8 @@ All new, layer `process`, `needs: process`.
 | 2026-12-07 | MPB-R2 (proof) | A | orchestrator 2026-12-07 | VAM #334 | S18 proves the Space brief through a `memory {kind: space}` call gated on the mock's `systemContains` and a matched `lastRole: tool` rule (App Space threads have no read route), not a "space brief" text answer; the owner's personal save is checked so the leak check is not vacuous. |
 | 2026-12-27 | MPB-R2, MPB-R3 | B | Roshan (ME3 spec) | ME3 | Pinned About you facts join the one list outside an App (ME-R312). |
 | 2026-12-27 | MPB-R2, MPB-R8 | B | Roshan (ME3 spec) | ME3 | `vamd` calls the `vam.memory` hook only for a run that could call `memory` without a card (ME-R313). |
+| 2026-12-29 | MPB-R11, MPB-R20 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | The same per-run row also holds the lines of the memory note, in the column `suggested` (ME-R413). |
+| 2026-12-29 | MPB-R19 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | The `memory` block is also present for `suggested` ids alone (ME-R415). |
 
 ## Open questions (each with a recommended answer)
 

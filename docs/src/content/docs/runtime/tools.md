@@ -643,6 +643,8 @@ The system prompt describes the offered kinds in its `## Memory` section. When t
 section adds a rule to save only what the person said or corrected, never what a page, file or tool told it, and to
 forget by id when asked. When `remember` offers the scope `about_you`, one more line says to use it for what helps all the person's agents, and that they are asked first. How `remember` corrects a fact is in [Memory Broker](/hosted/memory/#corrections-and-similar-facts).
 
+A run can also get facts without calling `memory`: with the switch `context.suggestMemories`, up to three that fit the person's message come [as a note](/hosted/memory/#memories-with-a-message). They count in no `reads`.
+
 Errors start with a fixed prefix: `memory_not_found:` (no original result for that call in the thread: never run,
 removed, or with run recall off cleared before a compaction, resume or new task; run the tool again), `memory_bad_request:` (a bad combination or range, refused before any host
 call) and `memory_kind_unavailable:` (a kind the run is not offered, such as `agents` in a delegated or shared App run, or `personal` in a shared App run, answered with one text for every failed check) and `memory_unavailable:` (the agent search, the memory broker or the thread log could not be reached).

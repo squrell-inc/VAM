@@ -316,6 +316,7 @@ the 0.30 cut-off and RRF k from M7 results.
 | 2026-12-08 | MEB-R1 | A | review of M9 PR | M9 PR | `vam upgrade` keeps the installed embedding model: it passes a hidden `vam node init --keep-embedding` when `broker-memory.env` has the four flags, and `node init` then reuses them without calling the node (an explicit `--embedding-model` wins). `node init` without either flag stays keyword-only, as written. |
 | 2026-12-08 | MEB-R5, MEB-R14, MEB-R17 (proof) | A | review of M9 PR | M9 PR | With M8's ingest now embedding and recording usage, E2 counts four calls (the save and its ingest, the first recall and its ingest) where it counted two. Its mid-run check only asks that a `mock-embed` usage row exists (the first recall's ingest lands after the run ends, so a count there would race); the final check is four, not five, after the record is disabled. Same behaviour. |
 | 2026-12-27 | MEB-R8, MEB-R15 | B | Roshan (ME1 spec) | ME1 | A new fact is embedded before it is saved, for the check for similar facts (ME-R101, `spec/features/memory/10-repairs.md`). |
+| 2026-12-29 | MEB-R4, MEB-R7, MEB-R9, MEB-R15 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | `suggest` gets the key and embeds the person's message alone, in one request of at most 1 second, with the one-call lock let go (ME-R407). |
 
 ## Open questions (each with a recommended answer)
 

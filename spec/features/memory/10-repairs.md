@@ -229,3 +229,6 @@ Unit only: use by schedules (e2e has no clock for the service), files of an earl
 | 2026-12-27 | ME-R114, ME-R115 | A | the build | wave 3 | For a Space that is gone, `before` is the time of the call, so a save that was still on its way goes too. An emptied Space keeps `created_at`. |
 | 2026-12-27 | ME-R101, ME-R102 | B | Roshan (ME3 spec) | ME3 | A save to `personal` or `about_you` is compared with both lists, each fact named with its scope (ME-R303). |
 | 2026-12-27 | ME-R104, ME-R105, ME-R106 | B | Roshan (ME3 spec) | ME3 | `replaces` also works across `personal` and `about_you`, each id with its own scope (ME-R305). |
+| 2026-12-29 | ME-R113 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | A removed fact's line also leaves the memory notes of that person's running and waiting runs (ME-R414). |
+| 2026-12-29 | ME-R115 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | The label is `recall,ingest,erase,suggest` (ME-R403). |
+| 2026-12-29 | ME-R116 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | `suggest` is not use: it sets no `last_used` (ME-R404). |
