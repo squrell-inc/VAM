@@ -1203,12 +1203,12 @@ joined (`merge_steers_into_queued`, `orch/inbox_store.rs:590`), which can be aft
 
 | Wave | Items | Turns green | Repo | Model | Budget | Depends on | CI | Status | PR |
 |---|---|---|---|---|---|---|---|---|---|
-| 0 | scenarios | none (S1 to S11 red, right reason) | vam | Sonnet low: known steps and pieces. Reviewer Sonnet medium | 75 min | none | `CI: scenarios=S1..S11` (ids above) | [ ] | |
-| 1 | ME-5.1 to ME-5.3 | none: nobody calls `list` | vam | Sonnet medium: one module that only reads. Reviewer Sonnet high: whose rows | 100 min | 0 | `recall-is-never-offered-to-the-model`, `ingest-is-never-offered-to-the-model`, `erase-is-never-offered-to-the-model`, `a-memory-with-the-message-is-found-by-meaning`, `a-similar-fact-is-found-by-meaning`, `node-init-installs-and-registers-the-memory-broker`, `node-init-installs-the-memory-broker-with-an-embedding-model` | [ ] | |
-| 2 | ME-5.4 to ME-5.7 | none: nobody calls `change` | vam | Sonnet high, security-critical: a fact moves between lists, and digests of words must go. Reviewer Sonnet high | 150 min | 1 | wave 1's, `a-correction-replaces-the-saved-fact`, `sharing-a-saved-fact-leaves-one-copy`, `an-about-you-fact-never-reaches-another-member`, `the-similar-check-never-shows-another-members-fact`, `a-pinned-fact-is-in-the-next-threads-prompt` | [ ] | |
-| 3 | ME-5.8 to ME-5.10 | none: nobody calls the new forms | vam | Sonnet high, security-critical: deletes, and the race with a message on its way. Reviewer Sonnet high | 150 min | 2 | `erase-is-never-offered-to-the-model`, `a-deleted-workspaces-facts-are-erased-when-memory-is-back`, `forgetting-a-fact-removes-the-message-it-came-from`, `a-message-that-asks-to-forget-is-not-kept`, `a-message-with-a-secret-is-not-kept`, `the-assistant-recalls-what-the-person-said-in-an-earlier-thread` | [ ] | |
-| 4 | ME-5.11 to ME-5.13 | none: no route calls them | vam | Sonnet high, security-critical: a lock, a restart and a lost answer that could bring a deleted fact back. Reviewer Sonnet high | 120 min | 0 | the ME4 eight, `the-assistant-recalls-what-the-person-said-mid-task`, `approval-suspends-and-resumes`, `steer-changes-the-running-task` | [ ] | |
-| 5 | ME-5.14 to ME-5.17 | S1 to S11 | vam | Sonnet high, security-critical: who gets whose memories. Reviewer Sonnet high | 210 min | 3, 4 | S1 to S11, the ME4 eight, waves 2's and 3's, `a-saved-choice-is-only-the-owners`, `a-shared-app-run-cannot-reach-personal-memory`, and the others with the memory service | [ ] | |
+| 0 | scenarios | none (S1 to S11 red, right reason) | vam | Sonnet low: known steps and pieces. Reviewer Sonnet medium | 75 min | none | `CI: scenarios=S1..S11` (ids above) | [x] | #614 |
+| 1 | ME-5.1 to ME-5.3 | none: nobody calls `list` | vam | Sonnet medium: one module that only reads. Reviewer Sonnet high: whose rows | 100 min | 0 | `recall-is-never-offered-to-the-model`, `ingest-is-never-offered-to-the-model`, `erase-is-never-offered-to-the-model`, `a-memory-with-the-message-is-found-by-meaning`, `a-similar-fact-is-found-by-meaning`, `node-init-installs-and-registers-the-memory-broker`, `node-init-installs-the-memory-broker-with-an-embedding-model` | [x] | #614 |
+| 2 | ME-5.4 to ME-5.7 | none: nobody calls `change` | vam | Sonnet high, security-critical: a fact moves between lists, and digests of words must go. Reviewer Sonnet high | 150 min | 1 | wave 1's, `a-correction-replaces-the-saved-fact`, `sharing-a-saved-fact-leaves-one-copy`, `an-about-you-fact-never-reaches-another-member`, `the-similar-check-never-shows-another-members-fact`, `a-pinned-fact-is-in-the-next-threads-prompt` | [x] | #618 |
+| 3 | ME-5.8 to ME-5.10 | none: nobody calls the new forms | vam | Sonnet high, security-critical: deletes, and the race with a message on its way. Reviewer Sonnet high | 150 min | 2 | `erase-is-never-offered-to-the-model`, `a-deleted-workspaces-facts-are-erased-when-memory-is-back`, `forgetting-a-fact-removes-the-message-it-came-from`, `a-message-that-asks-to-forget-is-not-kept`, `a-message-with-a-secret-is-not-kept`, `the-assistant-recalls-what-the-person-said-in-an-earlier-thread` | [x] | #618 |
+| 4 | ME-5.11 to ME-5.13 | none: no route calls them | vam | Sonnet high, security-critical: a lock, a restart and a lost answer that could bring a deleted fact back. Reviewer Sonnet high | 120 min | 0 | the ME4 eight, `the-assistant-recalls-what-the-person-said-mid-task`, `approval-suspends-and-resumes`, `steer-changes-the-running-task` | [x] | #618 |
+| 5 | ME-5.14 to ME-5.17 | S1 to S11 | vam | Sonnet high, security-critical: who gets whose memories. Reviewer Sonnet high | 210 min | 3, 4 | S1 to S11, the ME4 eight, waves 2's and 3's, `a-saved-choice-is-only-the-owners`, `a-shared-app-run-cannot-reach-personal-memory`, and the others with the memory service | [x] | #620 |
 | 6 | ME-5.18 | none | vam | Sonnet low: docs and tables. Reviewer Sonnet medium | 45 min | 5 | S1, S10 | [ ] | |
 
 **Where a requirement is complete.** Wave 1: R507. Wave 2: R511. Wave 5: all others. They have service units in waves 1 to 3 (R503 to R506, R508 to R510, R512 to R519, R521) and vamd units in wave 4 (R516, R520). Each is set to `met` with its
@@ -1239,6 +1239,7 @@ queued messages, not for joined steers (ME-5.13); "a restart finishes what was c
 #### Follow-ups
 
 - Rebuild the word index so that all accents fold. Today `q` folds only the accents of Latin letters with one mark (ME-R506).
+- Web addresses in the text of a memory: waits for the owner's decision.
 
 #### Risks and traps
 
@@ -1254,6 +1255,29 @@ again, never merge them by hand. Other branches were not looked for on the remot
 - **Assumed, not read** (the sources of the libraries aren't here): that the default span of `TraceLayer` holds the query; that an answer of 100 messages with 4,000 characters stays under gRPC's default limit, also with four bytes for each character; that a lost connection gives
   a text that `is_transport_error` (`orch/hsp.rs:443`) knows. Wave 1 tests the second with a full page, wave 5 the other two.
 - **Tests that change:** the label and the tool count in `mem/manifest.rs` (:185, :243, :268), `mem/broker.rs:461` and `orch/suggested_memories.rs:954`; the number of migrations in `mem/store.rs:1728`; the label in the four pieces and in `hosted/memory.md`. Waves 1 and 2 each add one name.
+
+**For ME6**
+
+- The screen must say what sharing does, because no card does (ME-R509): a shared fact is seen by all the person's agents that may use memory.
+- Use "delete all" (`DELETE /v1/me/memories` with `agentUrn` or `scope=about_you`), not a loop of single deletes.
+- Every write needs an `Idempotency-Key`. Send the same key again after a 503 with `retryable: true`.
+
+**Team checklist: ME5**
+
+Setup: a node with this version, vamd and the memory service together, the service registered once more. An agent that may use `remember` and
+`memory`, its URN in `$AGENT`, and your own API key. Set `VAM=<node url>`, `AUTH="Authorization: Bearer <key>"` and `M=$VAM/v1/me/memories`.
+
+1. In the app, tell the agent "I send reports on Fridays", ask it to remember that, and wait for the run to end. Run `curl -H "$AUTH" $M`. **See:** `available` is true and the fact is there with the agent's name, `scope` `agent`.
+2. `curl -H "$AUTH" "$M?kind=message"`, then `curl -H "$AUTH" "$M?q=frid"`. **See:** your message in the first, the fact in the second.
+3. With the fact's id: `curl -X PATCH -H "$AUTH" -H "Idempotency-Key: me5-a" -H "Content-Type: application/json" -d '{"text":"Reports go out on Mondays"}' $M/<id>`, twice. **See:** the same answer twice, with a new id. In a new thread the agent says Mondays.
+4. The same call with the new id, key `me5-b` and `'{"scope":"about_you","pinned":true}'`. **See:** `scope` `about_you`, pinned, and no card. Another of your agents that may use memory knows it.
+5. `curl -H "$AUTH" $M` as another member. **See:** nothing of yours.
+6. Ask the agent to remember a second thing, wait for the run to end, take that fact's id from step 1's `curl`, then `curl -X DELETE -H "$AUTH" -H "Idempotency-Key: me5-c" $M/<id>`, twice. **See:** `{"deleted":2}` both times, and the fact and its message are not listed.
+7. `curl -X DELETE -G -H "$AUTH" -H "Idempotency-Key: me5-d" --data-urlencode "agentUrn=$AGENT" $M`. Then `curl -H "$AUTH" -G --data-urlencode "agentUrn=$AGENT" $M`, `curl -H "$AUTH" -G --data-urlencode "agentUrn=$AGENT" "$M?kind=message"` and `curl -H "$AUTH" "$M?scope=about_you"`. **See:** `deleted` with a number; that agent's facts and messages are both empty; the fact of step 4 is still in About you. Messages kept by another agent may stay.
+8. `curl -X DELETE -H "$AUTH" -H "Idempotency-Key: me5-e" "$M?scope=about_you"`. **See:** the fact of step 4 is gone.
+9. Stop the memory service (`sudo systemctl stop vam-broker@memory`) and run step 1's `curl`. **See:** 503 `memory_unavailable`. Start it again. **See:** the list answers.
+
+**Report:** pass, or the step number with the text you saw.
 
 ## Progress log
 

@@ -332,3 +332,6 @@ time.
 | 2026-12-29 | ME-R401 | A | - | - | The harness input is refused for a message to a busy workspace, so a waited message gets a search only once a profile has the switch on (ME7). |
 | 2026-12-29 | ME-R414 | A | - | - | A share whose answer was lost keeps its text out of all of the person's searches until a share of it is answered or `vamd` restarts; removals under way are recorded in the table `memory_note_removals`, ids and digests only, and finished at the next start. |
 | 2026-12-29 | ME-R406 | B | Roshan, 2026-12-29 (decision card) | - | A message with more than 12 different words must share three words with a fact: with two, the free test (ME-R417) missed its line. |
+| 2026-12-29 | ME-R403 | B | Roshan 2026-12-29 (ME5 spec) | ME5 | `vam.host_only` also names `list` and `change` (ME-R519, `spec/features/memory/13-memory-routes.md`). |
+| 2026-12-29 | ME-R405 | B | Roshan 2026-12-29 (ME5 spec) | ME5 | A new text given through a route gets the wider secret check too (ME-R512). |
+| 2026-12-29 | ME-R414 | A | - | - | Implementation, ME5: a forget in a chat whose answer is lost keeps its record for a minute, and a restart within it drops the person's saved machines and cleans the notes again. |
