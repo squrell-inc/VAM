@@ -467,6 +467,14 @@ fn a_change_that_would_lose_data_is_refused() {
             "table todo has 12 rows and would lose 2 of them",
         ),
         (&["update todo set note = null;"], note),
+        // Cleared by one file and filled again by the next: each file is held against the start.
+        (
+            &[
+                "update todo set note = null;",
+                "update todo set note = 'filled again';",
+            ],
+            "note",
+        ),
         (
             &["update todo set note = null where id = 1;"],
             "column note of table todo has 12 values and would lose 1 of them",
