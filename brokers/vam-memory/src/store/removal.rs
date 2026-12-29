@@ -106,9 +106,9 @@ pub(super) fn remove_in_tx(
         )?;
         first.get_or_insert(event_id);
         tx.execute(
-            "INSERT OR REPLACE INTO unconfirmed (fact_id, scope_key, message) \
-             SELECT ?1, ?2, EXISTS (SELECT 1 FROM facts WHERE id = ?1 AND lobe = 'episode')",
-            params![g.fact_id, g.scope_key],
+            "INSERT OR REPLACE INTO unconfirmed (fact_id, scope_key, message, batch) \
+             SELECT ?1, ?2, EXISTS (SELECT 1 FROM facts WHERE id = ?1 AND lobe = 'episode'), ?3",
+            params![g.fact_id, g.scope_key, first],
         )?;
         delete_words(tx, "= ?1", params![g.fact_id])?;
     }
@@ -317,6 +317,16 @@ pub struct Named<'a> {
     pub scope: &'a Scope,
 }
 
+/// What a person's own delete takes (ME-R514).
+#[derive(Debug, Clone, Copy)]
+pub enum Delete<'a> {
+    /// One live memory of theirs.
+    One(&'a str),
+    /// An id that is on none of their lists: only what an earlier forget or delete took with it
+    /// and could not say counts (ME-R518).
+    Gone(&'a str),
+}
+
 /// What takes the place of a fact (ME-R104, ME-R106).
 #[derive(Debug, Clone, Copy)]
 pub enum Correction<'a> {
@@ -451,6 +461,75 @@ impl Store {
         tracing::info!(tenant, scope = %scope.key(), count = going.len(), "memory of a Space erased");
         self.confirm(tenant, &going)?;
         Ok(going.len())
+    }
+
+    /// Make gone what `user` deletes of their own, in one transaction with the call's key and the
+    /// count (ME-R517). `key` is the scope key it is kept under and the key itself. Returns every
+    /// id that counts with its scope key: what goes now, and what went in an earlier forget or
+    /// delete that could not say so. `None`, and nothing is written, when an id gives nothing.
+    pub fn delete_own(
+        &self,
+        tenant: &str,
+        user: &str,
+        what: Delete<'_>,
+        key: Option<(&str, &str)>,
+    ) -> Result<Option<Vec<(String, String)>>, MemoryError> {
+        let now = self.clock.now();
+        let ts = fmt_ts(now);
+        let done = self.with_conn(tenant, |conn| {
+            let tx = conn.transaction()?;
+            let (mut going, earlier) = match what {
+                Delete::One(id) => {
+                    let asker = Asker { user, run: "" };
+                    let going = going_with(&tx, id, asker, &ts)?.unwrap_or_default();
+                    (going, Vec::new())
+                }
+                Delete::Gone(id) => (Vec::new(), untold_with(&tx, user, id)?),
+            };
+            if going.is_empty() && earlier.is_empty() {
+                return Ok(None);
+            }
+            remove_in_tx(&tx, &self.writer(tenant, now), &going, "forgotten")?;
+            going.extend(earlier);
+            if let Some((under, key)) = key {
+                let ids: Vec<&str> = going.iter().map(|g| g.fact_id.as_str()).collect();
+                tx.execute(
+                    "INSERT OR IGNORE INTO idempotency \
+                     (scope_key, key, result, event_id, recorded, gone) \
+                     VALUES (?1, ?2, ?3, '', ?4, ?5)",
+                    params![under, key, ids.len().to_string(), ts, ids.join(" ")],
+                )?;
+            }
+            tx.commit()?;
+            Ok(Some(going))
+        })?;
+        let Some(going) = done else {
+            return Ok(None);
+        };
+        tracing::info!(
+            tenant,
+            count = going.len(),
+            "memories deleted by their person"
+        );
+        self.confirm(tenant, &going)?;
+        Ok(Some(
+            going
+                .into_iter()
+                .map(|g| (g.fact_id, g.scope_key))
+                .collect(),
+        ))
+    }
+
+    /// The caller has said that these ids went: forget that nobody was told.
+    pub(crate) fn told(&self, tenant: &str, ids: &[String]) -> Result<(), MemoryError> {
+        self.with_conn(tenant, |conn| {
+            let tx = conn.transaction()?;
+            for id in ids {
+                tx.execute("DELETE FROM unconfirmed WHERE fact_id = ?1", [id])?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     /// Make the `old` facts gone because `asker` said that `correction` is right, in one
@@ -602,7 +681,8 @@ impl Store {
     }
 
     /// The id was removed by a call that could not say so (ME-R108): forget that, record this
-    /// call's answer, and return whether it was the case.
+    /// call's answer, and return whether it was the case. The messages that went with it are not
+    /// asked for by themselves, so they are told with it.
     pub fn confirm_earlier(
         &self,
         tenant: &str,
@@ -613,6 +693,11 @@ impl Store {
         let ts = fmt_ts(self.clock.now());
         self.with_conn(tenant, |conn| {
             let tx = conn.transaction()?;
+            tx.execute(
+                "DELETE FROM unconfirmed WHERE message = 1 AND fact_id <> ?1 AND batch = \
+                 (SELECT batch FROM unconfirmed WHERE fact_id = ?1 AND scope_key = ?2)",
+                params![fact_id, scope.key()],
+            )?;
             let found = tx.execute(
                 "DELETE FROM unconfirmed WHERE fact_id = ?1 AND scope_key = ?2",
                 params![fact_id, scope.key()],
@@ -625,6 +710,39 @@ impl Store {
             Ok(found == 1)
         })
     }
+}
+
+/// The person's own rows that went in one transaction with `fact_id` in a forget or delete, and
+/// that nobody was told of. None when the id's own row is not one of them.
+fn untold_with(conn: &Connection, user: &str, fact_id: &str) -> Result<Vec<Going>, MemoryError> {
+    let mut st = conn.prepare(
+        "SELECT fact_id, scope_key FROM unconfirmed WHERE COALESCE(batch, fact_id) IN \
+         (SELECT COALESCE(u.batch, u.fact_id) FROM unconfirmed u \
+          JOIN events e ON e.fact_id = u.fact_id AND e.kind = 'retired' \
+          WHERE u.fact_id = ?1 AND e.why = 'forgotten') ORDER BY rowid",
+    )?;
+    let rows = st.query_map([fact_id], |r| {
+        Ok(Going {
+            fact_id: r.get(0)?,
+            scope_key: r.get(1)?,
+        })
+    })?;
+    let mut rows: Vec<Going> = rows.collect::<Result<_, _>>()?;
+    let about_you = Scope::AboutYou {
+        user_id: user.to_string(),
+        agent_urn: String::new(),
+    }
+    .key();
+    let any_agent = Scope::Personal {
+        user_id: user.to_string(),
+        agent_urn: String::new(),
+    }
+    .key();
+    rows.retain(|g| g.scope_key == about_you || g.scope_key.starts_with(&any_agent));
+    if !rows.iter().any(|g| g.fact_id == fact_id) {
+        rows.clear();
+    }
+    Ok(rows)
 }
 
 fn is_unconfirmed(conn: &Connection, scope: &Scope, fact_id: &str) -> Result<bool, MemoryError> {
