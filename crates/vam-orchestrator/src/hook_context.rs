@@ -14,7 +14,8 @@
 //!   run gets it back from the `run_hook_context` row, which is deleted when the run ends.
 //!
 //! The row holds system-prompt material only (locked decision 23): the conversation lives in the
-//! workspace log. No API route returns it.
+//! workspace log. No API route returns it. It has two columns of it, written apart: `text`, the
+//! fenced blocks, and `suggested`, the memory lines picked for the run's message (ME-R413).
 
 use prost_types::{value::Kind, Struct};
 use rusqlite::{params, Connection};
@@ -44,8 +45,15 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         "CREATE TABLE IF NOT EXISTS run_hook_context (
             run_id TEXT PRIMARY KEY NOT NULL,
             text TEXT NOT NULL,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            suggested TEXT NOT NULL DEFAULT ''
         );",
+    )?;
+    crate::spaces::add_column_if_missing(
+        connection,
+        "run_hook_context",
+        "suggested",
+        "TEXT NOT NULL DEFAULT ''",
     )?;
     Ok(())
 }
@@ -105,13 +113,10 @@ fn save_row(
         .connection
         .lock()
         .map_err(|_| OrchestratorError::StorageUnavailable)?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
     connection.execute(
-        "INSERT OR REPLACE INTO run_hook_context (run_id, text, created_at) VALUES (?1, ?2, ?3)",
-        params![run_id, text, now],
+        "INSERT INTO run_hook_context (run_id, text, created_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(run_id) DO UPDATE SET text = excluded.text, created_at = excluded.created_at",
+        params![run_id, text, now()],
     )?;
     Ok(())
 }
@@ -126,6 +131,54 @@ fn load_row(store: &SqliteWorkflowStore, run_id: &str) -> Option<String> {
         )
         .ok()
         .filter(|text| !text.is_empty())
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Keeps the memory lines picked for the run, on a connection the caller holds.
+pub fn save_suggested_on(
+    connection: &Connection,
+    run_id: &str,
+    lines: &str,
+) -> Result<(), OrchestratorError> {
+    connection.execute(
+        "INSERT INTO run_hook_context (run_id, text, suggested, created_at)
+         VALUES (?1, '', ?2, ?3)
+         ON CONFLICT(run_id) DO UPDATE SET suggested = excluded.suggested",
+        params![run_id, lines, now()],
+    )?;
+    Ok(())
+}
+
+/// [`save_suggested_on`] on the store's own connection.
+pub fn save_suggested(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    lines: &str,
+) -> Result<(), OrchestratorError> {
+    let connection = store
+        .connection
+        .lock()
+        .map_err(|_| OrchestratorError::StorageUnavailable)?;
+    save_suggested_on(&connection, run_id, lines)
+}
+
+/// The memory lines kept for the run; `None` when there are none or they can't be read.
+pub fn load_suggested(store: &SqliteWorkflowStore, run_id: &str) -> Option<String> {
+    let connection = store.connection.lock().ok()?;
+    connection
+        .query_row(
+            "SELECT suggested FROM run_hook_context WHERE run_id = ?1",
+            params![run_id],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .filter(|lines| !lines.is_empty())
 }
 
 // ---- fencing ---------------------------------------------------------------------------------
@@ -1237,5 +1290,81 @@ mod tests {
             assert!(line.contains(RUN), "{line}");
             assert!(!line.contains("quokka"), "{line}");
         }
+    }
+
+    #[test]
+    fn an_earlier_table_gets_the_column() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE run_hook_context (run_id TEXT PRIMARY KEY NOT NULL, \
+                 text TEXT NOT NULL, created_at INTEGER NOT NULL);
+                 INSERT INTO run_hook_context VALUES ('run-1', 'pins', 0);",
+            )
+            .unwrap();
+        initialize_schema(&connection).unwrap();
+        initialize_schema(&connection).unwrap();
+        let row: (String, String) = connection
+            .query_row("SELECT text, suggested FROM run_hook_context", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(row, ("pins".into(), String::new()));
+    }
+
+    #[test]
+    fn pins_and_suggestions_do_not_overwrite_each_other() {
+        const PINNED: &str = "urn:vam:run:local.vam.dev/acme/run-a";
+        const SUGGESTED: &str = "urn:vam:run:local.vam.dev/acme/run-b";
+        let store = store_with_run(PINNED);
+        for _ in 0..2 {
+            save_row(&store, PINNED, "pins").unwrap();
+            save_suggested(&store, PINNED, "lines").unwrap();
+            save_suggested(&store, SUGGESTED, "lines").unwrap();
+        }
+        // Lines alone give a resumed task no field.
+        let mut resumed = Struct::default();
+        restore(&store, SUGGESTED, &mut resumed);
+        assert!(!resumed.fields.contains_key(FIELD));
+        for _ in 0..2 {
+            save_row(&store, SUGGESTED, "pins").unwrap();
+        }
+        for run in [PINNED, SUGGESTED] {
+            assert_eq!(load_row(&store, run).as_deref(), Some("pins"), "{run}");
+            assert_eq!(load_suggested(&store, run).as_deref(), Some("lines"));
+        }
+        save_suggested(&store, PINNED, "").unwrap();
+        assert_eq!(load_suggested(&store, PINNED), None);
+        assert_eq!(load_row(&store, PINNED).as_deref(), Some("pins"));
+    }
+
+    #[test]
+    fn the_lines_go_when_the_run_ends() {
+        const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-a";
+        let kept = || {
+            let store = store_with_run(RUN);
+            save_suggested(&store, RUN, "lines").unwrap();
+            store
+        };
+        for end in crate::receipt::TERMINAL_STATES {
+            let store = kept();
+            store.update_run_state(RUN, "PAUSED").unwrap();
+            assert_eq!(load_suggested(&store, RUN).as_deref(), Some("lines"));
+            store.update_run_state(RUN, end).unwrap();
+            assert_eq!(row_count(&store), 0, "{end}");
+        }
+        let store = kept();
+        store
+            .complete_run_with_result(RUN, "SUCCEEDED", "{}")
+            .unwrap();
+        assert_eq!(row_count(&store), 0);
+        let store = kept();
+        let connection = store.connection.lock().unwrap();
+        connection
+            .execute("UPDATE runs SET space_id = 'sp_1'", [])
+            .unwrap();
+        delete_rows_of_space(&connection, "sp_1").unwrap();
+        drop(connection);
+        assert_eq!(row_count(&store), 0);
     }
 }
