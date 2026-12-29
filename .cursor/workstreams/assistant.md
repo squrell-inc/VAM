@@ -33,7 +33,7 @@ As in the designs. Phases and their order are in the designs too.
 | TM3 | Send in Teams after a card whose words can be edited. Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has TM-R250 to R252 | vam-marketplace, VAM, Squrell-App | built 2026-12-28 (vam-marketplace #56, #599, Squrell-App #171), released with v0.1.0-rc.11 |
 | ME3 | About you: a list that a person shares with all their agents, after a card, and pins only for agents that may use memory | VAM | verified 2026-12-28 (#598, #602, #603, #604), released with v0.1.0-rc.11 |
 | ME4 | Memories with your message: up to three saved facts that fit the person's message go to the model beside it, as data. Behind a switch that is off | VAM | verified 2026-12-29 (#606 to #612), not released |
-| ME5 | Memory routes: a person lists, changes and deletes what memory keeps about them. Spec: `spec/features/memory/13-memory-routes.md` | VAM | verified 2026-12-29 (#614, #618, #620, #621 and this pull request), not released |
+| ME5 | Memory routes: a person lists, changes and deletes what memory keeps about them. Spec: `spec/features/memory/13-memory-routes.md` | VAM | verified 2026-12-29 (#614, #618, #620, #621, #622), not released |
 
 ### Phase ME2: All eight listings may search and save memory
 
@@ -1288,10 +1288,10 @@ for web addresses (ME-R519, the owner's choice on 2026-12-29).
 | Check | Result |
 |---|---|
 | `cargo test -p vam-orchestrator --lib`, before the last change | 4815 pass, 2 ignored |
-| `hsp_registry::` and `api::memories::`, with it | 50 pass |
+| `hsp_registry::` and `api::memories::`, with it | 51 pass |
 | `vam-memory` | 371 pass, 1 ignored |
 | clippy 1.97.0 on `vam-orchestrator`, fmt, `vam-e2e check` | clean |
-| The scenarios with the memory service or a memories note, S1 to S11 among them | 63 of 63 pass |
+| The scenarios with the memory service or a memories note, S1 to S11 among them | 63 of 63 pass; after a last narrowing of that rule S1 to S11 ran again: 11 pass |
 
 Not run: a real model or embedding provider, a microVM, the whole smoke set, `local.sh --fast` as a whole, the team checklist by hand.
 
