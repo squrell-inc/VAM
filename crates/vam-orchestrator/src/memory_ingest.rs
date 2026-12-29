@@ -168,7 +168,8 @@ async fn send(
 /// The request to send, or `None` when any condition of MEI-R3 does not hold or any read fails.
 /// Nothing here comes from the model, a tool result, a hook or the thread log: the person, the
 /// agent and the thread are the host stamp's, the text is the person's own words in the stored
-/// `prompt` input, the time is the run's own `created_at`.
+/// `prompt` input, the time is when it was sent: the run's own `created_at`, or for steers that
+/// became the run the time of the first of them.
 fn build_request(
     store: &SqliteWorkflowStore,
     run_id: &str,
@@ -184,7 +185,13 @@ fn build_request(
     if text.trim().is_empty() {
         return None;
     }
-    let said_at = said_at(store.run_created_at(run_id).ok().flatten()?)?;
+    // Steers that missed their task became this run when it ended, maybe after their list was
+    // deleted, so the time of the run is not theirs (ME-R516).
+    let sent = match store.first_joined_steer_at(run_id).ok()? {
+        Some(first) => first,
+        None => store.run_created_at(run_id).ok().flatten()?,
+    };
+    let said_at = said_at(sent)?;
     Some(ingest_request(
         run_id,
         session_id,
@@ -1501,6 +1508,50 @@ mod tests {
             fields["said_at"].kind,
             Some(Kind::StringValue(said_at(received).unwrap()))
         );
+    }
+
+    #[tokio::test]
+    async fn a_steer_that_became_a_run_counts_from_its_first_message() {
+        let (store, seen, _dir) = kept();
+        add_run(&store, RUN, None, WORDS);
+        const TYPED: i64 = 1_700_000_000;
+        for (text, at) in [("make it shorter", 10), ("lead with the numbers", 20)] {
+            let seq = add_steer(&store, "u1", text, None);
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE run_inbox SET created_at = ?3 WHERE run_id = ?1 AND seq = ?2",
+                    params![RUN, seq, TYPED + at],
+                )
+                .unwrap();
+        }
+        assert_eq!(crate::inbox::queue_ended_runs_steers(&store), 1);
+        let rows = store.list_inbox_messages(RUN).unwrap();
+        let joined = rows.iter().find(|r| r.mode == "QUEUE").unwrap();
+        let run = joined.started_run_id.clone().unwrap();
+        let made = store.run_created_at(&run).unwrap();
+        assert!(made > Some(TYPED + 20), "{made:?}");
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET state = 'SUCCEEDED' WHERE run_id = ?1",
+                params![run],
+            )
+            .unwrap();
+        after_terminal(&store, &run, SESSION).await;
+        let calls = sent(&seen);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].args.as_ref().unwrap().fields["said_at"].kind,
+            Some(Kind::StringValue(said_at(TYPED + 10).unwrap()))
+        );
+        // The run keeps its own time, so nothing that orders runs or messages changes.
+        assert_eq!(store.run_created_at(&run).unwrap(), made);
+        assert_eq!(store.first_joined_steer_at(RUN).unwrap(), None);
     }
 
     #[tokio::test]

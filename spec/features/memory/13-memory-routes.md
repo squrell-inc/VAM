@@ -374,3 +374,4 @@ older approval, a slow service, expiry, `about_you: 0`, full lists, crashes, Spa
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-29 | ME-R506 | A | - | - | Coordinator's pick, open to the owner: only the accents of Latin letters with one mark aren't counted, as the word index does it. A rebuild of the index for all accents is a follow-up in the tracker. |
+| 2026-12-29 | ME-R516 | B | Roshan, 2026-12-29, with the build plan | - | Messages that missed their task and became one run count as sent when the first of them was received, not when they were joined. `savedAt` and `recall` show that time. Test: `vam-orchestrator::memory_ingest::a_steer_that_became_a_run_counts_from_its_first_message`. |
