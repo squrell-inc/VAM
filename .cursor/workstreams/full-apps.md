@@ -715,7 +715,7 @@ The other FA2 scenarios stay as they are. No world piece is missing: the mock wr
 ### Items
 
 **W0**
-- [ ] `FA-3.0` **Scenarios.** The five new ones, and the microVM one grown (its `expectFail.step` moves to the publish of the change). Run each of the five
+- [x] `FA-3.0` **Scenarios.** The five new ones, and the microVM one grown (its `expectFail.step` moves to the publish of the change). Run each of the five
   once and note the red step. The `not null` change makes the table anew: new table, copy, drop, rename.
 
 **W1: the reader, the message, the shared copy**
@@ -784,7 +784,7 @@ One after the other, each in a fresh agent. A wave edits only the files in its r
 
 | Wave | Items | Model | Why | Needs | Owns | Checks | CI | Status |
 |---|---|---|---|---|---|---|---|---|
-| W0 | 3.0 | Sonnet low | Each has a scenario to copy | none | `e2e/scenarios/` | T0 | `CI: none` (red run noted) | [ ] |
+| W0 | 3.0 | Sonnet low | Each has a scenario to copy | none | `e2e/scenarios/` | T0 | `CI: none` (red run noted) | [x] |
 | W1 | 3.1 to 3.3 | Sonnet medium | Crosses five crates, clear rules | W0 | `vam-spec` `app_files/`, `app_core.rs`, `app_output.rs`; `vam-ask/src/`; one arm each in `vam-app`, `vam-runtime`, vamd | B, T1 | `CI: none` | [ ] |
 | W2 | 3.4 to 3.6 | Sonnet high | SQL of an agent may now alter and drop | W1 | `vam-app` `rule.rs`, `compare.rs`, `check.rs`, `fault.rs`, `changes.rs` (`apply`) | B, T2 | `CI: none` | [ ] |
 | W3 | 3.7 to 3.9 | Sonnet high | Rewrites a person's data | W2 | `vam-app` `changes.rs`, `counts.rs`, `prepare.rs`, `look.rs`, `press.rs`, `run.rs`, `answers.rs` | B, T3 | `CI: none` | [ ] |
@@ -1033,3 +1033,4 @@ failed change being undone whole on the real data: if a test shows otherwise, st
 | 2026-12-29 | FA7 | The App home scenario `a-chat-from-an-app-has-the-item-as-its-name` mended (Squrell-App #178, the test only): its second message came within the app's 400 ms limit for double sends. The scenario 6 of 6, `app-home.spec.ts` 32 passed. All 184 page tests of FA7 have now passed |
 | 2026-12-29 | FA2 W8, part 3 | FA-2.22 and 2.23: `small_app::page_data` adds `_more`; a `Table` or `List` of a cut question of an app made of files ends with "There are more rows" in the 12 languages, also in a `Filter`; the data of an old app is not read for it (`Checked::made_of_files`). The spec is `verified`: FA-R30 to R50 met but R42, whose microVM scenario runs in the release PR. Dated rows in the changed specs. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for `vam-spec`, vam-spec without features, e2e check (931), vam-spec lib 959, lib `app_call page_calls app_queue use_app small_app page_publish` 280, 13 scenarios green (11 of apps made of files, the two old app ones). Not run: the rest of the orchestrator's tests, other crates' tests, a microVM, macOS, arm64; fix cycles 0 |
 | 2026-12-29 | FA3 | Wave plan approved by the coordinator under the owner's delegation, with seven answers. Waves start |
+| 2026-12-29 | FA3 W0 | Five scenarios, all pending, and the microVM one grown. The five run red at `then.0`, class product: the page stays at version 1. The microVM one not run (no KVM); fix cycles 0 |
