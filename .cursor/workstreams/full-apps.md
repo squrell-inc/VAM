@@ -413,7 +413,7 @@ wave that turns a scenario green takes `pending` off and never edits what it exp
 
 **W8: more rows** (FA-R48)
 - [x] `FA-2.22` **`_more`.** `small_app::page_data`, used by the guest for the picture and by vamd for `state`; `blocks/render.rs:1305-1371, 1481`; a phrase
-  in 7 languages in `blocks/format.rs:22-300`; `docs/api/openapi.yaml:13351` (`state._more`). Tests: a `Table`, a `List`, both in a `Filter`, 200 rows and a
+  in 12 languages in `blocks/format.rs:22-300`; `docs/api/openapi.yaml:13351` (`state._more`). Tests: a `Table`, a `List`, both in a `Filter`, 200 rows and a
   limit of 200, a chart says nothing, each language.
 - [x] `FA-2.23` **Close.** The spec's `Proves` and `Status` lines, the rows in the changed specs, this tracker.
 
@@ -693,8 +693,6 @@ None touches a route, a message or a locked decision.
 
 - **Open from FA2, for the release PR:** `an-app-made-of-files-works-on-a-microvm` (FA-R42 stays `pending` until it is green) and
   vam-orchestrator's integration tests. Neither was run on the lane.
-- **Open from FA2, an edge:** tables are compared with the last version of the page that was an app. When 20 publishes as a card or a
-  document have pruned that version, changed tables are not seen as changed (`page_publish/in_the_line.rs`, `app_version_of`).
 - **From FA2's build, for FA3:**
   - FA-R36 is `tables_changed` in `page_publish/in_the_line.rs`; the same file has `look` (FA-R35) and `prepare` (FA-R38). Replace it there.
   - A look's answer is read by `in_the_line::judge`; `needs` (`Needs::Tables`, `Needs::Repair`) comes in `core.needs`.
