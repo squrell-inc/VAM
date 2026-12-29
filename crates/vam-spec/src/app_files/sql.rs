@@ -86,6 +86,8 @@ pub struct Header {
     pub line: u32,
     /// What follows `name:`.
     pub text: String,
+    /// What follows `--` on the line right under the header, when that line is a comment.
+    pub below: Option<String>,
 }
 
 /// A header and the statements under it. The first part of a file has no header.
@@ -262,6 +264,7 @@ pub fn cut(source: &str, headers: bool) -> Result<Vec<Part>, CutError> {
                         header: Some(Header {
                             line: token.line,
                             text: text.to_string(),
+                            below: None,
                         }),
                         statements: Vec::new(),
                     },
@@ -270,6 +273,14 @@ pub fn cut(source: &str, headers: bool) -> Result<Vec<Part>, CutError> {
             }
         }
         if token.is_comment() {
+            if let Some(header) = &mut part.header {
+                if token.kind == Kind::LineComment
+                    && token.first_on_line
+                    && header.line.checked_add(1) == Some(token.line)
+                {
+                    header.below = token.text.strip_prefix("--").map(str::to_string);
+                }
+            }
             continue;
         }
         if token.kind == Kind::Semi && (!open.is_trigger() || open.body_ended) {
