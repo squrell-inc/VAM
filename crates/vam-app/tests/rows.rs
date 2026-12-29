@@ -83,6 +83,9 @@ fn a_bad_column_name_is_a_fault_in_a_look_too_with_no_part_of_the_data() {
             "select a.v as id, a.v as id from t a",
             "two columns are named `id`",
         ),
+        // A page reads only ASCII names.
+        ("select v as titre_é from t", "`titre_é` is not a name"),
+        ("select v as \"名\" from t", "`名` is not a name"),
     ] {
         let queries =
             format!("-- name: good :many\nselect v from t;\n-- name: bad :one\n{select};");
@@ -96,6 +99,15 @@ fn a_bad_column_name_is_a_fault_in_a_look_too_with_no_part_of_the_data() {
         assert!(got[0].contains(wrong), "{got:?}");
         assert!(got[0].contains("`as total`"), "{got:?}");
     }
+}
+
+#[test]
+fn two_names_that_differ_only_in_case_are_two_names() {
+    let (_dir, got) = look(
+        "create table t (v)",
+        "-- name: v :one\nselect 1 as a, 2 as A, 3 as _9;",
+    );
+    assert_eq!(state(got), json!({"v": {"a": 1, "A": 2, "_9": 3}}));
 }
 
 #[test]
