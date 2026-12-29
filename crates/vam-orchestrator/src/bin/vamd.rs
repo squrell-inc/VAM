@@ -1068,6 +1068,11 @@ async fn main() {
         mk.squrell_index_ref =
             vam_orchestrator::marketplace::MarketplaceConfig::index_ref_from_env()
                 .or_exit("invalid marketplace index ref");
+        mk.fetcher.private = vam_orchestrator::marketplace::private::PrivateRepos::new(
+            vam_orchestrator::marketplace::private::PrivateRepos::allowed_from_env()
+                .or_exit("invalid setting"),
+            vault.value_lock(),
+        );
         if let Some(b) = &mk.squrell_index_ref {
             tracing::warn!(
                 index_ref = %b,
@@ -1202,6 +1207,9 @@ async fn main() {
     #[cfg(not(feature = "process-guest"))]
     let copies_every = None;
     tokio::spawn(vam_orchestrator::copies::sender::run(copies, copies_every));
+
+    // Memory of Spaces that are no more, until the memory service has erased it (ME-R114).
+    tokio::spawn(vam_orchestrator::memory_erase::run(store.clone()));
 
     // Idle app sessions (AP-R26): its own short tick, touching only `origin = 'app'` sessions.
     let app_idle_secs = vam_orchestrator::app_idle::app_idle_secs();

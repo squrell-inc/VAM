@@ -102,11 +102,19 @@ impl EgressGate for FakeGate {
         }
     }
 
-    async fn prepare_request(&self, request: EgressRequest) -> Result<PreparedEgress, GateError> {
+    async fn prepare_lines(
+        &self,
+        request: EgressRequest,
+        _repeated: &[(String, String)],
+    ) -> Result<PreparedEgress, GateError> {
         Ok(PreparedEgress {
             request,
             secret_bound: false,
             ticket: None,
+            single_headers: Vec::new(),
+            token: None,
+            asked: Default::default(),
+            signatures: Vec::new(),
         })
     }
 

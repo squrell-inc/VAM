@@ -27,6 +27,7 @@ proves:
   - crates/vam-orchestrator/tests/trajectory_replay_test.rs
   - a-publisher-saves-a-draft-agent-and-runs-it-by-ref
   - email-username-signs-in-in-any-letter-case
+  - an-admin-manages-a-key-from-the-command-line
   - new-user-gets-a-generated-id-it-cannot-choose
   - username-differing-only-in-letter-case-is-refused
   - user-path-resolves-by-id-then-by-login-name
@@ -451,6 +452,26 @@ vam skill versions urn:vam:skill:local.vam.dev/vam/jira-integration
 `vam catalog validate <dir> [--strict] [--kind skill|agent|playbook]` checks a skill, agent or playbook directory, or a marketplace root (a directory with `marketplace.json`, including a listing's `access.default`), offline: no vamd, no token. It runs the checks vamd runs at publish (manifest, `SKILLS.md`, cards, egress shapes), prints one line per finding and exits 6 on an error (`--strict` also on a warning). For a connector listing, use `vam connector validate` ([below](#build-and-test-a-connector-vam-connector)), which adds the rules the node applies at install.
 
 `vam catalog import <git url> --path <dir> --ref <tag>` (org admin) installs a listing of a marketplace the node already trusts (`vam marketplace ls`): `--path` is the listing's directory in the repository (for example `listings/microsoft-365`) and `--ref` the tag the marketplace's index names for it. It is the same import as the Marketplace page: the node installs exactly the commit that tag names (a tag that moved is refused), checks every package, and writes released, read-only catalog rows with their origin. If an older tag of the listing is installed, the command updates it. A URL the node does not trust is refused; nothing is fetched from it.
+
+`vam marketplace` (org admin) manages the Git marketplaces the node trusts:
+
+```bash
+vam marketplace ls
+vam marketplace add https://github.com/acme-example/agents --publisher-domain agents.acme.example
+vam marketplace refresh <id>
+vam marketplace listings <id>
+
+# A private github.com repo: the access key is typed at a hidden prompt, or read from a variable
+vam marketplace add https://github.com/acme-example/agents --publisher-domain agents.acme.example --private
+vam marketplace add https://github.com/acme-example/agents --publisher-domain agents.acme.example --access-key-from-env REPO_KEY
+
+# Replace the key (or give a public github.com marketplace one), or remove it
+vam marketplace key <id>
+vam marketplace key <id> --access-key-from-env REPO_KEY
+vam marketplace key <id> --remove
+```
+
+`ls` marks a private marketplace `private`, and `private, paused` while the node doesn't allow them. The key is never an argument. The command asks the node first whether it takes a key, and sends none if it doesn't. How to make a key: [Use a private GitHub repo as a marketplace](/integrations/private-marketplaces/).
 
 The same `release`, `suggest-version`, and `versions` subcommands exist on `vam agent`, `vam playbook`, and `vam policy`. `vam agent check <urn> [--draft | --version X.Y.Z]` reports whether the agent's playbooks' required skills are attached. It exits 0 when a skill is missing. The rules are in [Authoring model](/authoring/model/).
 

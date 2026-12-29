@@ -1,5 +1,5 @@
 //! The built-in `vam-pages` skill (spec `spec/features/harness-pages/1-built-in-pages-skill.md`,
-//! HP-R1 to HP-R9).
+//! HP-R1 to HP-R9, and `spec/features/app-look/2-look-and-layout.md`, AL-R260 to AL-R263).
 //!
 //! Text only: what to make (reply, card, document, deck or app) and how to write each, with the
 //! Blocks reference appended verbatim from `spec/page/blocks/reference.md` at build time, so the
@@ -20,6 +20,12 @@ pub const SKILLS_MD: &str = concat!(
 /// `apps.md`: the app folder, handler contract and the worked to-do example.
 pub const APPS_MD: &str = include_str!("../skills/vam-pages/apps.md");
 
+/// `pieces.md`: the pieces, options and icon names that `SKILLS.md` has no room for (AL-R260).
+pub const PIECES_MD: &str = include_str!("../skills/vam-pages/pieces.md");
+
+/// `recipes.md`: whole pages to start from (AL-R263).
+pub const RECIPES_MD: &str = include_str!("../skills/vam-pages/recipes.md");
+
 /// `manifest.json`: no tools.
 pub const MANIFEST_JSON: &str = include_str!("../skills/vam-pages/manifest.json");
 
@@ -37,6 +43,8 @@ pub fn seed(skills_dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("SKILLS.md"), SKILLS_MD)?;
     std::fs::write(dir.join("apps.md"), APPS_MD)?;
+    std::fs::write(dir.join("pieces.md"), PIECES_MD)?;
+    std::fs::write(dir.join("recipes.md"), RECIPES_MD)?;
     std::fs::write(dir.join("manifest.json"), MANIFEST_JSON)?;
     Ok(())
 }
@@ -118,6 +126,39 @@ mod tests {
         }
     }
 
+    /// The guide shows a side column, and its app example uses one: with a stack as the only example,
+    /// agents wrote every app in one column.
+    #[test]
+    fn vam_pages_teaches_a_layout_that_uses_the_width() {
+        for part in [
+            "## Layout of an app",
+            "Choose a screen shape before you write.",
+            "At most three groups under one another",
+            "a form never stands above it",
+        ] {
+            assert!(SKILLS_MD.contains(part), "missing: {part}");
+        }
+        let program = fence_after(SKILLS_MD, "## Example: app");
+        assert!(program.contains("span: 2") && program.contains("cols: 3"));
+        let manifest = serde_json::json!({ "v": 1, "format": "blocks/1", "actions": {
+            "add_expense": { "input": {
+                "note": { "type": "string", "required": true },
+                "amount": { "type": "number", "required": true },
+                "category": { "type": "string", "required": true } } },
+            "approve": { "input": { "id": { "type": "integer", "required": true } } }
+        } });
+        let data = serde_json::json!({
+            "updated_at": "2026-12-27T09:00:00Z", "balance": 120.5, "pending_count": 1,
+            "categories": ["Travel"],
+            "expenses": [{ "id": 1, "date": "2026-12-21", "note": "Taxi", "amount": 45.0,
+                "status": "pending" }]
+        });
+        let opts = vam_spec::blocks::CheckOptions::new(vam_spec::blocks::Kind::App);
+        let checked = vam_spec::blocks::check(program, Some(&manifest), Some(&data), &opts)
+            .expect("the app example passes the Blocks check");
+        assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
+    }
+
     #[test]
     fn vam_pages_has_the_how_to_sections() {
         for part in [
@@ -128,7 +169,13 @@ mod tests {
             "`refresh`",
             "**Pin**",
             "## Refreshing a pinned card",
-            "publish the same path",
+            "publish the same path without\n`size`",
+            "its `size` (see Sizes)",
+            "## Sizes",
+            "| `1x1` | One number |",
+            "| `4x3` | A bigger app. It about fills a laptop screen |",
+            "Never use a size outside this list.",
+            "update without `size` keeps the old one",
             "## Making a document or a deck",
             "no `<script>`",
             "`kind: \"deck\"`",
@@ -285,6 +332,169 @@ mod tests {
             .expect("a button that uses the effect passes the Blocks check");
     }
 
+    /// A page of the guide as an app: it passes the check, and nothing is said about it.
+    #[track_caller]
+    fn passes_quietly(program: &str, manifest: &serde_json::Value, data: &serde_json::Value) {
+        let opts = vam_spec::blocks::CheckOptions::new(vam_spec::blocks::Kind::App);
+        let checked = vam_spec::blocks::check(program, Some(manifest), Some(data), &opts)
+            .unwrap_or_else(|failed| panic!("{}", failed.to_text()));
+        assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
+        assert_eq!(
+            vam_spec::blocks::layout::warnings(&checked.program),
+            [""; 0]
+        );
+        vam_spec::blocks::render(&checked, data, &Default::default(), &NoFiles)
+            .unwrap_or_else(|issues| panic!("not drawn: {issues:?}"));
+    }
+
+    /// AL-R260
+    #[test]
+    fn the_pieces_example_passes_the_check() {
+        let program = fence_after(PIECES_MD, "## Example: app with a menu");
+        let manifest = serde_json::json!({ "v": 1, "format": "blocks/1", "actions": {
+            "start_week": { "input": {} },
+            "finish": { "input": { "id": { "type": "integer", "required": true } } }
+        } });
+        assert!(PIECES_MD.contains("`start_week {}`, `finish {id: integer required}`"));
+        let data = serde_json::json!({
+            "updated_at": "2026-12-27T09:00:00Z", "open": 1, "hours": 31, "late": 1,
+            "weeks": [{ "week": "50", "hours": 28 }, { "week": "51", "hours": 31 }],
+            "tasks": [{ "id": 1, "title": "Send the plan", "who": "Asha Rao" }],
+            "projects": [{ "name": "Harbour", "done": 60 }],
+            "people": [{ "name": "Asha Rao" }]
+        });
+        passes_quietly(program, &manifest, &data);
+        for sentence in [
+            "| 2 to 4 views | `Tabs` |",
+            "| 5 to 8 views | `Nav` |",
+            "Put the main number first: a widget on the dashboard shows only the first screen.",
+            "Never start the first screen with a `Banner`",
+            "Put the main\n  button there.",
+            "put words beside it",
+        ] {
+            assert!(PIECES_MD.contains(sentence), "missing: {sentence}");
+        }
+        let head = SKILLS_MD.split_whitespace().collect::<Vec<_>>().join(" ");
+        for sentence in [
+            "first read `/mnt/drive9/skills/vam-pages/pieces.md`",
+            "Read `/mnt/drive9/skills/vam-pages/pieces.md`",
+            "Read `/mnt/drive9/skills/vam-pages/recipes.md`, choose the closest",
+            "change the layout and publish once more. If the warning stays, leave it",
+        ] {
+            assert!(head.contains(sentence), "missing: {sentence}");
+        }
+    }
+
+    /// The text between single backticks, outside the examples.
+    fn code_spans(text: &str) -> Vec<&str> {
+        let prose = text.split("```").step_by(2);
+        prose
+            .flat_map(|p| p.split('`').skip(1).step_by(2))
+            .collect()
+    }
+
+    fn words(span: &str) -> impl Iterator<Item = &str> {
+        span.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+    }
+
+    /// AL-R261: an option counts only in a span that also names its piece, because `tone` or `size`
+    /// of another piece says nothing about this one.
+    #[test]
+    fn the_guide_names_everything_in_the_catalog() {
+        let catalog = vam_spec::blocks::catalog().unwrap();
+        let mut spans = code_spans(include_str!("../../../spec/page/blocks/reference.md"));
+        spans.extend(code_spans(PIECES_MD));
+        let mut missing = Vec::new();
+        for piece in &catalog.components {
+            let own: Vec<&&str> = (spans.iter())
+                .filter(|span| words(span).any(|word| word == piece.name))
+                .collect();
+            if own.is_empty() {
+                missing.push(piece.name.clone());
+            }
+            // The parts that a piece takes by position are shown by what goes there, not by name.
+            let options = (piece.props.iter()).filter(|p| !piece.positional.contains(&p.name));
+            for option in options {
+                if !own.iter().any(|s| words(s).any(|w| w == option.name)) {
+                    missing.push(format!("{} {}", piece.name, option.name));
+                }
+            }
+        }
+        for option in &catalog.common {
+            if !spans.iter().any(|s| words(s).any(|w| w == option.name)) {
+                missing.push(option.name.clone());
+            }
+        }
+        // Words like `list` and `link` stand elsewhere too, so icons count only in their list.
+        let list = PIECES_MD.split("\n## ").find(|s| s.starts_with("Icons"));
+        let listed = code_spans(list.expect("the icon list"));
+        for icon in &catalog.icons {
+            if !listed.contains(&icon.as_str()) {
+                missing.push(format!("icon {icon}"));
+            }
+        }
+        assert_eq!(missing, [""; 0], "in neither reference.md nor pieces.md");
+        // Nor does the list offer an icon that doesn't exist.
+        for name in listed {
+            assert!(catalog.icons.iter().any(|icon| icon == name), "{name}");
+        }
+    }
+
+    /// AL-R262: a guide that breaks its own advice teaches nothing.
+    #[test]
+    fn the_guides_examples_bring_no_warning() {
+        let mut pages = 0;
+        for text in [SKILLS_MD, APPS_MD, PIECES_MD, RECIPES_MD] {
+            for fence in text.split("```").skip(1).step_by(2) {
+                let program = fence.split_once('\n').expect("a fence line").1;
+                if !program.starts_with("root = ") {
+                    continue;
+                }
+                let program = vam_spec::blocks::parse(program).expect("an example is readable");
+                assert_eq!(vam_spec::blocks::layout::warnings(&program), [""; 0]);
+                pages += 1;
+            }
+        }
+        // Card, chart, app; to-do; menu; four recipes.
+        assert_eq!(pages, 9);
+    }
+
+    /// AL-R263
+    #[test]
+    fn every_recipe_passes_the_check() {
+        let names: Vec<&str> = (RECIPES_MD.lines())
+            .filter_map(|line| line.strip_prefix("## "))
+            .collect();
+        assert_eq!(names, ["numbers", "records", "form", "work list"]);
+        let example: serde_json::Value =
+            serde_json::from_str(fence_after(APPS_MD, "`apps/todo/page.json`")).unwrap();
+        for name in names {
+            assert!(RECIPES_MD.contains(&format!("| {name} |")), "{name}");
+            let recipe = RECIPES_MD
+                .split("\n## ")
+                .find(|s| s.starts_with(name))
+                .unwrap();
+            let parts: Vec<&str> = (recipe.split("```").skip(1).step_by(2))
+                .map(|fence| fence.split_once('\n').unwrap().1)
+                .collect();
+            let [program, actions, data] = parts[..] else {
+                panic!("{name} has {} parts", parts.len());
+            };
+            // In the page.json of apps.md, as an agent would write it.
+            let mut manifest = example.clone();
+            manifest.as_object_mut().unwrap().remove("schema");
+            manifest["actions"] = serde_json::from_str(actions).unwrap();
+            let data: serde_json::Value = serde_json::from_str(data).unwrap();
+            passes_quietly(program, &manifest, &data);
+            let app = crate::app_manifest::validate(&manifest).expect(name);
+            let opts = vam_spec::blocks::CheckOptions::new(vam_spec::blocks::Kind::App);
+            let checked =
+                vam_spec::blocks::check(program, Some(&manifest), Some(&data), &opts).unwrap();
+            crate::app_manifest::check_publish_rules(&app, &checked.asking_actions).expect(name);
+            assert!(crate::app_manifest::risky_name_warnings(&app).is_empty());
+        }
+    }
+
     #[test]
     fn vam_pages_print_example_passes_the_print_css_check() {
         struct One(&'static str);
@@ -315,11 +525,13 @@ mod tests {
             "SKILLS.md is {} bytes",
             SKILLS_MD.len()
         );
-        assert!(
-            APPS_MD.len() <= 8 * 1024,
-            "apps.md is {} bytes",
-            APPS_MD.len()
-        );
+        for (name, text) in [
+            ("apps.md", APPS_MD),
+            ("pieces.md", PIECES_MD),
+            ("recipes.md", RECIPES_MD),
+        ] {
+            assert!(text.len() <= 8 * 1024, "{name} is {} bytes", text.len());
+        }
     }
 
     #[test]
@@ -336,6 +548,9 @@ mod tests {
         );
         assert!(!old.join("extra.md").exists());
         assert!(old.join("apps.md").is_file() && old.join("manifest.json").is_file());
+        for (name, text) in [("pieces.md", PIECES_MD), ("recipes.md", RECIPES_MD)] {
+            assert_eq!(std::fs::read_to_string(old.join(name)).unwrap(), text);
+        }
     }
 
     #[test]

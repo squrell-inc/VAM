@@ -30,6 +30,9 @@ pub enum MemoryError {
     /// A bad embedding flag (MEB-R3); the text names the flag.
     #[error("{0}")]
     Embedding(String),
+    /// Words of a fact that is gone are still on the disk (ME-R108).
+    #[error("an earlier removal is not finished")]
+    Unfinished,
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -102,6 +105,16 @@ impl ToolError {
         Self::new(
             vam_spec::v1::VamErrorCode::Unavailable,
             "memory_unavailable: the memory store failed".to_string(),
+        )
+    }
+}
+
+impl ToolError {
+    /// The tenant's file is being cleaned (ME-R112).
+    pub fn at_work() -> Self {
+        Self::new(
+            vam_spec::v1::VamErrorCode::Unavailable,
+            "memory_unavailable: the memory is being prepared, try again in a moment".to_string(),
         )
     }
 }

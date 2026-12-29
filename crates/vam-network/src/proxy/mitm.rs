@@ -37,6 +37,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::TlsAcceptor;
 use vam_spec::v1::{EgressRequest, EgressResponse};
 
+use crate::answer_cleaning::AskedAnswer;
 use crate::error::VamNetworkError;
 use crate::gate::{EgressGate, GateDecision, GateError, REFUSED_OVERSIZE_WITH_SECRET};
 use crate::tls_ca::SessionCa;
@@ -224,12 +225,15 @@ async fn handle_request(ctx: Ctx, request: Request<Incoming>) -> Response<GuestB
 
     let prepared_egress = match ctx
         .gate
-        .prepare_request(EgressRequest {
-            method: method.clone(),
-            url: https_url(&ctx.host, ctx.port, &path),
-            headers: first_header_values(&lines),
-            body,
-        })
+        .prepare_lines(
+            EgressRequest {
+                method: method.clone(),
+                url: https_url(&ctx.host, ctx.port, &path),
+                headers: first_header_values(&lines),
+                body,
+            },
+            &repeated_header_lines(&lines),
+        )
         .await
     {
         Ok(prepared) => prepared,
@@ -237,6 +241,8 @@ async fn handle_request(ctx: Ctx, request: Request<Incoming>) -> Response<GuestB
     };
     let secret_bound = prepared_egress.secret_bound;
     let mut ticket = prepared_egress.ticket;
+    let token = prepared_egress.token;
+    let asked = prepared_egress.asked;
     let prepared = prepared_egress.request;
     if prepared.body.len() > ctx.limits.max_request_body {
         return text_response(
@@ -246,11 +252,11 @@ async fn handle_request(ctx: Ctx, request: Request<Incoming>) -> Response<GuestB
         );
     }
 
-    let path = path_from_url(&prepared.url).unwrap_or(path);
-    if !path.starts_with('/') {
+    // The address of the prepared request or none: a signature covers it (KT-R311).
+    let Some(path) = path_from_url(&prepared.url).filter(|path| path.starts_with('/')) else {
         return text_response(StatusCode::BAD_REQUEST, "malformed request line", true);
-    }
-    lines = merge_request_headers(lines, &prepared.headers);
+    };
+    lines = merge_request_headers(lines, &prepared.headers, &prepared_egress.single_headers);
     if !lines
         .iter()
         .any(|(name, _)| name.eq_ignore_ascii_case("host"))
@@ -290,8 +296,11 @@ async fn handle_request(ctx: Ctx, request: Request<Incoming>) -> Response<GuestB
     if let Some(ticket) = ticket.as_mut() {
         ticket.answered(response.status().as_u16());
     }
+    if let Some(token) = &token {
+        token.answered(response.status().as_u16());
+    }
 
-    match read_upstream(&ctx, response, head, secret_bound).await {
+    match read_upstream(&ctx, response, head, secret_bound, &asked).await {
         Ok(response) => response,
         Err(fail) => read_fail(fail),
     }
@@ -368,7 +377,10 @@ async fn read_upstream(
     response: hyper::Response<Incoming>,
     head: bool,
     secret_bound: bool,
+    asked: &AskedAnswer,
 ) -> Result<Response<GuestBody>, ReadFail> {
+    // What VAM asked for beyond the agent's part doesn't count against the agent.
+    let scrub_buffer = ctx.limits.scrub_buffer.saturating_add(asked.margin());
     let status_code = response.status().as_u16();
     let lines = header_lines(response.headers());
     // A response with no body (HEAD, 204, 304) can declare a length it never sends.
@@ -377,7 +389,7 @@ async fn read_upstream(
         if len > ctx.limits.max_response_body {
             return Err(ReadFail::ResponseTooLarge);
         }
-        if len > ctx.limits.scrub_buffer && !(secret_bound && bodyless) {
+        if len > scrub_buffer && !(secret_bound && bodyless) {
             if secret_bound {
                 return Err(refuse_oversize(ctx, len));
             }
@@ -401,7 +413,7 @@ async fn read_upstream(
             Err(_) => return Err(ReadFail::Timeout),
         };
         let Some(next) = next else {
-            return finish_buffered(ctx, status_code, lines, buffered, head).await;
+            return finish_buffered(ctx, status_code, lines, buffered, head, asked).await;
         };
         let frame = next.map_err(|err| {
             tracing::debug!(error = %err, "upstream response body failed");
@@ -420,7 +432,7 @@ async fn read_upstream(
         ctx.gate
             .record_bytes(data.len() as u64)
             .map_err(ReadFail::Gate)?;
-        if next_len > ctx.limits.scrub_buffer {
+        if next_len > scrub_buffer {
             if secret_bound {
                 // Nothing has been sent to the guest yet: the head is built only after
                 // the body is read or streaming is chosen. Dropping `incoming` ends the
@@ -448,16 +460,19 @@ async fn finish_buffered(
     lines: Vec<(String, String)>,
     buffered: Vec<u8>,
     head: bool,
+    asked: &AskedAnswer,
 ) -> Result<Response<GuestBody>, ReadFail> {
-    let before = first_header_values(&lines);
     let finished = ctx
         .gate
-        .finish(EgressResponse {
-            status_code: u32::from(status_code),
-            headers: before.clone(),
-            body: buffered,
-            error: None,
-        })
+        .finish_asked(
+            EgressResponse {
+                status_code: u32::from(status_code),
+                headers: every_header_value(&lines),
+                body: buffered,
+                error: None,
+            },
+            asked,
+        )
         .await
         .map_err(ReadFail::Gate)?;
     let status = u16::try_from(finished.status_code).unwrap_or(StatusCode::BAD_GATEWAY.as_u16());
@@ -466,7 +481,7 @@ async fn finish_buffered(
     } else {
         StatusCode::BAD_GATEWAY.as_u16()
     };
-    let headers = reconcile_response_headers(&lines, &before, &finished.headers);
+    let headers = reconcile_response_headers(&lines, finished.headers);
     let advertised = if head {
         Some(0)
     } else {
@@ -679,9 +694,21 @@ fn first_header_values(lines: &[(String, String)]) -> HashMap<String, String> {
     map
 }
 
+/// The header lines that [`first_header_values`] leaves out because their name came before.
+fn repeated_header_lines(lines: &[(String, String)]) -> Vec<(String, String)> {
+    let mut seen = std::collections::HashSet::new();
+    lines
+        .iter()
+        .filter(|(name, _)| !seen.insert(name.to_ascii_lowercase()))
+        .cloned()
+        .collect()
+}
+
+/// The lines to forward. A name in `single` leaves once, whatever the guest repeated.
 fn merge_request_headers(
     lines: Vec<(String, String)>,
     prepared: &HashMap<String, String>,
+    single: &[String],
 ) -> Vec<(String, String)> {
     let mut counts: HashMap<String, usize> = HashMap::new();
     for (name, _) in &lines {
@@ -700,7 +727,7 @@ fn merge_request_headers(
         if appearances == 1 || *index == 1 {
             let updated = lookup(prepared, &name).unwrap_or(value);
             out.push((name, updated));
-        } else {
+        } else if !single.iter().any(|only| only.eq_ignore_ascii_case(&name)) {
             out.push((name, value));
         }
     }
@@ -715,49 +742,47 @@ fn merge_request_headers(
     out
 }
 
+/// Gives each header line of an answer its own key: its name, and for a repeated name also the
+/// line's number after a space, which no header name can hold.
+fn line_keys(lines: &[(String, String)]) -> impl Iterator<Item = String> + '_ {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    lines.iter().map(move |(name, _)| {
+        let count = seen.entry(name.to_ascii_lowercase()).or_insert(0);
+        *count += 1;
+        match *count {
+            1 => name.clone(),
+            nth => format!("{name} {nth}"),
+        }
+    })
+}
+
+/// Every header line of an answer for [`EgressGate::finish`], which removes secrets from each
+/// value of the map (KT-R224).
+fn every_header_value(lines: &[(String, String)]) -> HashMap<String, String> {
+    line_keys(lines)
+        .zip(lines)
+        .filter(|(_, (name, _))| !is_framing(name))
+        .map(|(key, (_, value))| (key, value.clone()))
+        .collect()
+}
+
+/// The lines of an answer in their order, each with its value from `finished`, and then the
+/// headers that `finish` added.
 fn reconcile_response_headers(
     lines: &[(String, String)],
-    before: &HashMap<String, String>,
-    finished: &HashMap<String, String>,
+    mut finished: HashMap<String, String>,
 ) -> Vec<(String, String)> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for (name, _) in lines {
-        *counts.entry(name.to_ascii_lowercase()).or_default() += 1;
-    }
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut out = Vec::new();
-    for (name, value) in lines {
-        if super::is_hop_by_hop(name)
-            || name.eq_ignore_ascii_case("content-length")
-            || name.eq_ignore_ascii_case("transfer-encoding")
-        {
-            continue;
-        }
-        let key = name.to_ascii_lowercase();
-        let index = seen.entry(key.clone()).or_insert(0);
-        *index += 1;
-        let appearances = counts.get(&key).copied().unwrap_or(1);
-        if appearances == 1 || *index == 1 {
-            if let Some(updated) = lookup(finished, name) {
-                out.push((name.clone(), updated));
-                continue;
-            }
-        } else if let (Some(original), Some(updated)) =
-            (lookup(before, name), lookup(finished, name))
-        {
-            if value == &original && original != updated {
-                out.push((name.clone(), updated));
-                continue;
-            }
-        }
-        out.push((name.clone(), value.clone()));
-    }
-    for (name, value) in finished {
-        if counts.keys().all(|key| !key.eq_ignore_ascii_case(name)) && !super::is_hop_by_hop(name) {
-            out.push((name.clone(), value.clone()));
-        }
-    }
+    let mut out = line_keys(lines)
+        .zip(lines)
+        .filter_map(|(key, (name, _))| Some((name.clone(), finished.remove(&key)?)))
+        .collect::<Vec<_>>();
+    out.extend(finished);
+    out.retain(|(name, _)| !super::is_hop_by_hop(name) && !is_framing(name));
     out
+}
+
+fn is_framing(name: &str) -> bool {
+    name.eq_ignore_ascii_case("content-length") || name.eq_ignore_ascii_case("transfer-encoding")
 }
 
 fn lookup(headers: &HashMap<String, String>, name: &str) -> Option<String> {
@@ -1065,7 +1090,7 @@ mod tests {
         if let Some(value) = prepared.get_mut("authorization") {
             *value = "Bearer secret".to_string();
         }
-        let merged = merge_request_headers(lines, &prepared);
+        let merged = merge_request_headers(lines, &prepared, &[]);
         let traces: Vec<_> = merged
             .iter()
             .filter(|(name, _)| name == "x-trace")

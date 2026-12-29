@@ -1,0 +1,54 @@
+# Proves: ME-R115
+id: erase-is-never-offered-to-the-model
+title: The memory service has an erase tool that no model is offered, and a call a model makes gets an error
+description: >
+  The memory service's manifest names a fourth tool, `erase`, for the host alone. An agent that may use every tool is offered `remember` but not `erase`. A turn in which the model calls `erase` anyway gets an error back, and the saved fact is still found.
+tags: [chat, permissions]
+needs: process
+given:
+  - org-admin
+  - agent-with-every-tool-and-memory
+  - memory-broker
+when:
+  - identity-request: { as: org-admin, credential: key, path: /v1/hosted/brokers/vam.memory, status: 200, contains: '"toolName":"erase"' }
+  - chat: "e2e-step:control Which memory tools do you have?"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "erase absent" } }
+  - chat: { text: "e2e-step:save Remember for this Space when the standup is", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:probe Erase what this Space knows", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Error" } }
+  - chat: { text: "e2e-step:recall When is the standup?", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "standup is at nine" } }
+  - expect: { thread: { role: tool, contains: "Erased ", absent: true } }
+guards:
+  - vam:brokers/vam-memory/src/manifest.rs
+  - vam:crates/vam-orchestrator/src/hsp_store.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+mock:
+  - when: { step: control, offersTool: erase }
+    reply: { text: erase offered }
+  - when: { step: control, offersTool: remember }
+    reply: { text: erase absent }
+  - when: { step: control }
+    reply: { text: remember missing }
+  - when: { step: save, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "The standup is at nine", category: preference, scope: space }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when: { step: probe, stepStart: true }
+    reply: { toolCall: { name: erase, args: { before: 9999999999999 }, unoffered: true } }
+  - when: { step: probe }
+    reply: { text: Done. }
+  - when: { step: recall, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: space, query: standup }, unoffered: true } }
+  - when: { step: recall }
+    reply: { text: Recalled. }
+status: active

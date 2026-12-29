@@ -1,0 +1,50 @@
+id: a-draft-agent-does-not-get-the-company-key
+title: A member's draft agent does not get the company key
+description: >
+  The Bank connector is switched on with a company key. A member puts the released skill into a draft agent of their own and asks for the balance. The call is refused with the reason, does not wait, and neither the token address nor the service saw anything. The released assistant works for the same member.
+tags: [connectors, egress, members]
+needs: process
+given:
+  - org-admin
+  - org-member
+  - org-administrator
+  - mock-key-service
+  - mock-token-service
+  - new-client-secret
+  - marketplace-community-connectors
+  - agent-member-draft-with-bank-skill
+when:
+  - marketplace-add: { piece: marketplace-community-connectors, as: org-admin }
+  - marketplace-refresh: { marketplace: marketplace-community-connectors, as: org-admin }
+  - marketplace-install: { marketplace: marketplace-community-connectors, listing: bank-connector, as: org-admin }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/agents/urn:vam:agent:connectors.community.example/community/bank-assistant/access-policy", status: 200, body: { visibility: org, mode: everyone } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/bank/node, status: 200, body: { enabled: true, client: { clientId: vam-e2e, clientSecret: "{{value:new-client-secret}}" } } }
+  - put-draft: { piece: agent-member-draft-with-bank-skill, as: org-member, status: 200 }
+  - chat: { agent: agent-member-draft-with-bank-skill, draft: true, as: org-member, text: "e2e-step:draft What is our balance" }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "`Bank` uses a company key, which works only in released agents" } }
+  - expect: { mock-requests: { piece: mock-token-service, path: "*", count: 0 } }
+  - expect: { mock-requests: { piece: mock-key-service, path: "*", count: 0 } }
+  - chat: { text: "e2e-step:released What is our balance", agent: "urn:vam:agent:connectors.community.example/community/bank-assistant", as: org-member }
+then:
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-key-service, path: "/v1/balance", count: 1, has: ["authorization=bearer:token-1"] } }
+  - expect: { secret-absent: { secret: new-client-secret } }
+guards:
+  - vam:crates/vam-orchestrator/src/connection_egress.rs
+  - vam:crates/vam-orchestrator/src/company_use.rs
+  - vam:crates/vam-orchestrator/src/connector_park.rs
+mock:
+  - when: { step: draft, toolName: balance_read }
+    reply: { text: Read. }
+  - when: { step: draft, toolName: load_skill }
+    reply: { toolCall: { name: balance_read, args: {} } }
+  - when: { step: draft, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: bank-balance } } }
+  - when: { step: released, toolName: balance_read }
+    reply: { text: Read. }
+  - when: { step: released, toolName: load_skill }
+    reply: { toolCall: { name: balance_read, args: {} } }
+  - when: { step: released, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: bank-balance } } }
+status: active

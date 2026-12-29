@@ -86,6 +86,13 @@ pub fn check(root: &Path) -> Vec<CheckError> {
                 "`egress` belongs only to a `secret` piece".to_string(),
             ));
         }
+        if w.auth.is_some() && w.kind != PieceKind::Secret {
+            errors.push(CheckError::new(
+                &p,
+                "piece-body",
+                "`auth` belongs only to a `secret` piece".to_string(),
+            ));
+        }
         if let Some(e) = &w.egress {
             if e.binding_id.trim().is_empty() || e.allowed_destinations.is_empty() {
                 errors.push(CheckError::new(
@@ -145,6 +152,13 @@ pub fn check(root: &Path) -> Vec<CheckError> {
                         "a git-marketplace piece needs `fixture` and an https `url`",
                     ));
                 }
+                if w.needs_key && w.preconfigured {
+                    errors.push(CheckError::new(
+                        &p,
+                        "piece-body",
+                        "the preconfigured marketplace can't have a key: `needsKey` is for added ones",
+                    ));
+                }
             }
             PieceKind::MockProvider => {
                 if !matches!(
@@ -157,12 +171,15 @@ pub fn check(root: &Path) -> Vec<CheckError> {
                             | "ticketdesk"
                             | "declared"
                             | "object-storage"
+                            | "key-service"
+                            | "aws-service"
+                            | "token-service"
                     )
                 ) {
                     errors.push(CheckError::new(
                         &p,
                         "piece-body",
-                        "a mock-provider piece needs `provider: microsoft-login`, `microsoft-graph`, `linear-server`, `filebox`, `ticketdesk`, `declared` or `object-storage`",
+                        "a mock-provider piece needs `provider: microsoft-login`, `microsoft-graph`, `linear-server`, `filebox`, `ticketdesk`, `declared`, `object-storage`, `key-service`, `aws-service` or `token-service`",
                     ));
                 }
                 if w.provider.as_deref() == Some("declared") {
@@ -411,10 +428,9 @@ fn check_scenario(
         {
             mkt_aliases.insert(alias.to_string());
         }
-        if cat
-            .piece(piece)
-            .is_some_and(|w| matches!(w.kind, PieceKind::Secret | PieceKind::McpConnection))
-        {
+        if cat.piece(piece).is_some_and(|w| {
+            w.needs_key || matches!(w.kind, PieceKind::Secret | PieceKind::McpConnection)
+        }) {
             secret_aliases.insert(alias.to_string());
         }
         if cat.piece(piece).is_some_and(|w| w.kind == PieceKind::Org) {
@@ -428,6 +444,12 @@ fn check_scenario(
             .is_some_and(|w| w.kind == PieceKind::MockProvider)
         {
             mock_aliases.insert(alias.to_string());
+            // Its signatures or tokens.
+            if cat.piece(piece).is_some_and(|w| {
+                matches!(w.provider.as_deref(), Some("aws-service" | "token-service"))
+            }) {
+                secret_aliases.insert(alias.to_string());
+            }
             if cat
                 .piece(piece)
                 .is_some_and(|w| w.provider.as_deref() == Some("filebox"))
@@ -944,8 +966,10 @@ fn check_scenario(
                     ));
                 }
             }
-            Step::StopSession(r) | Step::RestartVamd(r) => {
-                refer(errors, p, &pos, &aliases, r.agent.as_deref())
+            Step::StopSession(r) => refer(errors, p, &pos, &aliases, r.agent.as_deref()),
+            Step::RestartVamd(r) => {
+                refer(errors, p, &pos, &aliases, r.agent.as_deref());
+                check_node_env(errors, p, &r.node_env);
             }
             Step::Approve(d) | Step::Deny(d) => {
                 let o = d.opts();
@@ -1038,6 +1062,23 @@ fn check_scenario(
                         p,
                         "node-files-lack",
                         format!("{pos}: `text` has at least 8 bytes, or other data may hold it"),
+                    ));
+                }
+            }
+            Step::BrokerFilesLack(n) => {
+                if n.text.len() < 8 {
+                    errors.push(CheckError::new(
+                        p,
+                        "broker-files-lack",
+                        format!("{pos}: `text` has at least 8 bytes, or other data may hold it"),
+                    ));
+                }
+                let within = n.within.as_deref().map(crate::engine::parse_duration);
+                if within == Some(None) {
+                    errors.push(CheckError::new(
+                        p,
+                        "broker-files-lack",
+                        format!("{pos}: `within` is a time such as `120s`"),
                     ));
                 }
             }
@@ -1261,6 +1302,13 @@ fn check_scenario(
                 refer_org(errors, p, &pos, &org_aliases, x.as_.as_deref());
                 check_connector_id(errors, p, &pos, &x.id);
                 refer_mock(errors, p, &pos, &mock_aliases, x.piece.as_deref());
+                if x.stored_scopes.is_some() && (x.id != "microsoft-365" || x.refused) {
+                    errors.push(CheckError::new(
+                        p,
+                        "connector-connect",
+                        format!("{pos}: `storedScopes` is for an accepted `microsoft-365` sign-in"),
+                    ));
+                }
                 if let Some(k) = &x.api_key {
                     if !key_aliases.contains(&k.piece) {
                         errors.push(CheckError::new(
@@ -1301,11 +1349,11 @@ fn check_scenario(
                     ));
                 }
                 if let Some(a) = x.absent.as_deref() {
-                    if !holder_aliases.contains(a) {
+                    if !holder_aliases.contains(a) && !secret_aliases.contains(a) {
                         errors.push(CheckError::new(
                             p,
                             "refs",
-                            format!("{pos}: `api-call.absent` names `{a}`, which is not a filebox, ticketdesk, declared or linear-server mock-provider piece in `given`"),
+                            format!("{pos}: `api-call.absent` names `{a}`, which is not a secret piece, or a filebox, ticketdesk, declared or linear-server mock-provider piece in `given`"),
                         ));
                     }
                 }
@@ -1346,6 +1394,20 @@ fn check_scenario(
             }
             Step::MarketplaceAdd(x) => {
                 refer_mkt(errors, p, &pos, &mkt_aliases, Some(&x.piece));
+                refer_org(errors, p, &pos, &org_aliases, x.as_.as_deref());
+            }
+            Step::GitKey(x) => {
+                refer_mkt(errors, p, &pos, &mkt_aliases, Some(&x.piece));
+                if !secret_aliases.contains(&x.piece) {
+                    errors.push(CheckError::new(
+                        p,
+                        "marketplace",
+                        format!("{pos}: `{}` has no `needsKey`", x.piece),
+                    ));
+                }
+            }
+            Step::MarketplacePut(x) => {
+                refer_mkt(errors, p, &pos, &mkt_aliases, Some(&x.marketplace));
                 refer_org(errors, p, &pos, &org_aliases, x.as_.as_deref());
             }
             Step::MarketplaceRefresh(x)
@@ -1919,19 +1981,7 @@ fn check_scenario(
         }
     }
 
-    // nodeEnv: only the node's own settings, never a secret or a runner variable.
-    for k in s.node_env.keys() {
-        let ok = (k.starts_with("VAMD_") || k.starts_with("VAM_"))
-            && k.chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
-        if !ok {
-            errors.push(CheckError::new(
-                p,
-                "nodeEnv",
-                format!("`{k}` is not a node setting: names start with VAMD_ or VAM_"),
-            ));
-        }
-    }
+    check_node_env(errors, p, &s.node_env);
     if s.needs == Needs::Ui && !s.node_env.is_empty() {
         errors.push(CheckError::new(
             p,
@@ -2153,6 +2203,26 @@ fn check_connector_id(errors: &mut Vec<CheckError>, p: &str, pos: &str, id: &str
             "connector",
             format!("{pos}: connector id `{id}` must be kebab-case"),
         ));
+    }
+}
+
+/// `nodeEnv`: only the node's own settings, never a secret or a runner variable.
+fn check_node_env(
+    errors: &mut Vec<CheckError>,
+    p: &str,
+    env: &std::collections::BTreeMap<String, String>,
+) {
+    for k in env.keys() {
+        let ok = (k.starts_with("VAMD_") || k.starts_with("VAM_"))
+            && k.chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+        if !ok {
+            errors.push(CheckError::new(
+                p,
+                "nodeEnv",
+                format!("`{k}` is not a node setting: names start with VAMD_ or VAM_"),
+            ));
+        }
     }
 }
 

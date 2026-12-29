@@ -725,6 +725,68 @@ mod caps {
         assert_eq!(e[0].kind, IssueKind::TooLarge);
     }
 
+    /// AL-R111: a document or a deck, and a caller that asks for more, stay at 5,000.
+    #[test]
+    fn a_document_keeps_the_limit_of_5000() {
+        let page = |n: usize| {
+            let body = "<br>".repeat(n);
+            format!("<!doctype html><html lang=\"en\"><head><title>x</title></head><body>{body}</body></html>")
+        };
+        let refused = |n: usize, opts: &CleanOptions| {
+            let files = Files::default().with("p/index.html", page(n).as_bytes());
+            let out = clean("p/index.html", &files, opts);
+            out.is_err_and(|i| i[0].kind == IssueKind::TooManyElements)
+        };
+        let asks = CleanOptions {
+            limits: Limits {
+                elements: crate::MAX_DRAWN_ELEMENTS,
+                ..Limits::default()
+            },
+            ..CleanOptions::default()
+        };
+        for opts in [CleanOptions::default(), asks.clone()] {
+            assert!(!refused(4_900, &opts));
+            assert!(refused(5_001, &opts));
+        }
+        let drawn = CleanOptions {
+            drawn: true,
+            ..asks
+        };
+        assert!(!refused(14_900, &drawn));
+        assert!(refused(15_001, &drawn));
+        // To learn the files of all rows, never for a document.
+        let whole = |drawn| CleanOptions {
+            limits: Limits {
+                elements: usize::MAX,
+                ..Limits::default()
+            },
+            drawn,
+            whole: true,
+            ..CleanOptions::default()
+        };
+        assert!(!refused(15_001, &whole(true)));
+        assert!(refused(5_001, &whole(false)));
+    }
+
+    /// AL-R204: the style of a page that VAM draws is printed tight, the one of a document is not.
+    #[test]
+    fn a_drawn_page_has_its_css_without_spaces() {
+        let html = "<style>.a > p, .b {\n  color: red;\n  margin: calc(1px + 2em)\n}\n@media print { p { top: 0 } }</style><style>.c { left: 0 }</style><p>x</p>";
+        let files = Files::default().with("p/index.html", html.as_bytes());
+        let css = |drawn| {
+            let opts = CleanOptions {
+                drawn,
+                ..CleanOptions::default()
+            };
+            clean("p/index.html", &files, &opts).unwrap().css
+        };
+        assert_eq!(
+            css(true),
+            ".a>p,.b{color:red;margin:calc(1px + 2em)}@media print{p{top:0}}.c{left:0}"
+        );
+        assert!(css(false).contains(".b {\n  color: red;"));
+    }
+
     #[test]
     fn too_many_elements() {
         let html = "<i></i>".repeat(5001);
@@ -1400,6 +1462,50 @@ mod reserved {
     fn other_data_vam_attributes_are_reserved_attribute() {
         refused("<p data-vam-run=\"x\">x</p>", IssueKind::ReservedAttribute);
         refused("<p data-vam-=\"x\">x</p>", IssueKind::ReservedAttribute);
+    }
+
+    /// TD-R52: only a page drawn from Blocks has the button that opens a chat.
+    #[test]
+    fn the_ask_button_is_refused_outside_blocks() {
+        for attr in ["data-vam-ask", "data-vam-ask-name", "DATA-VAM-ASK"] {
+            let html = doc(&format!("<p>a</p>\n<button {attr}=\"start 3\">x</button>"));
+            let issues = errors(&page(&html));
+            let issue = &issues[0];
+            assert_eq!(issue.kind, IssueKind::ReservedAttribute, "{attr}");
+            let line = html[..html.find("<button").unwrap()].matches('\n').count() + 1;
+            assert_eq!(issue.line as usize, line, "{attr}");
+            assert!(issue.fix.contains("Ask(label, text)"), "{}", issue.fix);
+        }
+    }
+
+    /// AL-R301: the marks of pop-ups and filters.
+    #[test]
+    fn only_a_drawn_page_may_open_boxes() {
+        for attr in [
+            "data-vam-open=\"x\"",
+            "data-vam-close",
+            "data-vam-pick=\"x\"",
+            "data-vam-is=\"x\"",
+            "data-vam-none",
+            "DATA-VAM-OPEN=\"x\"",
+        ] {
+            let html = doc(&format!("<p>a</p><button {attr}>x</button>"));
+            let files = page(&html);
+            let issues = errors(&files);
+            assert_eq!(issues[0].kind, IssueKind::ReservedAttribute, "{attr}");
+            assert!(issues[0].fix.contains("Dialog"), "{}", issues[0].fix);
+            let drawn = CleanOptions {
+                drawn: true,
+                ..CleanOptions::default()
+            };
+            let page = clean("index.html", &files, &drawn).unwrap();
+            let kept = attr.to_lowercase();
+            assert!(page.body.contains(&kept), "{}", page.body);
+        }
+    }
+
+    #[test]
+    fn names_near_the_reserved_ones_are_free() {
         refused("<p DATA-VAM-EVAL=\"x\">x</p>", IssueKind::ReservedAttribute);
         ok("<p data-vamish=\"x\" data-x.y=\"1\">x</p>");
     }

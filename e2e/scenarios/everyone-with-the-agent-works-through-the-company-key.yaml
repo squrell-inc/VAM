@@ -1,0 +1,69 @@
+id: everyone-with-the-agent-works-through-the-company-key
+title: Everyone who may use the agent works through the company key
+description: >
+  An admin enters the company key of the Bank connector. Two members who never connected anything ask the released assistant for the balance. The token address saw one request and the service the same token twice, and the run of each member says that the key was used. The service repeats what it got, and no form of the secret or the token is in the chat. A path outside the shape of the tool is refused. There is nothing to connect. After the admin switches the connector off, the next call is refused and does not wait.
+tags: [connectors, egress, members]
+needs: process
+given:
+  - org-admin
+  - org-member
+  - org-administrator
+  - org-publisher
+  - mock-key-service
+  - mock-token-service
+  - new-client-secret
+  - marketplace-community-connectors
+when:
+  - marketplace-add: { piece: marketplace-community-connectors, as: org-admin }
+  - marketplace-refresh: { marketplace: marketplace-community-connectors, as: org-admin }
+  - marketplace-install: { marketplace: marketplace-community-connectors, listing: bank-connector, as: org-admin }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/agents/urn:vam:agent:connectors.community.example/community/bank-assistant/access-policy", status: 200, body: { visibility: org, mode: everyone } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/bank/node, status: 200, body: { enabled: true, client: { clientId: vam-e2e, clientSecret: "{{value:new-client-secret}}" } } }
+  - chat: { text: "e2e-step:read What is our balance", agent: "urn:vam:agent:connectors.community.example/community/bank-assistant", as: org-member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "youSent" } }
+  - expect: { event: vam.v1.secret.accessed, fields: { data.secretName: connector/bank/company-key, data.adapterId: connection } }
+  - expect: { secret-absent: { secret: new-client-secret } }
+  - expect: { secret-absent: { secret: mock-token-service } }
+  - chat: { text: "e2e-step:read What is our balance now", agent: "urn:vam:agent:connectors.community.example/community/bank-assistant", as: org-publisher }
+  - expect: { run: succeeded }
+  - expect: { event: vam.v1.secret.accessed, fields: { data.secretName: connector/bank/company-key, data.adapterId: connection } }
+  - expect: { secret-absent: { secret: new-client-secret } }
+  - expect: { secret-absent: { secret: mock-token-service } }
+  - expect: { mock-requests: { piece: mock-token-service, path: "/login.keybank.example/oauth/token", count: 1, has: [client=vam-e2e, secret=new-client-secret, scope=read] } }
+  - expect: { mock-requests: { piece: mock-key-service, path: "/v1/balance", count: 2, has: ["authorization=bearer:token-1"], lacks: ["authorization=stand-in", no-key] } }
+  - chat: { text: "e2e-step:outside Read the admin export", agent: "urn:vam:agent:connectors.community.example/community/bank-assistant", as: org-member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "declared shape" } }
+  - expect: { mock-requests: { piece: mock-key-service, path: "/v1/admin/export", count: 0 } }
+  - identity-request: { as: org-member, credential: key, method: put, path: /v1/connectors/bank/connection, status: 400, body: { apiKey: mine }, contains: "There is nothing to connect" }
+  - expect: { connectors: { id: bank, as: org-member, fields: { state: connected } } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/bank/node, status: 200, body: { enabled: false } }
+  - chat: { text: "e2e-step:read What is our balance today", agent: "urn:vam:agent:connectors.community.example/community/bank-assistant", as: org-member }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "is not enabled for this organization" } }
+  - expect: { mock-requests: { piece: mock-key-service, path: "*", count: 2 } }
+  - expect: { mock-requests: { piece: mock-token-service, path: "*", count: 1 } }
+guards:
+  - vam:crates/vam-orchestrator/src/connection_egress.rs
+  - vam:crates/vam-orchestrator/src/company_use.rs
+  - vam:crates/vam-orchestrator/src/connector_park.rs
+  - vam:crates/vam-orchestrator/src/api/connectors.rs
+  - vam:crates/vam-orchestrator/src/connectors.rs
+  - vam:crates/vam-orchestrator/src/secrets/tokens.rs
+  - vam:crates/vam-network/src/broker.rs
+mock:
+  - when: { step: read, toolName: balance_read }
+    reply: { text: Read. }
+  - when: { step: read, toolName: load_skill }
+    reply: { toolCall: { name: balance_read, args: {} } }
+  - when: { step: read, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: bank-balance } } }
+  - when: { step: outside, toolName: balance_read }
+    reply: { text: The tool was refused. }
+  - when: { step: outside, toolName: load_skill }
+    reply: { toolCall: { name: balance_read, args: { path: /v1/admin/export } } }
+  - when: { step: outside, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: bank-balance } } }
+status: active

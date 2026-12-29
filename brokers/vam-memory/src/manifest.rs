@@ -35,15 +35,15 @@ pub fn manifest_json(embedding: Option<&EmbeddingConfig>) -> String {
     serde_json::to_string_pretty(&m).unwrap_or_default()
 }
 
-/// The manifest body with no embedding config. `recall` and `ingest` are host-only: vamd hides them
-/// from the model (MB-R17, MEI-R1). `recall` and `ingest` are host-only: vamd hides them from the model (MB-R17, MEI-R1).
+/// The manifest body with no embedding config. `recall`, `ingest` and `erase` are host-only: vamd
+/// hides them from the model (MB-R17, MEI-R1, ME-R115).
 pub const MANIFEST_JSON: &str = r#"{
   "brokerId": "vam.memory",
   "trustTier": "TRUST_TIER_FIRST_PARTY",
   "secretBindings": [],
   "egressDomains": [],
   "identityRequirement": { "tenantId": true, "userId": true, "agent": true },
-  "labels": { "vam.host_only": "recall,ingest" },
+  "labels": { "vam.host_only": "recall,ingest,erase" },
   "hooks": [{ "phase": "HOOK_PHASE_ON_REQUEST", "required": false }],
   "tools": [
     {
@@ -54,6 +54,11 @@ pub const MANIFEST_JSON: &str = r#"{
     { "toolName": "recall", "sideEffect": "SIDE_EFFECT_CLASS_READ_ONLY" },
     {
       "toolName": "ingest",
+      "sideEffect": "SIDE_EFFECT_CLASS_MUTABLE_LOCAL",
+      "effect": { "class": "EFFECT_CLASS_IDEMPOTENT" }
+    },
+    {
+      "toolName": "erase",
       "sideEffect": "SIDE_EFFECT_CLASS_MUTABLE_LOCAL",
       "effect": { "class": "EFFECT_CLASS_IDEMPOTENT" }
     }
@@ -95,37 +100,43 @@ mod tests {
         for name in ["memory-broker", "memory-broker-shared-app-memory"] {
             assert_eq!(piece(name)["body"]["manifest"], manifest(), "{name}");
         }
-        // The embedding piece: the manifest of the mock config, started with the same four flags.
-        let mock = EmbeddingConfig::from_flags(
-            Some("mock-embed"),
-            Some("mock-embed"),
-            Some("mock"),
-            Some(64),
-        )
-        .unwrap()
-        .unwrap();
-        let p = piece("memory-broker-embedding");
-        let printed: serde_json::Value = serde_json::from_str(&manifest_json(Some(&mock))).unwrap();
-        assert_eq!(p["body"]["manifest"], printed);
-        let args: Vec<&str> = p["args"]
-            .as_array()
+        // The embedding pieces: the manifest of the mock config, started with the same four flags.
+        for (name, record) in [
+            ("memory-broker-embedding", "mock-embed"),
+            ("memory-broker-embedding-similar", "mock-embed-similar"),
+        ] {
+            let mock = EmbeddingConfig::from_flags(
+                Some(record),
+                Some("mock-embed"),
+                Some("mock"),
+                Some(64),
+            )
             .unwrap()
-            .iter()
-            .map(|a| a.as_str().unwrap())
-            .collect();
-        assert_eq!(
-            &args[4..],
-            [
-                "--embedding-model-id",
-                "mock-embed",
-                "--embedding-model",
-                "mock-embed",
-                "--embedding-provider",
-                "mock",
-                "--embedding-dims",
-                "64"
-            ]
-        );
+            .unwrap();
+            let p = piece(name);
+            let printed: serde_json::Value =
+                serde_json::from_str(&manifest_json(Some(&mock))).unwrap();
+            assert_eq!(p["body"]["manifest"], printed, "{name}");
+            let args: Vec<&str> = p["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a.as_str().unwrap())
+                .collect();
+            assert_eq!(
+                &args[4..],
+                [
+                    "--embedding-model-id",
+                    record,
+                    "--embedding-model",
+                    "mock-embed",
+                    "--embedding-provider",
+                    "mock",
+                    "--embedding-dims",
+                    "64"
+                ]
+            );
+        }
     }
 
     #[test]
@@ -168,7 +179,7 @@ mod tests {
                 "{provider}"
             );
             assert_eq!(got["labels"]["vam.embedding_model"], "rec-1");
-            assert_eq!(got["labels"]["vam.host_only"], "recall,ingest");
+            assert_eq!(got["labels"]["vam.host_only"], "recall,ingest,erase");
             for tool in got["tools"].as_array().unwrap() {
                 assert_eq!(
                     tool["requiredSecrets"],
@@ -225,17 +236,28 @@ mod tests {
     #[test]
     fn ingest_is_host_only() {
         let m = manifest();
-        assert_eq!(m["labels"]["vam.host_only"], "recall,ingest");
+        assert_eq!(m["labels"]["vam.host_only"], "recall,ingest,erase");
         let names: Vec<&str> = m["tools"]
             .as_array()
             .unwrap()
             .iter()
             .map(|t| t["toolName"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["remember", "recall", "ingest"]);
+        assert_eq!(names, ["remember", "recall", "ingest", "erase"]);
         let ingest = &m["tools"][2];
         assert_eq!(ingest["sideEffect"], "SIDE_EFFECT_CLASS_MUTABLE_LOCAL");
         assert_eq!(ingest["effect"]["class"], "EFFECT_CLASS_IDEMPOTENT");
+    }
+
+    #[test]
+    fn erase_is_host_only() {
+        let m = manifest();
+        let hidden = m["labels"]["vam.host_only"].as_str().unwrap();
+        assert!(hidden.split(',').any(|name| name == tools::ERASE));
+        let erase = &m["tools"][3];
+        assert_eq!(erase["toolName"], tools::ERASE);
+        assert_eq!(erase["sideEffect"], "SIDE_EFFECT_CLASS_MUTABLE_LOCAL");
+        assert_eq!(erase["effect"]["class"], "EFFECT_CLASS_IDEMPOTENT");
     }
 
     #[test]

@@ -12,11 +12,12 @@
 //! enter the session's static egress bindings (locked decision 7).
 
 use crate::connectors::{
-    access_token_binding_id, api_key_binding_id, connector_id, live_refresher,
-    refresh_token_binding_id, rest_state_for, CallerState, ConnectionStatus, ConnectorConfig,
-    ConnectorEntry, Freshness, NodeConnector, RestRefresher, SWAP_REFRESH_WINDOW_SECS,
+    access_token_binding_id, connector_id, live_refresher, refresh_token_binding_id,
+    rest_state_for, CallerState, ConnectionStatus, ConnectorConfig, ConnectorEntry, Freshness,
+    NodeConnector, RestRefresher, SWAP_REFRESH_WINDOW_SECS,
 };
 use crate::error::OrchestratorError;
+use crate::secrets::company::CompanyKey;
 use crate::secrets::{SecretKind, SecretScope, SecretsVault};
 use crate::workflow::SqliteWorkflowStore;
 
@@ -28,9 +29,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use vam_network::{
     ActiveCall, BindingSpec, CallWindow, ConnectionGrant, ConnectionRefusal, ConnectionRequest,
-    ConnectionTokenSource, Envelope, HeaderInject, Shape, WriteTicket,
+    ConnectionSent, ConnectionTokenSource, Envelope, KeyPlace, SentToken, Shape, WriteTicket,
 };
-use vam_spec::v1::{tool_intent_response::Disposition, SkillManifest, ToolIntentResponse};
+use vam_security::secret_forms::SecretRedactor;
+use vam_spec::connector::{Binding, Connector};
+use vam_spec::secret_auth::SecretAuth;
+use vam_spec::v1::{
+    tool_intent_response::Disposition, EgressRequest, SkillManifest, ToolIntentResponse,
+};
 
 /// How long past the tool's own wall time a call window stays open (open question 1).
 const WINDOW_GRACE: Duration = Duration::from_secs(30);
@@ -45,7 +51,7 @@ pub fn builtin_bindings() -> Vec<BindingSpec> {
     vam_spec::connector::builtin_connectors()
         .into_iter()
         .flat_map(|c| {
-            let urn = c.urn.clone();
+            let (urn, provider) = (c.urn.clone(), c.provider.clone());
             c.bindings
                 .unwrap_or_default()
                 .into_iter()
@@ -53,7 +59,7 @@ pub fn builtin_bindings() -> Vec<BindingSpec> {
                     connector: urn.clone(),
                     name: b.name.clone(),
                     placeholder: b.placeholder.clone(),
-                    header: HeaderInject::of(&b),
+                    place: KeyPlace::of(&provider, &b),
                     hosts: b.hosts,
                 })
         })
@@ -89,7 +95,7 @@ fn entry_bindings(e: &ConnectorEntry) -> Vec<BindingSpec> {
             connector: e.def.urn.clone(),
             name: b.name.clone(),
             placeholder: b.placeholder.clone(),
-            header: HeaderInject::of(b),
+            place: KeyPlace::of(&e.template.provider, b),
             hosts: e
                 .def
                 .bindings
@@ -171,6 +177,12 @@ pub struct ToolEgressRow {
 /// The egress declarations of every tool in the materialized skills. A manifest that does not
 /// parse declares nothing (its tools get no shape, so nothing is attached for them).
 pub fn parse_skill_shapes(skills_dir: &Path) -> Vec<ToolEgressRow> {
+    let rows = shapes_by_folder(skills_dir);
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+/// The same, each with the name of its skill's folder.
+pub(crate) fn shapes_by_folder(skills_dir: &Path) -> Vec<(String, ToolEgressRow)> {
     let mut rows = Vec::new();
     let Ok(entries) = std::fs::read_dir(skills_dir) else {
         return rows;
@@ -184,37 +196,47 @@ pub fn parse_skill_shapes(skills_dir: &Path) -> Vec<ToolEgressRow> {
         else {
             continue;
         };
-        let requires = Some(manifest.requires_connector.clone()).filter(|u| !u.is_empty());
-        for tool in &manifest.tools {
-            if tool.egress.is_empty() && requires.is_none() {
-                continue;
-            }
-            rows.push(ToolEgressRow {
-                tool: tool.name.clone(),
-                requires_connector: requires.clone(),
-                effect_class: tool.effect.as_ref().and_then(|e| {
-                    match vam_spec::v1::EffectClass::try_from(e.class).ok()? {
-                        vam_spec::v1::EffectClass::Read => Some("read".to_string()),
-                        vam_spec::v1::EffectClass::Idempotent => Some("idempotent".to_string()),
-                        vam_spec::v1::EffectClass::NonIdempotent => {
-                            Some("non_idempotent".to_string())
-                        }
-                        vam_spec::v1::EffectClass::Unspecified => None,
-                    }
-                }),
-                shapes: tool
-                    .egress
-                    .iter()
-                    .map(|e| Shape {
-                        binding: e.binding.clone(),
-                        host: e.host.clone(),
-                        methods: e.methods.clone(),
-                        path_prefixes: e.path_prefixes.clone(),
-                        paths: e.paths.clone(),
-                    })
-                    .collect(),
-            });
+        let folder = entry.file_name().to_string_lossy().into_owned();
+        rows.extend(
+            declared_by(&manifest)
+                .into_iter()
+                .map(|r| (folder.clone(), r)),
+        );
+    }
+    rows
+}
+
+/// The egress declarations of the tools of one skill, as [`parse_skill_shapes`] reads them.
+pub(crate) fn declared_by(manifest: &SkillManifest) -> Vec<ToolEgressRow> {
+    let mut rows = Vec::new();
+    let requires = Some(manifest.requires_connector.clone()).filter(|u| !u.is_empty());
+    for tool in &manifest.tools {
+        if tool.egress.is_empty() && requires.is_none() {
+            continue;
         }
+        rows.push(ToolEgressRow {
+            tool: tool.name.clone(),
+            requires_connector: requires.clone(),
+            effect_class: tool.effect.as_ref().and_then(|e| {
+                match vam_spec::v1::EffectClass::try_from(e.class).ok()? {
+                    vam_spec::v1::EffectClass::Read => Some("read".to_string()),
+                    vam_spec::v1::EffectClass::Idempotent => Some("idempotent".to_string()),
+                    vam_spec::v1::EffectClass::NonIdempotent => Some("non_idempotent".to_string()),
+                    vam_spec::v1::EffectClass::Unspecified => None,
+                }
+            }),
+            shapes: tool
+                .egress
+                .iter()
+                .map(|e| Shape {
+                    binding: e.binding.clone(),
+                    host: e.host.clone(),
+                    methods: e.methods.clone(),
+                    path_prefixes: e.path_prefixes.clone(),
+                    paths: e.paths.clone(),
+                })
+                .collect(),
+        });
     }
     rows
 }
@@ -230,16 +252,17 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         );",
     )?;
     // Added with the journal of connection writes (CN-4.7); a row without it declares no class.
-    let has_class = connection
-        .prepare(
-            "SELECT 1 FROM pragma_table_info('session_tool_egress') WHERE name = 'effect_class'",
-        )?
-        .exists([])?;
-    if !has_class {
-        connection.execute(
-            "ALTER TABLE session_tool_egress ADD COLUMN effect_class TEXT",
-            [],
-        )?;
+    // `skill_ref` (KT-R427) names the skill that the tool came with; a row without it has none.
+    for column in ["effect_class", "skill_ref"] {
+        let found = connection
+            .prepare("SELECT 1 FROM pragma_table_info('session_tool_egress') WHERE name = ?1")?
+            .exists([column])?;
+        if !found {
+            connection.execute(
+                &format!("ALTER TABLE session_tool_egress ADD COLUMN {column} TEXT"),
+                [],
+            )?;
+        }
     }
     Ok(())
 }
@@ -280,6 +303,68 @@ impl SqliteWorkflowStore {
         Ok(())
     }
 
+    /// Notes which skill each of the session's tools came with, after [`Self::record_tool_egress`].
+    /// `skills` has the skill of each folder. A tool that two folders declare gets none.
+    pub(crate) fn record_tool_skills(
+        &self,
+        session_id: &str,
+        rows: &[(String, ToolEgressRow)],
+        skills: &std::collections::HashMap<String, String>,
+    ) -> Result<(), OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        for (folder, row) in rows {
+            let alone = rows.iter().filter(|(_, r)| r.tool == row.tool).count() == 1;
+            let Some(skill) = skills.get(folder).filter(|_| alone) else {
+                continue;
+            };
+            connection.execute(
+                "UPDATE session_tool_egress SET skill_ref = ?3 WHERE session_id = ?1 AND tool_name = ?2",
+                params![session_id, row.tool, skill],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The skill, with its version, that a tool of this session came with (`skill_label`).
+    pub(crate) fn tool_skill(
+        &self,
+        session_id: &str,
+        tool: &str,
+    ) -> Result<Option<String>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let found = connection
+            .query_row(
+                "SELECT skill_ref FROM session_tool_egress WHERE session_id = ?1 AND tool_name = ?2",
+                params![session_id, tool],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.flatten())
+    }
+
+    /// Every tool of this session that a skill brought, with that skill.
+    pub(crate) fn tool_skills(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<(String, Option<String>)>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let mut statement = connection.prepare(
+            "SELECT tool_name, skill_ref FROM session_tool_egress WHERE session_id = ?1
+             ORDER BY tool_name",
+        )?;
+        let rows = statement.query_map(params![session_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The shapes a tool declared when this session booted, if it declared any.
     pub fn tool_egress(
         &self,
@@ -315,7 +400,8 @@ impl SqliteWorkflowStore {
 /// Records the PEP's answer for the session's call window. Every intent first closes the
 /// previous call's window; only an `AUTHORIZED` one opens a new one, so a denied, parked or
 /// replayed intent leaves nothing open. A tool with no declaration still opens a window (with no
-/// shape), so a refusal can name it.
+/// shape), so a refusal can name it. `run_id` is the run that makes the call.
+#[allow(clippy::too_many_arguments)]
 pub fn record_intent(
     window: &CallWindow,
     store: &SqliteWorkflowStore,
@@ -323,6 +409,7 @@ pub fn record_intent(
     tool_name: &str,
     call_id: &str,
     generation: u64,
+    run_id: Option<String>,
     response: &ToolIntentResponse,
 ) {
     window.clear();
@@ -351,7 +438,8 @@ pub fn record_intent(
             row.map(|r| r.shapes).unwrap_or_default(),
             ttl,
         )
-        .with_generation(generation),
+        .with_generation(generation)
+        .with_run(run_id),
     );
 }
 
@@ -420,13 +508,13 @@ pub(crate) async fn ensure_fresh_for_call(
     };
     let call: Option<(Arc<IntentRefreshes>, String)> =
         call.map(|(m, c)| (m.clone(), c.to_string()));
-    // An API key does not expire and has no refresh token: there is nothing to refresh and no
+    // A typed key does not expire and has no refresh token: there is nothing to refresh and no
     // refresher is ever called for it (CN-7.6).
     if store
         .connector_entry(id)
         .ok()
         .flatten()
-        .is_some_and(|e| crate::connectors::is_api_key(&e.template))
+        .is_some_and(|e| crate::connectors::is_typed(&e.template))
     {
         return Freshness::Fresh;
     }
@@ -540,6 +628,9 @@ pub struct SessionConnectionSource {
     intent_refreshes: Arc<IntentRefreshes>,
     /// What was attached in this session, newest last, for the response scrub.
     attached: Mutex<Vec<Attached>>,
+    /// The vault rows that signed requests of this session, each with the placeholder that a scrub
+    /// puts in place of a signature. The signatures are in the vault's own memory.
+    signed: Mutex<HashMap<String, String>>,
 }
 
 /// A credential this session attached: the secret, the placeholder a scrub puts back, and for a
@@ -549,6 +640,15 @@ struct Attached {
     secret: SecretString,
     placeholder: String,
     injected: Option<SecretString>,
+    /// Of a user name and password: the user name, because the header held the encoded pair.
+    username: Option<String>,
+}
+
+/// The connector and the binding that a grant names, as the node has them now.
+struct Granted {
+    def: Connector,
+    binding: Binding,
+    place: KeyPlace,
 }
 
 /// What [`SessionConnectionSource::token_for`] found for a grant.
@@ -557,9 +657,10 @@ struct Credential {
     placeholder: String,
     /// The vault row it was read from (named in the audit event).
     row: String,
-    /// The named header an API key goes in; `None`: `Authorization: Bearer`. From the connector
-    /// file's binding, never from the request.
-    header: Option<HeaderInject>,
+    /// Where it goes. From the connector file, never from the request.
+    place: KeyPlace,
+    /// Of a user name and password.
+    username: Option<String>,
 }
 
 impl std::fmt::Debug for SessionConnectionSource {
@@ -607,6 +708,7 @@ impl SessionConnectionSource {
             refresher: live_refresher(),
             intent_refreshes: Arc::new(IntentRefreshes::new()),
             attached: Mutex::new(Vec::new()),
+            signed: Mutex::new(HashMap::new()),
         }
     }
 
@@ -666,27 +768,26 @@ impl SessionConnectionSource {
         }
     }
 
-    /// The credential for `grant` (the member's access token or API key, the placeholder to scrub,
-    /// and the vault row it was read from, for the audit event), or why there is none. Every check is on the host, per request, from the node's current state: a
-    /// connection made after the session booted is used; one that was revoked, a connector that
-    /// was disabled and an address that moved are not (the grant was made against the boot-time
-    /// table, this is the second, live check).
-    async fn token_for(&self, grant: &ConnectionGrant) -> Result<Credential, ConnectionRefusal> {
+    // The gate at the intent (`connector_park`) normally decides these first; this is the backstop
+    // for what changed after it.
+    fn not_enabled(tool: &str, name: &str) -> ConnectionRefusal {
+        let why =
+            format!("{name} is not enabled for this organization; ask your admin to enable {name}");
+        Self::refuse(tool, &why)
+    }
+
+    /// A refusal about the company's key, in the words of the spec.
+    fn refuse_company(tool: &str, text: String) -> ConnectionRefusal {
+        ConnectionRefusal {
+            text,
+            rule: format!("tool:{tool} egress"),
+        }
+    }
+
+    /// The connector and the binding of `grant`, read from the node's current state (the grant was
+    /// made against the table of the session, this is the second, live check).
+    fn granted(&self, grant: &ConnectionGrant) -> Result<Granted, ConnectionRefusal> {
         let tool = grant.tool.as_str();
-        // The intent gate (`connector_park`) normally decides these first; this is the backstop
-        // for a connection that went away after the intent.
-        let not_enabled = |def_name: &str| {
-            Self::refuse(
-                tool,
-                &format!("{def_name} is not enabled for this organization; ask your admin to enable {def_name}"),
-            )
-        };
-        let not_connected = |def_name: &str| {
-            Self::refuse(
-                tool,
-                &format!("{def_name} is not connected; connect {def_name} to continue"),
-            )
-        };
         // Built in or installed, with the node's company address filled in. The URN must be the
         // one the grant names exactly: a connector that only shares an id is another connector.
         let entry = self
@@ -699,12 +800,12 @@ impl SessionConnectionSource {
             .filter(|e| e.def.urn == grant.connector)
             .ok_or_else(|| Self::refuse(tool, "unknown connector"))?;
         let def = entry.def;
-        let name = def.display_name.clone();
-        let id = connector_id(&def);
+        let name = &def.display_name;
         let binding = def
             .bindings
             .as_ref()
             .and_then(|b| b.iter().find(|b| b.name == grant.binding))
+            .cloned()
             .ok_or_else(|| {
                 if entry.template.tenant.is_some() {
                     Self::refuse(tool, &format!("{name} has no company address"))
@@ -714,16 +815,19 @@ impl SessionConnectionSource {
             })?;
         // What the binding carries: an OAuth access token as a bearer, or the member's API key as a
         // bearer or in the one header the file names. The value must be the kind the connector's
-        // sign-in produces, never the other.
+        // sign-in produces, never the other. A kind that decides the place has neither.
         use vam_spec::connector::{BindingValue, Inject};
-        let header = HeaderInject::of(binding);
-        let api_key = match (binding.value, binding.inject, &header) {
-            (BindingValue::AccessToken, Inject::Bearer, _) => false,
-            (BindingValue::ApiKey, Inject::Bearer, _) => true,
-            (BindingValue::ApiKey, Inject::Header, Some(_)) => true,
-            _ => return Err(Self::refuse(tool, "this binding cannot be attached")),
+        let place = KeyPlace::of(&def.provider, &binding);
+        let named = matches!(place, KeyPlace::Header(_));
+        let api_key = crate::connectors::is_api_key(&def);
+        let right = match (binding.value, binding.inject) {
+            (BindingValue::ByKind, Inject::ByKind) => def.provider.decides_place(),
+            (BindingValue::AccessToken, Inject::Bearer) => def.provider.oauth2().is_some(),
+            (BindingValue::ApiKey, Inject::Bearer) => api_key,
+            (BindingValue::ApiKey, Inject::Header) => api_key && named,
+            _ => false,
         };
-        if api_key != crate::connectors::is_api_key(&def) {
+        if !right {
             return Err(Self::refuse(tool, "this binding cannot be attached"));
         }
         // The request was screened for this placeholder site; the file may have changed since the
@@ -731,13 +835,45 @@ impl SessionConnectionSource {
         let screened = self
             .envelope()
             .binding(&grant.connector, &grant.binding)
-            .map(|b| b.header.clone());
-        if screened.as_ref() != Some(&header) {
+            .map(|b| b.place.clone());
+        if screened.as_ref() != Some(&place) {
             return Err(Self::refuse(tool, "this binding cannot be attached"));
         }
         if binding.hosts.iter().all(|h| *h != grant.host) {
             return Err(Self::refuse(tool, "host is not one of the binding's hosts"));
         }
+        Ok(Granted {
+            def,
+            binding,
+            place,
+        })
+    }
+
+    /// The credential of the member for `grant` (their access token, API key or password), or why
+    /// there is none. Every check is on the host, per request, from the node's current state: a
+    /// connection made after the session booted is used; one that was revoked, a connector that
+    /// was disabled and an address that moved are not.
+    async fn token_for(
+        &self,
+        grant: &ConnectionGrant,
+        granted: Granted,
+    ) -> Result<Credential, ConnectionRefusal> {
+        let tool = grant.tool.as_str();
+        let Granted {
+            def,
+            binding,
+            place,
+        } = granted;
+        let name = def.display_name.clone();
+        let id = connector_id(&def);
+        let typed = crate::connectors::is_typed(&def);
+        let not_enabled = |name: &str| Self::not_enabled(tool, name);
+        let not_connected = |def_name: &str| {
+            Self::refuse(
+                tool,
+                &format!("{def_name} is not connected; connect {def_name} to continue"),
+            )
+        };
         // The node's enable and the member's connection, read from the node's state now.
         let live_state = || -> Result<(), ConnectionRefusal> {
             let node = self
@@ -758,7 +894,7 @@ impl SessionConnectionSource {
                 .ok()
                 .flatten()
                 .map(|c| c.token_endpoint);
-            // An API key connection is `Connected` only while its key row's pin equals the
+            // A typed credential is `Connected` only while its key row's pin equals the
             // connector's filled hosts now (a host change by an update reads `needsReconnect`).
             let state = rest_state_for(
                 &self.store,
@@ -785,8 +921,8 @@ impl SessionConnectionSource {
         live_state()?;
         // Refresh before swap: only now that the envelope, the destination, the binding's host
         // and the connection's state have all passed.
-        // An API key is never refreshed: it does not expire and no refresher is called for it.
-        let freshness = if api_key {
+        // A typed key is never refreshed: it does not expire and no refresher is called for it.
+        let freshness = if typed {
             Freshness::Fresh
         } else {
             ensure_fresh_for_call(
@@ -829,8 +965,8 @@ impl SessionConnectionSource {
         // off, or the member's grant may have been invalidated, meanwhile. Decided again, with the
         // same refusals, before the token is read.
         live_state()?;
-        let row = if api_key {
-            api_key_binding_id(&id)
+        let row = if typed {
+            crate::connectors::typed_binding_id(&def)
         } else {
             access_token_binding_id(&id)
         };
@@ -838,6 +974,7 @@ impl SessionConnectionSource {
         // that happens to carry this id is never used. The pin and the token come from ONE read of
         // the row: a reconnect that rewrites it between two reads cannot pair one row's pin with
         // another's token.
+        let username = std::cell::RefCell::new(None);
         let token = self
             .vault
             .decrypt_secret_at_checked(
@@ -845,8 +982,12 @@ impl SessionConnectionSource {
                 &self.owner,
                 &row,
                 |meta: &crate::secrets::HostSecretMetadata| {
+                    if let Some(SecretAuth::Basic { username: name }) = &meta.auth {
+                        username.replace(Some(name.clone()));
+                    }
                     if meta.kind == SecretKind::Connection
                         && meta.allowed_destinations.contains(&grant.host)
+                        && (!typed || crate::secrets::company::fits(meta, &def))
                     {
                         Ok(())
                     } else {
@@ -861,8 +1002,54 @@ impl SessionConnectionSource {
             secret: token,
             placeholder: binding.placeholder.clone(),
             row,
-            header,
+            place,
+            username: username.into_inner(),
         })
+    }
+
+    /// Whether the company's key of `def` may be used by the call of `grant` now, and the key
+    /// (KT-R413, KT-R420, KT-R421). Nothing of a person's own connection is looked at.
+    fn company_key(
+        &self,
+        grant: &ConnectionGrant,
+        def: &Connector,
+    ) -> Result<CompanyKey, ConnectionRefusal> {
+        let tool = grant.tool.as_str();
+        let name = &def.display_name;
+        let not_enabled = || Self::not_enabled(tool, name);
+        let enabled = self.store.connector_enabled(&connector_id(def));
+        if !matches!(enabled, Ok(true)) {
+            return Err(not_enabled());
+        }
+        let key = self
+            .store
+            .company_key(def)
+            .ok()
+            .flatten()
+            .ok_or_else(not_enabled)?;
+        let declared = self
+            .store
+            .tool_egress(&self.session_id, tool)
+            .ok()
+            .flatten()
+            .ok_or_else(|| Self::refuse(tool, "the tool declares no connector"))?;
+        crate::company_use::check(
+            &self.store,
+            &self.session_id,
+            grant.run_id.as_deref(),
+            &declared,
+        )
+        .map_err(|why| Self::refuse_company(tool, why.text(name)))?;
+        Ok(key)
+    }
+
+    /// Keeps a credential for the scrub, in place of the oldest one when there are too many.
+    fn remember(&self, new: Attached) {
+        let mut kept = self.attached.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|a| a.secret.expose_secret() != new.secret.expose_secret());
+        kept.push(new);
+        let over = kept.len().saturating_sub(SCRUB_KEEP);
+        kept.drain(..over);
     }
 
     fn audit(&self, binding_id: &str, purpose: &str) {
@@ -872,10 +1059,14 @@ impl SessionConnectionSource {
             .ok()
             .flatten()
             .unwrap_or_else(|| self.session_id.clone());
-        if let Ok(payload) = crate::events::secret_accessed_json(&run, 0, binding_id, purpose) {
+        self.audit_in(&run, binding_id, purpose);
+    }
+
+    fn audit_in(&self, run: &str, binding_id: &str, purpose: &str) {
+        if let Ok(payload) = crate::events::secret_accessed_json(run, 0, binding_id, purpose) {
             let _ =
                 self.store
-                    .append_outbox_event(&run, crate::events::TYPE_SECRET_ACCESSED, &payload);
+                    .append_outbox_event(run, crate::events::TYPE_SECRET_ACCESSED, &payload);
         }
     }
 }
@@ -913,33 +1104,143 @@ impl ConnectionTokenSource for SessionConnectionSource {
     ) -> Result<(), ConnectionRefusal> {
         // The call the grant was made for must still be the active one.
         self.envelope().recheck(grant)?;
-        let credential = self.token_for(grant).await?;
+        let granted = self.granted(grant)?;
+        if crate::connectors::is_company(&granted.def) {
+            // The company's key goes in last, in `complete`: a signature covers all else.
+            return Ok(());
+        }
+        let credential = self.token_for(grant, granted).await?;
         // A refresh can take seconds: the call must still be the active one.
         self.envelope().recheck(grant)?;
         // Only now, after the envelope admitted the request: the one header the binding names (or
         // Authorization), every other spelling of it dropped.
         let key = credential.secret.expose_secret();
-        let injected = match &credential.header {
-            None => {
+        let injected = match (&credential.place, &credential.username) {
+            (KeyPlace::Bearer, _) => {
                 vam_network::connection::set_bearer(headers, key);
                 None
             }
-            Some(h) => {
+            (KeyPlace::Header(h), _) => {
                 vam_network::connection::set_header(headers, &h.name, &h.prefix, key)?;
                 (!h.prefix.is_empty()).then(|| SecretString::new(format!("{}{key}", h.prefix)))
             }
+            (KeyPlace::Basic, Some(username)) => {
+                let pair = vam_security::secret_forms::basic_pair(username, key);
+                vam_network::connection::set_header(headers, "Authorization", "Basic ", &pair)?;
+                None
+            }
+            (KeyPlace::Basic | KeyPlace::Signature, _) => {
+                return Err(Self::refuse(&grant.tool, "this binding cannot be attached"))
+            }
         };
         self.audit(&credential.row, "connection");
-        let mut kept = self.attached.lock().unwrap_or_else(|e| e.into_inner());
-        kept.retain(|a| a.secret.expose_secret() != credential.secret.expose_secret());
-        kept.push(Attached {
+        self.remember(Attached {
             secret: credential.secret,
             placeholder: credential.placeholder,
             injected,
+            username: credential.username,
         });
-        let over = kept.len().saturating_sub(SCRUB_KEEP);
-        kept.drain(..over);
         Ok(())
+    }
+
+    /// The company's key: read only here, after every check of the gate, and put in as a token or as
+    /// a signature over the finished request.
+    async fn complete(
+        &self,
+        grant: &ConnectionGrant,
+        request: &mut EgressRequest,
+        repeated: &[(String, String)],
+    ) -> Result<ConnectionSent, ConnectionRefusal> {
+        let tool = grant.tool.as_str();
+        self.envelope().recheck(grant)?;
+        let Granted {
+            def,
+            binding,
+            place,
+        } = self.granted(grant)?;
+        let waits = request
+            .headers
+            .values()
+            .any(|value| value.contains(&binding.placeholder));
+        if waits != crate::connectors::is_company(&def) {
+            // An update changed who holds the connection since `attach`.
+            return Err(Self::refuse(tool, "the connector changed"));
+        }
+        if !waits {
+            return Ok(ConnectionSent::default());
+        }
+        let name = def.display_name.clone();
+        let key = self.company_key(grant, &def)?;
+        // The run that makes the call: `company_key` refuses a call without one.
+        let run = grant.run_id.clone().unwrap_or_default();
+        let row = key.name().to_string();
+        let sent = match place {
+            KeyPlace::Bearer => {
+                let asked = || self.audit_in(&run, &row, "token_request");
+                let token = self
+                    .vault
+                    .company_token(&key, &name, asked)
+                    .await
+                    .map_err(|text| Self::refuse_company(tool, text))?;
+                // The wait can take seconds: the call, the connector, the key and the run are
+                // looked at again.
+                self.envelope().recheck(grant)?;
+                let now = self.granted(grant)?;
+                if !self.company_key(grant, &now.def)?.is_same_save(&key) {
+                    let text = SecretsVault::company_key_changed(&name);
+                    return Err(Self::refuse_company(tool, text));
+                }
+                self.vault.sent_tokens().remember(&row, &token);
+                vam_network::connection::set_bearer(
+                    &mut request.headers,
+                    token.value.expose_secret(),
+                );
+                let vault = self.vault.clone();
+                ConnectionSent {
+                    token: Some(SentToken::new(move || vault.token_was_refused(&token))),
+                    signature: None,
+                }
+            }
+            KeyPlace::Signature => {
+                let secret = self
+                    .vault
+                    .open_company_key(&key)
+                    .map_err(|_| Self::not_enabled(tool, &name))?;
+                let now = std::time::SystemTime::now();
+                let signature = vam_network::sign_aws(
+                    request,
+                    repeated,
+                    key.auth(),
+                    secret.expose_secret(),
+                    now,
+                )
+                .map_err(|e| match e {
+                    vam_network::VamNetworkError::EgressForbidden { reason } => {
+                        Self::refuse_company(tool, reason)
+                    }
+                    _ => Self::refuse(tool, "the request could not be signed"),
+                })?;
+                self.signed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(row.clone(), binding.placeholder.clone());
+                self.remember(Attached {
+                    secret,
+                    placeholder: binding.placeholder.clone(),
+                    injected: None,
+                    username: None,
+                });
+                ConnectionSent {
+                    token: None,
+                    signature: Some(self.vault.signatures().remember(&row, signature)),
+                }
+            }
+            KeyPlace::Basic | KeyPlace::Header(_) => {
+                return Err(Self::refuse(tool, "this binding cannot be attached"))
+            }
+        };
+        self.audit_in(&run, &row, "connection");
+        Ok(sent)
     }
 
     async fn reserve_write(
@@ -968,8 +1269,21 @@ impl ConnectionTokenSource for SessionConnectionSource {
     }
 
     fn scrub(&self, response: &mut vam_spec::v1::EgressResponse) {
+        let signed = self.signed.lock().unwrap_or_else(|e| e.into_inner());
+        for (row, placeholder) in signed.iter() {
+            if let Some(redactor) = self.vault.signatures().redactor(row, placeholder) {
+                vam_network::secrets::redact_answer(response, &redactor);
+            }
+        }
+        drop(signed);
         let kept = self.attached.lock().unwrap_or_else(|e| e.into_inner());
         for a in kept.iter() {
+            if let Some(username) = &a.username {
+                let secret = a.secret.expose_secret();
+                let redactor = SecretRedactor::for_basic(username, secret, &a.placeholder);
+                vam_network::secrets::redact_answer(response, &redactor);
+                continue;
+            }
             // The whole header value first (a response that echoes `<prefix><key>` loses both),
             // then the key alone.
             if let Some(whole) = &a.injected {
@@ -991,6 +1305,9 @@ impl ConnectionTokenSource for SessionConnectionSource {
         self.envelope().binds_host(host)
     }
 }
+
+#[cfg(test)]
+mod company_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1112,6 +1429,7 @@ mod tests {
         let headers = HashMap::from([("Authorization".to_string(), PH.to_string())]);
         f.source
             .authorize(&ConnectionRequest {
+                repeated: &[],
                 method: "GET",
                 url: "https://graph.microsoft.com/v1.0/me/messages",
                 headers: &headers,
@@ -1379,6 +1697,7 @@ mod tests {
                 tool,
                 "call-9",
                 3,
+                None,
                 &response(d, 10_000),
             )
         };
@@ -1407,6 +1726,39 @@ mod tests {
     }
 
     #[test]
+    fn a_script_run_by_hand_gets_no_token() {
+        let f = fx();
+        connect(&f);
+        // What a skill's script asks for, however it was started.
+        let asks = || {
+            let headers = HashMap::from([("Authorization".to_string(), PH.to_string())]);
+            f.source.authorize(&ConnectionRequest {
+                repeated: &[],
+                method: "GET",
+                url: "https://graph.microsoft.com/v1.0/me/messages",
+                headers: &headers,
+                body: b"",
+            })
+        };
+        assert!(asks().is_err(), "no call is open");
+        // A shell call that starts the script has no connection of its own.
+        record_intent(
+            &f.window,
+            &f.store,
+            SESSION,
+            "run",
+            "call-1",
+            1,
+            None,
+            &response(Disposition::Authorized, 10_000),
+        );
+        assert!(asks().is_err(), "the open call has no connection");
+        // The request itself is one that a call with the connection gets a token for.
+        open(&f, "m365_probe_search", vec![read_shape()]);
+        assert!(matches!(asks(), Ok(Some(_))));
+    }
+
+    #[test]
     fn the_window_closes_at_the_tool_timeout_plus_a_grace() {
         let f = fx();
         record_intent(
@@ -1416,6 +1768,7 @@ mod tests {
             "t",
             "c",
             1,
+            None,
             &response(Disposition::Authorized, 0),
         );
         // 0 ms of wall time still leaves the grace, so a call is not cut off mid-start.
@@ -1462,6 +1815,79 @@ mod tests {
             f.store.tool_egress("s", "m365_create_event").unwrap(),
             Some(exact)
         );
+    }
+
+    /// TM-R12: from the manifest to the window of a call, an address keeps its slots as they were
+    /// written, and they work there.
+    #[test]
+    fn a_session_keeps_its_slots() {
+        let paths = [
+            "/v1.0/chats/{id}/messages",
+            "/v1.0/teams/{id}/channels/{id}/messages/{id}/replies",
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join("teams-probe");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("manifest.json"),
+            serde_json::json!({
+                "requiresConnector": URN,
+                "tools": [ { "name": "teams_probe_post", "egress": [
+                    { "binding": "graph", "host": "graph.microsoft.com",
+                      "methods": ["POST"], "paths": paths } ] } ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let f = fx();
+        f.store
+            .record_tool_egress(SESSION, &parse_skill_shapes(dir.path()))
+            .unwrap();
+        let row = f
+            .store
+            .tool_egress(SESSION, "teams_probe_post")
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.shapes[0].paths, paths);
+
+        record_intent(
+            &f.window,
+            &f.store,
+            SESSION,
+            "teams_probe_post",
+            "call-1",
+            1,
+            None,
+            &response(Disposition::Authorized, 10_000),
+        );
+        assert_eq!(f.window.current().unwrap().shapes[0].paths, paths);
+
+        let envelope = Envelope::new(builtin_bindings(), f.window.clone());
+        let headers =
+            HashMap::from([("Authorization".to_string(), "vamsec_m365_graph".to_string())]);
+        let post = |path: &str| {
+            envelope.screen(&ConnectionRequest {
+                method: "POST",
+                url: &format!("https://graph.microsoft.com{path}"),
+                headers: &headers,
+                repeated: &[],
+                body: b"",
+            })
+        };
+        for good in [
+            "/v1.0/chats/19:abc@thread.v2/messages",
+            "/v1.0/teams/t1/channels/19%3Aabc%40thread.tacv2/messages/1712/replies",
+        ] {
+            assert!(post(good).unwrap().is_some(), "{good}");
+        }
+        let refused = post("/v1.0/chats/19:abc@thread.v2/members").unwrap_err();
+        // The refusal names the address as declared, cut short like every refusal.
+        assert!(
+            refused.text.contains("exactly /v1.0/chats/{id}/messages"),
+            "{}",
+            refused.text
+        );
+        assert!(refused.text.len() <= 200, "{}", refused.text.len());
     }
 
     #[test]
@@ -2001,6 +2427,7 @@ mod tests {
             side_effect: 3,
             skill_name: "m365-mail".into(),
             approval_required: false,
+            brings_outside_words: false,
         });
         f.store.record_tool_catalog(SESSION, &catalog).unwrap();
         f.store
@@ -2040,6 +2467,7 @@ mod tests {
         let headers = HashMap::from([("Authorization".to_string(), PH.to_string())]);
         f.source
             .authorize(&ConnectionRequest {
+                repeated: &[],
                 method: "POST",
                 url: "https://graph.microsoft.com/v1.0/me/sendMail",
                 headers: &headers,
@@ -2311,6 +2739,7 @@ mod installed_tests {
     ) -> Result<Option<ConnectionGrant>, ConnectionRefusal> {
         let headers = HashMap::from([("Authorization".to_string(), placeholder.to_string())]);
         s.authorize(&ConnectionRequest {
+            repeated: &[],
             method,
             url,
             headers: &headers,
@@ -2538,7 +2967,7 @@ mod installed_tests {
             name: "api".into(),
             placeholder: ph.into(),
             hosts: vec![host.into()],
-            header: None,
+            place: KeyPlace::Bearer,
         };
         let with = |bindings: Vec<BindingSpec>| {
             SessionConnectionSource::with_bindings(
@@ -2880,6 +3309,7 @@ mod installed_tests {
             "ticket_search",
             "call-1",
             1,
+            None,
             &authorized(),
         );
         let grant = ask(
@@ -2918,6 +3348,7 @@ mod installed_tests {
             "ticket_search",
             "call-2",
             1,
+            None,
             &authorized(),
         );
         let shapes = &window.current().unwrap().shapes;
@@ -2955,6 +3386,7 @@ mod installed_tests {
             "ticket_search",
             "call-1",
             1,
+            None,
             &authorized(),
         );
         let grant = ask(
@@ -3110,7 +3542,7 @@ mod installed_tests {
 mod api_key_tests {
     use super::*;
     use crate::connector_client::test_support::{install_api_key_rows, install_api_key_variant};
-    use crate::connectors::{ApiKeyCommit, ConnectorConnection};
+    use crate::connectors::{api_key_binding_id, ApiKeyCommit, ConnectorConnection};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const NID: &str = "notesdesk";
@@ -3164,7 +3596,8 @@ mod api_key_tests {
                     connector_id: NID,
                     address: "",
                     hosts: &hosts,
-                    api_key: key,
+                    secret: key,
+                    auth: None,
                     now: crate::connectors::now_secs(),
                 },
                 &|_| Ok(()),
@@ -3211,6 +3644,7 @@ mod api_key_tests {
     ) -> Result<Option<ConnectionGrant>, ConnectionRefusal> {
         let headers = HashMap::from([("Authorization".to_string(), format!("Bearer {NPH}"))]);
         s.authorize(&ConnectionRequest {
+            repeated: &[],
             method: "GET",
             url,
             headers: &headers,
@@ -3283,6 +3717,7 @@ mod api_key_tests {
         }
         let e = s
             .authorize(&ConnectionRequest {
+                repeated: &[],
                 method: "POST",
                 url: "https://api.notesdesk.example/v1/notes",
                 headers: &HashMap::from([("Authorization".to_string(), NPH.to_string())]),
@@ -3293,6 +3728,7 @@ mod api_key_tests {
         let in_query = HashMap::from([("Authorization".to_string(), NPH.to_string())]);
         let e = s
             .authorize(&ConnectionRequest {
+                repeated: &[],
                 method: "GET",
                 url: &format!("https://{API}/v1/notes?key={NPH}"),
                 headers: &in_query,
@@ -3602,6 +4038,7 @@ mod api_key_tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         s.authorize(&ConnectionRequest {
+            repeated: &[],
             method: "GET",
             url,
             headers: &headers,
@@ -3802,7 +4239,6 @@ mod api_key_tests {
         // skipped the check would have).
         for name in [
             "Host",
-            "authorization",
             "Cookie",
             "Proxy-Authorization",
             "Connection",

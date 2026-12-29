@@ -61,6 +61,20 @@ Every action name must be in page.json `actions`. Send exactly its inputs: each 
 ## Errors and edits
 The host replies with lines like `error page.blocks:14:22 /table/columns/2/value bad_path: item has no field 'amont'. Fix: did you mean item.amount?`. The path is statement/prop/index. Apply every fix and publish again. To change one piece, replace just that statement.
 
+## Layout of an app
+Choose a screen shape before you write.
+
+| The app is mostly | Shape on a wide screen |
+|---|---|
+| A list to work through | The list in two thirds; waiting, later, closed and the add form in a side column of one third |
+| Records in a table | Numbers in one row, then the table; the form in a side column, or in a collapsed Section when the table has more than 5 columns |
+| Numbers and trends | 3 to 4 numbers in one row, then the main chart in two thirds beside a short list |
+
+- Two thirds and one third: `Grid([Column([...], span: 2), Column([...], span: 1)], cols: 3, gap: "large")`. On a phone it becomes one column by itself.
+- At most three groups under one another in a Page. What the person comes for is first and largest; a form never stands above it.
+- A group that can be empty goes in the side column, or is hidden with `when:`.
+- A list item: title and badges in one Row, one line of small muted text for the facts, the buttons in one Row. Only the main button is "accent", the others are "neutral".
+
 ## Example: card
 ```
 root = Page("Sales this week", [kpis, top])
@@ -86,7 +100,9 @@ trend = LineChart(data.months, "month", ["spend", "budget"], names: ["Spent", "B
 ## Example: app
 page.json actions: `add_expense {note: string required, amount: number required, category: string required}`, `approve {id: integer required}`
 ```
-root = Page("Petty cash", [stats, add, table], updated: data.updated_at)
+root = Page("Petty cash", [stats, main], updated: data.updated_at)
+main = Grid([Column([table], span: 2), Column([new], span: 1)], cols: 3, gap: "large")
+new = Section("New expense", [add])
 stats = Row([Stat("Balance", money(data.balance)), Stat("Waiting", data.pending_count)])
 add = Form("add_expense", [
   Input("note", "What for", required: true),

@@ -305,3 +305,4 @@ No requirement needs a new route, proto change or locked-decision change.
 |---|---|---|---|---|---|
 | 2026-12-10 | Intent ("the run's prompt and nothing else") | B | Roshan, locked decision N4 (2026-12-09); `spec/features/task-board/2-steer-ingest.md` | TB2 W2 | The intent now reads "the run's prompt and the person's delivered steers". A steer is ingested when the guest has applied it, under the MEI-R3 gates and the steer's owner being the stamped person, with key `ingest:<run_id>:steer:<seq>` (TB-R17 to TB-R22). MEI-R3 to MEI-R6 and MEI-R12 are unchanged for the prompt. |
 | 2026-12-10 | MEI-R6 | A | TB-R21 | TB2 W2 | `vam.v1.memory.ingested` gains `source` (`prompt` or `steer`); additive. |
+| 2026-12-27 | MEI-R1, MEI-R14, MEI-R18 | B | Roshan (ME1 spec) | ME1 | The label is `recall,ingest,erase`; forgetting removes the words; a run that asked to forget keeps no message (ME-R107 to ME-R110, ME-R115, ME-R117, `spec/features/memory/10-repairs.md`). |

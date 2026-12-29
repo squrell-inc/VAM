@@ -1,0 +1,57 @@
+# Proves: TM-R500, TM-R501
+id: only-an-agent-with-the-rule-may-open-a-thread
+title: Only an agent with the rule, in a run that may, is offered open_thread
+description: >
+  An agent whose rules do not name the tool is not offered it. A hand-off's child is not offered it, also when its agent has the rule. The same agent in the person's own chat is.
+tags: [chat, delegation, permissions]
+needs: process
+given:
+  - { piece: org-member, as: member }
+  - schedule-broker
+  - { piece: agent-that-opens-threads, as: boss }
+  - { piece: agent-that-opens-threads, as: kid }
+  - { piece: agent-plain, as: plain }
+when:
+  - chat: { text: "e2e-step:look Which tools do you have", agent: boss, as: member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:look Which tools do you have", agent: plain, as: member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:ask Ask {{name:kid}} which tools it has", agent: boss, as: member }
+  - expect: { approval: pending, tool: delegate_run }
+  - approve: { as: member }
+  - expect: { run: succeeded }
+  - wait-run: { agent: kid, label: child }
+  - expect: { run: succeeded }
+  - wait-run: { agent: boss }
+  - expect: { run: succeeded }
+then:
+  - expect: { of: 1, thread: { role: assistant, contains: The tool is missing } }
+  - expect: { of: 3, thread: { role: assistant, contains: The tool is missing } }
+  - expect: { of: 0, thread: { role: assistant, contains: The tool is here } }
+guards:
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-orchestrator/src/manager.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+  - vam:crates/vam-orchestrator/src/delegation.rs
+mock:
+  - when: { contains: "<vam:report" }
+    reply: { text: Reported. }
+  - when: { step: look, stepStart: true, offersTool: open_thread }
+    reply: { text: The tool is here. }
+  - when: { step: look, stepStart: true }
+    reply: { text: The tool is missing. }
+  - when: { step: child, stepStart: true, offersTool: open_thread }
+    reply: { text: The tool is here. }
+  - when: { step: child, stepStart: true }
+    reply: { text: The tool is missing. }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Name your tools"
+          message: "e2e-step:child Which tools do you have mock-script:only-an-agent-with-the-rule-may-open-a-thread"
+  - when: { step: ask }
+    reply: { text: Handed off. }
+status: active

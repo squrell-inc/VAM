@@ -1,0 +1,65 @@
+# Proves: ME-R100, ME-R101, ME-R103, ME-R104, ME-R113
+id: a-correction-replaces-the-saved-fact
+title: A corrected fact takes the place of the old one, and the receipt names both
+description: >
+  "Reports go to Arun" is saved. In a new thread the person corrects it and the agent saves "Reports go to Meera": the answer starts `memory_similar:`, shows the old fact with its id, and nothing is saved. The agent calls again with `replaces`. In another new thread memory finds Meera and not Arun. The receipt of the correcting run lists one fact saved and one replaced, and nothing for the first answer.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: "e2e-step:save Please remember who gets the reports"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: "e2e-step:correct That changed, please correct who gets the reports"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "memory_similar:" } }
+  - expect: { thread: { role: tool, contains: "Reports go to Arun" } }
+  - expect: { thread: { role: tool, contains: ", replaced f_" } }
+  - expect:
+      receipt:
+        fields:
+          receipt.memory.writes.0.action: saved
+          receipt.memory.writes.0.scope: personal
+          receipt.memory.writes.0.id: { matches: "^f_" }
+          receipt.memory.writes.1.action: replaced
+          receipt.memory.writes.1.scope: personal
+          receipt.memory.writes.1.id: { matches: "^f_" }
+          receipt.memory.writes.2: { absent: true }
+  - chat: "e2e-step:recall Who gets them?"
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "Reports go to Meera" } }
+  - expect: { thread: { role: tool, contains: "Arun", absent: true } }
+guards:
+  - vam:brokers/vam-memory/src/remember.rs
+  - vam:brokers/vam-memory/src/store.rs
+  - vam:crates/vam-orchestrator/src/memory_tool.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Reports go to Arun", category: preference, scope: personal }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when: { step: correct, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Reports go to Meera", category: preference, scope: personal }
+  - when: { step: correct, lastRole: tool, contains: "memory_similar:" }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Reports go to Meera", category: preference, scope: personal, replaces: "{{last:f_}}" }
+  - when: { step: correct }
+    reply: { text: Corrected. }
+  - when: { step: recall, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "Reports go to" }, unoffered: true } }
+  - when: { step: recall }
+    reply: { text: Recalled. }
+status: active

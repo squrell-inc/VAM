@@ -200,7 +200,7 @@ fn description_with(kinds: &[Kind], recall: bool) -> String {
     }
     if kinds.contains(&Kind::Personal) {
         text.push_str(
-            " kind personal: what this person told you before, kept for them and you only; pass query (required).",
+            " kind personal: what this person told you before, and what they shared with all their agents; pass query (required).",
         );
     }
     if kinds.contains(&Kind::Space) {
@@ -872,6 +872,15 @@ mod tests {
             kinds_from_entrypoint("memory:run,personal,bogus"),
             vec![Kind::Run, Kind::Personal]
         );
+    }
+
+    #[test]
+    fn the_personal_description_names_shared_facts() {
+        let text = description_with(&[Kind::Run, Kind::Personal], false);
+        assert!(text.contains(
+            " kind personal: what this person told you before, and what they shared with all their agents; pass query (required)."
+        ));
+        assert!(!description_with(&[Kind::Run, Kind::Space], false).contains("shared with all"));
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! `vam-memory-broker rebuild` (MB-R5): drop and replay each tenant's derived tables from the log.
+//! `vam-memory-broker rebuild` (MB-R5, ME-R111): drop and replay each tenant's derived tables from
+//! the log. What is gone stays gone: removals an earlier run left are finished first.
 
 use std::path::Path;
 
@@ -6,30 +7,25 @@ use chrono::{DateTime, Utc};
 
 use crate::error::MemoryError;
 use crate::state::StateLock;
-use crate::store::{open_tenant_db, replay};
+use crate::store::{finish, open_tenant_db, replay, rewrite_all, tenant_db_path, tenants};
 
 /// Rebuild every tenant database under `state_dir`. Refused (`MemoryError::Locked`) while the
 /// broker holds the state lock. `last_used` becomes the later of `now` and the fact's newest event
 /// time, so no fact retires because of a rebuild. Returns the tenant files rebuilt.
 pub fn rebuild(state_dir: &Path, now: DateTime<Utc>) -> Result<usize, MemoryError> {
     let _lock = StateLock::open(state_dir)?;
-    let dir = state_dir.join("tenants");
-    if !dir.exists() {
-        return Ok(0);
-    }
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .map_err(|e| MemoryError::io(&dir, e))?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "db"))
-        .collect();
-    files.sort();
-    for path in &files {
-        let mut conn = open_tenant_db(path)?;
+    let ids = std::sync::Mutex::new(ulid::Generator::new());
+    let tenants = tenants(state_dir)?;
+    for tenant in &tenants {
+        let path = tenant_db_path(state_dir, tenant);
+        let mut conn = open_tenant_db(&path)?;
+        finish(&mut conn, tenant, now, &ids)?;
         replay(&mut conn, now)?;
+        // Rows the replay dropped had words too.
+        rewrite_all(&mut conn)?;
         tracing::info!(file = %path.display(), "tenant tables rebuilt");
     }
-    Ok(files.len())
+    Ok(tenants.len())
 }
 
 #[cfg(test)]
@@ -102,7 +98,7 @@ mod tests {
             s.set_pinned("acme", &b.id, true).unwrap(),
             PinOutcome::Changed
         );
-        s.retire("acme", &a.id, "forgotten").unwrap();
+        s.retire("acme", &a.id).unwrap();
         let before = snapshot(&s);
         let search_before = s.search("acme", &personal(), "beta alpha", 5).unwrap();
         drop(s);
@@ -144,7 +140,7 @@ mod tests {
         clock.advance(Duration::hours(1));
         let b = episode(&s, "I moved to Lisbon", "2025-12-30T08:00:00+02:00");
         s.save_fact("acme", &new_fact("likes tea", false)).unwrap();
-        s.retire("acme", &b, "forgotten").unwrap();
+        s.retire("acme", &b).unwrap();
         let before = snapshot(&s);
         drop(s);
         assert_eq!(rebuild(d.path(), clock.now()).unwrap(), 1);
@@ -337,7 +333,7 @@ mod tests {
         )
         .unwrap();
         // One fact is forgotten (its vectors went with it); one is purged (its text row is gone).
-        s.retire("acme", &gone.id, "forgotten").unwrap();
+        s.retire("acme", &gone.id).unwrap();
         s.with_conn("acme", |c| {
             c.execute("DELETE FROM fact_texts WHERE fact_id = ?1", [&purged.id])?;
             Ok(())
@@ -375,5 +371,67 @@ mod tests {
             .map(|p| p.fact_id)
             .collect();
         assert_eq!(pending, vec![changed.id.clone()]);
+    }
+
+    #[test]
+    fn a_rebuild_brings_nothing_back() {
+        use crate::store::removal_tests::files_with;
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let gone = s
+            .save_fact("acme", &new_fact("quokka marmalade", true))
+            .unwrap();
+        let kept = s.save_fact("acme", &new_fact("wombat jam", false)).unwrap();
+        // The words are still on the disk when the service stops.
+        s.fail_rewrite
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(s.retire("acme", &gone.id).is_err());
+        drop(s);
+        rebuild(d.path(), clock.now()).unwrap();
+        assert!(files_with(d.path(), "quokka").is_empty());
+        let (s, _) = store(d.path());
+        assert!(s.get("acme", &gone.id).unwrap().is_none());
+        assert!(s.get("acme", &kept.id).unwrap().is_some());
+        let found = s.search("acme", &personal(), "quokka wombat", 5).unwrap();
+        assert_eq!(found.len(), 1);
+    }
+
+    #[test]
+    fn a_rebuild_keeps_the_marks() {
+        use crate::store::Asker;
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let f = s.save_fact("acme", &new_fact("likes tea", false)).unwrap();
+        let asker = |run| Asker { user: "u1", run };
+        s.forget("acme", &f.id, asker("run7"), None).unwrap();
+        drop(s);
+        rebuild(d.path(), clock.now()).unwrap();
+        let (s, _) = store(d.path());
+        for run in ["run1", "run7"] {
+            assert!(s.keeps_no_message("acme", asker(run)).unwrap(), "{run}");
+        }
+        assert!(!s.keeps_no_message("acme", asker("run2")).unwrap());
+    }
+
+    #[test]
+    fn about_you_facts_replay_the_same() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let shared = |text: &str, pin: bool| crate::store::NewFact {
+            scope: Scope::AboutYou {
+                user_id: "u1".into(),
+                agent_urn: "vam:agent:a1".into(),
+            },
+            ..new_fact(text, pin)
+        };
+        s.save_fact("acme", &shared("alpha tea", true)).unwrap();
+        let gone = s.save_fact("acme", &shared("beta coffee", false)).unwrap();
+        s.save_fact("acme", &new_fact("own gamma", false)).unwrap();
+        s.retire("acme", &gone.id).unwrap();
+        let before = snapshot(&s);
+        drop(s);
+        rebuild(d.path(), clock.now()).unwrap();
+        let (s, _) = store(d.path());
+        assert_eq!(snapshot(&s), before);
     }
 }

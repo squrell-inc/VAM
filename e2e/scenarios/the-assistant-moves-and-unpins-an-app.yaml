@@ -1,0 +1,101 @@
+# Proves: CH-R503, CH-R504
+id: the-assistant-moves-and-unpins-an-app
+title: Your assistant moves an app and unpins it
+description: >
+  The assistant puts an app on the dashboard Finance, moves it to Main, adds it to the sidebar, takes it off Main and unpins it. Each call changes only the place it names. Asked for what is so already, it changes nothing: that run has no event and no line in its receipt.
+tags: [chat, apps, members, permissions]
+needs: process
+given:
+  - { piece: org-member, as: member }
+  - assistant-that-pins-apps
+when:
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:assistant-that-pins-apps}}" } }
+  - chat: { text: "e2e-step:write-sales Write the manifest", agent: assistant-that-pins-apps, as: member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:draw-sales Write the page", agent: assistant-that-pins-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-sales Publish the app", agent: assistant-that-pins-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: member, credential: key, method: post, path: /v1/dashboards, status: 201, body: { name: Finance }, remember: { field: dashboardId, as: fin } }
+  - chat: { text: "e2e-step:finance Put Sales on Finance", agent: assistant-that-pins-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: member, credential: key, path: /v1/pins, status: 200, fields: { pins.0.page.pageId: "{{pg}}", pins.0.dashboardId: "{{fin}}", pins.0.sidebar: false } }
+  - chat: { text: "e2e-step:main Move Sales to Main", agent: assistant-that-pins-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, path: /v1/pins, status: 200, fields: { pins.0.page.pageId: "{{pg}}", pins.0.dashboardId: main, pins.0.sidebar: false } }
+  - expect: { event: outbox.card, fields: { data.source: pin, data.before.dashboardName: Finance, data.after.dashboardName: Main } }
+  - chat: { text: "e2e-step:sidebar Also show Sales in my sidebar", agent: assistant-that-pins-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, path: /v1/pins, status: 200, fields: { pins.0.page.pageId: "{{pg}}", pins.0.dashboardId: main, pins.0.sidebar: true } }
+  - chat: { text: "e2e-step:again Show Sales in my sidebar", agent: assistant-that-pins-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, path: /v1/pins, status: 200, fields: { pins.0.page.pageId: "{{pg}}", pins.0.dashboardId: main, pins.0.sidebar: true } }
+  - expect: { thread: { role: tool, contains: "\"outcome\":\"unchanged\"" } }
+  - expect: { event: outbox.card, absent: true }
+  - expect: { receipt: { fields: { receipt.changes: { absent: true } } } }
+  - chat: { text: "e2e-step:off Take Sales off Main", agent: assistant-that-pins-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, path: /v1/pins, status: 200, fields: { pins.0.page.pageId: "{{pg}}", pins.0.dashboardId: null, pins.0.sidebar: true } }
+  - expect: { receipt: { fields: { receipt.changes.0.change: UNPIN_APP, receipt.changes.0.target: "{{pg}}", receipt.changes.1: { absent: true } } } }
+  - chat: { text: "e2e-step:unpin Unpin Sales", agent: assistant-that-pins-apps, as: member, thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, path: /v1/pins, status: 200, fields: { pins.0: { absent: true } } }
+  - expect: { event: outbox.card, fields: { data.source: pin, data.before.sidebar: true, data.after: null } }
+  - identity-request: { as: member, credential: key, method: delete, path: "/v1/dashboards/{{fin}}", status: 204 }
+  - identity-request: { as: member, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pin_app.rs
+  - vam:crates/vam-orchestrator/src/chores.rs
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/dashboards.rs
+  - vam:crates/vam-orchestrator/src/receipt.rs
+mock:
+  - when: { step: write-sales, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/sales/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": {"description": "Adds a row", "askFirst": false, "input": {"item": {"type": "string", "required": true}}}
+              },
+              "snapshot": "snapshot.json",
+              "schema": { "type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {"a": {"type": "string"}}}}} }
+            }
+  - when: { step: draw-sales, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/sales/page.blocks
+          content: |
+            root = Page("Sales", [Form("add", [Input("item", "Item", required: true)]), Table(data.items, [Col("A", item.a)])])
+  - when: { step: publish-sales, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/sales/page.json, kind: app, title: Sales } } }
+  - when: { step: finance, stepStart: true, offersTool: pin_app }
+    reply: { toolCall: { name: pin_app, args: { app: Sales, action: pin, place: finance } } }
+  - when: { step: main, stepStart: true, offersTool: pin_app }
+    reply: { toolCall: { name: pin_app, args: { app: Sales, action: pin, place: Main } } }
+  - when: { step: sidebar, stepStart: true, offersTool: pin_app }
+    reply: { toolCall: { name: pin_app, args: { app: Sales, action: pin, place: sidebar } } }
+  - when: { step: again, stepStart: true, offersTool: pin_app }
+    reply: { toolCall: { name: pin_app, args: { app: Sales, action: pin, place: sidebar } } }
+  - when: { step: off, stepStart: true, offersTool: pin_app }
+    reply: { toolCall: { name: pin_app, args: { app: Sales, action: unpin, place: Main } } }
+  - when: { step: unpin, stepStart: true, offersTool: pin_app }
+    reply: { toolCall: { name: pin_app, args: { app: Sales, action: unpin } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+  - when: { toolName: pin_app }
+    reply: { text: Done. }
+status: active

@@ -1,0 +1,49 @@
+id: a-teams-request-without-permission-is-answered-and-mail-goes-on
+title: A Teams request without the permission is answered with 403, and mail goes on
+description: >
+  The sign-in lacks the Teams permission. A Teams tool gets Microsoft's 403 and its words; nothing
+  parks, the connection stays connected, and the next mail read works.
+tags: [connectors, egress]
+needs: process
+given:
+  - org-member
+  - org-administrator
+  - mock-microsoft-login
+  - mock-microsoft-graph
+  - agent-with-m365-teams-probe
+when:
+  - publish-skill: { piece: skill-m365-teams-probe }
+  - connector-node: { id: microsoft-365, enabled: true, consent: { tenant: 11111111-1111-4111-8111-111111111111 }, as: org-administrator }
+  - connector-connect: { id: microsoft-365, piece: mock-microsoft-login, tenant: 11111111-1111-4111-8111-111111111111, upn: member@e2e.example, as: org-member }
+  - mock-provider: { piece: mock-microsoft-graph, refuseTeams: true }
+  - chat: { text: "e2e-step:teams Read the chat", as: org-member }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "403 Forbidden" } }
+  - expect: { thread: { role: tool, contains: Missing scope permissions } }
+  - expect: { connectors: { id: microsoft-365, as: org-member, fields: { state: connected } } }
+  - chat: { text: "e2e-step:mail Search my mail", as: org-member }
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-microsoft-graph, path: "/v1.0/chats/19:abc@thread.v2/messages", method: GET, count: 1, has: [bearer=current] } }
+  - expect: { mock-requests: { piece: mock-microsoft-graph, path: /v1.0/me/messages, method: GET, count: 1, has: [bearer=current] } }
+  - expect: { connectors: { id: microsoft-365, as: org-member, fields: { state: connected } } }
+guards:
+  - vam:crates/vam-orchestrator/src/connectors.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/connection_egress.rs
+  - vam:crates/vam-spec/src/connection_envelope.rs
+  - vam:crates/vam-spec/src/skill_egress.rs
+mock:
+  - when: { step: teams, toolName: teams_probe_read }
+    reply: { text: Done. }
+  - when: { step: teams, toolName: load_skill }
+    reply: { toolCall: { name: teams_probe_read, args: { method: GET, path: "/v1.0/chats/19:abc@thread.v2/messages" } } }
+  - when: { step: teams, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-m365-teams-probe-a-teams-request-without-permission-is-answered-and-mail-goes-on } } }
+  - when: { step: mail, toolName: teams_probe_mail }
+    reply: { text: Done. }
+  - when: { step: mail, toolName: load_skill }
+    reply: { toolCall: { name: teams_probe_mail, args: { method: GET, path: "/v1.0/me/messages" } } }
+  - when: { step: mail, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-m365-teams-probe-a-teams-request-without-permission-is-answered-and-mail-goes-on } } }
+status: active

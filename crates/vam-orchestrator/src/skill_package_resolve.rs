@@ -66,6 +66,35 @@ pub fn resolve_agent_skill_refs(
     }
 }
 
+/// A skill with its version, in one text.
+pub(crate) fn skill_label(urn: &str, version: &Version) -> String {
+    format!("{urn}@{}", crate::security::version_text(version))
+}
+
+/// The skill that each folder holds once [`resolve_agent_skill_refs`] has staged `agent`'s: of two
+/// skills with one folder name the later one replaces the earlier one there. `has_package` leaves
+/// out a skill that has no package: its folder comes from the seed, not from the catalog.
+pub(crate) fn staged_skills(
+    agent: &AgentSpec,
+    has_package: impl Fn(&str, &Version) -> bool,
+) -> std::collections::HashMap<String, String> {
+    let skill = |r: &ResourceRef| {
+        let urn = r.resource_id.as_ref()?.urn.as_str();
+        let (_, _, folder) = parse_skill_urn(urn).ok()?;
+        // A ref without a version is refused where the origin counts.
+        let version = r.version.as_ref().filter(|v| has_package(urn, v))?;
+        Some((folder, skill_label(urn, version)))
+    };
+    agent.skill_refs.iter().filter_map(skill).collect()
+}
+
+/// Whether the catalog has a package of this version, which [`resolve_agent_skill_refs`] unpacks.
+pub(crate) fn has_package(store: &SqliteWorkflowStore, urn: &str, version: &Version) -> bool {
+    channel_for_ref_version(version)
+        .and_then(|channel| store.get_skill_package_for_query(urn, Some(version), channel))
+        .is_ok()
+}
+
 fn resolve_one_skill_ref(
     store: &SqliteWorkflowStore,
     skill_ref: &ResourceRef,

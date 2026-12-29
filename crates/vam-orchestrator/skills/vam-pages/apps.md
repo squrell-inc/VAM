@@ -21,8 +21,8 @@ Steps:
    the app may start with no data. Fix what failed or is in `notPressed`, and test again before you
    publish. No `try_app`? Copy the app folder to `/tmp` and test the handler there with `run`.
    Neither tool? Tell the person that the app is untested.
-3. In your **next** step, call `page_publish` with `path: "apps/<name>/page.json"`, `kind: "app"`
-   and a `title`. Fix any `manifest_invalid` or `page_refused` reply and publish again (three tries
+3. In your **next** step, call `page_publish` with `path: "apps/<name>/page.json"`, `kind: "app"`,
+   `title` and `size`. Fix any `manifest_invalid` or `page_refused` reply and publish again (three tries
    at most). Read `warnings` in the answer and fix what is right.
 4. Reply in one or two lines: the app is ready, they can press **Pin** to keep it, and which buttons
    you may press freely and which ask them first.
@@ -98,7 +98,7 @@ print(json.dumps({"ok": True, "result": {"message": "Saved"}, "state": state}))
 
 `apps/todo/page.blocks`
 ```
-root = Page("To-do", [stats, add, list])
+root = Page("To-do", [stats, list, add])
 stats = Stat("Open", number(data.open_count))
 add = Form("add", [Input("title", "New to-do", required: true, maxLength: 200)], submit: "Add")
 list = Table(data.todos, [

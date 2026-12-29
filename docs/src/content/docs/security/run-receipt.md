@@ -22,6 +22,7 @@ proves:
   - node-reports-the-isolation-it-runs
   - crates/vam-cli/tests/receipt_cli.rs
   - crates/vam-orchestrator/tests/node_signing_keys_tests.rs
+  - sharing-a-saved-fact-leaves-one-copy
 ---
 
 A run receipt is one signed JSON document the node issues when a run reaches a
@@ -126,6 +127,7 @@ ids, agent URNs, states and digests, never a message or a reply.
 | A run that published pages | `pages` | `{lines: [{callId, pageId, version, manifestHash}]}`, one per `page_publish` call that stored a version, oldest first; absent when the run published none |
 | A run whose machine took app calls | `appCalls` | `{lines: [{callId, pageId, version, action, status, by, reportedBy, note}]}`, one per page app call the owner made while the run was live and one per press the run's own agent made with `use_app`, oldest first; `by` is `owner` or `agent`, `reportedBy` is `guest` and `note` reads "app call by owner, reported by the guest" or "pressed by the agent, reported by the guest" (the host records the call, the guest ran it and reported its result). An agent's press is listed once it was handed to the run's machine, also when the run moved to another machine later; never the input; absent when the run took none |
 | A run that an org admin allowed a site for, for this task only | `taskHosts` | `[{host, decidedBy}]`, sorted by host, one per approved task-only site (read from the approved change requests, so a dropped allow is still listed); absent when the run had none |
+| A run whose assistant asked for a secret, an account, or a website or tool of another agent, or pinned an app | `changes` | `[{change, target, website, forWhom, decidedBy, result}]`, oldest first, one per card that the person answered; `result` is `applied`, `refused`, `failed` when it could not be saved after a yes, or `sent` while an admin hasn't decided; `website` and `forWhom` are there only for a secret; never the value or the sign-in; absent when the run had none (see [Agent-proposed changes](/orchestrator/change-proposals/)). The pins that the assistant changed come after them, oldest first, each as `{change, target, result}` with `PIN_APP` or `UNPIN_APP` and the app's page id |
 | A run that parked on a person while suspend was on | `suspend` | `{lines: [string]}`, oldest first: `resumed from suspend (snapshot age N s)` when the decision resumed the run on its saved machine, `suspend fell back: <reason>` when the snapshot could not be used and the run resumed on a fresh machine, `suspend skipped: <reason>` when the run could not be suspended at its park; absent when suspend did nothing for the run (the switch was off) |
 
 ## The harness line
@@ -187,6 +189,10 @@ rounded down and the counts with thousands separators:
 `Cache: 75% (read 15,120 / written 1,230)`. With no ratio there is no cache line. The fields are
 signed like the rest of the host tier and were added without changing any other field, so
 receipts issued before them still verify.
+
+## Memory changes
+
+`receipt.memory.writes` lists each fact the run `saved`, `replaced` or had `forgotten`, by id and scope, never its words. A write to a person's [About you](/hosted/memory/#about-you) list has the scope `about_you`; sharing a personal fact lists it as `saved` with `about_you` and `replaced` with `personal`. A search of it counts as `personal` in `reads`. See [Tools](/runtime/tools/#memory).
 
 ## Run cost and token ceilings
 

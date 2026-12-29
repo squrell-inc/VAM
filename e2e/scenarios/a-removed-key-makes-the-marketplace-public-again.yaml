@@ -1,0 +1,31 @@
+id: a-removed-key-makes-the-marketplace-public-again
+title: A removed key makes the marketplace public again
+description: >
+  An admin removes the key of a private marketplace. The list shows it as public at once, with the reason why VAM can't read it any more: the repo doesn't exist, or it is private. The agent that is already installed still chats, and removing the key once more changes nothing.
+tags: [connectors]
+needs: process
+nodeEnv: { VAMD_PRIVATE_MARKETPLACES: "on" }
+given:
+  - { piece: org-admin, as: admin }
+  - marketplace-private
+when:
+  - marketplace-add: { piece: marketplace-private, key: right, as: admin }
+  - marketplace-install: { marketplace: marketplace-private, listing: open-notes, as: admin }
+  - marketplace-put: { marketplace: marketplace-private, key: empty, as: admin }
+  - expect: { marketplaces: { marketplace: marketplace-private, as: admin, fields: { private: false, lastError: "This repo doesn't exist, or it is private." }, absent: [accessKeyAddedAt] } }
+  - marketplace-install: { marketplace: marketplace-private, listing: kept-notes, as: admin, refused: true, status: 400, contains: '"message":"could not read the marketplace: This repo doesn''t exist, or it is private."' }
+  - marketplace-put: { marketplace: marketplace-private, key: empty, as: admin }
+  - chat: { text: "e2e-step:hi Hello", agent: "urn:vam:agent:access.community.example/community/open-helper", as: admin }
+then:
+  - expect: { run: succeeded }
+  - expect: { marketplaces: { marketplace: marketplace-private, as: admin, fields: { private: false }, absent: [accessKeyAddedAt] } }
+  - expect: { secret-absent: { secret: marketplace-private, node: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/marketplaces.rs
+  - vam:crates/vam-orchestrator/src/marketplace/mod.rs
+  - vam:crates/vam-orchestrator/src/marketplace/fetch.rs
+  - vam:crates/vam-orchestrator/src/marketplace/store.rs
+mock:
+  - when: { step: hi, stepStart: true }
+    reply: { text: Hello. }
+status: active

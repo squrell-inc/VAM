@@ -1,6 +1,6 @@
 //! The steps for the clean-up of old app data: `clean-up-after` makes the node believe it was on
 //! for some more days and waits for its next pass, `node-files-lack` looks for a text in all the
-//! node's files, and `space-of-app` makes a personal Space one of a shared App.
+//! node's files, `broker-files-lack` does so in a service's state folder, and `space-of-app` makes a personal Space one of a shared App.
 //!
 //! This module is a child of `engine`; the shared runner files only register the steps.
 
@@ -28,6 +28,20 @@ pub struct NodeFilesLack {
     /// The text must be there: shows, before a delete, that the search can find it.
     #[serde(default)]
     pub present: bool,
+}
+
+/// `broker-files-lack: { broker, text, present, within }`
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrokerFilesLack {
+    /// The id the broker is registered under, such as `vam.memory`.
+    pub broker: String,
+    pub text: String,
+    /// The text must be there: shows, before a removal, that the search can find it.
+    #[serde(default)]
+    pub present: bool,
+    /// How long to wait for it, such as `120s`. Without it the files are read once.
+    pub within: Option<String>,
 }
 
 /// `space-of-app: { space, app, ref }`
@@ -134,7 +148,7 @@ fn files_with(state: &Path, text: &str) -> Vec<PathBuf> {
 }
 
 impl Engine {
-    fn state_of_node(&self, want: &str) -> Result<PathBuf, Fail> {
+    pub(super) fn state_of_node(&self, want: &str) -> Result<PathBuf, Fail> {
         self.vamd
             .state_dir()
             .ok_or_else(|| Fail::new(Class::Env, want, "this node has no state folder of its own"))
@@ -193,16 +207,49 @@ impl Engine {
         if found.is_empty() != step.present {
             return Ok(());
         }
-        let names: Vec<String> = found
-            .iter()
-            .map(|p| p.strip_prefix(&state).unwrap_or(p).display().to_string())
-            .collect();
-        let found = match names.is_empty() {
-            true => "none does".to_string(),
-            false => names.join(", "),
-        };
-        Err(Fail::new(Class::Product, want, found))
+        Err(Fail::new(Class::Product, want, names_below(&state, &found)))
     }
+
+    /// Reads every file in the broker's state folder, whatever its name, until none (or, with
+    /// `present`, one) holds the text.
+    pub(super) fn broker_files_lack(&mut self, step: &BrokerFilesLack) -> Result<(), Fail> {
+        let want = match step.present {
+            true => format!("a file of broker `{}` holds `{}`", step.broker, step.text),
+            false => format!("no file of broker `{}` holds `{}`", step.broker, step.text),
+        };
+        let within = match &step.within {
+            Some(text) => crate::engine::parse_duration(text)
+                .ok_or_else(|| Fail::new(Class::Scenario, want.as_str(), "no such `within`"))?,
+            None => Duration::ZERO,
+        };
+        let state = self.broker_state(&step.broker)?;
+        let started = Instant::now();
+        loop {
+            let found = files_below_with(&state, &step.text);
+            if found.is_empty() != step.present {
+                return Ok(());
+            }
+            if started.elapsed() >= within {
+                return Err(Fail::new(Class::Product, want, names_below(&state, &found)));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+}
+
+fn files_below_with(dir: &Path, text: &str) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    files_below(dir, &mut files);
+    files.retain(|path| holds(path, text.as_bytes()).unwrap_or(false));
+    files
+}
+
+fn names_below(dir: &Path, found: &[PathBuf]) -> String {
+    if found.is_empty() {
+        return "none does".to_string();
+    }
+    let name = |p: &PathBuf| p.strip_prefix(dir).unwrap_or(p).display().to_string();
+    found.iter().map(name).collect::<Vec<_>>().join(", ")
 }
 
 #[cfg(test)]
@@ -221,6 +268,12 @@ mod tests {
         assert!(matches!(
             step,
             Step::NodeFilesLack(NodeFilesLack { present: false, .. })
+        ));
+        let text = "broker-files-lack: { broker: vam.memory, text: abc, within: 120s }";
+        let step: Step = serde_yaml::from_str(text).unwrap();
+        assert!(matches!(
+            step,
+            Step::BrokerFilesLack(BrokerFilesLack { present: false, .. })
         ));
         let text = "space-of-app: { space: sp_1, app: shop, ref: customer-1 }";
         let step: Step = serde_yaml::from_str(text).unwrap();
@@ -244,6 +297,21 @@ mod tests {
         std::fs::write(state.join("vamd.db"), b"a needle").unwrap();
         assert_eq!(files_with(state, "needle").len(), 2);
         assert!(files_with(state, "nail").is_empty());
+    }
+
+    #[test]
+    fn every_file_of_a_broker_is_searched() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        std::fs::create_dir_all(state.join("tenants")).unwrap();
+        std::fs::write(state.join("tenants/t.db"), b"hay").unwrap();
+        std::fs::write(state.join("tenants/t.db-journal"), b"a needle").unwrap();
+        let found = files_below_with(state, "needle");
+        assert_eq!(names_below(state, &found), "tenants/t.db-journal");
+        assert_eq!(
+            names_below(state, &files_below_with(state, "nail")),
+            "none does"
+        );
     }
 
     #[test]

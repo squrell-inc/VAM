@@ -1,0 +1,40 @@
+piece: skill-m365-teams-probe
+kind: skill
+# Published by a step: its POST tool allows addresses with open slots, which a node may refuse.
+deferred: true
+files:
+  probe.py: m365-probe/probe.py
+body:
+  spec:
+    resourceId: { urn: "urn:vam:skill:local.vam.dev/e2e/{{name}}" }
+    version: { major: 1, minor: 0, patch: 0 }
+    description: Calls Microsoft Graph mail and Teams as the member, holding no token
+    requiresConnector: "urn:vam:connector:hub.squrell.cloud/squrell/microsoft-365"
+    tools:
+      - name: teams_probe_mail
+        description: Reads the member's mail
+        inputSchemaJson: "{\"type\":\"object\",\"properties\":{\"method\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}}}"
+        sideEffect: SIDE_EFFECT_CLASS_READ_ONLY
+        localExec: { command: python3, entrypoint: ./probe.py }
+        egress:
+          - { binding: graph, host: graph.microsoft.com, methods: [GET], pathPrefixes: [/v1.0/me/messages] }
+      - name: teams_probe_read
+        description: Reads the messages of one Teams chat
+        inputSchemaJson: "{\"type\":\"object\",\"properties\":{\"method\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}}}"
+        sideEffect: SIDE_EFFECT_CLASS_READ_ONLY
+        localExec: { command: python3, entrypoint: ./probe.py }
+        egress:
+          - { binding: graph, host: graph.microsoft.com, methods: [GET], paths: ["/v1.0/chats/{id}/messages"] }
+      - name: teams_probe_post
+        description: Writes to one Teams chat, channel or post
+        inputSchemaJson: "{\"type\":\"object\",\"properties\":{\"method\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"body\":{\"type\":\"object\"}}}"
+        sideEffect: SIDE_EFFECT_CLASS_MUTABLE_EXTERNAL
+        localExec: { command: python3, entrypoint: ./probe.py }
+        egress:
+          - binding: graph
+            host: graph.microsoft.com
+            methods: [POST]
+            paths:
+              - "/v1.0/chats/{id}/messages"
+              - "/v1.0/teams/{id}/channels/{id}/messages"
+              - "/v1.0/teams/{id}/channels/{id}/messages/{id}/replies"

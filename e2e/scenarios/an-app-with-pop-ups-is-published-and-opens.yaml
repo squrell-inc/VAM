@@ -1,0 +1,78 @@
+# Proves: AL-R301, AL-R310, AL-R311, AL-R320, AL-R330
+id: an-app-with-pop-ups-is-published-and-opens
+title: An app with pop-ups is published and opens
+description: >
+  An agent publishes an app with a form behind a button, a menu, a filter, and a table whose rows open. Its page answer has the button and its box, the menu, the choices, and one panel for each row, after the table.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-manifest Write the manifest"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-blocks Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-data Write the data", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-app Publish it", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0.title: Expenses }, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.body: { matches: "(?s)<button [^>]*data-vam-open=\"([^\"]+)\"[^>]*>New request</button>.*<dialog [^>]*class=\"vam-b-dialog\"[^>]*>.*New request.*data-vam-action=\"add\".*</dialog>" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.body: { matches: "(?s)<button [^>]*popovertarget=[^>]*>More</button><div [^>]*class=\"vam-b-menu\"[^>]*>.*data-vam-action=\"close_month\"" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.body: { matches: "(?s)data-vam-pick=[^>]*>All</label>.*data-vam-pick=[^>]*>waiting</label>.*data-vam-pick=[^>]*>paid</label>.*<tr data-vam-is=\"waiting\">.*<tr data-vam-is=\"paid\">" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.body: { matches: "(?s)<td[^>]*><button [^>]*data-vam-open=[^>]*>Taxi</button></td>.*</table>.*<dialog [^>]*class=\"vam-b-detail\"[^>]*aria-label=\"Taxi\"[^>]*>.*<dialog [^>]*class=\"vam-b-detail\"[^>]*aria-label=\"Lunch\"" } } }
+guards:
+  - vam:crates/vam-page/src/rules.rs
+  - vam:crates/vam-spec/src/blocks/check.rs
+  - vam:crates/vam-spec/src/blocks/render.rs
+  - vam:spec/page/blocks/catalog.json
+mock:
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/expenses/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": {
+                "add": { "askFirst": false, "input": { "what": { "type": "string", "required": true } } },
+                "approve": { "askFirst": false, "input": { "id": { "type": "string", "required": true } } },
+                "close_month": { "askFirst": false, "input": {} }
+              },
+              "snapshot": "snapshot.json",
+              "schema": { "type": "object", "properties": { "rows": { "type": "array", "items": { "type": "object", "properties": { "id": { "type": "string" }, "what": { "type": "string" }, "status": { "type": "string" } } } } } }
+            }
+  - when: { step: write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/expenses/page.blocks
+          content: |
+            root = Page("Expenses", [list], actions: [more, new])
+            new = Dialog("New request", [Form("add", [Input("what", "What for", required: true)], submit: "Send")])
+            more = Menu([Button("Close the month", "close_month")])
+            list = Filter("status", [Table(data.rows, [Col("What", item.what), Col("Status", item.status)], detail: one)])
+            one = Detail(item.what, [KeyValue("Status", item.status), Button("Approve", "approve", values: {id: item.id})])
+  - when: { step: write-data, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/expenses/snapshot.json
+          content: |
+            { "rows": [ { "id": "1", "what": "Taxi", "status": "waiting" }, { "id": "2", "what": "Lunch", "status": "paid" } ] }
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/expenses/page.json, kind: app, title: Expenses } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

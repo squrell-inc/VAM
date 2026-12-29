@@ -121,6 +121,78 @@ fn a_slash_prefix_is_named_any_path() {
         .contains("any path on notes.example.test"));
 }
 
+/// A skill's summary for these egress entries, built the way a listing's is.
+fn summary_reaching(egress: serde_json::Value) -> CapabilitySummary {
+    let manifest = crate::encoding::json_to_proto::<SkillManifest>(
+        "vam.v1.SkillManifest",
+        &serde_json::json!({
+            "resourceId": {"urn": "urn:vam:skill:local.vam.dev/e2e/reach"},
+            "version": {"major": 1, "minor": 0, "patch": 0},
+            "requiresConnector": "urn:vam:connector:hub.squrell.cloud/squrell/microsoft-365",
+            "description": "d",
+            "tools": [{
+                "name": "t", "description": "d", "inputSchemaJson": "{}",
+                "sideEffect": "SIDE_EFFECT_CLASS_MUTABLE_EXTERNAL",
+                "localExec": {"command": "python3", "entrypoint": "./p.py"},
+                "egress": egress
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    summarize_skill(&manifest)
+}
+
+#[test]
+fn a_slot_is_explained_in_the_reach() {
+    let s = summary_reaching(serde_json::json!([
+        { "binding": "graph", "host": "graph.microsoft.com", "methods": ["POST"],
+          "pathPrefixes": ["/v1.0/me/messages"],
+          "paths": ["/v1.0/chats", "/v1.0/chats/{id}/messages"] }
+    ]));
+    let e = &s.tools[0].egress[0];
+    assert_eq!(
+        e.text,
+        "POST on graph.microsoft.com: /v1.0/me/messages and beneath, exactly /v1.0/chats, \
+         exactly /v1.0/chats/{id}/messages where {id} is any one part"
+    );
+    // The fields are as they were: the address as written, and exact.
+    let slotted = &e.paths[2];
+    assert_eq!(slotted.path, "/v1.0/chats/{id}/messages");
+    assert!(slotted.exact && !slotted.any_path);
+    // A prefix has no slots, so nothing is said of one that is written like it.
+    let prefix = PathReach {
+        path: "/v1.0/chats/{id}".into(),
+        exact: false,
+        any_path: false,
+    };
+    assert_eq!(
+        describe_reach("graph.microsoft.com", &prefix),
+        "/v1.0/chats/{id} and beneath"
+    );
+}
+
+/// TM-R13: an update is judged by the digest of the summary, so it must not move for a skill
+/// without slots. The digest is the one this summary had before slots.
+#[test]
+fn a_summary_without_slots_keeps_its_digest() {
+    use sha2::{Digest, Sha256};
+    let s = summary_reaching(serde_json::json!([
+        { "binding": "graph", "host": "graph.microsoft.com", "methods": ["GET"],
+          "pathPrefixes": ["/v1.0/me/messages"] },
+        { "binding": "graph", "host": "graph.microsoft.com", "methods": ["POST"],
+          "paths": ["/v1.0/me/sendMail", "/v1.0/me/events"] }
+    ]));
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_string(&s).unwrap().as_bytes())
+    );
+    assert_eq!(
+        digest,
+        "0757c20dde9f839a4929ae0e8ac4e14e0a534f8d3ae01a7eecc4fa820c98c9fa"
+    );
+}
+
 #[test]
 fn an_agent_summary_lists_skills_and_rules() {
     let s = check_dir(&squrell("agents/executive-assistant"), None)

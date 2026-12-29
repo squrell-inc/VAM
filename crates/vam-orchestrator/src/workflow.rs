@@ -767,6 +767,7 @@ impl SqliteWorkflowStore {
             crate::agent_access::initialize_schema(&connection)?;
             crate::session_image::initialize_schema(&connection)?;
             crate::hook_context::initialize_schema(&connection)?;
+            crate::memory_erase::initialize_schema(&connection)?;
             crate::suspend::initialize_schema(&connection)?;
             crate::task_board::initialize_schema(&connection)?;
             crate::stream::initialize_schema(&connection)?;
@@ -779,6 +780,7 @@ impl SqliteWorkflowStore {
             crate::pin_stored_calls::initialize_schema(&connection)?;
             crate::saved_choices::initialize_schema(&connection)?;
             crate::whose_words::initialize_schema(&connection)?;
+            crate::open_thread::initialize_schema(&connection)?;
             // After every schema: a failed fill logs and never stops a start.
             if let Err(e) = crate::apps::fill_personal_apps(&connection) {
                 tracing::warn!("personal app startup fill failed: {e}");
@@ -3711,20 +3713,24 @@ impl SqliteWorkflowStore {
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
-        // `at` (unix seconds) is what the status route's `lastTool.at` reads (TB-R33); only these
-        // trajectory rows carry it, an older or other row reads null.
-        connection.execute(
-            "INSERT INTO workflow_outbox (run_id, event_type, payload, at) VALUES (?1, ?2, ?3, ?4)",
-            params![run_id, event_type, payload, unix_timestamp()],
-        )?;
-        let seq = connection.last_insert_rowid();
+        let seq = insert_outbox_row(&connection, run_id, event_type, payload)?;
+        self.publish_outbox_row(run_id, seq, event_type, payload);
+        Ok(())
+    }
 
+    /// Shows a stored outbox row to the open event streams. After a transaction: once it is
+    /// committed.
+    pub(crate) fn publish_outbox_row(
+        &self,
+        run_id: &str,
+        seq: i64,
+        event_type: &str,
+        payload: &str,
+    ) {
         if let Some(bus) = self.event_bus() {
             let cloud_event = crate::events::cloud_event_from_raw(run_id, seq, event_type, payload);
             bus.publish(cloud_event);
         }
-
-        Ok(())
     }
 
     pub fn read_outbox(&self, after_sequence: i64) -> Result<Vec<OutboxEvent>, OrchestratorError> {
@@ -5449,6 +5455,23 @@ pub(crate) fn increment_revision(
         [run_id],
     )?;
     Ok(())
+}
+
+/// Stores one trajectory row and gives its sequence number, for
+/// [`SqliteWorkflowStore::publish_outbox_row`].
+pub(crate) fn insert_outbox_row(
+    connection: &Connection,
+    run_id: &str,
+    event_type: &str,
+    payload: &str,
+) -> Result<i64, rusqlite::Error> {
+    // `at` (unix seconds) is what the status route's `lastTool.at` reads (TB-R33); only these
+    // trajectory rows carry it, an older or other row reads null.
+    connection.execute(
+        "INSERT INTO workflow_outbox (run_id, event_type, payload, at) VALUES (?1, ?2, ?3, ?4)",
+        params![run_id, event_type, payload, unix_timestamp()],
+    )?;
+    Ok(connection.last_insert_rowid())
 }
 
 pub(crate) fn append_outbox(

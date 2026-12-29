@@ -1,0 +1,59 @@
+id: a-wrong-aws-setting-is-refused-by-name
+title: A wrong AWS setting is refused by its name, and the saved secret stays
+description: >
+  An AWS key is saved, for the organization and for a shared app. Then each of the three routes that save a secret gets wrong settings: no access key id, one with a character it can't have, a temporary one, a wrong region, a wrong service, AWS settings on another key type, the access key id in place of the secret key, and a secret key with a space. Each is refused with 400 and a message that begins with the field's path, or with value, and doesn't repeat what was typed. The saved secrets are unchanged, and the next call is still signed.
+tags: [permissions, egress]
+needs: process
+given:
+  - org-admin
+  - org-publisher
+  - mock-aws-service
+  - aws-key
+  - agent-with-key-sender
+  - shared-app-key-sender
+when:
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/shelf%2Faws", status: 200, body: { value: app-key-e2e, kind: egress, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: AKIAMADEUPFORTESTS03, region: us-east-1, service: dynamodb } }, fields: { auth.type: aws } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/secrets, status: 400, body: { bindingId: shelf/aws, value: "typed-in-e2e", kind: 2, scope: 1, allowedDestinations: [shelf.objects.example], auth: { type: aws, region: eu-west-1, service: s3 } }, contains: "auth.accessKeyId:", lacks: "typed-in-e2e" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/secrets, status: 400, body: { bindingId: shelf/aws, value: "typed-in-e2e", kind: 2, scope: 1, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: "typed/in", region: eu-west-1, service: s3 } }, contains: "auth.accessKeyId:", lacks: "typed/in" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/secrets, status: 400, body: { bindingId: shelf/aws, value: "typed-in-e2e", kind: 2, scope: 1, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: ASIAMADEUPFORTESTS01, region: eu-west-1, service: s3 } }, contains: "auth.accessKeyId: this is a temporary key", lacks: "ASIAMADEUPFORTESTS01" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/secrets, status: 400, body: { bindingId: shelf/aws, value: "typed-in-e2e", kind: 2, scope: 1, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: AKIAMADEUPFORTESTS01, region: "eu west 1", service: s3 } }, contains: "auth.region:", lacks: "eu west 1" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/secrets, status: 400, body: { bindingId: shelf/aws, value: "typed-in-e2e", kind: 2, scope: 1, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: AKIAMADEUPFORTESTS01, region: eu-west-1, service: TypedIn } }, contains: "auth.service:", lacks: "TypedIn" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/secrets, status: 400, body: { bindingId: shelf/aws, value: "typed-in-e2e", kind: 2, scope: 1, allowedDestinations: [shelf.objects.example], auth: { type: basic, username: ada, accessKeyId: AKIAMADEUPFORTESTS01, region: eu-west-1, service: s3 } }, contains: "auth.accessKeyId:", lacks: "AKIAMADEUPFORTESTS01" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/secrets, status: 400, body: { bindingId: shelf/aws, value: "AKIAMADEUPFORTESTS02", kind: 2, scope: 1, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: AKIAMADEUPFORTESTS01, region: eu-west-1, service: s3 } }, contains: "value: this looks like an access key id", lacks: "AKIAMADEUPFORTESTS02" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/secrets, status: 400, body: { bindingId: shelf/aws, value: "two words", kind: 2, scope: 1, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: AKIAMADEUPFORTESTS01, region: eu-west-1, service: s3 } }, contains: "value:", lacks: "two words" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/org/secrets, status: 400, body: { bindingId: shelf/aws, value: "typed-in-e2e", kind: 2, scope: 1, allowedDestinations: [shelf.objects.example], auth: { type: aws, region: eu-west-1, service: s3 } }, contains: "auth.accessKeyId:", lacks: "typed-in-e2e" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/org/secrets, status: 400, body: { bindingId: shelf/aws, value: "typed-in-e2e", kind: 2, scope: 1, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: "typed/in", region: eu-west-1, service: s3 } }, contains: "auth.accessKeyId:", lacks: "typed/in" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/org/secrets, status: 400, body: { bindingId: shelf/aws, value: "typed-in-e2e", kind: 2, scope: 1, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: ASIAMADEUPFORTESTS01, region: eu-west-1, service: s3 } }, contains: "auth.accessKeyId: this is a temporary key", lacks: "ASIAMADEUPFORTESTS01" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/org/secrets, status: 400, body: { bindingId: shelf/aws, value: "typed-in-e2e", kind: 2, scope: 1, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: AKIAMADEUPFORTESTS01, region: "eu west 1", service: s3 } }, contains: "auth.region:", lacks: "eu west 1" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/org/secrets, status: 400, body: { bindingId: shelf/aws, value: "typed-in-e2e", kind: 2, scope: 1, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: AKIAMADEUPFORTESTS01, region: eu-west-1, service: TypedIn } }, contains: "auth.service:", lacks: "TypedIn" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/org/secrets, status: 400, body: { bindingId: shelf/aws, value: "typed-in-e2e", kind: 2, scope: 1, allowedDestinations: [shelf.objects.example], auth: { type: basic, username: ada, accessKeyId: AKIAMADEUPFORTESTS01, region: eu-west-1, service: s3 } }, contains: "auth.accessKeyId:", lacks: "AKIAMADEUPFORTESTS01" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/org/secrets, status: 400, body: { bindingId: shelf/aws, value: "AKIAMADEUPFORTESTS02", kind: 2, scope: 1, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: AKIAMADEUPFORTESTS01, region: eu-west-1, service: s3 } }, contains: "value: this looks like an access key id", lacks: "AKIAMADEUPFORTESTS02" }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/org/secrets, status: 400, body: { bindingId: shelf/aws, value: "two words", kind: 2, scope: 1, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: AKIAMADEUPFORTESTS01, region: eu-west-1, service: s3 } }, contains: "value:", lacks: "two words" }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/shelf%2Faws", status: 400, body: { value: "typed-in-e2e", kind: egress, allowedDestinations: [shelf.objects.example], auth: { type: aws, region: eu-west-1, service: s3 } }, contains: "auth.accessKeyId:", lacks: "typed-in-e2e" }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/shelf%2Faws", status: 400, body: { value: "typed-in-e2e", kind: egress, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: "typed/in", region: eu-west-1, service: s3 } }, contains: "auth.accessKeyId:", lacks: "typed/in" }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/shelf%2Faws", status: 400, body: { value: "typed-in-e2e", kind: egress, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: ASIAMADEUPFORTESTS01, region: eu-west-1, service: s3 } }, contains: "auth.accessKeyId: this is a temporary key", lacks: "ASIAMADEUPFORTESTS01" }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/shelf%2Faws", status: 400, body: { value: "typed-in-e2e", kind: egress, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: AKIAMADEUPFORTESTS01, region: "eu west 1", service: s3 } }, contains: "auth.region:", lacks: "eu west 1" }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/shelf%2Faws", status: 400, body: { value: "typed-in-e2e", kind: egress, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: AKIAMADEUPFORTESTS01, region: eu-west-1, service: TypedIn } }, contains: "auth.service:", lacks: "TypedIn" }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/shelf%2Faws", status: 400, body: { value: "typed-in-e2e", kind: egress, allowedDestinations: [shelf.objects.example], auth: { type: basic, username: ada, accessKeyId: AKIAMADEUPFORTESTS01, region: eu-west-1, service: s3 } }, contains: "auth.accessKeyId:", lacks: "AKIAMADEUPFORTESTS01" }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/shelf%2Faws", status: 400, body: { value: "AKIAMADEUPFORTESTS02", kind: egress, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: AKIAMADEUPFORTESTS01, region: eu-west-1, service: s3 } }, contains: "value: this looks like an access key id", lacks: "AKIAMADEUPFORTESTS02" }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/shelf%2Faws", status: 400, body: { value: "two words", kind: egress, allowedDestinations: [shelf.objects.example], auth: { type: aws, accessKeyId: AKIAMADEUPFORTESTS01, region: eu-west-1, service: s3 } }, contains: "value:", lacks: "two words" }
+  - identity-request: { as: org-admin, credential: key, method: get, path: "/v1/secrets/shelf%2Faws", status: 200, fields: { auth.type: aws, auth.accessKeyId: AKIAMADEUPFORTESTS01, auth.region: eu-west-1, auth.service: s3 } }
+  - identity-request: { as: org-publisher, credential: key, method: get, path: "/v1/apps/{{app:shared-app-key-sender}}/secrets/shelf%2Faws", status: 200, fields: { auth.type: aws, auth.accessKeyId: AKIAMADEUPFORTESTS03, auth.region: us-east-1, auth.service: dynamodb, kind: egress } }
+  - chat: { text: "e2e-step:after List the shelf", agent: agent-with-key-sender }
+then:
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-aws-service, path: /after, count: 1, has: ["signed-by=aws-key", "for=AKIAMADEUPFORTESTS01/eu-west-1/s3"] } }
+guards:
+  - vam:crates/vam-spec/src/secret_auth.rs
+  - vam:crates/vam-orchestrator/src/secrets.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/api/org_secrets_admin.rs
+  - vam:crates/vam-orchestrator/src/api/apps.rs
+mock:
+  - when: { step: after, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: after, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { host: shelf.objects.example, path: /after, headers: [[Authorization, vamsec_shelf_aws]] } } }
+  - when: { step: after, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-a-wrong-aws-setting-is-refused-by-name } } }
+status: active

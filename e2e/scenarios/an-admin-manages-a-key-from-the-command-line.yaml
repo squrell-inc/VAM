@@ -1,0 +1,31 @@
+id: an-admin-manages-a-key-from-the-command-line
+title: An admin manages a key from the command line
+description: >
+  An admin adds a private marketplace, replaces its key and removes it with vam marketplace, the key in a variable. Without a terminal and without the variable the command stops and names the option. No command prints the key.
+tags: [connectors]
+needs: process
+nodeEnv: { VAMD_PRIVATE_MARKETPLACES: "on" }
+given:
+  - { piece: org-admin, as: admin }
+  - marketplace-private
+when:
+  - cli: { as: admin, args: [marketplace, add, "https://github.com/acme-example/vam-agents", --publisher-domain, access.community.example, --access-key-from-env, REPO_KEY], env: { REPO_KEY: "{{access-key:marketplace-private}}" }, root: { from: version/empty }, exit: ok, timeout: 120, absent: ["{{access-key:marketplace-private}}"] }
+  - expect: { marketplaces: { marketplace: marketplace-private, as: admin, fields: { private: true, accessKeyAddedAt: { present: true } }, absent: [lastError] } }
+  - cli: { as: admin, args: [marketplace, ls], root: { from: version/empty }, exit: ok, contains: ["access.community.example", "private"] }
+  - git-key: { piece: marketplace-private }
+  - cli: { as: admin, args: [marketplace, key, "{{marketplace:marketplace-private}}"], root: { from: version/empty }, exit: fail, contains: ["--access-key-from-env"] }
+  - cli: { as: admin, args: [marketplace, key, "{{marketplace:marketplace-private}}", --remove, --access-key-from-env, REPO_KEY], env: { REPO_KEY: "{{access-key:marketplace-private}}" }, root: { from: version/empty }, exit: fail, contains: ["--remove"] }
+  - cli: { as: admin, args: [marketplace, key, "{{marketplace:marketplace-private}}", --access-key-from-env, REPO_KEY], env: { REPO_KEY: "{{access-key:marketplace-private}}" }, root: { from: version/empty }, exit: ok, timeout: 120, absent: ["{{access-key:marketplace-private}}"] }
+  - marketplace-refresh: { marketplace: marketplace-private, as: admin }
+  - expect: { marketplaces: { marketplace: marketplace-private, as: admin, fields: { private: true, accessKeyAddedAt: { present: true } }, absent: [lastError] } }
+then:
+  - cli: { as: admin, args: [marketplace, key, "{{marketplace:marketplace-private}}", --remove], root: { from: version/empty }, exit: ok, timeout: 120 }
+  - expect: { marketplaces: { marketplace: marketplace-private, as: admin, fields: { private: false }, absent: [accessKeyAddedAt] } }
+  - expect: { secret-absent: { secret: marketplace-private, node: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/marketplaces.rs
+  - vam:crates/vam-orchestrator/src/marketplace/mod.rs
+  - vam:crates/vam-orchestrator/src/marketplace/fetch.rs
+  - vam:crates/vam-orchestrator/src/marketplace/store.rs
+  - vam:crates/vam-cli/src/cmd/marketplace.rs
+status: active

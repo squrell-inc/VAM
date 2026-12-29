@@ -1,0 +1,51 @@
+id: a-company-key-is-entered-once-and-never-read-back
+title: An admin enters the company key once, and no route gives it back
+description: >
+  Enabling the Bank connector without its key is refused, a member may not enter one, and a key of another kind is refused. After an admin enters the client id and secret, no route shows them or deletes them. Switching off and on again needs no key. Another client id needs its secret again. Switching off with an empty client removes the key, and then enabling asks for it again.
+tags: [connectors, permissions]
+needs: process
+given:
+  - org-admin
+  - org-member
+  - org-administrator
+  - new-client-secret
+  - marketplace-community-connectors
+when:
+  - marketplace-add: { piece: marketplace-community-connectors, as: org-admin }
+  - marketplace-refresh: { marketplace: marketplace-community-connectors, as: org-admin }
+  - marketplace-install: { marketplace: marketplace-community-connectors, listing: bank-connector, as: org-admin }
+  - expect: { connectors: { id: bank, as: org-member, fields: { state: askAdmin, node.configured: false } } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/bank/node, status: 409, body: { enabled: true } }
+  - identity-request: { as: org-member, credential: key, method: put, path: /v1/connectors/bank/node, status: 403, body: { enabled: true, client: { clientId: vam-e2e, clientSecret: "{{value:new-client-secret}}" } } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/bank/node, status: 400, body: { enabled: true, companyKey: { accessKeyId: AKIAMADEUPFORTESTS01, secretAccessKey: "{{value:new-client-secret}}" } } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/bank/node, status: 400, body: { enabled: true, client: { clientId: "", clientSecret: "{{value:new-client-secret}}" } } }
+  - expect: { connectors: { id: bank, as: org-member, fields: { state: askAdmin, node.configured: false } } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/bank/node, status: 200, body: { enabled: true, client: { clientId: vam-e2e, clientSecret: "{{value:new-client-secret}}" } } }
+  - expect: { connectors: { id: bank, as: org-member, fields: { state: connected, node.enabled: true, node.configured: true } } }
+  - expect: { connectors: { id: bank, as: org-administrator, fields: { state: connected, node.configured: true } } }
+  - api-call: { path: /v1/connectors, as: org-administrator, absent: new-client-secret }
+  - api-call: { path: /v1/connectors, as: org-member, absent: new-client-secret }
+  - api-call: { path: /v1/secrets, as: org-administrator, absent: new-client-secret }
+  - api-call: { path: /v1/secrets, as: org-member, absent: new-client-secret }
+  - api-call: { path: /v1/mcp/connections, as: org-administrator, absent: new-client-secret }
+  - api-call: { path: /v1/mcp/connections, as: org-member, absent: new-client-secret }
+  - identity-request: { as: org-administrator, credential: key, path: "/v1/secrets?scope=org", status: 200, lacks: company-key }
+  - api-call: { method: DELETE, path: "/v1/secrets/connector%2Fbank%2Fcompany-key?scope=org", as: org-administrator, refused: true }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/secrets, status: 400, body: { bindingId: connector/bank/company-key, value: mine, kind: 2, scope: 1, allowedDestinations: [api.keybank.example] } }
+  - expect: { connectors: { id: bank, as: org-member, fields: { state: connected } } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/bank/node, status: 200, body: { enabled: false } }
+  - expect: { connectors: { id: bank, as: org-member, fields: { state: askAdmin, node.configured: true } } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/bank/node, status: 200, body: { enabled: true } }
+  - expect: { connectors: { id: bank, as: org-member, fields: { state: connected } } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/bank/node, status: 400, body: { enabled: true, client: { clientId: another } }, contains: clientSecret }
+  - expect: { connectors: { id: bank, as: org-member, fields: { state: connected } } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/bank/node, status: 200, body: { enabled: false, client: null } }
+then:
+  - expect: { connectors: { id: bank, as: org-member, fields: { state: askAdmin, node.configured: false } } }
+  - identity-request: { as: org-administrator, credential: key, method: put, path: /v1/connectors/bank/node, status: 409, body: { enabled: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/connectors.rs
+  - vam:crates/vam-orchestrator/src/connectors.rs
+  - vam:crates/vam-spec/src/connector.rs
+  - vam:crates/vam-spec/src/connector_listing.rs
+status: active

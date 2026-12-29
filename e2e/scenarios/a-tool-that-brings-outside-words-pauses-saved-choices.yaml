@@ -1,0 +1,62 @@
+id: a-tool-that-brings-outside-words-pauses-saved-choices
+title: After a tool brings other people's words a saved allow no longer counts in that chat
+description: >
+  With a saved allow, a run writes with no card, then uses a tool marked as bringing other people's
+  words, and its next write asks once only, with its own reason. The next message in that chat asks
+  too; a new chat does not.
+tags: [permissions, approval]
+needs: process
+given:
+  - org-admin
+  - agent-that-reads-outside-words-and-asks-before-writing
+when:
+  - publish-skill: { piece: skill-that-brings-outside-words }
+  - chat: { text: "e2e-step:save Write one", draft: false }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true } } }
+  - approve: { always: true }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:read Write two, read the message and write again", draft: false }
+then:
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "other people's words are in this chat: asks every time, a new chat starts clean" } }
+  - expect: { thread: { role: tool, contains: "the meeting moved" } }
+  - approve: { always: true, refused: true }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "other people's words are in this chat: asks every time, a new chat starts clean" } }
+  - approve: latest
+  - expect: { run: succeeded }
+  - expect: { file: { path: two.txt, present: true } }
+  - chat: { text: "e2e-step:next Write three", draft: false, thread: continue }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "other people's words are in this chat: asks every time, a new chat starts clean" } }
+  - deny: latest
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:fresh Write four", draft: false }
+  - expect: { run: succeeded }
+  - expect: { file: { path: four.txt, present: true } }
+  - expect: { file: { path: three.txt, absent: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/whose_words.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/session.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: one.txt, content: e2e } } }
+  - when: { step: save }
+    reply: { text: done }
+  - when: { step: read, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: two.txt, content: e2e } } }
+  - when: { step: read, toolName: load_skill }
+    reply: { toolCall: { name: read_outside_words, args: {} } }
+  - when: { step: read, toolName: read_outside_words }
+    reply: { toolCall: { name: write_file, args: { path: again.txt, content: e2e } } }
+  - when: { step: read, notAfterTool: load_skill, toolName: write_file }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-that-brings-outside-words-a-tool-that-brings-outside-words-pauses-saved-choices } } }
+  - when: { step: read }
+    reply: { text: done }
+  - when: { step: next, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: three.txt, content: e2e } } }
+  - when: { step: next }
+    reply: { text: done }
+  - when: { step: fresh, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: four.txt, content: e2e } } }
+  - when: { step: fresh }
+    reply: { text: done }
+status: active

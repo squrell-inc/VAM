@@ -814,12 +814,19 @@ fn refuse_foreign_row(id: &str) -> OrchestratorError {
     ))
 }
 
-/// Connects a member to an MCP connector with the API key they entered at
+fn changed_meanwhile(id: &str) -> OrchestratorError {
+    OrchestratorError::Conflict(format!(
+        "the `{id}` connector changed while the key was being saved: read it again and retry"
+    ))
+}
+
+/// Connects a member to an MCP connector with the credential they typed at
 /// `PUT /v1/connectors/{id}/connection` (CN-7.7). The caller holds the member's connection lock and
 /// has decided every refusal that needs no read of the row (body, enable, address, host).
 ///
-/// The key becomes `Authorization: Bearer <key>` (the connector file has no other form: `mcp`
-/// takes only a URL and tools), sealed here and pinned to the MCP host. It is NOT stored first: the
+/// The credential becomes the one header that the connector's file asks for
+/// ([`connectors::mcp_key_header`]: `Authorization: Bearer <key>` when it names none), sealed here
+/// and pinned to the MCP host. It is NOT stored first: the
 /// tool listing gets it from memory, only the connector's vetted tools are kept, and the guarded row
 /// write stores the header row and the static row in one transaction, after it has checked that the
 /// row is still the one read under the lock. A refused listing, an unusable answer or a refused
@@ -830,7 +837,7 @@ pub(crate) async fn connect_api_key_mcp(
     auth: &AuthContext,
     id: &str,
     url: &str,
-    api_key: &str,
+    key: &connectors::PutTypedRequest,
     idempotency: &str,
 ) -> Result<McpConnection, ApiError> {
     let scope = SecretScope::User;
@@ -881,25 +888,27 @@ pub(crate) async fn connect_api_key_mcp(
             Err(e) => return Err(e.into()),
         };
     }
-    // Always `Authorization: Bearer <key>`: a connector file's `mcp` has only a URL and tools, so
-    // it cannot ask for another header and a key is never sent in a form the publisher did not
-    // declare.
-    let authorization = format!("Bearer {api_key}");
-    let header = stage_mcp_header_credential(
+    // A key is never sent in a form that the publisher did not declare.
+    let file = state.store.connector_entry(id)?.map(|e| e.def);
+    let form = file.as_ref().and_then(connectors::mcp_key_header);
+    let (name, prefix) = form.clone().ok_or_else(|| changed_meanwhile(id))?;
+    let value = key.header_value(&prefix);
+    let mut header = stage_mcp_header_credential(
         &state.vault,
         scope,
         id,
-        "Authorization",
-        &authorization,
+        &name,
+        &value,
         &host,
         Some(idempotency),
         auth.role(),
     )?;
+    header.auth = file.as_ref().and_then(connectors::mcp_header_type);
     let header_bindings = vec![HeaderBinding {
-        name: "Authorization".into(),
+        name,
         binding_id: header.binding_id.clone(),
     }];
-    let staged_plaintext = vec![(header.binding_id.clone(), SecretString::new(authorization))];
+    let staged_plaintext = vec![(header.binding_id.clone(), SecretString::new(value))];
     let mut listed = snapshot(
         state,
         scope,
@@ -914,8 +923,12 @@ pub(crate) async fn connect_api_key_mcp(
     assert_no_visible_name_collision(&state.store, scope, &owner, id, &listed.tools)?;
     // The connector may have been turned off, or changed, while the server answered.
     connectors::gate_mcp_write(&state.store, id, Some(url), None)?;
+    let now = state.store.connector_entry(id)?.map(|e| e.def);
+    if now.as_ref().and_then(connectors::mcp_key_header) != form {
+        return Err(changed_meanwhile(id).into());
+    }
     #[cfg(test)]
-    connectors::test_signal::pause(&format!("mcp-connect-write:{id}")).await;
+    connectors::test_signal::pause(&format!("mcp-connect-write:{host}")).await;
     state.store.upsert_mcp_connection_guarded(
         scope,
         &owner,
@@ -930,6 +943,14 @@ pub(crate) async fn connect_api_key_mcp(
         },
         std::slice::from_ref(&header),
     )?;
+    // The header that an earlier file named is not sent any more.
+    for old in existing.iter().flat_map(|row| &row.header_bindings) {
+        if old.binding_id != header.binding_id {
+            state
+                .store
+                .delete_connection_secret(scope, &owner, &old.binding_id)?;
+        }
+    }
     if let Some(guard) = credential_guard.as_mut() {
         // The OAuth tokens are gone: callers that started with them retry instead of observing an
         // earlier refresh failure.

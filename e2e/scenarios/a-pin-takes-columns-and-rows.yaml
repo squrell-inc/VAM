@@ -1,0 +1,38 @@
+# Proves: AH-R301, AH-R303
+id: a-pin-takes-columns-and-rows
+title: A pin takes any size of 1 to 4 columns and 1 to 3 rows
+description: >
+  The owner pins the Inbox: it is 1 by 1, old name s. A PATCH with cols 4 and rows 1 saves it, and the pin also carries the nearest old name, m. A PATCH with an old name still works, and columns with rows win when both are sent. A number alone, one out of range, an unknown name and an empty body are 400 and save nothing.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-that-publishes-pages
+when:
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pins", status: 201, body: { kind: inbox }, fields: { cols: 1, rows: 1, size: s }, remember: { field: pinId, as: ibx } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/pins/{{ibx}}", status: 200, body: { cols: 4, rows: 1 }, fields: { cols: 4, rows: 1, size: m } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/pins/{{ibx}}", status: 200, body: { size: l }, fields: { cols: 2, rows: 2, size: l } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/pins/{{ibx}}", status: 200, body: { cols: 3, rows: 3, size: s }, fields: { cols: 3, rows: 3, size: l } }
+then:
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/pins/{{ibx}}", status: 400, body: { cols: 2 } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/pins/{{ibx}}", status: 400, body: { rows: 2 } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/pins/{{ibx}}", status: 400, body: { cols: 5, rows: 1 } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/pins/{{ibx}}", status: 400, body: { cols: 1, rows: 4 } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/pins/{{ibx}}", status: 400, body: { cols: 0, rows: 1 } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/pins/{{ibx}}", status: 400, body: { cols: 1.5, rows: 1 } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/pins/{{ibx}}", status: 400, body: { cols: 2, rows: 1, size: xl } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/pins/{{ibx}}", status: 400, body: {} }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pins", status: 400, body: { kind: inbox, cols: 2 } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/pins/pn_missing", status: 404, body: { cols: 2, rows: 1 } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pins", status: 200, fields: { pins.0.pinId: "{{ibx}}", pins.0.cols: 3, pins.0.rows: 3, pins.0.size: l } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run.
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pins/{{ibx}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/api/pins.rs
+mock:
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

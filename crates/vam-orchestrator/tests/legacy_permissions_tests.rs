@@ -394,6 +394,7 @@ fn catalog_with(extra: &[(&str, i32)]) -> Vec<ToolCatalogEntry> {
             side_effect: *side_effect,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
     }
     catalog
@@ -617,6 +618,7 @@ fn monitored_tools_suspend_until_a_grant_then_execute() {
         side_effect: 2,
         skill_name: String::new(),
         approval_required: false,
+        brings_outside_words: false,
     };
     seed_catalog(&store, session_id, std::slice::from_ref(&insert_fact));
     bind_run(&store, session_id, run_id, agent_urn, None, None, vec![]);
@@ -712,6 +714,7 @@ fn legacy_agent_without_capability_policy_uses_builtins_and_does_not_ask() {
         side_effect: vam_spec::v1::SideEffectClass::MutableExternal as i32,
         skill_name: String::new(),
         approval_required: false,
+        brings_outside_words: false,
     };
     seed_catalog(&store, session_id, std::slice::from_ref(&mcp));
     bind_run(&store, session_id, run_id, agent_urn, None, None, vec![]);

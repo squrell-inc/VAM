@@ -7,7 +7,7 @@ mod components {
     use super::*;
 
     #[test]
-    fn the_29_names_are_the_catalog() {
+    fn the_40_names_are_the_catalog() {
         let names: Vec<&str> = crate::blocks::catalog()
             .unwrap()
             .components
@@ -45,7 +45,18 @@ mod components {
                 "Date",
                 "Toggle",
                 "Button",
-                "Html"
+                "Html",
+                "Nav",
+                "Screen",
+                "Card",
+                "Icon",
+                "Avatar",
+                "Banner",
+                "Ask",
+                "Filter",
+                "Detail",
+                "Menu",
+                "Dialog"
             ]
         );
     }
@@ -59,8 +70,8 @@ mod components {
 
     #[test]
     fn known_aliases_are_named() {
-        let r = card("root = Page(\"T\", [Card(\"x\", [])])\n");
-        assert!(issue(&r, "unknown_component").fix.contains("use Section"));
+        let r = card("root = Page(\"T\", [Stack([Text(\"x\")])])\n");
+        assert!(issue(&r, "unknown_component").fix.contains("use Column"));
         let r = card("root = Page(\"T\", [Metric(\"x\", 1)])\n");
         assert!(issue(&r, "unknown_component").fix.contains("use Stat"));
     }

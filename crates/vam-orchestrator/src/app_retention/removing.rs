@@ -487,10 +487,14 @@ impl<'a> Remover<'a> {
             app.with_data || app.has_history || app.folder.as_ref().is_some_and(shares)
         })?;
         let space = mark.space_id.clone();
-        let erased = self.durable_tx(|tx| Ok(erase_space_rows(tx, &space)?));
+        let erased = self.durable_tx(|tx| {
+            crate::memory_erase::note(tx, &space)?;
+            Ok(erase_space_rows(tx, &space)?)
+        });
         // It may have failed only after the rows were gone.
         self.passed.set(erased.is_ok() || !self.has_row(&space));
         erased?;
+        crate::memory_erase::wake();
         (self.watch)(Step::RowsGone);
         self.remove_copies(mark)?;
         // An upload that asked before the mark was there ends first.
@@ -669,7 +673,11 @@ impl<'a> Remover<'a> {
         };
         self.store.point_newest_snapshot_at(&space, &head)?;
         (self.watch)(Step::SnapshotPointed);
-        self.durable_tx(|tx| Ok(erase_space_rows_except(tx, &space, &kept.pages)?))?;
+        self.durable_tx(|tx| {
+            crate::memory_erase::note(tx, &space)?;
+            Ok(erase_space_rows_except(tx, &space, &kept.pages)?)
+        })?;
+        crate::memory_erase::wake();
         (self.watch)(Step::RowsGone);
         self.remove_copies(mark)?;
         self.remove_old_lists(mark, &head, &kept.lists)?;

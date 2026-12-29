@@ -1,0 +1,37 @@
+# Proves: AH-R406
+id: a-dashboard-name-is-taken-once
+title: A dashboard name is taken once
+description: >
+  A second dashboard with the same name is 409 name_taken, also with other capital letters, other spaces and accents, and so are Main and Sidebar. An empty name and one of 61 characters are 400. A rename keeps the same rule, but a dashboard may change the capitals of its own name.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - agent-that-publishes-pages
+when:
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/dashboards, status: 201, body: { name: Été }, fields: { dashboardId: { matches: "^db_" }, name: Été }, remember: { field: dashboardId, as: ete } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/dashboards, status: 201, body: { name: Sales }, fields: { dashboardId: { matches: "^db_" }, name: Sales }, remember: { field: dashboardId, as: sal } }
+then:
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/dashboards, status: 409, contains: name_taken, body: { name: ÉTÉ } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/dashboards, status: 409, contains: name_taken, body: { name: " été " } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/dashboards, status: 409, contains: name_taken, body: { name: main } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/dashboards, status: 409, contains: name_taken, body: { name: SIDEBAR } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/dashboards, status: 400, contains: name, body: { name: "  " } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: /v1/dashboards, status: 400, contains: name, body: { name: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/dashboards/{{sal}}", status: 409, contains: name_taken, body: { name: ÉTÉ } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/dashboards/{{ete}}", status: 200, body: { name: ÉTÉ }, fields: { name: ÉTÉ } }
+  - identity-request: { as: org-admin, credential: key, path: /v1/dashboards, status: 200, fields: { dashboards.0.name: ÉTÉ, dashboards.1.name: Sales, dashboards.2: { absent: true } } }
+  # Cleanup: the node and its bootstrap key are shared by every scenario of a run.
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/dashboards/{{ete}}", status: 204 }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/dashboards/{{sal}}", status: 204 }
+guards:
+  - vam:crates/vam-orchestrator/src/pins.rs
+  - vam:crates/vam-orchestrator/src/api/pins.rs
+  - vam:crates/vam-orchestrator/src/dashboards.rs
+  - vam:crates/vam-orchestrator/src/api/dashboards.rs
+mock:
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

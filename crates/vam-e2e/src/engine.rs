@@ -387,6 +387,8 @@ pub struct Engine {
     connector_mocks: Option<std::sync::Arc<connectors::Mocks>>,
     /// Where marketplace pieces make their repositories.
     marketplace_root: Option<std::path::PathBuf>,
+    /// Serves the marketplace pieces that need a key.
+    marketplace_server: Option<crate::git_server::GitServer>,
     /// A bench slice run (BB2): chat text goes out as written, with no expansion and no
     /// whitespace change (`crate::bench_slice::slice_prompt`).
     verbatim_chat: bool,
@@ -431,6 +433,7 @@ impl Engine {
             next_trial: None,
             connector_mocks: None,
             marketplace_root: None,
+            marketplace_server: None,
             verbatim_chat: false,
         }
     }
@@ -844,7 +847,7 @@ impl Engine {
             self.start_mock_provider_piece(alias, &wp)?;
         }
         if wp.kind == PieceKind::GitMarketplace {
-            self.start_git_marketplace_piece(&wp)?;
+            self.start_git_marketplace_piece(alias, &wp)?;
         }
         if wp.kind == PieceKind::ReleaseServer {
             self.start_release_server_piece(alias, &wp)?;
@@ -2391,7 +2394,19 @@ impl Engine {
         self.wait_healthy()
     }
 
-    fn restart_vamd(&mut self) -> Result<(), Fail> {
+    fn restart_vamd(
+        &mut self,
+        node_env: &std::collections::BTreeMap<String, String>,
+        s: &Scenario,
+    ) -> Result<(), Fail> {
+        if !node_env.is_empty() {
+            let mut env = s.node_env.clone();
+            env.extend(node_env.clone());
+            self.vamd
+                .set_env(env.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+            // What the next scenario compares its own with, so it gets its settings back.
+            self.node_env_applied = env;
+        }
         self.vamd
             .restart()
             .map_err(|e| Fail::new(Class::Env, "vamd restarts", e))?;
@@ -3354,7 +3369,7 @@ impl Engine {
             Step::Submit(s) => self.submit_gate(s),
             Step::StartPlaybook(sp) => self.start_playbook(sp, s),
             Step::StopSession(r) => self.stop_session(r.agent.as_deref()),
-            Step::RestartVamd(_) => self.restart_vamd(),
+            Step::RestartVamd(r) => self.restart_vamd(&r.node_env, s),
             Step::Sleep(w) => {
                 std::thread::sleep(Duration::from_secs(w.secs));
                 Ok(())
@@ -3371,6 +3386,7 @@ impl Engine {
             Step::DamageAppData(d) => self.damage_app_data(d),
             Step::CleanUpAfter(c) => self.clean_up_after(c),
             Step::NodeFilesLack(n) => self.node_files_lack(n),
+            Step::BrokerFilesLack(n) => self.broker_files_lack(n),
             Step::SpaceOfApp(a) => self.space_of_app(a),
             Step::CopiesKey(k) => self.copies_key(k),
             Step::CopiesSettings(c) => self.copies_settings(c),
@@ -3417,6 +3433,8 @@ impl Engine {
             Step::ReleaseAgent(x) => self.release_agent(x),
             Step::GitTag(x) => self.git_tag(x),
             Step::MarketplaceAdd(x) => self.marketplace_add(x),
+            Step::GitKey(x) => self.git_key(x),
+            Step::MarketplacePut(x) => self.marketplace_put(x),
             Step::MarketplaceRefresh(x) => self.marketplace_act("refresh", x),
             Step::MarketplaceInstall(x) => self.marketplace_act("install", x),
             Step::MarketplaceUpdate(x) => self.marketplace_act("update", x),
@@ -4189,7 +4207,13 @@ impl Engine {
     /// A `secret` piece: an org secret with a random value made here and kept in memory. The
     /// value carries characters that percent and JSON encodings change.
     fn put_secret_piece(&mut self, alias: &str, name: &str, wp: &WorldPiece) -> Result<(), Fail> {
-        let value = format!("tok-{}/+=&\"z", secret_hex(12));
+        let kind_of_key = wp.auth.as_ref().and_then(|auth| auth["type"].as_str());
+        let value = if kind_of_key == Some("google_service_account") {
+            crate::token_service::new_key_file()
+                .map_err(|e| Fail::new(Class::Harness, "a new Google key file", e))?
+        } else {
+            format!("tok-{}/+=&\"z", secret_hex(12))
+        };
         // Two spellings of an egress secret: `egress: {bindingId, allowedDestinations}` (the
         // binding id is used as written) or `secretKind: egress` with `bindingSuffix` and
         // `allowedDestinations` (the binding id is the run-unique name plus the suffix).
@@ -4220,6 +4244,18 @@ impl Engine {
                 )
             }
         };
+        if let Some(username) = wp.auth.as_ref().and_then(|auth| auth["username"].as_str()) {
+            use base64::Engine as _;
+            let pair = format!("{username}:{value}");
+            let pair = base64::engine::general_purpose::STANDARD.encode(pair);
+            let companion = format!("{alias}#pair");
+            self.ctx.secrets.insert(companion, Secret(pair));
+        }
+        self.tell_key_service(alias, &value);
+        if wp.deferred {
+            self.ctx.secrets.insert(alias.to_string(), Secret(value));
+            return Ok(());
+        }
         let scope = match wp.scope.as_deref() {
             None | Some("org") => 1,
             Some("user") => 2,
@@ -4243,6 +4279,7 @@ impl Engine {
                     "kind": kind,
                     "scope": scope,
                     "allowedDestinations": destinations,
+                    "auth": wp.auth,
                 }),
             )
             .map_err(conn)?;
@@ -4755,6 +4792,9 @@ impl Engine {
             "no form of secret `{}` in what the run left behind",
             x.secret
         );
+        if x.node {
+            self.expect_secret_not_on_the_node(x, &what)?;
+        }
         // A scenario that never started a run (a connector sign-in with no chat) has no thread,
         // receipt or workspace to search: the node's own listings are what it can leak into.
         if self.ctx.runs.is_empty() {

@@ -1,0 +1,52 @@
+# Proves: ME-R312, ME-R313
+id: a-shared-pin-is-only-in-the-prompt-of-agents-that-may-use-memory
+title: A shared pinned fact is only in the prompt of agents that may use memory
+description: >
+  A person shares and pins a fact. A chat with another agent that may use memory has it under the pinned context. A chat with an agent whose policy denies memory has no such section and records no brief.
+tags: [chat, permissions]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers
+  - agent-with-every-tool-and-memory
+  - agent-that-may-not-use-memory
+when:
+  - chat: { text: "e2e-step:share Please share how I like to be answered", agent: agent-that-remembers }
+  - expect: { approval: pending, tool: remember, fields: { alwaysOffered: false, lockedReason: "a fact for all your agents is confirmed each time", approvalMessage: { contains: "Siskinmarkerheath" } } }
+  - approve: latest
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:may What do you know about me?", agent: agent-with-every-tool-and-memory }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "brief present" } }
+  - expect: { event: memory.brief, fields: { broker_id: vam.memory } }
+  - chat: { text: "e2e-step:maynot What do you know about me?", agent: agent-that-may-not-use-memory }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: assistant, contains: "no brief" } }
+  - expect: { event: memory.brief, absent: true }
+guards:
+  - vam:crates/vam-orchestrator/src/hook_context.rs
+  - vam:crates/vam-orchestrator/src/hsp_hooks.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:brokers/vam-memory/src/brief.rs
+mock:
+  - when: { step: share, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "Reply in German Siskinmarkerheath", category: preference, scope: about_you, pin: true }
+  - when: { step: share }
+    reply: { text: Done. }
+  - when: { step: may, systemContains: ["## Pinned context", "Reply in German Siskinmarkerheath"] }
+    reply: { text: brief present }
+  - when: { step: may }
+    reply: { text: brief missing }
+  - when: { step: maynot, systemContains: "## Pinned context" }
+    reply: { text: brief leaked }
+  - when: { step: maynot, systemContains: "Siskinmarkerheath" }
+    reply: { text: brief leaked }
+  - when: { step: maynot }
+    reply: { text: no brief }
+status: active

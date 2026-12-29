@@ -1,0 +1,43 @@
+id: an-assistant-gets-any-account-connected-in-the-same-chat
+title: The assistant gets any account of the node connected in the same chat
+description: >
+  The node has a connector with a remote MCP server and an API key. No skill of the assistant needs it. The assistant asks to connect the account. Confirming before the member entered the key is answered 409. After it, the run goes on in a fresh machine that lists the connector's tool, and the assistant uses it with the member's key. No form of the key is in the chat, the events, the receipt or the workspace.
+tags: [chat, approval, connectors, members]
+needs: process
+given:
+  - org-admin
+  - { piece: org-member, as: member }
+  - org-administrator
+  - mock-linear-server
+  - marketplace-community-connectors
+  - assistant-that-does-chores
+when:
+  - marketplace-add: { piece: marketplace-community-connectors, as: org-admin }
+  - marketplace-refresh: { marketplace: marketplace-community-connectors, as: org-admin }
+  - marketplace-install: { marketplace: marketplace-community-connectors, listing: keyed-bugwatch-connector, as: org-admin }
+  - connector-node: { id: keyed-bugwatch, enabled: true, as: org-administrator }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/me/primary-agent, status: 200, body: { agentUrn: "{{urn:assistant-that-does-chores}}" } }
+  - chat: { text: "e2e-step:ask What are my open issues", agent: assistant-that-does-chores, as: member }
+  - expect: { approval: pending, tool: propose_change }
+  - identity-request: { as: member, credential: key, path: /v1/approvals, status: 200, remember: { field: approvals.0.claims.requestId.urn, as: card } }
+  - identity-request: { as: member, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 409, contains: "Connect the account first", body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_SUBMITTED, response: { decision: approve } } }
+  - connector-connect: { id: keyed-bugwatch, apiKey: { piece: mock-linear-server, which: current }, as: member }
+  - identity-request: { as: member, credential: key, method: post, path: "/v1/approvals/{{card}}/decide", status: 200, body: { requestId: { urn: "{{card}}" }, decision: HITL_DECISION_SUBMITTED, response: { decision: approve } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { mock-requests: { piece: mock-linear-server, path: /mcp, has: [authorization, tool=list_issues], lacks: [authorization-wrong] } }
+  - expect: { receipt: { fields: { receipt.changes.0.change: CONNECT_CONNECTOR, receipt.changes.0.target: keyed-bugwatch, receipt.changes.0.website: { absent: true }, receipt.changes.0.result: applied } } }
+  - expect: { secret-absent: { secret: mock-linear-server } }
+guards:
+  - vam:crates/vam-orchestrator/src/chores.rs
+  - vam:crates/vam-orchestrator/src/change_proposal.rs
+  - vam:crates/vam-orchestrator/src/api/connectors.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+mock:
+  - when: { step: ask, toolName: keyed_bugwatch__list_issues }
+    reply: { text: Read. }
+  - when: { step: ask, toolName: propose_change }
+    reply: { toolCall: { name: keyed_bugwatch__list_issues, args: {} } }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: propose_change, args: { change: CONNECT_CONNECTOR, target: keyed-bugwatch, reason: "To read your issues" } } }
+status: active

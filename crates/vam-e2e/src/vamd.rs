@@ -306,8 +306,9 @@ impl Drop for VamdProcess {
 }
 
 pub fn tail_of(path: &Path, lines: usize) -> String {
-    match std::fs::read_to_string(path) {
+    match std::fs::read(path) {
         Ok(t) => {
+            let t = String::from_utf8_lossy(&t);
             let v: Vec<&str> = t.lines().collect();
             v[v.len().saturating_sub(lines)..].join("\n")
         }

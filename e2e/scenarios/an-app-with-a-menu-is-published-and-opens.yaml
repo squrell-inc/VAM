@@ -1,0 +1,64 @@
+# Proves: AL-R210, AL-R211, AL-R231
+id: an-app-with-a-menu-is-published-and-opens
+title: An app with a menu is published and opens
+description: >
+  An agent publishes an app with a menu of three screens. Its page answer has the menu, with the first item marked, and the three screens, of which only the first shows. It has the drawing of each icon once, and the style of the menu.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-manifest Write the manifest"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-blocks Write the page", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-app Publish it", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0.title: Studio }, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.body: { matches: "(?s)<nav [^>]*data-block=\"Nav\".*data-vam-go=\"s1\"[^>]*aria-current=\"page\".*data-vam-go=\"s2\".*data-vam-go=\"s3\".*</nav>" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.body: { matches: "(?s)<section [^>]*data-vam-screen=\"s1\" aria-label=\"Overview\">.*<section [^>]*data-vam-screen=\"s2\" hidden[^>]*>.*<section [^>]*data-vam-screen=\"s3\" hidden[^>]*>" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.body: { matches: "(?s)<h2 [^>]*>Overview</h2>.*<h2 [^>]*>Bookings</h2>.*<h2 [^>]*>Team</h2>.*<symbol id=\"vam-i-calendar\".*<symbol id=\"vam-i-home\"" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.css: { contains: ".vam-b-nav{" } } }
+guards:
+  - vam:crates/vam-spec/src/blocks/check.rs
+  - vam:crates/vam-spec/src/blocks/render.rs
+  - vam:crates/vam-spec/src/blocks/style.rs
+  - vam:spec/page/blocks/blocks.css
+mock:
+  - when: { step: write-manifest, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/studio/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": { "book": { "askFirst": false, "input": {} } },
+              "snapshot": "snapshot.json",
+              "schema": { "type": "object", "properties": { "waiting": { "type": "integer" } } }
+            }
+  - when: { step: write-blocks, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/studio/page.blocks
+          content: |
+            root = Page("Studio", [menu])
+            menu = Nav([overview, bookings, team])
+            overview = Screen("Overview", [Stat("Waiting", data.waiting)], icon: "home")
+            bookings = Screen("Bookings", [Icon("home"), Button("Book a room", "book")], icon: "calendar", count: data.waiting)
+            team = Screen("Team", [Text("Six people work here.")])
+  - when: { step: publish-app, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/studio/page.json, kind: app, title: Studio } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

@@ -1,0 +1,43 @@
+# Proves: ME-R103
+id: a-similar-fact-is-found-by-meaning
+title: With an embedding model a similar fact is found by its meaning, not only by its words
+description: >
+  The memory broker is installed with an embedding model. "I drive a car" is saved. The agent then saves "My vehicle, an automobile", which shares no word with it: the answer starts `memory_similar:` and holds the first fact, and nothing is saved.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - mock-embedding-key
+  - agent-that-remembers
+  # Listed after agent-that-remembers, which requires memory-broker: the later registration of vam.memory stays.
+  - memory-broker-embedding-similar
+when:
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/node/models/mock-embed-similar, status: 200, body: { provider: mock, modelName: mock-embed, displayName: Mock embed, inputModalities: [text], outputModalities: [embedding], embeddingDimensions: 64, contextWindow: 8000, prices: { inputMicro: 1000000, outputMicro: 0, cacheReadMicro: 0, cacheWriteMicro: 0 }, enabled: true } }
+  - chat: "e2e-step:save Please remember how I travel"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: "e2e-step:again Please remember what I own"
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "memory_similar:" } }
+  - expect: { thread: { role: tool, contains: "I drive a car" } }
+  - expect: { receipt: { fields: { receipt.memory.writes: { absent: true } } } }
+guards:
+  - vam:brokers/vam-memory/src/remember.rs
+  - vam:brokers/vam-memory/src/embed/mod.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "I drive a car", category: preference, scope: personal }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when: { step: again, stepStart: true }
+    reply:
+      toolCall:
+        name: remember
+        args: { text: "My vehicle, an automobile", category: preference, scope: personal }
+  - when: { step: again }
+    reply: { text: Done. }
+status: active

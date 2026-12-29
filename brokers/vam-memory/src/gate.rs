@@ -52,11 +52,21 @@ impl Caller {
     }
 }
 
-/// The scope an action names: only `personal` or `space`, never an id.
+impl Caller {
+    fn about_you_scope(&self) -> Option<Scope> {
+        (!self.user.is_empty() && !self.agent.is_empty()).then(|| Scope::AboutYou {
+            user_id: self.user.clone(),
+            agent_urn: self.agent.clone(),
+        })
+    }
+}
+
+/// The scope an action names: only `personal`, `about_you` or `space`, never an id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeKind {
     Personal,
     Space,
+    AboutYou,
 }
 
 impl ScopeKind {
@@ -64,6 +74,7 @@ impl ScopeKind {
         match s {
             "personal" => Some(Self::Personal),
             "space" => Some(Self::Space),
+            "about_you" => Some(Self::AboutYou),
             _ => None,
         }
     }
@@ -105,21 +116,34 @@ pub fn scope_for(caller: &Caller, kind: ScopeKind) -> Result<Scope, ToolError> {
         ScopeKind::Space => caller
             .space_scope()
             .ok_or_else(|| ToolError::scope_refused("space memory needs a Space")),
+        // ME-R300: the person's own list, so no shared app, and the agent must be stamped too.
+        ScopeKind::AboutYou => {
+            if !caller.app_id.is_empty() {
+                return Err(ToolError::scope_refused(
+                    "About you is not available in a shared app (locked rule)",
+                ));
+            }
+            caller
+                .about_you_scope()
+                .ok_or_else(|| ToolError::scope_refused("About you needs the user and the agent"))
+        }
     }
 }
 
 /// The scopes an id-based action (forget, pin, unpin) may find its fact in: the caller's own
-/// personal scope (when it has the ids) and the caller's Space. The first is `lookup only` in a
-/// shared app, where it can only turn an answer into a refusal.
+/// personal scope and About you list (when it has the ids) and the caller's Space. The first two
+/// are `lookup only` in a shared app, where they can only turn an answer into a refusal.
 pub struct Candidates {
     pub personal: Option<Scope>,
     pub space: Option<Scope>,
+    pub about_you: Option<Scope>,
 }
 
 pub fn candidates(caller: &Caller) -> Result<Candidates, ToolError> {
     let c = Candidates {
         personal: caller.personal_scope(),
         space: caller.space_scope(),
+        about_you: caller.about_you_scope(),
     };
     if c.personal.is_none() && c.space.is_none() {
         return Err(ToolError::scope_refused(
@@ -332,5 +356,100 @@ mod tests {
         let args =
             json!({"text": "I like the sk-8 shoes", "category": "preference", "scope": "personal"});
         assert!(crate::remember::remember(&store, &rules, &call(&c, &args, "r", "")).is_ok());
+    }
+
+    fn about_you(user: &str, agent: &str) -> Scope {
+        scope_for(&person(user, agent, "sp1"), ScopeKind::AboutYou).unwrap()
+    }
+
+    #[test]
+    fn about_you_has_no_agent_in_its_key() {
+        let (a, b) = (about_you("u1", "a1"), about_you("u1", "a2"));
+        assert_eq!(a.key(), "about_you:2:u1");
+        assert_eq!(a.key(), b.key());
+        // The person is in it, length first, and it is no other list's key.
+        assert_ne!(a.key(), about_you("u2", "a1").key());
+        let c = person("u1", "a1", "sp1");
+        let own = scope_for(&c, ScopeKind::Personal).unwrap();
+        assert_ne!(a.key(), own.key());
+        // The fact keeps the agent that was told.
+        let t = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::tests_support::store(t.path());
+        let answer = crate::remember::remember(
+            &store,
+            &Rules::default(),
+            &call(&c, &pref("about_you"), "run1", ""),
+        )
+        .unwrap();
+        let id = answer.split_whitespace().nth(1).unwrap();
+        let f = store.get("acme", id).unwrap().unwrap();
+        assert_eq!(
+            (f.scope.as_str(), f.scope_key.as_str()),
+            ("about_you", "about_you:2:u1")
+        );
+        assert_eq!(f.user_id.as_deref(), Some("u1"));
+        assert_eq!(f.agent_urn.as_deref(), Some("a1"));
+    }
+
+    #[test]
+    fn about_you_is_refused_in_a_shared_app() {
+        let rules = Rules {
+            shared_app_memory: true,
+            ..Rules::default()
+        };
+        let mut app = person("u1", "a1", "sp1");
+        app.app_id = "app_1".into();
+        for r in [&rules, &Rules::default()] {
+            let e = save(pref("about_you"), &app, r).unwrap_err();
+            assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+        }
+        let e = scope_for(&app, ScopeKind::AboutYou).unwrap_err();
+        assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+        // By id too: nothing is touched.
+        let t = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::tests_support::store(t.path());
+        let own = person("u1", "a1", "sp1");
+        let answer =
+            crate::remember::remember(&store, &rules, &call(&own, &pref("about_you"), "r", ""))
+                .unwrap();
+        let id = answer.split_whitespace().nth(1).unwrap().to_string();
+        for args in [
+            json!({"forget": id}),
+            json!({"pin": id}),
+            json!({"unpin": id}),
+        ] {
+            let e =
+                crate::remember::remember(&store, &rules, &call(&app, &args, "r", "")).unwrap_err();
+            assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+        }
+        let f = store.get("acme", &id).unwrap().unwrap();
+        assert!(f.retired_at.is_none() && !f.pinned);
+    }
+
+    #[test]
+    fn about_you_needs_a_person_present() {
+        let mut c = person("u1", "a1", "sp1");
+        for source in ["broker:vam.schedule", "background:bg_1", "report:x"] {
+            c.run_source = source.into();
+            for args in [pref("about_you"), json!({"forget": "f_1"})] {
+                let e = save(args, &c, &Rules::default()).unwrap_err();
+                assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn about_you_needs_the_stamped_ids() {
+        for (user, agent) in [("", "a1"), ("u1", ""), ("", "")] {
+            let c = person(user, agent, "sp1");
+            let e = save(pref("about_you"), &c, &Rules::default()).unwrap_err();
+            assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
+            assert!(scope_for(&c, ScopeKind::AboutYou).is_err());
+            assert!(candidates(&c).unwrap().about_you.is_none());
+        }
+        let mut c = person("u1", "a1", "sp1");
+        c.tenant.clear();
+        let e = save(pref("about_you"), &c, &Rules::default()).unwrap_err();
+        assert!(e.message.starts_with("memory_scope_refused:"), "{e:?}");
     }
 }

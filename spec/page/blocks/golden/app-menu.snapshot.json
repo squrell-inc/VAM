@@ -1,0 +1,595 @@
+{
+ "updated": "2026-12-08T09:12:00Z",
+ "active": 12,
+ "hours": 318,
+ "late": 4,
+ "open": 4,
+ "waiting": 5,
+ "months": [
+  {
+   "month": "Jul",
+   "projects": 4,
+   "hours": 240,
+   "late": 1,
+   "in": 18000,
+   "out": 14000
+  },
+  {
+   "month": "Aug",
+   "projects": 6,
+   "hours": 268,
+   "late": 2,
+   "in": 21000,
+   "out": 16000
+  },
+  {
+   "month": "Sep",
+   "projects": 5,
+   "hours": 255,
+   "late": 2,
+   "in": 19000,
+   "out": 17000
+  },
+  {
+   "month": "Oct",
+   "projects": 8,
+   "hours": 301,
+   "late": 1,
+   "in": 27000,
+   "out": 18000
+  },
+  {
+   "month": "Nov",
+   "projects": 10,
+   "hours": 300,
+   "late": 3,
+   "in": 31000,
+   "out": 22000
+  },
+  {
+   "month": "Dec",
+   "projects": 12,
+   "hours": 318,
+   "late": 4,
+   "in": 34000,
+   "out": 21000
+  }
+ ],
+ "projects": [
+  {
+   "name": "Harbour site",
+   "client": "Harbour Trust",
+   "state": "On track",
+   "done": 62,
+   "due": "2027-01-15",
+   "icon": "map-pin"
+  },
+  {
+   "name": "Elm Street Bakery",
+   "client": "Elm Street Bakery",
+   "state": "At risk",
+   "done": 35,
+   "due": "2026-12-22",
+   "icon": "store"
+  },
+  {
+   "name": "Payroll move",
+   "client": "Lindqvist Partners",
+   "state": "Late",
+   "done": 80,
+   "due": "2026-12-04",
+   "icon": "banknote"
+  },
+  {
+   "name": "Spring catalogue",
+   "client": "Marlow Garden",
+   "state": "On track",
+   "done": 15,
+   "due": "2027-02-26",
+   "icon": "book-open"
+  },
+  {
+   "name": "Museum signs",
+   "client": "Fenwick Museum",
+   "state": "On track",
+   "done": 48,
+   "due": "2027-01-29",
+   "icon": "building-2"
+  },
+  {
+   "name": "Winter campaign",
+   "client": "Tidal Swim Club",
+   "state": "Paused",
+   "done": 70,
+   "due": "2026-12-18",
+   "icon": "globe"
+  }
+ ],
+ "tasks": [
+  {
+   "who": "Asha Rao",
+   "what": "Show the new lights to the city",
+   "when": "Today"
+  },
+  {
+   "who": "Ben Okoye",
+   "what": "Ask the bakery for their opening hours",
+   "when": "Today"
+  },
+  {
+   "who": "Iris Moen",
+   "what": "Check the numbers of November",
+   "when": "Tomorrow"
+  },
+  {
+   "who": "Omar Haddad",
+   "what": "Write the text for the harbour page",
+   "when": "Friday"
+  }
+ ],
+ "expenses": [
+  {
+   "id": "e1",
+   "what": "Train to Bristol",
+   "who": "Asha Rao",
+   "day": "2026-12-10",
+   "amount": 138.71,
+   "state": "Waiting"
+  },
+  {
+   "id": "e2",
+   "what": "Lunch with the city",
+   "who": "Maya Lind",
+   "day": "2026-12-09",
+   "amount": 66.75,
+   "state": "Paid"
+  },
+  {
+   "id": "e3",
+   "what": "Paint for the model",
+   "who": "Dana Fox",
+   "day": "2026-12-08",
+   "amount": 274.79,
+   "state": "Paid"
+  },
+  {
+   "id": "e4",
+   "what": "Stock photos",
+   "who": "Omar Haddad",
+   "day": "2026-12-07",
+   "amount": 34.13,
+   "state": "Waiting"
+  },
+  {
+   "id": "e5",
+   "what": "Desk lamp",
+   "who": "Iris Moen",
+   "day": "2026-12-06",
+   "amount": 226.93,
+   "state": "Refused"
+  },
+  {
+   "id": "e6",
+   "what": "Parking at the harbour",
+   "who": "Ben Okoye",
+   "day": "2026-12-05",
+   "amount": 156.13,
+   "state": "Paid"
+  },
+  {
+   "id": "e7",
+   "what": "Printing of the plans",
+   "who": "Asha Rao",
+   "day": "2026-12-04",
+   "amount": 28.13,
+   "state": "Waiting"
+  },
+  {
+   "id": "e8",
+   "what": "Coffee for the office",
+   "who": "Maya Lind",
+   "day": "2026-12-03",
+   "amount": 215.09,
+   "state": "Paid"
+  },
+  {
+   "id": "e9",
+   "what": "Taxi to the bakery",
+   "who": "Dana Fox",
+   "day": "2026-12-02",
+   "amount": 19.6,
+   "state": "Paid"
+  },
+  {
+   "id": "e10",
+   "what": "Fonts for one year",
+   "who": "Omar Haddad",
+   "day": "2026-12-01",
+   "amount": 184.4,
+   "state": "Waiting"
+  },
+  {
+   "id": "e11",
+   "what": "Hotel in Leeds",
+   "who": "Iris Moen",
+   "day": "2026-11-30",
+   "amount": 33.06,
+   "state": "Refused"
+  },
+  {
+   "id": "e12",
+   "what": "Notebooks",
+   "who": "Ben Okoye",
+   "day": "2026-11-30",
+   "amount": 41.74,
+   "state": "Paid"
+  },
+  {
+   "id": "e13",
+   "what": "Train to Bristol (2)",
+   "who": "Asha Rao",
+   "day": "2026-11-29",
+   "amount": 180.6,
+   "state": "Waiting"
+  },
+  {
+   "id": "e14",
+   "what": "Lunch with the city (2)",
+   "who": "Maya Lind",
+   "day": "2026-11-28",
+   "amount": 347.97,
+   "state": "Paid"
+  },
+  {
+   "id": "e15",
+   "what": "Paint for the model (2)",
+   "who": "Dana Fox",
+   "day": "2026-11-27",
+   "amount": 55.5,
+   "state": "Paid"
+  },
+  {
+   "id": "e16",
+   "what": "Stock photos (2)",
+   "who": "Omar Haddad",
+   "day": "2026-11-27",
+   "amount": 96.87,
+   "state": "Paid"
+  },
+  {
+   "id": "e17",
+   "what": "Desk lamp (2)",
+   "who": "Iris Moen",
+   "day": "2026-11-26",
+   "amount": 265.01,
+   "state": "Refused"
+  },
+  {
+   "id": "e18",
+   "what": "Parking at the harbour (2)",
+   "who": "Ben Okoye",
+   "day": "2026-11-25",
+   "amount": 398.25,
+   "state": "Paid"
+  },
+  {
+   "id": "e19",
+   "what": "Printing of the plans (2)",
+   "who": "Asha Rao",
+   "day": "2026-11-24",
+   "amount": 244.07,
+   "state": "Paid"
+  },
+  {
+   "id": "e20",
+   "what": "Coffee for the office (2)",
+   "who": "Maya Lind",
+   "day": "2026-11-24",
+   "amount": 169.02,
+   "state": "Paid"
+  },
+  {
+   "id": "e21",
+   "what": "Taxi to the bakery (2)",
+   "who": "Dana Fox",
+   "day": "2026-11-23",
+   "amount": 410.12,
+   "state": "Paid"
+  },
+  {
+   "id": "e22",
+   "what": "Fonts for one year (2)",
+   "who": "Omar Haddad",
+   "day": "2026-11-22",
+   "amount": 23.38,
+   "state": "Paid"
+  },
+  {
+   "id": "e23",
+   "what": "Hotel in Leeds (2)",
+   "who": "Iris Moen",
+   "day": "2026-11-21",
+   "amount": 361.12,
+   "state": "Refused"
+  },
+  {
+   "id": "e24",
+   "what": "Notebooks (2)",
+   "who": "Ben Okoye",
+   "day": "2026-11-21",
+   "amount": 124.48,
+   "state": "Paid"
+  },
+  {
+   "id": "e25",
+   "what": "Train to Bristol (3)",
+   "who": "Asha Rao",
+   "day": "2026-11-20",
+   "amount": 64.01,
+   "state": "Paid"
+  },
+  {
+   "id": "e26",
+   "what": "Lunch with the city (3)",
+   "who": "Maya Lind",
+   "day": "2026-11-19",
+   "amount": 53.0,
+   "state": "Paid"
+  },
+  {
+   "id": "e27",
+   "what": "Paint for the model (3)",
+   "who": "Dana Fox",
+   "day": "2026-11-18",
+   "amount": 132.33,
+   "state": "Paid"
+  },
+  {
+   "id": "e28",
+   "what": "Stock photos (3)",
+   "who": "Omar Haddad",
+   "day": "2026-11-18",
+   "amount": 343.51,
+   "state": "Paid"
+  },
+  {
+   "id": "e29",
+   "what": "Desk lamp (3)",
+   "who": "Iris Moen",
+   "day": "2026-11-17",
+   "amount": 79.18,
+   "state": "Refused"
+  },
+  {
+   "id": "e30",
+   "what": "Parking at the harbour (3)",
+   "who": "Ben Okoye",
+   "day": "2026-11-16",
+   "amount": 245.95,
+   "state": "Paid"
+  },
+  {
+   "id": "e31",
+   "what": "Printing of the plans (3)",
+   "who": "Asha Rao",
+   "day": "2026-11-15",
+   "amount": 269.79,
+   "state": "Paid"
+  },
+  {
+   "id": "e32",
+   "what": "Coffee for the office (3)",
+   "who": "Maya Lind",
+   "day": "2026-11-14",
+   "amount": 158.92,
+   "state": "Paid"
+  },
+  {
+   "id": "e33",
+   "what": "Taxi to the bakery (3)",
+   "who": "Dana Fox",
+   "day": "2026-11-14",
+   "amount": 231.86,
+   "state": "Paid"
+  },
+  {
+   "id": "e34",
+   "what": "Fonts for one year (3)",
+   "who": "Omar Haddad",
+   "day": "2026-11-13",
+   "amount": 30.12,
+   "state": "Paid"
+  },
+  {
+   "id": "e35",
+   "what": "Hotel in Leeds (3)",
+   "who": "Iris Moen",
+   "day": "2026-11-12",
+   "amount": 28.79,
+   "state": "Refused"
+  },
+  {
+   "id": "e36",
+   "what": "Notebooks (3)",
+   "who": "Ben Okoye",
+   "day": "2026-11-11",
+   "amount": 89.68,
+   "state": "Paid"
+  },
+  {
+   "id": "e37",
+   "what": "Train to Bristol (4)",
+   "who": "Asha Rao",
+   "day": "2026-11-11",
+   "amount": 287.05,
+   "state": "Paid"
+  },
+  {
+   "id": "e38",
+   "what": "Lunch with the city (4)",
+   "who": "Maya Lind",
+   "day": "2026-11-10",
+   "amount": 181.88,
+   "state": "Paid"
+  },
+  {
+   "id": "e39",
+   "what": "Paint for the model (4)",
+   "who": "Dana Fox",
+   "day": "2026-11-09",
+   "amount": 134.69,
+   "state": "Paid"
+  },
+  {
+   "id": "e40",
+   "what": "Stock photos (4)",
+   "who": "Omar Haddad",
+   "day": "2026-11-08",
+   "amount": 247.59,
+   "state": "Paid"
+  },
+  {
+   "id": "e41",
+   "what": "Desk lamp (4)",
+   "who": "Iris Moen",
+   "day": "2026-11-08",
+   "amount": 192.52,
+   "state": "Refused"
+  },
+  {
+   "id": "e42",
+   "what": "Parking at the harbour (4)",
+   "who": "Ben Okoye",
+   "day": "2026-11-07",
+   "amount": 128.7,
+   "state": "Paid"
+  },
+  {
+   "id": "e43",
+   "what": "Printing of the plans (4)",
+   "who": "Asha Rao",
+   "day": "2026-11-06",
+   "amount": 334.46,
+   "state": "Paid"
+  },
+  {
+   "id": "e44",
+   "what": "Coffee for the office (4)",
+   "who": "Maya Lind",
+   "day": "2026-11-05",
+   "amount": 294.78,
+   "state": "Paid"
+  },
+  {
+   "id": "e45",
+   "what": "Taxi to the bakery (4)",
+   "who": "Dana Fox",
+   "day": "2026-11-05",
+   "amount": 105.54,
+   "state": "Paid"
+  },
+  {
+   "id": "e46",
+   "what": "Fonts for one year (4)",
+   "who": "Omar Haddad",
+   "day": "2026-11-04",
+   "amount": 242.96,
+   "state": "Paid"
+  },
+  {
+   "id": "e47",
+   "what": "Hotel in Leeds (4)",
+   "who": "Iris Moen",
+   "day": "2026-11-03",
+   "amount": 222.48,
+   "state": "Refused"
+  },
+  {
+   "id": "e48",
+   "what": "Notebooks (4)",
+   "who": "Ben Okoye",
+   "day": "2026-11-02",
+   "amount": 368.06,
+   "state": "Paid"
+  }
+ ],
+ "people": [
+  {
+   "name": "Asha Rao",
+   "role": "Project lead",
+   "hours": 38,
+   "mail": "asha@studio-nord.example"
+  },
+  {
+   "name": "Ben Okoye",
+   "role": "Project lead",
+   "hours": 41,
+   "mail": "ben@studio-nord.example"
+  },
+  {
+   "name": "Iris Moen",
+   "role": "Finance",
+   "hours": 36,
+   "mail": "iris@studio-nord.example"
+  },
+  {
+   "name": "Omar Haddad",
+   "role": "Writer",
+   "hours": 32,
+   "mail": "omar@studio-nord.example"
+  },
+  {
+   "name": "Dana Fox",
+   "role": "Designer",
+   "hours": 40,
+   "mail": "dana@studio-nord.example"
+  },
+  {
+   "name": "Maya Lind",
+   "role": "Developer",
+   "hours": 39,
+   "mail": "maya@studio-nord.example"
+  }
+ ],
+ "dates": [
+  {
+   "what": "Planning with everyone",
+   "at": "Mon 09:30",
+   "icon": "users"
+  },
+  {
+   "what": "Call with Fenwick Museum",
+   "at": "Tue 14:00",
+   "icon": "phone"
+  },
+  {
+   "what": "Harbour lights with the city",
+   "at": "Thu 11:00",
+   "icon": "lightbulb"
+  },
+  {
+   "what": "Photos at the bakery",
+   "at": "Fri 08:00",
+   "icon": "image"
+  }
+ ],
+ "later": [],
+ "clients": [
+  {
+   "client": "Harbour Trust",
+   "hours": 112
+  },
+  {
+   "client": "Lindqvist Partners",
+   "hours": 84
+  },
+  {
+   "client": "Fenwick Museum",
+   "hours": 71
+  },
+  {
+   "client": "Others",
+   "hours": 51
+  }
+ ]
+}

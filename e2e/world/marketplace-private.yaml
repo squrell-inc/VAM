@@ -1,0 +1,8 @@
+piece: marketplace-private
+kind: git-marketplace
+# A private repo on github.com with the listings of marketplace-access: it is read only with its access key.
+fixture: marketplace-access
+url: https://github.com/acme-example/vam-agents
+publisherDomain: access.community.example
+tags: [open-notes-v1.0.0, quiet-notes-v1.0.0, kept-notes-v1.0.0]
+needsKey: true

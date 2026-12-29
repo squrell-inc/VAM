@@ -1,0 +1,8 @@
+piece: marketplace-private-second
+kind: git-marketplace
+# A second private repo on github.com, with the listing of marketplace-assistant and its own access key.
+fixture: marketplace-assistant
+url: https://github.com/acme-example/vam-assistant
+publisherDomain: assistant.community.example
+tags: [assistant-pa-v1.0.0]
+needsKey: true

@@ -704,7 +704,7 @@ mod tabs {
         // The panel rules are `:checked` sibling selectors.
         assert!(p.css.contains(":checked"), "{}", p.css);
         assert!(p.css.contains("vam-b-tabpanel"));
-        assert!(p.css.contains("display: block"));
+        assert!(p.css.contains("display:block"));
     }
 }
 
@@ -721,11 +721,11 @@ mod host_css {
         let q = css.find("@container").expect("a container query");
         let rest = &css[q..];
         assert!(
-            rest.starts_with("@container (max-width: 519.98px)") || rest.contains("519.98px"),
+            rest.starts_with("@container (max-width:519.98px)") || rest.contains("519.98px"),
             "{rest}"
         );
         for want in [
-            ".vam-b-row:not(.vam-b-inline) > *",
+            ".vam-b-row:not(.vam-b-beside)>:not(.vam-b-fix)",
             ".vam-b-grid",
             ".vam-b-allstat",
             ".vam-b-scroll",
@@ -733,11 +733,17 @@ mod host_css {
         ] {
             assert!(rest.contains(want), "narrow rules lack {want}: {rest}");
         }
-        assert!(css.contains("overflow-x: auto"));
+        assert!(css.contains("overflow-x:auto"));
+        // Two media queries and no more: the small look, which also reaches the page's own margin,
+        // and the side column, which asks for the width of the whole app (AL-R245). The cleaner
+        // writes `max-width` as a range.
+        assert_eq!(count(css, "@media (width"), 2);
         assert!(
-            !css.contains("@media (max-width"),
-            "container queries, not media queries"
+            css.contains("@media (width<=759.98px){.vam-b-grid.vam-b-wide{"),
+            "{css}"
         );
+        assert!(rest.contains("@media (width<=299.98px)"), "{css}");
+        assert!(!css.contains("@media (max-width"), "{css}");
         // The page wrapper is the container, the rows sit inside it.
         assert!(p.body.starts_with("<main class=\"vam-b-page\""));
         // Rows of only Buttons, Badges or Links stay inline.
@@ -1115,9 +1121,9 @@ mod html_blocks {
         let i1 = css.find(".vam-b-html-1").expect("scoped one");
         let i2 = css.find(".vam-b-html-2").expect("scoped two");
         assert!(i1 < i2);
-        assert!(css[i1..i2].contains("color: red") && css[i1..i2].contains("#00f"));
-        assert!(css[i2..].contains("color: green"));
-        assert!(!css[..i1].contains("color: red"));
+        assert!(css[i1..i2].contains("color:red") && css[i1..i2].contains("#00f"));
+        assert!(css[i2..].contains("color:green"));
+        assert!(!css[..i1].contains("color:red"));
         assert!(css.contains("@keyframes k"));
         // The host CSS comes first.
         assert!(css.find(".vam-b-page").unwrap() < i1);
@@ -1275,16 +1281,9 @@ mod output_cleaned {
 
     #[test]
     fn a_page_the_cleaner_refuses_is_returned_as_issues_not_a_page() {
-        // 60 rows of 12 columns is over the cleaner's element cap.
-        let col = |c: &str| format!("Col(\"{c}\", item.{c})");
-        let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
-        let cols: Vec<String> = names.iter().map(|c| col(c)).collect();
-        let rows: Vec<Value> = (0..200)
-            .map(|i| Value::Object(names.iter().map(|n| (n.to_string(), json!(i))).collect()))
-            .collect();
-        let d = json!({"rows": rows});
-        let src = format!("root = Page(\"T\", [Table(data.rows, [{c}], limit: 200), Table(data.rows, [{c}], limit: 200)])\n", c = cols.join(", "));
-        let e = go(&src, &d).unwrap_err();
+        // One text over the size cap: there are no rows to leave out (AL-R112).
+        let d = json!({"note": "a".repeat(513 * 1024)});
+        let e = go("root = Page(\"T\", [Text(data.note)])\n", &d).unwrap_err();
         assert_eq!(e[0].code.as_str(), "too_many", "{e:?}");
     }
 }
@@ -1459,7 +1458,7 @@ mod generated {
     }
 }
 
-/// The golden CleanPage fixtures for the three app scenarios (Squrell-App `e2e/fixtures/blocks/`
+/// The golden CleanPage fixtures for the app scenarios (Squrell-App `e2e/fixtures/blocks/`
 /// in W4): `UPDATE_GOLDEN=1 cargo test -p vam-spec golden` rewrites them, otherwise they are
 /// compared.
 mod golden {
@@ -1498,7 +1497,40 @@ mod golden {
     }
 
     fn check_golden(name: &str) -> CleanPage {
-        let page = render_golden(name);
+        compare(name, render_golden(name))
+    }
+
+    /// A recipe of the agents' guide, drawn from the text of `recipes.md` itself, so the guide and
+    /// this page can't drift apart (AL-R263).
+    fn check_recipe(name: &str) -> CleanPage {
+        let guide =
+            blocks_dir().join("../../../crates/vam-orchestrator/skills/vam-pages/recipes.md");
+        let guide = fs::read_to_string(guide).unwrap();
+        let heading = format!("\n## {name}\n");
+        let recipe = guide.split_once(&heading).unwrap().1;
+        let recipe = recipe.split("\n## ").next().unwrap();
+        let mut parts =
+            (recipe.split("```").skip(1).step_by(2)).map(|fence| fence.split_once('\n').unwrap().1);
+        let program = parts.next().unwrap();
+        let mut json = || serde_json::from_str::<Value>(parts.next().unwrap()).unwrap();
+        let manifest = json!({ "format": "blocks/1", "actions": json() });
+        let page = go_with(
+            program,
+            &json(),
+            &theme(),
+            &Files::default(),
+            Kind::App,
+            Some(&manifest),
+        );
+        let file = match name {
+            // Its page has the name that AL3's spec gives it.
+            "work list" => "app-work-list".to_string(),
+            _ => format!("recipe-{name}"),
+        };
+        compare(&file, page.unwrap())
+    }
+
+    fn compare(name: &str, page: CleanPage) -> CleanPage {
         let path = blocks_dir()
             .join("golden")
             .join(format!("{name}.page.json"));
@@ -1533,6 +1565,14 @@ mod golden {
     }
 
     #[test]
+    fn card_small_starts_with_its_numbers_under_a_subtitle_and_an_age() {
+        let p = check_golden("card-small");
+        assert!(p.body.contains("vam-b-sub") && p.body.contains("vam-b-updated"));
+        assert!(p.body.contains("</header><div class=\"vam-b-grid"));
+        assert_eq!(count(&p.body, "data-block=\"Stat\""), 2);
+    }
+
+    #[test]
     fn app_narrow_has_a_row_of_three_a_grid_of_four_stats_and_a_six_column_table() {
         let p = check_golden("app-narrow");
         assert_eq!(count(&p.body, "<th "), 6);
@@ -1541,6 +1581,92 @@ mod golden {
         let row = &row[..row.find("</div><div class=\"vam-b-grid").unwrap()];
         assert_eq!(count(row, "data-block=\"Text\""), 3);
         assert!(p.css.contains("@container"));
+    }
+
+    /// The menu of AL2 (AL-R210 to R223): what the scenarios in Squrell-App ask of this page.
+    #[test]
+    fn app_menu_has_seven_screens_with_a_long_table_and_tabs() {
+        let p = check_golden("app-menu");
+        let screens: Vec<&str> = p.body.split("<section class=\"vam-b-screen\"").collect();
+        assert_eq!(screens.len(), 1 + 7);
+        let first = screens[1];
+        assert!(count(first, "data-block=\"Stat\"") >= 3);
+        assert_eq!(count(first, "data-block=\"Card\""), 4);
+        assert_eq!(count(&p.body, "vam-b-letter"), 2, "in the bar and in More");
+        assert!(count(&p.body, "vam-b-count\">") >= 4);
+        let table = screens.iter().find(|s| s.contains("<tbody>")).unwrap();
+        assert!(count(table, "<tr>") > 40 && table.contains("role=\"alertdialog\""));
+        assert_eq!(count(&p.body, "vam-b-quiet"), 2);
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    }
+
+    /// The layout of AL2 (AL-R244 to R246).
+    #[test]
+    fn app_layout_has_actions_a_side_column_and_a_grid_of_numbers() {
+        let p = check_golden("app-layout");
+        let top = &p.body[p.body.find("vam-b-top").unwrap()..];
+        assert!(
+            top.find("data-vam-action=\"take_next\"").unwrap() < top.find("</header>").unwrap()
+        );
+        assert_eq!(count(&p.body, "vam-b-wide"), 1);
+        assert_eq!(count(&p.body, "vam-b-allstat"), 1);
+        assert!(count(&p.body, "vam-b-fix") > 4);
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    }
+
+    /// AL-R263: numbers in a row, a wide part, and the rest beside it.
+    #[test]
+    fn the_recipes_have_a_wide_part_with_a_side_column() {
+        for (name, block, numbers) in [
+            ("numbers", "LineChart", 4),
+            ("records", "Table", 4),
+            ("form", "Form", 1),
+        ] {
+            let p = check_recipe(name);
+            assert_eq!(count(&p.body, "vam-b-span-2"), 1, "{name}");
+            assert_eq!(count(&p.body, "vam-b-wide"), 1, "{name}");
+            let wide = &p.body[p.body.find("vam-b-span-2").unwrap()..];
+            assert!(wide.contains(&format!("data-block=\"{block}\"")), "{name}");
+            assert_eq!(count(&p.body, "data-block=\"Stat\""), numbers, "{name}");
+            assert!(p.warnings.is_empty(), "{name}: {:?}", p.warnings);
+        }
+    }
+
+    /// AL-R361: a Filter around a table whose rows open, and the form behind a button.
+    #[test]
+    fn the_work_list_has_a_filter_and_rows_that_open() {
+        let p = check_recipe("work list");
+        assert_eq!(count(&p.body, "class=\"vam-b-dialog\""), 1);
+        assert_eq!(count(&p.body, "class=\"vam-b-detail\""), 3);
+        assert_eq!(count(&p.body, "data-vam-pick="), 1 + 3);
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    }
+
+    /// An agent's own HTML between VAM's pieces: a dark page puts it on a light panel (AL-R621).
+    #[test]
+    fn app_html_works_out_the_colours_again_in_the_agents_part() {
+        let p = check_golden("app-html");
+        assert!(p.body.contains("class=\"vam-b-html vam-b-html-1\""));
+        assert!(
+            p.css.contains(":root[data-vam-mode=dark] .vam-b-html{")
+                || p.css
+                    .contains(":root,:root[data-vam-mode=dark] .vam-b-html")
+        );
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    }
+
+    /// The pop-ups and filters of AL3 (AL-R300 to R342): what the scenarios in Squrell-App ask of
+    /// this page.
+    #[test]
+    fn app_pop_ups_has_a_dialog_a_menu_a_filter_and_rows_that_open() {
+        let p = check_golden("app-pop-ups");
+        assert_eq!(count(&p.body, "class=\"vam-b-dialog\""), 1);
+        assert_eq!(count(&p.body, "class=\"vam-b-detail\""), 30 + 3 + 3 + 2);
+        assert_eq!(count(&p.body, "class=\"vam-b-menu\""), 1);
+        assert_eq!(count(&p.body, "data-vam-pick="), 1 + 3);
+        assert_eq!(count(&p.body, "data-vam-is="), 30 + 3);
+        assert_eq!(count(&p.body, "data-vam-none"), 2);
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
     }
 
     #[test]

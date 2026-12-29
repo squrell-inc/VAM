@@ -1,0 +1,31 @@
+id: an-aws-error-reaches-the-agent-without-the-signature
+title: An error from AWS reaches the agent without the signature
+description: >
+  The saved AWS key is replaced by a wrong one. The service refuses the agent's call with 403 and an error that repeats the signature it got. The agent reads the status and the error's name, with the stand-in in place of the signature, and VAM sent the call once.
+tags: [egress]
+needs: process
+given:
+  - org-admin
+  - mock-aws-service
+  - aws-key
+  - agent-with-key-sender
+when:
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/secrets, status: 200, body: { bindingId: shelf/aws, value: a-made-up-key-that-is-wrong, kind: 2, scope: 1, allowedDestinations: [shelf.objects.example] }, fields: { secret.auth.type: aws } }
+  - chat: { text: "e2e-step:wrong List the shelf", agent: agent-with-key-sender }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "403" } }
+  - expect: { thread: { role: tool, contains: "<Code>SignatureDoesNotMatch</Code><SignatureProvided>vamsec_shelf_aws</SignatureProvided>" } }
+  - expect: { mock-requests: { piece: mock-aws-service, path: "*", count: 1, has: ["signed-by=nobody"] } }
+  - expect: { secret-absent: { secret: mock-aws-service } }
+guards:
+  - vam:crates/vam-network/src/aws_signing.rs
+  - vam:crates/vam-network/src/typed_secrets.rs
+mock:
+  - when: { step: wrong, toolName: keybank_call }
+    reply: { text: done }
+  - when: { step: wrong, toolName: load_skill }
+    reply: { toolCall: { name: keybank_call, args: { host: shelf.objects.example, path: /books, headers: [[Authorization, vamsec_shelf_aws]] } } }
+  - when: { step: wrong, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-key-sender-an-aws-error-reaches-the-agent-without-the-signature } } }
+status: active

@@ -37,6 +37,7 @@ pub mod playbook_inputs;
 pub mod receipt;
 pub mod runtime_requirement;
 pub mod schema_format;
+pub mod secret_auth;
 pub mod skill_cards;
 pub mod skill_egress;
 pub mod skill_entrypoint;
@@ -49,6 +50,7 @@ pub mod triage;
 pub mod validation;
 pub mod vamfile_lite;
 pub mod whole_numbers;
+pub mod widget_size;
 
 pub use extends::{merge_agent_chain, AgentMergeError, MergedAgent, MAX_EXTENDS_DEPTH};
 pub use playbook::required_skill_refs;

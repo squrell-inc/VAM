@@ -170,6 +170,7 @@ impl Engine {
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", &home)
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         for (k, v) in &x.env {
@@ -199,6 +200,7 @@ impl Engine {
             String::from_utf8_lossy(&out.stderr)
         );
         let text = text.trim().to_string();
+        self.no_access_key_in(&format!("`{name} ...`"), &text)?;
         let shown = format!(
             "exit {}: {}",
             out.status.code().map_or("signal".into(), |c| c.to_string()),

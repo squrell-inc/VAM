@@ -754,6 +754,7 @@ fn with_each_time_tools(rules: &[(&str, PermissionDecision)]) -> World {
             side_effect: 2,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
     }
     store
@@ -801,6 +802,7 @@ fn bound_step() -> World {
             side_effect: 2,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         });
     }
     store
@@ -1205,7 +1207,7 @@ fn kind_of(
     let pdp = PlatformAsk {
         allows_once_approved,
     };
-    ask_kind(&pdp, Some(&row), &entry, &request)
+    ask_kind(&pdp, Some(&row), &entry, &serde_json::Value::Null, &request)
 }
 
 #[test]
@@ -1388,6 +1390,7 @@ fn each_condition_of_the_offer_refuses_on_its_own() {
         Verdict::Paused(crate::whose_words::Cause::Colleague),
         Verdict::Paused(crate::whose_words::Cause::OutsideTrigger),
         Verdict::Paused(crate::whose_words::Cause::SuspiciousText),
+        Verdict::Paused(crate::whose_words::Cause::Others),
         Verdict::CouldNotCheck(Unchecked::Run),
         Verdict::NotCounted(NotCounted::CardRefresh),
         Verdict::NotCounted(NotCounted::StoredCall),

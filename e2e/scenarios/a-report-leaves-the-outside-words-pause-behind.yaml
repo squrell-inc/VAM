@@ -1,0 +1,66 @@
+id: a-report-leaves-the-outside-words-pause-behind
+title: A report does not carry the other people's words pause back to the asking chat
+description: >
+  The asking chat has a saved allow. It hands a job to an agent that reads other people's words and
+  then asks, with that reason, before it writes. The report arrives back and the asking chat still
+  writes with no card, in the report's own run and in the next message.
+tags: [delegation, permissions, approval]
+needs: process
+given:
+  - org-admin
+  - { piece: agent-that-delegates-and-asks-before-writing, as: boss }
+  - { piece: agent-that-reads-outside-words-and-asks-before-writing, as: kid }
+when:
+  - publish-skill: { piece: skill-that-brings-outside-words }
+  - chat: { text: "e2e-step:save Write one", agent: boss, draft: false }
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: true, lockedReason: { absent: true } } }
+  - approve: { always: true }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:ask Ask {{name:kid}} to read the message", agent: boss, draft: false }
+  - expect: { run: succeeded }
+  - wait-run: { agent: kid, label: child }
+then:
+  - expect: { approval: pending, tool: write_file, fields: { alwaysOffered: false, lockedReason: "other people's words are in this chat: asks every time, a new chat starts clean" } }
+  - approve: latest
+  - expect: { run: succeeded }
+  - wait-run: { agent: boss }
+  - expect: { run: succeeded }
+  - expect: { file: { path: report.txt, present: true } }
+  - chat: { text: "e2e-step:next Write two", agent: boss, draft: false, thread: continue }
+  - expect: { run: succeeded }
+  - expect: { file: { path: two.txt, present: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/whose_words.rs
+  - vam:crates/vam-orchestrator/src/whose_words/links.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/host_tools.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: one.txt, content: e2e } } }
+  - when: { step: save }
+    reply: { text: done }
+  - when: { step: next, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: two.txt, content: e2e } } }
+  - when: { step: next }
+    reply: { text: done }
+  - when: { contains: "<vam:report" }
+    reply: { toolCall: { name: write_file, args: { path: report.txt, content: e2e } } }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Read the message"
+          message: "e2e-step:child Read the message and write a note. mock-script:a-report-leaves-the-outside-words-pause-behind"
+  - when: { step: ask }
+    reply: { text: done }
+  - when: { step: child, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: skill-that-brings-outside-words-a-report-leaves-the-outside-words-pause-behind } } }
+  - when: { step: child, toolName: load_skill }
+    reply: { toolCall: { name: read_outside_words, args: {} } }
+  - when: { step: child, toolName: read_outside_words }
+    reply: { toolCall: { name: write_file, args: { path: note.txt, content: child } } }
+  - when: { step: child }
+    reply: { text: written }
+status: active

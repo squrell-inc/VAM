@@ -112,6 +112,7 @@ async fn host_echo_emits_host_tool_completed() {
         side_effect: 1,
         skill_name: String::new(),
         approval_required: false,
+        brings_outside_words: false,
     });
     store
         .record_tool_catalog(session_id, &catalog)

@@ -200,9 +200,10 @@ pub enum Step {
     /// `stop-session: {}`: terminates the session of the latest run (of `agent`, when given)
     /// and waits for the run to end. Pairs with `chat { wait: false }` to stop a running task.
     StopSession(Reserved),
-    /// `restart-vamd: {}`: kills vamd and starts it again on the same port and state, then
-    /// waits until it is healthy; durable state must survive.
-    RestartVamd(Reserved),
+    /// `restart-vamd: { nodeEnv }`: kills vamd and starts it again on the same port and state,
+    /// then waits until it is healthy; durable state must survive. `nodeEnv` changes settings from
+    /// here to the end of the scenario, laid over the scenario's own `nodeEnv`.
+    RestartVamd(RestartVamd),
     /// `sleep: { secs }`: waits that long (1 to 60), for a timer on the node (an idle sweep).
     Sleep(Sleep),
     /// `thread-context: { fail }`: while `true`, the node cannot stage a thread's past for a run
@@ -235,6 +236,9 @@ pub enum Step {
     /// `node-files-lack: { text }`: no file of the node holds the text: not its database, and
     /// none below its drive9 and snapshot folders. With `present: true` one must.
     NodeFilesLack(crate::engine::cleanup::NodeFilesLack),
+    /// `broker-files-lack: { broker, text }`: no file in the state folder of that broker holds the
+    /// text; `within` waits for it, `present: true` turns it round.
+    BrokerFilesLack(crate::engine::cleanup::BrokerFilesLack),
     /// `space-of-app: { space, app, ref }`: stops vamd, makes a personal Space the shared App's
     /// Space of that ref, starts vamd.
     SpaceOfApp(crate::engine::cleanup::SpaceOfApp),
@@ -340,6 +344,11 @@ pub enum Step {
     GitTag(crate::engine::marketplace::GitTag),
     /// `marketplace-add: { piece, as, refused, contains }`: `POST /v1/marketplaces`.
     MarketplaceAdd(crate::engine::marketplace::MarketplaceAdd),
+    /// `git-key: { piece }`: the repository stops taking its key and takes a new one.
+    GitKey(crate::engine::marketplace::GitKey),
+    /// `marketplace-put: { marketplace, key, enabled, as, refused, contains }`:
+    /// `PUT /v1/marketplaces/{id}`.
+    MarketplacePut(crate::engine::marketplace::MarketplacePut),
     /// `marketplace-refresh: { marketplace, as, refused }`: `POST /v1/marketplaces/{id}/refresh`.
     MarketplaceRefresh(crate::engine::marketplace::MarketplaceAct),
     /// `marketplace-install: { marketplace, listing, as, refused, contains }`.
@@ -650,6 +659,7 @@ impl<'de> Deserialize<'de> for Step {
             "damage-app-data" => Step::DamageAppData(val(v)?),
             "clean-up-after" => Step::CleanUpAfter(val(v)?),
             "node-files-lack" => Step::NodeFilesLack(val(v)?),
+            "broker-files-lack" => Step::BrokerFilesLack(val(v)?),
             "space-of-app" => Step::SpaceOfApp(val(v)?),
             "copies-key" => Step::CopiesKey(val(v)?),
             "copies-settings" => Step::CopiesSettings(val(v)?),
@@ -693,6 +703,8 @@ impl<'de> Deserialize<'de> for Step {
             "release-agent" => Step::ReleaseAgent(val(v)?),
             "git-tag" => Step::GitTag(val(v)?),
             "marketplace-add" => Step::MarketplaceAdd(val(v)?),
+            "git-key" => Step::GitKey(val(v)?),
+            "marketplace-put" => Step::MarketplacePut(val(v)?),
             "marketplace-refresh" => Step::MarketplaceRefresh(val(v)?),
             "marketplace-install" => Step::MarketplaceInstall(val(v)?),
             "marketplace-update" => Step::MarketplaceUpdate(val(v)?),
@@ -759,6 +771,14 @@ impl Decide {
 #[serde(deny_unknown_fields)]
 pub struct Reserved {
     pub agent: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RestartVamd {
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub node_env: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -1324,8 +1344,12 @@ impl Scenario {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecretAbsent {
-    /// Alias of a `secret` piece of `given`.
+    /// Alias of a `secret` piece of `given`, or of a `git-marketplace` piece with `needsKey`.
     pub secret: String,
+    /// Search the node itself too: vamd's log and every file of its state folder, the database and
+    /// the marketplace cache among them.
+    #[serde(default)]
+    pub node: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

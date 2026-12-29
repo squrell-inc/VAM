@@ -532,6 +532,7 @@ pub(crate) mod tests {
             side_effect,
             skill_name: String::new(),
             approval_required: false,
+            brings_outside_words: false,
         }
     }
 

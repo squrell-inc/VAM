@@ -19,7 +19,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
 use axum::Router;
 use serde_json::{json, Value};
+use tower_http::compression::predicate::SizeAbove;
+use tower_http::compression::CompressionLayer;
 use vam_spec::v1::VamErrorCode;
+use vam_spec::widget_size::WidgetSize;
 
 use crate::api::auth::AuthContext;
 use crate::api::error::ApiError;
@@ -36,10 +39,19 @@ use crate::pages::{PageFilter, PageRow, VersionRow};
 
 const SCOPE: &str = "runs:write";
 
+/// Packs an answer of 1 KB or more with gzip for a caller that accepts it (AL-R105). Only for the
+/// two routes that answer with a whole page; neither streams.
+pub(super) fn packed() -> CompressionLayer<SizeAbove> {
+    CompressionLayer::new().compress_when(SizeAbove::new(1024))
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/pages", get(list_pages))
-        .route("/v1/pages/{id}", get(get_page).delete(delete_page))
+        .route(
+            "/v1/pages/{id}",
+            get(get_page).layer(packed()).delete(delete_page),
+        )
         .route(
             "/v1/pages/{id}/template",
             put(put_template).delete(delete_template),
@@ -73,7 +85,7 @@ pub(crate) fn page_json(state: &AppState, row: &PageRow) -> Value {
         "pageId": row.page_id,
         "kind": row.kind,
         "title": row.title,
-        "size": row.size,
+        "size": row.size.map(WidgetSize::old_name),
         "spaceId": row.space_id,
         "path": row.path,
         "agent": { "urn": row.agent_urn, "name": name },

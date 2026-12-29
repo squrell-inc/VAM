@@ -16,21 +16,31 @@ macro_rules! templates {
 }
 
 templates! {
-    PAGE => "page", SUB => "sub", UPDATED => "updated", SECTION => "section",
+    PAGE => "page", PAGE_TITLE => "page_title", SUB => "sub", UPDATED => "updated", TOP => "top",
+    SECTION => "section", SECTION_TITLE => "section_title",
     SECTION_COLLAPSED => "section_collapsed", ROW => "row", COLUMN => "column", GRID => "grid",
     TABS => "tabs", TAB_RADIO => "tab_radio", TAB_LABEL => "tab_label", TAB_PANEL => "tab_panel",
     HEADING1 => "heading1", HEADING2 => "heading2", HEADING3 => "heading3", TEXT => "text",
-    STAT => "stat", STAT_DELTA => "stat_delta", STAT_HINT => "stat_hint", BADGE => "badge",
+    STAT => "stat", STAT_DELTA => "stat_delta", STAT_HINT => "stat_hint",
+    STAT_TREND => "stat_trend", BADGE => "badge",
     PROGRESS => "progress", PROGRESS_LABEL => "progress_label", KEYVALUE => "keyvalue",
     IMAGE => "image", LINK => "link", LINK_OFF => "link_off", TABLE => "table", TH => "th",
     TH_ACTIONS => "th_actions", TR => "tr", TD => "td", TD_ACTIONS => "td_actions",
-    SEARCH => "search", MORE => "more", EMPTY => "empty", LIST => "list", LIST_ITEM => "list_item",
+    SEARCH => "search", MORE => "more", EMPTY => "empty",
+    EMPTY_BOX => "empty_box", EMPTY_DRAWING => "empty_drawing", LIST => "list", LIST_ITEM => "list_item",
     CHART => "chart", CHART_LEGEND => "chart_legend", CHART_KEY => "chart_key",
-    CHART_NOTE => "chart_note", FORM => "form", BUTTON_FORM => "button_form", HIDDEN => "hidden",
+    CHART_NOTE => "chart_note", FORM => "form", BUTTON_FORM => "button_form", ASK => "ask", HIDDEN => "hidden",
     SUBMIT => "submit", CONFIRM => "confirm", FIELD_INPUT => "field_input",
     FIELD_TEXTAREA => "field_textarea", FIELD_NUMBER => "field_number", FIELD_DATE => "field_date",
     FIELD_SELECT => "field_select", OPTION => "option", FIELD_TOGGLE => "field_toggle",
-    HTML => "html",
+    HTML => "html", CARD => "card", CARD_HEAD => "card_head", CARD_TITLE => "card_title",
+    ICON => "icon", ICON_SHAPE => "icon_shape", ICONS => "icons", AVATAR => "avatar",
+    BANNER => "banner", BANNER_TITLE => "banner_title", COUNT => "count",
+    PAGE_NAV => "page_nav", NAV => "nav", NAV_ITEM => "nav_item", NAV_LETTER => "nav_letter",
+    NAV_MORE => "nav_more", NAV_REST => "nav_rest", SCREEN => "screen",
+    SCREEN_TITLE => "screen_title", NONE => "none", ROW_IS => "row_is", OPENER => "opener",
+    DIALOG => "dialog", DIALOG_BOX => "dialog_box", DETAIL_BOX => "detail_box", MENU => "menu",
+    FILTER => "filter", FILTER_CHOICES => "filter_choices", FILTER_CHOICE => "filter_choice",
 }
 
 /// Escapes text for HTML text and double-quoted attribute values.

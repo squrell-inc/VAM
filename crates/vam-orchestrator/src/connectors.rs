@@ -13,9 +13,10 @@ use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use vam_spec::connector::{
-    builtin_connectors, is_placeholder_client_id, Connector, OAuth2Provider, OAuthProfile,
+    builtin_connectors, is_placeholder_client_id, Connector, Holder, OAuth2Provider, OAuthProfile,
     OrgConsent, Provider, URN_PREFIX,
 };
+use vam_spec::secret_auth::SecretAuth;
 
 use crate::error::OrchestratorError;
 use crate::mcp_client::McpTool;
@@ -124,11 +125,30 @@ pub(crate) fn is_api_key(c: &Connector) -> bool {
     matches!(c.provider, Provider::ApiKey(_))
 }
 
-fn oauth(c: &Connector) -> Option<&OAuth2Provider> {
-    match &c.provider {
-        Provider::Oauth2(o) => Some(o),
-        Provider::ApiKey(_) => None,
+/// True when each member types their own credential: an API key, or a user name and password. It
+/// has no OAuth client, no admin consent, nothing to refresh and nothing to ask the provider.
+pub(crate) fn is_typed(c: &Connector) -> bool {
+    matches!(c.provider, Provider::ApiKey(_) | Provider::Basic(_))
+}
+
+/// True when the company holds the one key, which an admin enters (`connection.holder: org`).
+pub(crate) fn is_company(c: &Connector) -> bool {
+    c.provider.holder() == Holder::Org
+}
+
+/// What the connection routes say about a company connector.
+pub(crate) const COMPANY_CONNECTION: &str =
+    "Your company's account is used here. There is nothing to connect";
+
+pub(crate) fn refuse_company_connection(c: &Connector) -> Result<(), OrchestratorError> {
+    if is_company(c) {
+        return Err(invalid(COMPANY_CONNECTION));
     }
+    Ok(())
+}
+
+fn oauth(c: &Connector) -> Option<&OAuth2Provider> {
+    c.provider.oauth2()
 }
 
 /// The client id this node uses: its override, else the definition's.
@@ -405,7 +425,7 @@ pub(crate) fn refuse_api_key_id(
     id: &str,
 ) -> Result<(), OrchestratorError> {
     match store.connector_entry(id)? {
-        Some(e) if is_api_key(&e.template) => Err(invalid(api_key_only(id))),
+        Some(e) if is_typed(&e.template) => Err(invalid(typed_only(&e.template))),
         _ => Ok(()),
     }
 }
@@ -418,16 +438,35 @@ pub fn keep_vetted(policy: &McpPolicy, tools: Vec<McpTool>) -> Vec<McpTool> {
         .collect()
 }
 
-/// True when this row is the connector's connection and the node has not enabled the connector:
-/// it is not seeded (open question 7: consent and the row stay, re-enable restores).
+/// True when this row is the connector's connection and the node has not enabled the connector, or
+/// the key in it is for another header than the file's (KT-R407): it is not seeded (open question 7:
+/// consent and the row stay, re-enable restores).
 pub fn row_is_gated_off(
     store: &SqliteWorkflowStore,
     conn: &McpConnection,
 ) -> Result<bool, OrchestratorError> {
     match store.mcp_policy(&conn.connection_id)? {
-        Some(p) if p.url == conn.url => Ok(!store.connector_enabled(&conn.connection_id)?),
+        Some(p) if p.url == conn.url => Ok(
+            !store.connector_enabled(&conn.connection_id)? || sends_another_header(store, conn)?
+        ),
         _ => Ok(false),
     }
+}
+
+/// True for a member's row of a connector whose credential each member types, when it has it for
+/// another header or in another form than the connector's file says now (KT-R407).
+pub(crate) fn sends_another_header(
+    store: &SqliteWorkflowStore,
+    conn: &McpConnection,
+) -> Result<bool, OrchestratorError> {
+    if conn.scope != SecretScope::User || conn.auth_mode != McpAuthMode::Static {
+        return Ok(false);
+    }
+    let Some(def) = store.connector_entry(&conn.connection_id)?.map(|e| e.def) else {
+        return Ok(false);
+    };
+    let is_its_row = def.mcp.as_ref().is_some_and(|m| m.url == conn.url);
+    Ok(is_its_row && is_typed(&def) && stored_mcp_key(store, &def, conn) == StoredMcpKey::Other)
 }
 
 /// The caller's state from their own MCP row (`has_tokens`: a refresh token is in the vault).
@@ -447,9 +486,68 @@ pub fn mcp_connection_state(
     has_tokens.then_some(CallerState::Connected)
 }
 
-/// The caller's state of an MCP connector that signs in with an API key (CN-7.7), from their own
-/// MCP row: `Connected` when the row is the connector's (its URL) in static mode and its
-/// `Authorization` header row exists (`has_header`); a row on another URL reads `NeedsReconnect`
+/// The header an MCP server gets a member's typed credential in: its name and what stands before the
+/// key or the encoded pair. `None` for a connector without an MCP server or a typed credential.
+pub(crate) fn mcp_key_header(def: &Connector) -> Option<(String, String)> {
+    let mcp = def.mcp.as_ref()?;
+    let bearer = || ("Authorization".to_string(), "Bearer ".to_string());
+    match (&def.provider, &mcp.auth) {
+        (Provider::Basic(_), _) => Some(("Authorization".into(), "Basic ".into())),
+        (Provider::ApiKey(_), None) => Some(bearer()),
+        (Provider::ApiKey(_), Some(auth)) => Some((
+            auth.header_name.clone(),
+            auth.prefix.clone().unwrap_or_default(),
+        )),
+        _ => None,
+    }
+}
+
+/// The key type that the row of a member's MCP header is saved with, so that a later file with
+/// another header is noticed. A bearer has none, as before there were other forms.
+pub(crate) fn mcp_header_type(def: &Connector) -> Option<SecretAuth> {
+    let (name, prefix) = mcp_key_header(def)?;
+    let bearer = name.eq_ignore_ascii_case("Authorization") && prefix == "Bearer ";
+    (!bearer).then_some(SecretAuth::Header { name, prefix })
+}
+
+/// What a member's static MCP row has of the credential that the connector's file asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredMcpKey {
+    Missing,
+    /// It is for another header or in another form than the file's. It is never sent.
+    Other,
+    Right,
+}
+
+pub(crate) fn stored_mcp_key(
+    store: &SqliteWorkflowStore,
+    def: &Connector,
+    conn: &McpConnection,
+) -> StoredMcpKey {
+    let Some((name, _)) = mcp_key_header(def) else {
+        return StoredMcpKey::Missing;
+    };
+    let read = |binding_id: &str| {
+        store.get_host_secret_metadata(conn.scope, &conn.owner_user_id, binding_id)
+    };
+    let binding_id = crate::mcp_registry::mcp_header_binding_id(&conn.connection_id, &name);
+    let sends = |b: &crate::mcp_registry::HeaderBinding| b.binding_id == binding_id;
+    if !conn.header_bindings.is_empty() && !conn.header_bindings.iter().any(sends) {
+        return StoredMcpKey::Other;
+    }
+    match read(&binding_id) {
+        Ok(row) if row.unknown_auth.is_none() && row.auth == mcp_header_type(def) => {
+            StoredMcpKey::Right
+        }
+        Ok(_) => StoredMcpKey::Other,
+        Err(_) => StoredMcpKey::Missing,
+    }
+}
+
+/// The caller's state of an MCP connector whose credential they type (CN-7.7), from their own
+/// MCP row: `Connected` when the row is the connector's (its URL) in static mode and has the
+/// credential in the file's header; a credential for another header (KT-R407) or a row on another
+/// URL reads `NeedsReconnect`
 /// (the key was entered for another server and is never sent to this one), and so does an OAuth
 /// row at the connector's URL (a sign-in from before an update to `api_key`: the key replaces
 /// it); no row, or a static row with no header, is `None` (the tile reads `connect`). It never
@@ -457,14 +555,18 @@ pub fn mcp_connection_state(
 pub fn mcp_api_key_state(
     policy: &McpPolicy,
     conn: Option<&McpConnection>,
-    has_header: bool,
+    key: StoredMcpKey,
 ) -> Option<CallerState> {
     let conn = conn?;
     if conn.url != policy.url {
         return Some(CallerState::NeedsReconnect);
     }
     match conn.auth_mode {
-        McpAuthMode::Static => has_header.then_some(CallerState::Connected),
+        McpAuthMode::Static => match key {
+            StoredMcpKey::Missing => None,
+            StoredMcpKey::Other => Some(CallerState::NeedsReconnect),
+            StoredMcpKey::Right => Some(CallerState::Connected),
+        },
         // The sign-in an update from `oauth` to `api_key` left at the connector's own URL: the
         // member enters the key to replace it (never `connect`, which would hide that they had
         // a connection).
@@ -507,6 +609,13 @@ pub struct PutNodeRequest {
     /// `null` clears it (only with `enabled: false`).
     #[serde(default, deserialize_with = "tenant_some_or_null")]
     pub tenant: Option<Option<TenantRequest>>,
+    /// The company's Google key file or AWS key (D33). Omitted keeps the stored one; `null` deletes
+    /// it (only with `enabled: false`). Its `Debug` output shows no value.
+    #[serde(
+        default,
+        deserialize_with = "crate::company_key::company_key_some_or_null"
+    )]
+    pub company_key: Option<Option<crate::company_key::CompanyKeyRequest>>,
 }
 
 fn tenant_some_or_null<'de, D>(d: D) -> Result<Option<Option<TenantRequest>>, D::Error>
@@ -619,9 +728,10 @@ pub fn plan_put(
     let tenant = match &req.consent {
         None | Some(None) => None,
         Some(Some(c)) => {
-            if is_api_key(def) {
+            if is_typed(def) {
                 return Err(invalid(format!(
-                    "`{id}` signs in with an API key each member enters: it takes no admin consent"
+                    "`{id}` signs in with {} each member enters: it takes no admin consent",
+                    typed_words(def)
                 )));
             }
             if consent_kind == OrgConsent::None {
@@ -713,6 +823,89 @@ pub fn caller_state(
         return CallerState::WaitingForConsent;
     }
     connection.unwrap_or(CallerState::Connect)
+}
+
+/// The caller's own connection to a connector, as a state and the account to show: from their MCP
+/// row for an MCP connector, from their `connector_connections` row for a REST one (`None`: no
+/// connection yet). `node` and `client` are the pair the caller read in one snapshot: the state is
+/// judged against that client, never against one read again here.
+pub(crate) fn connection_state(
+    store: &SqliteWorkflowStore,
+    user: &str,
+    def: &Connector,
+    node: Option<&NodeConnector>,
+    client: Option<&crate::connector_client::NodeClient>,
+) -> (Option<CallerState>, Option<String>) {
+    let id = connector_id(def);
+    let id = id.as_str();
+    // The company's key decides, never a connection of the person (KT-R415).
+    if is_company(def) {
+        let usable = matches!(store.company_key(def), Ok(Some(_)));
+        let state = if usable {
+            CallerState::Connected
+        } else {
+            CallerState::AskAdmin
+        };
+        return (Some(state), None);
+    }
+    let scope = SecretScope::User;
+    let owner = crate::secrets::vault_owner_user_id(scope, user).to_string();
+    let Some(policy) = store.mcp_policy(id).ok().flatten() else {
+        let Ok(Some(conn)) = store.connector_connection(&owner, id) else {
+            return (None, None);
+        };
+        // An `oauth` connector's connection is judged against the token endpoint of the node's
+        // client as well (a connection made against another is not this company's). An `api_key`
+        // connection is judged by its key's pin against the filled hosts (`rest_state_for`).
+        let st = rest_state_for(
+            store,
+            def,
+            &owner,
+            &conn,
+            node,
+            || {
+                store
+                    .host_secret_exists(scope, &owner, &refresh_token_binding_id(id))
+                    .unwrap_or(false)
+            },
+            client.map(|c| c.token_endpoint.as_str()),
+        );
+        return (Some(st), conn.label);
+    };
+    let Ok(conn) = store.get_mcp_connection(scope, &owner, id) else {
+        return (None, None);
+    };
+    // An MCP connector with a typed key has a static row and a header row, never a refresh token.
+    if is_typed(def) {
+        let header = stored_mcp_key(store, def, &conn);
+        return (mcp_api_key_state(&policy, Some(&conn), header), None);
+    }
+    let has_tokens = store
+        .host_secret_exists(
+            scope,
+            &conn.owner_user_id,
+            &crate::mcp_registry::mcp_oauth_refresh_token_binding_id(&conn.connection_id),
+        )
+        .unwrap_or(false);
+    (mcp_connection_state(&policy, Some(&conn), has_tokens), None)
+}
+
+/// The state of one connector for `user`, as `GET /v1/connectors` lists it; `None` for an id that
+/// this node doesn't have.
+pub(crate) fn state_for(
+    store: &SqliteWorkflowStore,
+    user: &str,
+    id: &str,
+) -> Result<Option<CallerState>, OrchestratorError> {
+    let (entries, nodes, clients) = store.connector_listing()?;
+    let Some(entry) = entries.iter().find(|e| e.id() == id) else {
+        return Ok(None);
+    };
+    let node = nodes.iter().find(|n| n.connector_id == id);
+    let client = clients.iter().find(|c| c.connector_id == id);
+    let def = entry_for_node(entry, node).def;
+    let (connection, _) = connection_state(store, user, &def, node, client);
+    Ok(Some(caller_state(&def, node, connection)))
 }
 
 /// One entry of `GET /v1/connectors`.
@@ -946,6 +1139,29 @@ pub fn api_key_binding_id(connector_id: &str) -> String {
     format!("connector/{connector_id}/api-key")
 }
 
+/// `connector/<id>/password`: the password a member entered for a `basic` connector, as the API key
+/// above, with the user name in the row's key type.
+pub fn password_binding_id(connector_id: &str) -> String {
+    format!("connector/{connector_id}/password")
+}
+
+/// The row of the credential that each member types for this connector.
+pub(crate) fn typed_binding_id(def: &Connector) -> String {
+    let id = connector_id(def);
+    match def.provider {
+        Provider::Basic(_) => password_binding_id(&id),
+        _ => api_key_binding_id(&id),
+    }
+}
+
+/// How the credential is called that each member types.
+pub(crate) fn typed_words(def: &Connector) -> &'static str {
+    match def.provider {
+        Provider::Basic(_) => "a user name and password",
+        _ => "an API key",
+    }
+}
+
 /// Shortest and longest API key a member may enter, in bytes.
 pub const API_KEY_MIN_BYTES: usize = 8;
 pub const API_KEY_MAX_BYTES: usize = 4096;
@@ -958,30 +1174,116 @@ pub(crate) const API_KEY_BODY_TEXT: &str = "connection body must be { apiKey }";
 pub(crate) const API_KEY_VALUE_TEXT: &str =
     "apiKey must be 8 to 4096 bytes, with no whitespace or control characters";
 
-/// Body of `PUT /v1/connectors/{id}/connection` for an `api_key` connector. Holds a secret: no
-/// `Debug` output of its field.
+/// The same for a user name and password.
+pub(crate) const PAIR_BODY_TEXT: &str = "connection body must be { username, password }";
+
+/// The fixed refusals of a pair that does not fit the limits.
+pub(crate) const USERNAME_TEXT: &str =
+    "username must be 1 to 256 characters, without `:` and without control characters";
+pub(crate) const PASSWORD_TEXT: &str =
+    "password must be 1 to 4096 bytes, without control characters";
+
+/// Body of `PUT /v1/connectors/{id}/connection` for a connector whose credential each member types.
+/// Holds a secret: no `Debug` output of its fields.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum PutTypedRequest {
+    ApiKey(PutApiKey),
+    Pair(PutPair),
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PutApiKeyRequest {
+pub struct PutApiKey {
     pub api_key: String,
 }
 
-impl std::fmt::Debug for PutApiKeyRequest {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PutPair {
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for PutTypedRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("PutApiKeyRequest { .. }")
+        f.write_str("PutTypedRequest { .. }")
     }
 }
 
-/// Parses the body of `PUT …/connection` for an API key connector: a JSON object with exactly
-/// `apiKey` (serde would also read a bare array as the struct's fields). Every failure is the same
-/// fixed text: a serde error can quote the value it rejected.
-pub fn parse_api_key_body(body: &str) -> Result<PutApiKeyRequest, OrchestratorError> {
-    let bad = || invalid(API_KEY_BODY_TEXT);
+impl PutTypedRequest {
+    /// What is kept secret of it.
+    pub(crate) fn secret(&self) -> &str {
+        match self {
+            Self::ApiKey(k) => &k.api_key,
+            Self::Pair(p) => &p.password,
+        }
+    }
+
+    pub(crate) fn username(&self) -> Option<&str> {
+        match self {
+            Self::ApiKey(_) => None,
+            Self::Pair(p) => Some(&p.username),
+        }
+    }
+
+    /// The value of the header that a static MCP row sends, given what stands before it there.
+    pub(crate) fn header_value(&self, prefix: &str) -> String {
+        match self {
+            Self::ApiKey(k) => format!("{prefix}{}", k.api_key),
+            Self::Pair(p) => {
+                let pair = vam_security::secret_forms::basic_pair(&p.username, &p.password);
+                format!("{prefix}{pair}")
+            }
+        }
+    }
+}
+
+/// Parses the body of `PUT …/connection` for a connector whose credential each member types: a JSON
+/// object with exactly its fields (serde would also read a bare array as a struct's fields). Every
+/// failure is the same fixed text: a serde error can quote the value it rejected.
+pub fn parse_typed_body(def: &Connector, body: &str) -> Result<PutTypedRequest, OrchestratorError> {
+    let pair = matches!(def.provider, Provider::Basic(_));
+    let bad = || {
+        invalid(if pair {
+            PAIR_BODY_TEXT
+        } else {
+            API_KEY_BODY_TEXT
+        })
+    };
     let value: Value = serde_json::from_str(body).map_err(|_| bad())?;
     if !value.is_object() {
         return Err(bad());
     }
-    serde_json::from_value(value).map_err(|_| bad())
+    let read = if pair {
+        serde_json::from_value(value).map(PutTypedRequest::Pair)
+    } else {
+        serde_json::from_value(value).map(PutTypedRequest::ApiKey)
+    };
+    read.map_err(|_| bad())
+}
+
+/// The key type of the row that `req` is saved in, or the fixed refusal of a value that doesn't
+/// fit. A pair is kept exactly as typed, like a key.
+pub(crate) fn check_typed_value(
+    def: &Connector,
+    req: &PutTypedRequest,
+) -> Result<Option<SecretAuth>, OrchestratorError> {
+    let auth = def
+        .provider
+        .secret_auth(req.username().unwrap_or_default())
+        .map_err(|_| invalid(USERNAME_TEXT))?;
+    match req {
+        PutTypedRequest::ApiKey(k) => check_api_key_value(&k.api_key)?,
+        PutTypedRequest::Pair(p) => {
+            if !(1..=API_KEY_MAX_BYTES).contains(&p.password.len())
+                || p.password.chars().any(char::is_control)
+            {
+                return Err(invalid(PASSWORD_TEXT));
+            }
+        }
+    }
+    Ok(auth)
 }
 
 /// A key is kept exactly as typed (never trimmed): 8 to 4096 bytes, no whitespace, no control
@@ -996,9 +1298,11 @@ pub fn check_api_key_value(value: &str) -> Result<(), OrchestratorError> {
     Ok(())
 }
 
-/// What a `PUT …/connection` of an API key will write once every rule has passed.
+/// What a `PUT …/connection` of a typed credential will write once every rule has passed.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ApiKeyPlan {
+    /// The key type of the row, with the user name of a pair.
+    pub auth: Option<SecretAuth>,
     /// The company address the key is entered under (`tenant_id` of the row); "" without one.
     pub address: String,
     /// Every filled binding host: the key is pinned to all of them. An MCP connector's is its one
@@ -1009,9 +1313,10 @@ pub struct ApiKeyPlan {
     pub mcp_url: Option<String>,
 }
 
-/// Decides a `PUT …/connection` of an API key: the plan, or the refusal. Nothing is written here.
+/// Decides a `PUT …/connection` of a typed credential: the plan, or the refusal. Nothing is written
+/// here.
 ///
-/// - not a connector that signs in with an API key: 400;
+/// - not a connector whose credential each member types: 400;
 /// - not enabled on this node: 403 (the Phase 6 words); no company address: 409;
 /// - a body or key that does not fit the limits: 400 (a fixed text, never the key).
 ///
@@ -1020,10 +1325,10 @@ pub struct ApiKeyPlan {
 pub fn plan_api_key_connection(
     template: &Connector,
     node: Option<&NodeConnector>,
-    req: &PutApiKeyRequest,
+    req: &PutTypedRequest,
 ) -> Result<ApiKeyPlan, OrchestratorError> {
     let id = connector_id(template);
-    if !is_api_key(template) {
+    if !is_typed(template) {
         return Err(invalid(format!("`{id}` does not sign in with an API key")));
     }
     let node = node.filter(|n| n.enabled).ok_or_else(|| {
@@ -1040,9 +1345,9 @@ pub fn plan_api_key_connection(
         (true, Some(a)) => a.to_string(),
         (false, _) => String::new(),
     };
-    check_api_key_value(&req.api_key)?;
+    let auth = check_typed_value(template, req)?;
     let filled = resolve(template, node.tenant_subdomain.as_deref());
-    // An MCP connector's key goes to its one MCP host as `Authorization: Bearer <key>`; a REST
+    // An MCP connector's key goes to its one MCP host in the file's header; a REST
     // connector's to every host its bindings name.
     let mcp_url = filled.mcp.as_ref().map(|m| m.url.clone());
     let hosts = match &mcp_url {
@@ -1058,35 +1363,19 @@ pub fn plan_api_key_connection(
         )));
     }
     Ok(ApiKeyPlan {
+        auth,
         address,
         hosts,
         mcp_url,
     })
 }
 
-/// True when the member's key row for `id` is a `connection`-kind row pinned to exactly `hosts`
-/// (the connector's filled binding hosts now). A row pinned to other hosts is never sent.
-pub(crate) fn api_key_pinned(
-    store: &SqliteWorkflowStore,
-    owner: &str,
-    id: &str,
-    hosts: &[String],
-) -> bool {
-    if hosts.is_empty() {
-        return false;
-    }
-    let Ok(meta) =
-        store.get_host_secret_metadata(SecretScope::User, owner, &api_key_binding_id(id))
-    else {
-        return false;
-    };
-    let mut pinned = meta.allowed_destinations;
-    let mut want = hosts.to_vec();
-    pinned.sort();
-    pinned.dedup();
-    want.sort();
-    want.dedup();
-    meta.kind == SecretKind::Connection && pinned == want
+/// True when the member's typed credential for `def` is a `connection`-kind row pinned to exactly
+/// the connector's filled binding hosts now. A row pinned to other hosts is never sent.
+pub(crate) fn typed_key_fits(store: &SqliteWorkflowStore, owner: &str, def: &Connector) -> bool {
+    store
+        .get_host_secret_metadata(SecretScope::User, owner, &typed_binding_id(def))
+        .is_ok_and(|meta| crate::secrets::company::fits(&meta, def))
 }
 
 /// The Entra provider of a REST connector, or why this id cannot take a REST connection.
@@ -1112,11 +1401,17 @@ pub(crate) fn exchange_only(id: &str) -> String {
     )
 }
 
-/// The refusal text of an OAuth route asked about an `api_key` connector: it has no tokens and no
-/// code exchange, only the member's own key.
-pub(crate) fn api_key_only(id: &str) -> String {
+/// The refusal text of an OAuth route asked about a connector whose credential each member types: it
+/// has no tokens and no code exchange, only what the member enters.
+pub(crate) fn typed_only(def: &Connector) -> String {
+    let id = connector_id(def);
+    let body = match def.provider {
+        Provider::Basic(_) => "{ username, password }",
+        _ => "{ apiKey }",
+    };
     format!(
-        "`{id}` signs in with an API key: connect it with PUT /v1/connectors/{id}/connection {{ apiKey }}"
+        "`{id}` signs in with {}: connect it with PUT /v1/connectors/{id}/connection {body}",
+        typed_words(def)
     )
 }
 
@@ -1327,6 +1622,7 @@ pub(crate) fn delete_connection_secrets(
         refresh_token_binding_id(id),
         access_token_binding_id(id),
         api_key_binding_id(id),
+        password_binding_id(id),
     ] {
         match vault.delete_secret_at(SecretScope::User, owner, &binding) {
             Ok(_) | Err(OrchestratorError::NotFound(_)) => {}
@@ -1375,13 +1671,18 @@ pub(crate) fn disconnect_mcp_api_key(
             Ok(())
         }
         Err(OrchestratorError::NotFound(_)) => {
-            match vault.delete_secret_at(
-                SecretScope::User,
-                owner,
-                &crate::mcp_registry::mcp_auth_binding_id(id),
-            ) {
-                Ok(_) | Err(OrchestratorError::NotFound(_)) => {}
-                Err(e) => return Err(e),
+            let named = store
+                .connector_entry(id)?
+                .and_then(|e| mcp_key_header(&e.def))
+                .map(|(name, _)| crate::mcp_registry::mcp_header_binding_id(id, &name));
+            for stray in named
+                .into_iter()
+                .chain([crate::mcp_registry::mcp_auth_binding_id(id)])
+            {
+                match vault.delete_secret_at(SecretScope::User, owner, &stray) {
+                    Ok(_) | Err(OrchestratorError::NotFound(_)) => {}
+                    Err(e) => return Err(e),
+                }
             }
             Err(OrchestratorError::NotFound(format!(
                 "connection to `{id}` (you are not connected)"
@@ -1439,8 +1740,8 @@ pub(crate) fn rest_state_for(
     has_refresh_token: impl FnOnce() -> bool,
     node_token_endpoint: Option<&str>,
 ) -> CallerState {
-    if is_api_key(def) {
-        let pinned = api_key_pinned(store, owner, &connector_id(def), &binding_hosts(def));
+    if is_typed(def) {
+        let pinned = typed_key_fits(store, owner, def);
         return rest_connection_state(conn, node, pinned, None);
     }
     rest_connection_state(conn, node, has_refresh_token(), node_token_endpoint)
@@ -1652,6 +1953,23 @@ enum Prepared {
     },
 }
 
+/// What a renewal at Microsoft asks for: the row's own list, so that a sign-in made with an earlier
+/// file keeps working, without any entry that the file no longer has. With nothing left (an empty or
+/// unreadable list reads as empty) it is the file's list (TM-R3). It is only sent: a renewal never
+/// stores a list.
+fn renewal_scope(signed_in_with: &[String], file: &[String]) -> String {
+    let kept: Vec<&str> = signed_in_with
+        .iter()
+        .filter(|s| file.contains(s))
+        .map(String::as_str)
+        .collect();
+    if kept.is_empty() {
+        file.join(" ")
+    } else {
+        kept.join(" ")
+    }
+}
+
 /// Whether `a` and `b` are the same grant: the member signed in once, and the row was not marked
 /// since. What a refresh read and what the database holds when its result is written.
 fn same_grant(a: &ConnectorConnection, b: &ConnectorConnection) -> bool {
@@ -1704,7 +2022,7 @@ fn refresh_connection(
         conn.last_check_at = Some(now);
         conn.last_error = Some(why.to_string());
         conn.updated_at = now;
-        store.put_connector_connection(conn)?;
+        store.put_renewal_result(conn)?;
         // Once per transition: a repeat failure while already needs-reconnect adds nothing.
         if was != ConnectionStatus::NeedsReconnect {
             store.raise_connection_needs_reauth(owner, id, &def.display_name);
@@ -1795,7 +2113,7 @@ fn refresh_connection(
             Prepared::Entra {
                 consent,
                 client_id,
-                scope: provider.scopes.join(" "),
+                scope: renewal_scope(&conn.scopes, &provider.scopes),
             },
             token_host,
             vec![access_host],
@@ -1893,12 +2211,9 @@ fn refresh_connection(
                 let same_address =
                     address_key(node_now.tenant_subdomain.as_deref()) == read.tenant_id;
                 let same_file = entry_in(tx, id)?.is_some_and(|e| {
-                    let endpoint = match &e.def.provider {
-                        vam_spec::connector::Provider::Oauth2(o) => {
-                            o.endpoints.as_ref().map(|x| x.token.clone())
-                        }
-                        vam_spec::connector::Provider::ApiKey(_) => None,
-                    };
+                    let endpoint = oauth(&e.def)
+                        .and_then(|o| o.endpoints.as_ref())
+                        .map(|x| x.token.clone());
                     endpoint.as_deref() == Some(token_endpoint.as_str())
                         && binding_hosts(&e.def) == declared_hosts
                 });
@@ -2271,7 +2586,31 @@ pub(crate) fn connector_connection_in(
     .optional()?)
 }
 
-/// Upserts a connection row on the caller's connection or transaction.
+/// What a renewal or a check of a connection writes: how it ended. It never writes the list the
+/// person signed in with (`scopes_json`) or anything else that only a sign-in sets, and it adds no
+/// row (TM-R3).
+fn put_renewal_result_in(
+    c: &Connection,
+    row: &ConnectorConnection,
+) -> Result<(), OrchestratorError> {
+    c.execute(
+        "UPDATE connector_connections
+         SET status = ?3, expires_at = ?4, updated_at = ?5, last_check_at = ?6, last_error = ?7
+         WHERE owner_user_id = ?1 AND connector_id = ?2",
+        params![
+            row.owner_user_id,
+            row.connector_id,
+            row.status.as_str(),
+            row.expires_at,
+            row.updated_at,
+            row.last_check_at,
+            row.last_error
+        ],
+    )?;
+    Ok(())
+}
+
+/// Upserts a connection row on the caller's connection or transaction: a sign-in's write.
 pub(crate) fn put_connector_connection_in(
     c: &Connection,
     row: &ConnectorConnection,
@@ -2359,6 +2698,15 @@ impl SqliteWorkflowStore {
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         put_connector_connection_in(&connection, row)
+    }
+
+    /// [`put_renewal_result_in`], outside a transaction.
+    fn put_renewal_result(&self, row: &ConnectorConnection) -> Result<(), OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        put_renewal_result_in(&connection, row)
     }
 
     /// Whether a row was there to delete.
@@ -2490,7 +2838,7 @@ impl SqliteWorkflowStore {
     }
 }
 
-/// What a member's API key entry commits: the key and the connection row.
+/// What a member's entry of a typed credential commits: the key or password and the connection row.
 pub(crate) struct ApiKeyCommit<'a> {
     pub(crate) owner: &'a str,
     pub(crate) connector_id: &'a str,
@@ -2498,12 +2846,15 @@ pub(crate) struct ApiKeyCommit<'a> {
     pub(crate) address: &'a str,
     /// Every filled binding host: the key is pinned to all of them.
     pub(crate) hosts: &'a [String],
-    pub(crate) api_key: &'a str,
+    /// The key or the password.
+    pub(crate) secret: &'a str,
+    /// The row's key type, with the user name of a pair. It decides which row that is.
+    pub(crate) auth: Option<&'a SecretAuth>,
     pub(crate) now: i64,
 }
 
 impl SqliteWorkflowStore {
-    /// Commits a member's API key: the `connector/<id>/api-key` vault row (sealed before the
+    /// Commits a member's typed credential: the `connector/<id>/api-key` or `…/password` vault row (sealed before the
     /// transaction opens, `connection` kind, pinned to `c.hosts`) and the `connector_connections`
     /// row (`connected`, the address as `tenant_id`, no token endpoint, no expiry), in ONE
     /// transaction. `check` runs first inside it and refuses (nothing written) if the enable, the
@@ -2514,21 +2865,32 @@ impl SqliteWorkflowStore {
         c: &ApiKeyCommit<'_>,
         check: &dyn Fn(&Connection) -> Result<(), OrchestratorError>,
     ) -> Result<ConnectorConnection, OrchestratorError> {
-        check_api_key_value(c.api_key)?;
-        let sealed = vault.seal(c.api_key)?;
+        let sealed = vault.seal(c.secret)?;
+        let (binding_id, username) = match c.auth {
+            None => {
+                check_api_key_value(c.secret)?;
+                (api_key_binding_id(c.connector_id), None)
+            }
+            Some(SecretAuth::Basic { username }) => {
+                (password_binding_id(c.connector_id), Some(username))
+            }
+            Some(_) => {
+                return Err(OrchestratorError::Core(
+                    "this key type is not one a member types".into(),
+                ))
+            }
+        };
         let mut connection = self
             .connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         let tx = connection.transaction()?;
         check(&tx)?;
-        crate::secrets::put_host_secret_in(
+        crate::secrets::put_connection_row_in(
             &tx,
-            &api_key_binding_id(c.connector_id),
-            SecretKind::Connection,
-            &sealed.nonce,
-            &sealed.ciphertext,
-            &sealed.fingerprint,
+            &binding_id,
+            &sealed,
+            c.auth,
             c.hosts,
             None,
             SecretScope::User,
@@ -2538,13 +2900,13 @@ impl SqliteWorkflowStore {
             "INSERT INTO connector_connections (owner_user_id, connector_id, status, label,
                  tenant_id, token_endpoint, scopes_json, expires_at, connected_at, updated_at,
                  last_check_at, last_error, client_id)
-             VALUES (?1, ?2, 'connected', NULL, ?3, '', '[]', NULL, ?4, ?4, NULL, NULL, NULL)
+             VALUES (?1, ?2, 'connected', ?5, ?3, '', '[]', NULL, ?4, ?4, NULL, NULL, NULL)
              ON CONFLICT(owner_user_id, connector_id) DO UPDATE SET status = 'connected',
-                 label = NULL, tenant_id = excluded.tenant_id, token_endpoint = '',
+                 label = excluded.label, tenant_id = excluded.tenant_id, token_endpoint = '',
                  scopes_json = '[]', expires_at = NULL, connected_at = excluded.connected_at,
                  updated_at = excluded.updated_at, last_check_at = NULL, last_error = NULL,
                  client_id = NULL",
-            params![c.owner, c.connector_id, c.address, c.now],
+            params![c.owner, c.connector_id, c.address, c.now, username],
         )?;
         let row = connector_connection_in(&tx, c.owner, c.connector_id)?.ok_or_else(|| {
             OrchestratorError::CorruptState("connection row missing after its write".into())
@@ -2555,7 +2917,7 @@ impl SqliteWorkflowStore {
 }
 
 /// What one write at the end of a refresh stores: a rotated refresh token, the access token with
-/// the connection row, or the row alone (a refresh that failed).
+/// the connection row's result, or that result alone (a refresh that failed).
 pub(crate) struct RefreshCommit<'a> {
     pub(crate) owner: &'a str,
     pub(crate) connector_id: &'a str,
@@ -2619,7 +2981,7 @@ impl SqliteWorkflowStore {
             )?;
         }
         if let Some(row) = c.row {
-            put_connector_connection_in(&tx, row)?;
+            put_renewal_result_in(&tx, row)?;
         }
         tx.commit()?;
         Ok(())
@@ -2782,7 +3144,7 @@ pub(crate) fn put_node_connector_in(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn mcp_policy(id: &str) -> Option<McpPolicy> {
@@ -2822,6 +3184,7 @@ mod tests {
                 })
             }),
             client: None,
+            company_key: None,
         }
     }
 
@@ -3093,7 +3456,7 @@ mod tests {
         }
     }
 
-    fn set_enabled(store: &SqliteWorkflowStore, enabled: bool) {
+    pub(crate) fn set_enabled(store: &SqliteWorkflowStore, enabled: bool) {
         store
             .put_node_connector(&NodeConnector {
                 tenant_subdomain: None,
@@ -3108,7 +3471,7 @@ mod tests {
             .unwrap();
     }
 
-    fn connect_linear(store: &SqliteWorkflowStore, user: &str, url: &str) {
+    pub(crate) fn connect_linear(store: &SqliteWorkflowStore, user: &str, url: &str) {
         let policy = mcp_policy("linear").unwrap();
         let listed = [
             "list_issues",
@@ -3476,6 +3839,78 @@ mod tests {
         .unwrap()
     }
 
+    /// The permissions of the built-in file before it asked for Teams.
+    const EARLIER_SCOPES: [&str; 8] = [
+        "openid",
+        "profile",
+        "email",
+        "offline_access",
+        "User.Read",
+        "Mail.ReadWrite",
+        "Mail.Send",
+        "Calendars.ReadWrite",
+    ];
+
+    /// Every column of every row of `table`, as stored.
+    fn stored_rows(store: &SqliteWorkflowStore, table: &str) -> Vec<Vec<rusqlite::types::Value>> {
+        let connection = store.connection.lock().unwrap();
+        let mut statement = connection
+            .prepare(&format!("SELECT * FROM {table} ORDER BY 1, 2"))
+            .unwrap();
+        let columns = statement.column_count();
+        let rows = statement
+            .query_map([], |r| (0..columns).map(|i| r.get(i)).collect())
+            .unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    }
+
+    /// TM-R2.
+    #[test]
+    fn an_update_of_the_built_in_file_keeps_consent_and_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vamd.db");
+        let tables = ["node_enabled_connectors", "connector_connections"];
+        let before = {
+            let store = Arc::new(SqliteWorkflowStore::open(&path).unwrap());
+            let vault = SecretsVault::for_tests(store.clone());
+            let on = consented_node(Some(TENANT), true);
+            store.put_node_connector(&on).unwrap();
+            let req = conn_req(TENANT, "ada@contoso.com");
+            let mut plan = plan_connection(&m365(), Some(&on), &req, 100).unwrap();
+            plan.scopes = EARLIER_SCOPES.map(String::from).to_vec();
+            write_connection(
+                &store,
+                &vault,
+                "ada",
+                "microsoft-365",
+                &plan,
+                &req,
+                None,
+                100,
+            )
+            .unwrap();
+            tables.map(|t| stored_rows(&store, t))
+        };
+        // The file this node was built with asks for more than the stored sign-in holds.
+        let provider = entra_provider(&m365()).unwrap().clone();
+        assert!(provider.scopes.len() > EARLIER_SCOPES.len());
+
+        let store = SqliteWorkflowStore::open(&path).unwrap();
+        assert_eq!(tables.map(|t| stored_rows(&store, t)), before);
+        let node = store.node_connector("microsoft-365").unwrap().unwrap();
+        assert!(node.enabled);
+        assert_eq!(node.consent_tenant_id.as_deref(), Some(TENANT));
+        let row = store
+            .connector_connection("ada", "microsoft-365")
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.scopes, EARLIER_SCOPES);
+        assert_eq!(
+            state_for(&store, "ada", "microsoft-365").unwrap(),
+            Some(CallerState::Connected)
+        );
+    }
+
     #[test]
     fn tokens_are_connection_kind_rows_and_the_table_holds_none() {
         let (store, vault) = rest_world();
@@ -3573,6 +4008,211 @@ mod tests {
         _: &SecretString,
     ) -> Result<RefreshedToken, RefreshFailure> {
         panic!("a refresh was sent");
+    }
+
+    /// Writes `raw` as the row's stored list, byte for byte.
+    fn store_list(store: &SqliteWorkflowStore, raw: &str) {
+        let changed = store
+            .connection
+            .lock()
+            .unwrap()
+            .execute("UPDATE connector_connections SET scopes_json = ?1", [raw])
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+
+    fn stored_list(store: &SqliteWorkflowStore) -> String {
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row("SELECT scopes_json FROM connector_connections", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+
+    fn file_scope() -> String {
+        entra_provider(&m365()).unwrap().scopes.join(" ")
+    }
+
+    /// The `scope` that a check (`explicit`), or else the renewal before a call, sends now.
+    fn scope_sent(store: &SqliteWorkflowStore, vault: &SecretsVault, explicit: bool) -> String {
+        let sent = std::cell::RefCell::new(Vec::new());
+        let capture = |target: &RestRefreshTarget<'_>, _: &SecretString| {
+            let RestRefreshTarget::Entra { scope, .. } = *target else {
+                panic!("an Entra connection is refreshed with an Entra target");
+            };
+            sent.borrow_mut().push(scope.to_string());
+            Ok(RefreshedToken {
+                access_token: "NEW-ACCESS-cccccccccccccccc".into(),
+                expires_in: Some(1800),
+                refresh_token: None,
+            })
+        };
+        let cfg = cfg_with_client();
+        if explicit {
+            check_connection(store, vault, &cfg, "ada", "microsoft-365", 200, capture).unwrap();
+        } else {
+            // Far enough ahead that the stored token is due.
+            let fresh = refresh_if_due(
+                store,
+                vault,
+                &cfg,
+                "ada",
+                "microsoft-365",
+                200,
+                1_000_000,
+                false,
+                &capture,
+            );
+            assert_eq!(fresh, Freshness::Refreshed);
+        }
+        let mut sent = sent.into_inner();
+        assert_eq!(sent.len(), 1, "one renewal");
+        sent.remove(0)
+    }
+
+    /// TM-R3.
+    #[test]
+    fn a_renewal_asks_for_the_rows_list() {
+        let (store, vault) = rest_world();
+        connect(&store, &vault, "ada");
+        let earlier = json!(EARLIER_SCOPES[..7]).to_string();
+        let file = file_scope();
+        for (stored, want) in [
+            // A sign-in made with an earlier file.
+            (earlier.as_str(), EARLIER_SCOPES[..7].join(" ")),
+            // An entry that the file no longer has is left out; the others stay.
+            (
+                r#"["openid","Files.Read.All","offline_access","Mail.Send"]"#,
+                "openid offline_access Mail.Send".to_string(),
+            ),
+            // One stored entry is one permission: it brings in nothing beside itself.
+            (
+                r#"["openid","Mail.Send Files.ReadWrite.All"]"#,
+                "openid".to_string(),
+            ),
+            // Nothing left, empty, or unreadable: the file's list.
+            (r#"["Files.Read.All"]"#, file.clone()),
+            ("[]", file.clone()),
+            ("not json", file.clone()),
+            (r#"{"openid":true}"#, file.clone()),
+        ] {
+            store_list(&store, stored);
+            for explicit in [true, false] {
+                assert_eq!(
+                    scope_sent(&store, &vault, explicit),
+                    want,
+                    "{stored} {explicit}"
+                );
+            }
+        }
+    }
+
+    /// TM-R3: no end of a renewal or a check writes the list, whatever the row holds, also when
+    /// the person signs in again while it is under way.
+    #[test]
+    fn a_renewal_keeps_the_rows_list() {
+        let cfg = cfg_with_client();
+        let dropped = r#"["offline_access","Files.Read.All"]"#;
+        let spaced = r#"[ "openid", "offline_access" ]"#;
+        for stored in [spaced, dropped, "not json", "[]"] {
+            for end in ["renewed", "unreachable", "refused", "no refresh token"] {
+                let (store, vault) = rest_world();
+                connect(&store, &vault, "ada");
+                store_list(&store, stored);
+                if end == "no refresh token" {
+                    vault
+                        .delete_secret_at(
+                            SecretScope::User,
+                            "ada",
+                            &refresh_token_binding_id("microsoft-365"),
+                        )
+                        .unwrap();
+                }
+                let refresh = |t: &RestRefreshTarget<'_>, rt: &SecretString| match end {
+                    "renewed" => ok_refresh(t, rt),
+                    "unreachable" => unreachable_ms(t, rt),
+                    "refused" => revoked(t, rt),
+                    _ => must_not_be_called(t, rt),
+                };
+                check_connection(&store, &vault, &cfg, "ada", "microsoft-365", 300, refresh)
+                    .unwrap();
+                assert_eq!(stored_list(&store), stored, "{end}");
+                // The renewal's result was written all the same.
+                let row = store
+                    .connector_connection("ada", "microsoft-365")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(row.last_check_at, Some(300), "{stored} {end}");
+                let gone = end == "refused" || end == "no refresh token";
+                assert_eq!(row.status == ConnectionStatus::NeedsReconnect, gone);
+                assert_eq!(row.expires_at == Some(2100), end == "renewed");
+                assert_eq!(row.last_error.is_none(), end == "renewed");
+                assert_eq!(row.label.as_deref(), Some("ada@contoso.com"));
+            }
+        }
+        // A sign-in in the same second as the one that is being renewed: the two rows look alike,
+        // and the new list stays.
+        for end in ["renewed", "unreachable", "refused"] {
+            let (store, vault) = rest_world();
+            connect(&store, &vault, "ada");
+            store_list(&store, spaced);
+            check_connection(
+                &store,
+                &vault,
+                &cfg,
+                "ada",
+                "microsoft-365",
+                300,
+                |t, rt| {
+                    let on = consented_node(Some(TENANT), true);
+                    let req = conn_req(TENANT, "ada@contoso.com");
+                    let plan = plan_connection(&m365(), Some(&on), &req, 100).unwrap();
+                    write_connection(
+                        &store,
+                        &vault,
+                        "ada",
+                        "microsoft-365",
+                        &plan,
+                        &req,
+                        None,
+                        100,
+                    )
+                    .unwrap();
+                    match end {
+                        "renewed" => ok_refresh(t, rt),
+                        "unreachable" => unreachable_ms(t, rt),
+                        _ => revoked(t, rt),
+                    }
+                },
+            )
+            .unwrap();
+            let row = store
+                .connector_connection("ada", "microsoft-365")
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.scopes, entra_provider(&m365()).unwrap().scopes, "{end}");
+        }
+    }
+
+    /// TM-R4.
+    #[test]
+    fn signing_in_again_stores_the_new_list() {
+        let (store, vault) = rest_world();
+        connect(&store, &vault, "ada");
+        let earlier = json!(EARLIER_SCOPES).to_string();
+        store_list(&store, &earlier);
+        assert_eq!(scope_sent(&store, &vault, true), EARLIER_SCOPES.join(" "));
+        connect(&store, &vault, "ada");
+        let row = store
+            .connector_connection("ada", "microsoft-365")
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.scopes, entra_provider(&m365()).unwrap().scopes);
+        // `connect` puts the refresh token back to the one `ok_refresh` expects.
+        assert_eq!(scope_sent(&store, &vault, true), file_scope());
     }
 
     #[test]
@@ -4496,6 +5136,29 @@ mod oauth_rest_tests {
             dests(&vault, "ada", access_token_binding_id(ID)),
             acme_hosts()
         );
+    }
+
+    /// TM-R3 is Microsoft's: an `oauth` connector's renewal asks for its file's list, whatever the
+    /// row holds, and keeps the row's.
+    #[test]
+    fn an_oauth_connector_still_asks_for_the_files_list() {
+        let (store, vault) = world("acme");
+        commit(&store, &vault, "ada", "acme", &acme_hosts());
+        let sql = |q: &str| -> String {
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .query_row(q, [], |r| r.get(0))
+                .unwrap()
+        };
+        let stored = sql(
+            "UPDATE connector_connections SET scopes_json = '[\"read\"]' RETURNING scopes_json",
+        );
+        // `rotated` asserts the file's `read write`.
+        let out = check_connection(&store, &vault, &config(), "ada", ID, 20, rotated).unwrap();
+        assert!(matches!(out, CheckOutcome::Connected(_)), "{out:?}");
+        assert_eq!(sql("SELECT scopes_json FROM connector_connections"), stored);
     }
 
     #[test]
