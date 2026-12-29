@@ -793,3 +793,69 @@ fn a_batch_keeps_a_virtual_table_of_the_file_on_the_list() {
     })
     .unwrap();
 }
+
+/// `pragma_` starts SQLite's functions, but a table or view of the app is its own also so (FA-R10).
+#[test]
+fn a_table_or_view_of_the_app_whose_name_starts_with_pragma_is_its_own() {
+    let (_dir, file) = database(
+        "create table Pragma_X (x); create view pragma_v as select x from pragma_x;
+         create table other (x);",
+    );
+    let mut conn = writing(&file);
+    allowed(&mut conn, Where::Action, "insert into pragma_x values (1)");
+    allowed(&mut conn, Where::Action, "update PRAGMA_X set x = x + 1");
+    for sql in [
+        "select x from pragma_x",
+        "select x from main.pragma_v",
+        "select count(*) from pragma_x",
+    ] {
+        allowed(&mut conn, Where::Question, sql);
+    }
+    allowed(&mut conn, Where::Action, "delete from pragma_x where x = 2");
+    allowed(&mut conn, Where::Tables, "create table pragma_new (x)");
+    let mut list = rule::List::default();
+    for (place, sql) in [
+        (Where::Tables, "create table pragma_y (x)"),
+        (
+            Where::Tables,
+            "create view pragma_w as select x from pragma_y",
+        ),
+        (Where::Question, "select x from pragma_w"),
+    ] {
+        list.under(&mut conn, place, |conn| step(conn, sql))
+            .unwrap_or_else(|e| panic!("{sql:?}: {e:?}"));
+    }
+}
+
+/// The functions stay refused beside such tables, and a table that takes a function's own name
+/// does not open it: through `temp.` SQLite would read the function and not the table.
+#[test]
+fn a_pragma_function_stays_refused_beside_a_table_of_a_similar_name() {
+    let (_dir, file) = database(
+        "create table pragma_x (x); create table pragma_table_info (name);
+         create table pragma_table_info_2 (x);",
+    );
+    let mut conn = writing(&file);
+    for place in PLACES {
+        for sql in [
+            "select * from pragma_table_info('pragma_x')",
+            "select * from temp.pragma_table_info('pragma_x')",
+            "select * from temp.pragma_table_info",
+            "select name from main.pragma_table_info",
+            "select count(*) from pragma_table_info",
+            "select * from pragma_table_list",
+            "select * from pragma_user_version",
+            "select * from temp.pragma_x",
+        ] {
+            assert!(run(&mut conn, place, sql).is_err(), "{place:?} {sql:?}");
+        }
+    }
+    // Also where it is only prepared, as a check prepares an action.
+    for sql in [
+        "select * from temp.pragma_table_info('pragma_x')",
+        "select * from temp.pragma_table_info",
+    ] {
+        let got = rule::under(&mut conn, Where::Action, |conn| conn.prepare(sql).map(drop));
+        assert!(got.is_err(), "{sql:?}");
+    }
+}
