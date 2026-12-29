@@ -41,7 +41,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 | | Phase | Needs | Spec |
 |---|---|---|---|
 | [ ] | FA1 The core | | `1-the-core.md`, approved 2026-12-29 |
-| [ ] | FA2 Publish and press | FA1 | |
+| [ ] | FA2 Publish and press | FA1 | `2-publish-and-press.md`, approved 2026-12-29 |
 | [ ] | FA3 Tables that change | FA2 | |
 | [ ] | FA4 Agents test and use it | FA2 | |
 | [ ] | FA5 Every agent | FA4 | |
@@ -315,6 +315,7 @@ None touches a route or a locked decision.
 
 ## Follow-ups
 
+- **Before any release: FA3.** Until then a publish with changed tables is refused while the app has data (FA2 question 2).
 - **Local time in SQL.** `date('now')` is UTC, so in India "today" is wrong until 05:30. FA1 leaves it so, and FA4's
   guide says it. Later: give an app the person's own date (FA1 question 4).
 - **Virtual tables**, such as full-text search, are refused for now (FA1 question 1).
@@ -324,3 +325,4 @@ None touches a route or a locked decision.
 | Date | Phase | What landed |
 |---|---|---|
 | 2026-12-29 | FA1 | Spec approved by the coordinator under the owner's delegation; tracker opened. Nothing built |
+| 2026-12-29 | FA2 | Spec approved by the coordinator under the owner's delegation. Nothing built |
