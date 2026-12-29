@@ -252,7 +252,10 @@ fn apply_to_earlier_file(conn: &mut Connection, w: &Writer<'_>) -> Result<(), Me
     for (run, user) in &runs {
         let going = messages_of_run(&tx, run, user, &ts)?;
         messages += going.len();
-        remove_in_tx(&tx, w, &going, "forgotten")?;
+        // Nobody asked, so no later delete may count these.
+        if let Some(batch) = remove_in_tx(&tx, w, &going, "forgotten")? {
+            tx.execute("DELETE FROM unconfirmed WHERE batch = ?1", [batch])?;
+        }
     }
     add_task(&tx, REWRITE)?;
     tx.execute("DELETE FROM upkeep WHERE task = ?1", [EARLIER_FILE])?;
@@ -498,25 +501,20 @@ impl Store {
             if going.is_empty() && earlier.is_empty() && !matches!(what, Delete::List(_)) {
                 return Ok(None);
             }
-            let batch = remove_in_tx(&tx, &self.writer(tenant, now), &going, "forgotten")?;
-            // The batches that the count covers, for the key to tell later.
-            let mut batches: Vec<String> = batch.into_iter().collect();
-            for g in &earlier {
-                let sql = "SELECT COALESCE(batch, fact_id) FROM unconfirmed WHERE fact_id = ?1";
-                let batch: String = tx.query_row(sql, [&g.fact_id], |r| r.get(0))?;
-                if !batches.contains(&batch) {
-                    batches.push(batch);
-                }
-            }
+            remove_in_tx(&tx, &self.writer(tenant, now), &going, "forgotten")?;
             going.extend(earlier);
             // ME-R516: a message for an agent's list that was sent up to now does not come back.
             if let Delete::List(list @ Scope::Personal { .. }) = what {
-                let sql = "INSERT OR REPLACE INTO deleted_lists (scope_key, at) VALUES (?1, ?2)";
+                // A clock that stepped back does not move the mark earlier.
+                let sql = "INSERT INTO deleted_lists (scope_key, at) VALUES (?1, ?2) \
+                           ON CONFLICT (scope_key) DO UPDATE SET at = max(at, excluded.at)";
                 tx.execute(sql, params![list.key(), ts])?;
             }
             if let Some((under, key)) = key {
                 record_idem(&tx, under, key, &going.len().to_string(), "", &ts)?;
-                keep_beside(&tx, under, key, &batches.join(" "))?;
+                // The ids that the count covers, for the key to tell later.
+                let counted: Vec<&str> = going.iter().map(|g| g.fact_id.as_str()).collect();
+                keep_beside(&tx, under, key, &counted.join(" "))?;
             }
             tx.commit()?;
             Ok(Some(going))
@@ -538,13 +536,12 @@ impl Store {
         ))
     }
 
-    /// The count of these batches has been said: forget that nobody was told of their ids.
-    pub(crate) fn told(&self, tenant: &str, batches: &[String]) -> Result<(), MemoryError> {
+    /// A count that covers these ids has been said: forget that nobody was told of them.
+    pub(crate) fn told(&self, tenant: &str, counted: &[String]) -> Result<(), MemoryError> {
         self.with_conn(tenant, |conn| {
             let tx = conn.transaction()?;
-            for batch in batches {
-                let sql = "DELETE FROM unconfirmed WHERE COALESCE(batch, fact_id) = ?1";
-                tx.execute(sql, [batch])?;
+            for id in counted {
+                tx.execute("DELETE FROM unconfirmed WHERE fact_id = ?1", [id])?;
             }
             tx.commit()?;
             Ok(())
@@ -700,7 +697,8 @@ impl Store {
 
     /// The id was removed by a call that could not say so (ME-R108): forget that, record this
     /// call's answer, and return whether it was the case. The messages that went with it are not
-    /// asked for by themselves, so they are told with it.
+    /// asked for by themselves, so they are told with it, unless other facts went in the same
+    /// transaction: a delete of their list still counts those messages.
     pub fn confirm_earlier(
         &self,
         tenant: &str,
@@ -713,7 +711,10 @@ impl Store {
             let tx = conn.transaction()?;
             tx.execute(
                 "DELETE FROM unconfirmed WHERE message = 1 AND fact_id <> ?1 AND batch = \
-                 (SELECT batch FROM unconfirmed WHERE fact_id = ?1 AND scope_key = ?2)",
+                 (SELECT batch FROM unconfirmed WHERE fact_id = ?1 AND scope_key = ?2 \
+                 AND message = 0) \
+                 AND NOT EXISTS (SELECT 1 FROM unconfirmed WHERE message = 0 AND fact_id <> ?1 \
+                 AND batch = (SELECT batch FROM unconfirmed WHERE fact_id = ?1))",
                 params![fact_id, scope.key()],
             )?;
             let found = tx.execute(

@@ -185,12 +185,12 @@ fn delete(store: &Store, call: &EraseCall<'_>, form: &Form<'_>) -> Result<Value,
     let under = kept_under(caller);
     let key = (!call.idempotency_key.is_empty()).then_some((under.as_str(), call.idempotency_key));
     if let Some((under, key)) = key {
-        if let Some((count, batches)) = store.kept_result(tenant, under, key)? {
+        if let Some((count, counted)) = store.kept_result(tenant, under, key)? {
             // ME-R518: the words of what went may still be on the disk.
             if !finished {
                 return Err(MemoryError::Unfinished.into());
             }
-            store.told(tenant, &batches)?;
+            store.told(tenant, &counted)?;
             let count = count
                 .parse()
                 .map_err(|_| MemoryError::Internal("a delete's key holds no count".into()))?;
@@ -991,5 +991,70 @@ mod tests {
                 assert_eq!(delete_list(&s, &caller, all, again).unwrap(), out);
             }
         }
+    }
+
+    /// A forget in a chat whose rewrite fails, so it is not answered.
+    fn forget_unanswered(s: &Store, who: &Caller, id: &str) {
+        let args = json!({ "forget": id });
+        s.fail_rewrite.store(true, SeqCst);
+        assert!(remember(s, &Rules::default(), &call(who, &args, "run9", "")).is_err());
+        s.fail_rewrite.store(false, SeqCst);
+    }
+
+    fn forget_again(s: &Store, who: &Caller, id: &str) {
+        let args = json!({ "forget": id });
+        let out = remember(s, &Rules::default(), &call(who, &args, "run9", "")).unwrap();
+        assert!(out.starts_with("Forgot"), "{out}");
+    }
+
+    #[test]
+    fn a_forget_of_one_leaves_the_messages_of_a_list_delete() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let who = person("ana", "a1", "");
+        say(&s, &who, "Said Otterriver", "run1");
+        let first = save_run(&s, &who, "Berth at Otterriver", "about_you", "run1");
+        say(&s, &who, "Said Ibisfloor", "run2");
+        save_run(&s, &who, "Desk at Ibisfloor", "about_you", "run2");
+        s.fail_rewrite.store(true, SeqCst);
+        assert!(delete_list(&s, &me("ana"), "about_you", "k1").is_err());
+        s.fail_rewrite.store(false, SeqCst);
+        forget_again(&s, &who, &first);
+        // The other fact and both messages.
+        let out = delete_list(&s, &me("ana"), "about_you", "k2").unwrap();
+        assert_eq!(out, deleted(3));
+    }
+
+    #[test]
+    fn a_retried_delete_keeps_what_it_did_not_count() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let who = person("ana", "a1", "");
+        say(&s, &who, "Said Otterriver", "run1");
+        let fact = save_run(&s, &who, "Berth at Otterriver", "about_you", "run1");
+        forget_unanswered(&s, &who, &fact);
+        // The agent's list holds the message of that forget, not its fact.
+        let agent = me_and("ana", "a1");
+        s.fail_rewrite.store(true, SeqCst);
+        assert!(delete_list(&s, &agent, "agent", "k1").is_err());
+        s.fail_rewrite.store(false, SeqCst);
+        assert_eq!(delete_list(&s, &agent, "agent", "k1").unwrap(), deleted(1));
+        forget_again(&s, &who, &fact);
+    }
+
+    #[test]
+    fn a_clock_that_steps_back_leaves_the_mark() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let start = clock.now();
+        let agent = me_and("ana", "a1");
+        clock.set(start + chrono::Duration::days(1));
+        delete_list(&s, &agent, "agent", "k1").unwrap();
+        clock.set(start);
+        delete_list(&s, &agent, "agent", "k2").unwrap();
+        // Sent after the second delete's time, before the first's.
+        clock.set(start + chrono::Duration::hours(12));
+        let e = try_say(&s, &person("ana", "a1", ""), "Said Otterriver", "run1").unwrap_err();
+        assert!(e.message.starts_with("memory_refused:"), "{e:?}");
     }
 }
