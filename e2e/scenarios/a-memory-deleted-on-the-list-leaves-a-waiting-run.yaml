@@ -1,0 +1,47 @@
+id: a-memory-deleted-on-the-list-leaves-a-waiting-run
+title: A memory deleted on the list leaves a run that waits
+description: >
+  A run with memory suggestions on has a fact in its note and waits on a card. The person deletes the fact and allows the card. The next model request does not hold the fact.
+tags: [chat, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - memory-broker
+  - agent-that-remembers-with-shell-and-guarded-edit
+when:
+  - chat: { text: "e2e-step:s Please remember how I like client updates", as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - expect: { event: memory.ingested, fields: { broker_id: vam.memory, outcome: ingested } }
+  - chat: { text: "e2e-step:w Write the update for the client with numbers about the Harbor launch, then edit notes.md", as: member, harness: { context: { suggestMemories: true } } }
+  - expect: { approval: pending, tool: edit_file }
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories", status: 200, fields: { memories.0.text: "Client updates: short, numbers first" }, remember: { field: memories.0.id, as: fact } }
+  - identity-request: { as: member, credential: key, method: delete, path: "/v1/me/memories/{{fact}}", status: 200 }
+  - approve: { as: member }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "fact gone" } }
+guards:
+  - vam:crates/vam-orchestrator/src/suggested_memories.rs
+  - vam:crates/vam-orchestrator/src/suspend.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+mock:
+  - when: { step: s, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "Client updates: short, numbers first", category: preference, scope: personal } } }
+  - when: { step: s }
+    reply: { text: Done. }
+  - when: { step: w, notAfterTool: write_file, anyContains: "personal): Client updates" }
+    reply: { toolCall: { name: write_file, args: { path: notes.md, content: "draft" } } }
+  - when: { step: w, afterTool: write_file, notAfterTool: edit_file, anyContains: "personal): Client updates" }
+    reply: { toolCall: { name: edit_file, args: { path: notes.md, old_string: draft, new_string: final } } }
+  - when: { step: w, afterTool: edit_file, anyContains: "personal): Client updates" }
+    reply: { text: "fact still there" }
+  - when: { step: w, afterTool: edit_file }
+    reply: { text: "fact gone" }
+  - when: { step: w }
+    reply: { text: "no note" }
+status: pending
+expectFail: { step: when.6, class: product }
+# Proves: ME-R520
