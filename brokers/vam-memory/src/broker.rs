@@ -19,6 +19,7 @@ use crate::erase;
 use crate::error::ToolError;
 use crate::gate::Caller;
 use crate::ingest::{self, IngestCall};
+use crate::list;
 use crate::recall::{self, RecallCall};
 use crate::remember::{self, RememberCall};
 use crate::rules::Rules;
@@ -147,6 +148,10 @@ impl MemoryBroker {
             return Err(ToolError::at_work());
         }
         let _one_at_a_time = self.one_at_a_time();
+        // `list` writes nothing (ME-R507), so it marks no run: the next other call does.
+        if req.tool_name == tools::LIST {
+            return list::list(&inner.store, &inner.rules, &caller, &args);
+        }
         self.mark_asked(&caller.tenant)?;
         let embedding = self.embedding_for(req);
         let embedding = embedding.as_ref();
@@ -458,7 +463,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_tools_answers_all_five() {
+    async fn list_tools_answers_all_six() {
         let (b, _d) = broker();
         let r = b
             .list_tools(tonic::Request::new(ListToolsRequest::default()))
@@ -466,8 +471,33 @@ mod tests {
             .unwrap()
             .into_inner();
         let names: Vec<_> = r.tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["remember", "recall", "ingest", "erase", "suggest"]);
+        assert_eq!(
+            names,
+            ["remember", "recall", "ingest", "erase", "suggest", "list"]
+        );
         assert!(r.tools[0].description.contains("Allowed categories"));
+    }
+
+    #[test]
+    fn list_marks_no_run_and_waits_for_cleanup() {
+        let (b, _d) = broker();
+        b.run(&request(
+            "remember",
+            json!({"text": "Reply in German", "category": "preference", "scope": "personal"}),
+            "",
+        ))
+        .unwrap();
+        let waits = ("acme".to_string(), "u1".to_string(), "run1".to_string());
+        b.inner.asked.lock().unwrap().push(waits.clone());
+        let mut list = request("list", json!({}), "");
+        let ctx = list.caller_context.as_mut().unwrap();
+        ctx.space_id.clear();
+        ctx.thread_id.clear();
+        let out = b.run(&list).unwrap();
+        assert_eq!(out["memories"].as_array().unwrap().len(), 1, "{out}");
+        assert_eq!(*b.inner.asked.lock().unwrap(), [waits]);
+        b.at_work().insert("acme".into());
+        assert_eq!(b.run(&list).unwrap_err(), ToolError::at_work());
     }
 
     #[tokio::test]

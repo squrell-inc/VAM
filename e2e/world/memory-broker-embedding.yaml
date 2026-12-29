@@ -29,7 +29,7 @@ body:
       - { logicalName: embedding-api-key, vaultKey: mock/api-key, required: false }
     egressDomains: []
     identityRequirement: { tenantId: true, userId: true, agent: true }
-    labels: { vam.host_only: "recall,ingest,erase,suggest", vam.embedding_model: mock-embed }
+    labels: { vam.host_only: "recall,ingest,erase,suggest,list", vam.embedding_model: mock-embed }
     hooks:
       - { phase: HOOK_PHASE_ON_REQUEST, required: false }
     tools:
@@ -51,4 +51,5 @@ body:
       - toolName: suggest
         sideEffect: SIDE_EFFECT_CLASS_READ_ONLY
         requiredSecrets: [embedding-api-key]
+      - { toolName: list, sideEffect: SIDE_EFFECT_CLASS_READ_ONLY }
   unixPath: "{{socket}}"
