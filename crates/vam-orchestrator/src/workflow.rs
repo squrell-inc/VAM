@@ -439,6 +439,9 @@ pub struct SqliteWorkflowStore {
     /// Woken when a run reaches a terminal state: a queued message may be able to
     /// start (AR-3.8). A permit is kept, so a wake with no waiter is not lost.
     pub queue_wake: tokio::sync::Notify,
+    /// What keeps a removed fact out of the memory notes (ME-R414). Its lock is taken before the
+    /// connection's, never after it.
+    pub(crate) memory_notes: crate::suggested_memories::Notes,
     /// Wakes the resume pass (`resume.rs`) when a run is interrupted.
     pub resume_wake: tokio::sync::Notify,
     /// Queued runs the starter is starting right now (AR-3.8): only these may adopt their
@@ -694,6 +697,7 @@ impl SqliteWorkflowStore {
             unsaved_marks: Default::default(),
             use_app: Default::default(),
             queue_wake: tokio::sync::Notify::new(),
+            memory_notes: Default::default(),
             resume_wake: tokio::sync::Notify::new(),
             queue_starting: Mutex::new(HashSet::new()),
             username_clashes: std::sync::RwLock::new(Vec::new()),
