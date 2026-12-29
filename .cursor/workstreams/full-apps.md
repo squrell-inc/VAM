@@ -101,11 +101,11 @@ requirement's `Proves` line names the tests.
 
 **W3: what SQL may do, and the check**
 
-- [ ] `FA-1.8` **The list per place** (FA-R10). `vam-app/src/rule.rs`, `open.rs`. Tests: each statement FA-R10 names, in each kind
+- [x] `FA-1.8` **The list per place** (FA-R10). `vam-app/src/rule.rs`, `open.rs`. Tests: each statement FA-R10 names, in each kind
   of file, plain, behind a comment, inside `with` and inside a trigger, with the hash of `app.db` before and after; a sample
   row that sets off an updating trigger works.
-- [ ] `FA-1.9` **Rows** (FA-R9). `rows.rs`. Tests: each kind of value, 9007199254740993 out, `count(*)`, two `id`.
-- [ ] `FA-1.10` **The check and SQLite's faults** (FA-R7, FA-R4 SQLite side, FA-R3 `vam-app` side). `check.rs`, `fault.rs`. Tests: no
+- [x] `FA-1.9` **Rows** (FA-R9). `rows.rs`. Tests: each kind of value, 9007199254740993 out, `count(*)`, two `id`.
+- [x] `FA-1.10` **The check and SQLite's faults** (FA-R7, FA-R4 SQLite side, FA-R3 `vam-app` side). `check.rs`, `fault.rs`. Tests: no
   rows, sample rows, a sample row that breaks a rule, an action whose trigger is wrong, no file touched; SQLite's message for a
   wrong table, column, value, function and syntax, one without a position, 21 faults; the tricky texts of `FA-1.4` are cut
   where SQLite cuts them (`rusqlite::Batch`).
@@ -155,7 +155,7 @@ after W6. Size is code and tests together.
 |---|---|---|---|---|---|---|---|
 | W1 | 1.1 to 1.5 | Sonnet medium | New crate and shared types; takes away the build risk first | none | M, 900 lines | B, `T1` | [x] |
 | W2 | 1.6, 1.7 | Sonnet medium | Pure text work with many cases, no SQL runs | W1 | M, 1,100 lines | B, `T2` | [x] |
-| W3 | 1.8 to 1.10 | Sonnet high | SQL permissions | W2 | M, 1,000 lines | B, `T3` | [ ] |
+| W3 | 1.8 to 1.10 | Sonnet high | SQL permissions | W2 | M, 1,000 lines | B, `T3` | [x] |
 | W4 | 1.11 to 1.13 | Sonnet high | Handles the person's data file; repair and transactions | W3 | L, 1,200 lines | B, `T3` | [ ] |
 | W5 | 1.14 to 1.16 | Sonnet high | The lock between commit and watchdog | W4 | M, 700 lines | B, `T3`, `T5` | [ ] |
 | W6 | 1.17 to 1.19 | Sonnet low | Copies the way of `vam-ask` line by line | W1 | M, 400 lines | B, `T6` | [ ] |
@@ -328,3 +328,4 @@ None touches a route or a locked decision.
 | 2026-12-29 | FA1 W1 | Types, the SQL cutter, shared locks and near names, and `vam-app` answering a look. Static musl `vam-app`: 1,626,608 bytes. B and T1 green (vam-spec 912, vam-ask 20 + 1, vam-app 9); scenarios: none in FA1; fix cycles 0 |
 | 2026-12-29 | FA2 | Spec approved by the coordinator under the owner's delegation. Nothing built |
 | 2026-12-29 | FA1 W2 | The whole reader in `vam-spec` (`app_files`): files, grammar, notes and faults; FA-R1, R2, R3 and R5 met. `MAX_DATABASE_BYTES` is 255 MiB, so that the saved screen fits in VAM's 256 MiB too. B and T2 green (vam-spec 931, vam-app 1 + 2 + 6); scenarios: none in FA1; fix cycles 0 |
+| 2026-12-29 | FA1 W3 | The list of what SQL may do per place (`rule.rs`), a check, and SQLite's errors as faults; a `/*` that is not closed is now a fault (lane approver). The list also refuses `fts3_tokenizer`, which takes an address in memory as a bound value. FA-R4, R7 and R10 met; R9's way back is W4. B and T3 green (vam-app 69, vam-spec `app_` 84); scenarios: none in FA1; fix cycles 0 |
