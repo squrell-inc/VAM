@@ -939,7 +939,12 @@ const REFUSALS: [&str; 5] = [
 /// An answered removal that vamd could not finish: the route answers 503 `memory_unavailable`,
 /// as the change may have been made, and the same request again finishes it (ME-R518).
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Unfinished;
+pub(crate) enum Unfinished {
+    /// The words of the answer are missing, or not those of its kind.
+    Words,
+    /// The saved machines could not be dropped.
+    Machines,
+}
 
 /// What a memory route asks the service for, as far as a fact can go by it (ME-R520).
 pub(crate) enum RouteCall<'a> {
@@ -978,7 +983,7 @@ enum Going {
 /// 2. [`route_removal_starts`] with the person of the stamp, then send. When it is an error,
 ///    nothing was recorded: send nothing and answer the storage 503.
 /// 3. End it with [`answered`](Self::answered), [`failed`](Self::failed) or
-///    [`not_sent`](Self::not_sent). Anything else is a lost answer: drop it. A timeout, a
+///    [`nothing_went`](Self::nothing_went). Anything else is a lost answer: drop it. A timeout, a
 ///    transport error, an answer of a wrong shape and a panic are all safe that way. When
 ///    [`answered`](Self::answered) gives [`Unfinished`], answer 503 `memory_unavailable` and not
 ///    the result: the same request again finishes it.
@@ -1070,7 +1075,7 @@ impl RouteRemoval<'_> {
                 let said = |words: &&str| known.iter().any(|word| words.starts_with(word));
                 // Returned unsettled: dropped, it counts as lost.
                 let Some(words) = words.filter(said) else {
-                    return Err(Unfinished);
+                    return Err(Unfinished::Words);
                 };
                 // The words name every fact that went; a delete's own id went whatever they say.
                 let mut ids = crate::memory_tool::removed_ids(words);
@@ -1088,7 +1093,7 @@ impl RouteRemoval<'_> {
             }
         }
         self.settled = true;
-        finished.then_some(()).ok_or(Unfinished)
+        finished.then_some(()).ok_or(Unfinished::Machines)
     }
 
     /// The service answered with an error of the tool. One of [`REFUSALS`] removed nothing; any
@@ -1100,8 +1105,9 @@ impl RouteRemoval<'_> {
         }
     }
 
-    /// The request never left.
-    pub(crate) fn not_sent(mut self) {
+    /// Nothing went: the request never left, the service did not run it, or a list delete
+    /// answered that it took none.
+    pub(crate) fn nothing_went(mut self) {
         self.settled = true;
         forget_record(self.store, self.record);
     }
@@ -3554,7 +3560,7 @@ mod tests {
             let node = Node::new();
             node.noted("run-a", "sess-a", "u1").await;
             let answered = route(&node.store, call).answered(words);
-            assert_eq!(answered, Err(Unfinished), "{words:?}");
+            assert_eq!(answered, Err(Unfinished::Words), "{words:?}");
             assert_eq!(node.holds("run-a", "sess-a"), A_GONE, "{words:?}");
             assert_eq!(node.records(), 1, "{words:?}");
         }
@@ -3624,7 +3630,7 @@ mod tests {
             words_of(ID_B),
             RouteCall::DeleteList,
         ] {
-            route(&node.store, call).not_sent();
+            route(&node.store, call).nothing_went();
         }
         node.suggest.open();
         pending.take().await;

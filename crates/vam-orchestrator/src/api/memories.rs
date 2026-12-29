@@ -62,6 +62,24 @@ const WRITE_LIMIT: Duration = Duration::from_secs(30);
 /// The one `memory_bad_request:` of the service that is the person's mistake (ME-R508). The host
 /// checks everything else before it calls, so any other is a fault of the service.
 const MESSAGE_NOT_CHANGED: &str = "memory_bad_request: a message cannot be changed";
+/// The service's words while its file is cleaned (ME-R112): that try ran nothing. The same words
+/// as `ToolError::at_work` of `vam-memory`.
+const BEING_PREPARED: &str =
+    "memory_unavailable: the memory is being prepared, try again in a moment";
+
+/// Logs why a route failed: a fixed word and the tool, never an error's text (ME-R521).
+fn failed(tool: &str, cause: &'static str) {
+    tracing::warn!(tool, cause, "a memory route failed");
+}
+
+/// The cause word of a call that left vamd no answer.
+fn cause_of(fate: InvokeFate, deadline: Instant) -> &'static str {
+    match fate {
+        _ if Instant::now() >= deadline => "timeout",
+        InvokeFate::NotSent => "dial",
+        _ => "lost",
+    }
+}
 
 /// Why a memory route gives no result (ME-R502). Each message names a rule, never a stored text
 /// or a value of the request.
@@ -222,11 +240,15 @@ async fn dial(
     deadline: Instant,
 ) -> Result<HspClient, Refusal> {
     let limit = deadline.saturating_duration_since(Instant::now());
+    let tool = request.tool_name.as_str();
     let connect = async {
         // The error can hold words of a gRPC status, so none is kept or passed on.
         let client = HspClient::connect_with_timeout(endpoint, limit)
             .await
-            .map_err(|_| Refusal::Unavailable)?;
+            .map_err(|_| {
+                failed(tool, "dial");
+                Refusal::Unavailable
+            })?;
         HspRegistry::new(store)
             .preflight_invoke(
                 MEMORY_BROKER,
@@ -237,13 +259,17 @@ async fn dial(
             .await
             .map_err(|err| match err {
                 PreflightError::Denied(OrchestratorError::StorageUnavailable) => Refusal::Storage,
-                _ => Refusal::NotAdmitted,
+                _ => {
+                    failed(tool, "not admitted");
+                    Refusal::NotAdmitted
+                }
             })?;
         Ok(client)
     };
-    timeout_at(deadline, connect)
-        .await
-        .unwrap_or(Err(Refusal::Unavailable))
+    timeout_at(deadline, connect).await.unwrap_or_else(|_| {
+        failed(tool, "timeout");
+        Err(Refusal::Unavailable)
+    })
 }
 
 /// What an answered call holds.
@@ -277,10 +303,13 @@ fn refusal_of(message: String) -> Refusal {
         Refusal::Full(message)
     } else if message == MESSAGE_NOT_CHANGED {
         Refusal::BadRequest("a message can't be changed")
-    } else if message.starts_with("memory_unavailable:") {
-        Refusal::MayHaveChanged
-    } else {
+    } else if message.starts_with("memory_bad_request:")
+        || message.starts_with("memory_scope_refused:")
+    {
         Refusal::Unavailable
+    } else {
+        // `memory_unavailable:`, and words that are not known.
+        Refusal::MayHaveChanged
     }
 }
 
@@ -419,12 +448,24 @@ async fn read_page(
     let mut client = dial(store, endpoint, &request, deadline).await?;
     let response = match timeout_at(deadline, client.invoke_with_retry(request)).await {
         Ok(Ok(response)) => response,
-        _ => return Err(Refusal::Unavailable),
+        Ok(Err((_, fate))) => {
+            failed(LIST_TOOL, cause_of(fate, deadline));
+            return Err(Refusal::Unavailable);
+        }
+        Err(_) => {
+            failed(LIST_TOOL, "timeout");
+            return Err(Refusal::Unavailable);
+        }
     };
-    match output_of(response) {
-        Output::Done(answer) => page_of(&answer, ask.page_size).ok_or(Refusal::Unavailable),
-        Output::Refused(_) | Output::Shapeless => Err(Refusal::Unavailable),
-    }
+    let page = match output_of(response) {
+        Output::Refused(_) => return Err(Refusal::Unavailable),
+        Output::Done(answer) => page_of(&answer, ask.page_size),
+        Output::Shapeless => None,
+    };
+    page.ok_or_else(|| {
+        failed(LIST_TOOL, "wrong shape");
+        Refusal::Unavailable
+    })
 }
 
 /// What a `PATCH` or a `DELETE` asks the service for.
@@ -551,10 +592,11 @@ async fn send_write(
     digest: String,
     limit: Duration,
 ) -> Result<Done, Refusal> {
+    let tool = write.tool();
     let request = request(
         person,
         write.agent(),
-        write.tool(),
+        tool,
         &write.args(),
         SideEffectClass::MutableLocal,
         limit,
@@ -562,32 +604,59 @@ async fn send_write(
     );
     let deadline = Instant::now() + limit;
     let mut client = dial(store, endpoint, &request, deadline).await?;
-    let removal =
-        route_removal_starts(store, person, write.removal()).map_err(|_| Refusal::Storage)?;
+    let removal = route_removal_starts(store, person, write.removal()).map_err(|_| {
+        failed(tool, "record not written");
+        Refusal::Storage
+    })?;
     // From here a `removal` that is dropped counts as a lost answer.
     let response = match timeout_at(deadline, client.invoke_with_retry(request)).await {
         Ok(Ok(response)) => response,
-        Ok(Err((_, InvokeFate::NotSent))) => {
-            removal.not_sent();
-            return Err(Refusal::Unavailable);
+        Ok(Err((_, fate))) => {
+            failed(tool, cause_of(fate, deadline));
+            if fate == InvokeFate::NotSent {
+                removal.nothing_went();
+                return Err(Refusal::Unavailable);
+            }
+            return Err(Refusal::MayHaveChanged);
         }
-        Ok(Err(_)) | Err(_) => return Err(Refusal::MayHaveChanged),
+        Err(_) => {
+            failed(tool, "timeout");
+            return Err(Refusal::MayHaveChanged);
+        }
+    };
+    let wrong_shape = || {
+        failed(tool, "wrong shape");
+        Refusal::MayHaveChanged
     };
     match output_of(response) {
+        // After a second try it says nothing of the first, which may have run.
+        Output::Refused(message) if message == BEING_PREPARED && !client.resent() => {
+            removal.nothing_went();
+            Err(Refusal::Unavailable)
+        }
         Output::Refused(message) => {
             removal.failed(&message);
             Err(refusal_of(message))
         }
         Output::Done(answer) => {
-            let Some((done, words)) = write.read(&answer) else {
-                return Err(Refusal::MayHaveChanged);
-            };
+            let (done, words) = write.read(&answer).ok_or_else(wrong_shape)?;
+            // A list delete that took none changed nothing (ME-R520).
+            if matches!(write, Write::DeleteList { .. }) && done == Done::Deleted(0) {
+                removal.nothing_went();
+                return Ok(done);
+            }
             removal
                 .answered(words.as_deref())
-                .map_err(|Unfinished| Refusal::MayHaveChanged)?;
+                .map_err(|why| match why {
+                    Unfinished::Words => wrong_shape(),
+                    Unfinished::Machines => {
+                        failed(tool, "machines not dropped");
+                        Refusal::MayHaveChanged
+                    }
+                })?;
             Ok(done)
         }
-        Output::Shapeless => Err(Refusal::MayHaveChanged),
+        Output::Shapeless => Err(wrong_shape()),
     }
 }
 
