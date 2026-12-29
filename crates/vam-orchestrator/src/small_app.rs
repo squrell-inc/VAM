@@ -211,12 +211,19 @@ pub(crate) fn judge_check(app: &App, answered: &Answered) -> Option<CheckFound> 
     Some(CheckFound::Wrong(vec![error.message.clone()]))
 }
 
-/// The columns of the answer, if they can be true: only of questions of the files, with names
-/// that a page can use, and at most 256 KB (FA-R32).
+/// The columns of the answer, if they can be true: of all questions of the files, as the core
+/// gives them, and of no other, with names that a page can use, and at most 256 KB (FA-R32).
 pub(crate) fn trusted_columns(app: &App, core: &CorePart) -> Option<BTreeMap<String, Vec<Column>>> {
     let good_name = |name: &str| {
         !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
     };
+    if app
+        .questions
+        .iter()
+        .any(|q| !core.columns.contains_key(&q.name))
+    {
+        return None;
+    }
     for (question, columns) in &core.columns {
         if !app.questions.iter().any(|q| q.name == *question) {
             return None;
