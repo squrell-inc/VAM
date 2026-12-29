@@ -28,7 +28,9 @@ const ACTIONS: &str = "actions.sql";
 const TABLES: &str = "tables.sql";
 const SAMPLE: &str = "sample.sql";
 /// The files that an app may have; all but the last are needed.
-const NAMES: [&str; 5] = [SCREEN, QUERIES, ACTIONS, TABLES, SAMPLE];
+pub const NAMES: [&str; 5] = [SCREEN, QUERIES, ACTIONS, TABLES, SAMPLE];
+/// What a fault says of a needed file that is not there.
+pub const MISSING: &str = "the file is missing";
 
 /// What the files of an app say.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -116,26 +118,19 @@ impl Action {
 
 /// Reads an app's files: all they say, or at most 20 faults, by file and line.
 pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
-    let mut faults = Faults::default();
-    check_names(files, &mut faults);
-    let held = || NAMES.iter().filter_map(|name| files.get_key_value(*name));
-    let bytes: usize = held().map(|(_, text)| text.len()).sum();
-    if bytes > MAX_APP_BYTES {
-        let largest = held().max_by_key(|(_, text)| text.len());
-        let file = largest.map_or(SCREEN, |(name, _)| name);
-        faults.push(
-            Bad::new(
-                format!("the files are {bytes} bytes together, at most {MAX_APP_BYTES} fit"),
-                "Make them shorter. Rows of data belong in the app's database, not in its files.",
-            )
-            .at(file, None, None),
-        );
-        // Nothing of a too large app is read.
-        return Err(faults.listed());
+    let listed: Vec<(&str, u64)> = files
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.len() as u64))
+        .collect();
+    // Nothing of a too large app is read.
+    if let Some(faults) = too_large(&listed) {
+        return Err(faults);
     }
+    let mut faults = Faults::default();
+    check_names(files.keys().map(String::as_str), &mut faults);
     for name in NAMES.iter().filter(|name| **name != SAMPLE) {
         if !files.contains_key(*name) {
-            let missing = Bad::new("the file is missing", format!("Add {name}."));
+            let missing = Bad::new(MISSING, format!("Add {name}."));
             faults.push(missing.at(name, None, None));
         }
     }
@@ -159,9 +154,34 @@ pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
     }
 }
 
+/// The faults of files that are too large together, and those of their names. It goes by the
+/// names and sizes alone, so that a caller can refuse before it reads a file. `None` when they
+/// fit.
+pub fn too_large(listed: &[(&str, u64)]) -> Option<Vec<Fault>> {
+    let held = NAMES
+        .iter()
+        .filter_map(|name| listed.iter().find(|(held, _)| held == name));
+    let bytes: u64 = held.clone().map(|(_, bytes)| *bytes).sum();
+    if bytes <= MAX_APP_BYTES as u64 {
+        return None;
+    }
+    let mut faults = Faults::default();
+    check_names(listed.iter().map(|(name, _)| *name), &mut faults);
+    let largest = held.max_by_key(|(_, bytes)| *bytes);
+    let file = largest.map_or(SCREEN, |(name, _)| name);
+    faults.push(
+        Bad::new(
+            format!("the files are {bytes} bytes together, at most {MAX_APP_BYTES} fit"),
+            "Make them shorter. Rows of data belong in the app's database, not in its files.",
+        )
+        .at(file, None, None),
+    );
+    Some(faults.listed())
+}
+
 /// Refuses every file that is none of an app's (FA-R2).
-fn check_names(files: &Files, faults: &mut Faults) {
-    for name in files.keys().filter(|name| !NAMES.contains(&name.as_str())) {
+fn check_names<'a>(names: impl Iterator<Item = &'a str>, faults: &mut Faults) {
+    for name in names.filter(|name| !NAMES.contains(name)) {
         let first = name.split('/').next().unwrap_or(name);
         let bad = if first == "data" || name == "page.json" {
             Bad::new("VAM makes it", "Leave it out of the app's files.")
