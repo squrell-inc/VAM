@@ -8,8 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{answer, faults, request, TABLES};
+use rusqlite::Connection;
 use serde_json::{json, Value};
 use vam_app::check;
+use vam_app::compare::differences;
 use vam_ask::Clock;
 use vam_spec::app_core::{CoreAnswer, CoreAsk, OldTables};
 use vam_spec::app_files::App;
@@ -656,4 +658,69 @@ fn a_fault_of_a_change_is_listed_beside_those_of_the_questions() {
     let got = faults(&answer(&request(&files, CoreAsk::Check { old })));
     let starts: Vec<&str> = got.iter().map(|f| f.split(':').next().unwrap()).collect();
     assert_eq!(starts, ["queries.sql, line 2, question q", "tables.sql"]);
+}
+
+/// What SQLite itself reads as a text after `default`, the comparison reads as one too.
+#[test]
+fn the_case_counts_in_the_defaults_that_sqlite_reads_as_a_text() {
+    let tables = |written: &str| {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&format!(
+            "create table p (id integer primary key); create table t (i integer, s {written});"
+        ))
+        .unwrap();
+        conn
+    };
+    // What SQLite puts into a new row.
+    let value = |written: &str| -> String {
+        let conn = tables(written);
+        conn.execute_batch("insert into t (i) values (1)").unwrap();
+        conn.query_row("select typeof(s) || ' ' || quote(s) from t", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    let same = |one: &str, other: &str| {
+        differences(&tables(one), &tables(other))
+            .unwrap()
+            .is_empty()
+    };
+
+    // Each word stands in the new row as it is written.
+    for (written, word) in [
+        ("default Open", "Open"),
+        ("default [Open]", "Open"),
+        ("default `Open`", "Open"),
+        ("default \"Open\"", "Open"),
+        ("default /* a */ Key", "Key"),
+        ("default \"Null\"", "Null"),
+        ("default [True]", "True"),
+    ] {
+        assert_eq!(value(written), format!("text '{word}'"), "{written}");
+        assert!(!same(written, &written.to_lowercase()), "{written}");
+        assert!(same(written, written), "{written}");
+    }
+    // These are SQLite's own, so their case does not count.
+    for written in [
+        "default NULL",
+        "default TRUE",
+        "default False",
+        "default CURRENT_DATE",
+        "default Current_Time",
+        "default CURRENT_TIMESTAMP",
+        "default X'12'",
+        "default 0X1F",
+        "default 1E5",
+    ] {
+        let got = value(written);
+        assert!(!got.to_lowercase().contains("'current"), "{written}: {got}");
+        assert!(same(written, &written.to_lowercase()), "{written}");
+    }
+    // Here `default` is what a foreign key does, and the next word is another rule.
+    for written in [
+        "references p on delete set default NOT NULL",
+        "references p on update set default DEFERRABLE INITIALLY DEFERRED",
+    ] {
+        assert!(same(written, &written.to_lowercase()), "{written}");
+    }
 }
