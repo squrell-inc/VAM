@@ -105,9 +105,10 @@ Status: met
 **ME-R406** WHEN a fact is compared with the text THE SYSTEM SHALL judge it by meaning if both have a vector of the
 configured model: cosine 0.45 or more. Otherwise, also when the model fails, it SHALL judge it by words: two different words
 or more in both, common words not counted (the list of ME-R103), and a word of four letters or more compared without a final
-`s`. Facts found by meaning come before facts found by words. At most three are answered. The numbers stand in one place,
+`s`. A message with more than 12 different words, common words not counted, must share three words with a fact instead of
+two. Facts found by meaning come before facts found by words. At most three are answered. The numbers stand in one place,
 `brokers/vam-memory/src/suggest.rs`, and are first values: ME-R417 and ME7 set them.
-Proves: a-memory-with-the-message-is-found-by-meaning, a-message-that-fits-nothing-gets-no-note; Unit: vam-memory::suggest::{the_meaning_bar, the_word_bar, a_fact_without_a_vector_is_judged_by_words, a_failed_model_falls_back_to_words, at_most_three_closest_first}
+Proves: a-memory-with-the-message-is-found-by-meaning, a-message-that-fits-nothing-gets-no-note; Unit: vam-memory::suggest::{the_meaning_bar, the_word_bar, a_long_message_needs_three_words, a_fact_without_a_vector_is_judged_by_words, a_failed_model_falls_back_to_words, at_most_three_closest_first}
 Status: met
 
 **ME-R407** WHEN `suggest` embeds THE SYSTEM SHALL send the text alone, with no pending facts, in one request of at most one
@@ -206,7 +207,7 @@ both lists and 40 messages: 20 that a fact fits and 20 that none fits. The line 
 
 A test of the crate checks the line, so a later change of the search can't cross it unseen.
 Proves: Unit: vam-memory-bench::suggest::{the_set_is_complete, the_word_search_passes_the_line}
-Status: pending
+Status: met
 
 ## Scenarios
 
@@ -330,3 +331,4 @@ time.
 | 2026-12-29 | ME-R402 | A | - | - | Several messages that became one run: a later one with an app line or a file leaves nothing, because the parts are not kept. |
 | 2026-12-29 | ME-R401 | A | - | - | The harness input is refused for a message to a busy workspace, so a waited message gets a search only once a profile has the switch on (ME7). |
 | 2026-12-29 | ME-R414 | A | - | - | A share whose answer was lost keeps its text out of all of the person's searches until a share of it is answered or `vamd` restarts; removals under way are recorded in the table `memory_note_removals`, ids and digests only, and finished at the next start. |
+| 2026-12-29 | ME-R406 | B | Roshan, 2026-12-29 (decision card) | - | A message with more than 12 different words must share three words with a fact: with two, the free test (ME-R417) missed its line. |
