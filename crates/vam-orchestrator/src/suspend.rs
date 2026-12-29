@@ -3440,7 +3440,7 @@ pub(crate) mod tests {
         for (at, (call, end, dropped)) in cases.into_iter().enumerate() {
             let root = tempfile::tempdir().unwrap();
             let (store, dirs) = waiting_runs(root.path());
-            let removal = route_removal_starts(&store, "alice", call);
+            let removal = route_removal_starts(&store, "alice", call).unwrap();
             assert!(dirs.iter().all(|d| d.exists()), "{at}: not at the start");
             end(removal);
             assert_eq!(dirs[0].exists(), !dropped, "{at}");
@@ -3455,13 +3455,10 @@ pub(crate) mod tests {
         type Cut = fn(&SqliteWorkflowStore);
         let cuts: [Cut; 3] = [
             |s| {
-                std::mem::forget(route_removal_starts(
-                    s,
-                    "alice",
-                    RouteCall::Delete { id: ID },
-                ))
+                let call = RouteCall::Delete { id: ID };
+                std::mem::forget(route_removal_starts(s, "alice", call).unwrap())
             },
-            |s| std::mem::forget(route_removal_starts(s, "alice", RouteCall::DeleteList)),
+            |s| std::mem::forget(route_removal_starts(s, "alice", RouteCall::DeleteList).unwrap()),
             |s| {
                 let kind = Some(prost_types::value::Kind::StringValue(ID.into()));
                 let args = prost_types::Struct {
@@ -3489,7 +3486,9 @@ pub(crate) mod tests {
             "CREATE TRIGGER stuck BEFORE DELETE ON run_suspend \
              BEGIN SELECT RAISE(ABORT, 'disk full'); END",
         );
-        route_removal_starts(&store, "alice", RouteCall::DeleteList).answered(None);
+        route_removal_starts(&store, "alice", RouteCall::DeleteList)
+            .unwrap()
+            .answered(None);
         assert_eq!(finish_removals(&store).unwrap(), 0);
         assert!(get(&store, "run-a").unwrap().is_some());
         sql(&store, "DROP TRIGGER stuck");

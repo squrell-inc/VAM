@@ -771,11 +771,12 @@ pub(crate) fn removal_starts<'a>(
         .as_ref()
         .filter(|names| !names.ids.is_empty() || names.share_text.is_some());
     let record = kept.and_then(|names| {
-        let record = write_removal(store, person, &names.ids, &share_digests(names), false);
-        if record.is_none() {
-            tracing::warn!("a removal of a memory could not be recorded before its call");
-        }
-        record
+        // The call of a run goes all the same.
+        write_removal(store, person, &names.ids, &share_digests(names), false)
+            .inspect_err(|_| {
+                tracing::warn!("a removal of a memory could not be recorded before its call");
+            })
+            .ok()
     });
     Removal {
         store,
@@ -792,18 +793,21 @@ fn write_removal(
     ids: &[String],
     texts: &[String],
     whole_list: bool,
-) -> Option<i64> {
-    let ids = serde_json::to_string(ids).ok()?;
-    let texts = serde_json::to_string(texts).ok()?;
-    let connection = store.connection.lock().ok()?;
-    connection
-        .execute(
-            "INSERT INTO memory_note_removals (person, ids, texts, whole_list) \
-             VALUES (?1, ?2, ?3, ?4)",
-            params![person, ids, texts, whole_list],
-        )
-        .ok()?;
-    Some(connection.last_insert_rowid())
+) -> Result<i64, OrchestratorError> {
+    let json = |list: &[String]| {
+        serde_json::to_string(list).map_err(|_| OrchestratorError::StorageUnavailable)
+    };
+    let (ids, texts) = (json(ids)?, json(texts)?);
+    let connection = store
+        .connection
+        .lock()
+        .map_err(|_| OrchestratorError::StorageUnavailable)?;
+    connection.execute(
+        "INSERT INTO memory_note_removals (person, ids, texts, whole_list) \
+         VALUES (?1, ?2, ?3, ?4)",
+        params![person, ids, texts, whole_list],
+    )?;
+    Ok(connection.last_insert_rowid())
 }
 
 /// The digest of a shared text as a line would hold it.
@@ -950,7 +954,6 @@ pub(crate) enum RouteCall<'a> {
 }
 
 /// What a route's call may remove.
-#[derive(PartialEq)]
 enum Going {
     Nothing,
     /// One memory. A delete removes it for certain, a change may leave it.
@@ -969,7 +972,8 @@ enum Going {
 /// their runs:
 ///
 /// 1. Connect to the service. A request that cannot leave needs nothing from here.
-/// 2. [`route_removal_starts`] with the person of the stamp, then send.
+/// 2. [`route_removal_starts`] with the person of the stamp, then send. When it is an error,
+///    nothing was recorded: send nothing and answer the storage 503.
 /// 3. End it with [`answered`](Self::answered), [`failed`](Self::failed) or
 ///    [`not_sent`](Self::not_sent). Anything else is a lost answer: drop it. A timeout, a
 ///    transport error, an answer of a wrong shape and a panic are all safe that way.
@@ -985,14 +989,15 @@ pub(crate) struct RouteRemoval<'a> {
     settled: bool,
 }
 
-/// Called just before the request of a route leaves. `person` is the stamped one.
+/// Called just before the request of a route leaves. `person` is the stamped one. An error means
+/// that the removal could not be recorded, so the request must not leave.
 // Wave 5 of ME5 calls this; it takes the `allow` away.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn route_removal_starts<'a>(
     store: &'a SqliteWorkflowStore,
     person: &str,
     call: RouteCall<'_>,
-) -> RouteRemoval<'a> {
+) -> Result<RouteRemoval<'a>, OrchestratorError> {
     let going = match call {
         RouteCall::Change {
             new_text: None,
@@ -1023,21 +1028,22 @@ pub(crate) fn route_removal_starts<'a>(
     };
     let record = match &going {
         Going::Nothing => None,
-        Going::Fact { id, texts, .. } => {
-            write_removal(store, person, std::slice::from_ref(id), texts, false)
-        }
-        Going::List => write_removal(store, person, &[], &[], true),
+        Going::Fact { id, texts, .. } => Some(write_removal(
+            store,
+            person,
+            std::slice::from_ref(id),
+            texts,
+            false,
+        )?),
+        Going::List => Some(write_removal(store, person, &[], &[], true)?),
     };
-    if record.is_none() && going != Going::Nothing {
-        tracing::warn!("a removal of a memory could not be recorded before its call");
-    }
-    RouteRemoval {
+    Ok(RouteRemoval {
         store,
         person: person.to_string(),
         going,
         record,
         settled: false,
-    }
+    })
 }
 
 // Wave 5 of ME5 calls these; it takes the `allow` away.
@@ -3177,7 +3183,7 @@ mod tests {
     // ---- the routes (ME-R520) ----
 
     fn route<'a>(store: &'a SqliteWorkflowStore, call: RouteCall<'_>) -> RouteRemoval<'a> {
-        route_removal_starts(store, "u1", call)
+        route_removal_starts(store, "u1", call).expect("recorded")
     }
 
     fn words_of(id: &'static str) -> RouteCall<'static> {
@@ -3529,6 +3535,36 @@ mod tests {
             assert_eq!(node.holds("run-a", "sess-a"), BOTH);
             assert_eq!(node.records(), 0);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_route_that_cannot_record_its_removal_is_told_before_the_send() {
+        let node = Node::new();
+        node.noted("run-a", "sess-a", "u1").await;
+        sql(
+            &node.store,
+            "CREATE TRIGGER full BEFORE INSERT ON memory_note_removals \
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        );
+        for call in [
+            RouteCall::Delete { id: ID_A },
+            words_of(ID_B),
+            RouteCall::DeleteList,
+        ] {
+            assert!(route_removal_starts(&node.store, "u1", call).is_err());
+        }
+        assert_eq!(node.holds("run-a", "sess-a"), BOTH);
+        // A change of the pin alone records nothing.
+        let pin = RouteCall::Change {
+            id: ID_A,
+            new_text: None,
+            new_scope: false,
+        };
+        assert!(route_removal_starts(&node.store, "u1", pin).is_ok());
+        // The call of a run goes all the same.
+        let forgot = remember_answers(&format!("Forgot {ID_A} (personal)"));
+        node.removes(forget(ID_A), forgot).await;
+        assert_eq!(node.holds("run-a", "sess-a"), A_GONE);
     }
 
     #[test]
