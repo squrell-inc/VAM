@@ -28,14 +28,19 @@ pub fn manifest_json(embedding: Option<&EmbeddingConfig>) -> String {
         .collect::<Vec<_>>());
     m["labels"][EMBEDDING_MODEL_LABEL] = json!(cfg.record_id);
     if let Some(tools) = m["tools"].as_array_mut() {
-        for tool in tools {
+        // `list` reads rows only and calls no model, so it gets no key (ME-R519).
+        for tool in tools
+            .iter_mut()
+            .filter(|t| t["toolName"] != crate::tools::LIST)
+        {
             tool["requiredSecrets"] = json!([KEY_NAME]);
         }
     }
     serde_json::to_string_pretty(&m).unwrap_or_default()
 }
 
-/// The manifest body with no embedding config. `recall`, `ingest`, `erase` and `suggest` are host-only:
+/// The manifest body with no embedding config. `recall`, `ingest`, `erase`, `suggest` and `list` are
+/// host-only:
 /// vamd hides them from the model (MB-R17, MEI-R1, ME-R115).
 pub const MANIFEST_JSON: &str = r#"{
   "brokerId": "vam.memory",
@@ -43,7 +48,7 @@ pub const MANIFEST_JSON: &str = r#"{
   "secretBindings": [],
   "egressDomains": [],
   "identityRequirement": { "tenantId": true, "userId": true, "agent": true },
-  "labels": { "vam.host_only": "recall,ingest,erase,suggest" },
+  "labels": { "vam.host_only": "recall,ingest,erase,suggest,list" },
   "hooks": [{ "phase": "HOOK_PHASE_ON_REQUEST", "required": false }],
   "tools": [
     {
@@ -62,7 +67,8 @@ pub const MANIFEST_JSON: &str = r#"{
       "sideEffect": "SIDE_EFFECT_CLASS_MUTABLE_LOCAL",
       "effect": { "class": "EFFECT_CLASS_IDEMPOTENT" }
     },
-    { "toolName": "suggest", "sideEffect": "SIDE_EFFECT_CLASS_READ_ONLY" }
+    { "toolName": "suggest", "sideEffect": "SIDE_EFFECT_CLASS_READ_ONLY" },
+    { "toolName": "list", "sideEffect": "SIDE_EFFECT_CLASS_READ_ONLY" }
   ]
 }"#;
 
@@ -182,13 +188,12 @@ mod tests {
             assert_eq!(got["labels"]["vam.embedding_model"], "rec-1");
             assert_eq!(
                 got["labels"]["vam.host_only"],
-                "recall,ingest,erase,suggest"
+                "recall,ingest,erase,suggest,list"
             );
             for tool in got["tools"].as_array().unwrap() {
-                assert_eq!(
-                    tool["requiredSecrets"],
-                    serde_json::json!(["embedding-api-key"])
-                );
+                let want = (tool["toolName"] != tools::LIST)
+                    .then(|| serde_json::json!(["embedding-api-key"]));
+                assert_eq!(tool.get("requiredSecrets"), want.as_ref(), "{tool}");
             }
             // Everything else is the base manifest.
             let mut rest = got.clone();
@@ -240,14 +245,20 @@ mod tests {
     #[test]
     fn ingest_is_host_only() {
         let m = manifest();
-        assert_eq!(m["labels"]["vam.host_only"], "recall,ingest,erase,suggest");
+        assert_eq!(
+            m["labels"]["vam.host_only"],
+            "recall,ingest,erase,suggest,list"
+        );
         let names: Vec<&str> = m["tools"]
             .as_array()
             .unwrap()
             .iter()
             .map(|t| t["toolName"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["remember", "recall", "ingest", "erase", "suggest"]);
+        assert_eq!(
+            names,
+            ["remember", "recall", "ingest", "erase", "suggest", "list"]
+        );
         let ingest = &m["tools"][2];
         assert_eq!(ingest["sideEffect"], "SIDE_EFFECT_CLASS_MUTABLE_LOCAL");
         assert_eq!(ingest["effect"]["class"], "EFFECT_CLASS_IDEMPOTENT");
@@ -269,9 +280,9 @@ mod tests {
         let m = manifest();
         let hidden = m["labels"]["vam.host_only"].as_str().unwrap();
         assert!(hidden.split(',').any(|name| name == tools::SUGGEST));
-        let last = m["tools"].as_array().unwrap().last().unwrap();
-        assert_eq!(last["toolName"], tools::SUGGEST);
-        assert_eq!(last["sideEffect"], "SIDE_EFFECT_CLASS_READ_ONLY");
+        let suggest = &m["tools"][4];
+        assert_eq!(suggest["toolName"], tools::SUGGEST);
+        assert_eq!(suggest["sideEffect"], "SIDE_EFFECT_CLASS_READ_ONLY");
     }
 
     #[test]
