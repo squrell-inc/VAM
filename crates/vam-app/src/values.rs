@@ -82,18 +82,26 @@ fn words(value: &Value) -> String {
     }
 }
 
-/// The message in one pass, so braces inside a value stay as they are, cut to its limit.
+/// The message in one pass, so braces inside a value stay as they are, filled no further than its
+/// limit: a value may be large and stand there many times.
 fn filled(template: &str, shown: &HashMap<&str, String>) -> String {
     let mut out = String::new();
+    let mut room = MAX_MESSAGE_CHARS;
+    let mut add = |text: &str| {
+        for c in text.chars().take(room) {
+            out.push(c);
+            room -= 1;
+        }
+    };
     let mut done = 0;
     for (at, name) in slots(template) {
         if let Some(value) = shown.get(name) {
-            out.push_str(template.get(done..at).unwrap_or_default());
-            out.push_str(value);
+            add(template.get(done..at).unwrap_or_default());
+            add(value);
             // The braces and the name.
             done = at + name.len() + 2;
         }
     }
-    out.push_str(template.get(done..).unwrap_or_default());
-    clip_chars(&out, MAX_MESSAGE_CHARS)
+    add(template.get(done..).unwrap_or_default());
+    out
 }
