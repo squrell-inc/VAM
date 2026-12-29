@@ -70,6 +70,17 @@ pub(super) fn approve(store: &SqliteWorkflowStore, tools: &[&str], secrets: &[&s
             agent: true,
             ..Default::default()
         }),
+        // As the service's manifest does: every call but `remember` is vamd's alone.
+        labels: [(
+            crate::hsp_registry::HOST_ONLY_LABEL.to_string(),
+            tools
+                .iter()
+                .filter(|name| **name != "remember")
+                .copied()
+                .collect::<Vec<_>>()
+                .join(","),
+        )]
+        .into(),
         ..Default::default()
     };
     store.upsert_hsp_broker_approval(&manifest).unwrap();
