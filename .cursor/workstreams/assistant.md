@@ -33,6 +33,7 @@ As in the designs. Phases and their order are in the designs too.
 | TM3 | Send in Teams after a card whose words can be edited. Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has TM-R250 to R252 | vam-marketplace, VAM, Squrell-App | built 2026-12-28 (vam-marketplace #56, #599, Squrell-App #171), released with v0.1.0-rc.11 |
 | ME3 | About you: a list that a person shares with all their agents, after a card, and pins only for agents that may use memory | VAM | verified 2026-12-28 (#598, #602, #603, #604), released with v0.1.0-rc.11 |
 | ME4 | Memories with your message: up to three saved facts that fit the person's message go to the model beside it, as data. Behind a switch that is off | VAM | verified 2026-12-29 (#606 to #612), not released |
+| ME5 | Memory routes: a person lists, changes and deletes what memory keeps about them. Spec: `spec/features/memory/13-memory-routes.md` | VAM | spec approved 2026-12-29, not built |
 
 ### Phase ME2: All eight listings may search and save memory
 
