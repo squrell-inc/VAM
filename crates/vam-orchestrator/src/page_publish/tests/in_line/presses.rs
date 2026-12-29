@@ -260,6 +260,25 @@ async fn a_press_that_fails_after_it_was_sent_says_that_it_may_be_saved() {
 }
 
 #[tokio::test]
+async fn a_press_that_never_ran_leaves_no_save_open_and_a_lost_one_does() {
+    let world = pressing().await;
+    world.pressing_does(Presses::Fails(3));
+    press(&world, "refused").await;
+    assert!(world.save_is_refused().await);
+    // The change may be in the machine, and its save still lands.
+    world.pressing_does(Presses::Closes);
+    press(&world, "lost").await;
+    assert!(!world.save_is_refused().await);
+    // Nobody is there to dial.
+    world.guest.unplug();
+    let from = world.guest.seen().len();
+    let answer = press(&world, "nobody").await;
+    assert_eq!(answer.error_code(), Some("machine_unavailable"));
+    assert_eq!(world.guest.seen().len(), from);
+    assert!(world.save_is_refused().await);
+}
+
+#[tokio::test]
 async fn a_saved_press_without_data_says_that_it_is_saved_and_shows_the_last_screen() {
     let world = pressing().await;
     press(&world, "first").await;

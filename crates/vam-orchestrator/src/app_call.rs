@@ -1196,7 +1196,15 @@ pub(crate) async fn forward(
             ..
         })
     );
-    if no_data {
+    // Nor was anything run for an app made of files whose request was not sent or was refused.
+    // After a time-out or a broken link a late save still lands.
+    let refused = matches!(
+        answer,
+        Err(AppHandlerCallError::Dial(_)
+            | AppHandlerCallError::Guest { .. }
+            | AppHandlerCallError::MachineUnavailable(_))
+    );
+    if no_data || (small && refused) {
         store.app_data.take_back(&target.session_id);
     }
     let unsent_press =

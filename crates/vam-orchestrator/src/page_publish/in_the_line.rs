@@ -15,16 +15,20 @@ use crate::app_queue::{queues, Turn};
 use crate::data_sets::reading;
 use crate::data_sets::saving::Why;
 use crate::pages::PageRow;
-use crate::small_app::{self, Answered, NoAnswer};
+use crate::small_app::{self, Answered, NoAnswer, CANT_RUN};
 use crate::workflow::SqliteWorkflowStore;
 
 /// The publish that can't look at the data now (FA-R35).
 const BUSY: &str = "page_not_saved: the app is busy; publish again in a few seconds";
+/// Why the app was not tried or prepared on a machine that has lost its data (DS-R238).
+const DATA_MISSING: &str = "the data is missing from the agent's machine";
 /// The publish of other tables for an app with data (FA-R36).
 const TABLES_CHANGED: &str = "page_refused: tables.sql changed, but the app already has data. \
      VAM can't change tables that hold data yet. Put the old tables back, or ask the owner to \
      delete the app's data first.";
 const TABLES_SQL: &str = "tables.sql";
+/// Only an app made of files pins it.
+const LAYOUT: &str = "app.blocks";
 
 /// The publish that asks, and the app it is for.
 pub(super) struct Publishing<'a> {
@@ -85,7 +89,7 @@ pub(super) async fn look(
         return Err(typed(BUSY));
     }
     if data != Data::NoTables {
-        if let Some(page) = page.filter(|page| page.kind == "app") {
+        if let Some(page) = page {
             if tables_changed(at, page, files)? {
                 return Err(typed(TABLES_CHANGED));
             }
@@ -98,7 +102,7 @@ pub(super) async fn look(
             ..Looked::default()
         },
         Data::Missing => Looked {
-            warning: Some(not_tried("the data is missing from the agent's machine")),
+            warning: Some(not_tried(DATA_MISSING)),
             data_missing: true,
             ..Looked::default()
         },
@@ -207,19 +211,31 @@ fn tables_changed(
     page: &PageRow,
     files: &Files,
 ) -> Result<bool, PublishError> {
-    let unread = || fault("page_not_saved: the published app could not be read");
-    let version = at
-        .store
-        .get_page_version(&page.page_id, page.current_version)
-        .map_err(|_| unread())?
-        .ok_or_else(unread)?;
-    let published = small_app::pinned_files(at.layout, at.space_id, &version.manifest_hash)
-        .map_err(|why| {
-            tracing::warn!(page = %page.page_id, why, "the published files were not read");
-            unread()
-        })?;
+    let unread = |why: String| {
+        tracing::warn!(page = %page.page_id, why, "the published files were not read");
+        fault("page_not_saved: the published app could not be read")
+    };
+    let Some(hash) = app_version_of(at, page).map_err(unread)? else {
+        return Ok(false);
+    };
+    let published = small_app::pinned_files(at.layout, at.space_id, &hash).map_err(unread)?;
     let text = |files: &Files| statements(files.get(TABLES_SQL).map_or("", String::as_str));
     Ok(text(&published) != text(files))
+}
+
+/// The stored files of the newest version that was published as an app. The page may show a
+/// card or a document since, while the data is still that app's. `None`: no version that is
+/// kept was one.
+fn app_version_of(at: &Publishing<'_>, page: &PageRow) -> Result<Option<String>, String> {
+    let versions = at.store.list_page_versions(&page.page_id);
+    for version in versions.map_err(|e| e.to_string())? {
+        let files =
+            crate::page_publish::read_app_files(at.layout, at.space_id, &version.manifest_hash)?;
+        if files.iter().any(|(name, _)| name == LAYOUT) {
+            return Ok(Some(version.manifest_hash));
+        }
+    }
+    Ok(None)
 }
 
 /// Sends the prepare that makes the tables and the picture, and allows the one save that follows
@@ -259,17 +275,25 @@ pub(super) async fn prepare(at: &Publishing<'_>, page_id: &str, files: Files) ->
     };
     let answer = match answered {
         Ok(answered) => answered.answer,
-        Err(_) => return failed("the machine gave no answer"),
+        Err(NoAnswer::NoData) => return failed(DATA_MISSING),
+        Err(NoAnswer::CantRun) => return failed(CANT_RUN),
+        Err(NoAnswer::Hung(_) | NoAnswer::Unreachable(_)) => {
+            return failed("the machine gave no answer")
+        }
     };
     if !answer.ok {
         let words = answer.error.map(|error| error.message);
         return failed(words.as_deref().unwrap_or("the app's core said no"));
     }
+    // The machine asks for a save also when nothing changed, and that one is durable too, at the
+    // version that was there.
     match gate.outcome(&target.session_id) {
+        Some(CheckpointOutcome::Durable { .. }) => None,
         Some(CheckpointOutcome::NotDurable(NotDurable::Failed(reason))) => {
             failed(&format!("its data was not saved ({})", reason.as_str()))
         }
-        _ => None,
+        // No save came, or this node can't save.
+        None | Some(CheckpointOutcome::NotDurable(_)) => failed("its data was not saved"),
     }
 }
 

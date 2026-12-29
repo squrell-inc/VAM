@@ -38,6 +38,10 @@ enum Prepares {
     /// Answers without having asked for a save.
     Says(Value),
     Closes,
+    /// The guest's error.
+    Fails(i32),
+    /// Asks a node that can't save app data, and answers.
+    CantBeSaved,
     /// Takes the data folder away, then asks for the save.
     LosesTheFolder,
     /// Never answers.
@@ -74,6 +78,8 @@ struct Machine {
     lost: bool,
     /// Asks for a save when it is looked at.
     saves_after_a_look: bool,
+    /// Asks for a save when it is checked.
+    saves_after_a_check: bool,
     prepares: Prepares,
     /// The requests, as `check`, `look` and `prepare`.
     asked: Vec<&'static str>,
@@ -94,6 +100,16 @@ impl Saver {
         let (store, committer) = (&self.store, &self.committer);
         let run = Some(self.run.as_str());
         let reply = crate::app_data::handle_app_data_commit(store, committer, SESSION, run).await;
+        self.machine.lock().unwrap().saves.push(reply);
+    }
+}
+
+impl Saver {
+    async fn save_without_a_node(&self) {
+        let none: Arc<dyn crate::turn_commit::TurnCommitter> =
+            Arc::new(crate::turn_commit::NoopTurnCommitter);
+        let run = Some(self.run.as_str());
+        let reply = crate::app_data::handle_app_data_commit(&self.store, &none, SESSION, run).await;
         self.machine.lock().unwrap().saves.push(reply);
     }
 }
@@ -133,6 +149,7 @@ impl World {
             silent_look: false,
             lost: false,
             saves_after_a_look: false,
+            saves_after_a_check: false,
             prepares: Prepares::Saves,
             asked: Vec::new(),
             saves: Vec::new(),
@@ -181,10 +198,15 @@ impl World {
     }
 
     async fn publish_the_turn(&self, name: &str) -> Result<Value, String> {
+        self.publish_as(name, "app").await
+    }
+
+    /// Publishes the app's `app.blocks` as a page of `kind`.
+    async fn publish_as(&self, name: &str, kind: &str) -> Result<Value, String> {
         let path = format!("apps/{name}/app.blocks");
         let list = args(&[
             ("path", s(&path)),
-            ("kind", s("app")),
+            ("kind", s(kind)),
             ("title", s("Snack money")),
         ]);
         let call = self
@@ -256,7 +278,15 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
     match &request.ask {
         CoreAsk::Check => {
             machine.asked.push("check");
-            Reply::Says(json!({"ok": true, "core": {"columns": columns()}}))
+            let answer = json!({"ok": true, "core": {"columns": columns()}});
+            if !machine.saves_after_a_check {
+                return Reply::Says(answer);
+            }
+            let saver = saver.clone();
+            Reply::After(Box::pin(async move {
+                saver.save().await;
+                Reply::Says(answer)
+            }))
         }
         CoreAsk::Look { data_folder } => {
             machine.asked.push("look");
@@ -304,6 +334,12 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
                 })),
                 Prepares::Says(answer) => Reply::Says(answer),
                 Prepares::Closes => Reply::Close,
+                Prepares::Fails(code) => Reply::Code(code),
+                Prepares::CantBeSaved => Reply::After(Box::pin(async move {
+                    write(&folder);
+                    saver.save_without_a_node().await;
+                    Reply::Says(done)
+                })),
                 Prepares::LosesTheFolder => Reply::After(Box::pin(async move {
                     let _ = std::fs::remove_dir_all(&folder);
                     saver.save().await;
@@ -701,6 +737,45 @@ async fn a_prepare_that_changed_nothing_saves_nothing() {
 }
 
 #[tokio::test]
+async fn an_unchanged_save_after_a_prepare_is_not_warned_of() {
+    let mut world = published().await;
+    let out = world.publish(SNACKS).await.unwrap();
+    assert_eq!(warnings(&out), Vec::<String>::new());
+    assert_eq!(world.saves().len(), 1);
+}
+
+/// What an earlier request left open is not there for a check either, unless a press holds the
+/// line: then the permit is the press's own.
+#[tokio::test]
+async fn a_save_asked_after_a_check_is_refused_unless_a_press_holds_the_line() {
+    for press_runs in [false, true] {
+        let mut world = published().await;
+        let page = world.page(SNACKS).page_id;
+        world.chat.node.mark_press(SESSION, &page, "lost");
+        world
+            .chat
+            .write("apps/snacks/data/app.db", b"changed by the machine");
+        world.set(|m| {
+            m.saves_after_a_check = true;
+            m.prepares = Prepares::Says(json!({"ok": true}));
+        });
+        world.chat.turn();
+        let held = press_runs.then(|| queues().try_idle_turn(SPACE).unwrap());
+        let release = async {
+            while world.machine.lock().unwrap().saves.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            drop(held);
+        };
+        let (out, ()) = tokio::join!(world.publish_the_turn(SNACKS), release);
+        out.unwrap();
+        let saves = world.saves();
+        assert_eq!(saves.len(), 1);
+        assert_eq!(saves[0].accepted, press_runs, "{saves:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_save_asked_after_a_look_is_refused() {
     let mut world = published().await;
     // What a press that got no answer leaves open.
@@ -728,7 +803,21 @@ async fn a_failing_prepare_leaves_the_publish_standing_with_a_warning() {
             "the core's words",
         ),
         (Prepares::Closes, "the machine gave no answer"),
-        (Prepares::LosesTheFolder, "its data was not saved"),
+        (
+            Prepares::LosesTheFolder,
+            "its data was not saved (folder_missing)",
+        ),
+        // It answers as done and no save came.
+        (
+            Prepares::Says(json!({"ok": true})),
+            "screen: its data was not saved",
+        ),
+        (Prepares::CantBeSaved, "screen: its data was not saved"),
+        (
+            Prepares::Fails(crate::small_app::NO_DATA),
+            "screen: the data is missing from the agent's machine",
+        ),
+        (Prepares::Fails(12), crate::small_app::CANT_RUN),
     ];
     for (n, (prepares, why)) in failures.into_iter().enumerate() {
         let mut world = published().await;
@@ -925,6 +1014,33 @@ async fn two_publishes_in_one_session_each_save_with_their_own_permit() {
     for name in [SNACKS, "bills"] {
         assert_eq!(world.newest_data(name).1, Cause::AgentEdit);
         assert_eq!(world.newest_data(name).0, 2);
+    }
+}
+
+/// The app's page can show another kind for a while, and its data stays its own.
+#[tokio::test]
+async fn an_app_published_as_a_document_in_between_can_be_published_as_an_app_again() {
+    for kind in ["document", "card"] {
+        let mut world = published().await;
+        let page = world.page(SNACKS).page_id;
+        if kind == "card" {
+            let card = "root = Page(\"Snacks\", [Text(\"Closed today\")])\n";
+            world.chat.write("apps/snacks/app.blocks", card.as_bytes());
+        }
+        world.chat.turn();
+        world.publish_as(SNACKS, kind).await.unwrap();
+        assert_eq!(world.page(SNACKS).kind, kind);
+
+        // Other tables are refused over the same data as before.
+        world.write_small(SNACKS, OTHER_TABLES);
+        let text = world.publish(SNACKS).await.unwrap_err();
+        assert!(text.contains("tables.sql changed"), "{kind}: {text}");
+
+        world.write_small(SNACKS, TABLES);
+        let out = world.publish(SNACKS).await.unwrap();
+        assert_eq!(out["version"], 3, "{kind}");
+        assert_eq!(world.page(SNACKS).kind, "app");
+        assert_eq!(world.page(SNACKS).page_id, page);
     }
 }
 
