@@ -46,7 +46,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 | [ ] | FA4 Agents test and use it | FA2; its part on changed tables FA3 | `4-agents-test-and-use.md`, approved 2026-12-29 |
 | [ ] | FA5 Every agent | FA4 | `5-every-agent.md`, approved 2026-12-29 |
 | [ ] | FA6 Open and wake | FA2; FA3 for changed tables | `6-open-and-wake.md`, approved 2026-12-29 |
-| [ ] | FA7 In Squrell App | FA6; FA5 for the permissions screen | `7-in-squrell-app.md` in Squrell-App and `7-typed-text.md` here (the page script), approved 2026-12-29 |
+| [~] | FA7 In Squrell App | FA6; FA5 for the permissions screen | `7-in-squrell-app.md` in Squrell-App and `7-typed-text.md` here (the page script), approved 2026-12-29 |
 | [ ] | FA8 The speed goals | FA7 | |
 | [ ] | FA9 Company rules | FA4 | |
 
@@ -313,8 +313,108 @@ None touches a route or a locked decision.
 7. **The checks, not the product.** The brief names `local.sh --fast`, which breaks the rule about `vam-orchestrator` (trap 1).
    **Default: the lists above.** The release pull request runs the rest.
 
+## FA7 breakdown
+
+Written 2026-12-29 against Squrell-App `ed557cf` and VAM `aa3ec499`. The contract is Squrell-App
+`spec/features/full-apps/7-in-squrell-app.md`, with `7-typed-text.md` here for the page script; nothing here adds to it.
+FA2 to FA6 are not built, so all of it is checked against a made-up node. Paths are in Squrell-App's `src/`. **Benchmark delta:** none.
+
+### Scenario delta
+
+The 13 scenarios of the spec, all new, in `e2e/full-apps.spec.ts` with `e2e/fixtures/fullAppsMock.ts`. W0 writes them as `test.fixme`,
+runs each once without it and notes why it is red. The wave that turns one green takes the `fixme` off and never edits what it expects.
+
+### Items
+
+- [ ] `FA-7.0` **Scenarios and made-up node.** The mock wraps `pageAppsMock.ts` and doesn't change what that answers. It has a count that is newer
+  than its saved picture, an open that can be held back, one failure per call, rows with buttons, and a log of opens and stays with their bodies.
+  The spec file goes into `E2E_SPECS` of `pr-tests.yml`. First run the unit tests and the four page suites once, as the base line.
+- [ ] `FA-7.1` **Typed text stays** (FA-R186). `pageframe/spec/runtime.js` and VAM `spec/page/runtime.js`, byte for byte the same; `specDigest.ts:13`;
+  the hash in `nginx.conf` (3 places) and `tauri.conf.json`; dated rows for PL-R9 and PL-R11 in VAM `page-live-update/1`. Tests in `runtime.test.ts`: the spec's list.
+  The trial is `full-app/fa7/tests` in the project files; run it again on the real file, with choices in a new order added.
+- [ ] `FA-7.2` **Calls** (FA-R197, R190 the answers). `services/pageApps.ts`: `openApp`, `stayAwake`, 90 s; `src-tauri/src/vamd.rs:3657` one more arm, `:3681` the limit.
+- [ ] `FA-7.3` **Words** (FA-R188 the table, R191 the texts, R196). `utils/appOpenText.ts` new, `utils/appFix.ts`, `services/appDataText.ts:62`. Pure functions.
+- [ ] `FA-7.4` **Permissions screen** (FA-R198). `AgentPermissionsCard.tsx`, both views of a row.
+- [ ] `FA-7.5` **The frame** (FA-R184, R192 the frame's part). `pageframe/PageFrame.tsx`.
+- [ ] `FA-7.6` **Which screen a read brings** (FA-R183). A pure function beside `usePageContent.ts`, each row of the table a test.
+- [ ] `FA-7.7` **Opening** (FA-R180, R181, R182, R185, R187, R189, R190). `components/pages/useAppOpen.ts` new, `PageView.tsx`, `usePageActions.ts`, `PageSidePanel.tsx`, `ChatPage.tsx`, `AppPane.tsx`.
+- [ ] `FA-7.8` **The line** (FA-R188). Beside `AppDataStatus.tsx`.
+- [ ] `FA-7.9` **Fix this, and a press without a screen** (FA-R191, R192). `AppErrorLine.tsx`, `usePageActions.ts`.
+- [ ] `FA-7.10` **Staying awake** (FA-R193, R194). In `useAppOpen.ts`.
+- [ ] `FA-7.11` **Widgets** (FA-R195). `PinTile.tsx`.
+- [ ] `FA-7.12` **Close.** `e2e/full-apps.live.spec.ts` (written, not run), all page suites, the specs' status and `Proves` lines, the rows in the changed specs.
+
+### Waves
+
+| Wave | Items | Model | Why | Needs | Checks | Status |
+|---|---|---|---|---|---|---|
+| W0 | 7.0 | Sonnet low | Scenarios are written out in the spec; copies an existing mock | none | T0 | [ ] |
+| W1 | 7.1 | Sonnet medium | Both repos and a hash in four places; the script has been tried | none, beside W0 | T1 | [ ] |
+| W2 | 7.2 to 7.4 | Sonnet medium | Several small parts, Rust and web, no shared state | W0 | T2 | [ ] |
+| W3 | 7.5, 7.6 | Sonnet high | Order of late answers in the frame; a mistake shows old data or loses typed text | W1, W2 | T3 | [ ] |
+| W4 | 7.7, 7.8 | Sonnet high | Presses, reads and opens cross each other | W3 | T4 | [ ] |
+| W5 | 7.9 to 7.11 | Sonnet medium | Builds on W4's hook, clear rules | W4 | T5 | [ ] |
+| W6 | 7.12 | Sonnet low | Runs suites and keeps the papers | W5 | T6 | [ ] |
+
+Three pull requests, as the spec says: VAM with W1, Squrell-App with W1, Squrell-App with the rest (one or more commits per wave).
+A read-only Sonnet reviewer checks W1 (medium) and the last one (high, for the crossing answers) against the spec. No CI on the lane.
+
+**Checks.** Every wave: `yarn tsc --noEmit` and the unit tests of the files it touched. Not after each edit: once when the wave is done, then only what failed.
+- **T0:** all unit tests once; `page-apps`, `app-home`, `app-data-history`, `dashboard` and `page-frame` e2e once.
+- **T1:** `src/pageframe` unit tests; the trial in Chromium; `page-apps` and `page-frame` e2e; `cmp` of the two files.
+- **T2:** `cargo test page_apps` in `src-tauri`; the permissions scenario.
+- **T3 to T5:** `src/pageframe`, `src/components/pages`, `src/components/pinboard` unit tests; the scenarios that turn green, with `page-apps`.
+- **T6:** all unit tests; the five suites of T0 and `full-apps` once.
+- **Not run:** CI, a real node, the desktop app, WebKit. The PR says so.
+
+### Interfaces between the waves
+
+```ts
+// services/pageApps.ts (W2)
+openApp(pageId): Promise<{ page?: RenderedPage }>            // body {}, page checked by renderedPageOf
+stayAwake(pageId): Promise<void>                              // body {"stay": true}, 204
+// AppErrorInfo also keeps errorCode, appCode, appMessage and VAM's own message; what is shown today stays
+// services/pages.ts: isSmallApp(loaded): kind app, path ends in "/app.blocks", viewerMode "owner"
+// utils/appOpenText.ts (W2)
+openFailure(err): { kind: "line", words, details?, retry, broken } | { kind: "data" } | { kind: "gone" } | { kind: "no_route" }
+// PageFrame (W3)
+prop dataOnly: `actions` is no part of the look (small apps)
+handle.offer(page: RenderedPage): "same" | "shown" | "waits" | "unusable"
+ActionAnswer.keep: the held screen is the answer to the press (FA-R192)
+// useAppOpen (W4): one place that decides when to read, open and stay
+useAppOpen({ pageId, small, inView, ... }): { updating, failure, update(reason), pressSent(), pressDone(outcome) }
+```
+
+`unusable`: PageView loads the picture files as `loadPage` does, then hands the page over as a new one.
+
+### Traps
+
+1. **A read makes a new `clean` object each time,** and the frame swaps on a new object. For a small app hand it the old object unless FA-R183 says otherwise.
+2. **`usePageContent` clears `loaded` when data is replaced,** but on "unsure" it keeps the old picture until the read answers. After "unsure" the read's screen counts.
+3. **A page that waits for a loading frame** must survive a rebuild, and `pressesOff` turning on or off meanwhile. `skippedRef` is emptied when a build starts, but the build has already taken its body then.
+4. **The saved picture that is "last known"** (FA-R183, last row) comes from a read or from a press's `page`, never from an open.
+5. **`reloadKey` rises for several reasons** (`ChatPage.tsx:804`, `AppPane.tsx`, `PinDetailModal.tsx`). `setReread` is also used for sharing. Question 1.
+6. **Beside a chat** the count of `useFinishedRuns` is there already (`finishedRuns`). Old apps must not start to read because of it, and it counts only for an app of the chat's own workspace.
+7. **In view** is `visibilitychange`, not focus: a window beside another one is in view. On a phone the app view says it through `layout.appShown`. The hidden app stays mounted.
+8. **An error line of `appError` also starts a toast** (`useErrorToastSync`). The line of FA-R188 must not go through it.
+9. **"Fix this" shows only with `press`** (`AppErrorLine.tsx`), and `isBrokenApp` reads no `appCode`, for good reason. Pass `small` in; never loosen it for old apps.
+10. **`useAppAsk` and the slides read `loaded.clean.body`.** An `Ask` button that comes only with new data would stay off, so give them the page the frame holds.
+11. **The page script** uses only natives captured at boot (PP-R17). The trial's `Array.from`, `Set` and `JSON` are of the same kind as those already used there; check it.
+12. **Dates and timers** of a sleeping computer: compare `Date.now()`, not a count of ticks.
+13. **`npm ci` rewrites `yarn.lock`.** Use yarn, and never commit that file. Playwright needs `executablePath` `/opt/pw-browsers/chromium` through a temporary config.
+
+### Open questions
+
+Plan and all defaults approved by the coordinator under the owner's delegation, 2026-12-29 12:27Z. They are in the specs.
+None touches a route, a message or a locked decision.
+
+1. **Fills a gap (FA-R182).** The page is also read today when its pin goes, when its card is pressed again beside a chat, and when a dashboard sees a new version. Read only, or a full update? **Default: a full update.** After sharing or "Stop sharing" only a read.
+2. **Narrows FA-R186.** Two forms can be exactly alike, with no hidden value to tell them apart. If their number changes, the text could land in the wrong one. **Default: drop it then.**
+3. **Fills a gap (FA-R182, R185).** Is a refused or failed action of a connected tool "a press that failed"? **Default: no, nothing is read after it, as today.**
+
 ## Follow-ups
 
+- **FA7: a check on a real node.** Once FA2 to FA6 are in the lane, run `e2e/full-apps.live.spec.ts` of Squrell-App, and look at the desktop app by hand.
 - **Before any release: FA3.** Until then a publish with changed tables is refused while the app has data (FA2 question 2).
 - **Decide before any release: room to try a change.** A microVM's disk starts with about 64 MiB free (read in code), so a change
   works on up to about 60 MiB of data, or 30 MiB if it rewrites every row. An app may hold 255 MiB (FA3 question 6).
@@ -342,3 +442,4 @@ None touches a route or a locked decision.
 | 2026-12-29 | FA6 | Spec approved by the coordinator under the owner's delegation. Nothing built |
 | 2026-12-29 | FA5 | Spec approved by the coordinator under the owner's delegation. Nothing built |
 | 2026-12-29 | FA7 | Spec approved by the coordinator under the owner's delegation, in Squrell-App and one part here. Nothing built |
+| 2026-12-29 | FA7 | Wave plan approved by the coordinator under the owner's delegation, with three answers. Waves start |
