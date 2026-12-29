@@ -1,0 +1,272 @@
+//! What follows `-- name:` in `queries.sql` and `actions.sql` (full-apps FA-R3).
+
+use std::collections::HashSet;
+
+use serde_json::Value;
+
+use super::fault::{near, Bad};
+use super::{Mark, ValueDef, ValueKind};
+use crate::app_input::is_date;
+use crate::app_manifest::{MAX_DESCRIPTION_CHARS, MAX_FIELDS};
+
+const TYPES: [(&str, ValueKind); 5] = [
+    ("text", ValueKind::Text),
+    ("integer", ValueKind::Integer),
+    ("number", ValueKind::Number),
+    ("date", ValueKind::Date),
+    ("boolean", ValueKind::Boolean),
+];
+
+/// `[a-z][a-z0-9_]{0,39}`.
+fn is_name(name: &str) -> bool {
+    name.len() <= 40
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn not_a_name(name: &str) -> Bad {
+    Bad::new(
+        format!("`{name}` is not a name"),
+        "A name starts with a small letter and has at most 40 small letters, digits and _.",
+    )
+}
+
+/// The word that starts `text`, up to white space or one of `ends`, and what follows it.
+fn word<'a>(text: &'a str, ends: &[char]) -> (&'a str, &'a str) {
+    let end = text
+        .find(|c: char| c.is_whitespace() || ends.contains(&c))
+        .unwrap_or(text.len());
+    let (word, rest) = text.split_at(end);
+    (word, rest.trim_start())
+}
+
+/// The name of a header, and what follows it.
+pub(super) fn name(text: &str) -> Result<(&str, &str), Bad> {
+    let (name, rest) = word(text, &['(']);
+    if is_name(name) {
+        Ok((name, rest))
+    } else {
+        Err(not_a_name(name))
+    }
+}
+
+/// What follows the name of a question: whether it gives many rows.
+pub(super) fn question(rest: &str) -> Result<bool, Bad> {
+    match rest {
+        ":many" => Ok(true),
+        ":one" => Ok(false),
+        _ => Err(Bad::new(
+            "the header of a question is a name and `:many` or `:one`",
+            "Write it like `-- name: todos :many`. A question takes no values.",
+        )),
+    }
+}
+
+/// What follows the name of an action.
+pub(super) struct Head {
+    pub values: Vec<ValueDef>,
+    pub mark: Mark,
+    pub message: Option<String>,
+}
+
+pub(super) fn action(mut rest: &str) -> Result<Head, Bad> {
+    let mut values = Vec::new();
+    if let Some(list) = rest.strip_prefix('(') {
+        rest = value_list(list.trim_start(), &mut values)?;
+    }
+    let mut marks = Vec::new();
+    while rest.starts_with(':') {
+        let (mark, after) = word(rest, &['"']);
+        marks.push(match mark {
+            ":free" => Mark::Free,
+            ":ask" => Mark::Ask,
+            _ => {
+                return Err(Bad::new(
+                    format!("`{mark}` is not a mark"),
+                    "Write `:free` or `:ask`.",
+                ))
+            }
+        });
+        rest = after;
+    }
+    let mark = match marks[..] {
+        [mark] => mark,
+        [] => {
+            return Err(Bad::new(
+                "the action has no mark",
+                "Write `:free` or `:ask` after the values, before the message.",
+            ))
+        }
+        _ => {
+            return Err(Bad::new(
+                "the action has more than one mark",
+                "Keep one of `:free` and `:ask`.",
+            ))
+        }
+    };
+    let message = if rest.starts_with('"') {
+        let (message, after) = json_text(rest).ok_or_else(|| {
+            Bad::new(
+                "the message is not a JSON text",
+                "Close it with a quote, and write a quote inside it as \\\".",
+            )
+        })?;
+        rest = after.trim_start();
+        check_message(&message, &values)?;
+        Some(message)
+    } else {
+        None
+    };
+    if !rest.is_empty() {
+        return Err(Bad::new(
+            format!("`{rest}` is not expected here"),
+            "Write it like `-- name: add (title: text) :free \"Added {title}\"`.",
+        ));
+    }
+    Ok(Head {
+        values,
+        mark,
+        message,
+    })
+}
+
+/// The JSON text that starts `text`, and what follows it.
+fn json_text(text: &str) -> Option<(String, &str)> {
+    let mut stream = serde_json::Deserializer::from_str(text).into_iter::<String>();
+    let value = stream.next()?.ok()?;
+    let rest = text.get(stream.byte_offset()..)?;
+    Some((value, rest))
+}
+
+/// One line of 1 to 200 characters.
+pub(super) fn is_short_line(text: &str) -> bool {
+    (1..=MAX_DESCRIPTION_CHARS).contains(&text.trim().chars().count())
+        && !text.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+}
+
+/// The names in braces of a message: `{name}`, where a name is letters, digits and `_`.
+pub(super) fn slots(message: &str) -> impl Iterator<Item = &str> {
+    message.match_indices('{').filter_map(|(at, _)| {
+        let rest = message.get(at + 1..)?;
+        let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
+        (end > 0 && rest[end..].starts_with('}')).then(|| &rest[..end])
+    })
+}
+
+fn check_message(message: &str, values: &[ValueDef]) -> Result<(), Bad> {
+    if !is_short_line(message) {
+        return Err(Bad::new(
+            format!("the message is not one line of 1 to {MAX_DESCRIPTION_CHARS} characters"),
+            "Make it one short line, or leave it out.",
+        ));
+    }
+    let declared: HashSet<&str> = values.iter().map(|value| value.name.as_str()).collect();
+    match slots(message).find(|slot| !declared.contains(slot)) {
+        None => Ok(()),
+        Some(slot) => Err(Bad::new(
+            format!("the message uses `{{{slot}}}`, which is not a value of this action"),
+            match near(slot, declared.iter().copied()) {
+                Some(name) => format!("Did you mean {{{name}}}?"),
+                None => "Declare it in the header, or take it out of the message.".to_string(),
+            },
+        )),
+    }
+}
+
+/// Reads `name: type = default, ...)` into `values`, and gives back what follows the `)`.
+fn value_list<'a>(mut rest: &'a str, values: &mut Vec<ValueDef>) -> Result<&'a str, Bad> {
+    const HOW: &str = "Write the values like `(title: text, due: date = null)`.";
+    if let Some(after) = rest.strip_prefix(')') {
+        return Ok(after.trim_start());
+    }
+    let mut names = HashSet::new();
+    loop {
+        let (name, after) = word(rest, &[':', ',', ')', '=']);
+        if !is_name(name) {
+            return Err(not_a_name(name));
+        }
+        let Some(after) = after.strip_prefix(':') else {
+            return Err(Bad::new(format!("the value `{name}` has no type"), HOW));
+        };
+        let (kind, after) = word(after.trim_start(), &[',', ')', '=']);
+        let Some(&(_, kind)) = TYPES.iter().find(|(known, _)| *known == kind) else {
+            return Err(Bad::new(
+                format!("`{kind}` is not a type of a value"),
+                match near(kind, TYPES.iter().map(|(known, _)| *known)) {
+                    Some(known) => format!("Did you mean {known}?"),
+                    None => "Use text, integer, number, date or boolean.".to_string(),
+                },
+            ));
+        };
+        rest = after;
+        let mut default = None;
+        if let Some(after) = rest.strip_prefix('=') {
+            let (value, after) = read_default(after.trim_start(), name, kind)?;
+            default = Some(value);
+            rest = after.trim_start();
+        }
+        if !names.insert(name) {
+            return Err(Bad::new(
+                format!("the value `{name}` is declared twice"),
+                "Give each value its own name.",
+            ));
+        }
+        if values.len() == MAX_FIELDS {
+            return Err(Bad::new(
+                format!("an action takes at most {MAX_FIELDS} values"),
+                "Split it into two actions.",
+            ));
+        }
+        values.push(ValueDef {
+            name: name.to_string(),
+            kind,
+            default,
+        });
+        if let Some(after) = rest.strip_prefix(',') {
+            rest = after.trim_start();
+        } else if let Some(after) = rest.strip_prefix(')') {
+            return Ok(after.trim_start());
+        } else {
+            return Err(Bad::new("the list of values is not closed", HOW));
+        }
+    }
+}
+
+/// The JSON after `=`: `null` or a value of exactly the type of `kind`.
+fn read_default<'a>(text: &'a str, name: &str, kind: ValueKind) -> Result<(Value, &'a str), Bad> {
+    let read = if text.starts_with('"') {
+        json_text(text).map(|(value, rest)| (Value::String(value), rest))
+    } else {
+        let end = text.find([',', ')']).unwrap_or(text.len());
+        let (value, rest) = text.split_at(end);
+        serde_json::from_str(value.trim())
+            .ok()
+            .map(|value| (value, rest))
+    };
+    let Some((value, rest)) = read else {
+        return Err(Bad::new(
+            format!("the default of `{name}` is not JSON"),
+            "Write it like \"abc\", 5, 2.5, true or null.",
+        ));
+    };
+    let (fits, wanted) = match kind {
+        ValueKind::Text => (value.is_string(), "a text in double quotes"),
+        ValueKind::Integer => (value.is_i64(), "a whole number"),
+        ValueKind::Number => (value.as_f64().is_some_and(f64::is_finite), "a number"),
+        ValueKind::Date => (
+            value.as_str().is_some_and(is_date),
+            "a date that exists, such as \"2026-01-31\"",
+        ),
+        ValueKind::Boolean => (value.is_boolean(), "true or false"),
+    };
+    if fits || value.is_null() {
+        Ok((value, rest))
+    } else {
+        Err(Bad::new(
+            format!("the default of `{name}` is not {wanted}"),
+            format!("Write {wanted}, or null."),
+        ))
+    }
+}

@@ -44,7 +44,12 @@ fn data(sql: &str) -> (TempDir, PathBuf) {
 
 fn look(folder: &Path, queries: &str) -> Value {
     json!({
-        "files": {"queries.sql": queries},
+        "files": {
+            "app.blocks": "",
+            "queries.sql": queries,
+            "actions.sql": "-- name: a :free\nselect 1",
+            "tables.sql": "create table todo (x)",
+        },
         "ask": {"kind": "look", "data_folder": folder},
         "limit_ms": 5_000,
     })

@@ -1,22 +1,33 @@
 //! The reader of an app made of files (full-apps FA-R1), shared by vamd and `vam-app`. It never
-//! runs SQL and needs no SQLite.
-//!
-//! So far it reads the questions of `queries.sql`; the other files are not read yet.
+//! runs SQL and needs no SQLite. [`read`] gives all that the files say, or their faults (FA-R4).
 
+mod fault;
+mod header;
+mod notes;
 pub mod sql;
+mod statement;
 
 use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{json, Map, Value};
 
 use crate::app_ask::TableNotes;
-use crate::app_core::{Fault, Place, MAX_FAULTS};
+use crate::app_core::{Fault, Place, MAX_APP_BYTES};
+use crate::app_manifest::{MAX_ACTIONS, MAX_DESCRIPTION_CHARS};
+use fault::{listed, near, Bad};
 pub use sql::Sql;
+use statement::Of;
 
 /// The files of an app: name inside the app folder, and text.
 pub type Files = BTreeMap<String, String>;
 
+const SCREEN: &str = "app.blocks";
 const QUERIES: &str = "queries.sql";
+const ACTIONS: &str = "actions.sql";
+const TABLES: &str = "tables.sql";
+const SAMPLE: &str = "sample.sql";
+/// The files that an app may have; all but the last are needed.
+const NAMES: [&str; 5] = [SCREEN, QUERIES, ACTIONS, TABLES, SAMPLE];
 
 /// What the files of an app say.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -100,188 +111,359 @@ impl Action {
     }
 }
 
-fn fault(line: Option<u32>, place: Option<&str>, wrong: &str, fix: &str) -> Fault {
-    Fault {
-        file: QUERIES.to_string(),
-        line,
-        place: place.map(|name| Place::Question(name.to_string())),
-        wrong: wrong.to_string(),
-        fix: fix.to_string(),
-    }
-}
-
-/// `[a-z][a-z0-9_]{0,39}`.
-fn is_name(name: &str) -> bool {
-    name.len() <= 40
-        && name.starts_with(|c: char| c.is_ascii_lowercase())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-}
-
 /// Reads an app's files: all they say, or at most 20 faults, by file and line.
 pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
     let mut faults = Vec::new();
-    let questions = match files.get(QUERIES) {
-        Some(source) => questions(source, &mut faults),
-        None => {
-            faults.push(fault(None, None, "the file is missing", "Add queries.sql."));
-            Vec::new()
+    check_names(files, &mut faults);
+    let held = || NAMES.iter().filter_map(|name| files.get_key_value(*name));
+    let bytes: usize = held().map(|(_, text)| text.len()).sum();
+    if bytes > MAX_APP_BYTES {
+        let largest = held().max_by_key(|(_, text)| text.len());
+        let file = largest.map_or(SCREEN, |(name, _)| name);
+        faults.push(
+            Bad::new(
+                format!("the files are {bytes} bytes together, at most {MAX_APP_BYTES} fit"),
+                "Make them shorter. Rows of data belong in the app's database, not in its files.",
+            )
+            .at(file, None, None),
+        );
+        // Nothing of a too large app is read.
+        return Err(listed(faults));
+    }
+    for name in NAMES.iter().filter(|name| **name != SAMPLE) {
+        if !files.contains_key(*name) {
+            let missing = Bad::new("the file is missing", format!("Add {name}."));
+            faults.push(missing.at(name, None, None));
         }
-    };
+    }
+    let mut app = App::default();
+    if let Some(source) = files.get(QUERIES) {
+        app.questions = questions(source, &mut faults);
+    }
+    if let Some(source) = files.get(ACTIONS) {
+        app.actions = actions(source, &mut faults);
+    }
+    if let Some(source) = files.get(TABLES) {
+        (app.tables, app.notes) = tables(source, &mut faults);
+    }
+    if let Some(source) = files.get(SAMPLE) {
+        app.sample = statements(SAMPLE, source, Of::Sample, &mut faults);
+    }
     if faults.is_empty() {
-        Ok(App {
-            questions,
-            ..App::default()
-        })
+        Ok(app)
     } else {
-        faults.truncate(MAX_FAULTS);
-        Err(faults)
+        Err(listed(faults))
     }
 }
 
-fn questions(source: &str, faults: &mut Vec<Fault>) -> Vec<Question> {
-    let parts = match sql::cut(source, true) {
-        Ok(parts) => parts,
+/// Refuses every file that is none of an app's (FA-R2).
+fn check_names(files: &Files, faults: &mut Vec<Fault>) {
+    for name in files.keys().filter(|name| !NAMES.contains(&name.as_str())) {
+        let first = name.split('/').next().unwrap_or(name);
+        let bad = if first == "data" || name == "page.json" {
+            Bad::new("VAM makes it", "Leave it out of the app's files.")
+        } else if ["changes", "screens", "parts", "logic", "design"].contains(&first)
+            || name == "look.json"
+        {
+            Bad::new("not in this part yet", "Remove it.")
+        } else {
+            Bad::new(
+                "an app has no file of this name",
+                match near(name, NAMES) {
+                    Some(known) => format!("Did you mean {known}?"),
+                    None => "Remove it.".to_string(),
+                },
+            )
+        };
+        faults.push(bad.at(name, None, None));
+    }
+}
+
+/// Cuts a file; a text that is not closed is its one fault.
+fn cut(file: &str, source: &str, headers: bool, faults: &mut Vec<Fault>) -> Option<Vec<sql::Part>> {
+    match sql::cut(source, headers) {
+        Ok(parts) => Some(parts),
         Err(e) => {
-            faults.push(fault(
-                Some(e.line()),
-                None,
-                &e.to_string(),
-                "Close or remove it.",
-            ));
-            return Vec::new();
+            let bad = Bad::new(e.to_string(), "Close or remove it.");
+            faults.push(bad.at(file, Some(e.line()), None));
+            None
         }
+    }
+}
+
+/// The statements of `tables.sql` or `sample.sql`, checked. They take no values.
+fn statements(file: &str, source: &str, of: Of, faults: &mut Vec<Fault>) -> Vec<Sql> {
+    let parts = cut(file, source, false, faults).unwrap_or_default();
+    let statements: Vec<Sql> = parts.into_iter().flat_map(|part| part.statements).collect();
+    for sql in &statements {
+        if let Err(bad) = statement::first_word(sql, of) {
+            faults.push(bad.at(file, Some(sql.line), None));
+        }
+        no_params(file, sql, None, faults);
+    }
+    statements
+}
+
+fn no_params(file: &str, sql: &Sql, place: Option<&Place>, faults: &mut Vec<Fault>) {
+    if let Some((param, line)) = statement::params(sql).into_iter().next() {
+        let bad = Bad::new(
+            format!("`{param}` is a value, and only an action takes values"),
+            "Write the text or number itself.",
+        );
+        faults.push(bad.at(file, Some(line), place.cloned()));
+    }
+}
+
+fn tables(source: &str, faults: &mut Vec<Fault>) -> (Vec<Sql>, TableNotes) {
+    let before = faults.len();
+    let tables = statements(TABLES, source, Of::Tables, faults);
+    // A fault of its own says more than this one.
+    if faults.len() == before && !tables.iter().any(statement::makes_table) {
+        let bad = Bad::new("make at least one table", "Write a `create table`.");
+        faults.push(bad.at(TABLES, None, None));
+    }
+    let (notes, wrong) = notes::read(source);
+    for (line, bad) in wrong {
+        faults.push(bad.at(TABLES, Some(line), None));
+    }
+    (tables, notes)
+}
+
+/// A header with a good name, what follows the name, and the statements under it.
+struct Entry {
+    name: String,
+    rest: String,
+    line: u32,
+    below: Option<String>,
+    statements: Vec<Sql>,
+}
+
+/// The entries of `queries.sql` or `actions.sql`, each name once.
+fn entries(
+    file: &str,
+    what: &str,
+    example: &str,
+    source: &str,
+    place: fn(String) -> Place,
+    faults: &mut Vec<Fault>,
+) -> Vec<Entry> {
+    let Some(parts) = cut(file, source, true, faults) else {
+        return Vec::new();
     };
-    let mut questions = Vec::new();
+    let before = faults.len();
+    let mut entries = Vec::new();
     let mut names = HashSet::new();
+    let mut headers = 0;
     for part in parts {
-        let mut statements = part.statements.into_iter();
         let Some(header) = part.header else {
-            if let Some(sql) = statements.next() {
-                faults.push(fault(
-                    Some(sql.line),
-                    None,
+            if let Some(sql) = part.statements.first() {
+                let bad = Bad::new(
                     "a statement has no name",
-                    "Write `-- name: todos :many` above it.",
-                ));
+                    format!("Write `{example}` above it."),
+                );
+                faults.push(bad.at(file, Some(sql.line), None));
             }
             continue;
         };
-        let line = Some(header.line);
-        let words: Vec<&str> = header.text.split_whitespace().collect();
-        let (name, many) = match words.as_slice() {
-            [name, ":many"] if is_name(name) => (*name, true),
-            [name, ":one"] if is_name(name) => (*name, false),
-            _ => {
-                faults.push(fault(
-                    line,
-                    None,
-                    "the header is not a name and `:many` or `:one`",
-                    "Write it like `-- name: todos :many`; a name has small letters, digits and _.",
-                ));
+        headers += 1;
+        let (name, rest) = match header::name(&header.text) {
+            Ok(found) => found,
+            Err(bad) => {
+                faults.push(bad.at(file, Some(header.line), None));
                 continue;
             }
         };
-        if !names.insert(name.to_string()) {
-            faults.push(fault(
-                line,
-                Some(name),
+        let name = name.to_string();
+        if !names.insert(name.clone()) {
+            let bad = Bad::new(
                 "the name is used twice",
-                "Give each question its own name.",
-            ));
+                format!("Give each {what} its own name."),
+            );
+            faults.push(bad.at(file, Some(header.line), Some(place(name))));
             continue;
         }
-        match (statements.next(), statements.next()) {
-            (Some(sql), None) => questions.push(Question {
-                name: name.to_string(),
-                many,
-                sql,
-            }),
-            (None, _) => faults.push(fault(
-                line,
-                Some(name),
+        entries.push(Entry {
+            rest: rest.to_string(),
+            name,
+            line: header.line,
+            below: header.below,
+            statements: part.statements,
+        });
+    }
+    if headers == 0 && faults.len() == before {
+        let bad = Bad::new(
+            format!("there is no {what}"),
+            format!("Write `{example}` and its SQL."),
+        );
+        faults.push(bad.at(file, None, None));
+    }
+    entries
+}
+
+fn questions(source: &str, faults: &mut Vec<Fault>) -> Vec<Question> {
+    let found = entries(
+        QUERIES,
+        "question",
+        "-- name: todos :many",
+        source,
+        Place::Question,
+        faults,
+    );
+    let mut questions = Vec::new();
+    for entry in found {
+        let name = entry.name;
+        let place = Place::Question(name.clone());
+        let header = |bad: Bad| bad.at(QUERIES, Some(entry.line), Some(place.clone()));
+        if name == "here" {
+            faults.push(header(Bad::new(
+                "the name `here` is kept free",
+                "Give the question another name.",
+            )));
+        }
+        let many = header::question(&entry.rest).map_err(|bad| faults.push(header(bad)));
+        let mut statements = entry.statements.into_iter();
+        let (Some(sql), second) = (statements.next(), statements.next()) else {
+            faults.push(header(Bad::new(
                 "there is no statement",
                 "Write one `select` under the header.",
-            )),
-            (Some(_), Some(second)) => faults.push(fault(
-                Some(second.line),
-                Some(name),
+            )));
+            continue;
+        };
+        if let Some(second) = second {
+            let bad = Bad::new(
                 "there is more than one statement",
                 "Keep one statement, or give the second its own header.",
-            )),
+            );
+            faults.push(bad.at(QUERIES, Some(second.line), Some(place.clone())));
+        }
+        if let Err(bad) = statement::first_word(&sql, Of::Question) {
+            faults.push(bad.at(QUERIES, Some(sql.line), Some(place.clone())));
+        }
+        no_params(QUERIES, &sql, Some(&place), faults);
+        if let Ok(many) = many {
+            questions.push(Question { name, many, sql });
         }
     }
     questions
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn files(queries: &str) -> Files {
-        Files::from([(QUERIES.to_string(), queries.to_string())])
-    }
-
-    #[test]
-    fn the_questions_are_read_with_their_lines() {
-        let app = read(&files(
-            "-- name: todos :many\n-- all of them\nselect * from todo;\n\n\
-             -- name: left :one\nselect count(*) as n from todo\n",
-        ))
-        .unwrap();
-        let got: Vec<(&str, bool, u32)> = app
-            .questions
-            .iter()
-            .map(|q| (q.name.as_str(), q.many, q.sql.line))
-            .collect();
-        assert_eq!(got, [("todos", true, 3), ("left", false, 6)]);
-        assert_eq!(app.questions[0].sql.text, "select * from todo");
-    }
-
-    #[test]
-    fn what_is_no_question_is_a_fault_and_never_dropped() {
-        for (queries, line) in [
-            ("select 1", 1),
-            ("-- name: a\nselect 1", 1),
-            ("-- name: A :one\nselect 1", 1),
-            ("-- name: a :one\n", 1),
-            ("-- name: a :one\nselect 1;\nselect 2", 3),
-            ("-- name: a :one\nselect 1\n-- name: a :one\nselect 2", 3),
-            ("-- name: a :one\nselect 'x", 2),
-        ] {
-            let faults = read(&files(queries)).unwrap_err();
-            assert_eq!(faults[0].line, Some(line), "{queries:?}");
-        }
-        assert_eq!(read(&Files::new()).unwrap_err()[0].file, QUERIES);
-        let many = "-- name: A :one\nselect 1\n".repeat(30);
-        assert_eq!(read(&files(&many)).unwrap_err().len(), MAX_FAULTS);
-    }
-
-    #[test]
-    fn the_values_of_an_action_become_fields_for_the_input_check() {
-        let value = |name: &str, kind, default| ValueDef {
-            name: name.to_string(),
-            kind,
-            default,
-        };
-        let action = Action {
-            name: "add".to_string(),
-            values: vec![
-                value("title", ValueKind::Text, None),
-                value("due", ValueKind::Date, Some(Value::Null)),
-            ],
-            mark: Mark::Free,
-            message: None,
-            description: None,
-            statements: Vec::new(),
-        };
-        assert_eq!(
-            action.input_fields(),
-            json!({
-                "title": {"type": "string", "required": true},
-                "due": {"type": "date", "required": false},
-            })
+fn actions(source: &str, faults: &mut Vec<Fault>) -> Vec<Action> {
+    let found = entries(
+        ACTIONS,
+        "action",
+        "-- name: add (title: text) :free",
+        source,
+        Place::Action,
+        faults,
+    );
+    if let Some(entry) = found.get(MAX_ACTIONS) {
+        let bad = Bad::new(
+            format!("an app has at most {MAX_ACTIONS} actions"),
+            "Remove some, or join two into one.",
         );
+        faults.push(bad.at(ACTIONS, Some(entry.line), None));
     }
+    found
+        .into_iter()
+        .filter_map(|entry| action(entry, faults))
+        .collect()
 }
+
+fn action(entry: Entry, faults: &mut Vec<Fault>) -> Option<Action> {
+    let name = entry.name;
+    let line = Some(entry.line);
+    let place = Place::Action(name.clone());
+    let header = |bad: Bad| bad.at(ACTIONS, line, Some(place.clone()));
+    if name == "back" || name.starts_with("go_") {
+        faults.push(header(Bad::new(
+            format!("the name `{name}` is kept free"),
+            "Give the action another name: not `back`, and none that starts with `go_`.",
+        )));
+    }
+    if entry.statements.is_empty() {
+        faults.push(header(Bad::new(
+            "there is no statement",
+            "Write the SQL of the action under the header.",
+        )));
+    }
+    for sql in &entry.statements {
+        if let Err(bad) = statement::first_word(sql, Of::Action) {
+            faults.push(bad.at(ACTIONS, Some(sql.line), Some(place.clone())));
+        }
+    }
+    let description = entry
+        .below
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    if description
+        .as_deref()
+        .is_some_and(|text| !header::is_short_line(text))
+    {
+        let bad = Bad::new(
+            format!("the description is longer than {MAX_DESCRIPTION_CHARS} characters"),
+            "Make it one short line.",
+        );
+        faults.push(bad.at(ACTIONS, line.map(|l| l + 1), Some(place.clone())));
+    }
+    let head = match header::action(&entry.rest) {
+        Ok(head) => head,
+        Err(bad) => {
+            faults.push(header(bad));
+            return None;
+        }
+    };
+
+    let declared: HashSet<&str> = head.values.iter().map(|v| v.name.as_str()).collect();
+    let mut used: HashSet<&str> = head.message.iter().flat_map(|m| header::slots(m)).collect();
+    let mut undeclared = HashSet::new();
+    for sql in &entry.statements {
+        for (param, at) in statement::params(sql) {
+            let value = param.strip_prefix(':');
+            if let Some(known) = value.and_then(|value| declared.get(value)) {
+                used.insert(known);
+                continue;
+            }
+            if !undeclared.insert(param.clone()) {
+                continue;
+            }
+            let bad = match value {
+                Some(value) => Bad::new(
+                    format!("`{param}` is used, but is not a value of this action"),
+                    match near(value, declared.iter().copied()) {
+                        Some(known) => format!("Did you mean :{known}?"),
+                        None => format!("Declare `{value}` in the header."),
+                    },
+                ),
+                None => Bad::new(
+                    format!("`{param}` is not how a value is written"),
+                    "Write `:name`, and declare the name in the header.",
+                ),
+            };
+            faults.push(bad.at(ACTIONS, Some(at), Some(place.clone())));
+        }
+    }
+    // A value that is written wrongly is likely the one that looks unused.
+    if undeclared.is_empty() && !entry.statements.is_empty() {
+        for value in &head.values {
+            if !used.contains(value.name.as_str()) {
+                let value = &value.name;
+                faults.push(header(Bad::new(
+                    format!("the value `{value}` is declared but not used"),
+                    format!("Use `:{value}` in a statement, or remove it from the header."),
+                )));
+            }
+        }
+    }
+
+    Some(Action {
+        name,
+        values: head.values,
+        mark: head.mark,
+        message: head.message,
+        description,
+        statements: entry.statements,
+    })
+}
+
+#[cfg(test)]
+mod tests;
