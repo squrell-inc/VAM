@@ -50,6 +50,268 @@ Do not re-litigate without editing this list. All are from the design, approved 
 | [ ] | FA8 The speed goals | FA7 | |
 | [ ] | FA9 Company rules | FA4 | |
 
+## FA1 breakdown
+
+Written 2026-12-29 against `feat/full-apps` `00f9ccb2`. The contract is `spec/features/full-apps/1-the-core.md`; nothing here
+adds to it. "Tested" means tried on 2026-12-29 in a small program outside the repo, with the workspace's `rusqlite` 0.43.0
+and SQLite 3.54.1. **Benchmark delta:** none; speed is FA8.
+
+### Scenario delta
+
+FA1 adds no scenario. Nothing in VAM starts the core before FA2, so tests run the real program instead.
+
+| Scenario | Change | Layer | Why |
+|---|---|---|---|
+| `node-check-with-no-key-shows-the-local-features-and-changes-nothing` | changed: also expects `unknown app core [optional]: the base manifest does not list its tools` | process | FA-R18 |
+
+W6 changes it first and sees it red for the missing row, then builds the row. There is no wave 0.
+
+### Items
+
+Every test on a "Proves" line is in one item. An item is done when its tests pass, the wave's checks are green, and the
+requirement's `Proves` line names the tests.
+
+**W1: types, shared parts, a static look**
+
+- [ ] `FA-1.1` **Request and answer** (FA-R1 types, FA-R6 `app_output`). New `crates/vam-spec/src/app_core.rs`; `lib.rs:5-9`;
+  `app_output.rs:73-128`: a new `read_core` beside `read_answer`. The enum `HandlerAnswer` stays as it is, so `vam-orchestrator`
+  (`app_call.rs:1360-1407`) and `vam-runtime` (`try_app/mod.rs:460-482`) don't change.
+  Tests: `core` is kept for each kind of answer; an old answer reads as before, also one with a `core` of its own.
+- [ ] `FA-1.2` **Near names** (FA-R4, the measure). Move `nearest` and `matching` from `blocks/schema.rs:80-134` to a new
+  `near.rs` with no feature; `blocks/schema.rs` re-exports `nearest`, so `blocks/check.rs:11` stays. Tests: the block tests, unchanged.
+- [ ] `FA-1.3` **Shared locks and clock** (Delivery). New public `crates/vam-ask/src/lock.rs`: `uri`, `settle`, `json_bytes`,
+  `json_value` from `door.rs:23-74, 247-261`. `Clock` (`lib.rs:20-56`) is public already. No change in behaviour.
+  Tests: the 20 tests and the program test of `vam-ask`, unchanged.
+- [ ] `FA-1.4` **The cutter** (FA-R3, statements). New `crates/vam-spec/src/app_files/sql.rs`: tokens, header lines, where a
+  statement ends. Tests: `--name:`, Windows line ends, `;` in text, in both kinds of comment, in `""`, `[]` and backticks,
+  in a trigger with `case ... end`, a doubled quote, an unclosed text.
+- [ ] `FA-1.5` **The crate and a static look** (FA-R6, FA-R18 `build-reader.sh app`). New `crates/vam-app`; `Cargo.toml:19`;
+  `scripts/release/build-reader.sh:8-31`. The program reads a request, opens `app.db` read-only, runs the questions, prints
+  the answer. Tests: a look answers with no environment; a broken request and one over 2 MiB end with code 2 and the fixed line.
+  Done: the musl file is static, answers a look by hand, and its size is in the progress log (about 1.7 MB is expected).
+
+**W2: the reader, all in `vam-spec`**
+
+- [ ] `FA-1.6` **Files and grammar** (FA-R1, FA-R2, FA-R3, FA-R5). `app_files/mod.rs`, `header.rs`, `notes.rs`. Tests: the to-do
+  app; builds without default features; each refused name, a missing file, `query.sql`, both sides of 256 KB; each row of the
+  grammar and its faults, each name kept free, no mark and both marks, a note on a table, a column and neither, a default with
+  a comma; each first word in each file, behind a comment too.
+- [ ] `FA-1.7` **Faults** (FA-R4, reader). `app_files/fault.rs`; used but not declared, declared but not used. Tests: file, line,
+  name, words and fix for each; near names for values, types and files; 21 faults.
+
+**W3: what SQL may do, and the check**
+
+- [ ] `FA-1.8` **The list per place** (FA-R10). `vam-app/src/rule.rs`, `open.rs`. Tests: each statement FA-R10 names, in each kind
+  of file, plain, behind a comment, inside `with` and inside a trigger, with the hash of `app.db` before and after; a sample
+  row that sets off an updating trigger works.
+- [ ] `FA-1.9` **Rows** (FA-R9). `rows.rs`. Tests: each kind of value, 9007199254740993 out, `count(*)`, two `id`.
+- [ ] `FA-1.10` **The check and SQLite's faults** (FA-R7, FA-R4 SQLite side, FA-R3 `vam-app` side). `check.rs`, `fault.rs`. Tests: no
+  rows, sample rows, a sample row that breaks a rule, an action whose trigger is wrong, no file touched; SQLite's message for a
+  wrong table, column, value, function and syntax, one without a position, 21 faults; the tricky texts of `FA-1.4` are cut
+  where SQLite cuts them (`rusqlite::Batch`).
+
+**W4: look, prepare, press**
+
+- [ ] `FA-1.11` **Values** (FA-R8, FA-R9 the way back). `values.rs`, on `app_input::check_input` (`app_input.rs:98`). Tests: each type,
+  each refused value, both ends of 64 bits, a date that does not exist, a default for a missing, a blank and a null value,
+  `{x}` inside a value, 9007199254740993 back from text, 5 / 2 is 2.5.
+- [ ] `FA-1.12` **Look and prepare** (FA-R11, FA-R12, FA-R13). `look.rs`, `prepare.rs`. Tests: a delete with `returning`, a link, a
+  folder without the right to write; no file, 0 bytes, a killed press, a killed start, WAL with and without rows left, no
+  database, other tables; each look leaves the folder as it was; `tables.sql` killed after each statement, 8 at once, without
+  `if not exists` started twice, no sample row.
+- [ ] `FA-1.13` **Press** (FA-R14, FA-R15 a question that fails). `press.rs`. After the
+  save the connection is set to query only and has the list for questions (FA-R11). Tests: a failing second statement,
+  `raise(rollback)`, `insert or rollback`, a foreign key, an unknown action; a question that fails after a press, the row is there.
+
+**W5: limits and the lock on the commit**
+
+- [ ] `FA-1.14` **Limits** (FA-R16, FA-R15 too much). `open.rs`, `rows.rs`, `lib.rs`. Tests: both sides of each limit, an endless question, a sort over 64 MiB; a
+  question that gives too much after a press, the row is there.
+- [ ] `FA-1.15` **Watchdog and commit** (FA-R17, FA-R15 time). `run.rs`, `main.rs`. Tests of the program: a slow `like`, 400 presses
+  that end around the commit, the next look after a cut-off press; a question that runs out of time after a press, the row is there.
+- [ ] `FA-1.16` **The whole program** (FA-R6). `tests/program.rs`. Tests: each kind of request, a broken one, no environment, and
+  neither output nor error stream holds a value, file or row that it should not.
+
+**W6: the way to the machine** (FA-R18)
+
+- [ ] `FA-1.17` **Image and release.** `scripts/build-rootfs.sh:29-31, 180-199, 206-208, 429-437`; `scripts/release/package.sh:5, 10, 30, 37, 95-106`;
+  `.github/workflows/release-build.yml:173-185, 234-238, 255, 268`; `scripts/e2e/run.sh:86,97`; `scripts/e2e/firecracker-assets.sh:120,146`.
+  Tests: `package.test.sh:18-72`, `rootfs-reader.test.sh:72-92`.
+- [ ] `FA-1.18` **`vam node init` and `vam node check`.** `node_install.rs:307-411`, `node_check.rs:189-266`. Tests: install with and
+  without it (`:1455`), the rebuild (`:1411`), the row (`:1021`).
+- [ ] `FA-1.19` **The scenario and the papers.** The scenario above; `NOTICE:81`; `AGENTS.md:66` (17 crates) and the table at `:134`;
+  `installation.md:157`; the two "Same row there" rows in `harness-hardening/1-reader-in-the-kit.md` and `5-node-check.md`;
+  the spec's `Proves` lines; `cargo deny`.
+
+**Coverage.** R1: 1.1, 1.6. R2: 1.6. R3: 1.4, 1.6, 1.10. R4: 1.2, 1.7, 1.10. R5: 1.6. R6: 1.1, 1.5, 1.16. R7: 1.10. R8: 1.11.
+R9: 1.9, 1.11. R10: 1.8. R11 to R13: 1.12. R14: 1.13. R15: 1.13, 1.14, 1.15. R16: 1.14. R17: 1.15. R18: 1.5, 1.17 to 1.19.
+
+### Waves
+
+One commit or more per wave on the working branch, checked before the next wave starts. One pull request into `feat/full-apps`
+after W6. Size is code and tests together.
+
+| Wave | Items | Model | Why | Needs | Size | Checks | Status |
+|---|---|---|---|---|---|---|---|
+| W1 | 1.1 to 1.5 | Sonnet medium | New crate and shared types; takes away the build risk first | none | M, 900 lines | B, `T1` | [ ] |
+| W2 | 1.6, 1.7 | Sonnet medium | Pure text work with many cases, no SQL runs | W1 | M, 1,100 lines | B, `T2` | [ ] |
+| W3 | 1.8 to 1.10 | Sonnet high | SQL permissions | W2 | M, 1,000 lines | B, `T3` | [ ] |
+| W4 | 1.11 to 1.13 | Sonnet high | Handles the person's data file; repair and transactions | W3 | L, 1,200 lines | B, `T3` | [ ] |
+| W5 | 1.14 to 1.16 | Sonnet high | The lock between commit and watchdog | W4 | M, 700 lines | B, `T3`, `T5` | [ ] |
+| W6 | 1.17 to 1.19 | Sonnet low | Copies the way of `vam-ask` line by line | W1 | M, 400 lines | B, `T6` | [ ] |
+
+W6 shares no file with W2 to W5, so it may run beside W2. The default is last, because all waves share one build folder.
+After W6, one read-only reviewer (Sonnet medium) reads the diff against the spec, and `rule.rs`, `prepare.rs` and `run.rs` in full.
+
+**Checks**, each once per wave. First in every shell:
+`export CARGO_TARGET_DIR=/home/user/VAM/target CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`.
+
+- **B:** `cargo fmt --all --check`; `cargo check --workspace`; `cargo +1.97.0 clippy <-p for each crate changed> --all-targets -- -D warnings`.
+- **T1:** `cargo test -p vam-spec --lib`; `cargo check -p vam-spec --no-default-features`; `cargo test -p vam-ask`;
+  `cargo test -p vam-app`; `scripts/release/build-reader.sh app --out /tmp/vam-app-out`, then `file` on it and one look by hand.
+- **T2:** `cargo test -p vam-spec --lib`; `cargo check -p vam-spec --no-default-features`; `cargo test -p vam-app`.
+- **T3:** `cargo test -p vam-app`; in W3 also `cargo test -p vam-spec --lib app_`.
+- **T5:** the static build of T1 again, with one look and one press by hand; `cargo test -p vam-ask` if `vam-ask` changed.
+- **T6:** `scripts/release/test/run.sh package`, `... rootfs-reader`, `... workflow`; `cargo test -p vam-cli --lib node_`;
+  `cargo run -p vam-e2e -- check`; `scripts/e2e/run.sh --scenarios` with the four `node-check-*`,
+  `node-init-from-a-release-bundle-hands-the-reader-to-the-image-build`, `node-init-from-a-release-bundle-needs-no-checkout`
+  and `node-init-from-a-bundle-without-the-reader-stops-and-says-so`; `scripts/release/install-tool.sh cargo-deny`, then `cargo deny check`.
+- **Never** `cargo test --tests` for `vam-orchestrator`, and not `scripts/ci/local.sh --fast` either (trap 1).
+- **Not run until the release:** `vam-orchestrator` integration tests, the smoke set, `release-build.yml`, an image build with
+  Docker, a microVM. The PR body says so.
+
+### Interfaces between the waves
+
+**`vam_spec::app_core`** (W1 writes all of it; later waves only use it). Names in JSON are snake case.
+
+```rust
+pub struct CoreRequest { pub files: Files, pub ask: CoreAsk, pub limit_ms: u64 }
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CoreAsk {
+    Check,
+    Look { data_folder: String },
+    Prepare { data_folder: String },
+    Press { data_folder: String, action: String, values: Map<String, Value> },
+}
+pub struct CoreAnswer { pub ok: bool, pub result: Option<CoreResult>, pub state: Option<Map<String, Value>>,
+                        pub error: Option<CoreError>, pub core: Option<CorePart> }   // None is left out
+pub struct CoreResult { pub message: String }
+pub struct CoreError { pub code: String, pub message: String }
+#[derive(Default)] // each field is left out when empty
+pub struct CorePart { pub more: Vec<String>, pub faults: Vec<Fault>, pub needs: Option<Needs>,
+                      pub columns: BTreeMap<String, Vec<app_ask::Column>> }          // by question
+pub enum Needs { Tables, Repair }
+pub struct Fault { pub file: String, pub line: Option<u32>, pub place: Option<Place>, pub wrong: String, pub fix: String }
+pub enum Place { Question(String), Action(String) }
+// Fault has Display: "actions.sql, line 4, action add: table todo has no column named titel. Did you mean title?"
+pub mod code { NEEDS_PREPARE, APP_FAULTS, DAMAGED, REFUSED, TOO_MUCH_DATA, TOO_SLOW, BUSY }  // &str, the spec's words
+// and one const per limit of FA-R4, FA-R6 and FA-R16
+```
+
+`app_output::read_core(&RunAppHandlerResponse) -> Option<CorePart>`: `None` without a `core`, or with one of another shape. It
+cuts lists and texts to their limits, because the machine is not trusted.
+
+**`vam_spec::app_files`** (W1: the signatures, `sql.rs`, and `read` filling only `questions`; W2: the rest).
+
+```rust
+pub type Files = BTreeMap<String, String>;               // name inside the app folder, text
+pub fn read(files: &Files) -> Result<App, Vec<Fault>>;   // at most 20 faults, by file and line
+pub struct App { pub questions: Vec<Question>, pub actions: Vec<Action>, pub tables: Vec<Sql>, pub sample: Vec<Sql>,
+                 pub notes: app_ask::TableNotes }
+pub struct Sql { pub text: String, pub line: u32 }       // one statement, and the line of its first word
+pub struct Question { pub name: String, pub many: bool, pub sql: Sql }
+pub struct Action { pub name: String, pub values: Vec<ValueDef>, pub mark: Mark, pub message: Option<String>,
+                    pub description: Option<String>, pub statements: Vec<Sql> }
+pub struct ValueDef { pub name: String, pub kind: ValueKind, pub default: Option<Value> }  // None: required
+impl Action { pub fn input_fields(&self) -> Value }      // the field map for app_input; `text` is `string`
+```
+
+`vam_spec::near::nearest(word, options, n)` as today.
+
+**`vam-app`** depends on `vam-spec` (no default features) and `vam-ask` (`lock`, `Clock`), and adds `column_decltype` to `rusqlite`.
+
+| Module | Holds | Wave |
+|---|---|---|
+| `main.rs` | input, watchdog, prints one answer | W1, W5 |
+| `lib.rs` | `pub fn answer(request, &Arc<Run>) -> CoreAnswer`, one arm per kind | W1 |
+| `run.rs` | `Run { clock, phase: Mutex<Phase> }`; `Run::commit(conn)` is the only place that commits a press | W1, W5 |
+| `open.rs` | in memory, read-only, for writing; the locks of `vam_ask::lock` plus those of FA-R10 | W1, W3, W4 |
+| `rule.rs` | `enum Where { Question, Action, Sample, Tables }`, `under(conn, Where, f)`: the list is on during `f` only | W3 |
+| `rows.rs` | runs the questions: state, `more`, or the question and its fault | W1, W3, W5 |
+| `fault.rs` | SQLite's error to a `Fault` with line and near name | W3 |
+| `check.rs`, `values.rs`, `look.rs`, `prepare.rs`, `press.rs` | one kind or job each | W3, W4 |
+
+`Phase` is `Working`, `Saved { message, question: Option<String> }` or `Answered`. W4 calls `Run::commit`; W5 adds the lock inside it,
+so `press.rs` doesn't change. `question` is the one that runs now, so the watchdog can name it.
+
+### Traps
+
+**The spec or the plan says one thing, the code another**
+
+1. **`local.sh --fast` runs what we may not run.** Any change in `vam-spec`, `Cargo.toml`, `Cargo.lock` or a workflow makes
+   `affected-crates.sh:25, 67-77` answer "workspace" (tested), so `--fast` runs all tests of `vam-orchestrator` and fills the disk.
+   The base stays `feat/full-apps`, so this holds for every wave. Hence the lists above, as in `read-threads.md`, ET2.
+2. **`"text"` is sometimes a text (FA-R10).** `default "abc"` and `default abc` in `create table` are texts for SQLite, also with
+   both double-quote settings off (tested). In every other place the rule holds. Question 5.
+3. **`pragma_` functions pass a check (FA-R7, FA-R10).** SQLite asks the list about the pragma only when the statement runs, and a
+   check only prepares actions (tested). So also refuse reading a table whose name starts with `pragma_`; that is asked at prepare.
+4. **`app_input` lets 2^63 to 2^64 - 1 through (FA-R8),** `app_input.rs:223`. The core must refuse them itself.
+   It also turns `5.0` into `5` for `number`, so bind a `number` as a real, always.
+5. **SQLite seldom gives a position (FA-R4).** It gives none for a wrong table, for a wrong column in `insert` or `update`, or for
+   "incomplete input" (tested), so none for the spec's own example. Find the name in the statement for the line; else take
+   the statement's line. A broken trigger or view shows as an error of the action or question that uses it, with a name that
+   the statement lacks. Then point at the trigger or view in `tables.sql`.
+6. **A journal beside `app.db` is not yet a cut-off write (FA-R12).** A running press has one too. Don't take `needs_repair` of
+   `vam-ask` (`files.rs:175`). SQLite answers extended code 776 for a cut-off write, and 5 (busy) for a running one (tested).
+7. **A read-only look at a WAL file makes `app.db-shm`** (tested), but a look must leave the folder as it was. Read the header
+   first (bytes 18 and 19 are 2), and answer `needs` without opening SQLite. The same for a missing file and one of 0 bytes.
+   `immutable=1`, as in `vam-ask`, is wrong here, because it sees no other writer.
+
+**Easy to get wrong**
+
+8. `tables.sql` needs more than its list says: insert, update and read on `sqlite_master`, `CreateTable` for `sqlite_sequence`,
+   `CreateIndex` for `sqlite_autoindex_...`, and `Reindex` for each `create index` (tested). The `reindex` statement stays out by its first word.
+9. "Inside a trigger" is `accessor` being set. It is also set for a view and a `with` name, but only for reads. SQLite reports
+   a foreign key's own delete without one (tested), so a sample row with `insert or replace` that sets off `on delete cascade`
+   will be refused. That follows the spec.
+10. A new list applies to statements that are already prepared (tested): prepare and run under the same one. VAM's own
+    `begin`, `commit` and `pragma` run with no list on.
+11. `raise(rollback)` and `insert or rollback` end the transaction (tested). Stop at once; a later statement would be kept.
+12. A `deferrable` foreign key fails at the commit, and the transaction stays open (tested): roll back, answer `refused`.
+13. The clock can interrupt a commit (tested). Take the progress handler off before it; the lock in `Run::commit` replaces it.
+14. `rusqlite` waits 5 s for another writer by itself (tested). Set 1 s on every connection.
+15. `hard_heap_limit` counts for the whole process. Test the sort over 64 MiB in `tests/program.rs`, not beside other tests.
+16. `SQLITE_OPEN_NOFOLLOW` refuses a link anywhere in the path. Tests must `canonicalize` their folder, as those of `vam-ask` do.
+17. `execute` of `rusqlite` fails for `returning` and for a `select` in an action. Step through the rows and drop them.
+18. A default is "of that type": `check_input` alone would take `"5"` for an integer. Read it as JSON with `serde_json`, so a comma
+    or bracket inside a text is safe.
+19. `package.sh` needs `--app`, so `release-build.yml` and every node call in `package.test.sh` change in the same commit.
+20. The rebuild key gets `app` only when the bundle has one, as for `ask` (`node_install.rs:351-355`). Otherwise old bases rebuild.
+21. This session needs `apt-get update` before `apt-get install musl-tools`. The static build then works here: `vam-ask` built in
+    about a minute, 1,700,416 bytes.
+22. Commits need `Signed-off-by` and no AI lines (`AGENTS.md:258`), whatever a session's own default says.
+
+### Open questions
+
+None touches a route or a locked decision.
+
+1. **Changes behaviour (FA-R2).** `tables.sql` with no `create table`, for example empty or with only a view: the look would answer
+   `needs: tables` after every prepare, and the second prepare fails on "already exists". **Default: a fault in the reader,
+   "make at least one table".** Needs a row in "Spec changes".
+2. **Fills a gap (FA-R12, FA-R14, FA-R16).** No code is given for a full disk, `app.db` over 256 MiB, too much memory, or a value over
+   1 MB. **Default: no new code.** In an action, and while the tables are made: `refused`. In a question: `app_faults` with the
+   question. Both carry SQLite's words. A link or folder in place of `app.db` is `damaged`.
+3. **Fills a gap (FA-R8).** How does `{value}` in a message show null, a boolean and a number? **Default: nothing, `true` or `false`,
+   and the number as sent.** And may the message hold a quote? **Default: it is read as a JSON text, like a default.**
+4. **Fills a gap (FA-R3).** Is `-- name: ...` in `tables.sql` and `sample.sql` a header? **Default: no, a plain comment,** so a note may
+   start with "Name:".
+5. **Narrows FA-R10.** May `default "abc"` stay a text (trap 2)? **Default: yes.** It is harmless; the test leaves this place out,
+   and the spec gets a row.
+6. **Fills a gap (FA-R12).** The data folder itself is missing. **Default: a look says `needs: tables`; a prepare or press ends with code 2,**
+   as a request it can't use. FA2 makes the folder.
+7. **The checks, not the product.** The brief names `local.sh --fast`, which breaks the rule about `vam-orchestrator` (trap 1).
+   **Default: the lists above.** The release pull request runs the rest.
+
 ## Follow-ups
 
 - **Local time in SQL.** `date('now')` is UTC, so in India "today" is wrong until 05:30. FA1 leaves it so, and FA4's
