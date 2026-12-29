@@ -271,7 +271,10 @@ shared Apps, restarts, an older approval.
   ME3 covers it if they reach the node together. The service's file doesn't change.
 - **Guest image.** The guest's texts don't change, but an image from before this phase can't read a harness with the switch
   on.
-- **Going back.** The column does no harm. End runs that have the switch on first: an earlier vamd can't read their harness.
+- **Going back.** The column does no harm, and neither does the new table
+  `memory_note_removals`. End runs that have the switch on first: an earlier vamd can't read their harness.
+- **Kept messages.** Two rules hold from the upgrade on, whatever the switch says: only typed words are kept, and a message
+  with a password in plain words isn't kept.
 - **For the person, once it is on:** with an embedding model, the first 1,000 characters of a message go to that provider
   when it is sent, if a saved fact may fit. That includes a message that asks to forget something, and one too long to be
   kept.

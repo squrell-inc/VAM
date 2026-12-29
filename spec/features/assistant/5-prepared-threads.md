@@ -196,3 +196,4 @@ A button in the Today app that opens a chat for an item is proposed for rc.11 an
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
 | 2026-12-27 | TM-R511 | B | the owner, by name, with the build plan | #594 | A thread whose answer still waits to start stays in place too. For the key (TM-R503) it counts as answered, as before |
+| 2026-12-29 | TM-R510 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | The person's words also leave out the lines for tagged people, the app line and attached files (ME-R402, `spec/features/memory/12-memories-with-the-message.md`) |
