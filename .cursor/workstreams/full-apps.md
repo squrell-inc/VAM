@@ -717,6 +717,10 @@ None touches a route, a message or a locked decision.
   guide says it. Later: give an app the person's own date (FA1 question 4).
 - **An older screen on a dashboard**: an open does not refresh the saved picture (FA6 question 5).
 - **Virtual tables**, such as full-text search, are refused for now (FA1 question 1).
+- **The core's locks leave some calls open.** FA-R42 covers files, network, memory and time, but not signals, file modes and times, `setsid`, or
+  new processes. A memory bug in SQLite, reached by an agent's SQL, could then end that agent user's own processes in its machine. The handlers
+  of old apps have the same gap. Later: a system call list of the core's own (`crates/vam-runtime/src/seccomp.rs`), decided before agents without
+  the right to run commands can make apps (FA5).
 
 ## Progress log
 

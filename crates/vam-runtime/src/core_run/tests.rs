@@ -324,6 +324,72 @@ async fn a_missing_app_folder_is_made_for_a_prepare_and_a_press_only() {
     }
 }
 
+/// Takes the right to give files away (CAP_CHOWN) from the calling thread, and no other.
+fn drop_chown_right() {
+    // Version 3 of the call, for this thread; then effective, permitted and inheritable, twice.
+    let header: [u32; 2] = [0x2008_0522, 0];
+    let mut sets = [0u32; 6];
+    // SAFETY: both arrays have the size that version 3 reads and writes.
+    unsafe {
+        assert_eq!(
+            libc::syscall(libc::SYS_capget, header.as_ptr(), sets.as_mut_ptr()),
+            0
+        );
+        sets[0] &= !1;
+        assert_eq!(
+            libc::syscall(libc::SYS_capset, header.as_ptr(), sets.as_ptr()),
+            0
+        );
+    }
+}
+
+#[test]
+fn a_folder_that_stayed_with_root_is_given_away_or_removed() {
+    // SAFETY: no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("skipped: not root");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap().join("workspace");
+    let inside = [OsStr::new("apps"), OsStr::new("todo")];
+    let data = root.join("apps/todo/data");
+    let owner = |path: &Path| std::fs::metadata(path).unwrap().uid();
+
+    // A new folder that can't be given away does not stay.
+    std::fs::create_dir(&root).unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            drop_chown_right();
+            let err = open_data(&root, &inside, true).unwrap_err();
+            assert_eq!(err.code(), 14, "{err}");
+        });
+    });
+    assert!(names(&root).is_empty());
+
+    // A stop left an empty folder to root, at any level. A look leaves it so.
+    for level in ["apps", "apps/todo", "apps/todo/data"] {
+        let left = root.join(level);
+        std::fs::create_dir_all(&left).unwrap();
+        open_data(&root, &inside, false).unwrap();
+        assert_eq!(owner(&left), 0, "{level}");
+        open_data(&root, &inside, true).unwrap();
+        assert_eq!(owner(&left), GUEST_UID, "{level}");
+        assert_eq!(owner(&data), GUEST_UID, "{level}");
+        std::fs::remove_dir_all(root.join("apps")).unwrap();
+    }
+
+    // One with content, or of another owner, is not touched.
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("app.db"), "rows").unwrap();
+    open_data(&root, &inside, true).unwrap();
+    assert_eq!(owner(&data), 0);
+    std::fs::remove_file(data.join("app.db")).unwrap();
+    std::os::unix::fs::chown(&data, Some(4242), None).unwrap();
+    open_data(&root, &inside, true).unwrap();
+    assert_eq!(owner(&data), 4242);
+}
+
 #[tokio::test]
 async fn a_link_on_the_way_to_the_data_folder_is_refused() {
     for level in ["", "apps", "apps/todo", "apps/todo/data"] {

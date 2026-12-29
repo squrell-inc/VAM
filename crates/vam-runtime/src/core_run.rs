@@ -11,6 +11,7 @@
 use std::ffi::{CStr, CString, OsStr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -202,33 +203,70 @@ fn open_folder(parent: Option<&OwnedFd>, name: &CStr) -> Result<Option<OwnedFd>,
     }
 }
 
-/// Makes the folder `name` in `parent`, owned by the agent's user, and opens it.
+/// Makes the folder `name` in `parent`, owned by the agent's user, and opens it. A new folder
+/// that can't be opened or given to that user is removed again.
 fn make_folder(parent: &OwnedFd, name: &CString) -> Result<OwnedFd, AppHandlerError> {
-    let failed = |e: std::io::Error| unavailable(&format!("the data folder can't be made: {e}"));
     // SAFETY: a valid descriptor and C string. mkdirat follows no link.
     let made = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o755) } == 0;
     if !made {
         let e = std::io::Error::last_os_error();
         if e.kind() != std::io::ErrorKind::AlreadyExists {
-            return Err(failed(e));
+            return Err(not_made(e));
         }
     }
-    let folder =
-        open_folder(Some(parent), name)?.ok_or_else(|| unavailable("the data folder is gone"))?;
-    if made {
-        // SAFETY: a valid descriptor; the results are checked. The mode again, whatever the
-        // umask took away.
-        let owned = unsafe {
-            libc::fchmod(folder.as_raw_fd(), 0o755) == 0
-                && (libc::geteuid() != 0
-                    || libc::fchown(folder.as_raw_fd(), GUEST_UID, crate::app_handler::GUEST_GID)
-                        == 0)
-        };
-        if !owned {
-            return Err(failed(std::io::Error::last_os_error()));
-        }
+    let folder = open_folder(Some(parent), name)
+        .and_then(|found| found.ok_or_else(|| unavailable("the data folder is gone")))
+        .and_then(|folder| {
+            if made {
+                give_to_agent(&folder).map_err(not_made)?;
+            } else {
+                mend(&folder)?;
+            }
+            Ok(folder)
+        });
+    if made && folder.is_err() {
+        // SAFETY: a valid descriptor and C string. This removes an empty folder only. The
+        // error to report is the one above, so this result is not read.
+        unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
     }
-    Ok(folder)
+    folder
+}
+
+fn not_made(e: std::io::Error) -> AppHandlerError {
+    unavailable(&format!("the data folder can't be made: {e}"))
+}
+
+/// Gives the opened folder to the agent's user. A runtime that is not root keeps it.
+fn give_to_agent(folder: &OwnedFd) -> std::io::Result<()> {
+    // SAFETY: a valid descriptor; the results are checked. The mode again, whatever the umask
+    // took away.
+    let given = unsafe {
+        libc::fchmod(folder.as_raw_fd(), 0o755) == 0
+            && (libc::geteuid() != 0
+                || libc::fchown(folder.as_raw_fd(), GUEST_UID, crate::app_handler::GUEST_GID) == 0)
+    };
+    if given {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// A stop between making a folder and giving it away leaves it to root, and empty. Such a folder
+/// is given to the agent's user now. One with content, or of another owner, stays as it is.
+fn mend(folder: &OwnedFd) -> Result<(), AppHandlerError> {
+    // SAFETY: no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        return Ok(());
+    }
+    // The opened folder itself, whatever has its name by now.
+    let opened = format!("/proc/self/fd/{}", folder.as_raw_fd());
+    let left = std::fs::metadata(&opened).is_ok_and(|meta| meta.uid() == 0)
+        && std::fs::read_dir(&opened).is_ok_and(|mut entries| entries.next().is_none());
+    if left {
+        give_to_agent(folder).map_err(not_made)?;
+    }
+    Ok(())
 }
 
 /// The data folder of the app folder that `inside` leads to: its real path, and the opened folder,
@@ -256,6 +294,10 @@ fn open_data(
             let name = cstring(name.as_bytes())?;
             folder = match open_folder(Some(&parent), &name)? {
                 None if make => Some(make_folder(&parent, &name)?),
+                Some(found) if make => {
+                    mend(&found)?;
+                    Some(found)
+                }
                 found => found,
             };
         }
