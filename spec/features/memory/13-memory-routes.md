@@ -154,7 +154,7 @@ one copy by the rules of ME-R305: the answer is the fact that stays, with its ow
 or pinned if one of the two was. The same text and scope as before change nothing. A fact that is only similar never stops a
 change (no `memory_similar:`): the person sees both on the list and decides.
 Proves: Unit: vam-memory::change::{an_existing_text_leaves_one_copy, the_same_text_changes_nothing, a_similar_fact_does_not_stop_a_change}
-Status: pending
+Status: met
 
 **ME-R512** WHEN a fact gets a new text or scope THE SYSTEM SHALL apply the checks of any save: 300 characters, categories, the
 caps of the list that grows and the ten pins. A new text also passes the wider secret check of ME-R405, because a person typed
