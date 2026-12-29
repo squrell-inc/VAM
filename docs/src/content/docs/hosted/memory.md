@@ -280,7 +280,7 @@ With the harness switch `context.suggestMemories` on, VAM looks for saved facts 
 
 **What is searched.** The live facts of the person for this agent and their About you facts, without pinned ones and those unused for longer than `retention_days_unused`. Never a message, a Space fact or a removed fact.
 
-**The match.** A fact is judged by meaning when the message and the fact both have a vector: cosine 0.45 or more. Otherwise, also when the model fails or is slow, it is judged by words: two different words or more in both. Common words don't count, and a word of four letters or more is compared without a final `s`. Facts found by meaning come first. At most three are answered.
+**The match.** A fact is judged by meaning when the message and the fact both have a vector: cosine 0.45 or more. Otherwise, also when the model fails or is slow, it is judged by words: two different words or more in both. A message with more than 12 different words, common words not counted, must share three words with a fact instead of two. Common words don't count, and a word of four letters or more is compared without a final `s`. Facts found by meaning come first. At most three are answered.
 
 **The embedding provider.** With an embedding model, the first 1,000 characters of the message are sent to its provider when the run starts, if a fact that may be shown has a vector. That includes a message that asks to forget something and one too long to be kept. The use is recorded for the run. The message is sent again when it is [kept](#episodes).
 
