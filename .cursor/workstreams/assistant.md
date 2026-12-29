@@ -33,7 +33,7 @@ As in the designs. Phases and their order are in the designs too.
 | TM3 | Send in Teams after a card whose words can be edited. Spec, tracker and team checklist in vam-marketplace, `spec/features/assistant/`. VAM has TM-R250 to R252 | vam-marketplace, VAM, Squrell-App | built 2026-12-28 (vam-marketplace #56, #599, Squrell-App #171), released with v0.1.0-rc.11 |
 | ME3 | About you: a list that a person shares with all their agents, after a card, and pins only for agents that may use memory | VAM | verified 2026-12-28 (#598, #602, #603, #604), released with v0.1.0-rc.11 |
 | ME4 | Memories with your message: up to three saved facts that fit the person's message go to the model beside it, as data. Behind a switch that is off | VAM | verified 2026-12-29 (#606 to #612), not released |
-| ME5 | Memory routes: a person lists, changes and deletes what memory keeps about them. Spec: `spec/features/memory/13-memory-routes.md` | VAM | spec and breakdown approved 2026-12-29, being built |
+| ME5 | Memory routes: a person lists, changes and deletes what memory keeps about them. Spec: `spec/features/memory/13-memory-routes.md` | VAM | verified 2026-12-29 (#614, #618, #620, #621 and this pull request), not released |
 
 ### Phase ME2: All eight listings may search and save memory
 
@@ -1209,7 +1209,7 @@ joined (`merge_steers_into_queued`, `orch/inbox_store.rs:590`), which can be aft
 | 3 | ME-5.8 to ME-5.10 | none: nobody calls the new forms | vam | Sonnet high, security-critical: deletes, and the race with a message on its way. Reviewer Sonnet high | 150 min | 2 | `erase-is-never-offered-to-the-model`, `a-deleted-workspaces-facts-are-erased-when-memory-is-back`, `forgetting-a-fact-removes-the-message-it-came-from`, `a-message-that-asks-to-forget-is-not-kept`, `a-message-with-a-secret-is-not-kept`, `the-assistant-recalls-what-the-person-said-in-an-earlier-thread` | [x] | #618 |
 | 4 | ME-5.11 to ME-5.13 | none: no route calls them | vam | Sonnet high, security-critical: a lock, a restart and a lost answer that could bring a deleted fact back. Reviewer Sonnet high | 120 min | 0 | the ME4 eight, `the-assistant-recalls-what-the-person-said-mid-task`, `approval-suspends-and-resumes`, `steer-changes-the-running-task` | [x] | #618 |
 | 5 | ME-5.14 to ME-5.17 | S1 to S11 | vam | Sonnet high, security-critical: who gets whose memories. Reviewer Sonnet high | 210 min | 3, 4 | S1 to S11, the ME4 eight, waves 2's and 3's, `a-saved-choice-is-only-the-owners`, `a-shared-app-run-cannot-reach-personal-memory`, and the others with the memory service | [x] | #620 |
-| 6 | ME-5.18 | none | vam | Sonnet low: docs and tables. Reviewer Sonnet medium | 45 min | 5 | S1, S10 | [ ] | |
+| 6 | ME-5.18 | none | vam | Sonnet low: docs and tables. Reviewer Sonnet medium | 45 min | 5 | S1, S10 | [x] | #621 |
 
 **Where a requirement is complete.** Wave 1: R507. Wave 2: R511. Wave 5: all others. They have service units in waves 1 to 3 (R503 to R506, R508 to R510, R512 to R519, R521) and vamd units in wave 4 (R516, R520). Each is set to `met` with its
 scenarios or last units.
@@ -1239,7 +1239,8 @@ queued messages, not for joined steers (ME-5.13); "a restart finishes what was c
 #### Follow-ups
 
 - Rebuild the word index so that all accents fold. Today `q` folds only the accents of Latin letters with one mark (ME-R506).
-- Web addresses in the text of a memory: waits for the owner's decision.
+- Web addresses in the text of a memory, decided by the owner 2026-12-29: `list` and `change` of the memory service take them as text, and
+  vamd does not scan the arguments of these two calls for addresses (ME-R519).
 
 #### Risks and traps
 
@@ -1279,6 +1280,26 @@ Setup: a node with this version, vamd and the memory service together, the servi
 
 **Report:** pass, or the step number with the text you saw.
 
+#### Phase close
+
+ME-R500 to R522 are met and the eleven scenarios are active and green. The last change: the arguments of `list` and `change` are not scanned
+for web addresses (ME-R519, the owner's choice on 2026-12-29).
+
+| Check | Result |
+|---|---|
+| `cargo test -p vam-orchestrator --lib`, before the last change | 4815 pass, 2 ignored |
+| `hsp_registry::` and `api::memories::`, with it | 50 pass |
+| `vam-memory` | 371 pass, 1 ignored |
+| clippy 1.97.0 on `vam-orchestrator`, fmt, `vam-e2e check` | clean |
+| The scenarios with the memory service or a memories note, S1 to S11 among them | 63 of 63 pass |
+
+Not run: a real model or embedding provider, a microVM, the whole smoke set, `local.sh --fast` as a whole, the team checklist by hand.
+
+**At the release**
+
+- [ ] vamd and the memory service together, and the service registered once more: its manifest has `list` and `change`.
+- [ ] The first start adds a table to each tenant's file. Going back needs a copy of the service's state folder from before.
+
 ## Progress log
 
 | Date | Phase | What landed |
@@ -1292,3 +1313,4 @@ Setup: a node with this version, vamd and the memory service together, the servi
 | 2026-12-28 | ME3 | Scenarios first (#598), the card and the pins rule (#602), the list (#603), texts and docs (#604). Scenarios: 7 green, 0 red, 2 fix rounds after review |
 | 2026-12-29 | ME4 | Scenarios first (#606), the search in the service (#607), typed words and the note's place (#608), the switch, the search and forgetting (#609), docs (#610), fixes after the last review (#611). Scenarios: 8 green, 0 red |
 | 2026-12-29 | ME4 | Three shared words for long messages, the owner's choice (#612). The free test passes, the phase is verified. Scenarios: 8 green, 0 red |
+| 2026-12-29 | ME5 | Scenarios first (#614), the service's list, change and delete (#614, #618), the routes (#620), docs (#621), and addresses in a memory's text. The phase is verified. Scenarios: 63 green, 0 red |
