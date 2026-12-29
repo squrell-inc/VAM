@@ -460,3 +460,23 @@ fn a_folder_without_the_right_to_write_can_be_looked_at_and_stays_as_it_is() {
     assert_eq!(files(&folder), before);
     allow(&folder, 0o755);
 }
+
+/// The message is filled only as far as it is kept (FA-R8). Filled whole, this one would be
+/// 125 MB, more than the program has under the 256 MiB of its process (RA-R10).
+#[test]
+fn a_large_value_that_the_message_uses_often_stays_within_the_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    let mut request = add(&folder, "milk");
+    request["files"]["actions.sql"] = json!(format!(
+        "-- name: add (title: text, a: text) :free \"{}\"\n\
+         insert into todo (title) values (:title);",
+        "{a}".repeat(66)
+    ));
+    request["ask"]["values"]["a"] = json!("é".repeat(950_000));
+    let mut limited = Command::new("sh");
+    limited.args(["-c", "ulimit -v 262144 && exec \"$0\"", PROGRAM]);
+    let input = serde_json::to_vec(&request).unwrap();
+    let got = answered(start(limited, &input));
+    assert_eq!(got["result"]["message"], json!("é".repeat(200)), "{got}");
+}
