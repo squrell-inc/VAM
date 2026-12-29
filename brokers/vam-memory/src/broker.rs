@@ -755,6 +755,42 @@ mod tests {
         assert_eq!(out["usage"].as_array().unwrap().len(), 1, "{out}");
     }
 
+    #[test]
+    fn suggest_refuses_when_cleanup_began_while_it_waited() {
+        use std::sync::mpsc::channel;
+        let patience = std::time::Duration::from_secs(10);
+        let (entered, is_in) = channel();
+        let (release, held) = channel();
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = test_store(dir.path());
+        let stops = Stops {
+            entered,
+            release: Mutex::new(held),
+        };
+        let b = MemoryBroker::with_embedding(
+            store,
+            Rules::default(),
+            Some((config(64), Arc::new(stops))),
+        );
+        b.run(&with_key(save_req("Client updates hold numbers"), "k"))
+            .unwrap();
+
+        let ask = request(
+            "suggest",
+            json!({"text": "waits for client updates numbers"}),
+            "",
+        );
+        let tenant = Caller::from_context(ask.caller_context.as_ref()).tenant;
+        let waiting = {
+            let b = b.clone();
+            std::thread::spawn(move || b.run(&with_key(ask, "k")))
+        };
+        is_in.recv_timeout(patience).expect("suggest embeds");
+        b.at_work().insert(tenant);
+        release.send(()).unwrap();
+        assert_eq!(waiting.join().unwrap().unwrap_err(), ToolError::at_work());
+    }
+
     #[tokio::test]
     async fn usage_lists_one_entry_per_request() {
         let fake = Arc::new(Fake::new(64));

@@ -324,6 +324,19 @@ mod tests {
     }
 
     #[test]
+    fn another_persons_about_you_never_comes_back() {
+        let env = env();
+        let other = person("u2", "a1", "sp1");
+        let theirs = env.save(&other, "about_you", "Client updates with numbers");
+        assert!(env.find("client updates numbers").is_empty());
+        // It is there for its own person.
+        let out = env
+            .call(&other, json!({"text": "client updates numbers"}))
+            .unwrap();
+        assert_eq!(ids(&out), [theirs]);
+    }
+
+    #[test]
     fn pinned_space_and_messages_stay_out() {
         let env = env();
         let words = "Client updates with numbers";
