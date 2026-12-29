@@ -311,7 +311,7 @@ pub fn risky_name_warnings(app: &AppManifest) -> Vec<(String, String)> {
     app.actions
         .iter()
         .filter(|name| !app.asks_first(name))
-        .filter(|name| name.split('_').any(|word| RISKY_WORDS.contains(&word)))
+        .filter(|name| is_risky_name(name))
         .map(|name| {
             (
                 format!("/actions/{}/askFirst", pointer_segment(name)),
@@ -321,6 +321,11 @@ pub fn risky_name_warnings(app: &AppManifest) -> Vec<(String, String)> {
             )
         })
         .collect()
+}
+
+/// Whether the name of an action holds a word like delete or send (UA-R5).
+pub(crate) fn is_risky_name(name: &str) -> bool {
+    name.split('_').any(|word| RISKY_WORDS.contains(&word))
 }
 
 /// Whether an entry of `actions` asks the person first: only `askFirst` false means free, and

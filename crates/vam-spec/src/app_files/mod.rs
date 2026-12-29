@@ -56,6 +56,8 @@ pub struct Action {
     pub message: Option<String>,
     pub description: Option<String>,
     pub statements: Vec<Sql>,
+    /// The line of its header in `actions.sql`.
+    pub line: u32,
 }
 
 /// One value that an action takes. Without a default it is required.
@@ -484,6 +486,7 @@ fn action(entry: Entry, faults: &mut Faults) -> Option<Action> {
         message: head.message,
         description,
         statements: entry.statements,
+        line: entry.line,
     })
 }
 
