@@ -21,6 +21,11 @@ use crate::store::{valid_tenant, Store, Suggestable};
 pub const MIN_COSINE: f32 = 0.45;
 /// How many different words a fact must share with the message to fit by words.
 pub const MIN_WORDS: usize = 2;
+/// A long message shares two words with many facts by chance, so with more different words than
+/// this (common words not counted)...
+pub const LONG_MESSAGE_WORDS: usize = 12;
+/// ...a fact must share this many of them.
+pub const MIN_WORDS_LONG: usize = 3;
 /// Only this much of the message is compared and embedded, after the secret check.
 pub const MAX_QUERY_CHARS: usize = 1000;
 /// The time the model has for the message.
@@ -157,6 +162,11 @@ pub fn word_score(text: &str, fact: &str) -> usize {
 /// scale, so what was found by meaning comes first.
 fn pick(text: &str, vector: Option<&[f32]>, rows: Vec<Suggestable>) -> Vec<Suggestable> {
     let said = words(text);
+    let bar = if said.len() > LONG_MESSAGE_WORDS {
+        MIN_WORDS_LONG
+    } else {
+        MIN_WORDS
+    };
     let mut fit: Vec<(bool, f32, Suggestable)> = rows
         .into_iter()
         .filter_map(|row| match (vector, row.vector.as_deref()) {
@@ -167,7 +177,7 @@ fn pick(text: &str, vector: Option<&[f32]>, rows: Vec<Suggestable>) -> Vec<Sugge
             }
             _ => {
                 let shared = said.intersection(&words(&row.text)).count();
-                (shared >= MIN_WORDS).then_some((false, shared as f32, row))
+                (shared >= bar).then_some((false, shared as f32, row))
             }
         })
         .collect();
@@ -506,6 +516,24 @@ mod tests {
             row("f_two", "client meeting", None),
         ];
         assert_eq!(picked("client meeting", None, rows), ["f_two"]);
+    }
+
+    /// `n` different counted words, `w0` to `w{n-1}`.
+    fn many(n: usize) -> String {
+        (0..n).map(|i| format!("w{i} ")).collect()
+    }
+
+    #[test]
+    fn a_long_message_needs_three_words() {
+        let found =
+            |text: &str, fact: &str| !picked(text, None, vec![row("f", fact, None)]).is_empty();
+        assert_eq!(words(&many(13)).len(), 13);
+        assert!(found(&many(12), "w0 w1"));
+        assert!(!found(&many(13), "w0 w1"));
+        assert!(found(&many(13), "w0 w1 w2"));
+        // Repeated and common words don't count toward the 12.
+        let padded = format!("{} {} the and of to is", many(12), many(12));
+        assert!(found(&padded, "w0 w1"));
     }
 
     #[test]

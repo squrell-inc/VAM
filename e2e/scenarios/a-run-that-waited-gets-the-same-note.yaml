@@ -14,7 +14,7 @@ when:
   - chat: { text: "e2e-step:s Please remember how I like client updates", as: org-member }
   - expect: { run: succeeded }
   - expect: { thread: { role: tool, contains: "Remembered f_" } }
-  - chat: { text: "e2e-step:w Write the update for the client about the Harbor launch, then edit notes.md", as: org-member, harness: { context: { suggestMemories: true } } }
+  - chat: { text: "e2e-step:w Write the update for the client with numbers about the Harbor launch, then edit notes.md", as: org-member, harness: { context: { suggestMemories: true } } }
   - expect: { approval: pending, tool: edit_file }
   - create-space: { label: "Other notes", as: org-member }
   - chat: { text: "e2e-step:b Please remember how launch notes are written", as: org-member }

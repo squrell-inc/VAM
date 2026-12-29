@@ -12,10 +12,10 @@ when:
   - chat: "e2e-step:s Please remember how I like client updates"
   - expect: { run: succeeded }
   - expect: { thread: { role: tool, contains: "Remembered f_" } }
-  - chat: { text: "e2e-step:k Write the update for the client", harness: { context: { suggestMemories: true } } }
+  - chat: { text: "e2e-step:k Write the update for the client with numbers", harness: { context: { suggestMemories: true } } }
   - expect: { run: succeeded }
   - expect: { event: memory.suggested, fields: { outcome: shown } }
-  - chat: "e2e-step:v Write the update for the client"
+  - chat: "e2e-step:v Write the update for the client with numbers"
   - expect: { run: succeeded }
 then:
   - expect: { thread: { role: assistant, contains: "no note" } }
