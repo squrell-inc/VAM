@@ -597,3 +597,130 @@ fn a_reference_to_what_can_not_be_pointed_to_is_undone() {
         "{fault}"
     );
 }
+
+/// A to-do table with 2 rows beside an archive with 3, which have the same columns.
+const TWO_TABLES: &str = "\
+create table todo (id integer primary key, title text not null, done integer not null default 0);
+create table archive (id integer primary key, title text not null, done integer not null default 0);
+insert into todo (title) values ('milk'), ('bread');
+insert into archive (title) values ('tea'), ('salt'), ('rice');
+";
+
+/// Under a name that a dropped table had, the rows and values of both must be.
+#[test]
+fn a_table_renamed_onto_a_dropped_one_must_hold_what_both_held() {
+    let lost = "table todo has 5 rows and would lose 2 of them";
+    for (change, words) in [
+        (
+            "drop table todo;\nalter table archive rename to todo;",
+            lost,
+        ),
+        // In any letter case.
+        (
+            "drop table TODO;\nalter table Archive rename to ToDo;",
+            "has 5 rows and would lose 2",
+        ),
+        // And what they are together keeps its name's followers.
+        (
+            "drop table todo;\nalter table archive rename to todo;\n
+             alter table todo rename to task;",
+            "table task has 5 rows and would lose 2 of them",
+        ),
+        (
+            "drop table todo;\nalter table archive rename to todo;\n
+             alter table todo drop column title;",
+            "column title of table todo has 5 values and would lose them",
+        ),
+    ] {
+        let fault = refused_on(TWO_TABLES, &[change], &[]);
+        assert!(fault.contains(words), "{change}: {fault}");
+    }
+
+    let (_dir, folder) = folder();
+    db(&folder, TWO_TABLES);
+    let honest = "insert into archive (title, done) select title, done from todo;
+                  drop table todo;
+                  alter table archive rename to todo;";
+    let got = prepared(&folder, &[honest], &[]);
+    assert!(got.ok, "{got:?}");
+    assert_eq!(rows(&folder, "select count(*) from todo"), [[json!(5)]]);
+}
+
+/// The same for a column: it takes the name of one that the table had before it was made anew.
+#[test]
+fn a_column_renamed_onto_a_dropped_one_must_hold_what_both_held() {
+    let start = "create table todo (id integer primary key, title text, note text);
+                 insert into todo (title, note) values ('milk', 'a'), ('bread', 'b');";
+    let tables = (
+        "tables.sql",
+        "create table todo (id integer primary key, title text);",
+    );
+    let change = "create table k (id integer, t text);
+                  insert into k select id, title from todo;
+                  drop table todo;
+                  create table todo (id integer primary key, note text);
+                  insert into todo select id, t from k;
+                  drop table k;
+                  alter table todo rename column note to title;";
+    let odd_case = change.replace("note to title", "NOTE to Title");
+    for change in [change, &odd_case] {
+        let fault = refused_on(start, &[change], &[tables]);
+        assert!(
+            fault
+                .to_lowercase()
+                .contains("column title of table todo has 4 values and would lose 2"),
+            "{change}: {fault}"
+        );
+    }
+}
+
+/// A name that is made anew between two renames, and names that change places.
+#[test]
+fn what_is_held_follows_its_own_table() {
+    let cases: &[(&str, &str)] = &[
+        // The new `todo` goes on under another name, not what was held.
+        (
+            "alter table todo rename to task;
+             create table todo (id integer primary key, title text);
+             alter table todo rename to other;
+             drop table task;",
+            "table task has 2 rows and would lose them",
+        ),
+        (
+            "alter table todo rename column title to words;
+             alter table todo add column title text;
+             alter table todo rename column title to other;
+             alter table todo drop column words;",
+            "column words of table todo has 2 values and would lose them",
+        ),
+        // Both gone, one after the other, and a third table under their name.
+        (
+            "drop table todo;
+             alter table archive rename to todo;
+             drop table todo;
+             create table third (id integer primary key, title text, done);
+             alter table third rename to todo;",
+            "table todo has 5 rows and would lose them",
+        ),
+        // The names change places after the rows of one are gone.
+        (
+            "drop table todo;
+             alter table archive rename to todo;
+             alter table todo rename to archive;",
+            "table archive has 5 rows and would lose 2 of them",
+        ),
+    ];
+    for (change, words) in cases {
+        let fault = refused_on(TWO_TABLES, &[change], &[]);
+        assert!(fault.contains(words), "{change}: {fault}");
+    }
+
+    // Two tables that change places keep their own.
+    let (_dir, folder) = folder();
+    db(&folder, TWO_TABLES);
+    let swap = "alter table todo rename to tmp;
+                alter table archive rename to todo;
+                alter table tmp rename to archive;";
+    let got = prepared(&folder, &[swap], &[]);
+    assert!(got.ok, "{got:?}");
+}
