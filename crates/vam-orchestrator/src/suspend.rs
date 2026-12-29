@@ -3384,7 +3384,7 @@ pub(crate) mod tests {
     #[test]
     fn a_route_that_removes_drops_the_persons_snapshots() {
         use crate::suggested_memories::{
-            finish_removals, route_removal_starts, RouteCall, RouteRemoval,
+            finish_removals, minute_ends, route_removal_starts, RouteCall, RouteRemoval,
         };
         const ID: &str = "f_01ARZ3NDEKTSV4RRFFQ69G5FAV";
         const NEW: &str = "f_01ARZ3NDEKTSV4RRFFQ69G5FAW";
@@ -3477,6 +3477,7 @@ pub(crate) mod tests {
             assert!(dirs.iter().all(|d| d.exists()));
             assert_eq!(finish_removals(&store).unwrap(), 1);
             assert!(!dirs[0].exists() && dirs[1].exists());
+            minute_ends(&store);
             assert_eq!(finish_removals(&store).unwrap(), 0);
         }
 
