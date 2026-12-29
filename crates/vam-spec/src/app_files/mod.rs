@@ -215,13 +215,18 @@ fn no_params(file: &str, sql: &Sql, place: Option<&Place>, faults: &mut Vec<Faul
     }
 }
 
+/// The fault of a `tables.sql` that makes no table (FA-R2). The reader goes by the words of the
+/// statements; `vam-app` gives the same fault when SQLite made none.
+pub fn no_table() -> Fault {
+    Bad::new("make at least one table", "Write a `create table`.").at(TABLES, None, None)
+}
+
 fn tables(source: &str, faults: &mut Vec<Fault>) -> (Vec<Sql>, TableNotes) {
     let before = faults.len();
     let tables = statements(TABLES, source, Of::Tables, faults);
     // A fault of its own says more than this one.
     if faults.len() == before && !tables.iter().any(statement::makes_table) {
-        let bad = Bad::new("make at least one table", "Write a `create table`.");
-        faults.push(bad.at(TABLES, None, None));
+        faults.push(no_table());
     }
     let (notes, wrong) = notes::read(source);
     for (line, bad) in wrong {
