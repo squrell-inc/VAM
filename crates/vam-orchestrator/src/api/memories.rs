@@ -7,15 +7,31 @@
 //!
 //! A write runs in a task of its own, so a client that goes away cuts off neither the send nor
 //! what follows it in [`crate::suggested_memories`] (ME-R520).
+//!
+//! A wrong request is refused the same way on every node: scope, then `Idempotency-Key`, then the
+//! request (400), then the id's shape (404), then the service (503). Scope `runs:write`; an App key
+//! is refused by the allowlist (no row, so 403 by default).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::Bytes;
+use axum::extract::rejection::{BytesRejection, PathRejection};
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch};
+use axum::Router;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::time::{timeout_at, Instant};
 use vam_spec::v1::{CallerContext, InvokeContext, InvokeRequest, InvokeResponse, SideEffectClass};
 
+use crate::api::auth::{require_idempotency_key, AuthContext};
+use crate::api::error::ApiError;
+use crate::api::paging::{self, PageQuery};
+use crate::api::{ensure_ready, json_http_response, AppState};
 use crate::hsp::{HspClient, HspEndpoint, InvokeFate};
 use crate::hsp_registry::{HspRegistry, PreflightError};
 use crate::memory_erase::ERASE_TOOL;
@@ -25,6 +41,12 @@ use crate::web_admission::AdmissionEnv;
 use crate::workflow::SqliteWorkflowStore;
 use crate::OrchestratorError;
 
+const SCOPE: &str = "runs:write";
+/// The kind of this list's page tokens.
+const TOKEN_KIND: &str = "memories";
+/// A message can have 4,000 characters, so a page is smaller than elsewhere (ME-R505).
+const MAX_PAGE: usize = 100;
+const MAX_QUERY_CHARS: usize = 500;
 /// The service's host-only exports of these routes (ME-R519); a delete uses `erase`.
 const LIST_TOOL: &str = "list";
 const CHANGE_TOOL: &str = "change";
@@ -48,6 +70,8 @@ enum Refusal {
     NotFound,
     /// A cap of memory, in the service's words.
     Full(String),
+    /// This node has no usable service (ME-R501).
+    NoService,
     /// The node's admission does not let the request leave.
     NotAdmitted,
     /// No answer that can be used, and nothing changed.
@@ -56,6 +80,86 @@ enum Refusal {
     MayHaveChanged,
     /// vamd's own storage.
     Storage,
+}
+
+impl Refusal {
+    /// The word of the design (`code`), the status, and whether to try again.
+    fn word(&self) -> (&'static str, StatusCode, bool) {
+        const UNAVAILABLE: &str = "memory_unavailable";
+        const UNREACHED: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
+        match self {
+            Self::BadRequest(_) => ("memory_bad_request", StatusCode::BAD_REQUEST, false),
+            Self::Refused(_) => ("memory_refused", StatusCode::BAD_REQUEST, false),
+            Self::NotFound => ("memory_not_found", StatusCode::NOT_FOUND, false),
+            Self::Full(_) => ("memory_full", StatusCode::CONFLICT, false),
+            Self::NoService | Self::NotAdmitted => (UNAVAILABLE, UNREACHED, false),
+            Self::Unavailable | Self::MayHaveChanged | Self::Storage => {
+                (UNAVAILABLE, UNREACHED, true)
+            }
+        }
+    }
+
+    fn message(&self) -> String {
+        let rule = match self {
+            // The service's words start with the code already.
+            Self::Refused(message) | Self::Full(message) => return message.clone(),
+            Self::BadRequest(rule) => rule,
+            Self::NotFound => "no such memory",
+            Self::NoService => "this node has no memory service",
+            Self::NotAdmitted => "this node does not let the request reach the memory service",
+            Self::Unavailable | Self::Storage => "the memory service did not answer",
+            Self::MayHaveChanged => {
+                "the change may have been made; the same request again finishes it"
+            }
+        };
+        format!("{}: {rule}", self.word().0)
+    }
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        // vamd's own storage keeps the body it has everywhere.
+        if self == Self::Storage {
+            return ApiError::from(OrchestratorError::StorageUnavailable).into_response();
+        }
+        let (code, status, retryable) = self.word();
+        let body = json!({ "code": code, "message": self.message(), "retryable": retryable });
+        json_http_response(status, body.to_string())
+    }
+}
+
+/// How a handler ends without a result: with one of today's bodies (401, 403, 429, a missing
+/// `Idempotency-Key`, a node that drains, storage), or with one of ME-R502.
+enum Stop {
+    Usual(ApiError),
+    Memory(Refusal),
+}
+
+impl From<ApiError> for Stop {
+    fn from(err: ApiError) -> Self {
+        Self::Usual(err)
+    }
+}
+
+impl From<OrchestratorError> for Stop {
+    fn from(err: OrchestratorError) -> Self {
+        Self::Usual(err.into())
+    }
+}
+
+impl From<Refusal> for Stop {
+    fn from(refusal: Refusal) -> Self {
+        Self::Memory(refusal)
+    }
+}
+
+impl IntoResponse for Stop {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Usual(err) => err.into_response(),
+            Self::Memory(refusal) => refusal.into_response(),
+        }
+    }
 }
 
 /// The node's memory service when it is usable (ME-R501): its approval is enabled, names `list`
@@ -500,6 +604,331 @@ async fn write_apart(
         );
     // A task that panicked left the outcome unknown.
     task.await.unwrap_or(Err(Refusal::MayHaveChanged))
+}
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/v1/me/memories", get(list_memories).delete(delete_list))
+        .route(
+            "/v1/me/memories/{id}",
+            patch(change_memory).delete(delete_memory),
+        )
+}
+
+/// The query, read by hand: axum's extractor refuses in a shape of its own and can repeat a value.
+/// A name that is not in `names`, or one that comes twice, is refused.
+fn query(
+    raw: Option<&str>,
+    names: &[&'static str],
+) -> Result<HashMap<&'static str, String>, Refusal> {
+    let mut out = HashMap::new();
+    for (name, value) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+        let name = names
+            .iter()
+            .find(|n| **n == name)
+            .ok_or(Refusal::BadRequest(
+                "the query has a name that this route doesn't take",
+            ))?;
+        if out.insert(*name, value.into_owned()).is_some() {
+            return Err(Refusal::BadRequest("a name of the query comes twice"));
+        }
+    }
+    Ok(out)
+}
+
+fn agent_urn(value: &str) -> Result<String, Refusal> {
+    value
+        .starts_with("urn:vam:agent:")
+        .then(|| value.to_string())
+        .ok_or(Refusal::BadRequest(
+            "`agentUrn` starts with `urn:vam:agent:`",
+        ))
+}
+
+/// The filters of `GET` (ME-R503, ME-R505, ME-R506).
+fn list_ask(raw: Option<&str>) -> Result<ListAsk, Refusal> {
+    const NAMES: [&str; 6] = ["scope", "kind", "agentUrn", "q", "pageSize", "pageToken"];
+    let mut query = query(raw, &NAMES)?;
+    let scope = match query.get("scope").map(String::as_str) {
+        None => None,
+        Some("agent") => Some("agent"),
+        Some("about_you") => Some("about_you"),
+        Some(_) => return Err(Refusal::BadRequest("`scope` is `agent` or `about_you`")),
+    };
+    let kind = match query.get("kind").map(String::as_str) {
+        None => None,
+        Some("fact") => Some("fact"),
+        Some("message") => Some("message"),
+        Some(_) => return Err(Refusal::BadRequest("`kind` is `fact` or `message`")),
+    };
+    let agent = query
+        .get("agentUrn")
+        .map(|urn| agent_urn(urn))
+        .transpose()?;
+    if agent.is_some() && scope == Some("about_you") {
+        return Err(Refusal::BadRequest("About you is not one agent's list"));
+    }
+    let q = query.get("q").map(|q| q.trim().to_string());
+    let q = q.filter(|q| !q.is_empty());
+    if q.as_ref()
+        .is_some_and(|q| q.chars().count() > MAX_QUERY_CHARS)
+    {
+        return Err(Refusal::BadRequest("`q` has at most 500 characters"));
+    }
+    let page = PageQuery {
+        page_size: query.remove("pageSize"),
+        page_token: query.remove("pageToken"),
+    };
+    let page_size = page
+        .size()
+        .map_err(|_| Refusal::BadRequest("`pageSize` is a whole number"))?
+        .min(MAX_PAGE);
+    Ok(ListAsk {
+        agent,
+        scope,
+        kind,
+        q,
+        page_size,
+        before: before(&page)?,
+    })
+}
+
+/// The time and id that a page token holds. It gives no right: the person comes from the request.
+fn before(page: &PageQuery) -> Result<Option<(String, String)>, Refusal> {
+    let invalid = Refusal::BadRequest("`pageToken` is not a token this list returned");
+    let Some(parts) = page.cursor(TOKEN_KIND).map_err(|_| invalid.clone())? else {
+        return Ok(None);
+    };
+    match <[String; 2]>::try_from(parts) {
+        Ok([at, id]) if is_time(&at) && crate::hook_context::is_fact_id(&id) => Ok(Some((at, id))),
+        _ => Err(invalid),
+    }
+}
+
+/// The one list a `DELETE` names: an agent's, or `None` for About you (ME-R515).
+fn list_named(raw: Option<&str>) -> Result<Option<String>, Refusal> {
+    let query = query(raw, &["agentUrn", "scope"])?;
+    let scope = query.get("scope").map(String::as_str);
+    match (query.get("agentUrn"), scope) {
+        (Some(urn), None) => Ok(Some(agent_urn(urn)?)),
+        (None, Some("about_you")) => Ok(None),
+        _ => Err(Refusal::BadRequest(
+            "give exactly one of `agentUrn` and `scope=about_you`",
+        )),
+    }
+}
+
+/// What a `PATCH` body names.
+struct Change {
+    text: Option<String>,
+    pinned: Option<bool>,
+    scope: Option<&'static str>,
+}
+
+/// The change a body asks for (ME-R508).
+fn change_of(body: &[u8]) -> Result<Change, Refusal> {
+    let body: Value = serde_json::from_slice(body)
+        .map_err(|_| Refusal::BadRequest("the body must be a JSON object"))?;
+    let fields = body
+        .as_object()
+        .ok_or(Refusal::BadRequest("the body must be a JSON object"))?;
+    let (mut text, mut pinned, mut scope) = (None, None, None);
+    for (name, value) in fields {
+        match name.as_str() {
+            "text" => {
+                let words = value.as_str().filter(|words| !words.trim().is_empty());
+                text = Some(
+                    words
+                        .map(str::to_string)
+                        .ok_or(Refusal::BadRequest("`text` is a string that is not empty"))?,
+                );
+            }
+            "pinned" => {
+                pinned = Some(
+                    value
+                        .as_bool()
+                        .ok_or(Refusal::BadRequest("`pinned` is true or false"))?,
+                );
+            }
+            "scope" => {
+                scope = Some(match value.as_str() {
+                    Some("agent") => "agent",
+                    Some("about_you") => "about_you",
+                    _ => return Err(Refusal::BadRequest("`scope` is `agent` or `about_you`")),
+                });
+            }
+            _ => {
+                return Err(Refusal::BadRequest(
+                    "the body takes `text`, `pinned` and `scope` only",
+                ))
+            }
+        }
+    }
+    if fields.is_empty() {
+        return Err(Refusal::BadRequest(
+            "give at least one of `text`, `pinned` and `scope`",
+        ));
+    }
+    Ok(Change {
+        text,
+        pinned,
+        scope,
+    })
+}
+
+/// An id of another shape names nothing, and no call is made for it.
+fn fact_id(path: Result<Path<String>, PathRejection>) -> Result<String, Refusal> {
+    match path {
+        Ok(Path(id)) if crate::hook_context::is_fact_id(&id) => Ok(id),
+        _ => Err(Refusal::NotFound),
+    }
+}
+
+/// What every write needs before its request is read.
+fn may_write(
+    state: &AppState,
+    auth: &AuthContext,
+    headers: &HeaderMap,
+    action: &str,
+) -> Result<String, Stop> {
+    ensure_ready(state, true)?;
+    state.pdp.authorize(auth, action, SCOPE)?;
+    Ok(require_idempotency_key(headers)?)
+}
+
+fn memory_json(memory: &Memory) -> Value {
+    let mut out = json!({
+        "id": memory.id,
+        "kind": if memory.message { "message" } else { "fact" },
+        "text": memory.text,
+        "scope": if memory.about_you { "about_you" } else { "agent" },
+        "agentUrn": memory.agent_urn,
+        "agentName": crate::notifications::agent_label_of(&memory.agent_urn),
+        "pinned": memory.pinned,
+        "savedAt": memory.saved_at,
+    });
+    if let Some(category) = &memory.category {
+        out["category"] = json!(category);
+    }
+    if let Some(used) = &memory.last_used_at {
+        out["lastUsedAt"] = json!(used);
+    }
+    out
+}
+
+fn ok(body: Value) -> Response {
+    json_http_response(StatusCode::OK, body.to_string())
+}
+
+async fn list_memories(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    RawQuery(raw): RawQuery,
+) -> Result<Response, Stop> {
+    ensure_ready(&state, false)?;
+    state.pdp.authorize(&auth, "ListMyMemories", SCOPE)?;
+    let ask = list_ask(raw.as_deref())?;
+    let Some(endpoint) = usable_service(&state.store)? else {
+        return Ok(ok(
+            json!({ "available": false, "memories": [], "nextPageToken": "" }),
+        ));
+    };
+    let page = read_page(
+        &state.store,
+        endpoint,
+        auth.owner_user_id(),
+        &ask,
+        LIST_LIMIT,
+    )
+    .await?;
+    let memories: Vec<Value> = page.memories.iter().map(memory_json).collect();
+    let next = page
+        .next
+        .map(|(at, id)| paging::token(TOKEN_KIND, &[at, id]))
+        .unwrap_or_default();
+    Ok(ok(
+        json!({ "available": true, "memories": memories, "nextPageToken": next }),
+    ))
+}
+
+/// The service call of a write whose request was found right.
+async fn run_write(
+    state: &AppState,
+    auth: &AuthContext,
+    write: Write,
+    digest: String,
+) -> Result<Response, Stop> {
+    let Some(endpoint) = usable_service(&state.store)? else {
+        return Err(Refusal::NoService.into());
+    };
+    let person = auth.owner_user_id().to_string();
+    let done = write_apart(
+        state.store.clone(),
+        endpoint,
+        person,
+        write,
+        digest,
+        WRITE_LIMIT,
+    )
+    .await?;
+    Ok(match done {
+        Done::Changed(memory) => ok(memory_json(&memory)),
+        Done::Deleted(deleted) => ok(json!({ "deleted": deleted })),
+    })
+}
+
+async fn change_memory(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    headers: HeaderMap,
+    path: Result<Path<String>, PathRejection>,
+    RawQuery(raw): RawQuery,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, Stop> {
+    let key = may_write(&state, &auth, &headers, "ChangeMyMemory")?;
+    query(raw.as_deref(), &[])?;
+    let body = body.map_err(|_| Refusal::BadRequest("the body can't be read"))?;
+    // The body is read before the id is looked at: a wrong request is a 400 before a 404.
+    let change = change_of(&body)?;
+    let id = fact_id(path)?;
+    let digest = request_digest(&key, "PATCH /v1/me/memories/{id}", &id, &body);
+    let write = Write::Change {
+        id,
+        text: change.text,
+        pinned: change.pinned,
+        scope: change.scope,
+    };
+    run_write(&state, &auth, write, digest).await
+}
+
+async fn delete_memory(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    headers: HeaderMap,
+    path: Result<Path<String>, PathRejection>,
+    RawQuery(raw): RawQuery,
+) -> Result<Response, Stop> {
+    let key = may_write(&state, &auth, &headers, "DeleteMyMemory")?;
+    query(raw.as_deref(), &[])?;
+    let id = fact_id(path)?;
+    let digest = request_digest(&key, "DELETE /v1/me/memories/{id}", &id, b"");
+    run_write(&state, &auth, Write::Delete { id }, digest).await
+}
+
+async fn delete_list(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+) -> Result<Response, Stop> {
+    let key = may_write(&state, &auth, &headers, "DeleteMyMemories")?;
+    let agent = list_named(raw.as_deref())?;
+    let filter = match &agent {
+        Some(urn) => format!("agentUrn={urn}"),
+        None => "scope=about_you".to_string(),
+    };
+    let digest = request_digest(&key, "DELETE /v1/me/memories", &filter, b"");
+    run_write(&state, &auth, Write::DeleteList { agent }, digest).await
 }
 
 #[cfg(all(test, unix))]

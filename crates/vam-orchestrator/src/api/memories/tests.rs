@@ -1,6 +1,11 @@
+use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 
+use axum::body::Body;
+use axum::http::{Method, Request};
+use http_body_util::BodyExt;
 use prost_types::value::Kind;
+use tower::ServiceExt;
 use vam_spec::v1::{CapabilityManifest, ErrorStatus, IdentityRequirement, ToolExport, ToolResult};
 
 use super::*;
@@ -566,5 +571,520 @@ async fn a_client_that_goes_away_cuts_off_nothing() {
     while records(&store) > 0 {
         assert!(started.elapsed() < SOON, "the removal was cut off");
         tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+// ---- the routes ----
+
+const MINE: &str = "vam_sk_mine";
+const OTHERS: &str = "vam_sk_others";
+const NARROW: &str = "vam_sk_narrow";
+const OTHER: &str = "u2";
+
+/// The routes over `store`, with two people who may write runs and a key of the first one that
+/// may not.
+pub(super) fn app(store: &Arc<SqliteWorkflowStore>) -> Router {
+    store.create_user(OTHER, OTHER).unwrap();
+    for (secret, user, scopes) in [
+        (MINE, PERSON, &["runs:write"][..]),
+        (OTHERS, OTHER, &["runs:write", "users:admin"]),
+        (NARROW, PERSON, &["sessions:write"]),
+    ] {
+        let scopes: Vec<String> = scopes.iter().map(|s| (*s).to_string()).collect();
+        let principal = format!("User::\"{user}\"");
+        store
+            .create_api_key_owned(secret, secret, secret, &principal, &scopes, user)
+            .unwrap();
+    }
+    let (manager, _rx) = crate::manager::SessionManager::new(
+        store.clone(),
+        Arc::new(vam_core::CidAllocator::default()),
+        Arc::new(|_vm_id, _cid| -> Box<dyn vam_core::Vmm> { unreachable!("no VM here") }),
+    );
+    let state = AppState {
+        store: store.clone(),
+        vault: crate::secrets::SecretsVault::for_tests(store.clone()),
+        manager,
+        pdp: Arc::new(crate::api::ControlPlanePdp::new().unwrap()),
+        listen_addr: "127.0.0.1:0".into(),
+        draining: Arc::new(AtomicBool::new(false)),
+        ready: Arc::new(AtomicBool::new(true)),
+        e2e_mock_scripts: false,
+    };
+    let auth = store.clone();
+    routes()
+        .layer(axum::middleware::from_fn(move |request, next| {
+            crate::api::auth::bearer_auth_middleware(auth.clone(), request, next)
+        }))
+        .with_state(state)
+}
+
+pub(super) struct Answer {
+    pub status: u16,
+    pub body: Value,
+}
+
+pub(super) async fn send(
+    app: &Router,
+    secret: &str,
+    method: &str,
+    uri: &str,
+    key: Option<&str>,
+    body: &str,
+) -> Answer {
+    let mut request = Request::builder()
+        .method(Method::from_bytes(method.as_bytes()).unwrap())
+        .uri(uri)
+        .header("authorization", format!("Bearer {secret}"));
+    if let Some(key) = key {
+        request = request.header("idempotency-key", key);
+    }
+    let request = request.body(Body::from(body.to_string())).unwrap();
+    let answer = app.clone().oneshot(request).await.unwrap();
+    let status = answer.status().as_u16();
+    let bytes = answer.into_body().collect().await.unwrap().to_bytes();
+    Answer {
+        status,
+        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    }
+}
+
+const LIST: &str = "/v1/me/memories";
+
+fn one(id: &str) -> String {
+    format!("/v1/me/memories/{id}")
+}
+
+/// The four routes, each asked rightly.
+fn four() -> [(&'static str, String, &'static str); 4] {
+    [
+        ("GET", LIST.to_string(), ""),
+        ("PATCH", one(ID_A), r#"{"pinned":true}"#),
+        ("DELETE", one(ID_A), ""),
+        ("DELETE", format!("{LIST}?scope=about_you"), ""),
+    ]
+}
+
+fn assert_refused(answer: &Answer, status: u16, code: &str, retryable: bool, asked: &str) {
+    assert_eq!(answer.status, status, "{asked}: {}", answer.body);
+    assert_eq!(answer.body["code"], code, "{asked}");
+    assert_eq!(answer.body["retryable"], retryable, "{asked}");
+    let message = answer.body["message"].as_str().unwrap();
+    assert!(
+        message.starts_with(&format!("{code}: ")),
+        "{asked}: {message}"
+    );
+}
+
+/// A store with a service that answers `well`, its routes, and what it was sent.
+fn node() -> (Arc<SqliteWorkflowStore>, Router, Seen, tempfile::TempDir) {
+    let store = new_store();
+    let (seen, dir) = serve(&store, well);
+    let app = app(&store);
+    (store, app, seen, dir)
+}
+
+fn args(request: &InvokeRequest) -> Value {
+    crate::playbook_activation::struct_to_json(request.args.as_ref().unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_scope_is_needed() {
+    let (_store, app, seen, _dir) = node();
+    for (method, uri, body) in four() {
+        let answer = send(&app, NARROW, method, &uri, Some("k"), body).await;
+        assert_eq!(answer.status, 403, "{method} {uri}: {}", answer.body);
+        assert_eq!(answer.body["code"], "PermissionDenied");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+    for (method, uri, body) in four() {
+        let answer = send(&app, MINE, method, &uri, Some("k"), body).await;
+        assert_eq!(answer.status, 200, "{method} {uri}: {}", answer.body);
+    }
+    assert_eq!(seen.lock().unwrap().len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_key_is_needed() {
+    let (_store, app, seen, _dir) = node();
+    for (method, uri, body) in four().into_iter().skip(1) {
+        for key in [None, Some("  ")] {
+            // Before the request is read: a wrong one gets the same.
+            for (uri, body) in [(uri.clone(), body), (format!("{uri}&x=1"), "{")] {
+                let answer = send(&app, MINE, method, &uri, key, body).await;
+                assert_eq!(answer.status, 400, "{method} {uri}: {}", answer.body);
+                let message = answer.body["message"].as_str().unwrap();
+                assert!(message.contains("Idempotency-Key"), "{message}");
+                assert_eq!(answer.body["code"], "InvalidArgument");
+            }
+        }
+    }
+    // Reading needs none.
+    assert_eq!(send(&app, MINE, "GET", LIST, None, "").await.status, 200);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wrong_filters_are_refused() {
+    let (_store, app, seen, _dir) = node();
+    let long = "a".repeat(501);
+    let reads = [
+        "colour=red".to_string(),
+        "kind=nothing".into(),
+        "kind=".into(),
+        "scope=space".into(),
+        "scope=".into(),
+        "agentUrn=urn:vam:host:me".into(),
+        "agentUrn=".into(),
+        "agentUrn=urn:vam:run:x".into(),
+        format!("scope=about_you&agentUrn={AGENT}"),
+        "scope=agent&scope=agent".into(),
+        "q=a&q=b".into(),
+        "pageSize=-1".into(),
+        "pageSize=many".into(),
+        format!("q={long}"),
+        "userId=u2".into(),
+    ];
+    for query in reads {
+        let answer = send(&app, MINE, "GET", &format!("{LIST}?{query}"), None, "").await;
+        assert_refused(&answer, 400, "memory_bad_request", false, &query);
+        let message = answer.body["message"].as_str().unwrap();
+        for value in ["red", "nothing", "urn:vam:host:me", "u2", "about_you&"] {
+            assert!(!message.contains(value), "{query}: {message}");
+        }
+    }
+    for query in [
+        "".to_string(),
+        "scope=agent".into(),
+        "scope=all".into(),
+        format!("agentUrn={AGENT}&scope=about_you"),
+        format!("agentUrn={AGENT}&kind=message"),
+        format!("agentUrn={AGENT}&q=desk"),
+        "scope=about_you&q=".into(),
+        "scope=about_you&scope=about_you".into(),
+        "agentUrn=urn:vam:host:me".into(),
+        format!("agentUrn={AGENT}&agentUrn={AGENT}"),
+    ] {
+        let uri = format!("{LIST}?{query}");
+        let answer = send(&app, MINE, "DELETE", &uri, Some("k"), "").await;
+        assert_refused(&answer, 400, "memory_bad_request", false, &query);
+    }
+    // The routes of one memory take no query at all.
+    for (method, body) in [("PATCH", r#"{"pinned":true}"#), ("DELETE", "")] {
+        let uri = format!("{}?force=true", one(ID_A));
+        let answer = send(&app, MINE, method, &uri, Some("k"), body).await;
+        assert_refused(&answer, 400, "memory_bad_request", false, method);
+    }
+    assert!(seen.lock().unwrap().is_empty(), "nothing was sent");
+
+    // What is taken, and how it reaches the service.
+    let longest = "a".repeat(500);
+    for query in [
+        "".to_string(),
+        "scope=agent&kind=fact&q=%20&pageToken=".into(),
+        format!("scope=about_you&q=+{longest}+"),
+        format!("agentUrn={AGENT}&scope=agent&kind=message"),
+    ] {
+        let answer = send(&app, MINE, "GET", &format!("{LIST}?{query}"), None, "").await;
+        assert_eq!(answer.status, 200, "{query}: {}", answer.body);
+    }
+    let seen = seen.lock().unwrap();
+    let asked: Vec<Value> = seen.iter().map(args).collect();
+    assert_eq!(
+        asked,
+        [
+            json!({ "page_size": 50.0 }),
+            json!({ "page_size": 50.0, "scope": "agent", "kind": "fact" }),
+            json!({ "page_size": 50.0, "scope": "about_you", "q": longest }),
+            json!({ "page_size": 50.0, "scope": "agent", "kind": "message" }),
+        ]
+    );
+    assert_eq!(seen[3].caller_context.as_ref().unwrap().agent_urn, AGENT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_is_at_most_100() {
+    let (_store, app, seen, _dir) = node();
+    for (query, size) in [
+        ("", 50),
+        ("?pageSize=0", 50),
+        ("?pageSize=1", 1),
+        ("?pageSize=100", 100),
+        ("?pageSize=101", 100),
+        ("?pageSize=1000000", 100),
+    ] {
+        let uri = format!("{LIST}{query}");
+        assert_eq!(send(&app, MINE, "GET", &uri, None, "").await.status, 200);
+        let asked = args(seen.lock().unwrap().last().unwrap());
+        assert_eq!(asked["page_size"], f64::from(size), "{query}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_foreign_token_shows_own_rows_only() {
+    let store = new_store();
+    let (seen, _dir) = serve(&store, |request| {
+        done(json!({
+            "memories": [fact(ID_A, "mine")],
+            "next": { "at": AT, "id": ID_A },
+        }))
+        .map(|mut answer| {
+            // Another person's list is theirs: the service reads the stamp.
+            if request.caller_context.as_ref().unwrap().user_id == OTHER {
+                answer = done(json!({ "memories": [] })).unwrap();
+            }
+            answer
+        })
+    });
+    let app = app(&store);
+    let first = send(&app, MINE, "GET", &format!("{LIST}?pageSize=1"), None, "").await;
+    let token = first.body["nextPageToken"].as_str().unwrap().to_string();
+    // The token holds a time and an id, no words and no person.
+    assert_eq!(token, paging::token(TOKEN_KIND, &[AT.into(), ID_A.into()]));
+    let uri = format!("{LIST}?pageSize=1&pageToken={token}");
+    let theirs = send(&app, OTHERS, "GET", &uri, None, "").await;
+    assert_eq!(theirs.status, 200);
+    assert_eq!(theirs.body["memories"], json!([]));
+    assert_eq!(theirs.body["nextPageToken"], "");
+    {
+        let seen = seen.lock().unwrap();
+        let caller = seen[1].caller_context.as_ref().unwrap();
+        assert_eq!(caller.user_id, OTHER);
+        assert_eq!(args(&seen[1])["before"], json!({ "at": AT, "id": ID_A }));
+    }
+    // A token of another list, or a changed one, is refused and reaches no service.
+    let parts = |parts: &[&str]| {
+        let parts: Vec<String> = parts.iter().map(|p| (*p).to_string()).collect();
+        paging::token(TOKEN_KIND, &parts)
+    };
+    for token in [
+        paging::token("runs", &[AT.into(), ID_A.into()]),
+        "not-a-token".into(),
+        token[..token.len() - 3].to_string(),
+        parts(&[AT]),
+        parts(&[AT, ID_A, "x"]),
+        parts(&["then", ID_A]),
+        parts(&[AT, "f_x"]),
+        parts(&["'; --", ID_A]),
+    ] {
+        let uri = format!("{LIST}?pageToken={token}");
+        let answer = send(&app, MINE, "GET", &uri, None, "").await;
+        assert_refused(&answer, 400, "memory_bad_request", false, &token);
+    }
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_names_something_to_change() {
+    let (_store, app, seen, _dir) = node();
+    for body in [
+        "",
+        "{",
+        "[]",
+        "null",
+        "{}",
+        r#"{"category":"preference"}"#,
+        r#"{"pinned":true,"userId":"u2"}"#,
+        r#"{"text":"  "}"#,
+        r#"{"text":7}"#,
+        r#"{"text":null}"#,
+        r#"{"pinned":"yes"}"#,
+        r#"{"pinned":null}"#,
+        r#"{"scope":"space"}"#,
+        r#"{"scope":1}"#,
+    ] {
+        let answer = send(&app, MINE, "PATCH", &one(ID_A), Some("k"), body).await;
+        assert_refused(&answer, 400, "memory_bad_request", false, body);
+    }
+    assert!(seen.lock().unwrap().is_empty());
+    for (body, sent) in [
+        (r#"{"text":"New words"}"#, json!({ "text": "New words" })),
+        (r#"{"pinned":false}"#, json!({ "pinned": false })),
+        (
+            r#"{"scope":"about_you","pinned":true}"#,
+            json!({ "scope": "about_you", "pinned": true }),
+        ),
+    ] {
+        let answer = send(&app, MINE, "PATCH", &one(ID_A), Some("k"), body).await;
+        assert_eq!(answer.status, 200, "{body}: {}", answer.body);
+        assert_eq!(answer.body["id"], ID_B);
+        let mut asked = args(seen.lock().unwrap().last().unwrap());
+        assert_eq!(
+            asked.as_object_mut().unwrap().remove("id"),
+            Some(json!(ID_A))
+        );
+        assert_eq!(asked, sent, "{body}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_missing_id_answers_the_same() {
+    let store = new_store();
+    let (seen, _dir) = serve(&store, |_| said("memory_not_found: no such fact"));
+    let app = app(&store);
+    let mut bodies = Vec::new();
+    // Unknown, gone, another person's, and ids of another shape.
+    for id in [
+        ID_A,
+        ID_B,
+        "f_short",
+        "x",
+        "f_01hzzzzzzzzzzzzzzzzzzzzzza",
+        "%27%20OR%201%3D1",
+        "f_01HZZZZZZZZZZZZZZZZZZZZZZA%2Fx",
+        "%FF",
+    ] {
+        for (method, body) in [("PATCH", r#"{"pinned":true}"#), ("DELETE", "")] {
+            let answer = send(&app, MINE, method, &one(id), Some("k"), body).await;
+            assert_refused(&answer, 404, "memory_not_found", false, id);
+            bodies.push(answer.body.to_string());
+        }
+    }
+    bodies.dedup();
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    // Only an id that has the shape of one reaches the service.
+    assert_eq!(seen.lock().unwrap().len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_space_fact_is_not_found() {
+    // The stamp has no Space, so the service finds no Space fact by its id.
+    let store = new_store();
+    let (seen, _dir) = serve(&store, |request| {
+        if request.tool_name == "list" {
+            let mut row = fact(ID_A, "The Space's own");
+            row["scope"] = json!("space");
+            done(json!({ "memories": [row] }))
+        } else {
+            said("memory_not_found: no such fact")
+        }
+    });
+    let app = app(&store);
+    for (method, body) in [("PATCH", r#"{"scope":"agent"}"#), ("DELETE", "")] {
+        let answer = send(&app, MINE, method, &one(ID_A), Some("k"), body).await;
+        assert_refused(&answer, 404, "memory_not_found", false, method);
+    }
+    for request in seen.lock().unwrap().iter() {
+        assert_eq!(request.caller_context.as_ref().unwrap().space_id, "");
+    }
+    // And no row of a Space is ever handed on.
+    let answer = send(&app, MINE, "GET", LIST, None, "").await;
+    assert_refused(&answer, 503, "memory_unavailable", true, "GET");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_refusal_has_its_code() {
+    let reply: Arc<Mutex<Option<Reply>>> = Arc::default();
+    let next = reply.clone();
+    let store = new_store();
+    let (seen, _dir) = serve(&store, move |_| next.lock().unwrap().clone().unwrap());
+    let app = app(&store);
+    let patch = r#"{"text":"New words"}"#;
+    for (said_by_service, status, code, retryable) in [
+        (
+            "memory_bad_request: a message cannot be changed",
+            400,
+            "memory_bad_request",
+            false,
+        ),
+        (
+            "memory_refused: no secrets (locked rule)",
+            400,
+            "memory_refused",
+            false,
+        ),
+        (
+            "memory_not_found: no such fact",
+            404,
+            "memory_not_found",
+            false,
+        ),
+        (
+            "memory_full: max_facts.pinned is 10 and all are used",
+            409,
+            "memory_full",
+            false,
+        ),
+        (
+            "memory_unavailable: the memory store failed",
+            503,
+            "memory_unavailable",
+            true,
+        ),
+        (
+            "memory_bad_request: `id` is missing",
+            503,
+            "memory_unavailable",
+            true,
+        ),
+        (
+            "memory_scope_refused: no person",
+            503,
+            "memory_unavailable",
+            true,
+        ),
+    ] {
+        *reply.lock().unwrap() = Some(said(said_by_service));
+        let answer = send(&app, MINE, "PATCH", &one(ID_A), Some("k"), patch).await;
+        assert_refused(&answer, status, code, retryable, said_by_service);
+        let message = answer.body["message"].as_str().unwrap();
+        assert!(!message.contains("New words"), "{message}");
+        if code == "memory_refused" || code == "memory_full" {
+            assert_eq!(
+                message, said_by_service,
+                "the rule, as the service names it"
+            );
+        }
+    }
+    // No answer to a write says that it may have been made.
+    *reply.lock().unwrap() = Some(Err(tonic::Status::internal("broken")));
+    let answer = send(&app, MINE, "DELETE", &one(ID_A), Some("k"), "").await;
+    assert_refused(&answer, 503, "memory_unavailable", true, "lost");
+    assert!(answer.body["message"]
+        .as_str()
+        .unwrap()
+        .contains("may have been made"));
+
+    // The order: a wrong request, then the id's shape, then the service.
+    store.disable_hsp_broker_approval(MEMORY_BROKER).unwrap();
+    let calls = seen.lock().unwrap().len();
+    for (method, uri, body, status, code) in [
+        ("PATCH", one("x"), "{}", 400, "memory_bad_request"),
+        ("PATCH", one("x"), patch, 404, "memory_not_found"),
+        ("PATCH", one(ID_A), patch, 503, "memory_unavailable"),
+        ("DELETE", one("x"), "", 404, "memory_not_found"),
+        ("DELETE", one(ID_A), "", 503, "memory_unavailable"),
+        ("DELETE", LIST.to_string(), "", 400, "memory_bad_request"),
+        (
+            "DELETE",
+            format!("{LIST}?agentUrn={AGENT}"),
+            "",
+            503,
+            "memory_unavailable",
+        ),
+        (
+            "GET",
+            format!("{LIST}?kind=x"),
+            "",
+            400,
+            "memory_bad_request",
+        ),
+    ] {
+        let answer = send(&app, MINE, method, &uri, Some("k"), body).await;
+        assert_refused(&answer, status, code, false, &uri);
+    }
+    let answer = send(&app, MINE, "GET", LIST, None, "").await;
+    assert_eq!(answer.status, 200);
+    assert_eq!(
+        answer.body,
+        json!({ "available": false, "memories": [], "nextPageToken": "" })
+    );
+    assert_eq!(seen.lock().unwrap().len(), calls);
+    // Storage that can't say whether there is a service keeps today's body.
+    sql(&store, "DROP TABLE hsp_broker_approvals");
+    for (method, uri, body) in four() {
+        let answer = send(&app, MINE, method, &uri, Some("k"), body).await;
+        assert_eq!(answer.status, 503, "{uri}");
+        assert_eq!(answer.body["code"], "Unavailable", "{}", answer.body);
     }
 }

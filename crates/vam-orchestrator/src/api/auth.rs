@@ -559,6 +559,19 @@ mod tests {
     }
 
     #[test]
+    fn an_app_key_cannot_reach_memories() {
+        let one = "/v1/me/memories/f_01HZZZZZZZZZZZZZZZZZZZZZZA";
+        for (method, path) in [
+            (Method::GET, "/v1/me/memories"),
+            (Method::PATCH, one),
+            (Method::DELETE, one),
+            (Method::DELETE, "/v1/me/memories"),
+        ] {
+            assert!(!app_key_allows(&method, path, APP), "{method} {path}");
+        }
+    }
+
+    #[test]
     fn app_key_allows_only_get_of_its_own_app() {
         assert!(app_key_allows(&Method::GET, &good_path(), APP));
         for method in [
