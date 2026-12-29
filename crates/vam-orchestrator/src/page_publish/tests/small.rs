@@ -196,7 +196,11 @@ async fn a_good_app_is_checked_on_the_runs_machine_and_pinned_with_a_page_json()
     let out: Value = serde_json::from_str(&publish(&f, "call-1").await.unwrap()).unwrap();
     assert_eq!(out["kind"], "app");
     assert_eq!(out["version"], 1);
-    assert!(out.get("warnings").is_none(), "{out}");
+    // Nothing is wrong with the files. This stand-in asks for no save after the prepare, as a
+    // real machine does, and that is said.
+    let unsaved = "The app is published, but VAM could not make its tables and screen: \
+                   its data was not saved";
+    assert_eq!(out["warnings"], json!([unsaved]), "{out}");
     assert_eq!(
         pinned(&f),
         [
