@@ -289,8 +289,16 @@ fn a_press_waits_for_no_writer_longer_than_it_may() {
     db(&folder, TABLES);
     let writer = rusqlite::Connection::open(folder.join("app.db")).unwrap();
     writer.execute_batch("begin immediate").unwrap();
+    let started = std::time::Instant::now();
     let got = press(&folder, &[], "add", json!({"title": "milk"}));
+    let waited = started.elapsed();
     assert_eq!(error(&got), ("busy", "database is locked"));
+    // It waits for its second (FA-R16), and gives up long before its own time of 10 s is over.
+    assert!(
+        waited >= std::time::Duration::from_millis(900)
+            && waited < std::time::Duration::from_secs(3),
+        "{waited:?}"
+    );
     writer.execute_batch("rollback").unwrap();
     assert!(titles(&folder).is_empty());
 }
