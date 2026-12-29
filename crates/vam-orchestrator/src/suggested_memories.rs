@@ -18,7 +18,9 @@
 //! A removal is also written to `memory_note_removals` (ids and digests, no words) before the call
 //! leaves, so that a vamd that died before the answer finishes it at its next start.
 //!
-//! A memory route removes through [`route_removal_starts`] (ME-R520).
+//! A memory route removes through [`route_removal_starts`] (ME-R520), which drops the saved
+//! machines of the person's runs together with the notes. In a run they are dropped beside the
+//! [`Removal`] (`memory_tool`). The next start drops them for every unfinished record.
 //!
 //! Nothing here logs the message, a fact's words or the key, and `ledger_note.rs` never imports
 //! this module: the plan note holds no memory text.
@@ -861,7 +863,8 @@ enum Going {
 }
 
 /// A route's call, between its send and what came back. It is the one thing a route does to keep
-/// the person's memory notes right:
+/// what vamd holds of the person's memories right, in their notes and in the saved machines of
+/// their runs:
 ///
 /// 1. Connect to the service. A request that cannot leave needs nothing from here.
 /// 2. [`route_removal_starts`] with the person of the stamp, then send.
@@ -985,11 +988,13 @@ impl RouteRemoval<'_> {
     }
 
     fn facts_gone(&self, ids: &[String]) {
-        apply(self.store, &self.person, ids, &[], self.record);
+        let record = drop_machines(self.store, &self.person, self.record);
+        apply(self.store, &self.person, ids, &[], record);
     }
 
     fn list_gone(&self, lost: bool) {
-        empty(self.store, &self.person, lost, self.record);
+        let record = drop_machines(self.store, &self.person, self.record);
+        empty(self.store, &self.person, lost, record);
     }
 }
 
@@ -997,6 +1002,23 @@ impl Drop for RouteRemoval<'_> {
     fn drop(&mut self) {
         if !self.settled {
             self.unknown();
+        }
+    }
+}
+
+/// A saved machine holds what its guest had in memory, so every one of `person`'s goes (ME-R113).
+/// Gives back `record` when they went: else it stays, and the next start tries again.
+fn drop_machines(store: &SqliteWorkflowStore, person: &str, record: Option<i64>) -> Option<i64> {
+    match crate::suspend::drop_for_person(store, person) {
+        Ok(dropped) => {
+            if dropped > 0 {
+                tracing::info!(dropped, "[suspend] a memory was removed: snapshots dropped");
+            }
+            record
+        }
+        Err(_) => {
+            tracing::warn!("[suspend] could not drop the snapshots after a memory was removed");
+            None
         }
     }
 }
@@ -1104,7 +1126,8 @@ fn rewrite_rows(
 }
 
 /// At vamd start, before any run resumes: finishes the removals whose answer the last stop cut
-/// off. A list delete counts as lost then. Returns how many were finished.
+/// off, in the notes and the saved machines. A list delete counts as lost then. Returns how many
+/// were finished.
 pub fn finish_removals(store: &SqliteWorkflowStore) -> Result<usize, OrchestratorError> {
     let left: Vec<(i64, String, String, String, bool)> = {
         let connection = store
@@ -1127,18 +1150,23 @@ pub fn finish_removals(store: &SqliteWorkflowStore) -> Result<usize, Orchestrato
     };
     let mut finished = 0;
     for (seq, person, ids, texts, whole_list) in left {
-        if whole_list {
-            if empty(store, &person, true, Some(seq)) {
-                finished += 1;
-            }
-            continue;
-        }
         let list = |json: &str| serde_json::from_str::<Vec<String>>(json);
-        let (Ok(ids), Ok(texts)) = (list(&ids), list(&texts)) else {
-            tracing::warn!(seq, "the record of a removal could not be read");
-            continue;
+        // `None` is a whole list.
+        let named = if whole_list {
+            None
+        } else {
+            let (Ok(ids), Ok(texts)) = (list(&ids), list(&texts)) else {
+                tracing::warn!(seq, "the record of a removal could not be read");
+                continue;
+            };
+            Some((ids, texts))
         };
-        if apply(store, &person, &ids, &texts, Some(seq)) {
+        let record = drop_machines(store, &person, Some(seq));
+        let rewritten = match named {
+            None => empty(store, &person, true, record),
+            Some((ids, texts)) => apply(store, &person, &ids, &texts, record),
+        };
+        if rewritten && record.is_some() {
             finished += 1;
         }
     }
