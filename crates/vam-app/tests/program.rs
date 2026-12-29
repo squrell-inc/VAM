@@ -141,7 +141,6 @@ fn the_kinds_that_are_not_built_change_nothing_and_say_so() {
     let (_dir, folder) = data(TODO);
     let before = files(&folder);
     for ask in [
-        json!({"kind": "check"}),
         json!({"kind": "prepare", "data_folder": folder}),
         json!({"kind": "press", "data_folder": folder, "action": "a", "values": {}}),
     ] {
@@ -151,6 +150,26 @@ fn the_kinds_that_are_not_built_change_nothing_and_say_so() {
         assert_eq!(got["ok"], false);
         assert_eq!(got["error"]["code"], "refused");
     }
+    assert_eq!(files(&folder), before);
+}
+
+#[test]
+fn a_check_answers_the_columns_or_the_faults_and_opens_no_file() {
+    let (_dir, folder) = data(TODO);
+    let before = files(&folder);
+    let mut request = look(&folder, "-- name: a :many\nselect x from todo");
+    request["ask"] = json!({"kind": "check"});
+    assert_eq!(
+        answer(&request),
+        json!({"ok": true, "core": {"columns": {"a": [{"name": "x", "type": ""}]}}})
+    );
+    request["files"]["queries.sql"] = json!("-- name: a :many\nselect y from todo");
+    let got = answer(&request);
+    assert_eq!(got["error"]["code"], "app_faults");
+    assert_eq!(
+        got["error"]["message"],
+        "queries.sql, line 2, question a: no such column: y. Use a column that the table has."
+    );
     assert_eq!(files(&folder), before);
 }
 
