@@ -15,6 +15,8 @@ proves:
   - grant-token-is-refused-over-http
   - revoked-grant-starts-nothing
   - a-shared-pin-is-only-in-the-prompt-of-agents-that-may-use-memory
+  - a-person-sees-what-every-agent-keeps
+  - without-a-memory-service-the-list-says-so
 ---
 
 A hosted broker is a separate process on the node that gives agents tools, or runs at set points in a run, and holds credentials the guest never sees. `vamd` talks to it over the Host Service Protocol (HSP), a gRPC service defined in `proto/vam/v1/hosted_services.proto`. The guest never talks to a broker. Its tool calls go to `vamd`, which calls the broker.
@@ -65,7 +67,7 @@ Run it again whenever you like. Registration is idempotent, a re-run changes onl
 * `vam.web` gives agents `web_search` and `web_fetch`. See [Web Broker](/hosted/web/).
 * `vam.schedule` starts runs at a set time or on a repeat. See [Schedule Broker](/hosted/schedule/).
 * `vam.notify` sends notification records to channels (Slack first) and relays decisions back. See [Notify Broker](/hosted/notify/).
-* `vam.memory` keeps the facts a person told an agent, and gives the model `remember`. See [Memory Broker](/hosted/memory/). A person can [share a fact with all their agents](/hosted/memory/#about-you), after a card. With a harness switch that is off by default, a person's message can bring [saved facts that fit it](/hosted/memory/#memories-with-a-message).
+* `vam.memory` keeps the facts a person told an agent, and gives the model `remember`. See [Memory Broker](/hosted/memory/). A person can [share a fact with all their agents](/hosted/memory/#about-you), after a card. With a harness switch that is off by default, a person's message can bring [saved facts that fit it](/hosted/memory/#memories-with-a-message). A person can [see, change and delete what it keeps about them](/hosted/memory/#your-memories): `vamd` serves those routes and calls host-only exports of the broker.
 * Two TypeScript examples show how to write a broker: `examples/hsp-echo-ts` and `examples/hsp-files-ts`. They have a README and no test.
 
 ## Planned

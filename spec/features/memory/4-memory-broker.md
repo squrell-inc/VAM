@@ -300,6 +300,9 @@ Status: met
 | 2026-12-29 | MB-R1 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | A fifth tool, `suggest`, read only and in `vam.host_only` (ME-R403, `spec/features/memory/12-memories-with-the-message.md`). |
 | 2026-12-29 | MB-R24 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | `suggest` writes nothing, and being shown is not use (ME-R404). |
 | 2026-12-29 | MB-R21 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | Logs about a search or a note hold ids, counts, times and causes only (ME-R416). |
+| 2026-12-29 | MB-R1 | B | Roshan 2026-12-29 (ME5 spec) | ME5 | Two more tools, `list` (read only) and `change`, both in `vam.host_only`, and `erase` gets forms for a person's own memories (ME-R519, `spec/features/memory/13-memory-routes.md`). |
+| 2026-12-29 | MB-R13 | B | Roshan 2026-12-29 (ME5 spec) | ME5 | `change` and `erase` by id or list keep the key too, also for a call that changed nothing, and the digest of a change goes with the fact it made (ME-R517). |
+| 2026-12-29 | MB-R21 | B | Roshan 2026-12-29 (ME5 spec) | ME5 | Logs and traces of a memory route hold ids, counts, times and causes only, and the request address without its query (ME-R521). |
 
 ## Open questions (each with a recommended answer)
 
