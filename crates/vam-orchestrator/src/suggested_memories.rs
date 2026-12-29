@@ -938,14 +938,10 @@ const REFUSALS: [&str; 5] = [
 
 /// An answered removal that vamd could not finish: the route answers 503 `memory_unavailable`,
 /// as the change may have been made, and the same request again finishes it (ME-R518).
-// Wave 5 of ME5 reads this; it takes the `allow` away.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Unfinished;
 
 /// What a memory route asks the service for, as far as a fact can go by it (ME-R520).
-// Wave 5 of ME5 calls this; it takes the `allow` away.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum RouteCall<'a> {
     /// `change` of the memory `id`. `new_text` is the body's `text` and `new_scope` says that it
     /// gives a `scope`: with neither it changes the pin alone, and nothing follows from it.
@@ -1000,8 +996,6 @@ pub(crate) struct RouteRemoval<'a> {
 
 /// Called just before the request of a route leaves. `person` is the stamped one. An error means
 /// that the removal could not be recorded, so the request must not leave.
-// Wave 5 of ME5 calls this; it takes the `allow` away.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn route_removal_starts<'a>(
     store: &'a SqliteWorkflowStore,
     person: &str,
@@ -1055,8 +1049,6 @@ pub(crate) fn route_removal_starts<'a>(
     })
 }
 
-// Wave 5 of ME5 calls these; it takes the `allow` away.
-#[cfg_attr(not(test), allow(dead_code))]
 impl RouteRemoval<'_> {
     /// The service answered with a result. `words` is its `result` string: `change` and a delete
     /// by id give one, a list delete none. A `change` or a delete by id whose words are missing or

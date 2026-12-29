@@ -24,8 +24,6 @@ pub mod marketplaces;
 pub mod mcp_connections;
 pub mod mcp_oauth;
 pub mod me;
-// ME-5.17 merges its routes and takes the `allow` away.
-#[cfg_attr(not(test), allow(dead_code))]
 mod memories;
 pub mod models;
 pub mod node_copies;
@@ -289,6 +287,7 @@ pub fn router(state: AppState) -> Router {
         .merge(page_actions::routes())
         .merge(page_templates::routes())
         .merge(pins::routes())
+        .merge(memories::routes())
         .merge(dashboards::routes())
         .merge(connectors::routes())
         .merge(marketplaces::routes())
