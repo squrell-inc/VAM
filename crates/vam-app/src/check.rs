@@ -10,7 +10,7 @@ use vam_ask::Clock;
 use vam_spec::app_ask::Column;
 use vam_spec::app_core::{Fault, Place, MAX_QUESTION_ROWS};
 use vam_spec::app_files::sql::Sql;
-use vam_spec::app_files::{App, Question};
+use vam_spec::app_files::{self, App, Question};
 
 use crate::fault::{self, At};
 use crate::open;
@@ -47,6 +47,14 @@ pub fn make_tables(conn: &mut Connection, app: &App) -> Vec<Failed> {
 pub fn check(app: &App, clock: &Arc<Clock>) -> rusqlite::Result<Result<Checked, Vec<Failed>>> {
     let mut conn = open::memory(clock)?;
     let mut failed = make_tables(&mut conn, app);
+    // What was made may still be no table: a view of the same name takes the place of
+    // `create table if not exists`.
+    if failed.is_empty() && !open::has_tables(&conn)? {
+        failed.push(Failed {
+            fault: app_files::no_table(),
+            error: None,
+        });
+    }
     // Without its tables the rest would only say that they are missing.
     if !failed.is_empty() {
         return Ok(Err(failed));

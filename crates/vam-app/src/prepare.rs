@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 use vam_spec::app_core::{code, CoreAnswer};
-use vam_spec::app_files::App;
+use vam_spec::app_files::{self, App};
 
 use crate::open::{self, Found};
 use crate::rule::{self, Where};
@@ -34,18 +34,36 @@ pub fn ready(app: &App, data_folder: &Path, run: &Run) -> Result<Connection, Box
     Ok(conn)
 }
 
+/// Why the tables were not made.
+enum NotMade {
+    Stopped(rule::Stopped),
+    /// All of `tables.sql` ran, and there is no table.
+    NoTable,
+}
+
+impl<E: Into<rule::Stopped>> From<E> for NotMade {
+    fn from(error: E) -> Self {
+        NotMade::Stopped(error.into())
+    }
+}
+
 /// Makes the tables in one transaction, all or none of them.
 fn make_once(conn: &mut Connection, app: &App, run: &Run) -> Result<(), Box<CoreAnswer>> {
     let done = conn
         .execute_batch("BEGIN IMMEDIATE")
-        .map_err(rule::Stopped::from)
+        .map_err(NotMade::from)
         .and_then(|()| make(conn, app, run));
     open::roll_back(conn);
-    done.map_err(|stopped| Box::new(answers::stopped(stopped)))
+    done.map_err(|not_made| {
+        Box::new(match not_made {
+            NotMade::Stopped(stopped) => answers::stopped(stopped),
+            NotMade::NoTable => answers::with_faults(vec![app_files::no_table()]),
+        })
+    })
 }
 
-/// Inside the transaction. Leaves it open when there is nothing to make.
-fn make(conn: &mut Connection, app: &App, run: &Run) -> Result<(), rule::Stopped> {
+/// Inside the transaction. Leaves it open when there is nothing to make, or nothing was made.
+fn make(conn: &mut Connection, app: &App, run: &Run) -> Result<(), NotMade> {
     // Another prepare or press may have made them while this one waited for the lock.
     if open::has_tables(conn)? {
         return Ok(());
@@ -59,6 +77,9 @@ fn make(conn: &mut Connection, app: &App, run: &Run) -> Result<(), rule::Stopped
             while rows.next()?.is_some() {}
             Ok(())
         })?;
+    }
+    if !open::has_tables(conn)? {
+        return Err(NotMade::NoTable);
     }
     conn.execute_batch(&format!("PRAGMA user_version = {CHANGE_FILES}"))?;
     run.commit_tables(conn)?;

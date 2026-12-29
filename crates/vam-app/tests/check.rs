@@ -271,3 +271,22 @@ fn a_check_touches_no_file() {
     assert_eq!(got["ok"], true, "{got}");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+/// A view with the table's name makes `create table if not exists` do nothing, and the reader
+/// can't see that: it is SQLite that knows whether there is a table (FA-R2).
+const NO_TABLE: [(&str, &str); 3] = [
+    ("queries.sql", "-- name: q :many\nselect a from t"),
+    ("actions.sql", "-- name: a :free\nselect 1"),
+    (
+        "tables.sql",
+        "create view t as select 1 as a;\ncreate table if not exists t (x);",
+    ),
+];
+
+#[test]
+fn a_check_refuses_tables_sql_that_ends_with_no_table() {
+    assert_eq!(
+        fault(&NO_TABLE),
+        "tables.sql: make at least one table. Write a `create table`."
+    );
+}

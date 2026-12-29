@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{db, error, files, folder, names, prepare, rows, state, TABLES};
+use common::{db, error, faults, files, folder, names, prepare, press, rows, state, TABLES};
 use serde_json::json;
 
 fn tables(folder: &std::path::Path) -> Vec<String> {
@@ -86,4 +86,29 @@ fn a_prepare_that_can_not_leave_wal_mode_is_busy_and_makes_nothing() {
     let got = prepare(&folder, &[]);
     assert_eq!(error(&got), ("busy", "database is locked"));
     assert!(tables(&folder).is_empty());
+}
+
+#[test]
+fn tables_sql_that_ends_with_no_table_keeps_nothing() {
+    let files = [
+        ("queries.sql", "-- name: q :many\nselect a from t"),
+        ("actions.sql", "-- name: a :free\nselect 1"),
+        (
+            "tables.sql",
+            "create view t as select 1 as a;\ncreate table if not exists t (x);",
+        ),
+    ];
+    let words = "tables.sql: make at least one table. Write a `create table`.";
+    let (_dir, folder) = folder();
+    for got in [
+        prepare(&folder, &files),
+        press(&folder, &files, "a", serde_json::json!({})),
+    ] {
+        assert_eq!(faults(&got), [words]);
+        assert_eq!(
+            rows(&folder, "select name from sqlite_schema"),
+            Vec::<Vec<serde_json::Value>>::new()
+        );
+        assert_eq!(rows(&folder, "pragma user_version"), [[0]]);
+    }
 }
