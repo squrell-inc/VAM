@@ -1482,27 +1482,31 @@ pub async fn run(
             "too_large: a version holds at most {MAX_ASSETS} files and {MAX_VERSION_BYTES} bytes"
         )));
     }
-    if let Some(data) = &prepared.data {
-        let has_files = data.has_files || left_out.has_files(&data.folder);
-        check_data_folder(
-            store,
-            &layout,
-            &ctx.space_id,
-            &args.path,
-            &data.folder,
-            has_files,
-        )?;
-    }
-    if !known
-        && store
-            .count_pages_in_space(&ctx.space_id)
-            .map_err(|_| recorded())?
-            >= MAX_PAGES_PER_SPACE
-    {
-        return Err(typed(format!(
-            "too_large: a Space holds at most {MAX_PAGES_PER_SPACE} pages"
-        )));
-    }
+    let has_room = |data: Option<&DataFolder>, known: bool| {
+        if let Some(data) = data {
+            let has_files = data.has_files || left_out.has_files(&data.folder);
+            check_data_folder(
+                store,
+                &layout,
+                &ctx.space_id,
+                &args.path,
+                &data.folder,
+                has_files,
+            )?;
+        }
+        if !known
+            && store
+                .count_pages_in_space(&ctx.space_id)
+                .map_err(|_| recorded())?
+                >= MAX_PAGES_PER_SPACE
+        {
+            return Err(typed(format!(
+                "too_large: a Space holds at most {MAX_PAGES_PER_SPACE} pages"
+            )));
+        }
+        Ok(())
+    };
+    has_room(prepared.data.as_ref(), known)?;
 
     // An app made of files takes its place in the Space's line, where its data is looked at with
     // the new files before anything is stored (FA-R35). The place is given back when this ends.
@@ -1530,6 +1534,8 @@ pub async fn run(
         published_files = (!looked.data_missing).then(|| small.files.clone());
         let root = root_of(&args.path);
         prepared.warn(small.warnings_after(root, looked).await);
+        // Meanwhile another publish may have taken the folder or the Space's last place.
+        has_room(prepared.data.as_ref(), known)?;
     }
 
     let stored = {
