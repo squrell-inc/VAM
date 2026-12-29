@@ -1,6 +1,8 @@
 //! A stand-in for a guest that is asked for the core, and the tests of the asking.
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -24,6 +26,8 @@ pub(crate) enum Reply {
     Code(i32),
     /// Closes the connection.
     Close,
+    /// Does this first: what a machine does while it is asked.
+    After(Pin<Box<dyn Future<Output = Reply> + Send>>),
 }
 
 /// One request that a stand-in was sent.
@@ -100,6 +104,10 @@ fn listen(old: bool, reply: impl Fn(&CoreRequest) -> Reply + Send + 'static) -> 
                 core,
                 in_pieces,
             });
+            let mut answer = answer;
+            while let Reply::After(first) = answer {
+                answer = first.await;
+            }
             let (response, error) = match answer {
                 Reply::Says(output) => (
                     RunAppHandlerResponse {
@@ -117,6 +125,7 @@ fn listen(old: bool, reply: impl Fn(&CoreRequest) -> Reply + Send + 'static) -> 
                     }),
                 ),
                 Reply::Close => continue,
+                Reply::After(_) => unreachable!("done above"),
             };
             let out = VsockEnvelope {
                 method: "RunAppHandlerResponse".into(),

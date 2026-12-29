@@ -7,8 +7,9 @@
 //! folder). A published app's folder is a data set with a history of its own (`data_sets`); what
 //! is refused here stays ordinary files.
 //!
-//! The same module holds the save after a press: the per-session gate, the limits, the per-call
-//! outcome and the handler of `CommitTurn` with `app_data`.
+//! The same module holds the save after a press, or after the prepare of a publish: the
+//! per-session gate with its permit, the limits, the per-call outcome and the handler of
+//! `CommitTurn` with `app_data`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
@@ -18,8 +19,7 @@ use vam_spec::app_manifest::DataFolderError;
 use vam_spec::v1::CommitTurnResponse;
 use vam_storage::app_data_state::{saved_folder, HeldSet, LastSave};
 use vam_storage::{
-    Cause, DataFrom, DataLimits, Drive9Error, ManifestFile, MerkleManifest, SaveOutcome,
-    WorkspaceManager,
+    DataFrom, DataLimits, Drive9Error, ManifestFile, MerkleManifest, SaveOutcome, WorkspaceManager,
 };
 
 use crate::data_sets::saving::{DataSession, Save, Why};
@@ -286,7 +286,7 @@ impl NotDurable {
     }
 }
 
-/// How the save after the newest press of a session ended for the pressed app, from vamd's own
+/// How the newest allowed save of a session ended for the pressed app, from vamd's own
 /// record: never from what the guest says. The reply takes `durable` from here (DS-R221).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckpointOutcome {
@@ -303,12 +303,12 @@ impl CheckpointOutcome {
     }
 }
 
-/// Who pressed what: a new version of an app's data names it (DS-R220).
+/// What one save is allowed for: the app it speaks for, and what a new version says about itself
+/// (DS-R220): who pressed what, or the run whose publish prepared the app (FA-R38).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Press {
+pub struct Permit {
     pub page_id: String,
-    pub caller: String,
-    pub call_id: String,
+    pub why: Why,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,7 +325,7 @@ enum Phase {
 
 #[derive(Debug)]
 struct SessionGate {
-    /// A handler ran since the last checkpoint began (DF-R10).
+    /// A save is allowed and has not begun: a handler ran since the last checkpoint (DF-R10).
     handler_ran: bool,
     /// Counts the checkpoint calls of the session; a call may move the pointer only while its
     /// own generation is the current one and the call has not been abandoned.
@@ -337,8 +337,8 @@ struct SessionGate {
     /// The session's end has taken the pointer as it is (AD-5c.7): no call may begin or move it
     /// any more.
     sealed: bool,
-    /// The newest press. It stays after its save: a change found at the end came from it.
-    press: Option<Press>,
+    /// The newest permit. It stays after its save: a change found at the end came from it.
+    permit: Option<Permit>,
 }
 
 impl Default for SessionGate {
@@ -350,7 +350,7 @@ impl Default for SessionGate {
             outcome: None,
             late_reads: 0,
             sealed: false,
-            press: None,
+            permit: None,
         }
     }
 }
@@ -385,20 +385,39 @@ impl AppDataGate {
         f(sessions.entry(session_id.to_string()).or_default())
     }
 
-    /// An app handler ran in this session: the next `app_data` commit is allowed (DF-R10).
-    /// Lane 4's call path calls this when the handler has run. It also drops the previous call's
-    /// outcome, so the outcome read after the checkpoint is this call's.
-    pub fn mark_handler_ran(&self, session_id: &str, press: Press) {
+    /// An app handler is about to run in this session: the next `app_data` commit is allowed
+    /// (DF-R10). It also drops the previous call's outcome, so the outcome read after the
+    /// checkpoint is this call's.
+    pub fn allow_save(&self, session_id: &str, permit: Permit) {
         self.with(session_id, |g| {
-            g.press = Some(press);
+            g.permit = Some(permit);
             g.handler_ran = true;
             g.outcome = None;
         });
     }
 
-    /// The newest press in this session.
-    pub fn press(&self, session_id: &str) -> Option<Press> {
-        self.with(session_id, |g| g.press.clone())
+    /// No save is allowed any more, if the one that was has not begun.
+    pub fn take_back(&self, session_id: &str) {
+        self.with(session_id, |g| g.handler_ran = false);
+    }
+
+    /// [`AppDataGate::allow_save`] for as long as the answer is held: the permit can't outlive
+    /// the request that it is for.
+    pub(crate) fn allow_save_while<'a>(
+        &'a self,
+        session_id: &'a str,
+        permit: Permit,
+    ) -> Allowed<'a> {
+        self.allow_save(session_id, permit);
+        Allowed {
+            gate: self,
+            session_id,
+        }
+    }
+
+    /// The newest permit of this session.
+    pub fn permit(&self, session_id: &str) -> Option<Permit> {
+        self.with(session_id, |g| g.permit.clone())
     }
 
     /// Whether a handler ran since the last checkpoint began.
@@ -410,16 +429,14 @@ impl AppDataGate {
     /// and makes this call the session's current one. `None` when no handler ran since the last
     /// checkpoint.
     pub fn begin(&self, session_id: &str) -> Option<Ticket> {
+        self.with(session_id, take_the_mark)
+    }
+
+    /// [`AppDataGate::begin`] with the permit that the call uses, read in one step.
+    fn begin_permitted(&self, session_id: &str) -> Option<(Ticket, Permit)> {
         self.with(session_id, |g| {
-            if !g.handler_ran || g.sealed {
-                return None;
-            }
-            g.handler_ran = false;
-            g.generation += 1;
-            g.phase = Phase::Reading(g.generation);
-            Some(Ticket {
-                generation: g.generation,
-            })
+            let permit = g.permit.clone()?;
+            take_the_mark(g).map(|ticket| (ticket, permit))
         })
     }
 
@@ -516,9 +533,9 @@ impl AppDataGate {
         abandoned
     }
 
-    /// Whether a press ran in this session and its end has not begun.
+    /// Whether a save was allowed in this session and its end has not begun.
     pub fn is_open(&self, session_id: &str) -> bool {
-        self.with(session_id, |g| g.press.is_some() && !g.sealed)
+        self.with(session_id, |g| g.permit.is_some() && !g.sealed)
     }
 
     /// The call is over (its answer is decided).
@@ -531,7 +548,7 @@ impl AppDataGate {
         });
     }
 
-    /// The newest call's outcome, if a call ended since the last `mark_handler_ran`.
+    /// The newest call's outcome, if a call ended since the last `allow_save`.
     pub fn outcome(&self, session_id: &str) -> Option<CheckpointOutcome> {
         self.with(session_id, |g| g.outcome.clone())
     }
@@ -547,6 +564,32 @@ impl AppDataGate {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(session_id);
+    }
+}
+
+/// The body of [`AppDataGate::begin`].
+fn take_the_mark(g: &mut SessionGate) -> Option<Ticket> {
+    if !g.handler_ran || g.sealed {
+        return None;
+    }
+    g.handler_ran = false;
+    g.generation += 1;
+    g.phase = Phase::Reading(g.generation);
+    Some(Ticket {
+        generation: g.generation,
+    })
+}
+
+/// A permit to save that is taken back when this is dropped.
+#[must_use = "the permit is taken back when this is dropped"]
+pub(crate) struct Allowed<'a> {
+    gate: &'a AppDataGate,
+    session_id: &'a str,
+}
+
+impl Drop for Allowed<'_> {
+    fn drop(&mut self) {
+        self.gate.take_back(self.session_id);
     }
 }
 
@@ -641,7 +684,7 @@ pub(crate) async fn handle_app_data_commit(
         return refusal(9, "the task is being stopped");
     }
     let gate = &store.app_data;
-    let Some((ticket, press)) = gate.begin(session_id).zip(gate.press(session_id)) else {
+    let Some((ticket, permit)) = gate.begin_permitted(session_id) else {
         return refusal(9, "no app handler has run since the last data checkpoint");
     };
     // From here the call has a ticket; every way out records an outcome.
@@ -681,7 +724,7 @@ pub(crate) async fn handle_app_data_commit(
         end(CheckpointOutcome::NotDurable(NotDurable::NoDataFolders));
         return refusal(9, NotDurable::NoDataFolders.as_str());
     }
-    sets.sort_by_key(|set| set.id != press.page_id);
+    sets.sort_by_key(|set| set.id != permit.page_id);
     let progress = Progress::default();
     let mut work = {
         let (store, wm, space_id) = (store.clone(), wm.clone(), space_id.clone());
@@ -693,11 +736,7 @@ pub(crate) async fn handle_app_data_commit(
             run: run.to_string(),
             round: store.max_turn_commit_round(run).unwrap_or(0),
         });
-        let why = Why {
-            cause: Cause::Press,
-            who: press.caller.clone(),
-            press: Some(press.call_id.clone()),
-        };
+        let why = permit.why.clone();
         tokio::task::spawn_blocking(move || {
             let session = DataSession {
                 store: &store,
@@ -748,13 +787,13 @@ pub(crate) async fn handle_app_data_commit(
             }
             tracing::warn!(
                 page = %set.id, folder = %set.folder, version = set.version,
-                reason = reason.as_str(), "an app's data was not saved after a press"
+                reason = reason.as_str(), "an app's data was not saved after a handler ran"
             );
             if let Some(run_id) = run_id {
                 emit_checkpoint_failed(store, run_id, reason, set);
             }
         }
-        if set.id == press.page_id {
+        if set.id == permit.page_id {
             outcome = match result {
                 Ok(version) => CheckpointOutcome::Durable { version },
                 Err(reason) => CheckpointOutcome::NotDurable(NotDurable::Failed(reason)),
@@ -824,13 +863,16 @@ fn save_all(
     }
 }
 
-/// A press on `page_id` by alice.
+/// The permit of a press on `page_id` by alice.
 #[cfg(test)]
-pub(crate) fn test_press(page_id: &str) -> Press {
-    Press {
+pub(crate) fn test_press(page_id: &str) -> Permit {
+    Permit {
         page_id: page_id.to_string(),
-        caller: "alice".to_string(),
-        call_id: "call-1".to_string(),
+        why: Why {
+            cause: vam_storage::Cause::Press,
+            who: "alice".to_string(),
+            press: Some("call-1".to_string()),
+        },
     }
 }
 
@@ -1172,7 +1214,7 @@ mod checkpoint_tests {
         let gate = AppDataGate::default();
         assert!(gate.begin(S).is_none());
         assert!(!gate.handler_ran(S));
-        gate.mark_handler_ran(S, test_press("page"));
+        gate.allow_save(S, test_press("page"));
         assert!(gate.handler_ran(S));
         // Another session's mark is not this one's.
         assert!(gate.begin("other").is_none());
@@ -1185,7 +1227,7 @@ mod checkpoint_tests {
     #[test]
     fn the_end_abandons_a_read_in_flight_and_closes_the_gate() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran("s", test_press("page"));
+        gate.allow_save("s", test_press("page"));
         let ticket = gate.begin("s").expect("begins");
         assert!(
             gate.seal("s", Duration::from_millis(10)),
@@ -1193,7 +1235,7 @@ mod checkpoint_tests {
         );
         assert!(!gate.claim_write("s", ticket), "its late result is dropped");
         assert_eq!(gate.late_reads("s"), 1);
-        gate.mark_handler_ran("s", test_press("page"));
+        gate.allow_save("s", test_press("page"));
         assert!(
             gate.begin("s").is_none(),
             "no call begins after the end read the pointer"
@@ -1205,7 +1247,7 @@ mod checkpoint_tests {
     #[test]
     fn the_end_waits_for_a_pointer_write_that_has_begun() {
         let gate = Arc::new(AppDataGate::default());
-        gate.mark_handler_ran("s", test_press("page"));
+        gate.allow_save("s", test_press("page"));
         let ticket = gate.begin("s").expect("begins");
         assert!(gate.claim_write("s", ticket));
         let writer = {
@@ -1230,11 +1272,11 @@ mod checkpoint_tests {
     #[test]
     fn a_new_handler_run_drops_the_previous_outcome() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran(S, test_press("page"));
+        gate.allow_save(S, test_press("page"));
         let ticket = gate.begin(S).unwrap();
         gate.finish(S, ticket, durable());
         assert_eq!(gate.outcome(S), Some(durable()));
-        gate.mark_handler_ran(S, test_press("page"));
+        gate.allow_save(S, test_press("page"));
         assert_eq!(gate.outcome(S), None);
         assert!(durable().durable());
         assert!(!CheckpointOutcome::NotDurable(NotDurable::Failed(Reason::Timeout)).durable());
@@ -1243,7 +1285,7 @@ mod checkpoint_tests {
     #[test]
     fn an_abandoned_call_can_never_claim_the_pointer() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran(S, test_press("page"));
+        gate.allow_save(S, test_press("page"));
         let ticket = gate.begin(S).unwrap();
         assert!(gate.abandon(S, ticket), "still reading: abandoned");
         assert!(!gate.claim_write(S, ticket), "its late read is refused");
@@ -1253,7 +1295,7 @@ mod checkpoint_tests {
     #[test]
     fn a_call_that_claimed_the_write_cannot_be_abandoned() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran(S, test_press("page"));
+        gate.allow_save(S, test_press("page"));
         let ticket = gate.begin(S).unwrap();
         assert!(gate.claim_write(S, ticket));
         assert!(
@@ -1267,10 +1309,10 @@ mod checkpoint_tests {
     #[test]
     fn an_older_call_cannot_claim_after_a_newer_one_began() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran(S, test_press("page"));
+        gate.allow_save(S, test_press("page"));
         let old = gate.begin(S).unwrap();
         assert!(gate.abandon(S, old));
-        gate.mark_handler_ran(S, test_press("page"));
+        gate.allow_save(S, test_press("page"));
         let new = gate.begin(S).unwrap();
         assert_ne!(old, new);
         assert!(!gate.claim_write(S, old), "the old generation is dead");
@@ -1280,7 +1322,7 @@ mod checkpoint_tests {
     #[test]
     fn forgetting_a_session_drops_its_mark() {
         let gate = AppDataGate::default();
-        gate.mark_handler_ran(S, test_press("page"));
+        gate.allow_save(S, test_press("page"));
         gate.forget(S);
         assert!(gate.begin(S).is_none());
     }
