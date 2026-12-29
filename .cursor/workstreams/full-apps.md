@@ -729,12 +729,12 @@ The other FA2 scenarios stay as they are. No world piece is missing: the mock wr
   gets `pub`. `vam-ask` behaves as before: its tests stay unchanged. New test: a writer beside it, then the fourth try is not made.
 
 **W2: what a change may do, and the check**
-- [ ] `FA-3.4` **The list for changes** (R65). `vam-app/src/rule.rs`: `Where::Change(Step)`. `alter`: altering, and reading and writing the schema and SQLite's own
+- [x] `FA-3.4` **The list for changes** (R65). `vam-app/src/rule.rs`: `Where::Change(Step)`. `alter`: altering, and reading and writing the schema and SQLite's own
   `quick_check`. `drop`: the four kinds. Rows: as in an action. `Names` is read anew after an `alter` or a `drop` (trap 6). `At.file` (`fault.rs:23`) becomes
   `&'a str`. Tests in `tests/rule.rs`: each allowed and refused statement, plain, behind a comment and in a trigger; a `check` column on rows.
-- [ ] `FA-3.5` **Comparing two sets of tables** (R64). New `vam-app/src/compare.rs`: SQLite's texts, cut by `app_files::sql::tokens`. Tests: each row of the spec's
+- [x] `FA-3.5` **Comparing two sets of tables** (R64). New `vam-app/src/compare.rs`: SQLite's texts, cut by `app_files::sql::tokens`. Tests: each row of the spec's
   "Tested", an index missing, a table left over, a forgotten `check` and collation, `int` against `integer`, a column in the middle with its fix, trap 5.
-- [ ] `FA-3.6` **The check with `old`** (R63, R77). `check.rs:99`: a second connection in memory, old tables, the new change files, then the comparison, beside the
+- [x] `FA-3.6` **The check with `old`** (R63, R77). `check.rs:99`: a second connection in memory, old tables, the new change files, then the comparison, beside the
   faults of R7. Tests in `tests/check.rs`: no change file, a change that fails with its line, only a note changed, a change of rows alone, `old` missing.
 
 **W3: running the changes**
@@ -786,7 +786,7 @@ One after the other, each in a fresh agent. A wave edits only the files in its r
 |---|---|---|---|---|---|---|---|---|
 | W0 | 3.0 | Sonnet low | Each has a scenario to copy | none | `e2e/scenarios/` | T0 | `CI: none` (red run noted) | [x] |
 | W1 | 3.1 to 3.3 | Sonnet medium | Crosses five crates, clear rules | W0 | `vam-spec` `app_files/`, `app_core.rs`, `app_output.rs`; `vam-ask/src/`; one arm each in `vam-app`, `vam-runtime`, vamd | B, T1 | `CI: none` | [x] |
-| W2 | 3.4 to 3.6 | Sonnet high | SQL of an agent may now alter and drop | W1 | `vam-app` `rule.rs`, `compare.rs`, `check.rs`, `fault.rs`, `changes.rs` (`apply`) | B, T2 | `CI: none` | [ ] |
+| W2 | 3.4 to 3.6 | Sonnet high | SQL of an agent may now alter and drop | W1 | `vam-app` `rule.rs`, `compare.rs`, `check.rs`, `fault.rs`, `changes.rs` (`apply`) | B, T2 | `CI: none` | [x] |
 | W3 | 3.7 to 3.9 | Sonnet high | Rewrites a person's data | W2 | `vam-app` `changes.rs`, `counts.rs`, `prepare.rs`, `look.rs`, `press.rs`, `run.rs`, `answers.rs` | B, T3 | `CI: none` | [ ] |
 | W4 | 3.10 to 3.12 | Sonnet high | Commit against watchdog, kills | W3 | `vam-app` `end.rs`, `run.rs`, `trial.rs`, `lib.rs`, `main.rs` | B, T4 | `CI: scenarios=an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it` | [ ] |
 | W5 | 3.13, 3.14 | Sonnet high | The locks around code of an agent, a folder made as root | W4 | `vam-runtime` `core_run.rs`, `app_ask.rs`, `landlock.rs`; `history_file.rs`, `page_data/looking.rs`, openapi, SDK types | B, T5 | `CI: scenarios=an-agent-asks-an-apps-data-and-nothing-changes,an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it lane=yes` | [ ] |
@@ -1035,3 +1035,4 @@ failed change being undone whole on the real data: if a test shows otherwise, st
 | 2026-12-29 | FA3 | Wave plan approved by the coordinator under the owner's delegation, with seven answers. Waves start |
 | 2026-12-29 | FA3 W0 | Five scenarios, all pending, and the microVM one grown. The five run red at `then.0`, class product: the page stays at version 1. The microVM one not run (no KVM); fix cycles 0 |
 | 2026-12-29 | FA3 W1 | FA-3.1 to 3.3: change files are read (`App.changes`, `is_app_file`, `cut_tables`, `same_statements`), the types of `old`, `trial`, `changes` and `change_failed`, `CoreAsk` says its own time and whether it only looks, and `vam_ask::private_copy` does the copying. FA-R61 met. Until W4 a trial answers `refused` and a prepare has 10 s; a look that needs changes counts as one that needs a repair until W6. R60's "not towards the 40 files" is not built: `page_publish.rs` still counts them (W6). Ran: fmt, check of the workspace, clippy 1.97.0 for spec, ask, app, runtime, orchestrator, vam-spec without features, vam-spec lib 970, vam-ask 22, all of vam-app, runtime `core_run` 17, orchestrator `page_publish::tests::small` and `small_app` 25, `in_line` and `app_call` 86. Not run: other tests of the orchestrator and runtime, scenarios, a microVM, macOS, arm64; fix cycles 0 |
+| 2026-12-29 | FA3 W2 | FA-3.4 to 3.6: the list for change files (`Where::Change(Step)`, `changes::apply`), `compare::differences`, and the check with `old`. What SQLite asks was printed first: an `alter` also writes `sqlite_temp_master` and `sqlite_sequence` and runs `quick_check`; a `drop` also deletes from the `sqlite_stat` tables; `add column ... unique` asks to write the schema first, so it has words of its own; `create table ... as` asks nothing about its rows, so only the reader refuses it. FA-R64 met. For W3: the caller of `apply` switches foreign keys off before `begin`, stops at the first failure and asks `is_autocommit()`; a failed statement can end the transaction. Open: SQLite also reads `default Open`, `[Open]` and the backtick form as texts, and FA-R64 counts the case of the double-quoted form only. Ran: fmt, check of the workspace, clippy 1.97.0 for `vam-app`, e2e check (936), all of `vam-app` (T2: lib 11, check 24, rule 36, faults 15). Not run: other crates' tests (unchanged), scenarios; fix cycles 0 |
