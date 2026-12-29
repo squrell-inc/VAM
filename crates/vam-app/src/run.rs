@@ -1,0 +1,271 @@
+//! What one request holds while it runs: its time, and how far a press has come.
+
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
+
+use rusqlite::{ffi, Connection};
+use vam_ask::Clock;
+use vam_spec::app_core::CoreAnswer;
+use vam_spec::app_files::Question;
+
+use crate::{answers, open};
+
+/// How far a request has come.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phase {
+    Working,
+    /// A press is saved. `question` is the one that runs now.
+    Saved {
+        message: String,
+        question: Option<String>,
+    },
+    Answered,
+}
+
+/// `phase` is the lock between the commit of a press and the watchdog (FA-R17). A commit holds it
+/// from before `COMMIT` until the press is `Saved`, the watchdog holds it from its look at the
+/// phase until the program has ended, and whoever answers sets `Answered` under it.
+pub struct Run {
+    pub clock: Arc<Clock>,
+    pub phase: Mutex<Phase>,
+    /// Each question with its line, for an answer that is given in their place.
+    questions: OnceLock<Vec<(String, u32)>>,
+}
+
+impl Run {
+    pub fn new(limit: Duration) -> Self {
+        Run {
+            clock: Arc::new(Clock::new(limit)),
+            phase: Mutex::new(Phase::Working),
+            questions: OnceLock::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Phase> {
+        self.phase.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The questions of the app, noted before anything runs.
+    pub fn note_questions(&self, questions: &[Question]) {
+        let named = questions.iter().map(|q| (q.name.clone(), q.sql.line));
+        // There is one app per request, so they are noted once.
+        let _ = self.questions.set(named.collect());
+    }
+
+    /// The only place that commits a press; `message` is what the press says once it is saved.
+    pub fn commit(&self, conn: &mut Connection, message: String) -> rusqlite::Result<()> {
+        let mut phase = self.lock();
+        self.commit_under(&phase, conn)?;
+        *phase = Phase::Saved {
+            message,
+            question: None,
+        };
+        Ok(())
+    }
+
+    /// Commits the tables that a prepare or a press has made. The watchdog waits for it too, but
+    /// no press is saved by it.
+    pub fn commit_tables(&self, conn: &mut Connection) -> rusqlite::Result<()> {
+        let phase = self.lock();
+        self.commit_under(&phase, conn)
+    }
+
+    fn commit_under(&self, phase: &Phase, conn: &mut Connection) -> rusqlite::Result<()> {
+        // The answer is given: it says that nothing more is saved.
+        if *phase == Phase::Answered {
+            let late = ffi::Error::new(ffi::SQLITE_INTERRUPT);
+            return Err(rusqlite::Error::SqliteFailure(late, None));
+        }
+        open::commit(conn, &self.clock)
+    }
+
+    /// Notes the question that runs now, for a press that is saved.
+    pub fn running(&self, name: &str) {
+        if let Phase::Saved { question, .. } = &mut *self.lock() {
+            *question = Some(name.to_string());
+        }
+    }
+
+    /// Takes the one answer of the request: gives the phase to the first that asks, and `None`
+    /// after that.
+    pub fn claim(&self) -> Option<Phase> {
+        let phase = std::mem::replace(&mut *self.lock(), Phase::Answered);
+        (phase != Phase::Answered).then_some(phase)
+    }
+
+    /// For the watchdog, when the time is over: gives `end` the answer, unless there is one
+    /// already. It holds the lock while `end` runs, which is to end the program, so nothing is
+    /// committed after the answer was chosen. A commit that runs is waited for.
+    pub fn time_is_over(&self, end: impl FnOnce(&CoreAnswer)) {
+        let mut phase = self.lock();
+        let answer = match &*phase {
+            Phase::Working => answers::too_slow(),
+            Phase::Saved { message, question } => {
+                let question = question.as_deref();
+                self.saved(message, question, answers::LATE, answers::LATE_FIX)
+            }
+            Phase::Answered => return,
+        };
+        *phase = Phase::Answered;
+        end(&answer);
+    }
+
+    /// The answer of a saved press whose data can't be given (FA-R15). The fault names
+    /// `question`, or the first one when none has started.
+    pub fn saved(
+        &self,
+        message: &str,
+        question: Option<&str>,
+        wrong: &str,
+        fix: &str,
+    ) -> CoreAnswer {
+        let questions = self.questions.get().map(Vec::as_slice).unwrap_or_default();
+        let named = questions
+            .iter()
+            .find(|(name, _)| question.is_none_or(|wanted| wanted == name));
+        let fault = named.map(|(name, line)| answers::question_fault(name, *line, wrong, fix));
+        answers::saved_without_data(message.to_string(), fault)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use vam_spec::app_files::sql::Sql;
+
+    use super::*;
+
+    fn phase(run: &Run) -> Phase {
+        run.phase
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    #[test]
+    fn a_press_is_saved_only_when_the_commit_works() {
+        let run = Run::new(Duration::from_secs(1));
+        let mut conn = Connection::open_in_memory().unwrap();
+        assert!(run.commit(&mut conn, "done".into()).is_err());
+        run.running("todos");
+        assert_eq!(phase(&run), Phase::Working);
+        conn.execute_batch("BEGIN").unwrap();
+        run.commit(&mut conn, "done".into()).unwrap();
+        assert_eq!(
+            phase(&run),
+            Phase::Saved {
+                message: "done".into(),
+                question: None
+            }
+        );
+    }
+
+    fn begun(sql: &str) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&format!("CREATE TABLE t (v); BEGIN; {sql}"))
+            .unwrap();
+        conn
+    }
+
+    /// What the watchdog would print now.
+    fn over(run: &Run) -> Option<CoreAnswer> {
+        let mut printed = None;
+        run.time_is_over(|answer| printed = Some(answer.clone()));
+        printed
+    }
+
+    fn noted() -> Run {
+        let run = Run::new(Duration::from_secs(1));
+        let question = |name: &str, line| Question {
+            name: name.into(),
+            many: true,
+            sql: Sql {
+                text: "select 1".into(),
+                line,
+            },
+        };
+        run.note_questions(&[question("first", 2), question("second", 4)]);
+        run
+    }
+
+    #[test]
+    fn the_commit_holds_the_lock_until_the_press_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.db");
+        let mut conn = Connection::open(&file).unwrap();
+        conn.busy_timeout(Duration::from_secs(5)).unwrap();
+        conn.execute_batch("CREATE TABLE t (v); BEGIN; INSERT INTO t VALUES (1);")
+            .unwrap();
+        // It keeps the commit waiting.
+        let reader = Connection::open(&file).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM t;")
+            .unwrap();
+        let run = noted();
+        std::thread::scope(|scope| {
+            let commit = scope.spawn(|| run.commit(&mut conn, "done".into()));
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(run.phase.try_lock().is_err());
+            let watchdog = scope.spawn(|| over(&run));
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!watchdog.is_finished());
+            reader.execute_batch("ROLLBACK").unwrap();
+            commit.join().unwrap().unwrap();
+            let answer = watchdog.join().unwrap().unwrap();
+            assert!(answer.ok && answer.state.is_none(), "{answer:?}");
+            assert_eq!(answer.result.unwrap().message, "done");
+        });
+    }
+
+    #[test]
+    fn the_watchdog_says_what_is_saved_and_takes_the_one_answer() {
+        // Nothing is saved, and from here on nothing can be.
+        let run = noted();
+        let answer = over(&run).unwrap();
+        assert_eq!(answer.error.unwrap().code, "too_slow");
+        assert_eq!(run.claim(), None);
+        assert!(run.commit(&mut begun(""), String::new()).is_err());
+        assert!(run.commit_tables(&mut begun("")).is_err());
+
+        // Saved: the fault names the question that runs, or the first one before any did.
+        for (running, named) in [
+            (None, "line 2, question first"),
+            (Some("second"), "line 4, question second"),
+        ] {
+            let run = noted();
+            run.commit(&mut begun(""), "done".into()).unwrap();
+            if let Some(name) = running {
+                run.running(name);
+            }
+            let answer = over(&run).unwrap();
+            assert!(answer.ok && answer.error.is_none(), "{answer:?}");
+            let fault = answer.core.unwrap().faults[0].to_string();
+            assert!(fault.contains(named), "{fault}");
+        }
+
+        // An answer that is given is the only one.
+        let run = noted();
+        assert_eq!(run.claim(), Some(Phase::Working));
+        assert_eq!(over(&run), None);
+    }
+
+    #[test]
+    fn the_commit_of_the_tables_saves_no_press() {
+        let run = noted();
+        run.commit_tables(&mut begun("")).unwrap();
+        assert_eq!(phase(&run), Phase::Working);
+    }
+
+    #[test]
+    fn the_clock_is_not_looked_at_in_a_commit_and_is_again_after_it() {
+        let run = Run::new(Duration::ZERO);
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE t (v); BEGIN; INSERT INTO t VALUES (1);")
+            .unwrap();
+        vam_ask::lock::watch(&mut conn, &run.clock).unwrap();
+        run.commit(&mut conn, String::new()).unwrap();
+        let endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)
+                       SELECT count(*) FROM n";
+        let e = conn.query_row(endless, [], |_| Ok(())).unwrap_err();
+        assert_eq!(open::stopped(&e).0, Some("too_slow"));
+    }
+}

@@ -1,0 +1,23 @@
+[package]
+name = "vam-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Runs an app made of files: one request in, one answer out, in the agent's machine"
+
+[dependencies]
+# SQLite is inside (C code), as in vam-ask (full-apps FA-R18).
+rusqlite = { workspace = true, features = ["column_decltype"] }
+serde = "1.0"
+serde_json = "1.0"
+vam-ask = { path = "../vam-ask" }
+vam-spec = { path = "../vam-spec", default-features = false }
+
+[dev-dependencies]
+libc = "0.2"
+# The tests act between two statements (tests/between.rs).
+rusqlite = { workspace = true, features = ["column_decltype", "trace"] }
+sha2.workspace = true
+tempfile = "3"

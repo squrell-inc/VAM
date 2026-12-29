@@ -40,7 +40,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 
 | | Phase | Needs | Spec |
 |---|---|---|---|
-| [ ] | FA1 The core | | `1-the-core.md`, approved 2026-12-29 |
+| [x] | FA1 The core | | `1-the-core.md`, approved 2026-12-29 |
 | [ ] | FA2 Publish and press | FA1 | `2-publish-and-press.md`, approved 2026-12-29 |
 | [ ] | FA3 Tables that change | FA2 | `3-tables-that-change.md`, approved 2026-12-29 |
 | [ ] | FA4 Agents test and use it | FA2; its part on changed tables FA3 | `4-agents-test-and-use.md`, approved 2026-12-29 |
@@ -73,73 +73,73 @@ requirement's `Proves` line names the tests.
 
 **W1: types, shared parts, a static look**
 
-- [ ] `FA-1.1` **Request and answer** (FA-R1 types, FA-R6 `app_output`). New `crates/vam-spec/src/app_core.rs`; `lib.rs:5-9`;
+- [x] `FA-1.1` **Request and answer** (FA-R1 types, FA-R6 `app_output`). New `crates/vam-spec/src/app_core.rs`; `lib.rs:5-9`;
   `app_output.rs:73-128`: a new `read_core` beside `read_answer`. The enum `HandlerAnswer` stays as it is, so `vam-orchestrator`
   (`app_call.rs:1360-1407`) and `vam-runtime` (`try_app/mod.rs:460-482`) don't change.
   Tests: `core` is kept for each kind of answer; an old answer reads as before, also one with a `core` of its own.
-- [ ] `FA-1.2` **Near names** (FA-R4, the measure). Move `nearest` and `matching` from `blocks/schema.rs:80-134` to a new
+- [x] `FA-1.2` **Near names** (FA-R4, the measure). Move `nearest` and `matching` from `blocks/schema.rs:80-134` to a new
   `near.rs` with no feature; `blocks/schema.rs` re-exports `nearest`, so `blocks/check.rs:11` stays. Tests: the block tests, unchanged.
-- [ ] `FA-1.3` **Shared locks and clock** (Delivery). New public `crates/vam-ask/src/lock.rs`: `uri`, `settle`, `json_bytes`,
+- [x] `FA-1.3` **Shared locks and clock** (Delivery). New public `crates/vam-ask/src/lock.rs`: `uri`, `settle`, `json_bytes`,
   `json_value` from `door.rs:23-74, 247-261`. `Clock` (`lib.rs:20-56`) is public already. No change in behaviour.
   Tests: the 20 tests and the program test of `vam-ask`, unchanged.
-- [ ] `FA-1.4` **The cutter** (FA-R3, statements). New `crates/vam-spec/src/app_files/sql.rs`: tokens, header lines, where a
+- [x] `FA-1.4` **The cutter** (FA-R3, statements). New `crates/vam-spec/src/app_files/sql.rs`: tokens, header lines, where a
   statement ends. Tests: `--name:`, Windows line ends, `;` in text, in both kinds of comment, in `""`, `[]` and backticks,
   in a trigger with `case ... end`, a doubled quote, an unclosed text.
-- [ ] `FA-1.5` **The crate and a static look** (FA-R6, FA-R18 `build-reader.sh app`). New `crates/vam-app`; `Cargo.toml:19`;
+- [x] `FA-1.5` **The crate and a static look** (FA-R6, FA-R18 `build-reader.sh app`). New `crates/vam-app`; `Cargo.toml:19`;
   `scripts/release/build-reader.sh:8-31`. The program reads a request, opens `app.db` read-only, runs the questions, prints
   the answer. Tests: a look answers with no environment; a broken request and one over 2 MiB end with code 2 and the fixed line.
   Done: the musl file is static, answers a look by hand, and its size is in the progress log (about 1.7 MB is expected).
 
 **W2: the reader, all in `vam-spec`**
 
-- [ ] `FA-1.6` **Files and grammar** (FA-R1, FA-R2, FA-R3, FA-R5). `app_files/mod.rs`, `header.rs`, `notes.rs`. Tests: the to-do
+- [x] `FA-1.6` **Files and grammar** (FA-R1, FA-R2, FA-R3, FA-R5). `app_files/mod.rs`, `header.rs`, `notes.rs`. Tests: the to-do
   app; builds without default features; each refused name, a missing file, `query.sql`, both sides of 256 KB; each row of the
   grammar and its faults, each name kept free, no mark and both marks, a note on a table, a column and neither, a default with
   a comma; each first word in each file, behind a comment too.
-- [ ] `FA-1.7` **Faults** (FA-R4, reader). `app_files/fault.rs`; used but not declared, declared but not used. Tests: file, line,
+- [x] `FA-1.7` **Faults** (FA-R4, reader). `app_files/fault.rs`; used but not declared, declared but not used. Tests: file, line,
   name, words and fix for each; near names for values, types and files; 21 faults.
 
 **W3: what SQL may do, and the check**
 
-- [ ] `FA-1.8` **The list per place** (FA-R10). `vam-app/src/rule.rs`, `open.rs`. Tests: each statement FA-R10 names, in each kind
+- [x] `FA-1.8` **The list per place** (FA-R10). `vam-app/src/rule.rs`, `open.rs`. Tests: each statement FA-R10 names, in each kind
   of file, plain, behind a comment, inside `with` and inside a trigger, with the hash of `app.db` before and after; a sample
   row that sets off an updating trigger works.
-- [ ] `FA-1.9` **Rows** (FA-R9). `rows.rs`. Tests: each kind of value, 9007199254740993 out, `count(*)`, two `id`.
-- [ ] `FA-1.10` **The check and SQLite's faults** (FA-R7, FA-R4 SQLite side, FA-R3 `vam-app` side). `check.rs`, `fault.rs`. Tests: no
+- [x] `FA-1.9` **Rows** (FA-R9). `rows.rs`. Tests: each kind of value, 9007199254740993 out, `count(*)`, two `id`.
+- [x] `FA-1.10` **The check and SQLite's faults** (FA-R7, FA-R4 SQLite side, FA-R3 `vam-app` side). `check.rs`, `fault.rs`. Tests: no
   rows, sample rows, a sample row that breaks a rule, an action whose trigger is wrong, no file touched; SQLite's message for a
   wrong table, column, value, function and syntax, one without a position, 21 faults; the tricky texts of `FA-1.4` are cut
   where SQLite cuts them (`rusqlite::Batch`).
 
 **W4: look, prepare, press**
 
-- [ ] `FA-1.11` **Values** (FA-R8, FA-R9 the way back). `values.rs`, on `app_input::check_input` (`app_input.rs:98`). Tests: each type,
+- [x] `FA-1.11` **Values** (FA-R8, FA-R9 the way back). `values.rs`, on `app_input::check_input` (`app_input.rs:98`). Tests: each type,
   each refused value, both ends of 64 bits, a date that does not exist, a default for a missing, a blank and a null value,
   `{x}` inside a value, 9007199254740993 back from text, 5 / 2 is 2.5.
-- [ ] `FA-1.12` **Look and prepare** (FA-R11, FA-R12, FA-R13). `look.rs`, `prepare.rs`. Tests: a delete with `returning`, a link, a
+- [x] `FA-1.12` **Look and prepare** (FA-R11, FA-R12, FA-R13). `look.rs`, `prepare.rs`. Tests: a delete with `returning`, a link, a
   folder without the right to write; no file, 0 bytes, a killed press, a killed start, WAL with and without rows left, no
   database, other tables; each look leaves the folder as it was; `tables.sql` killed after each statement, 8 at once, without
   `if not exists` started twice, no sample row.
-- [ ] `FA-1.13` **Press** (FA-R14, FA-R15 a question that fails). `press.rs`. After the
+- [x] `FA-1.13` **Press** (FA-R14, FA-R15 a question that fails). `press.rs`. After the
   save the connection is set to query only and has the list for questions (FA-R11). Tests: a failing second statement,
   `raise(rollback)`, `insert or rollback`, a foreign key, an unknown action; a question that fails after a press, the row is there.
 
 **W5: limits and the lock on the commit**
 
-- [ ] `FA-1.14` **Limits** (FA-R16, FA-R15 too much). `open.rs`, `rows.rs`, `lib.rs`. Tests: both sides of each limit, an endless question, a sort over 64 MiB; a
+- [x] `FA-1.14` **Limits** (FA-R16, FA-R15 too much). `open.rs`, `rows.rs`, `lib.rs`. Tests: both sides of each limit, an endless question, a sort over 64 MiB; a
   question that gives too much after a press, the row is there.
-- [ ] `FA-1.15` **Watchdog and commit** (FA-R17, FA-R15 time). `run.rs`, `main.rs`. Tests of the program: a slow `like`, 400 presses
+- [x] `FA-1.15` **Watchdog and commit** (FA-R17, FA-R15 time). `run.rs`, `main.rs`. Tests of the program: a slow `like`, 400 presses
   that end around the commit, the next look after a cut-off press; a question that runs out of time after a press, the row is there.
-- [ ] `FA-1.16` **The whole program** (FA-R6). `tests/program.rs`. Tests: each kind of request, a broken one, no environment, and
+- [x] `FA-1.16` **The whole program** (FA-R6). `tests/program.rs`. Tests: each kind of request, a broken one, no environment, and
   neither output nor error stream holds a value, file or row that it should not.
 
 **W6: the way to the machine** (FA-R18)
 
-- [ ] `FA-1.17` **Image and release.** `scripts/build-rootfs.sh:29-31, 180-199, 206-208, 429-437`; `scripts/release/package.sh:5, 10, 30, 37, 95-106`;
+- [x] `FA-1.17` **Image and release.** `scripts/build-rootfs.sh:29-31, 180-199, 206-208, 429-437`; `scripts/release/package.sh:5, 10, 30, 37, 95-106`;
   `.github/workflows/release-build.yml:173-185, 234-238, 255, 268`; `scripts/e2e/run.sh:86,97`; `scripts/e2e/firecracker-assets.sh:120,146`.
   Tests: `package.test.sh:18-72`, `rootfs-reader.test.sh:72-92`.
-- [ ] `FA-1.18` **`vam node init` and `vam node check`.** `node_install.rs:307-411`, `node_check.rs:189-266`. Tests: install with and
+- [x] `FA-1.18` **`vam node init` and `vam node check`.** `node_install.rs:307-411`, `node_check.rs:189-266`. Tests: install with and
   without it (`:1455`), the rebuild (`:1411`), the row (`:1021`).
-- [ ] `FA-1.19` **The scenario and the papers.** The scenario above; `NOTICE:81`; `AGENTS.md:66` (17 crates) and the table at `:134`;
+- [x] `FA-1.19` **The scenario and the papers.** The scenario above; `NOTICE:81`; `AGENTS.md:66` (17 crates) and the table at `:134`;
   `installation.md:157`; the two "Same row there" rows in `harness-hardening/1-reader-in-the-kit.md` and `5-node-check.md`;
   the spec's `Proves` lines; `cargo deny`.
 
@@ -153,12 +153,12 @@ after W6. Size is code and tests together.
 
 | Wave | Items | Model | Why | Needs | Size | Checks | Status |
 |---|---|---|---|---|---|---|---|
-| W1 | 1.1 to 1.5 | Sonnet medium | New crate and shared types; takes away the build risk first | none | M, 900 lines | B, `T1` | [ ] |
-| W2 | 1.6, 1.7 | Sonnet medium | Pure text work with many cases, no SQL runs | W1 | M, 1,100 lines | B, `T2` | [ ] |
-| W3 | 1.8 to 1.10 | Sonnet high | SQL permissions | W2 | M, 1,000 lines | B, `T3` | [ ] |
-| W4 | 1.11 to 1.13 | Sonnet high | Handles the person's data file; repair and transactions | W3 | L, 1,200 lines | B, `T3` | [ ] |
-| W5 | 1.14 to 1.16 | Sonnet high | The lock between commit and watchdog | W4 | M, 700 lines | B, `T3`, `T5` | [ ] |
-| W6 | 1.17 to 1.19 | Sonnet low | Copies the way of `vam-ask` line by line | W1 | M, 400 lines | B, `T6` | [ ] |
+| W1 | 1.1 to 1.5 | Sonnet medium | New crate and shared types; takes away the build risk first | none | M, 900 lines | B, `T1` | [x] |
+| W2 | 1.6, 1.7 | Sonnet medium | Pure text work with many cases, no SQL runs | W1 | M, 1,100 lines | B, `T2` | [x] |
+| W3 | 1.8 to 1.10 | Sonnet high | SQL permissions | W2 | M, 1,000 lines | B, `T3` | [x] |
+| W4 | 1.11 to 1.13 | Sonnet high | Handles the person's data file; repair and transactions | W3 | L, 1,200 lines | B, `T3` | [x] |
+| W5 | 1.14 to 1.16 | Sonnet high | The lock between commit and watchdog | W4 | M, 700 lines | B, `T3`, `T5` | [x] |
+| W6 | 1.17 to 1.19 | Sonnet low | Copies the way of `vam-ask` line by line | W1 | M, 400 lines | B, `T6` | [x] |
 
 W6 shares no file with W2 to W5, so it may run beside W2. The default is last, because all waves share one build folder.
 After W6, one read-only reviewer (Sonnet medium) reads the diff against the spec, and `rule.rs`, `prepare.rs` and `run.rs` in full.
@@ -414,6 +414,12 @@ None touches a route, a message or a locked decision.
 
 ## Follow-ups
 
+- **FA2, which starts the core, from FA1's build:**
+  - Pass the data folder's path without a link in it: a link anywhere in the path is refused.
+  - The core ends itself 250 ms after its limit, so wait a little over 10.25 s for a press.
+  - Code 2 also means that the core broke down with nothing saved. The error stream then says "vam-app could not finish the request".
+  - **To decide in FA2:** a hard link to another `app.db` is read as this app's data. The core refuses only soft links.
+- **FA1: an app with some 10,000 tables** passes a check, but a prepare may run out of its 5 s. Nothing is lost.
 - **FA7: a check on a real node.** Once FA2 to FA6 are in the lane, run `e2e/full-apps.live.spec.ts` of Squrell-App, and look at the desktop app by hand.
 - **Before any release: FA3.** Until then a publish with changed tables is refused while the app has data (FA2 question 2).
 - **Decide before any release: room to try a change.** A microVM's disk starts with about 64 MiB free (read in code), so a change
@@ -436,11 +442,18 @@ None touches a route, a message or a locked decision.
 | Date | Phase | What landed |
 |---|---|---|
 | 2026-12-29 | FA1 | Spec approved by the coordinator under the owner's delegation; tracker opened. Nothing built |
+| 2026-12-29 | FA1 W1 | Types, the SQL cutter, shared locks and near names, and `vam-app` answering a look. Static musl `vam-app`: 1,626,608 bytes. B and T1 green (vam-spec 912, vam-ask 20 + 1, vam-app 9); scenarios: none in FA1; fix cycles 0 |
 | 2026-12-29 | FA2 | Spec approved by the coordinator under the owner's delegation. Nothing built |
+| 2026-12-29 | FA1 W2 | The whole reader in `vam-spec` (`app_files`): files, grammar, notes and faults; FA-R1, R2, R3 and R5 met. `MAX_DATABASE_BYTES` is 255 MiB, so that the saved screen fits in VAM's 256 MiB too. B and T2 green (vam-spec 931, vam-app 1 + 2 + 6); scenarios: none in FA1; fix cycles 0 |
+| 2026-12-29 | FA1 W3 | The list of what SQL may do per place (`rule.rs`), a check, and SQLite's errors as faults; a `/*` that is not closed is now a fault (lane approver). The list also refuses `fts3_tokenizer`, which takes an address in memory as a bound value. FA-R4, R7 and R10 met; R9's way back is W4. B and T3 green (vam-app 69, vam-spec `app_` 84); scenarios: none in FA1; fix cycles 0 |
+| 2026-12-29 | FA1 W4 | A press's values, a look, a prepare and a press (`values.rs`, `look.rs`, `prepare.rs`, `press.rs`); a column name is now ASCII only. A link or folder in place of `app.db-journal` or `-wal` is `damaged` too. FA-R8, R9, R11 to R14 met; FA-R15 waits for W5 (too slow, too much). B and T3 green (vam-app 121, vam-ask 20 + 1, vam-spec `app_` 84); scenarios: none in FA1; fix cycles 0 |
+| 2026-12-29 | FA1 W5 | The limits of a request, and the watchdog with its lock on the commit (`run.rs`, `end.rs`). A panic ends with code 2 and a fixed line, or answers as saved after the save. FA-R6, R15, R16 and R17 met. Static musl `vam-app`: 1,954,368 bytes, a look and a press tried by hand, about 65 MiB at most for large questions. B, T3 and T5 green (vam-app 152; `vam-ask` unchanged); of the 400 presses of one run 212 were saved (36 answered by the watchdog) and 188 cut off; scenarios: none in FA1; fix cycles 0 |
 | 2026-12-29 | FA3 | Spec approved by the coordinator under the owner's delegation. Nothing built |
 | 2026-12-29 | FA4 | Spec approved by the coordinator under the owner's delegation. Nothing built |
 | 2026-12-29 | FA6 | Spec approved by the coordinator under the owner's delegation. Nothing built |
+| 2026-12-29 | FA1 W6 | `vam-app` goes to the machine the way of `vam-ask`: image, release bundle, `vam node init`, the base manifest and the `app core` row of `vam node check`. FA-R18 met. B and T6 green (package 57, rootfs-reader 39, workflow 116 with actionlint skipped, vam-cli `node_` 68, vam-orchestrator `node_base` 25, 7 scenarios, `cargo deny --exclude-dev check`, because plain `cargo deny check` panics on the self dev-dependency of `vam-orchestrator`, as `guards.sh` notes); not run: an image build with Docker, a microVM; fix cycles 0 |
 | 2026-12-29 | FA5 | Spec approved by the coordinator under the owner's delegation. Nothing built |
 | 2026-12-29 | FA7 | Spec approved by the coordinator under the owner's delegation, in Squrell-App and one part here. Nothing built |
 | 2026-12-29 | FA7 | Wave plan approved by the coordinator under the owner's delegation, with three answers. Waves start |
 | 2026-12-29 | FA9 | Spec approved by the coordinator under the owner's delegation, in both repos. Nothing built |
+| 2026-12-29 | FA1 review | The findings of a review fixed, each test first: a `tables.sql` that ends with no table, every parameter as SQLite reads it (with a second look in a check), the message filled only to its limit, quadratic work in the list, the faults and the reader, the wait for a writer, the columns of every question, and an app's own `pragma_` tables (one named as a `pragma_` function stays refused). B and T3 green (vam-app 164, vam-spec 936, vam-ask 21); static musl `vam-app`: 1,962,560 bytes, a prepare, press and look tried by hand. Open: some 10,900 tables, the most that 256 KB hold, pass a check but a prepare takes about its 5 s, which is SQLite's own work; scenarios: none in FA1; fix cycles 0 |
