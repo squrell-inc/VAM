@@ -1044,19 +1044,25 @@ pub(crate) fn route_removal_starts<'a>(
 #[cfg_attr(not(test), allow(dead_code))]
 impl RouteRemoval<'_> {
     /// The service answered with a result. `words` is its `result` string: `change` and a delete
-    /// by id give one, a list delete none. A `change` without one counts as a lost answer.
+    /// by id give one, a list delete none. A `change` or a delete by id whose words are missing or
+    /// not those of its kind counts as a lost answer.
     pub(crate) fn answered(mut self, words: Option<&str>) {
         match &self.going {
             Going::Nothing => {}
             Going::List => self.list_gone(false),
             Going::Fact { id, deleted, texts } => {
-                if words.is_none() && !deleted {
+                let known: &[&str] = if *deleted {
+                    &["Forgot "]
+                } else {
+                    &["Remembered ", "Pinned ", "Unpinned "]
+                };
+                let said = |words: &&str| known.iter().any(|word| words.starts_with(word));
+                // Returned unsettled: dropped, it counts as lost.
+                let Some(words) = words.filter(said) else {
                     return;
-                }
+                };
                 // The words name every fact that went; a delete's own id went whatever they say.
-                let mut ids = words
-                    .map(crate::memory_tool::removed_ids)
-                    .unwrap_or_default();
+                let mut ids = crate::memory_tool::removed_ids(words);
                 if *deleted && !ids.contains(id) {
                     ids.push(id.clone());
                 }
@@ -1065,7 +1071,7 @@ impl RouteRemoval<'_> {
                 } else {
                     self.facts_gone(&ids, &[], false);
                 }
-                if words.is_some_and(crate::memory_tool::says_shared) {
+                if crate::memory_tool::says_shared(words) {
                     release(self.store, &self.person, texts);
                 }
             }
@@ -3497,6 +3503,32 @@ mod tests {
         assert_eq!(node.holds("run-a", "sess-a"), A_GONE);
         route(&node.store, words_of(ID_B)).failed("the stream broke");
         assert_eq!(node.holds("run-a", "sess-a"), (false, false));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_route_answer_in_unknown_words_counts_as_lost() {
+        let forgot = format!("Forgot {ID_A} (personal)");
+        let kept = format!("Remembered {ID_A} (personal, already saved)");
+        let cases = [
+            (words_of(ID_A), Some("Saved.")),
+            (words_of(ID_A), Some(forgot.as_str())),
+            (RouteCall::Delete { id: ID_A }, Some(kept.as_str())),
+            (RouteCall::Delete { id: ID_A }, None),
+        ];
+        for (call, words) in cases {
+            let node = Node::new();
+            node.noted("run-a", "sess-a", "u1").await;
+            route(&node.store, call).answered(words);
+            assert_eq!(node.holds("run-a", "sess-a"), A_GONE, "{words:?}");
+            assert_eq!(node.records(), 1, "{words:?}");
+        }
+        for word in ["Pinned", "Unpinned"] {
+            let node = Node::new();
+            node.noted("run-a", "sess-a", "u1").await;
+            route(&node.store, words_of(ID_A)).answered(Some(&format!("{word} {ID_A} (personal)")));
+            assert_eq!(node.holds("run-a", "sess-a"), BOTH);
+            assert_eq!(node.records(), 0);
+        }
     }
 
     #[test]
