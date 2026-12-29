@@ -18,11 +18,11 @@ when:
   - approve: { as: org-administrator }
   - expect: { run: succeeded }
   - expect: { thread: { role: tool, contains: "Remembered f_" } }
-  - chat: { text: "e2e-step:k Write the update for the client", as: org-administrator, harness: { context: { suggestMemories: true } } }
+  - chat: { text: "e2e-step:k Write the Friday update for the client with numbers", as: org-administrator, harness: { context: { suggestMemories: true } } }
   - expect: { run: succeeded }
   - expect: { event: memory.suggested, fields: { outcome: shown } }
   - expect: { thread: { role: assistant, contains: "owner has both" } }
-  - chat: { text: "e2e-step:m Write the update for the client", as: org-member, harness: { context: { suggestMemories: true } } }
+  - chat: { text: "e2e-step:m Write the Friday update for the client with numbers", as: org-member, harness: { context: { suggestMemories: true } } }
   - expect: { run: succeeded }
 then:
   - expect: { event: memory.suggested, fields: { outcome: none } }
