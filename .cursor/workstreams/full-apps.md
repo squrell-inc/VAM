@@ -338,6 +338,7 @@ is missing. Each is red for the right reason today: the publish answers "path mu
 | `an-agent-uses-an-app-made-of-files` | process | uses | 37, 49 | `an-agent-finds-reads-and-presses-an-app` | W7 |
 | `a-copy-of-an-app-made-of-files-starts-empty-and-works` | process | builds, `org-member` | 39 | `a-template-copy-starts-with-an-empty-data-folder` | W7 |
 | `an-app-made-of-files-says-that-there-are-more-rows` | process | builds, with shell | 41, 48 | as the second | W8 |
+| `an-app-made-of-files-whose-data-folder-was-removed-keeps-its-data` (asked for by the approver at W7) | process | a new piece: with shell and a `delete_file` that asks | 43, 44 | `an-agent-that-deletes-the-data-folder-does-not-delete-the-data` | W7 |
 | `an-app-made-of-files-works-on-a-microvm` | firecracker | builds | 42 | `an-app-handler-cannot-reach-the-network-or-secrets` | the release PR |
 
 FA-R50 adds none: `an-owner-presses-an-app-button-and-the-data-changes` and `an-agent-finds-reads-and-presses-an-app` stay green in W1, W2, W4, W6 and W7. A
@@ -371,44 +372,44 @@ wave that turns a scenario green takes `pending` off and never edits what it exp
   the network, the environment, a write in a look, a 101 MiB file (allowed), 257 MiB (not), a lock that can't be set.
 
 **W3: what a publish is made of, all in `vam-spec`** (FA-R34, R37)
-- [ ] `FA-2.8` **The maker of `page.json`** (FA-R37). `small_app.rs`. Tests: each row of the table, a node maximum of 5 s, the result passes
+- [x] `FA-2.8` **The maker of `page.json`** (FA-R37). `small_app.rs`. Tests: each row of the table, a node maximum of 5 s, the result passes
   `app_manifest::validate` (`:620`) and `check_publish_rules` (`:115`), names with odd letters.
-- [ ] `FA-2.9` **The words of the page check** (FA-R34). `CheckOptions` (`blocks/mod.rs:77`) gets one more option, and `Action` of `app_files` its header's
+- [x] `FA-2.9` **The words of the page check** (FA-R34). `CheckOptions` (`blocks/mod.rs:77`) gets one more option, and `Action` of `app_files` its header's
   `line` (trap 4); the old words are in `blocks/check.rs:378, 397, 497-522, 819, 1296, 1371-1381, 1445, 1798, 2637-2646, 2837`, `blocks/mod.rs:155, 207`,
   `issue.rs:161`, `layout.rs:30`, `app_manifest.rs:115, 310`. Tests: each fault with its file and line; every code of `issue.rs:27` run once and no old word
   in the text; the tests of old pages unchanged.
 
 **W4: publish, up to the check** (FA-R30 to R34)
-- [ ] `FA-2.10` **The path and the folder** (FA-R30, R31). `page_publish.rs:249-257`, `:561`, `:1076`. Tests: each path; a link, 257 KB, a file in `data/`,
+- [x] `FA-2.10` **The path and the folder** (FA-R30, R31). `page_publish.rs:249-257`, `:561`, `:1076`. Tests: each path; a link, 257 KB, a file in `data/`,
   an edit and a new file in the same step, each from both kinds of saved step (`:1469`, `:1639`).
-- [ ] `FA-2.11` **Ask the core** (FA-R32, R33). New `small_app.rs`: one function for check, look and prepare, and the judge of each answer. Tests: an answer
+- [x] `FA-2.11` **Ask the core** (FA-R32, R33). New `small_app.rs`: one function for check, look and prepare, and the judge of each answer. Tests: an answer
   with foreign questions, bad names, over 256 KB; codes 12 and 13 at a publish; a long request to an old guest sends the short check first and nothing after
   it.
-- [ ] `FA-2.12` **Faults of the page** (FA-R34, vamd's part). `check_app` (`:571`) gets a sister for small apps. Test: all faults of one publish at once, 21
+- [x] `FA-2.12` **Faults of the page** (FA-R34, vamd's part). `check_app` (`:571`) gets a sister for small apps. Test: all faults of one publish at once, 21
   faults.
 
 **W5: publish, in the line** (FA-R35, R36, R38, R41, R50)
-- [ ] `FA-2.13` **The look, and changed tables** (FA-R35, R36). `page_publish.rs:1180-1290`. Tests: each line of the table with the old version still
+- [x] `FA-2.13` **The look, and changed tables** (FA-R35, R36). `page_publish.rs:1180-1290`. Tests: each line of the table with the old version still
   current; tables that differ only in comments; different tables with `needs: tables`, with unreadable data, with a look that gives no answer.
-- [ ] `FA-2.14` **The prepare and its permit** (FA-R38, R41). `app_data.rs:335-397, 636-697`: the permit carries a `Why`. Tests: a save after a look is
+- [x] `FA-2.14` **The prepare and its permit** (FA-R38, R41). `app_data.rs:335-397, 636-697`: the permit carries a `Why`. Tests: a save after a look is
   refused; the history says "agent edit" by the run; a failing prepare; a background copy; vamd stopped between version and prepare, then a press.
-- [ ] `FA-2.15` **Two apps in one folder** (FA-R50). `:1294`. Test: both orders (trap 9).
+- [x] `FA-2.15` **Two apps in one folder** (FA-R50). `:1294`. Test: both orders (trap 9).
 
 **W6: presses** (FA-R33, R43 to R47)
-- [ ] `FA-2.16` **The request and the answer** (FA-R43, R44, R33 at a press). `app_call.rs:1041, 1068, 1145, 1348`. Tests: each row of FA-R44, codes 12 and
+- [x] `FA-2.16` **The request and the answer** (FA-R43, R44, R33 at a press). `app_call.rs:1041, 1068, 1145, 1348`. Tests: each row of FA-R44, codes 12 and
   13, an old app's request and answer unchanged.
-- [ ] `FA-2.17` **A publish while a press waits** (FA-R46). `app_call.rs:589`, `page_calls.rs`. Tests: same button and the version in the row, the answer
+- [x] `FA-2.17` **A publish while a press waits** (FA-R46). `app_call.rs:589`, `page_calls.rs`. Tests: same button and the version in the row, the answer
   and the page; no such button; one more value; `:free` that became `:ask`; the rate counted once.
-- [ ] `FA-2.18` **Whose data is on the page** (FA-R47, R45). `page_calls.rs:755`, `app_call_page.rs:36, 137`. Tests: a state of an older version is left out
+- [x] `FA-2.18` **Whose data is on the page** (FA-R47, R45). `page_calls.rs:755`, `app_call_page.rs:36, 137`. Tests: a state of an older version is left out
   for a small app and kept for an old one; a save that fails is `durable: false` and the next press saves.
 
 **W7: everyone else who reads the app** (FA-R39, R49, R50)
-- [ ] `FA-2.19` **Copies and other readers** (FA-R39). `page_publish.rs:898-988`, `:2309` with `session_end.rs:1215`, `app_retention/removing.rs:617-627`
+- [x] `FA-2.19` **Copies and other readers** (FA-R39). `page_publish.rs:898-988`, `:2309` with `session_end.rs:1215`, `app_retention/removing.rs:617-627`
   (question 3). Tests: a copy published again, share dialog, download, pin, a removed data folder, a workspace emptied and published again, the kept picture
   after a session.
-- [ ] `FA-2.20` **Agents** (FA-R49). `use_app/answer.rs:190`. Tests: a long list of buttons; `try_app` still refuses a small app (`try_app/mod.rs:302,
+- [x] `FA-2.20` **Agents** (FA-R49). `use_app/answer.rs:190`. Tests: a long list of buttons; `try_app` still refuses a small app (`try_app/mod.rs:302,
   320`).
-- [ ] `FA-2.21` **The texts.** `tool_words.rs:95, 299` with `skills.rs:2146`; `AGENTS.md:135`; `docs/src/content/docs/runtime/tools.md:466, 498`.
+- [x] `FA-2.21` **The texts.** `tool_words.rs:95, 299` with `skills.rs:2146`; `AGENTS.md:135`; `docs/src/content/docs/runtime/tools.md:466, 498`.
 
 **W8: more rows** (FA-R48)
 - [ ] `FA-2.22` **`_more`.** `small_app::page_data`, used by the guest for the picture and by vamd for `state`; `blocks/render.rs:1305-1371, 1481`; a phrase
@@ -427,11 +428,11 @@ scenarios.
 | W0 | 2.0 | Sonnet low | Each has a scenario to copy | none | M, 600 lines YAML | B0, S | [x] |
 | W1 | 2.1 to 2.4 | Sonnet medium | Small parts on both ends of one message | W0 | M, 600 | B, T1 | [x] |
 | W2 | 2.5 to 2.7 | Sonnet high | The locks around code that agents write | W1 | M, 900 | B, T2 | [x] |
-| W3 | 2.8, 2.9 | Sonnet medium | Pure text work with many cases | W1, beside W2 | M, 900 | B, T3 | [ ] |
-| W4 | 2.10 to 2.12 | Sonnet high | Distrusts what the machine answers | W2, W3 | L, 1,100 | B, T4 | [ ] |
-| W5 | 2.13 to 2.15 | Sonnet high | Order of line, version, data set and save | W4 | M, 900 | B, T5 | [ ] |
-| W6 | 2.16 to 2.18 | Sonnet high | A press and a publish cross each other | W5 | L, 1,000 | B, T6 | [ ] |
-| W7 | 2.19 to 2.21 | Sonnet medium | Many small readers, clear rules | W6 | M, 600 | B, T7 | [ ] |
+| W3 | 2.8, 2.9 | Sonnet medium | Pure text work with many cases | W1, beside W2 | M, 900 | B, T3 | [x] |
+| W4 | 2.10 to 2.12 | Sonnet high | Distrusts what the machine answers | W2, W3 | L, 1,100 | B, T4 | [x] |
+| W5 | 2.13 to 2.15 | Sonnet high | Order of line, version, data set and save | W4 | M, 900 | B, T5 | [x] |
+| W6 | 2.16 to 2.18 | Sonnet high | A press and a publish cross each other | W5 | L, 1,000 | B, T6 | [x] |
+| W7 | 2.19 to 2.21 | Sonnet medium | Many small readers, clear rules | W6 | M, 600 | B, T7 | [x] |
 | W8 | 2.22, 2.23 | Sonnet medium | One function, one line on the page, the papers | W7 | S, 400 | B, T8 | [ ] |
 
 **Three pull requests into the lane, as the spec says.** PR 1 (message, guest, locks): W0, W1, W2. PR 2 (publish and press): W3 to W7. PR 3 (`_more`): W8.
@@ -724,6 +725,9 @@ None touches a route, a message or a locked decision.
   new processes. A memory bug in SQLite, reached by an agent's SQL, could then end that agent user's own processes in its machine. The handlers
   of old apps have the same gap. Later: a system call list of the core's own (`crates/vam-runtime/src/seccomp.rs`), decided before agents without
   the right to run commands can make apps (FA5).
+- **Decide before any release: a page that was open before a publish.** A press sends no version, so a button that has since become `:ask` runs
+  without asking. FA-R46 covers only a press that waited in the line; old apps do the same. Closing it needs the page's version in the press
+  request.
 
 ## Progress log
 
@@ -749,5 +753,11 @@ None touches a route, a message or a locked decision.
 | 2026-12-29 | FA2 W0 | 11 scenarios, all pending. The ten process ones run red at their first look at the published page, class product; the microVM one not run (no KVM). The apps' SQL was tried on the real core. Scenarios: 0 green, 10 red; fix cycles 0 |
 | 2026-12-29 | FA2 W1 | FA-2.1 to 2.4: the `only_look` mark, long requests in pieces, `vam_spec::small_app`, a hard linked `app.db` is damaged, a static core in `run.sh`. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for the four changed crates, e2e check (930); vam-vsock 14, `small_app` 4, vam-spec without features, vam-app, `driver::` 22, `app_handler` 26, `process_guest` 3 (after mending one old assertion that also failed without this wave: the picture is written pretty). Not run: the rest of the orchestrator's tests, a microVM, macOS and arm64. The two old app scenarios green. One fix cycle (a wrong expected bytes literal in a new test). |
 | 2026-12-29 | FA2 W2 | FA-2.5 to 2.7: `core_run.rs` starts the guest's `vam-app` for `vam:app` (program only from the runtime's own places), saves nothing after a marked request and refuses a mark that doesn't fit, and locks the core (`landlock::apply_for_core`: its program, `/dev/urandom` and the opened data folder; no TCP, no socket, no environment, 256 MiB, 256 MiB files; any lock that fails stops the start). No process limit for the core: it would count the threads of a live run. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for `vam-runtime` (also with `process-guest`), e2e check (930), lib `core_run app_handler app_ask landlock exec try_app` 113, `process_guest` 3, scenarios: the two old app ones and `an-app-handler-that-fails…`, `…runs-too-long…` green. The real static `vam-app` tried once under the locks (check, look, prepare, press, a refused one, a WAL repair), not kept as a test. Not run: `an-app-handler-cannot-reach…` (KVM), a microVM, a kernel without Landlock, a runtime that is not root, macOS, arm64; fix cycles 0 |
+| 2026-12-29 | FA2 W3 | FA-2.8 and 2.9, all in `vam-spec`: `small_app::page_json` and `page_faults`, `CheckOptions.app` with the words of the check for an app made of files (`blocks/app_words.rs`), `Action.line`, `layout::warnings_in`, `small_app::risky_name_warnings`. vamd only got `app: None`. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for `vam-spec` and `vam-orchestrator`, e2e check (930), vam-spec lib 953, vam-spec without features, `page_publish` 83, `pages_skill` 17. Not run: scenarios (vamd does not use the new code before W4), the rest of the orchestrator's tests; fix cycles 0 |
+| 2026-12-29 | FA2 W4 | FA-2.10 to 2.12: `page_publish` takes `apps/<name>/app.blocks`, reads its folder from the saved step, has the shared reader judge it, asks the run's machine for a check (`vam-orchestrator/src/small_app.rs`: one short check per machine first, the answer bounded and compared with the files), then checks the page against the `page.json` VAM makes and stores the files as they are. No look and no prepare yet (W5). One new refusal for a `page.json` over 256 KB (spec change, approval pending). Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for `vam-spec` and `vam-orchestrator`, e2e check (930), lib `page_publish small_app app_data data_sets driver:: use_app` 300, vam-spec lib 953, vam-spec without features, vam-app 165, scenarios: the mistakes one now green and active, the two old app ones green. Not run: the rest of the orchestrator's tests, a microVM, macOS, arm64; fix cycles 0 |
+| 2026-12-29 | FA2 W5 | FA-2.13 to 2.15: after the check, a publish of an app made of files takes its place in the Space's line, sends a look and follows FA-R35 and FA-R36, stores the version and sends one prepare that saves (`page_publish/in_the_line.rs`). The permit to save is now `app_data::Permit` with its `Why`, so the prepare's save is an "agent edit" by the run and a press is as before; it is taken back when its request ends. An app and an old app in one folder: the refusal names the folder. From W4: a check without the columns of every question is no answer. FA-R35 and R50 met. **Open:** an agent that removes the data folder and publishes gets other tables through, and the prepare saves an empty database as the newest version (the older ones stay in the history); tried with the stand-in, left as the table of FA-R35 says until the approver decides. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for `vam-orchestrator`, e2e check (930), lib `page_publish small_app app_data data_sets driver:: session_end turn_commit app_call use_app` 442, scenarios: the mistakes one, the two old app ones, the deleted-data-folder one and the template copy green; the publish and the changed-tables ones (pending) now get past the publish and stop at the first press (W6). Not run: the rest of the orchestrator's tests, a microVM, macOS, arm64; fix cycles 0 |
+| 2026-12-29 | FA2 W6 | First, a commit of its own, the gap W5 left open: vamd says with a look, a prepare and a press whether the app has data (`has_data`), and the guest starts nothing without a non-empty `app.db`; a publish warns and sends no prepare, a press answers 503 `app_data_unavailable`, reason `missing` (seven class B spec rows, approval pending). Then FA-2.16 to 2.18: a press of an app made of files asks the core with the files of the version (`app_call/core_press.rs`), answers as FA-R44 says, and says after every failure that may follow a save that the change may have been saved (also after a stop of vamd); a press that waited while the app was published runs the new version or is refused (FA-R46); only a `state` of the current version is drawn (FA-R47). FA-R30, R31, R33, R36, R38, R40, R43 to R47 met. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for `vam-orchestrator`, `vam-runtime` and `vam-spec`, e2e check (930), vam-runtime lib `core_run` 17, lib `app_call page_calls app_queue use_app small_app page_publish` 271, scenarios: the six of this wave now green and active, the mistakes one and the two old app ones green. Not run: the rest of the orchestrator's tests, a microVM, macOS, arm64; fix cycles 0 on the code (three mistakes in the new press tests mended: the caller was not the owner, one value declared and not used, one test over the rate limit) |
+| 2026-12-29 | FA2 W7 | FA-2.19 to 2.21: a template copy, an emptied workspace and a restored one get no `page.json` of an app made of files; the kept picture goes by the published version; a long button list names `actions.sql`; `page_publish`'s description and the papers name `app.blocks`. One new scenario and world piece for a removed data folder. FA-R39 and R49 met. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for `vam-orchestrator` and `vam-runtime`, e2e check (931), lib `page_publish use_app app_retention session_end page_templates pins` (361, after two mistakes in new tests), vam-runtime lib `skills tool_words try_app` 85, scenarios: the uses one, the copy one, the new one and the two old app ones green and active. Not run: the rest of the orchestrator's tests, a restore with such an app, a microVM, macOS, arm64; fix cycles 0 on the code (one mock rule added to the new scenario) |
+| 2026-12-29 | FA2 review, part 2 | An app published as a card or a document in between can be published as an app again, and its tables are still held against its last version as an app; the save of a press that never ran is taken back, and a publish's check takes an open one back unless a press holds the line; a prepare that ends without a saved version warns, with its own words for lost data and for a machine without the core; the data folder and the page cap are judged again after the wait for the line; tests for the other readers through the page and pin routes and for a node restore. DS-R716 and TU-R201 approved. Ran: fmt, `cargo check --workspace`, clippy 1.97.0 for `vam-orchestrator`, e2e check, lib `page_publish small_app app_data data_sets app_call page_calls use_app app_retention session_end restore pins driver::` 620 (619, then one test that expected no warning was set right and its module run again, 16), 14 scenarios green. Not run: the rest of the orchestrator's tests, other crates' tests, a microVM, macOS, arm64; fix cycles 1 |
 | 2026-12-29 | FA7 | Built and verified against a made-up node, all seven waves: VAM #616 (the page script), Squrell-App #176 (the same script) and #177 (the rest). FA-R180 to R198 met. Ran: `tsc`, vitest 3179 passed and 2 skipped, `cargo test page_apps` 3, `vite build`, the page, app and dashboard suites on Desktop Web 182 of 184, then one more passed alone; the last fails before FA7 too, see the follow-ups. Not run: a real node, the desktop app, Mobile Web, WebKit, the other `src-tauri` tests, CI |
 | 2026-12-29 | FA7 | The App home scenario `a-chat-from-an-app-has-the-item-as-its-name` mended (Squrell-App #178, the test only): its second message came within the app's 400 ms limit for double sends. The scenario 6 of 6, `app-home.spec.ts` 32 passed. All 184 page tests of FA7 have now passed |

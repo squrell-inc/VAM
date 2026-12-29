@@ -225,6 +225,7 @@ Proved by `an-agent-finds-a-held-back-connection-tool`, `with-tool-search-off-ev
 publishing, draws the page in the limited `vam-doc` child, and runs `handler.py` for each press as a real press does:
 no internet, no secrets, the same limits. The copy is the only place the handler can write to, and it is deleted when
 the call ends. Links are not copied. A test writes no app call, no receipt line of its own and no workspace file.
+`try_app` doesn't take an app made of files (`app.blocks`) yet.
 
 The answer is one JSON object:
 
@@ -463,7 +464,8 @@ it (`app_not_here`). It takes `app`, `button`, `values` and `query`, and nothing
 | `app`, `button`, `values` | Presses a button, as the person's own press does |
 | `app`, `query` | Asks the app's data with one SQL query, which only reads |
 
-`app` is the app's folder, the path of its `page.json`, its page id or its exact title. The host checks a press against the
+`app` is the app's folder, the path of its `page.json` (`app.blocks` for an app made of files), its page id or its
+exact title. An app made of files works here like any app; a list of buttons that is too long names its `actions.sql`. The host checks a press against the
 published version first: a fault (`app_not_found`, `button_not_found`, `input_invalid`, `input_too_large`) is answered
 with no card and nothing run. A button that calls a connected tool is refused with `button_needs_tool`: the agent calls
 that tool itself.
@@ -495,7 +497,8 @@ The answer has `query`, `columns`, `rows` and `cut`: at most 200 rows and 16 KiB
 One query runs for at most 5 seconds. Agents may ask one app 30 times a minute (10 at once), counted apart from presses.
 Questions wait in the same line as presses.
 
-The database is `database.file` of `page.json`, or without it the only SQLite file in `dataFolder`. `database.tables`
+The database is `database.file` of `page.json`, or without it the only SQLite file in `dataFolder` (`data/app.db` for
+an app made of files, with the comments of its `tables.sql` as the notes). `database.tables`
 holds the builder's notes, up to 6 KiB. Reading the app shows them with its tables, whole up to 30 tables or 8 KiB:
 
 ```json

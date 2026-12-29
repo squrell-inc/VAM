@@ -249,7 +249,7 @@ impl SpaceQueues {
     }
 
     #[cfg(test)]
-    fn waiting(&self, space_id: &str) -> usize {
+    pub(crate) fn waiting(&self, space_id: &str) -> usize {
         self.slot(space_id).lock().waiting.len()
     }
 }

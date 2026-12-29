@@ -363,6 +363,21 @@ impl SqliteWorkflowStore {
         Ok(())
     }
 
+    /// Keeps a running call with the version that it runs after all: the app was published
+    /// while the press waited (FA-R46).
+    pub fn move_app_call_to_version(
+        &self,
+        call_id: &str,
+        version: i64,
+    ) -> Result<(), OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        conn.execute(
+            "UPDATE page_app_calls SET version = ?2 WHERE call_id = ?1 AND status = 'running'",
+            params![call_id, version],
+        )?;
+        Ok(())
+    }
+
     /// The row a caller made with this key on this page.
     pub fn app_call_by_key(
         &self,
@@ -735,33 +750,48 @@ impl SqliteWorkflowStore {
     /// same key replays it (AP-R18). Called at vamd start, when no call of this process can be
     /// running yet, and for a call whose machine died (AP-R34). Returns the rows changed.
     pub fn fail_running_app_calls(&self, now: i64) -> Result<usize, OrchestratorError> {
-        let reply = Reply::error(
-            503,
-            "Unavailable",
-            "machine_unavailable",
-            "the call was cut short because the machine or vamd stopped",
-        )
-        .retry_after(10);
+        let cut_short = "the call was cut short because the machine or vamd stopped";
+        let reply = |words: String| {
+            Reply::error(503, "Unavailable", "machine_unavailable", words)
+                .retry_after(10)
+                .to_stored()
+        };
         let conn = self.spaces_conn()?;
-        Ok(conn.execute(
+        // A person's press of an app made of files may have been saved (full-apps FA-R44), so
+        // that nobody presses twice.
+        let may = format!("{cut_short}. {}", crate::app_call::MAY_BE_SAVED);
+        let small = conn.execute(
+            "UPDATE page_app_calls SET status = 'failed', error_code = 'machine_unavailable', \
+             response_json = ?1, finished_at = ?2 \
+             WHERE status = 'running' AND kind = ?3 AND pressed_by <> 'agent' \
+             AND page_id IN (SELECT page_id FROM pages WHERE path LIKE 'apps/%/app.blocks')",
+            params![reply(may), now, KIND_APP_CALL],
+        )?;
+        let others = conn.execute(
             "UPDATE page_app_calls SET status = 'failed', error_code = 'machine_unavailable', \
              response_json = ?1, finished_at = ?2 WHERE status = 'running'",
-            params![reply.to_stored(), now],
-        )?)
+            params![reply(cut_short.to_string()), now],
+        )?;
+        Ok(small + others)
     }
 
     /// The `state` of the newest successful call on a page whose stored answer is still kept
-    /// (24 h, AP-R21); `None` when there is none (AP-R35).
-    pub fn newest_call_state(&self, page_id: &str) -> Result<Option<Value>, OrchestratorError> {
+    /// (24 h, AP-R21); `None` when there is none (AP-R35). With `only_version`, of the calls
+    /// that ran that version: an app made of files shows no data of older questions (FA-R47).
+    pub fn newest_call_state(
+        &self,
+        page_id: &str,
+        only_version: Option<i64>,
+    ) -> Result<Option<Value>, OrchestratorError> {
         let conn = self.spaces_conn()?;
         let mut stmt = conn.prepare(
             "SELECT response_json FROM page_app_calls \
              WHERE page_id = ?1 AND kind = ?2 AND status = ?3 AND response_json IS NOT NULL \
+             AND (?4 IS NULL OR version = ?4) \
              ORDER BY created_at DESC, rowid DESC",
         )?;
-        let rows = stmt.query_map(params![page_id, KIND_APP_CALL, status::OK], |r| {
-            r.get::<_, String>(0)
-        })?;
+        let of = params![page_id, KIND_APP_CALL, status::OK, only_version];
+        let rows = stmt.query_map(of, |r| r.get::<_, String>(0))?;
         for text in rows {
             let state = Reply::from_stored(&text?)
                 .and_then(|reply| reply.body.get("state").cloned())
@@ -996,7 +1026,7 @@ mod tests {
     #[test]
     fn the_newest_successful_call_state_wins_and_failures_and_expired_answers_do_not() {
         let store = SqliteWorkflowStore::in_memory().unwrap();
-        assert_eq!(store.newest_call_state("pg_1").unwrap(), None);
+        assert_eq!(store.newest_call_state("pg_1", None).unwrap(), None);
         let (a, b, c, d) = (
             new_row(&store, "a"),
             new_row(&store, "b"),
@@ -1011,11 +1041,11 @@ mod tests {
         }
         // `d` is still running (no answer), `c` failed: `b` is the newest success.
         assert_eq!(
-            store.newest_call_state("pg_1").unwrap(),
+            store.newest_call_state("pg_1", None).unwrap(),
             Some(json!({ "count": 2 }))
         );
         // Another page's calls are not read.
-        assert_eq!(store.newest_call_state("pg_2").unwrap(), None);
+        assert_eq!(store.newest_call_state("pg_2", None).unwrap(), None);
         // Once `b`'s answer is emptied (past its 24 h), `a` is the newest that is kept.
         store
             .spaces_conn()
@@ -1026,7 +1056,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            store.newest_call_state("pg_1").unwrap(),
+            store.newest_call_state("pg_1", None).unwrap(),
             Some(json!({ "count": 1 }))
         );
     }

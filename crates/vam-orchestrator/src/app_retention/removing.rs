@@ -615,7 +615,10 @@ impl<'a> Remover<'a> {
                 }
                 if version.version == app.page.version {
                     let root = app.page.path.rsplit_once('/').map(|(root, _)| root);
-                    let files = list.files.into_iter().map(|file| ManifestFile {
+                    let in_workspace = list.files.into_iter().filter(|file| {
+                        !crate::page_publish::stays_out_of_workspace(&app.page.path, &file.path)
+                    });
+                    let files = in_workspace.map(|file| ManifestFile {
                         path: match root {
                             Some(root) => format!("workspace/{root}/{}", file.path),
                             None => format!("workspace/{}", file.path),

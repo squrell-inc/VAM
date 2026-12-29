@@ -147,6 +147,8 @@ pub enum AppHandlerError {
     Internal(String),
     /// The image has no `vam-app`, the core of apps made of files (FA-R33).
     NoProgram,
+    /// The app has data and the data folder has no `app.db` (DS-R238). Nothing ran.
+    NoData,
 }
 
 impl std::fmt::Display for AppHandlerError {
@@ -155,19 +157,21 @@ impl std::fmt::Display for AppHandlerError {
             Self::MachineUnavailable(m) => write!(f, "{MACHINE_UNAVAILABLE}: {m}"),
             Self::InvalidArgument(m) | Self::Internal(m) => f.write_str(m),
             Self::NoProgram => f.write_str("this machine has no vam-app"),
+            Self::NoData => f.write_str("the app's data is missing"),
         }
     }
 }
 
 impl AppHandlerError {
     /// The `VamErrorCode` the envelope carries (UNAVAILABLE 14, INVALID_ARGUMENT 3, INTERNAL 13,
-    /// UNIMPLEMENTED 12).
+    /// UNIMPLEMENTED 12, FAILED_PRECONDITION 9).
     pub fn code(&self) -> i32 {
         match self {
             Self::MachineUnavailable(_) => 14,
             Self::InvalidArgument(_) => 3,
             Self::Internal(_) => 13,
             Self::NoProgram => 12,
+            Self::NoData => 9,
         }
     }
 }
