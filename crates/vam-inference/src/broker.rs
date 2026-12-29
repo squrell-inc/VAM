@@ -136,6 +136,10 @@ pub type HarnessSource = Arc<dyn Fn() -> vam_spec::harness::Adapter + Send + Syn
 /// the run has `context.ledgerNote` off or no board. Read for every main request, never cached.
 pub type LedgerNoteSource = Arc<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
 
+/// The whole memory note of the run bound to the session; `Ok(None)` with no stored lines.
+/// Read for every main request.
+pub type MemoryNoteSource = Arc<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
+
 /// Host-side inputs of the wire plan, grouped to keep `process_request` readable.
 #[derive(Clone, Default)]
 struct HostWire {
@@ -145,6 +149,8 @@ struct HostWire {
     replies: Arc<Mutex<ReplyStore>>,
     /// The host plan note (LV2).
     ledger_note: Option<LedgerNoteSource>,
+    /// The memory note.
+    memory_note: Option<MemoryNoteSource>,
     /// Token ceilings (HH7).
     spend: Option<crate::spend_limit::SpendLimit>,
 }
@@ -888,6 +894,13 @@ impl InferenceBrokerServer {
         self
     }
 
+    /// Where the memory note comes from. Set by `vamd` per session; like the plan note it is
+    /// added after the observer has seen the request, so it is never recorded.
+    pub fn with_memory_note_source(mut self, source: MemoryNoteSource) -> Self {
+        self.host_wire.memory_note = Some(source);
+        self
+    }
+
     /// Lets a task whose model keeps failing move once to another model the host names
     /// (AR-4.8). `source` says, per request, whether and where; `on_switch` is told once.
     pub fn with_fallback(
@@ -1622,6 +1635,42 @@ impl InferenceBrokerServer {
             }
         }
         apply_image_gates(&entry, &mut req, reader.is_some());
+        // The memory note: on main requests, a resample and a guest's todo note included.
+        // Added after the observer, so it is never recorded. It goes before any plan note.
+        // `notes` counts the notes at the end: the moving cache mark sits before them.
+        let mut notes = 0;
+        let main = side_lane.is_none()
+            && !job_hint
+            && matches!(host_lane, ExchangeLane::Main | ExchangeLane::Note);
+        if let Some(source) = host_wire.memory_note.as_ref().filter(|_| main) {
+            // Read before the plan note changes the hint.
+            let guest = req
+                .context_hint
+                .as_ref()
+                .is_some_and(|h| h.lane == vam_spec::v1::context_hint::Lane::Note as i32)
+                && req
+                    .messages
+                    .last()
+                    .is_some_and(vam_spec::compaction::is_recitation_note);
+            match source() {
+                Ok(Some(text)) => {
+                    let at = req.messages.len() - usize::from(guest);
+                    req.messages.insert(
+                        at,
+                        vam_spec::v1::ChatMessage {
+                            role: "user".to_string(),
+                            content: text,
+                            ..Default::default()
+                        },
+                    );
+                    notes = 1 + usize::from(guest);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("[inference-broker] memory note not added: {error}");
+                }
+            }
+        }
         // 5e. The host plan note (ledger views LV2, LV-R14..R18): only on a main exchange the
         // observer has already seen, so it is never recorded; in the recitation shape on the note
         // lane, so the moving cache mark sits before it. A failed render sends the request as is.
@@ -1636,6 +1685,9 @@ impl InferenceBrokerServer {
                     Ok(Some(text)) => {
                         req.messages
                             .push(vam_spec::compaction::recitation_note(&text));
+                        if notes > 0 {
+                            notes += 1;
+                        }
                         req.context_hint = Some(vam_spec::v1::ContextHint {
                             lane: vam_spec::v1::context_hint::Lane::Note as i32,
                             ..Default::default()
@@ -1689,6 +1741,7 @@ impl InferenceBrokerServer {
                     side.as_ref().unwrap_or(&adapter),
                     !req.tools.is_empty(),
                 ),
+                trailing_notes: notes,
                 ..Default::default()
             };
             if wire.plan.claude {
@@ -3113,6 +3166,32 @@ data: [DONE]\n\n";
         thinking: &str,
         note: Option<LedgerNoteSource>,
     ) -> Rig {
+        rig_with_notes(entry, thinking, note, None).await
+    }
+
+    async fn rig_with_notes(
+        entry: crate::catalog::ModelCatalogEntry,
+        thinking: &str,
+        board: Option<LedgerNoteSource>,
+        memory: Option<MemoryNoteSource>,
+    ) -> Rig {
+        rig_server(entry, thinking, |mut server| {
+            if let Some(board) = board {
+                server = server.with_ledger_note_source(board);
+            }
+            if let Some(memory) = memory {
+                server = server.with_memory_note_source(memory);
+            }
+            server
+        })
+        .await
+    }
+
+    async fn rig_server(
+        entry: crate::catalog::ModelCatalogEntry,
+        thinking: &str,
+        set_up: impl FnOnce(InferenceBrokerServer) -> InferenceBrokerServer,
+    ) -> Rig {
         let mut catalog = ModelCatalog::new();
         catalog.add_entry(entry);
         let secrets = Arc::new(SimpleSecretLookup::new());
@@ -3134,9 +3213,7 @@ data: [DONE]\n\n";
             e.lock().unwrap().push(x.clone());
         }))
         .with_exchange_observer(observer.clone());
-        if let Some(note) = note {
-            server = server.with_ledger_note_source(note);
-        }
+        server = set_up(server);
         let server = Arc::new(server);
         let dir = tempdir().unwrap();
         let sock_path = dir.path().join("t.sock");
@@ -3398,6 +3475,196 @@ data: [DONE]\n\n";
             body.contains("hi") && !body.contains("Harness reminder"),
             "{body}"
         );
+    }
+
+    // ---- the memory note ----
+
+    const MEMORY: &str = "Remembered: the person likes tables.";
+
+    fn memory_note() -> MemoryNoteSource {
+        Arc::new(|| Ok(Some(MEMORY.to_string())))
+    }
+
+    fn board_note() -> LedgerNoteSource {
+        Arc::new(|| Ok(Some("Board v1 (from vamd):".into())))
+    }
+
+    /// The text of each message of one body.
+    fn contents(body: &serde_json::Value) -> Vec<String> {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["content"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    fn hint(lane: vam_spec::v1::context_hint::Lane, reason: &str) -> vam_spec::v1::ContextHint {
+        vam_spec::v1::ContextHint {
+            lane: lane as i32,
+            reason: reason.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// The one body a request on `rig` sends to `bodies`.
+    async fn one_body(
+        mut rig: Rig,
+        bodies: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    ) -> serde_json::Value {
+        rig.ask(vec![user("hi")], &[]).await;
+        bodies.recv().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_memory_note_is_added_after_the_observer() {
+        let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
+        let mut rig =
+            rig_with_notes(think_entry(port, true), "drop", None, Some(memory_note())).await;
+        rig.ask(vec![user("hi")], &[]).await;
+        let body = bodies.recv().await.unwrap();
+        assert_eq!(contents(&body), ["hi", MEMORY]);
+        assert_eq!(body["messages"][1]["role"], "user");
+        let seen = rig.observer.seen.lock().unwrap().clone();
+        assert!(seen[0].iter().all(|m| !m.content.contains(MEMORY)));
+
+        // With no stored lines the body is the one of a run with no source.
+        let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
+        let none: MemoryNoteSource = Arc::new(|| Ok(None));
+        let rig = rig_with_notes(think_entry(port, true), "drop", None, Some(none)).await;
+        let with_source = one_body(rig, &mut bodies).await;
+        let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
+        let rig = rig_with_notes(think_entry(port, true), "drop", None, None).await;
+        assert_eq!(with_source, one_body(rig, &mut bodies).await);
+    }
+
+    #[tokio::test]
+    async fn memories_come_before_the_plan_note() {
+        let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
+        let rig = rig_with_notes(
+            think_entry(port, true),
+            "drop",
+            Some(board_note()),
+            Some(memory_note()),
+        )
+        .await;
+        let sent = contents(&one_body(rig, &mut bodies).await);
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert_eq!(sent[1], MEMORY);
+        assert!(sent[2].contains("from vamd"), "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn memories_come_before_the_guests_todo_note() {
+        let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
+        let mut rig = rig_with_notes(
+            think_entry(port, true),
+            "drop",
+            Some(board_note()),
+            Some(memory_note()),
+        )
+        .await;
+        *rig.observer.lane.lock().unwrap() = Some(ExchangeLane::Note);
+        rig.hint = Some(hint(vam_spec::v1::context_hint::Lane::Note, ""));
+        let todo = vam_spec::compaction::recitation_note("1. read");
+        rig.ask(vec![user("hi"), todo.clone()], &[]).await;
+        let sent = contents(&bodies.recv().await.unwrap());
+        assert_eq!(sent, ["hi", MEMORY, todo.content.as_str()]);
+    }
+
+    #[tokio::test]
+    async fn a_resample_carries_the_same_memory_note() {
+        let (port, mut bodies) =
+            serve_replies(vec![sse("", "ok", None), sse("", "ok", None)]).await;
+        let mut rig = rig_with_notes(
+            think_entry(port, true),
+            "drop",
+            Some(board_note()),
+            Some(memory_note()),
+        )
+        .await;
+        rig.ask(vec![user("hi")], &[]).await;
+        let first = contents(&bodies.recv().await.unwrap());
+        rig.hint = Some(hint(
+            vam_spec::v1::context_hint::Lane::Main,
+            vam_spec::compaction::REASON_RESAMPLE,
+        ));
+        rig.ask(vec![user("hi")], &[]).await;
+        let again = contents(&bodies.recv().await.unwrap());
+        assert_eq!(again, first[..2]);
+        assert_eq!(again[1], MEMORY);
+
+        // A fallback model gets the same note: the second model answers only when it is there.
+        let script: crate::mock_script::MockScript = serde_json::from_str(&format!(
+            r#"{{"id": "fb", "rules": [
+                {{"when": {{"model": "{FIRST}"}}, "reply": {{"fail": {{"status": 503}}}}}},
+                {{"when": {{"model": "{SECOND}", "anyContains": "{MEMORY}"}},
+                  "reply": {{"text": "from the second"}}}}
+            ]}}"#
+        ))
+        .unwrap();
+        let scripts = Arc::new(MockScripts::from_scripts(vec![script]).unwrap());
+        let mut rig = rig_server(think_entry(port, true), "drop", |server| {
+            server
+                .with_mock_scripts(scripts)
+                .with_memory_note_source(memory_note())
+                .with_fallback(Arc::new(|| Some(allowlist_plan())), None)
+        })
+        .await;
+        rig.model = ("mock", FIRST);
+        rig.hint = Some(hint(
+            vam_spec::v1::context_hint::Lane::Main,
+            vam_spec::compaction::REASON_RESAMPLE,
+        ));
+        let frames = rig.ask(vec![user("mock-script:fb hi")], &[]).await;
+        let text: String = frames
+            .iter()
+            .map(|f| InferenceResponseChunk::decode(f.as_slice()).unwrap().delta)
+            .collect();
+        assert_eq!(text, "from the second");
+    }
+
+    #[tokio::test]
+    async fn no_memory_note_on_side_lanes() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = calls.clone();
+        let source: MemoryNoteSource = Arc::new(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Some(MEMORY.to_string()))
+        });
+        for lane in [ExchangeLane::Summary, ExchangeLane::Job] {
+            let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
+            let rig =
+                rig_with_notes(think_entry(port, true), "drop", None, Some(source.clone())).await;
+            *rig.observer.lane.lock().unwrap() = Some(lane);
+            assert_eq!(contents(&one_body(rig, &mut bodies).await), ["hi"]);
+        }
+        for (lane, side) in [
+            (
+                ExchangeLane::Advisor,
+                vam_spec::v1::context_hint::Lane::Advisor,
+            ),
+            (ExchangeLane::Judge, vam_spec::v1::context_hint::Lane::Judge),
+        ] {
+            let (out, _) = role_run_noted(
+                r#"{"text": "advice"}"#,
+                Some(RoleLookup::Plan(plan_with_advisor(Some(HELPER)))),
+                Some(lane),
+                vec![side_request(side, "stuck\nTrigger: repair")],
+                Some(source.clone()),
+            )
+            .await;
+            assert!(out[0].1.is_none(), "{lane:?}: {:?}", out[0].1);
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_memory_note_sends_the_request_unchanged() {
+        let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
+        let broken: MemoryNoteSource = Arc::new(|| Err("store unavailable".into()));
+        let rig = rig_with_notes(think_entry(port, true), "drop", None, Some(broken)).await;
+        assert_eq!(contents(&one_body(rig, &mut bodies).await), ["hi"]);
     }
 
     /// The extras without the prompt size note every main call carries (HH-R99).
@@ -4091,6 +4358,21 @@ data: [DONE]\n\n";
         Vec<(String, Option<ErrorStatus>, Option<String>, Option<String>)>,
         Vec<String>,
     ) {
+        role_run_noted(helper_reply, lookup, observer, requests, None).await
+    }
+
+    /// As [`role_run_with`], with a memory note source.
+    #[allow(clippy::type_complexity)]
+    async fn role_run_noted(
+        helper_reply: &str,
+        lookup: Option<RoleLookup>,
+        observer: Option<ExchangeLane>,
+        requests: Vec<InferenceRequest>,
+        memory: Option<MemoryNoteSource>,
+    ) -> (
+        Vec<(String, Option<ErrorStatus>, Option<String>, Option<String>)>,
+        Vec<String>,
+    ) {
         let dir = tempdir().unwrap();
         let sock_path = dir.path().join("rl.sock");
         let listener = UnixListener::bind(&sock_path).unwrap();
@@ -4112,6 +4394,9 @@ data: [DONE]\n\n";
         ));
         if let Some(lane) = observer {
             server = server.with_exchange_observer(Arc::new(AcceptAll { lane }));
+        }
+        if let Some(memory) = memory {
+            server = server.with_memory_note_source(memory);
         }
         if let Some(lookup) = lookup {
             let failed = failures.clone();
