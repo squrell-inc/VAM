@@ -69,7 +69,7 @@ struct State {
     /// Hex SHA-256 of texts, by person, of removals that were lost or left unfinished. Their ids
     /// are not all known, so the text keeps those facts out, also of a search that starts after
     /// vamd gave up and reads before the service is done. Kept for the life of the process; a
-    /// text goes when a share of it is answered.
+    /// text goes when a share of it is answered and the person's rows could be rewritten.
     lost_texts: HashMap<String, HashSet<String>>,
     /// The searches under way.
     searches: HashMap<u64, Search>,
@@ -718,7 +718,13 @@ impl Removal<'_> {
             if crate::memory_tool::says_shared(answer) {
                 let texts = share_digests(names);
                 let mut notes = self.store.memory_notes.lock();
-                notes.shared(&self.person, &texts);
+                // A failed rewrite can have left a line of the text in a row. Rows first: the
+                // text is released only when no stored line can show again.
+                if rewrite_rows(self.store, &notes, &self.person, None).is_ok() {
+                    notes.shared(&self.person, &texts);
+                } else {
+                    tracing::warn!("a shared text stays out of notes: the database failed");
+                }
             }
         }
     }
@@ -2629,6 +2635,29 @@ mod tests {
             assert_eq!(node.holds("run-a", "sess-a"), left);
             assert_eq!(node.records(), 0);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_shared_text_is_released_only_when_the_rows_are_rewritten() {
+        let node = Node::new();
+        node.noted("run-a", "sess-a", "u1").await;
+        sql(
+            &node.store,
+            "CREATE TRIGGER stuck BEFORE UPDATE ON run_hook_context \
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        );
+        node.removes(share(CLIENT), lost()).await;
+        let saved = format!("Remembered {ID_C} (about_you, already saved)");
+        // The row still has the line, so an answered share does not let it show.
+        node.removes(share(CLIENT), remember_answers(&saved)).await;
+        assert!(stored(&node.store, "run-a").unwrap().contains(ID_B));
+        assert!(!served(&node.store, "sess-a").unwrap().contains(ID_B));
+        // Once the rows can be written, the line goes from them before the text is released.
+        sql(&node.store, "DROP TRIGGER stuck");
+        node.removes(share(CLIENT), remember_answers(&saved)).await;
+        assert_eq!(node.holds("run-a", "sess-a"), B_GONE);
+        node.noted("run-later", "sess-later", "u1").await;
+        assert_eq!(node.holds("run-later", "sess-later"), BOTH);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

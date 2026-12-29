@@ -177,7 +177,7 @@ Status: met
 the run that made the call, and out of the answer of a search that is still under way. From the next request on, the note
 lacks it; with no line left there is no note. What the model has already read or written stays in that run. (Extends
 ME-R113.)
-Proves: a-fact-forgotten-in-the-run-leaves-the-note; Unit: vam-orchestrator::suggested_memories::{a_forgotten_fact_leaves_the_persons_notes, an_unfinished_forget_counts_too, a_fact_forgotten_during_the_search_is_not_written, another_persons_note_stays}
+Proves: a-fact-forgotten-in-the-run-leaves-the-note; Unit: vam-orchestrator::suggested_memories::{a_forgotten_fact_leaves_the_persons_notes, an_unfinished_forget_counts_too, a_fact_forgotten_during_the_search_is_not_written, another_persons_note_stays, a_shared_text_is_released_only_when_the_rows_are_rewritten}
 Status: met
 
 **ME-R415** WHEN a search was made THE SYSTEM SHALL append one event `vam.v1.memory.suggested` `{broker_id, outcome,
@@ -329,3 +329,4 @@ time.
 | 2026-12-29 | ME-R405 | A | - | - | Spellings of `api key` (`api_key`, `api-key`, `apikey`) and quotes or `*` around the word count too. |
 | 2026-12-29 | ME-R402 | A | - | - | Several messages that became one run: a later one with an app line or a file leaves nothing, because the parts are not kept. |
 | 2026-12-29 | ME-R401 | A | - | - | The harness input is refused for a message to a busy workspace, so a waited message gets a search only once a profile has the switch on (ME7). |
+| 2026-12-29 | ME-R414 | A | - | - | A share whose answer was lost keeps its text out of all of the person's searches until a share of it is answered or `vamd` restarts; removals under way are recorded in the table `memory_note_removals`, ids and digests only, and finished at the next start. |
