@@ -43,7 +43,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 | [ ] | FA1 The core | | `1-the-core.md`, approved 2026-12-29 |
 | [ ] | FA2 Publish and press | FA1 | `2-publish-and-press.md`, approved 2026-12-29 |
 | [ ] | FA3 Tables that change | FA2 | `3-tables-that-change.md`, approved 2026-12-29 |
-| [ ] | FA4 Agents test and use it | FA2 | |
+| [ ] | FA4 Agents test and use it | FA2; its part on changed tables FA3 | `4-agents-test-and-use.md`, approved 2026-12-29 |
 | [ ] | FA5 Every agent | FA4 | |
 | [ ] | FA6 Open and wake | FA2 | |
 | [ ] | FA7 In Squrell App | FA6 | |
@@ -318,6 +318,12 @@ None touches a route or a locked decision.
 - **Before any release: FA3.** Until then a publish with changed tables is refused while the app has data (FA2 question 2).
 - **Decide before any release: room to try a change.** A microVM's disk starts with about 64 MiB free (read in code), so a change
   works on up to about 60 MiB of data, or 30 MiB if it rewrites every row. An app may hold 255 MiB (FA3 question 6).
+- **Decide before any release, together with that room: testing on a large app.** `try_app` copies at most 64 MiB of real data, because
+  the copy lies in the machine's memory (FA4 question 4).
+- **Decide before any release: the recipes.** `recipes.md` still writes buttons as JSON, with a note that translates it. Write them in the
+  new format (FA4 question 6).
+- **Decide before any release: Squrell PA's own guide.** It teaches the old format, so Squrell PA may still make old apps. It must teach
+  the new one or go (FA4 question 7).
 - **A change that fails on older data** can't be mended, so presses wait there (FA3 question 7).
 - **Folding old change files** before an app reaches 256 KB (FA3).
 - **Local time in SQL.** `date('now')` is UTC, so in India "today" is wrong until 05:30. FA1 leaves it so, and FA4's
@@ -331,3 +337,4 @@ None touches a route or a locked decision.
 | 2026-12-29 | FA1 | Spec approved by the coordinator under the owner's delegation; tracker opened. Nothing built |
 | 2026-12-29 | FA2 | Spec approved by the coordinator under the owner's delegation. Nothing built |
 | 2026-12-29 | FA3 | Spec approved by the coordinator under the owner's delegation. Nothing built |
+| 2026-12-29 | FA4 | Spec approved by the coordinator under the owner's delegation. Nothing built |
