@@ -35,7 +35,7 @@
 //!
 //! A fact past its unused days is left out. Pinned facts and messages do not expire.
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
 
 use crate::error::{MemoryError, ToolError};
@@ -53,8 +53,9 @@ const MAX_QUERY_CHARS: usize = 500;
 /// The stamp's agent when a call names none. It is no agent and goes into no key.
 pub const ALL_AGENTS: &str = "urn:vam:host:me";
 
-/// A person must be present, outside a shared app, with no Space.
-fn locked_gate(caller: &Caller) -> Result<(), ToolError> {
+/// The gate of a person's own memories, for `list` and `change`: a person must be present, outside a
+/// shared app, with no Space.
+pub(crate) fn person_gate(caller: &Caller) -> Result<(), ToolError> {
     if !caller.run_source.is_empty() {
         return Err(ToolError::scope_refused(
             "no person is present in this run (locked rule)",
@@ -62,7 +63,7 @@ fn locked_gate(caller: &Caller) -> Result<(), ToolError> {
     }
     if !caller.app_id.is_empty() {
         return Err(ToolError::scope_refused(
-            "memories are not listed in a shared app (locked rule)",
+            "a person's memories are not reached from a shared app (locked rule)",
         ));
     }
     if caller.tenant.is_empty() || !valid_tenant(&caller.tenant) {
@@ -75,7 +76,7 @@ fn locked_gate(caller: &Caller) -> Result<(), ToolError> {
     }
     if !caller.space.is_empty() {
         return Err(ToolError::scope_refused(
-            "a person's memories are listed with no Space (locked rule)",
+            "a person's memories are reached with no Space (locked rule)",
         ));
     }
     Ok(())
@@ -249,6 +250,22 @@ fn keys_of(caller: &Caller, scope: Option<ListScope>) -> Result<Keys, ToolError>
     })
 }
 
+/// The columns of `facts` that [`memory_from_row`] reads, in its order.
+const MEMORY_COLS: &str =
+    "id, scope, text, category, lobe, agent_urn, pinned, valid_from, last_used";
+
+/// One live memory by id, in the shape `list` answers it. The caller has checked whose it is.
+pub(crate) fn memory_by_id(
+    store: &Store,
+    tenant: &str,
+    id: &str,
+) -> Result<Option<Value>, MemoryError> {
+    store.with_conn(tenant, |conn| {
+        let sql = format!("SELECT {MEMORY_COLS} FROM facts WHERE id = ?1 AND retired_at IS NULL");
+        Ok(conn.query_row(&sql, [id], memory_from_row).optional()?)
+    })
+}
+
 fn memory_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     let message = r.get::<_, String>(4)? == MESSAGE_LOBE;
     let scope = match r.get::<_, String>(1)?.as_str() {
@@ -280,7 +297,7 @@ pub fn list(
     caller: &Caller,
     args: &Value,
 ) -> Result<Value, ToolError> {
-    locked_gate(caller)?;
+    person_gate(caller)?;
     let filters = parse(args)?;
     let keys = keys_of(caller, filters.scope)?;
     let fts = match filters.words {
@@ -307,8 +324,7 @@ pub fn list(
         };
         // Never `rowid`: a rewrite of the file may change it.
         let mut st = conn.prepare(&format!(
-            "SELECT id, scope, text, category, lobe, agent_urn, pinned, valid_from, last_used \
-             FROM facts WHERE retired_at IS NULL \
+            "SELECT {MEMORY_COLS} FROM facts WHERE retired_at IS NULL \
              AND (scope_key = ?1 OR scope_key = ?2 OR (scope_key >= ?3 AND scope_key < ?4)) \
              AND (lobe = ?5) = ?6 \
              AND (lobe = ?5 OR pinned = 1 OR COALESCE(last_used, recorded) >= ?7) \

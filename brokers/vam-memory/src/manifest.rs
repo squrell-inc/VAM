@@ -28,27 +28,27 @@ pub fn manifest_json(embedding: Option<&EmbeddingConfig>) -> String {
         .collect::<Vec<_>>());
     m["labels"][EMBEDDING_MODEL_LABEL] = json!(cfg.record_id);
     if let Some(tools) = m["tools"].as_array_mut() {
-        // `list` reads rows only and calls no model, so it gets no key (ME-R519).
-        for tool in tools
-            .iter_mut()
-            .filter(|t| t["toolName"] != crate::tools::LIST)
-        {
+        // `list` and `change` call no model, so they get no key (ME-R513, ME-R519).
+        for tool in tools.iter_mut().filter(|t| {
+            ![crate::tools::LIST, crate::tools::CHANGE]
+                .iter()
+                .any(|name| t["toolName"] == *name)
+        }) {
             tool["requiredSecrets"] = json!([KEY_NAME]);
         }
     }
     serde_json::to_string_pretty(&m).unwrap_or_default()
 }
 
-/// The manifest body with no embedding config. `recall`, `ingest`, `erase`, `suggest` and `list` are
-/// host-only:
-/// vamd hides them from the model (MB-R17, MEI-R1, ME-R115).
+/// The manifest body with no embedding config. `recall`, `ingest`, `erase`, `suggest`, `list` and
+/// `change` are host-only: vamd hides them from the model (MB-R17, MEI-R1, ME-R115, ME-R519).
 pub const MANIFEST_JSON: &str = r#"{
   "brokerId": "vam.memory",
   "trustTier": "TRUST_TIER_FIRST_PARTY",
   "secretBindings": [],
   "egressDomains": [],
   "identityRequirement": { "tenantId": true, "userId": true, "agent": true },
-  "labels": { "vam.host_only": "recall,ingest,erase,suggest,list" },
+  "labels": { "vam.host_only": "recall,ingest,erase,suggest,list,change" },
   "hooks": [{ "phase": "HOOK_PHASE_ON_REQUEST", "required": false }],
   "tools": [
     {
@@ -68,7 +68,12 @@ pub const MANIFEST_JSON: &str = r#"{
       "effect": { "class": "EFFECT_CLASS_IDEMPOTENT" }
     },
     { "toolName": "suggest", "sideEffect": "SIDE_EFFECT_CLASS_READ_ONLY" },
-    { "toolName": "list", "sideEffect": "SIDE_EFFECT_CLASS_READ_ONLY" }
+    { "toolName": "list", "sideEffect": "SIDE_EFFECT_CLASS_READ_ONLY" },
+    {
+      "toolName": "change",
+      "sideEffect": "SIDE_EFFECT_CLASS_MUTABLE_LOCAL",
+      "effect": { "class": "EFFECT_CLASS_IDEMPOTENT" }
+    }
   ]
 }"#;
 
@@ -188,11 +193,13 @@ mod tests {
             assert_eq!(got["labels"]["vam.embedding_model"], "rec-1");
             assert_eq!(
                 got["labels"]["vam.host_only"],
-                "recall,ingest,erase,suggest,list"
+                "recall,ingest,erase,suggest,list,change"
             );
             for tool in got["tools"].as_array().unwrap() {
-                let want = (tool["toolName"] != tools::LIST)
-                    .then(|| serde_json::json!(["embedding-api-key"]));
+                let keyless = [tools::LIST, tools::CHANGE]
+                    .iter()
+                    .any(|name| tool["toolName"] == *name);
+                let want = (!keyless).then(|| serde_json::json!(["embedding-api-key"]));
                 assert_eq!(tool.get("requiredSecrets"), want.as_ref(), "{tool}");
             }
             // Everything else is the base manifest.
@@ -247,7 +254,7 @@ mod tests {
         let m = manifest();
         assert_eq!(
             m["labels"]["vam.host_only"],
-            "recall,ingest,erase,suggest,list"
+            "recall,ingest,erase,suggest,list,change"
         );
         let names: Vec<&str> = m["tools"]
             .as_array()
@@ -257,7 +264,7 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["remember", "recall", "ingest", "erase", "suggest", "list"]
+            ["remember", "recall", "ingest", "erase", "suggest", "list", "change"]
         );
         let ingest = &m["tools"][2];
         assert_eq!(ingest["sideEffect"], "SIDE_EFFECT_CLASS_MUTABLE_LOCAL");
@@ -283,6 +290,21 @@ mod tests {
         let suggest = &m["tools"][4];
         assert_eq!(suggest["toolName"], tools::SUGGEST);
         assert_eq!(suggest["sideEffect"], "SIDE_EFFECT_CLASS_READ_ONLY");
+    }
+
+    #[test]
+    fn list_and_change_are_host_only() {
+        let m = manifest();
+        let hidden = m["labels"]["vam.host_only"].as_str().unwrap();
+        for name in [tools::LIST, tools::CHANGE] {
+            assert!(hidden.split(',').any(|hidden| hidden == name), "{name}");
+        }
+        let change = &m["tools"][6];
+        assert_eq!(change["toolName"], tools::CHANGE);
+        assert_eq!(change["sideEffect"], "SIDE_EFFECT_CLASS_MUTABLE_LOCAL");
+        assert_eq!(change["effect"]["class"], "EFFECT_CLASS_IDEMPOTENT");
+        assert_eq!(m["tools"][5]["toolName"], tools::LIST);
+        assert_eq!(m["tools"][5]["sideEffect"], "SIDE_EFFECT_CLASS_READ_ONLY");
     }
 
     #[test]

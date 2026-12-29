@@ -327,6 +327,13 @@ pub enum Correction<'a> {
     },
 }
 
+/// What a person's own `change` of a fact adds to a replace, in the same transaction.
+#[derive(Debug, Clone, Copy)]
+pub struct ByPerson {
+    /// Unpin the live fact that stays.
+    pub unpin: bool,
+}
+
 impl Store {
     pub(super) fn writer<'a>(&'a self, tenant: &'a str, now: DateTime<Utc>) -> Writer<'a> {
         Writer {
@@ -447,6 +454,7 @@ impl Store {
     /// scope the call named; the key is stored under it. A further one may be a copy that an
     /// earlier call removed with the first and could not say so. Returns the id that stands and the
     /// answer; `None`, and nothing changes, when a fact is not as it is named.
+    #[allow(clippy::too_many_arguments)]
     pub fn replace(
         &self,
         tenant: &str,
@@ -455,6 +463,7 @@ impl Store {
         correction: Correction<'_>,
         asker: Asker<'_>,
         idem_key: Option<&str>,
+        by_person: Option<ByPerson>,
     ) -> Result<Option<(String, String)>, MemoryError> {
         let now = self.clock.now();
         let ts = fmt_ts(now);
@@ -492,6 +501,9 @@ impl Store {
                     (id.to_string(), scope.kind(), ", already saved")
                 }
             };
+            if by_person.is_some_and(|p| p.unpin) {
+                super::pin_in_tx(&tx, tenant, &id, false, &self.next_ulid(now)?, &ts)?;
+            }
             let mut answer = format!("Remembered {id} ({kind}{note})");
             for o in old {
                 answer.push_str(&format!(", replaced {} ({})", o.id, o.scope.kind()));

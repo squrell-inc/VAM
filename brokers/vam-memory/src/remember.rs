@@ -16,7 +16,8 @@ use crate::gate::{self, Caller, ScopeKind};
 use crate::rules::Rules;
 use crate::similar;
 use crate::store::{
-    valid_tenant, Asker, Correction, Fact, Idem, Named, NewFact, PinOutcome, Scope, Store, EPISODE,
+    valid_tenant, Asker, ByPerson, Correction, Fact, Idem, Named, NewFact, PinOutcome, Scope,
+    Store, EPISODE,
 };
 
 /// One `remember` Invoke: the host-stamped caller, the model's arguments, the request's run id
@@ -220,9 +221,9 @@ fn run_action(
                 pin,
             };
             match over {
-                Over::Replace(old) => {
-                    replace(store, rules, call, &new, &old, key, embedding, finished)
-                }
+                Over::Replace(old) => replace(
+                    store, rules, call, &new, &old, key, embedding, finished, None,
+                ),
                 over => save(store, rules, call, &new, &over, key, embedding, finished),
             }
         }
@@ -233,11 +234,11 @@ fn run_action(
 }
 
 /// The fact a call wants saved.
-struct Saving<'a> {
-    text: &'a str,
-    category: &'a str,
-    kind: ScopeKind,
-    pin: Option<bool>,
+pub(crate) struct Saving<'a> {
+    pub(crate) text: &'a str,
+    pub(crate) category: &'a str,
+    pub(crate) kind: ScopeKind,
+    pub(crate) pin: Option<bool>,
 }
 
 impl Saving<'_> {
@@ -360,7 +361,8 @@ fn save(
         if let Some(live) = store.find_live_by_text(tenant, other, new.text)? {
             // A share of a personal fact moves it, as if `replaces` named it.
             if new.kind == ScopeKind::AboutYou {
-                return replace(store, rules, call, new, &live.id, key, embedding, finished);
+                let old = &live.id;
+                return replace(store, rules, call, new, old, key, embedding, finished, None);
             }
             let answer = format!("Remembered {} ({}, already saved)", live.id, other.kind());
             if pin && !live.pinned {
@@ -467,9 +469,9 @@ fn similar_facts(
 
 /// ME-R104 to ME-R106 and ME-R305: save the new fact and make `old` gone, in one step. `old` is in
 /// the scope the call names or, for a person's own facts, in their other list: that is how a fact
-/// is shared and how sharing stops.
+/// is shared and how sharing stops. `by_person` is set when the person does it themself (`change`).
 #[allow(clippy::too_many_arguments)]
-fn replace(
+pub(crate) fn replace(
     store: &Store,
     rules: &Rules,
     call: &RememberCall<'_>,
@@ -478,6 +480,7 @@ fn replace(
     key: Option<&str>,
     embedding: Option<&Embedding<'_>>,
     mut finished: bool,
+    by_person: Option<ByPerson>,
 ) -> Result<String, ToolError> {
     let caller = call.caller;
     let tenant = caller.tenant.as_str();
@@ -615,7 +618,8 @@ fn replace(
             scope: list,
             pin,
         };
-        return match store.replace(tenant, &scope, &going, correction, asker, key)? {
+        let done = store.replace(tenant, &scope, &going, correction, asker, key, by_person)?;
+        return match done {
             Some((_, answer)) => Ok(answer),
             None => Err(ToolError::not_found()),
         };
@@ -629,7 +633,8 @@ fn replace(
         check_pinned_cap(store, rules, tenant, &scope, pins_freed(&scope))?;
     }
     let fact = new.fact(call, scope.clone(), pin);
-    let done = store.replace(tenant, &scope, &going, Correction::New(&fact), asker, key)?;
+    let correction = Correction::New(&fact);
+    let done = store.replace(tenant, &scope, &going, correction, asker, key, by_person)?;
     let Some((id, answer)) = done else {
         return Err(ToolError::not_found());
     };
