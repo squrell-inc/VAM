@@ -171,7 +171,14 @@ fn suggest_schema() -> serde_json::Value {
 }
 
 fn list_schema() -> serde_json::Value {
-    json!({"type": "object", "properties": {}, "additionalProperties": false})
+    json!({
+        "type": "object",
+        "properties": {
+            "scope": {"type": "string", "enum": ["agent", "about_you"]},
+            "kind": {"type": "string", "enum": ["fact", "message"]}
+        },
+        "additionalProperties": false
+    })
 }
 
 /// The six tool specs, in manifest order.
