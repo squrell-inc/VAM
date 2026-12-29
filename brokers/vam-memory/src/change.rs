@@ -10,14 +10,13 @@
 //!
 //! The Invoke's `idempotency_key` is the host's digest of the person's key, the route, the id and
 //! the body (ME-R517), so that the same call again has the same one and any other call another.
-//! It is kept under the person's About you key, with the id of the fact the call made, in the
-//! transaction of the change. A call that changes nothing keeps it too, a refused one does not.
-//! It goes when that fact goes.
+//! It is kept under the person's About you key, with the id of the fact the call made and the ids
+//! of the facts it made gone, in the transaction of the change. A call that changes nothing keeps
+//! it too, a refused one does not. It goes when the fact it made goes.
 //!
 //! The same key again changes nothing: it answers that fact as it is now, or `memory_not_found:`
-//! once the fact is gone. Its words name `id` as replaced if it was. They name the agent's own copy
-//! that a share took along only if no answer has named it, so a host that lost an answer the
-//! service gave knows that copy by the new text alone.
+//! once the fact is gone. Its words name as replaced every fact that the call made gone, so a host
+//! that lost an answer learns all of them.
 //!
 //! # Arguments
 //!
@@ -163,12 +162,12 @@ pub fn change(store: &Store, rules: &Rules, call: &ChangeCall<'_>) -> Result<Val
     .key();
     let key = (!call.idempotency_key.is_empty()).then_some((under.as_str(), call.idempotency_key));
     if let Some((under, key)) = key {
-        if let Some(made) = store.idempotent_result(tenant, under, key)? {
+        if let Some((made, gone)) = store.kept_change(tenant, under, key)? {
             // ME-R518: the words of what went may still be on the disk.
             if !finished {
                 return Err(MemoryError::Unfinished.into());
             }
-            return again(store, caller, &asked.id, &made);
+            return again(store, caller, &made, &gone);
         }
     }
     let (fact, list) = own_fact(store, caller, &asked.id)?;
@@ -264,39 +263,44 @@ fn unchanged(id: &str, list: &Scope) -> String {
 }
 
 /// ME-R517: the call that was answered before changes nothing. It answers the fact it made, as
-/// it is now, and names what went for it.
-fn again(store: &Store, caller: &Caller, id: &str, made: &str) -> Result<Value, ToolError> {
+/// it is now, and names every fact that went for it.
+fn again(store: &Store, caller: &Caller, made: &str, gone: &[String]) -> Result<Value, ToolError> {
     let tenant = caller.tenant.as_str();
-    let (fact, list) = own_fact(store, caller, made)?;
-    if made == id {
+    let (_, list) = own_fact(store, caller, made)?;
+    if gone.is_empty() {
         return answer(store, tenant, unchanged(made, &list));
     }
     let mut result = format!("Remembered {made} ({})", list.kind());
-    // The two lists of the fact: its agent's, then About you.
-    let user_id = caller.user.clone();
-    let agent_urn = fact.agent_urn.unwrap_or_default();
-    let own = Scope::Personal {
-        user_id: user_id.clone(),
-        agent_urn: agent_urn.clone(),
-    };
-    let about_you = Scope::AboutYou { user_id, agent_urn };
-    let from = store.replaced_from(tenant, id)?;
-    let was = [&own, &about_you]
-        .into_iter()
-        .find(|l| from.as_deref() == Some(l.key().as_str()));
-    if let Some(was) = was {
-        let mut gone = vec![(id.to_string(), was)];
-        // A share that removed the agent's copy too and could not say so names both.
-        if matches!(list, Scope::AboutYou { .. }) {
-            let copies = store.unconfirmed_copies(tenant, &own, id)?;
-            gone.extend(copies.into_iter().map(|copy| (copy, &own)));
-        }
-        for (id, list) in gone {
-            store.confirm_earlier(tenant, list, &id, None)?;
-            result.push_str(&format!(", replaced {id} ({})", list.kind()));
-        }
+    for id in gone {
+        // The list the fact went from, which the fact that stands need not share.
+        let from = store.replaced_from(tenant, id)?;
+        let Some(was) = from.and_then(|key| own_list(caller, &key)) else {
+            continue;
+        };
+        store.confirm_earlier(tenant, &was, id, None)?;
+        result.push_str(&format!(", replaced {id} ({})", was.kind()));
     }
     answer(store, tenant, result)
+}
+
+/// The list of a stored scope key, only if it is one of the stamped person's.
+fn own_list(caller: &Caller, key: &str) -> Option<Scope> {
+    let about_you = Scope::AboutYou {
+        user_id: caller.user.clone(),
+        agent_urn: String::new(),
+    };
+    if key == about_you.key() {
+        return Some(about_you);
+    }
+    let any_agent = Scope::Personal {
+        user_id: caller.user.clone(),
+        agent_urn: String::new(),
+    };
+    let agent_urn = key.strip_prefix(&any_agent.key())?.to_string();
+    Some(Scope::Personal {
+        user_id: caller.user.clone(),
+        agent_urn,
+    })
 }
 
 /// The words and the fact they name first, as it is now.
