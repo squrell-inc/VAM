@@ -706,6 +706,80 @@ async fn after_the_owner_deleted_the_data_a_publish_makes_new_tables() {
     assert_eq!(kept[0], ("app.db".to_string(), OTHER_TABLES.into()));
 }
 
+// ---- what was judged before the line ---------------------------------------------------------
+
+/// Publishes the snacks while the line is held, and does `meanwhile` while the publish waits.
+async fn publish_after_a_wait(world: &mut World, meanwhile: impl FnOnce(&World)) -> String {
+    world.write_small(SNACKS, TABLES);
+    world.chat.turn();
+    let held = queues().try_idle_turn(SPACE).unwrap();
+    let release = async {
+        while queues().waiting(SPACE) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        meanwhile(world);
+        drop(held);
+    };
+    let (out, ()) = tokio::join!(world.publish_the_turn(SNACKS), release);
+    assert!(world.line_is_free());
+    let path = "apps/snacks/app.blocks";
+    let store = &world.chat.node.store;
+    assert!(store.page_at(SPACE, path).unwrap().is_none());
+    out.unwrap_err()
+}
+
+#[tokio::test]
+async fn a_data_folder_taken_while_the_publish_waited_refuses_it() {
+    let mut world = World::new().await;
+    world.chat.write_app("bills", "data");
+    world.chat.write("apps/bills/data/rows", b"1");
+    let bills = world.chat.turn_and_publish("bills").await;
+    let text = publish_after_a_wait(&mut world, |world| {
+        let store = &world.chat.node.store;
+        store
+            .set_data_set_folder(&bills, "apps/snacks/data")
+            .unwrap();
+    })
+    .await;
+    names_the_folder(&text, "apps/snacks/data");
+}
+
+#[tokio::test]
+async fn a_space_that_filled_up_while_the_publish_waited_refuses_it() {
+    let mut world = World::new().await;
+    let text = publish_after_a_wait(&mut world, |world| {
+        for n in 0..crate::pages::MAX_PAGES_PER_SPACE {
+            let path = format!("page-{n}.html");
+            world
+                .chat
+                .node
+                .store
+                .publish_page_version(&NewVersion {
+                    owner_user_id: "alice",
+                    space_id: SPACE,
+                    path: &path,
+                    kind: "document",
+                    title: "Filler",
+                    size: None,
+                    refresh_note: None,
+                    agent_urn: "urn:vam:agent:test",
+                    agent_version: "1.0.0",
+                    thread_id: "",
+                    manifest_hash: "none",
+                    source_manifest: None,
+                    run_id: "filler",
+                    call_id: &path,
+                    bytes_total: 0,
+                    asset_count: 0,
+                    clean_report: "[]",
+                })
+                .unwrap();
+        }
+    })
+    .await;
+    assert!(text.starts_with("too_large: a Space holds"), "{text}");
+}
+
 // ---- the prepare (FA-R38, FA-R41) -----------------------------------------------------------
 
 #[tokio::test]
