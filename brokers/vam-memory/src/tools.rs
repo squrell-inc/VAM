@@ -1,4 +1,4 @@
-//! The five tools, with the side effects the manifest declares. The `remember` description and
+//! The six tools, with the side effects the manifest declares. The `remember` description and
 //! input schema are built from the rules in force (MB-R14); the others are fixed.
 
 use serde_json::json;
@@ -12,6 +12,7 @@ pub const RECALL: &str = "recall";
 pub const INGEST: &str = "ingest";
 pub const ERASE: &str = "erase";
 pub const SUGGEST: &str = "suggest";
+pub const LIST: &str = "list";
 
 const ADAPTER_ID: &str = "broker-memory";
 
@@ -169,7 +170,11 @@ fn suggest_schema() -> serde_json::Value {
     })
 }
 
-/// The five tool specs, in manifest order.
+fn list_schema() -> serde_json::Value {
+    json!({"type": "object", "properties": {}, "additionalProperties": false})
+}
+
+/// The six tool specs, in manifest order.
 pub fn tool_specs(rules: &Rules) -> Vec<ToolSpec> {
     vec![
         spec(
@@ -200,6 +205,12 @@ pub fn tool_specs(rules: &Rules) -> Vec<ToolSpec> {
             SUGGEST,
             "Facts that fit a message. Only the host calls this.",
             &suggest_schema().to_string(),
+            SideEffectClass::ReadOnly,
+        ),
+        spec(
+            LIST,
+            "What memory keeps about one person. Only the host calls this.",
+            &list_schema().to_string(),
             SideEffectClass::ReadOnly,
         ),
     ]
