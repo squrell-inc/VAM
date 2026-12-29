@@ -195,7 +195,7 @@ fn host_sessions_are_hidden_from_every_session_list_and_purged_at_start() {
     )
     .unwrap();
     let cids = vam_core::CidAllocator::default();
-    crate::reconcile::run_startup_reconciliation(&store, &cids, Some(vec![]), None).unwrap();
+    crate::reconcile::run_startup_reconciliation(&store, &cids, Some(vec![]), None, None).unwrap();
     assert_eq!(
         count(
             &store,

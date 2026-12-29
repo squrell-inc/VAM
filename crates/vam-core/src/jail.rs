@@ -1122,6 +1122,60 @@ mod tests {
             .is_none());
     }
 
+    #[test]
+    fn sweep_stays_in_own_base_and_run_dir() {
+        let d = tempfile::tempdir().unwrap();
+        let base_a = d.path().join("slots").join("a");
+        let base_b = d.path().join("slots").join("b");
+        let run_a = d.path().join("run-a");
+        let elsewhere = d.path().join("elsewhere");
+        fs::create_dir_all(&run_a).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        let exec = OsStr::new("firecracker");
+        for base in [&base_a, &base_b] {
+            let root = base.join("firecracker").join("vm-dead").join("root");
+            fs::create_dir_all(&root).unwrap();
+        }
+        fs::write(run_a.join("vam-vsock-vm-dead.socket"), b"").unwrap();
+        fs::write(elsewhere.join("vam-vsock-vm-dead.socket"), b"").unwrap();
+        let removed = sweep_stale_jails(&base_a, exec, &[run_a.as_path()]);
+        assert_eq!(removed, vec!["vm-dead".to_string()]);
+        assert!(!base_a.join("firecracker").join("vm-dead").exists());
+        assert!(base_b.join("firecracker").join("vm-dead").exists());
+        assert!(!run_a.join("vam-vsock-vm-dead.socket").exists());
+        assert!(elsewhere.join("vam-vsock-vm-dead.socket").exists());
+    }
+
+    #[test]
+    fn run_dir_label_names_the_setting() {
+        let d = tempfile::tempdir().unwrap();
+        let (fc, jl) = (exe(d.path(), "firecracker"), exe(d.path(), "jailer"));
+        let other = Path::new("/proc");
+        if fs::metadata(other).is_err() {
+            let msg = JailRefusal::DifferentFilesystem {
+                what: "VAMD_RUN_DIR".to_string(),
+                path: PathBuf::from("/run/slot-a"),
+                base: d.path().join("jail-base"),
+            }
+            .to_string();
+            assert!(msg.contains("VAMD_RUN_DIR"), "{msg}");
+            return;
+        }
+        let inputs = PreflightInputs {
+            firecracker_bin: &fc,
+            jailer_bin: &jl,
+            shared_assets: &[],
+            same_fs: &[("VAMD_RUN_DIR", other)],
+        };
+        let err = cfg(d.path()).preflight_as(0, &inputs).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            matches!(err.0, JailRefusal::DifferentFilesystem { .. }),
+            "{msg}"
+        );
+        assert!(msg.contains("VAMD_RUN_DIR"), "{msg}");
+    }
+
     // ---- snapshot files ------------------------------------------------------
 
     #[test]
