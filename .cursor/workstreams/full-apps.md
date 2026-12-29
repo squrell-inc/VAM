@@ -45,7 +45,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 | [ ] | FA3 Tables that change | FA2 | `3-tables-that-change.md`, approved 2026-12-29 |
 | [ ] | FA4 Agents test and use it | FA2; its part on changed tables FA3 | `4-agents-test-and-use.md`, approved 2026-12-29 |
 | [ ] | FA5 Every agent | FA4 | |
-| [ ] | FA6 Open and wake | FA2 | |
+| [ ] | FA6 Open and wake | FA2; FA3 for changed tables | `6-open-and-wake.md`, approved 2026-12-29 |
 | [ ] | FA7 In Squrell App | FA6 | |
 | [ ] | FA8 The speed goals | FA7 | |
 | [ ] | FA9 Company rules | FA4 | |
@@ -328,6 +328,7 @@ None touches a route or a locked decision.
 - **Folding old change files** before an app reaches 256 KB (FA3).
 - **Local time in SQL.** `date('now')` is UTC, so in India "today" is wrong until 05:30. FA1 leaves it so, and FA4's
   guide says it. Later: give an app the person's own date (FA1 question 4).
+- **An older screen on a dashboard**: an open does not refresh the saved picture (FA6 question 5).
 - **Virtual tables**, such as full-text search, are refused for now (FA1 question 1).
 
 ## Progress log
@@ -338,3 +339,4 @@ None touches a route or a locked decision.
 | 2026-12-29 | FA2 | Spec approved by the coordinator under the owner's delegation. Nothing built |
 | 2026-12-29 | FA3 | Spec approved by the coordinator under the owner's delegation. Nothing built |
 | 2026-12-29 | FA4 | Spec approved by the coordinator under the owner's delegation. Nothing built |
+| 2026-12-29 | FA6 | Spec approved by the coordinator under the owner's delegation. Nothing built |
