@@ -1,6 +1,7 @@
 //! Comparing two sets of tables (full-apps FA-R64): SQLite's own texts of all tables, indexes,
 //! views and triggers, by kind and name, each cut into words and signs. Comments, spaces, quotes
-//! around names and letter case outside `'...'` don't count. Everything else does.
+//! around names and letter case outside `'...'` don't count, except in a value after `default`
+//! that SQLite reads as a text. Everything else does.
 
 use std::collections::BTreeMap;
 
@@ -12,6 +13,15 @@ use vam_spec::app_output::clip_chars;
 /// How many words a shown place has before the first difference, and from it on.
 const BEFORE: usize = 3;
 const FROM: usize = 5;
+/// SQLite's own words for a value after `default`. Any other word there it reads as a text.
+const OWN_DEFAULTS: [&str; 6] = [
+    "null",
+    "true",
+    "false",
+    "current_date",
+    "current_time",
+    "current_timestamp",
+];
 
 /// A word or sign as it counts.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -46,6 +56,37 @@ fn unquoted(quoted: &str) -> String {
     }
 }
 
+/// Whether SQLite reads the token at `at` as a text because it is the value after `default`: a
+/// name in any quotes, or a bare word, as in `default Open`.
+fn default_text(all: &[Token<'_>], at: usize) -> bool {
+    let before = |back: usize, word: &str| {
+        at.checked_sub(back)
+            .is_some_and(|i| all[i].kind == Kind::Word && all[i].text.eq_ignore_ascii_case(word))
+    };
+    // `on delete set default` takes no value: what follows is the next rule.
+    let action = before(2, "set") && (before(3, "delete") || before(3, "update"));
+    if !before(1, "default") || action {
+        return false;
+    }
+    let token = &all[at];
+    match token.kind {
+        Kind::Name => true,
+        Kind::Word => {
+            // `x'ab'` is a blob, and a word that starts with a digit is a number.
+            let blob = token.text.eq_ignore_ascii_case("x")
+                && all
+                    .get(at + 1)
+                    .is_some_and(|next| next.kind == Kind::Text && next.start == token.start + 1);
+            !blob
+                && !token.text.starts_with(|c: char| c.is_ascii_digit())
+                && !OWN_DEFAULTS
+                    .iter()
+                    .any(|own| token.text.eq_ignore_ascii_case(own))
+        }
+        _ => false,
+    }
+}
+
 fn cut(sql: &str) -> Cut<'_> {
     let Ok(mut all) = tokens(sql) else {
         // SQLite has read it, so this is not met. Then only the very same text is the same.
@@ -56,19 +97,17 @@ fn cut(sql: &str) -> Cut<'_> {
     };
     all.retain(|t| !matches!(t.kind, Kind::LineComment | Kind::BlockComment));
     let mut parts = Vec::with_capacity(all.len());
-    let mut after_default = false;
-    for token in &all {
+    for (at, token) in all.iter().enumerate() {
+        // What SQLite reads as a text, so its case counts.
+        let text = default_text(&all, at);
         parts.push(match token.kind {
+            Kind::Word if text => Part::Text(token.text.to_string()),
             Kind::Word => Part::Word(token.text.to_ascii_lowercase()),
-            // SQLite reads `default "Open"` as a text, so its case counts.
-            Kind::Name if after_default && token.text.starts_with('"') => {
-                Part::Text(unquoted(token.text))
-            }
+            Kind::Name if text => Part::Text(unquoted(token.text)),
             Kind::Name => Part::Word(unquoted(token.text).to_ascii_lowercase()),
             Kind::Text => Part::Text(unquoted(token.text)),
             _ => Part::Sign(token.text.to_string()),
         });
-        after_default = token.kind == Kind::Word && token.text.eq_ignore_ascii_case("default");
     }
     Cut { parts, tokens: all }
 }
