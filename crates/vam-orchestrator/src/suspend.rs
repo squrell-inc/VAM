@@ -3384,7 +3384,7 @@ pub(crate) mod tests {
     #[test]
     fn a_route_that_removes_drops_the_persons_snapshots() {
         use crate::suggested_memories::{
-            finish_removals, minute_ends, route_removal_starts, RouteCall, RouteRemoval,
+            finish_removals, minute_ends, route_removal_starts, RouteCall, RouteRemoval, Unfinished,
         };
         const ID: &str = "f_01ARZ3NDEKTSV4RRFFQ69G5FAV";
         const NEW: &str = "f_01ARZ3NDEKTSV4RRFFQ69G5FAW";
@@ -3396,6 +3396,9 @@ pub(crate) mod tests {
             }
         }
         type End = fn(RouteRemoval<'_>);
+        fn answered(removal: RouteRemoval<'_>, words: Option<&str>) {
+            assert_eq!(removal.answered(words), Ok(()));
+        }
         let lost: End = |r| drop(r);
         let unfinished: End = |r| r.failed("memory_unavailable: the memory store failed");
         let not_found: End = |r| r.failed("memory_not_found: no such fact");
@@ -3403,36 +3406,40 @@ pub(crate) mod tests {
         let cases: [(RouteCall<'static>, End, bool); 13] = [
             (
                 RouteCall::Delete { id: ID },
-                |r| r.answered(Some("Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)")),
+                |r| answered(r, Some("Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)")),
                 true,
             ),
             (RouteCall::Delete { id: ID }, lost, true),
             (RouteCall::Delete { id: ID }, unfinished, true),
             (RouteCall::Delete { id: ID }, not_found, false),
             (RouteCall::Delete { id: ID }, not_sent, false),
-            (RouteCall::DeleteList, |r| r.answered(None), true),
+            (RouteCall::DeleteList, |r| answered(r, None), true),
             (RouteCall::DeleteList, lost, true),
             (RouteCall::DeleteList, not_sent, false),
             (change(true, false), lost, true),
             (
                 change(false, true),
                 |r| {
-                    r.answered(Some(&format!(
-                        "Remembered {NEW} (about_you), replaced {ID} (personal)"
-                    )))
+                    let words = format!("Remembered {NEW} (about_you), replaced {ID} (personal)");
+                    answered(r, Some(&words));
                 },
                 true,
             ),
             // The words were saved already and nothing went.
             (
                 change(true, false),
-                |r| r.answered(Some(&format!("Remembered {ID} (personal, already saved)"))),
+                |r| {
+                    answered(
+                        r,
+                        Some(&format!("Remembered {ID} (personal, already saved)")),
+                    )
+                },
                 false,
             ),
             // A change of the pin alone, answered or lost.
             (
                 change(false, false),
-                |r| r.answered(Some(&format!("Pinned {ID} (personal)"))),
+                |r| answered(r, Some(&format!("Pinned {ID} (personal)"))),
                 false,
             ),
             (change(false, false), lost, false),
@@ -3486,14 +3493,37 @@ pub(crate) mod tests {
             "CREATE TRIGGER stuck BEFORE DELETE ON run_suspend \
              BEGIN SELECT RAISE(ABORT, 'disk full'); END",
         );
-        route_removal_starts(&store, "alice", RouteCall::DeleteList)
-            .unwrap()
-            .answered(None);
+        // The route is told, and the record stays for the next start.
+        let again = || {
+            let call = RouteCall::DeleteList;
+            let removal = route_removal_starts(&store, "alice", call).unwrap();
+            removal.answered(None)
+        };
+        assert_eq!(again(), Err(Unfinished));
         assert_eq!(finish_removals(&store).unwrap(), 0);
         assert!(get(&store, "run-a").unwrap().is_some());
         sql(&store, "DROP TRIGGER stuck");
         assert_eq!(finish_removals(&store).unwrap(), 1);
         assert!(get(&store, "run-a").unwrap().is_none());
+
+        // Or the same request again finishes it.
+        let root = tempfile::tempdir().unwrap();
+        let (store, dirs) = waiting_runs(root.path());
+        let words = "Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)";
+        let delete = || {
+            let call = RouteCall::Delete { id: ID };
+            let removal = route_removal_starts(&store, "alice", call).unwrap();
+            removal.answered(Some(words))
+        };
+        sql(
+            &store,
+            "CREATE TRIGGER stuck BEFORE DELETE ON run_suspend \
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        );
+        assert_eq!(delete(), Err(Unfinished));
+        sql(&store, "DROP TRIGGER stuck");
+        assert_eq!(delete(), Ok(()));
+        assert!(!dirs[0].exists() && dirs[1].exists());
     }
 
     /// A chat's forget: a cancelled call drops the machines too, and while they can't be dropped
