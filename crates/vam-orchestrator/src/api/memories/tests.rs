@@ -616,11 +616,14 @@ pub(super) fn app(store: &Arc<SqliteWorkflowStore>) -> Router {
         .layer(axum::middleware::from_fn(move |request, next| {
             crate::api::auth::bearer_auth_middleware(auth.clone(), request, next)
         }))
+        .layer(tower_http::trace::TraceLayer::new_for_http().make_span_with(request_span))
+        .layer(axum::middleware::from_fn(no_store))
         .with_state(state)
 }
 
 pub(super) struct Answer {
     pub status: u16,
+    pub headers: HeaderMap,
     pub body: Value,
 }
 
@@ -642,9 +645,11 @@ pub(super) async fn send(
     let request = request.body(Body::from(body.to_string())).unwrap();
     let answer = app.clone().oneshot(request).await.unwrap();
     let status = answer.status().as_u16();
+    let headers = answer.headers().clone();
     let bytes = answer.into_body().collect().await.unwrap().to_bytes();
     Answer {
         status,
+        headers,
         body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     }
 }
@@ -1087,4 +1092,216 @@ async fn each_refusal_has_its_code() {
         assert_eq!(answer.status, 503, "{uri}");
         assert_eq!(answer.body["code"], "Unavailable", "{}", answer.body);
     }
+}
+
+// ---- the answers (ME-R504, ME-R521) ----
+
+fn helper(urn: &str, name: &str) -> vam_spec::v1::AgentSpec {
+    use vam_spec::v1::agent_spec::InstructionSource;
+    vam_spec::v1::AgentSpec {
+        resource_id: Some(vam_spec::v1::ResourceId { urn: urn.into() }),
+        display_name: name.into(),
+        description: "a test agent".into(),
+        role: "assistant".into(),
+        instruction_source: Some(InstructionSource::SystemInstructions("x".into())),
+        ..Default::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shape_of_a_fact_and_a_message() {
+    let store = new_store();
+    let _service = serve(&store, |request| {
+        let mut used = fact(ID_A, "Reports go to the desk");
+        used["last_used_at"] = json!("2026-12-29T11:00:00.000Z");
+        used["pinned"] = json!(true);
+        used["scope"] = json!("about_you");
+        let message = json!({
+            "id": ID_B, "kind": "message", "scope": "agent", "text": "Where do reports go?",
+            "agent_urn": AGENT, "pinned": false, "saved_at": AT, "secret": "no such field",
+        });
+        match request.tool_name.as_str() {
+            "list" => done(json!({ "memories": [used, message] })),
+            _ => done(json!({ "result": format!("Pinned {ID_A} (about_you)"), "memory": used })),
+        }
+    });
+    store
+        .put_agent_with_owner(&helper(AGENT, "Assistant"), PERSON)
+        .unwrap();
+    let app = app(&store);
+    let answer = send(&app, MINE, "GET", LIST, None, "").await;
+    let about_you = json!({
+        "id": ID_A, "kind": "fact", "text": "Reports go to the desk", "category": "preference",
+        "scope": "about_you", "agentUrn": AGENT, "agentName": "Assistant", "pinned": true,
+        "savedAt": AT, "lastUsedAt": "2026-12-29T11:00:00.000Z",
+    });
+    assert_eq!(
+        answer.body,
+        json!({
+            "available": true,
+            "nextPageToken": "",
+            "memories": [about_you, {
+                "id": ID_B, "kind": "message", "text": "Where do reports go?", "scope": "agent",
+                "agentUrn": AGENT, "agentName": "Assistant", "pinned": false, "savedAt": AT,
+            }],
+        })
+    );
+    // A change answers the memory alone, and a delete a count.
+    let answer = send(
+        &app,
+        MINE,
+        "PATCH",
+        &one(ID_A),
+        Some("k"),
+        r#"{"pinned":true}"#,
+    )
+    .await;
+    assert_eq!(answer.body, about_you);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hidden_or_missing_agent_has_the_end_of_its_urn() {
+    use crate::agent_access::{AccessMode, Visibility};
+    const HIDDEN: &str = "urn:vam:agent:local.vam.dev/other/hidden-helper";
+    const GONE: &str = "urn:vam:agent:local.vam.dev/other/gone-helper";
+    const ENDLESS: &str = "urn:vam:agent:local.vam.dev/other/";
+    let store = new_store();
+    store.create_user("someone", "someone").unwrap();
+    store
+        .put_agent_with_owner(&helper(AGENT, "  Assistant  "), PERSON)
+        .unwrap();
+    store
+        .put_agent_with_owner(&helper(HIDDEN, "Payroll"), "someone")
+        .unwrap();
+    store
+        .put_agent_access_policy(HIDDEN, Visibility::Restricted, AccessMode::Approval, "adm")
+        .unwrap();
+    let name = |urn| agent_name(&store, urn, PERSON, false);
+    assert_eq!(name(AGENT), "Assistant");
+    assert_eq!(name(HIDDEN), "hidden-helper");
+    assert_eq!(name(GONE), "gone-helper");
+    assert_eq!(name(ENDLESS), ENDLESS);
+    assert_eq!(name("urn:vam:agent:plain"), "plain");
+}
+
+#[derive(Clone, Default)]
+struct Capture(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Capture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+    type Writer = Capture;
+    fn make_writer(&'a self) -> Capture {
+        self.clone()
+    }
+}
+
+/// One thread, so that the tasks of the writes are read by the same subscriber.
+#[tokio::test]
+async fn neither_text_nor_q_is_logged() {
+    let cap = Capture::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(cap.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let reply: Arc<Mutex<Option<Reply>>> = Arc::default();
+    let next = reply.clone();
+    let store = new_store();
+    let _service = serve(&store, move |request| {
+        let kept = next.lock().unwrap().clone();
+        kept.unwrap_or_else(|| well(request))
+    });
+    let app = app(&store);
+    let replies: [Option<Reply>; 6] = [
+        None,
+        Some(said("memory_unavailable: Plovermarker")),
+        Some(said("memory_refused: Plovermarker")),
+        Some(done(
+            json!({ "memories": [{ "text": "Plovermarker" }], "result": "Plovermarker" }),
+        )),
+        Some(response(None, None)),
+        Some(Err(tonic::Status::internal("Plovermarker"))),
+    ];
+    for answer in replies {
+        *reply.lock().unwrap() = answer;
+        let uri = format!("{LIST}?q=Kestrelmarker&agentUrn={AGENT}");
+        send(&app, MINE, "GET", &uri, None, "").await;
+        let body = r#"{"text":"Plovermarker"}"#;
+        send(&app, MINE, "PATCH", &one(ID_A), Some("k"), body).await;
+        send(&app, MINE, "DELETE", &one(ID_A), Some("k"), "").await;
+    }
+    // Refused requests too: what they hold is in no log either.
+    for uri in [
+        format!("{LIST}?word=Kestrelmarker"),
+        format!("{LIST}?pageSize=Kestrelmarker"),
+    ] {
+        send(&app, MINE, "GET", &uri, None, "").await;
+        send(&app, "no-such-key", "GET", &uri, None, "").await;
+    }
+    send(&app, MINE, "PATCH", &one(ID_A), Some("k"), "Plovermarker").await;
+    let log = String::from_utf8_lossy(&cap.0.lock().unwrap()).into_owned();
+    // Whether tracing delivers to a thread's subscriber depends on callsite caching under
+    // parallel tests, so only the absence of words is asserted.
+    for needle in [
+        "Plovermarker",
+        "Kestrelmarker",
+        "reports go",
+        "Reports go",
+        "?q=",
+        "agentUrn=",
+    ] {
+        assert!(!log.contains(needle), "{needle} in the log: {log}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_are_not_cached() {
+    let (store, app, _seen, _dir) = node();
+    let check = |answer: Answer, status: u16| {
+        assert_eq!(answer.status, status, "{}", answer.body);
+        assert_eq!(
+            answer.headers.get("cache-control").map(|v| v.as_bytes()),
+            Some(&b"private, no-store"[..]),
+            "{status}: {}",
+            answer.body
+        );
+    };
+    for (method, uri, body) in four() {
+        check(send(&app, MINE, method, &uri, Some("k"), body).await, 200);
+        check(send(&app, NARROW, method, &uri, Some("k"), body).await, 403);
+        check(
+            send(&app, "no-such-key", method, &uri, Some("k"), body).await,
+            401,
+        );
+    }
+    check(send(&app, MINE, "PATCH", &one(ID_A), None, "{}").await, 400);
+    check(
+        send(&app, MINE, "PATCH", &one(ID_A), Some("k"), "{}").await,
+        400,
+    );
+    check(
+        send(&app, MINE, "DELETE", &one("x"), Some("k"), "").await,
+        404,
+    );
+    check(
+        send(&app, MINE, "PUT", &one(ID_A), Some("k"), "").await,
+        405,
+    );
+    store.disable_hsp_broker_approval(MEMORY_BROKER).unwrap();
+    check(send(&app, MINE, "GET", LIST, None, "").await, 200);
+    check(
+        send(&app, MINE, "DELETE", &one(ID_A), Some("k"), "").await,
+        503,
+    );
 }

@@ -3,7 +3,8 @@
 //!
 //! The person of a call is the one of the request and no other: the stamp holds the tenant, that
 //! person, and one agent or `urn:vam:host:me` for all of theirs. No text, no `q` and no error of
-//! the service is logged here.
+//! the service is logged here; the request's span has the path alone ([`request_span`]), and no
+//! answer may be stored ([`no_store`]).
 //!
 //! A write runs in a task of its own, so a client that goes away cuts off neither the send nor
 //! what follows it in [`crate::suggested_memories`] (ME-R520).
@@ -16,16 +17,18 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::rejection::{BytesRejection, PathRejection};
 use axum::extract::{Path, RawQuery, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch};
 use axum::Router;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::time::{timeout_at, Instant};
+use tower_http::trace::{DefaultMakeSpan, MakeSpan};
 use vam_spec::v1::{CallerContext, InvokeContext, InvokeRequest, InvokeResponse, SideEffectClass};
 
 use crate::api::auth::{require_idempotency_key, AuthContext};
@@ -615,6 +618,41 @@ pub(super) fn routes() -> Router<AppState> {
         )
 }
 
+/// Whether `path` is one of these routes'.
+fn is_mine(path: &str) -> bool {
+    path.strip_prefix("/v1/me/memories")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// `Cache-Control: private, no-store` on every answer of these routes, the refusals of the layers
+/// in front of them too (ME-R521).
+pub(super) async fn no_store(request: Request<Body>, next: Next) -> Response {
+    let mine = is_mine(request.uri().path());
+    let mut response = next.run(request).await;
+    if mine {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+    }
+    response
+}
+
+/// The request's span. For these routes its address is the path alone, at every log level: the
+/// query holds `q` (ME-R521). Every other route keeps the usual span.
+pub(super) fn request_span(request: &Request<Body>) -> tracing::Span {
+    if !is_mine(request.uri().path()) {
+        return DefaultMakeSpan::new().make_span(request);
+    }
+    tracing::debug_span!(
+        target: "tower_http::trace::make_span",
+        "request",
+        method = %request.method(),
+        uri = %request.uri().path(),
+        version = ?request.version(),
+    )
+}
+
 /// The query, read by hand: axum's extractor refuses in a shape of its own and can repeat a value.
 /// A name that is not in `names`, or one that comes twice, is refused.
 fn query(
@@ -796,14 +834,46 @@ fn may_write(
     Ok(require_idempotency_key(headers)?)
 }
 
-fn memory_json(memory: &Memory) -> Value {
+/// The name a person is shown for an agent: its display name now when they may see it, else the
+/// last part of its URN, and never empty (ME-R504).
+fn agent_name(store: &SqliteWorkflowStore, urn: &str, person: &str, org_admin: bool) -> String {
+    store
+        .get_agent_record_visible(urn, person, org_admin)
+        .ok()
+        .and_then(|record| record.spec)
+        .map(|spec| spec.display_name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .or_else(|| Some(crate::notifications::agent_label_of(urn)).filter(|end| !end.is_empty()))
+        .unwrap_or_else(|| urn.to_string())
+}
+
+/// The memories as answered, each agent read once.
+fn memories_json(
+    store: &SqliteWorkflowStore,
+    auth: &AuthContext,
+    memories: &[Memory],
+) -> Vec<Value> {
+    let mut names: HashMap<&str, String> = HashMap::new();
+    memories
+        .iter()
+        .map(|memory| {
+            let name = names.entry(&memory.agent_urn).or_insert_with(|| {
+                let person = auth.owner_user_id();
+                agent_name(store, &memory.agent_urn, person, auth.has_users_admin())
+            });
+            memory_json(memory, name)
+        })
+        .collect()
+}
+
+fn memory_json(memory: &Memory, agent_name: &str) -> Value {
     let mut out = json!({
         "id": memory.id,
         "kind": if memory.message { "message" } else { "fact" },
         "text": memory.text,
         "scope": if memory.about_you { "about_you" } else { "agent" },
         "agentUrn": memory.agent_urn,
-        "agentName": crate::notifications::agent_label_of(&memory.agent_urn),
+        "agentName": agent_name,
         "pinned": memory.pinned,
         "savedAt": memory.saved_at,
     });
@@ -841,7 +911,7 @@ async fn list_memories(
         LIST_LIMIT,
     )
     .await?;
-    let memories: Vec<Value> = page.memories.iter().map(memory_json).collect();
+    let memories = memories_json(&state.store, &auth, &page.memories);
     let next = page
         .next
         .map(|(at, id)| paging::token(TOKEN_KIND, &[at, id]))
@@ -872,7 +942,9 @@ async fn run_write(
     )
     .await?;
     Ok(match done {
-        Done::Changed(memory) => ok(memory_json(&memory)),
+        Done::Changed(memory) => ok(memories_json(&state.store, auth, &[*memory])
+            .pop()
+            .unwrap_or_default()),
         Done::Deleted(deleted) => ok(json!({ "deleted": deleted })),
     })
 }
