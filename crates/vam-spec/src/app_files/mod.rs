@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value};
 use crate::app_ask::TableNotes;
 use crate::app_core::{Fault, Place, MAX_APP_BYTES};
 use crate::app_manifest::{MAX_ACTIONS, MAX_DESCRIPTION_CHARS};
-use fault::{listed, near, Bad};
+use fault::{near, Bad, Faults};
 pub use header::slots;
 pub use sql::Sql;
 use statement::Of;
@@ -114,7 +114,7 @@ impl Action {
 
 /// Reads an app's files: all they say, or at most 20 faults, by file and line.
 pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
-    let mut faults = Vec::new();
+    let mut faults = Faults::default();
     check_names(files, &mut faults);
     let held = || NAMES.iter().filter_map(|name| files.get_key_value(*name));
     let bytes: usize = held().map(|(_, text)| text.len()).sum();
@@ -129,7 +129,7 @@ pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
             .at(file, None, None),
         );
         // Nothing of a too large app is read.
-        return Err(listed(faults));
+        return Err(faults.listed());
     }
     for name in NAMES.iter().filter(|name| **name != SAMPLE) {
         if !files.contains_key(*name) {
@@ -150,15 +150,15 @@ pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
     if let Some(source) = files.get(SAMPLE) {
         app.sample = statements(SAMPLE, source, Of::Sample, &mut faults);
     }
-    if faults.is_empty() {
+    if faults.found() == 0 {
         Ok(app)
     } else {
-        Err(listed(faults))
+        Err(faults.listed())
     }
 }
 
 /// Refuses every file that is none of an app's (FA-R2).
-fn check_names(files: &Files, faults: &mut Vec<Fault>) {
+fn check_names(files: &Files, faults: &mut Faults) {
     for name in files.keys().filter(|name| !NAMES.contains(&name.as_str())) {
         let first = name.split('/').next().unwrap_or(name);
         let bad = if first == "data" || name == "page.json" {
@@ -170,7 +170,11 @@ fn check_names(files: &Files, faults: &mut Vec<Fault>) {
         } else {
             Bad::new(
                 "an app has no file of this name",
-                match near(name, NAMES) {
+                match faults
+                    .takes(name, None)
+                    .then(|| near(name, NAMES))
+                    .flatten()
+                {
                     Some(known) => format!("Did you mean {known}?"),
                     None => "Remove it.".to_string(),
                 },
@@ -181,7 +185,7 @@ fn check_names(files: &Files, faults: &mut Vec<Fault>) {
 }
 
 /// Cuts a file; a text that is not closed is its one fault.
-fn cut(file: &str, source: &str, headers: bool, faults: &mut Vec<Fault>) -> Option<Vec<sql::Part>> {
+fn cut(file: &str, source: &str, headers: bool, faults: &mut Faults) -> Option<Vec<sql::Part>> {
     match sql::cut(source, headers) {
         Ok(parts) => Some(parts),
         Err(e) => {
@@ -193,7 +197,7 @@ fn cut(file: &str, source: &str, headers: bool, faults: &mut Vec<Fault>) -> Opti
 }
 
 /// The statements of `tables.sql` or `sample.sql`, checked. They take no values.
-fn statements(file: &str, source: &str, of: Of, faults: &mut Vec<Fault>) -> Vec<Sql> {
+fn statements(file: &str, source: &str, of: Of, faults: &mut Faults) -> Vec<Sql> {
     let parts = cut(file, source, false, faults).unwrap_or_default();
     let statements: Vec<Sql> = parts.into_iter().flat_map(|part| part.statements).collect();
     for sql in &statements {
@@ -205,7 +209,7 @@ fn statements(file: &str, source: &str, of: Of, faults: &mut Vec<Fault>) -> Vec<
     statements
 }
 
-fn no_params(file: &str, sql: &Sql, place: Option<&Place>, faults: &mut Vec<Fault>) {
+fn no_params(file: &str, sql: &Sql, place: Option<&Place>, faults: &mut Faults) {
     if let Some((param, line)) = statement::params(sql).into_iter().next() {
         let bad = Bad::new(
             format!("`{param}` is a value, and only an action takes values"),
@@ -221,11 +225,11 @@ pub fn no_table() -> Fault {
     Bad::new("make at least one table", "Write a `create table`.").at(TABLES, None, None)
 }
 
-fn tables(source: &str, faults: &mut Vec<Fault>) -> (Vec<Sql>, TableNotes) {
-    let before = faults.len();
+fn tables(source: &str, faults: &mut Faults) -> (Vec<Sql>, TableNotes) {
+    let before = faults.found();
     let tables = statements(TABLES, source, Of::Tables, faults);
     // A fault of its own says more than this one.
-    if faults.len() == before && !tables.iter().any(statement::makes_table) {
+    if faults.found() == before && !tables.iter().any(statement::makes_table) {
         faults.push(no_table());
     }
     let (notes, wrong) = notes::read(source);
@@ -251,12 +255,12 @@ fn entries(
     example: &str,
     source: &str,
     place: fn(String) -> Place,
-    faults: &mut Vec<Fault>,
+    faults: &mut Faults,
 ) -> Vec<Entry> {
     let Some(parts) = cut(file, source, true, faults) else {
         return Vec::new();
     };
-    let before = faults.len();
+    let before = faults.found();
     let mut entries = Vec::new();
     let mut names = HashSet::new();
     let mut headers = 0;
@@ -296,7 +300,7 @@ fn entries(
             statements: part.statements,
         });
     }
-    if headers == 0 && faults.len() == before {
+    if headers == 0 && faults.found() == before {
         let bad = Bad::new(
             format!("there is no {what}"),
             format!("Write `{example}` and its SQL."),
@@ -306,7 +310,7 @@ fn entries(
     entries
 }
 
-fn questions(source: &str, faults: &mut Vec<Fault>) -> Vec<Question> {
+fn questions(source: &str, faults: &mut Faults) -> Vec<Question> {
     let found = entries(
         QUERIES,
         "question",
@@ -353,7 +357,7 @@ fn questions(source: &str, faults: &mut Vec<Fault>) -> Vec<Question> {
     questions
 }
 
-fn actions(source: &str, faults: &mut Vec<Fault>) -> Vec<Action> {
+fn actions(source: &str, faults: &mut Faults) -> Vec<Action> {
     let found = entries(
         ACTIONS,
         "action",
@@ -375,7 +379,7 @@ fn actions(source: &str, faults: &mut Vec<Fault>) -> Vec<Action> {
         .collect()
 }
 
-fn action(entry: Entry, faults: &mut Vec<Fault>) -> Option<Action> {
+fn action(entry: Entry, faults: &mut Faults) -> Option<Action> {
     let name = entry.name;
     let line = Some(entry.line);
     let place = Place::Action(name.clone());
@@ -443,7 +447,11 @@ fn action(entry: Entry, faults: &mut Vec<Fault>) -> Option<Action> {
             let bad = match value {
                 Some(value) => Bad::new(
                     format!("`{param}` is used, but is not a value of this action"),
-                    match near(value, declared.iter().copied()) {
+                    match faults
+                        .takes(ACTIONS, Some(at))
+                        .then(|| near(value, declared.iter().copied()))
+                        .flatten()
+                    {
                         Some(known) => format!("Did you mean :{known}?"),
                         None => format!("Declare `{value}` in the header."),
                     },
