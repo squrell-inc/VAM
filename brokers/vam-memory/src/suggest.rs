@@ -1,9 +1,11 @@
 //! The `suggest` tool (ME-R403): saved facts that fit a person's message. Host-only and read only.
 //! Tenant, person and agent come from the stamp; there is no scope or id argument.
 //!
-//! The message and the facts are never logged.
+//! The one-call lock is let go while the model embeds the message, so other calls go on; the facts
+//! are read again afterwards. The message, the facts and the key are never logged.
 
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -21,6 +23,8 @@ pub const MIN_COSINE: f32 = 0.45;
 pub const MIN_WORDS: usize = 2;
 /// Only this much of the message is compared and embedded, after the secret check.
 pub const MAX_QUERY_CHARS: usize = 1000;
+/// The time the model has for the message.
+pub const EMBED_LIMIT: Duration = Duration::from_secs(1);
 /// At most this many facts are answered.
 pub const MAX_FACTS: usize = 3;
 
@@ -74,14 +78,16 @@ pub fn suggest(store: &Store, rules: &Rules, call: &SuggestCall<'_>) -> Result<V
     suggest_with(store, rules, call, None, || Ok(()))
 }
 
-/// Run one `suggest` call. `hold` takes the broker's one-call lock.
+/// Run one `suggest` call. `hold` takes the broker's one-call lock; it is taken to read and let go
+/// while the message is embedded.
 pub fn suggest_with<G>(
     store: &Store,
     rules: &Rules,
     call: &SuggestCall<'_>,
-    _embedding: Option<&Embedding<'_>>,
+    embedding: Option<&Embedding<'_>>,
     hold: impl Fn() -> Result<G, ToolError>,
 ) -> Result<Value, ToolError> {
+    let started = Instant::now();
     let caller = call.caller;
     locked_gate(caller)?;
     let text = parse(call.args)?;
@@ -95,11 +101,37 @@ pub fn suggest_with<G>(
     } else {
         None
     };
-    let rows = {
+    let model = embedding.map(|e| (e.config().record_id.as_str(), e.config().dims));
+    let read = || -> Result<Vec<Suggestable>, ToolError> {
         let _held = hold()?;
-        store.facts_to_suggest(&caller.tenant, &personal, about_you.as_ref(), None)?
+        Ok(store.facts_to_suggest(&caller.tenant, &personal, about_you.as_ref(), model)?)
     };
-    Ok(answer(pick(&cut, None, rows)))
+    let mut rows = read()?;
+    let mut vector = None;
+    let comparable = rows.iter().any(|row| row.vector.is_some());
+    if let Some(e) = embedding.filter(|e| comparable && e.has_key()) {
+        // The message alone, with the lock let go. A failure leaves every fact to its words.
+        vector = e
+            .embed_within(std::slice::from_ref(&cut), EMBED_LIMIT)
+            .ok()
+            .and_then(|mut vectors| vectors.pop());
+        // Time has passed: a fact that is gone by now is left out.
+        rows = read()?;
+    }
+    let facts = pick(&cut, vector.as_deref(), rows);
+    let by_meaning = facts
+        .iter()
+        .filter(|f| vector.is_some() && f.vector.is_some())
+        .count();
+    let ids: Vec<&str> = facts.iter().map(|f| f.id.as_str()).collect();
+    tracing::info!(
+        found = facts.len(),
+        by_meaning,
+        ?ids,
+        ms = started.elapsed().as_millis() as u64,
+        "memory suggest"
+    );
+    Ok(answer(facts))
 }
 
 /// The words of a text that count: no common words, and a word of four letters or more without a
@@ -159,11 +191,14 @@ fn answer(facts: Vec<Suggestable>) -> Value {
 mod tests {
     use super::*;
     use crate::clock::TestClock;
-    use crate::embed::testing::{config, Fake};
+    use crate::embed::testing::{config, Fake, Mode};
+    use crate::embed::{EmbedFail, Embedded, Embedder, EmbeddingConfig, MockEmbedder};
     use crate::remember::remember;
+    use crate::remember::remember_with;
     use crate::store::tests_support::store as test_store;
+    use crate::testkit::capture_logs;
     use crate::testkit::{call, person};
-    use chrono::Duration;
+    use chrono::TimeDelta;
 
     struct Env {
         _dir: tempfile::TempDir,
@@ -324,7 +359,7 @@ mod tests {
     fn an_expired_fact_stays_out() {
         let env = env();
         let id = env.save(&me(), "personal", "Client updates with numbers");
-        env.clock.advance(Duration::days(91));
+        env.clock.advance(TimeDelta::days(91));
         assert!(env.find("client updates numbers").is_empty());
         assert!(
             env.store.get("acme", &id).unwrap().is_some(),
@@ -357,7 +392,7 @@ mod tests {
         let env = env();
         let id = env.save(&me(), "personal", "Client updates with numbers");
         let before = written(&env.store);
-        env.clock.advance(Duration::days(1));
+        env.clock.advance(TimeDelta::days(1));
         assert_eq!(env.find("client updates numbers"), [id]);
         assert_eq!(written(&env.store), before);
     }
@@ -366,12 +401,12 @@ mod tests {
     fn being_shown_is_not_use() {
         let env = env();
         let id = env.save(&me(), "personal", "Client updates with numbers");
-        env.clock.advance(Duration::days(60));
+        env.clock.advance(TimeDelta::days(60));
         assert_eq!(
             env.find("client updates numbers"),
             std::slice::from_ref(&id)
         );
-        env.clock.advance(Duration::days(31));
+        env.clock.advance(TimeDelta::days(31));
         let scope = gate::scope_for(&me(), ScopeKind::Personal).unwrap();
         assert_eq!(env.store.retire_unused("acme", &scope).unwrap(), [id]);
     }
@@ -486,6 +521,169 @@ mod tests {
             row("f_4", "d", at(0.8)),
         ];
         assert_eq!(picked(text, Some(&[1.0, 0.0]), rows), ["f_2", "f_4", "f_3"]);
+    }
+
+    impl Env {
+        /// Save a fact of the person's own list with a vector.
+        fn save_embedded(&self, fake: &Fake, text: &str) -> String {
+            let cfg = config(64);
+            let embedding = Embedding::new(&cfg, fake, Some("k"));
+            let args = json!({"text": text, "category": "preference", "scope": "personal", "keep_both": true});
+            let said = remember_with(
+                &self.store,
+                &self.rules,
+                &call(&me(), &args, "run1", ""),
+                Some(&embedding),
+            )
+            .unwrap();
+            fake.requests.lock().unwrap().clear();
+            fake.limits.lock().unwrap().clear();
+            said.split_whitespace().nth(1).unwrap().to_string()
+        }
+
+        /// `suggest` with this embedder: the ids and the tokens of the requests sent.
+        fn find_with(
+            &self,
+            embedder: &dyn Embedder,
+            key: Option<&str>,
+            text: &str,
+        ) -> (Vec<String>, Vec<u64>) {
+            let cfg: EmbeddingConfig = config(64);
+            let embedding = Embedding::new(&cfg, embedder, key);
+            let out = suggest_with(
+                &self.store,
+                &self.rules,
+                &SuggestCall {
+                    caller: &me(),
+                    args: &json!({ "text": text }),
+                },
+                Some(&embedding),
+                || Ok(()),
+            )
+            .unwrap();
+            (ids(&out), embedding.usage())
+        }
+    }
+
+    #[test]
+    fn a_long_text_is_cut() {
+        let env = env();
+        let fake = Fake::new(64);
+        let id = env.save_embedded(&fake, "Client updates hold numbers");
+        let said = "client updates numbers";
+        assert_eq!(env.find_with(&fake, Some("k"), said).0, [id]);
+        fake.requests.lock().unwrap().clear();
+        // Characters, not bytes: each `\u{fc}` is two bytes.
+        let long = format!("{}{said}", "\u{fc} ".repeat(500));
+        assert!(env.find_with(&fake, Some("k"), &long).0.is_empty());
+        let requests = fake.requests.lock().unwrap();
+        assert_eq!(requests[0][0].chars().count(), MAX_QUERY_CHARS);
+    }
+
+    #[test]
+    fn only_the_text_is_embedded() {
+        let env = env();
+        let fake = Fake::new(64);
+        env.save_embedded(&fake, "Client updates hold numbers");
+        // A fact that waits for its vector stays waiting.
+        env.save(&me(), "personal", "Lunch is vegetarian");
+        env.find_with(&fake, Some("k"), "  Write the client update  ");
+        assert_eq!(
+            *fake.requests.lock().unwrap(),
+            [vec!["Write the client update".to_string()]]
+        );
+        assert_eq!(*fake.limits.lock().unwrap(), [Duration::from_secs(1)]);
+    }
+
+    #[test]
+    fn nothing_to_compare_embeds_nothing() {
+        let env = env();
+        let fake = Fake::new(64);
+        let text = "client updates numbers";
+        // Only a pinned fact has a vector. It is saved first: an embedded save also embeds the
+        // facts that wait.
+        let pinned = env.save_embedded(&fake, "Lunch is vegetarian");
+        env.remember(&me(), json!({"pin": pinned}));
+        env.save(&me(), "personal", "Client updates hold numbers");
+        let found = env.find_with(&fake, Some("k"), text);
+        assert_eq!((found.0.len(), found.1), (1, vec![]));
+        assert_eq!(fake.request_count(), 0);
+        // A vector to compare with, but no key.
+        env.save_embedded(&fake, "Travel is by train");
+        assert_eq!(env.find_with(&fake, None, text).1, Vec::<u64>::new());
+        assert_eq!(fake.request_count(), 0);
+    }
+
+    #[test]
+    fn a_failed_model_falls_back_to_words() {
+        let env = env();
+        let fake = Fake::new(64);
+        let id = env.save_embedded(&fake, "Client updates hold numbers");
+        fake.set(Mode::Fail);
+        let found = env.find_with(&fake, Some("k"), "client updates numbers");
+        assert_eq!(found, (vec![id], vec![0]));
+    }
+
+    #[test]
+    fn a_slow_model_falls_back_to_words() {
+        let env = env();
+        let fake = Fake::new(64);
+        let id = env.save_embedded(&fake, "Client updates hold numbers");
+        fake.set(Mode::Stall);
+        let found = env.find_with(&fake, Some("k"), "client updates numbers");
+        assert_eq!(found, (vec![id], vec![0]));
+    }
+
+    /// Forgets a fact while it embeds, as another call may.
+    struct Forgets<'a> {
+        env: &'a Env,
+        id: String,
+    }
+
+    impl Embedder for Forgets<'_> {
+        fn embed(
+            &self,
+            key: Option<&str>,
+            texts: &[String],
+            limit: Duration,
+        ) -> Result<Embedded, EmbedFail> {
+            self.env.remember(&me(), json!({"forget": self.id}));
+            MockEmbedder::new(64).embed(key, texts, limit)
+        }
+    }
+
+    #[test]
+    fn a_fact_forgotten_meanwhile_is_left_out() {
+        let env = env();
+        let fake = Fake::new(64);
+        let gone = env.save_embedded(&fake, "Client updates hold numbers");
+        let kept = env.save_embedded(&fake, "Client updates hold numbers first");
+        let forgets = Forgets {
+            env: &env,
+            id: gone,
+        };
+        let found = env.find_with(&forgets, Some("k"), "client updates hold numbers");
+        assert_eq!(found.0, [kept]);
+    }
+
+    #[test]
+    fn no_words_are_logged() {
+        let env = env();
+        let fake = Fake::new(64);
+        let id = env.save_embedded(&fake, "Zanzibar updates hold numbers");
+        let key = "sk-suggest-SECRET-0123456789";
+        let ((), log) = capture_logs(|| {
+            let said = "quokka zanzibar updates numbers";
+            env.find_with(&fake, Some(key), said);
+            fake.set(Mode::Fail);
+            env.find_with(&fake, Some(key), said);
+            env.call(&me(), json!({"text": "quokka password: sunflower"}))
+                .unwrap_err();
+        });
+        assert!(log.contains("memory suggest") && log.contains(&id), "{log}");
+        for word in ["quokka", "anzibar", "numbers", "sunflower", key] {
+            assert!(!log.contains(word), "{word}: {log}");
+        }
     }
 
     #[test]
