@@ -501,8 +501,11 @@ impl Store {
                     (id.to_string(), scope.kind(), ", already saved")
                 }
             };
-            if by_person.is_some_and(|p| p.unpin) {
-                super::pin_in_tx(&tx, tenant, &id, false, &self.next_ulid(now)?, &ts)?;
+            if let Some(person) = by_person {
+                if person.unpin {
+                    super::pin_in_tx(&tx, tenant, &id, false, &self.next_ulid(now)?, &ts)?;
+                }
+                super::use_in_tx(&tx, &id, &ts)?;
             }
             let mut answer = format!("Remembered {id} ({kind}{note})");
             for o in old {

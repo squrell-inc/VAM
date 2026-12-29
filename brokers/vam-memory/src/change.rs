@@ -25,7 +25,10 @@
 //!   the agent's own copy that a share takes along.
 //! - `Remembered f_<kept> (<scope>, already saved), replaced f_<old> (<scope>)`: the words were
 //!   saved already, and one copy stays.
+//! - `Pinned f_<id> (<scope>)` or `Unpinned f_<id> (<scope>)`: only the pin changed.
 //! - `Remembered f_<id> (<scope>, already saved)`: nothing changed.
+//!
+//! A call that changes something sets the fact's `last_used` to now (ME-R510).
 //!
 //! A new text passes the checks of a save and the wider secret check of typed messages; a new
 //! scope passes the checks of a save and the caps of the list that grows. While
@@ -46,9 +49,9 @@ use serde_json::{json, Value};
 use crate::error::{MemoryError, ToolError};
 use crate::gate::{self, Caller, ScopeKind};
 use crate::list::{memory_by_id, person_gate};
-use crate::remember::{replace, RememberCall, Saving};
+use crate::remember::{check_pinned_cap, replace, RememberCall, Saving};
 use crate::rules::Rules;
-use crate::store::{tenant_db_path, ByPerson, Fact, Scope, Store, EPISODE};
+use crate::store::{tenant_db_path, ByPerson, Fact, PinOutcome, Scope, Store, EPISODE};
 
 /// One `change` Invoke: the host-stamped caller and the arguments.
 pub struct ChangeCall<'a> {
@@ -156,7 +159,7 @@ pub fn change(store: &Store, rules: &Rules, call: &ChangeCall<'_>) -> Result<Val
     }
     let text = asked.text.as_deref().unwrap_or(&fact.text);
     if text == fact.text && kind == was {
-        let result = format!("Remembered {} ({}, already saved)", fact.id, list.kind());
+        let result = change_pin(store, rules, tenant, &list, &fact, asked.pinned)?;
         return answer(store, tenant, result);
     }
     // The checks of a save, before the first write; the caps are checked by the replace. A person
@@ -200,6 +203,32 @@ pub fn change(store: &Store, rules: &Rules, call: &ChangeCall<'_>) -> Result<Val
         Some(by_person),
     )?;
     answer(store, tenant, result)
+}
+
+/// ME-R510: only the pin, so the id stays. Returns the words of the answer.
+fn change_pin(
+    store: &Store,
+    rules: &Rules,
+    tenant: &str,
+    list: &Scope,
+    fact: &Fact,
+    pinned: Option<bool>,
+) -> Result<String, ToolError> {
+    let Some(pinned) = pinned.filter(|p| *p != fact.pinned) else {
+        return Ok(format!(
+            "Remembered {} ({}, already saved)",
+            fact.id,
+            list.kind()
+        ));
+    };
+    if pinned {
+        check_pinned_cap(store, rules, tenant, list, 0)?;
+    }
+    if store.change_pin(tenant, &fact.id, pinned)? == PinOutcome::NotFound {
+        return Err(ToolError::not_found());
+    }
+    let word = if pinned { "Pinned" } else { "Unpinned" };
+    Ok(format!("{word} {} ({})", fact.id, list.kind()))
 }
 
 /// The words and the fact they name first, as it is now.

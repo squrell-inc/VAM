@@ -2,6 +2,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::broker::MemoryBroker;
+use crate::clock::Clock;
 use crate::ingest::{ingest, IngestCall};
 use crate::list::{list, ALL_AGENTS};
 use crate::remember::remember;
@@ -467,6 +468,7 @@ fn the_same_text_changes_nothing() {
             json!({"id": id, "scope": scope}),
             json!({"id": id, "text": fact(&s, id).text}),
             json!({"id": id, "text": format!("  {} ", fact(&s, id).text), "scope": scope}),
+            json!({"id": id, "pinned": false}),
         ] {
             let out = ana(&s, args).unwrap();
             assert_eq!(
@@ -474,6 +476,7 @@ fn the_same_text_changes_nothing() {
                 format!("Remembered {id} ({kind}, already saved)")
             );
             assert_eq!(&new_id(&out), id);
+            assert_eq!(fact(&s, id).last_used, None);
         }
     }
     assert_eq!((ids(&s), event_count(&s)), before);
@@ -549,6 +552,13 @@ fn the_checks_of_a_save_hold() {
             refused(&s, &rules, args, "memory_refused:");
         }
     }
+    // A pin has no new text and no new scope.
+    let none = Rules {
+        may: vec![],
+        ..Rules::default()
+    };
+    let args = json!({"id": id, "pinned": true});
+    assert!(run_as(&s, &none, &host("ana"), args).is_ok());
     let args = json!({"id": id, "text": "x".repeat(300)});
     assert!(ana(&s, args).is_ok());
 }
@@ -759,4 +769,80 @@ fn no_words_are_logged() {
     ] {
         assert!(!log.contains(word), "{word}: {log}");
     }
+}
+
+#[test]
+fn a_pin_keeps_the_id() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    let who = person("ana", "a1", "");
+    let own = save(&s, &who, "tea", "personal");
+    let shared = save(&s, &who, "coffee", "about_you");
+    for (id, kind) in [(own, "personal"), (shared, "about_you")] {
+        for (pinned, word) in [(true, "Pinned"), (false, "Unpinned")] {
+            let before = event_count(&s);
+            let out = ana(&s, json!({"id": id, "pinned": pinned})).unwrap();
+            assert_eq!(out["result"], format!("{word} {id} ({kind})"));
+            assert_eq!(new_id(&out), id);
+            assert_eq!(out["memory"]["pinned"], pinned);
+            assert_eq!(out["memory"]["last_used_at"], "2026-01-01T00:00:00.000Z");
+            let events = s.events("acme").unwrap();
+            assert_eq!(events.len(), before + 1);
+            assert_eq!(events[before].kind, word.to_lowercase());
+        }
+    }
+}
+
+#[test]
+fn an_eleventh_pin_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, _) = store(d.path());
+    let who = person("ana", "a1", "");
+    for scope in ["personal", "about_you"] {
+        let ids: Vec<String> = (0..11)
+            .map(|i| save(&s, &who, &format!("{scope} {i}"), scope))
+            .collect();
+        for id in &ids[..10] {
+            ana(&s, json!({"id": id, "pinned": true})).unwrap();
+        }
+        let args = json!({"id": ids[10], "pinned": true});
+        refused(&s, &Rules::default(), args, "memory_full:");
+        assert_eq!(fact(&s, &ids[10]).last_used, None);
+        // A pin that is there already is no eleventh one.
+        ana(&s, json!({"id": ids[0], "pinned": true})).unwrap();
+    }
+}
+
+#[test]
+fn a_fact_that_was_just_unpinned_stays() {
+    let d = tempfile::tempdir().unwrap();
+    let (s, clock) = store(d.path());
+    let who = person("ana", "a1", "");
+    let alone = save(&s, &who, "alone", "personal");
+    let kept = save(&s, &who, "kept", "about_you");
+    let moving = save(&s, &who, "moving", "personal");
+    let other = save(&s, &who, "other", "personal");
+    for id in [&alone, &kept, &moving] {
+        pin(&s, &who, id);
+    }
+    clock.advance(chrono::Duration::days(400));
+    ana(&s, json!({"id": alone, "pinned": false})).unwrap();
+    // Also when the words are another fact's, and with new words.
+    let fresh = save(&s, &who, "fresh", "personal");
+    let args = json!({"id": fresh, "text": "kept", "pinned": false});
+    assert_eq!(new_id(&ana(&s, args).unwrap()), kept);
+    let args = json!({"id": moving, "scope": "about_you", "pinned": false});
+    let moved = new_id(&ana(&s, args).unwrap());
+    let scope = Scope::Personal {
+        user_id: "ana".into(),
+        agent_urn: "a1".into(),
+    };
+    s.retire_unused("acme", &scope).unwrap();
+    s.retire_unused_everywhere("acme").unwrap();
+    let now = crate::store::fmt_ts(clock.now());
+    for id in [&alone, &kept, &moved] {
+        let f = fact(&s, id);
+        assert_eq!((f.pinned, f.last_used.as_ref()), (false, Some(&now)));
+    }
+    assert!(!live(&s, &other));
 }

@@ -263,7 +263,7 @@ impl Saving<'_> {
 
 /// `memory_full:` when one more pinned fact would pass the pinned cap. `freed` pinned facts go in
 /// the same step.
-fn check_pinned_cap(
+pub(crate) fn check_pinned_cap(
     store: &Store,
     rules: &Rules,
     tenant: &str,

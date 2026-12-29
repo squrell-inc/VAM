@@ -598,6 +598,32 @@ impl Store {
         Ok(outcome)
     }
 
+    /// A person's change of the pin alone (ME-R510): the event and `last_used` in one
+    /// transaction. A value that is the same writes nothing.
+    pub fn change_pin(
+        &self,
+        tenant: &str,
+        fact_id: &str,
+        pinned: bool,
+    ) -> Result<PinOutcome, MemoryError> {
+        let now = self.clock.now();
+        let ts = fmt_ts(now);
+        let event_id = self.next_ulid(now)?;
+        let outcome = self.with_conn(tenant, |conn| {
+            let tx = conn.transaction()?;
+            let (outcome, _) = pin_in_tx(&tx, tenant, fact_id, pinned, &event_id, &ts)?;
+            if outcome == PinOutcome::Changed {
+                use_in_tx(&tx, fact_id, &ts)?;
+                tx.commit()?;
+            }
+            Ok(outcome)
+        })?;
+        if outcome == PinOutcome::Changed {
+            tracing::info!(tenant, fact_id, pinned, "memory event appended: pin change");
+        }
+        Ok(outcome)
+    }
+
     /// MB-R16: remove (why `unused`) the scope's unpinned live facts whose `last_used`, or recorded
     /// time when never used, is older than the retention days. Pinned facts never go this way, nor
     /// do messages. MB-4.3 calls this first on every remember and recall. Returns the ids.
@@ -1196,6 +1222,15 @@ fn set_mode(_path: &Path, _mode: u32) -> Result<(), MemoryError> {
 
 #[cfg(test)]
 pub(crate) mod removal_tests;
+
+/// Set `last_used` of a live fact: a person who changes it uses it.
+fn use_in_tx(tx: &rusqlite::Transaction<'_>, fact_id: &str, ts: &str) -> Result<(), MemoryError> {
+    tx.execute(
+        "UPDATE facts SET last_used = ?1 WHERE id = ?2 AND retired_at IS NULL",
+        params![ts, fact_id],
+    )?;
+    Ok(())
+}
 
 /// Pin or unpin a live fact, with its event. Returns what happened and the fact's scope key.
 fn pin_in_tx(
