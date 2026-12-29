@@ -1,0 +1,163 @@
+//! A press (full-apps FA-R14, FA-R15): one action in one transaction, then the questions.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use rusqlite::Connection;
+use serde_json::{Map, Value};
+use vam_spec::app_core::{code, CoreAnswer, CoreResult};
+use vam_spec::app_files::sql::Sql;
+use vam_spec::app_files::{Action, App};
+use vam_spec::app_output::clip_chars;
+use vam_spec::near::nearest;
+
+use crate::rule::{self, List, Where};
+use crate::values::{self, Filled, MAX_NAME_CHARS};
+use crate::{answers, open, prepare, rows, Run};
+
+pub fn press(
+    app: &App,
+    data_folder: &Path,
+    name: &str,
+    sent: &Map<String, Value>,
+    run: &Arc<Run>,
+) -> CoreAnswer {
+    // Nothing is opened, made or repaired for a press that can't run.
+    let Some(action) = app.actions.iter().find(|action| action.name == name) else {
+        return answers::failed(code::REFUSED, unknown(app, name));
+    };
+    let filled = match values::fill(action, sent) {
+        Ok(filled) => filled,
+        Err(words) => return answers::failed(code::REFUSED, words),
+    };
+    let mut conn = match prepare::ready(app, data_folder, run) {
+        Ok(conn) => conn,
+        Err(answer) => return *answer,
+    };
+    if let Err(stopped) = save(&mut conn, action, &filled, run) {
+        return answers::stopped(stopped);
+    }
+    // Saved. Whatever happens now, the answer is `ok` (FA-R15).
+    after(&mut conn, app, filled.message, run)
+}
+
+fn unknown(app: &App, name: &str) -> String {
+    let shown = clip_chars(name, MAX_NAME_CHARS);
+    let actions = app.actions.iter().map(|action| action.name.as_str());
+    // A name that was cut is near to none.
+    let near = (shown == name)
+        .then(|| nearest(name, actions, 1).pop())
+        .flatten();
+    match near {
+        Some(near) => format!("there is no action `{shown}`. Did you mean {near}?"),
+        None => format!("there is no action `{shown}`"),
+    }
+}
+
+/// Runs the statements of `action` and commits them. When one fails, all of them are undone.
+fn save(
+    conn: &mut Connection,
+    action: &Action,
+    filled: &Filled,
+    run: &Run,
+) -> Result<(), rule::Stopped> {
+    let done = conn
+        .execute_batch("BEGIN IMMEDIATE")
+        .map_err(rule::Stopped::from)
+        .and_then(|()| {
+            // It stops at the first that fails: `raise(rollback)` ends the transaction, and a
+            // later statement would be kept.
+            let mut list = List::default();
+            for sql in &action.statements {
+                step(conn, &mut list, sql, filled)?;
+            }
+            Ok(run.commit(conn, filled.message.clone())?)
+        });
+    // A commit that fails, as for a deferred foreign key, leaves the transaction open.
+    open::roll_back(conn);
+    done
+}
+
+/// Prepares, binds and runs one statement, and drops the rows that it gives.
+fn step(
+    conn: &mut Connection,
+    list: &mut List,
+    sql: &Sql,
+    filled: &Filled,
+) -> Result<(), rule::Stopped> {
+    list.under(conn, Where::Action, |conn| {
+        let mut statement = conn.prepare(&sql.text)?;
+        for at in 1..=statement.parameter_count() {
+            let name = statement.parameter_name(at).unwrap_or_default();
+            let value = name
+                .strip_prefix(':')
+                .and_then(|name| filled.values.get(name));
+            // SQLite would take a value that is not given as null.
+            let Some(value) = value else {
+                return Err(rusqlite::Error::InvalidParameterName(name.to_string()));
+            };
+            statement.raw_bind_parameter(at, value)?;
+        }
+        let mut rows = statement.raw_query();
+        while rows.next()?.is_some() {}
+        Ok(())
+    })
+}
+
+/// The answer of a saved press: its message and the data, or the question that stands in its way.
+fn after(conn: &mut Connection, app: &App, message: String, run: &Run) -> CoreAnswer {
+    // Without the lock against changes no question runs.
+    if let Err(e) = open::to_read(conn) {
+        let (_, words) = open::stopped(&e);
+        return run.saved(&message, None, &words, "Open the app again.");
+    }
+    let saved = CoreAnswer {
+        ok: true,
+        result: Some(CoreResult {
+            message: message.clone(),
+        }),
+        ..CoreAnswer::default()
+    };
+    match rows::add(conn, app, run, saved) {
+        Ok(answer) => answer,
+        Err(no_data) => answers::saved_without_data(message, Some(no_data.into_fault())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use vam_spec::app_files::{self, Files};
+
+    use super::*;
+
+    #[test]
+    fn data_that_can_not_be_locked_is_named_on_the_first_question() {
+        let files: Files = [
+            ("app.blocks", ""),
+            (
+                "queries.sql",
+                "-- name: first :one\nselect 1 as a;\n-- name: b :one\nselect 2",
+            ),
+            ("actions.sql", "-- name: a :free\nselect 1"),
+            ("tables.sql", "create table t (x)"),
+        ]
+        .map(|(name, text)| (name.to_string(), text.to_string()))
+        .into();
+        let app = app_files::read(&files).unwrap();
+        let run = Run::new(Duration::from_secs(5));
+        run.note_questions(&app.questions);
+        let mut conn = Connection::open_in_memory().unwrap();
+        // A transaction is open already, so `to_read` can't begin one.
+        conn.execute_batch("BEGIN").unwrap();
+        let got = after(&mut conn, &app, "Done".into(), &run);
+        assert!(got.ok && got.state.is_none(), "{got:?}");
+        assert_eq!(got.result.unwrap().message, "Done");
+        assert_eq!(
+            got.core.unwrap().faults[0].to_string(),
+            "queries.sql, line 2, question first: cannot start a transaction within a \
+             transaction. Open the app again."
+        );
+    }
+}

@@ -182,6 +182,18 @@ jobs:
           path: ${{ runner.temp }}/ask/vam-ask
           if-no-files-found: error
           retention-days: 7
+      # The core of apps made of files (full-apps FA-R18), for the node bundle too.
+      - name: Build vam-app (static musl)
+        run: |
+          set -euo pipefail
+          scripts/release/build-reader.sh app --out "$RUNNER_TEMP/app"
+          file "$RUNNER_TEMP/app/vam-app" | tee /dev/stderr | grep -Eq 'statically linked|static-pie linked'
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: vam-app-x86_64-unknown-linux-musl
+          path: ${{ runner.temp }}/app/vam-app
+          if-no-files-found: error
+          retention-days: 7
 
   # The x86_64 Linux node bundle: host binaries built in AlmaLinux 9, the guest init from `guest`.
   node-x86_64:
@@ -236,6 +248,10 @@ jobs:
         with:
           name: vam-ask-x86_64-unknown-linux-musl
           path: ask
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: vam-app-x86_64-unknown-linux-musl
+          path: app
       # The reader's glibc half and the pinned PDFium (fetch-pdfium.sh checks its sha256).
       - name: Build vam-doc-render and fetch PDFium
         run: |
@@ -252,7 +268,7 @@ jobs:
           scripts/release/package.sh --kind node --target "$TARGET" --version "$VERSION" \
             --bins "$RUNNER_TEMP/bin" --runtime "guest/vam-runtime-$VERSION-x86_64-unknown-linux-musl" \
             --doc reader/vam-doc --doc-render reader/vam-doc-render --pdfium "$RUNNER_TEMP/pdfium" \
-            --ask ask/vam-ask --out dist
+            --ask ask/vam-ask --app app/vam-app --out dist
           ls -l dist
       # What a user gets: unpack the bundle and run it.
       - name: Check the bundle
@@ -266,6 +282,7 @@ jobs:
           file "$d/vam-runtime" | tee /dev/stderr | grep -Eq 'statically linked|static-pie linked'
           file "$d/vam-doc" | tee /dev/stderr | grep -Eq 'statically linked|static-pie linked'
           file "$d/vam-ask" | tee /dev/stderr | grep -Eq 'statically linked|static-pie linked'
+          file "$d/vam-app" | tee /dev/stderr | grep -Eq 'statically linked|static-pie linked'
           file "$d/vam-doc-render" | tee /dev/stderr | grep -q 'ELF 64-bit LSB .*x86-64'
           jq -e '.files["pdfium/libpdfium.so"]' "$d/share/vam/base/manifest.json" >/dev/null
           jq -e --arg v "$VERSION" '.name == "vam/base:2" and .version == $v and (.files | length) > 0' "$d/share/vam/base/manifest.json"
