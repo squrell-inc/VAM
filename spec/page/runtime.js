@@ -94,7 +94,11 @@
   const selectValue = get(HTMLSelectElement.prototype, 'value');
   const setSelectValue = set(HTMLSelectElement.prototype, 'value');
   const optionValue = get(W.HTMLOptionElement.prototype, 'value');
+  const optionDrawn = get(W.HTMLOptionElement.prototype, 'defaultSelected');
   const inputType = get(HTMLInputElement.prototype, 'type');
+  const inputDrawn = get(HTMLInputElement.prototype, 'defaultValue');
+  const checkedDrawn = get(HTMLInputElement.prototype, 'defaultChecked');
+  const areaDrawn = get(HTMLTextAreaElement.prototype, 'defaultValue');
   const caretOf = (proto) => [get(proto, 'selectionStart'), get(proto, 'selectionEnd'), uncurry(proto.setSelectionRange)];
   const carets = { input: caretOf(HTMLInputElement.prototype), textarea: caretOf(HTMLTextAreaElement.prototype) };
 
@@ -453,7 +457,7 @@
     if (!m.ok && !p.late) p.snapshot.forEach((s) => writeControl(s[0], s[1]));
     if (m.ok) forget(p);
     // The box stays with the message, and its fields go back, so it is not sent twice by mistake
-    if (m.ok && message && live(p.turn)) (drawn.get(p.turn.box) || []).forEach((s) => writeControl(s[0], s[1]));
+    if (m.ok && message && live(p.turn)) (drawn.get(p.turn.box) || []).forEach((s) => { writeControl(s[0], s[1]); typed.delete(s[0]); });
     if (p.msg && (p.turn || !p.late)) setText(p.msg, message);
     if (m.ok && !(message && p.turn) && answers(p)) {
       closeBox();
@@ -475,13 +479,21 @@
     const n = localName(c);
     const type = n === 'input' ? inputType(c) : '';
     if ((n !== 'input' && n !== 'textarea' && n !== 'select') || NOT_FILLED.includes(type)) return null;
-    // A search has no form. The number in a table's id moves with the data.
-    if (hasAttr(c, 'data-vam-filter')) return JSON.stringify([attr(c, 'data-vam-filter').replace(/^(vam-tbl)\d+$/, '$1'), attr(c, 'aria-label')]);
+    // A search has no form. The number in a table's id moves with the data, so its column heads tell the table.
+    if (hasAttr(c, 'data-vam-filter')) {
+      const id = attr(c, 'data-vam-filter');
+      const over = byId(D, id);
+      const heads = over ? list(qsa(over, 'thead th')).map(textIn) : [];
+      return JSON.stringify([id.replace(/^(vam-tbl)\d+$/, '$1'), attr(c, 'aria-label'), heads]);
+    }
     const form = closest(c, 'form[data-vam-action]');
     const name = attr(c, 'name');
     if (!form || !name) return null;
     if (!forms.has(form)) {
-      const drawnIn = list(qsa(form, 'input[type="hidden"]')).map((h) => [attr(h, 'name'), attr(h, 'value')]);
+      // Not the hidden input that a toggle draws beside its checkbox: showing or hiding a toggle keeps the form
+      const toggles = list(qsa(form, 'input[type="checkbox"]')).map((b) => attr(b, 'name'));
+      const drawnIn = list(qsa(form, 'input[type="hidden"]')).map((h) => [attr(h, 'name'), attr(h, 'value')])
+        .filter((h) => !toggles.includes(h[0]));
       forms.set(form, [attr(form, 'data-vam-action'), drawnIn]);
     }
     return JSON.stringify([forms.get(form), name, type === 'radio' || type === 'checkbox' ? inputValue(c) : null]);
@@ -498,11 +510,23 @@
     });
     return byKey;
   }
+  /* A field put back by hand to what the page drew holds nothing typed */
+  function asDrawn(c) {
+    const n = localName(c);
+    if (n === 'textarea') return areaValue(c) === areaDrawn(c);
+    if (n === 'select') {
+      const options = list(qsa(c, 'option'));
+      const first = options.find((o) => optionDrawn(o)) || options[0];
+      return !first || selectValue(c) === optionValue(first);
+    }
+    const type = inputType(c);
+    return type === 'radio' || type === 'checkbox' ? checked(c) === checkedDrawn(c) : inputValue(c) === inputDrawn(c);
+  }
   function typedNow() {
     const was = [];
     if (typed.size === 0) return was;
     fields().forEach((group, key) => group.forEach((c, at) => {
-      if (!typed.has(c) || (!hasAttr(c, 'data-vam-filter') && sent.has(closest(c, 'form')))) return;
+      if (!typed.has(c) || asDrawn(c) || (!hasAttr(c, 'data-vam-filter') && sent.has(closest(c, 'form')))) return;
       was.push({ key, at, of: group.length, state: readControl(c) });
     }));
     return was;
@@ -523,6 +547,7 @@
         if (type === 'radio') { if (w.state.checked) setChecked(c, true); }
         else if (type === 'checkbox') setChecked(c, w.state.checked);
         else if (localName(c) !== 'select' || list(qsa(c, 'option')).some((o) => optionValue(o) === w.state.value)) writeControl(c, w.state);
+        else return; // the choice is gone, and what is drawn now is not the person's
         typed.add(c);
         if (hasAttr(c, 'data-vam-filter')) applyFilter(c);
       } catch (e) { /* one control failing must not stop the rest */ }
@@ -565,7 +590,7 @@
       if (part !== null) {
         const group = fields().get(part);
         const caret = carets[localName(el)];
-        Object.assign(key, { part, at: group.indexOf(el), of: group.length, mine: typed.has(el), caret: caret && [caret[0](el), caret[1](el)] });
+        Object.assign(key, { part, at: group.indexOf(el), of: group.length, caret: caret && [caret[0](el), caret[1](el)] });
       }
     } catch (e) { /* by id or name */ }
     return key.id || key.name || key.part ? key : null;
@@ -588,7 +613,7 @@
       if (caret && key.caret && key.caret[0] !== null) caret[2](found, key.caret[0], key.caret[1]);
       return;
     }
-    if (key.mine) return; // its text is gone, and the cursor moves to no other row
+    if (key.part) return; // its form is gone, and the cursor moves to no other row
     let el = key.id ? byId(D, key.id) : null;
     if (!el && key.name) el = list(dQsa(D, '[name]')).find((n) => attr(n, 'name') === key.name) || null;
     if (el) { try { focusEl(el); } catch (e) { /* focus is a courtesy */ } }
