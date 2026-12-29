@@ -49,7 +49,6 @@ fn tricky_texts_are_cut_where_sqlite_cuts_them() {
         "create temp trigger g after insert on t when case new.c when 1 then 1 end
          begin delete from log; /* ; */ end; select 2",
         ";;select 1;;  ",
-        "select 1 /* ; select 2",
     ] {
         let by_sqlite = database();
         let mut batch = Batch::new(&by_sqlite, source);
@@ -75,4 +74,11 @@ fn an_unclosed_text_is_refused_by_both() {
         assert!(database().prepare(source).is_err(), "{source:?}");
         assert!(cut(source, false).is_err(), "{source:?}");
     }
+}
+
+#[test]
+fn an_unclosed_comment_is_refused_by_the_reader_though_sqlite_takes_it() {
+    let source = "select 1 /* ; select 2";
+    assert!(database().prepare(source).is_ok());
+    assert!(cut(source, false).is_err());
 }

@@ -154,14 +154,15 @@ pub fn tokens(source: &str) -> Result<Vec<Token<'_>>, CutError> {
                 Kind::LineComment,
                 rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len()),
             ),
-            // As SQLite does: `/*` at the very end is two characters, and a comment that is not
-            // closed runs to the end.
-            b'/' if rest.get(1) == Some(&b'*') && rest.len() > 2 => (
+            // SQLite lets a comment that is not closed run to the end, and says nothing. Here it is
+            // a fault, so that no statement is left out unseen.
+            b'/' if rest.get(1) == Some(&b'*') => (
                 Kind::BlockComment,
                 rest[2..]
                     .windows(2)
                     .position(|pair| pair == b"*/")
-                    .map_or(rest.len(), |i| i + 4),
+                    .map(|i| i + 4)
+                    .ok_or_else(|| unclosed("comment"))?,
             ),
             b'\'' => (
                 Kind::Text,
@@ -421,6 +422,10 @@ mod tests {
             ("select \"a", 1, "quoted name"),
             ("\n\nselect [a", 3, "quoted name"),
             ("select `a", 1, "quoted name"),
+            ("select 1 /* ; select 2", 1, "comment"),
+            ("select 1;\n/* a\nselect 2;", 2, "comment"),
+            ("select 1 /*", 1, "comment"),
+            ("select 1 /*/", 1, "comment"),
         ] {
             assert_eq!(
                 cut(source, true),
@@ -432,8 +437,6 @@ mod tests {
             cut("select 1\n\0", true),
             Err(CutError::ZeroCharacter { line: 2 })
         );
-        // SQLite takes a comment that is not closed, and so does the cutter.
-        assert_eq!(texts("select 1 /* ; select 2"), ["select 1"]);
     }
 
     #[test]
