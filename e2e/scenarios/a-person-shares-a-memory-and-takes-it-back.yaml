@@ -22,7 +22,8 @@ then:
   - chat: { text: "e2e-step:look Who gets the reports?", agent: agent-with-every-tool-and-memory, as: member }
   - expect: { run: succeeded }
   - expect: { thread: { role: tool, contains: "Otterquillmarker" } }
-  - identity-request: { as: member, credential: key, method: patch, path: "/v1/me/memories/{{shared}}", status: 200, body: { scope: agent }, fields: { scope: agent } }
+  - identity-request: { as: member, credential: key, method: patch, path: "/v1/me/memories/{{shared}}", status: 200, body: { scope: agent }, fields: { scope: agent, pinned: true }, remember: { field: id, as: back } }
+  - identity-request: { as: member, credential: key, method: patch, path: "/v1/me/memories/{{back}}", status: 200, body: { pinned: false }, fields: { id: "{{back}}", scope: agent, pinned: false } }
   - identity-request: { as: member, credential: key, path: "/v1/approvals", status: 200, fields: { approvals.0: { absent: true } } }
   - chat: { text: "e2e-step:again Who gets the reports now?", agent: agent-with-every-tool-and-memory, as: member }
   - expect: { run: succeeded }
@@ -34,6 +35,7 @@ guards:
   - vam:crates/vam-orchestrator/src/api/mod.rs
   - vam:crates/vam-orchestrator/src/api/auth.rs
   - vam:brokers/vam-memory/src/remember.rs
+  - vam:brokers/vam-memory/src/list.rs
 mock:
   - when: { step: save, stepStart: true }
     reply: { toolCall: { name: remember, args: { text: "The reports go to Otterquillmarker", category: preference, scope: personal } } }
