@@ -175,7 +175,15 @@ fn list_schema() -> serde_json::Value {
         "type": "object",
         "properties": {
             "scope": {"type": "string", "enum": ["agent", "about_you"]},
-            "kind": {"type": "string", "enum": ["fact", "message"]}
+            "kind": {"type": "string", "enum": ["fact", "message"]},
+            "q": {"type": "string", "maxLength": 500},
+            "page_size": {"type": "integer", "minimum": 0},
+            "before": {
+                "type": "object",
+                "properties": {"at": {"type": "string"}, "id": {"type": "string"}},
+                "required": ["at", "id"],
+                "additionalProperties": false
+            }
         },
         "additionalProperties": false
     })

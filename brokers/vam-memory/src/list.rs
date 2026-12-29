@@ -10,10 +10,19 @@
 //! - `scope`: `"agent"` or `"about_you"`; without it both. With one agent in the stamp, only that
 //!   agent's list is read, so `"about_you"` is then a bad request.
 //! - `kind`: `"fact"` (the default) or `"message"`.
+//! - `q`: at most 500 characters, trimmed; empty is as absent. A memory is kept when its text has
+//!   every word of it, each at the start of a word, letter case and accents not counted. Without a
+//!   letter or digit it finds nothing. Only the word index is read, no model.
+//! - `page_size`: a whole number. Absent or 0 is 50, and more than 100 counts as 100.
+//! - `before`: `{"at": string, "id": string}`, the `next` of the page before. Only memories that
+//!   come after that row in the order are answered. It gives no right: the person still comes
+//!   from the stamp. Any two strings are taken, so the host checks a token's shape.
 //!
 //! # Answer
 //!
-//! `{"memories": [memory, ...]}`, where a memory is:
+//! `{"memories": [memory, ...], "next": {"at": string, "id": string}}`, newest first by `saved_at`,
+//! then by id (the higher first). `next` is left out on the last page. Its `at` and `id` are the
+//! `saved_at` and `id` of the last row, unchanged; give them back as `before`. A memory is:
 //! - `id`: `f_<ULID>`.
 //! - `kind`: `"fact"` or `"message"`.
 //! - `scope`: `"agent"` or `"about_you"`.
@@ -36,6 +45,10 @@ use crate::store::{tenant_db_path, valid_tenant, Scope, Store};
 
 /// The category and lobe of a kept message.
 const MESSAGE_LOBE: &str = "episode";
+
+const DEFAULT_PAGE_SIZE: usize = 50;
+const MAX_PAGE_SIZE: usize = 100;
+const MAX_QUERY_CHARS: usize = 500;
 
 /// The stamp's agent when a call names none. It is no agent and goes into no key.
 pub const ALL_AGENTS: &str = "urn:vam:host:me";
@@ -84,6 +97,19 @@ enum Kind {
 struct Filters {
     scope: Option<ListScope>,
     kind: Kind,
+    words: Words,
+    page_size: usize,
+    /// The time and id of the last row of the page before.
+    before: Option<(String, String)>,
+}
+
+/// What `q` asks for.
+enum Words {
+    Any,
+    /// A `q` without a letter or digit.
+    Nothing,
+    /// An FTS5 query: every word, each as the start of a word.
+    All(String),
 }
 
 /// A refusal names the argument's rule, never its value.
@@ -91,7 +117,8 @@ fn parse(args: &Value) -> Result<Filters, ToolError> {
     let args = args
         .as_object()
         .ok_or_else(|| ToolError::bad_request("the arguments must be an object"))?;
-    if args.keys().any(|k| !matches!(k.as_str(), "scope" | "kind")) {
+    const NAMES: [&str; 5] = ["scope", "kind", "q", "page_size", "before"];
+    if args.keys().any(|k| !NAMES.contains(&k.as_str())) {
         return Err(ToolError::bad_request("`list` takes no such argument"));
     }
     let scope = match word(args, "scope")? {
@@ -105,7 +132,61 @@ fn parse(args: &Value) -> Result<Filters, ToolError> {
         Some("message") => Kind::Message,
         Some(_) => return Err(ToolError::bad_request("`kind` is `fact` or `message`")),
     };
-    Ok(Filters { scope, kind })
+    let q = word(args, "q")?.map(str::trim).unwrap_or_default();
+    if q.chars().count() > MAX_QUERY_CHARS {
+        return Err(ToolError::bad_request("`q` is over 500 characters"));
+    }
+    Ok(Filters {
+        scope,
+        kind,
+        words: words_of(q),
+        page_size: page_size(args.get("page_size"))?,
+        before: before(args.get("before"))?,
+    })
+}
+
+/// Split as the word index does: an accent written as a mark of its own stays in its word. Every
+/// word is quoted, so no sign in `q` acts as search syntax.
+fn words_of(q: &str) -> Words {
+    if q.is_empty() {
+        return Words::Any;
+    }
+    let is_accent = |c: char| ('\u{300}'..='\u{36f}').contains(&c);
+    let words: Vec<String> = q
+        .split(|c: char| !c.is_alphanumeric() && !is_accent(c))
+        .filter(|w| w.chars().any(char::is_alphanumeric))
+        .map(|w| format!("\"{w}\"*"))
+        .collect();
+    if words.is_empty() {
+        Words::Nothing
+    } else {
+        Words::All(words.join(" AND "))
+    }
+}
+
+/// A number arrives as a float, so a whole one is taken in either form.
+fn page_size(value: Option<&Value>) -> Result<usize, ToolError> {
+    let n = match value {
+        None | Some(Value::Null) => return Ok(DEFAULT_PAGE_SIZE),
+        Some(v) => v.as_f64().filter(|n| n.fract() == 0.0 && *n >= 0.0),
+    };
+    match n {
+        Some(0.0) => Ok(DEFAULT_PAGE_SIZE),
+        Some(n) => Ok(n.min(MAX_PAGE_SIZE as f64) as usize),
+        None => Err(ToolError::bad_request("`page_size` must be a whole number")),
+    }
+}
+
+fn before(value: Option<&Value>) -> Result<Option<(String, String)>, ToolError> {
+    let value = match value {
+        None | Some(Value::Null) => return Ok(None),
+        Some(v) => v,
+    };
+    let part = |name: &str| value.get(name).and_then(Value::as_str).map(str::to_string);
+    match (value.as_object().map(Map::len), part("at"), part("id")) {
+        (Some(2), Some(at), Some(id)) => Ok(Some((at, id))),
+        _ => Err(ToolError::bad_request("`before` is `{at, id}`")),
+    }
 }
 
 /// A string argument; absent and null are `None`.
@@ -202,22 +283,39 @@ pub fn list(
     locked_gate(caller)?;
     let filters = parse(args)?;
     let keys = keys_of(caller, filters.scope)?;
+    let fts = match filters.words {
+        Words::Any => None,
+        Words::All(fts) => Some(fts),
+        Words::Nothing => return Ok(json!({ "memories": [] })),
+    };
     // A tenant that never saved anything has no file, and this makes none.
     let path = tenant_db_path(store.state_dir(), &caller.tenant);
     if !path.try_exists().map_err(|e| MemoryError::io(&path, e))? {
         return Ok(json!({ "memories": [] }));
     }
     let (from, to) = keys.every.unzip();
+    let (at, id) = filters.before.unzip();
+    // One row more than asked says whether there is a next page.
+    let limit = filters.page_size as i64 + 1;
     let cutoff = store.expiry_cutoff();
     // Only SELECTs: no retire pass, no `last_used`, no removal finished (ME-R507).
-    let memories = store.with_conn(&caller.tenant, |conn| {
-        let mut st = conn.prepare(
+    let mut memories = store.with_conn(&caller.tenant, |conn| {
+        let search = if fts.is_some() {
+            "id IN (SELECT fact_id FROM facts_fts WHERE facts_fts MATCH ?8)"
+        } else {
+            "?8 IS NULL"
+        };
+        // Never `rowid`: a rewrite of the file may change it.
+        let mut st = conn.prepare(&format!(
             "SELECT id, scope, text, category, lobe, agent_urn, pinned, valid_from, last_used \
              FROM facts WHERE retired_at IS NULL \
              AND (scope_key = ?1 OR scope_key = ?2 OR (scope_key >= ?3 AND scope_key < ?4)) \
              AND (lobe = ?5) = ?6 \
-             AND (lobe = ?5 OR pinned = 1 OR COALESCE(last_used, recorded) >= ?7)",
-        )?;
+             AND (lobe = ?5 OR pinned = 1 OR COALESCE(last_used, recorded) >= ?7) \
+             AND {search} \
+             AND (?9 IS NULL OR valid_from < ?9 OR (valid_from = ?9 AND id < ?10)) \
+             ORDER BY valid_from DESC, id DESC LIMIT ?11"
+        ))?;
         let rows = st.query_map(
             params![
                 keys.about_you,
@@ -226,14 +324,28 @@ pub fn list(
                 to,
                 MESSAGE_LOBE,
                 filters.kind == Kind::Message,
-                cutoff
+                cutoff,
+                fts,
+                at,
+                id,
+                limit
             ],
             memory_from_row,
         )?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     })?;
-    tracing::info!(found = memories.len(), "memory list");
-    Ok(json!({ "memories": memories }))
+    let more = memories.len() > filters.page_size;
+    memories.truncate(filters.page_size);
+    tracing::info!(found = memories.len(), more, "memory list");
+    let next = memories
+        .last()
+        .filter(|_| more)
+        .map(|last| json!({ "at": last["saved_at"], "id": last["id"] }));
+    let mut out = json!({ "memories": memories });
+    if let Some(next) = next {
+        out["next"] = next;
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -415,6 +527,17 @@ mod tests {
             (ALL_AGENTS, json!({"kind": "episode"})),
             (ALL_AGENTS, json!({"kind": 1})),
             (ALL_AGENTS, json!({"limit": 1})),
+            (ALL_AGENTS, json!({"q": 1})),
+            (ALL_AGENTS, json!({"q": "x".repeat(501)})),
+            (ALL_AGENTS, json!({"page_size": -1})),
+            (ALL_AGENTS, json!({"page_size": 1.5})),
+            (ALL_AGENTS, json!({"page_size": "2"})),
+            (ALL_AGENTS, json!({"before": "f_1"})),
+            (ALL_AGENTS, json!({"before": {"at": "t"}})),
+            (
+                ALL_AGENTS,
+                json!({"before": {"at": "t", "id": "f_1", "user": "ben"}}),
+            ),
             (ALL_AGENTS, json!([])),
         ] {
             let e = list(&s, &Rules::default(), &host("ana", agent), &args).unwrap_err();
@@ -617,7 +740,13 @@ mod tests {
         let ((), log) = capture_logs(|| {
             found(&s, &all("ana"), json!({}));
             found(&s, &all("ana"), json!({"kind": "message"}));
-            for args in [json!({"kind": "wombat"}), json!({"numbat": "bilby"})] {
+            found(&s, &all("ana"), json!({"q": "quokka zanzibar"}));
+            found(&s, &all("ana"), json!({"q": "zanzib", "kind": "message"}));
+            for args in [
+                json!({"kind": "wombat"}),
+                json!({"numbat": "bilby"}),
+                json!({"q": "wombat", "page_size": "bilby"}),
+            ] {
                 let e = list(&s, &Rules::default(), &all("ana"), &args).unwrap_err();
                 for word in ["wombat", "numbat", "bilby"] {
                     assert!(!e.message.contains(word), "{e:?}");
@@ -627,6 +756,194 @@ mod tests {
         assert!(log.contains("memory list"), "{log}");
         for word in ["anzibar", "updates", "quokka", "wombat", "bilby"] {
             assert!(!log.contains(word), "{word}: {log}");
+        }
+    }
+
+    /// The texts of every page, in order, `size` at a time.
+    fn pages(s: &Store, who: &Caller, size: usize) -> Vec<Vec<String>> {
+        let mut pages = Vec::new();
+        let mut args = json!({ "page_size": size });
+        loop {
+            let out = list(s, &Rules::default(), who, &args).unwrap();
+            pages.push(in_order(&out));
+            let Some(next) = out.get("next") else {
+                return pages;
+            };
+            args["before"] = next.clone();
+        }
+    }
+
+    fn in_order(out: &Value) -> Vec<String> {
+        out["memories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["text"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// `n` facts, three at each time, and their texts newest first.
+    fn numbered(s: &Store, clock: &TestClock, n: usize) -> (Vec<String>, Vec<String>) {
+        let who = person("ana", "a1", "");
+        let ids: Vec<String> = (0..n)
+            .map(|i| {
+                if i % 3 == 0 {
+                    clock.advance(chrono::Duration::seconds(1));
+                }
+                let scope = if i % 2 == 0 { "personal" } else { "about_you" };
+                save(s, &who, &format!("fact {i:03}"), scope)
+            })
+            .collect();
+        let texts = (0..n).rev().map(|i| format!("fact {i:03}")).collect();
+        (ids, texts)
+    }
+
+    #[test]
+    fn pages_have_no_gap_and_no_repeat() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let (_, newest) = numbered(&s, &clock, 120);
+        for size in [1, 7, 40, 100] {
+            let got = pages(&s, &all("ana"), size);
+            assert_eq!(got.concat(), newest, "{size}");
+            assert_eq!(got.len(), 120usize.div_ceil(size), "{size}");
+        }
+        // The default, 0 and more than the most.
+        for (args, want) in [
+            (json!({}), 50),
+            (json!({"page_size": 0}), 50),
+            (json!({"page_size": 2.0}), 2),
+            (json!({"page_size": 101}), 100),
+            (json!({"page_size": 1e30}), 100),
+        ] {
+            let out = list(&s, &Rules::default(), &all("ana"), &args).unwrap();
+            assert_eq!(in_order(&out).len(), want, "{args}");
+            let last = &out["memories"][want - 1];
+            assert_eq!(
+                out["next"],
+                json!({"at": last["saved_at"], "id": last["id"]})
+            );
+        }
+        // A full last page says there is no next one.
+        assert_eq!(pages(&s, &all("ana"), 60).len(), 2);
+    }
+
+    #[test]
+    fn a_row_deleted_between_pages_moves_none() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let (ids, newest) = numbered(&s, &clock, 9);
+        let ask = json!({"page_size": 4});
+        let first = list(&s, &Rules::default(), &all("ana"), &ask).unwrap();
+        assert_eq!(in_order(&first), newest[..4]);
+        // The last row shown, one already shown and one still to come go; a new one is saved.
+        for i in [5, 7, 2] {
+            assert!(s.retire("acme", &ids[i]).unwrap());
+        }
+        clock.advance(chrono::Duration::seconds(1));
+        save(&s, &person("ana", "a1", ""), "saved later", "personal");
+        let ask = json!({"page_size": 4, "before": first["next"]});
+        let second = list(&s, &Rules::default(), &all("ana"), &ask).unwrap();
+        assert_eq!(
+            in_order(&second),
+            ["fact 004", "fact 003", "fact 001", "fact 000"]
+        );
+        assert!(second.get("next").is_none());
+    }
+
+    #[test]
+    fn a_rewrite_of_the_file_moves_none() {
+        let d = tempfile::tempdir().unwrap();
+        let (s, clock) = store(d.path());
+        let ben = person("ben", "a1", "");
+        let gone = save(&s, &ben, "Ben's, saved first", "personal");
+        let (_, newest) = numbered(&s, &clock, 9);
+        let ask = json!({"page_size": 4});
+        let first = list(&s, &Rules::default(), &all("ana"), &ask).unwrap();
+        // A forget writes the file anew.
+        assert!(s.forget("acme", &gone, Asker::default(), None).unwrap());
+        s.with_conn("acme", |c| {
+            Ok(c.execute_batch("UPDATE facts SET rowid = 1000 - rowid")?)
+        })
+        .unwrap();
+        let ask = json!({"page_size": 100, "before": first["next"]});
+        let rest = list(&s, &Rules::default(), &all("ana"), &ask).unwrap();
+        assert_eq!([in_order(&first), in_order(&rest)].concat(), newest);
+    }
+
+    /// What `q` finds among the facts, in the order of the texts.
+    fn search(s: &Store, q: &str) -> Vec<String> {
+        found(s, &all("ana"), json!({ "q": q }))
+    }
+
+    fn searched() -> (tempfile::TempDir, Store) {
+        let d = tempfile::tempdir().unwrap();
+        let (s, _) = store(d.path());
+        let who = person("ana", "a1", "");
+        save(&s, &who, "Client reports go to Ren\u{e9}e", "personal");
+        save(&s, &who, "Client lunches are vegetarian", "about_you");
+        (d, s)
+    }
+
+    const REPORTS: &str = "Client reports go to Ren\u{e9}e";
+    const LUNCHES: &str = "Client lunches are vegetarian";
+
+    #[test]
+    fn every_word_must_be_there() {
+        let (_d, s) = searched();
+        assert_eq!(search(&s, "client"), [LUNCHES, REPORTS]);
+        assert_eq!(search(&s, "reports CLIENT"), [REPORTS]);
+        assert!(search(&s, "reports vegetarian").is_empty());
+        // Empty is as none. The agent and the category are not searched.
+        assert_eq!(search(&s, "  "), [LUNCHES, REPORTS]);
+        assert!(search(&s, "preference").is_empty());
+        // Many words are one query.
+        assert_eq!(search(&s, &"c ".repeat(250)), [LUNCHES, REPORTS]);
+        // Newest first stays the order, and the pages hold.
+        let ask = json!({"q": "client", "page_size": 1});
+        let first = list(&s, &Rules::default(), &all("ana"), &ask).unwrap();
+        let ask = json!({"q": "client", "page_size": 1, "before": first["next"]});
+        let second = list(&s, &Rules::default(), &all("ana"), &ask).unwrap();
+        assert_eq!(
+            [in_order(&first), in_order(&second)].concat(),
+            [LUNCHES, REPORTS]
+        );
+        assert!(second.get("next").is_none());
+    }
+
+    #[test]
+    fn the_start_of_a_word_is_enough() {
+        let (_d, s) = searched();
+        assert_eq!(search(&s, "veg lun"), [LUNCHES]);
+        assert!(search(&s, "getarian").is_empty());
+        // Accents do not count, also one written as a mark of its own.
+        for q in ["rene", "Ren\u{e9}", "rene\u{301}e", "RENE\u{301}"] {
+            assert_eq!(search(&s, q), [REPORTS], "{q}");
+        }
+    }
+
+    #[test]
+    fn search_signs_are_only_text() {
+        let (_d, s) = searched();
+        for q in [
+            "\"client\" lunches*",
+            "client-lunches",
+            "(lunches) ^client:",
+            "text:lunches",
+        ] {
+            let want: &[&str] = if q.starts_with("text") {
+                &[]
+            } else {
+                &[LUNCHES]
+            };
+            assert_eq!(search(&s, q), want, "{q}");
+        }
+        // Words of the search language are words here.
+        for q in ["client OR nothing", "client NOT lunches", "NEAR(client)"] {
+            assert!(search(&s, q).is_empty(), "{q}");
+        }
+        for q in ["*", "\"", "- : ()", "%", "\u{301}"] {
+            assert!(search(&s, q).is_empty(), "{q}");
         }
     }
 }
