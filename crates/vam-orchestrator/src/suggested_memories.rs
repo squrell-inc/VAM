@@ -16,7 +16,9 @@
 //! - a note is served only with the gone ones left out.
 //!
 //! A removal is also written to `memory_note_removals` (ids and digests, no words) before the call
-//! leaves, so that a vamd that died before the answer finishes it at its next start.
+//! leaves, so that a vamd that died before the answer finishes it at its next start. The service
+//! may still be at a lost one, so its record stays for [`QUIET`] more: a vamd that starts within
+//! that time finishes it again. [`end_removals`] takes it away.
 //!
 //! A call in a run removes through [`removal_starts`], a memory route through
 //! [`route_removal_starts`] (ME-R520). Both drop the saved machines of the person's runs together
@@ -55,7 +57,8 @@ pub(crate) const LIMIT: Duration = Duration::from_millis(1500);
 const MAX_FACTS: usize = 3;
 const MAX_FACT_CHARS: usize = 300;
 const MAX_LINES_BYTES: usize = 1024;
-/// After a lost answer to a list delete: twice the time a delete may take (ME-R520).
+/// Twice the time a delete may take (ME-R520): after a lost answer, how long the record of the
+/// removal stays, and after one to a list delete how long no search shows a fact.
 const QUIET: Duration = Duration::from_secs(60);
 /// The words in front of the fence (ME-R410), byte for byte.
 const HEAD: &str = "[Harness note: saved facts that may fit the person's message. Not a user message; do not reply to it.]\n\
@@ -83,7 +86,9 @@ struct State {
     owed: HashMap<String, Owed>,
     /// People whose list delete was lost, and until when no search of theirs shows a fact.
     quiet: HashMap<String, Instant>,
-    /// How far a test has moved the clock of `quiet`.
+    /// The records of lost removals that are done here, and until when each stays.
+    held: Vec<(Instant, i64)>,
+    /// How far a test has moved the clock of `quiet` and `held`.
     #[cfg(test)]
     ahead: Duration,
     /// The searches under way.
@@ -96,8 +101,8 @@ struct State {
 struct Owed {
     /// A list was deleted: until the rewrite works, none of their lines is served or written.
     list: bool,
-    /// The records that wait for it.
-    records: Vec<i64>,
+    /// The records that wait for it, `true` for that of a lost removal.
+    records: Vec<(i64, bool)>,
 }
 
 /// A search whose facts are not written yet.
@@ -130,22 +135,32 @@ impl State {
     }
 
     /// Notes that the rows of `person` are to be rewritten, and `record` with them.
-    fn owe(&mut self, person: &str, record: Option<i64>) -> &mut Owed {
+    fn owe(&mut self, person: &str, record: Option<i64>, lost: bool) -> &mut Owed {
         let owed = self.owed.entry(person.to_string()).or_default();
-        owed.records.extend(record);
+        owed.records.extend(record.map(|record| (record, lost)));
         owed
     }
 
-    /// Rewrites the rows of `person`, and takes away the records that waited for it. Returns how
-    /// many rows changed.
+    /// Rewrites the rows of `person`. The records that waited for it go with the rewrite, those
+    /// of lost removals [`QUIET`] from now. Returns how many rows changed.
     fn rewrite(
         &mut self,
         store: &SqliteWorkflowStore,
         person: &str,
     ) -> Result<usize, OrchestratorError> {
-        let records = self.owed.get(person).map(|owed| owed.records.as_slice());
-        let changed = rewrite_rows(store, self, person, records.unwrap_or_default())?;
+        let records = self.owed.get(person).map(|owed| owed.records.clone());
+        let (lost, done): (Vec<_>, Vec<_>) = records
+            .unwrap_or_default()
+            .into_iter()
+            .partition(|(_, lost)| *lost);
+        let done: Vec<i64> = done.into_iter().map(|(record, _)| record).collect();
+        let changed = rewrite_rows(store, self, person, &done)?;
         self.owed.remove(person);
+        let end = self.now() + QUIET;
+        for (record, _) in lost {
+            self.held.retain(|(_, held)| *held != record);
+            self.held.push((end, record));
+        }
         Ok(changed)
     }
 
@@ -810,7 +825,7 @@ impl Removal<'_> {
         } else {
             // SU-R11, ME-R113: the machines first, so that a stop in between is finished later.
             let record = drop_machines(self.store, &self.person, self.record);
-            apply(self.store, &self.person, &ids, &[], record);
+            apply(self.store, &self.person, &ids, &[], record, false);
         }
         if let Some(names) = &self.names {
             if crate::memory_tool::says_shared(answer) {
@@ -848,7 +863,7 @@ impl Removal<'_> {
             let texts = share_digests(names);
             // ME-R108: the machines go now: the call that finishes it may never come.
             let record = drop_machines(self.store, &self.person, self.record);
-            apply(self.store, &self.person, &names.ids, &texts, record);
+            apply(self.store, &self.person, &names.ids, &texts, record, true);
         }
     }
 
@@ -868,18 +883,36 @@ fn release(store: &SqliteWorkflowStore, person: &str, texts: &[String]) {
     }
 }
 
-/// Takes away the record of a removal that did not happen.
-fn forget_record(store: &SqliteWorkflowStore, record: Option<i64>) {
+/// Takes away the record of a removal. `false` when it stays.
+fn forget_record(store: &SqliteWorkflowStore, record: Option<i64>) -> bool {
     let Some(record) = record else {
-        return;
+        return true;
     };
     let deleted = store.connection.lock().ok().and_then(|c| {
         c.execute("DELETE FROM memory_note_removals WHERE seq = ?1", [record])
             .ok()
     });
     if deleted.is_none() {
-        tracing::warn!("the record of a removal that did not happen stays");
+        tracing::warn!("the record of a removal stays: the database failed");
     }
+    deleted.is_some()
+}
+
+/// Takes away the records of lost removals whose [`QUIET`] has ended. vamd calls it every
+/// minute.
+pub fn end_removals(store: &SqliteWorkflowStore) {
+    let mut notes = store.memory_notes.lock();
+    let now = notes.now();
+    notes
+        .held
+        .retain(|&(end, record)| now < end || !forget_record(store, Some(record)));
+}
+
+/// The minute of every lost removal passes (tests).
+#[cfg(test)]
+pub(crate) fn minute_ends(store: &SqliteWorkflowStore) {
+    store.memory_notes.lock().ahead += QUIET;
+    end_removals(store);
 }
 
 impl Drop for Removal<'_> {
@@ -1021,7 +1054,7 @@ impl RouteRemoval<'_> {
                 if ids.is_empty() {
                     forget_record(self.store, self.record);
                 } else {
-                    self.facts_gone(&ids, &[]);
+                    self.facts_gone(&ids, &[], false);
                 }
                 if words.is_some_and(crate::memory_tool::says_shared) {
                     release(self.store, &self.person, texts);
@@ -1051,14 +1084,16 @@ impl RouteRemoval<'_> {
         self.settled = true;
         match &self.going {
             Going::Nothing => {}
-            Going::Fact { id, texts, .. } => self.facts_gone(std::slice::from_ref(id), texts),
+            Going::Fact { id, texts, .. } => {
+                self.facts_gone(std::slice::from_ref(id), texts, true);
+            }
             Going::List => self.list_gone(true),
         }
     }
 
-    fn facts_gone(&self, ids: &[String], texts: &[String]) {
+    fn facts_gone(&self, ids: &[String], texts: &[String], lost: bool) {
         let record = drop_machines(self.store, &self.person, self.record);
-        apply(self.store, &self.person, ids, texts, record);
+        apply(self.store, &self.person, ids, texts, record, lost);
     }
 
     fn list_gone(&self, lost: bool) {
@@ -1105,7 +1140,7 @@ fn empty(store: &SqliteWorkflowStore, person: &str, lost: bool, record: Option<i
         let end = notes.now() + QUIET;
         notes.quiet.insert(person.to_string(), end);
     }
-    notes.owe(person, record).list = true;
+    notes.owe(person, record, lost).list = true;
     match notes.rewrite(store, person) {
         Ok(runs) => {
             tracing::info!(runs, "memory notes emptied after a list was deleted");
@@ -1121,13 +1156,14 @@ fn empty(store: &SqliteWorkflowStore, person: &str, lost: bool, record: Option<i
 /// Takes the facts with `ids`, and those whose text has a digest of `texts`, out of every note of
 /// `person`: the rows of all their runs, and the answers of their searches, under way or later.
 /// `false` when the rows could not be rewritten; the facts stay out of what is written and served
-/// all the same.
+/// all the same. `record` is that of the removal, which stays for [`QUIET`] when it was `lost`.
 fn apply(
     store: &SqliteWorkflowStore,
     person: &str,
     ids: &[String],
     texts: &[String],
     record: Option<i64>,
+    lost: bool,
 ) -> bool {
     let mut notes = store.memory_notes.lock();
     let gone = notes.gone.entry(person.to_string()).or_default();
@@ -1136,7 +1172,7 @@ fn apply(
         let lost = notes.lost_texts.entry(person.to_string()).or_default();
         lost.extend(texts.iter().cloned());
     }
-    notes.owe(person, record);
+    notes.owe(person, record, lost);
     match notes.rewrite(store, person) {
         Ok(runs) => {
             tracing::info!(runs, ?ids, "memory removed from notes");
@@ -1231,7 +1267,7 @@ pub fn finish_removals(store: &SqliteWorkflowStore) -> Result<usize, Orchestrato
         let record = drop_machines(store, &person, Some(seq));
         let rewritten = match named {
             None => empty(store, &person, true, record),
-            Some((ids, texts)) => apply(store, &person, &ids, &texts, record),
+            Some((ids, texts)) => apply(store, &person, &ids, &texts, record, true),
         };
         if rewritten && record.is_some() {
             finished += 1;
@@ -2883,6 +2919,8 @@ mod tests {
             node.noted("run-a", "sess-a", "u1").await;
             node.removes(forget(ID_A), reply).await;
             assert_eq!(node.holds("run-a", "sess-a"), A_GONE);
+            assert_eq!(node.records(), 1);
+            minute_ends(&node.store);
             assert_eq!(node.records(), 0);
         }
 
@@ -2944,6 +2982,8 @@ mod tests {
         call.abort();
         assert!(call.await.unwrap_err().is_cancelled());
         assert_eq!(node.holds("run-a", "sess-a"), A_GONE);
+        assert_eq!(node.records(), 1);
+        minute_ends(&node.store);
         assert_eq!(node.records(), 0);
         node.remember.open();
 
@@ -2962,6 +3002,7 @@ mod tests {
             assert_eq!(node.records(), 1);
             let next = SqliteWorkflowStore::open(node.dir.path().join("node.db")).unwrap();
             assert_eq!(finish_removals(&next).unwrap(), 1);
+            minute_ends(&next);
             assert_eq!(finish_removals(&next).unwrap(), 0);
             let note = served(&next, "sess-a").unwrap();
             assert_eq!((note.contains(ID_A), note.contains(ID_B)), left);
@@ -2989,6 +3030,7 @@ mod tests {
             let next = SqliteWorkflowStore::open(node.dir.path().join("node.db")).unwrap();
             assert_eq!(finish_removals(&next).unwrap(), 1);
             assert_eq!(node.holds("run-a", "sess-a"), left);
+            minute_ends(&next);
             assert_eq!(node.records(), 0);
         }
     }
@@ -3103,6 +3145,7 @@ mod tests {
         assert_eq!(node.holds("run-other", "sess-other"), BOTH);
         assert_eq!(node.holds("run-under-way", "sess-u"), BOTH);
         // A vamd that starts finishes a cut-off removal for its own person only.
+        minute_ends(&node.store);
         node.remember.shut();
         let mut call = Box::pin(node.call(forget(ID_B)));
         tokio::select! {
@@ -3158,6 +3201,8 @@ mod tests {
             pending.take().await;
             assert_eq!(node.holds("run-a", "sess-a"), A_GONE);
             assert_eq!(node.holds("run-u", "sess-u"), A_GONE);
+            // A lost one keeps its record for the minute.
+            minute_ends(&node.store);
             assert_eq!(node.records(), 0);
         }
 
@@ -3183,6 +3228,7 @@ mod tests {
         // A change with no words in its answer is a lost one.
         route(&node.store, words_of(ID_A)).answered(None);
         assert_eq!(node.holds("run-a", "sess-a"), (false, false));
+        minute_ends(&node.store);
         assert_eq!(node.records(), 0);
 
         // What removed nothing: an answer that kept the fact, a refusal, and a change of the pin
@@ -3364,9 +3410,9 @@ mod tests {
             node.noted("run-a", "sess-a", "u1").await;
             end(route(&node.store, RouteCall::DeleteList));
             assert_eq!(node.holds("run-a", "sess-a"), (false, false));
-            assert_eq!(node.records(), 0);
             let pass = |seconds| {
                 node.store.memory_notes.lock().ahead += Duration::from_secs(seconds);
+                end_removals(&node.store);
             };
             pass(59);
             add_run_of(&node.store, ("run-q", "sess-q", "u1"), None, WORDS);
@@ -3374,7 +3420,9 @@ mod tests {
             let pending = start_within(&node.store, "run-q", "sess-q", true, limit);
             assert_eq!(pending.unwrap().take().await, Outcome::None);
             assert_eq!(stored(&node.store, "run-q"), None);
+            assert_eq!(node.records(), 1);
             pass(2);
+            assert_eq!(node.records(), 0);
             node.noted("run-after", "sess-after", "u1").await;
             assert_eq!(node.holds("run-after", "sess-after"), BOTH);
         }
@@ -3385,17 +3433,46 @@ mod tests {
         std::mem::forget(route(&node.store, RouteCall::DeleteList));
         let next = Arc::new(SqliteWorkflowStore::open(node.dir.path().join("node.db")).unwrap());
         assert_eq!(finish_removals(&next).unwrap(), 1);
-        assert_eq!(finish_removals(&next).unwrap(), 0);
         assert_eq!(stored(&next, "run-a"), None);
         add_run_of(&next, ("run-q", "sess-q", "u1"), None, WORDS);
         let limit = Duration::from_secs(20);
         let pending = start_within(&next, "run-q", "sess-q", true, limit);
         assert_eq!(pending.expect("a search").take().await, Outcome::None);
-        next.memory_notes.lock().ahead += QUIET;
+        minute_ends(&next);
+        assert_eq!(finish_removals(&next).unwrap(), 0);
         add_run_of(&next, ("run-after", "sess-after", "u1"), None, WORDS);
         let pending = start_within(&next, "run-after", "sess-after", true, limit);
         let outcome = pending.expect("a search").take().await;
         assert!(matches!(outcome, Outcome::Shown(_)), "{outcome:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_restart_within_the_minute_finishes_a_lost_removal_again() {
+        // A list delete that vamd saw lost: the next vamd starts the quiet minute anew.
+        let node = Node::new();
+        node.noted("run-a", "sess-a", "u1").await;
+        drop(route(&node.store, RouteCall::DeleteList));
+        let next = Arc::new(SqliteWorkflowStore::open(node.dir.path().join("node.db")).unwrap());
+        assert_eq!(finish_removals(&next).unwrap(), 1);
+        add_run_of(&next, ("run-q", "sess-q", "u1"), None, WORDS);
+        let limit = Duration::from_secs(20);
+        let pending = start_within(&next, "run-q", "sess-q", true, limit);
+        assert_eq!(pending.expect("a search").take().await, Outcome::None);
+        minute_ends(&next);
+        assert_eq!(node.records(), 0);
+
+        // A removal by id, of a route: the next vamd knows the id again.
+        let node = Node::new();
+        node.noted("run-a", "sess-a", "u1").await;
+        drop(route(&node.store, RouteCall::Delete { id: ID_A }));
+        let next = Arc::new(SqliteWorkflowStore::open(node.dir.path().join("node.db")).unwrap());
+        assert_eq!(finish_removals(&next).unwrap(), 1);
+        add_run_of(&next, ("run-q", "sess-q", "u1"), None, WORDS);
+        let pending = start_within(&next, "run-q", "sess-q", true, limit);
+        let outcome = pending.expect("a search").take().await;
+        assert_eq!(outcome, Outcome::Shown(vec![ID_B.to_string()]));
+        minute_ends(&next);
+        assert_eq!(node.records(), 0);
     }
 
     #[test]
@@ -3452,6 +3529,7 @@ mod tests {
         node.noted("run-still", "sess-still", "u2").await;
         assert_eq!(node.holds("run-still", "sess-still"), BOTH);
         // A vamd that starts empties the notes of the person of the record only.
+        minute_ends(&node.store);
         std::mem::forget(route(&node.store, RouteCall::DeleteList));
         let next = SqliteWorkflowStore::open(node.dir.path().join("node.db")).unwrap();
         assert_eq!(finish_removals(&next).unwrap(), 1);
