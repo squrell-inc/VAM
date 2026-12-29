@@ -51,6 +51,44 @@ pub const MAX_STDOUT_BYTES: usize = 256 * 1024;
 /// Largest encoded `RunAppHandler` response envelope: the stdout cap, the stderr tail and the
 /// other fields with room to spare. The host refuses a longer chunked answer.
 pub const MAX_RESPONSE_BYTES: usize = MAX_STDOUT_BYTES + 32 * 1024;
+/// Largest encoded `RunAppHandler` request envelope (FA-R41): the `stdin` of an app made of
+/// files, up to 2 MiB, and the other fields with room to spare.
+pub const MAX_REQUEST_ENVELOPE_BYTES: usize = vam_spec::app_core::MAX_REQUEST_BYTES + 32 * 1024;
+/// The frame type of the pieces of a `RunAppHandler` request that does not fit one frame.
+pub const REQUEST_STREAM_FRAME: vam_vsock::frame::FrameType = vam_vsock::frame::FrameType::Stdin;
+/// The envelope of the request that begins with `first`: that one `ControlGrpc` frame, or the
+/// `Stdin` pieces of a long one, read from `stream`. Only `RunAppHandler` may come in pieces.
+pub async fn read_request<S>(
+    stream: &mut S,
+    first: vam_vsock::frame::Frame,
+) -> Result<vam_spec::v1::VsockEnvelope, String>
+where
+    S: tokio::io::AsyncRead + Unpin,
+{
+    use prost::Message;
+    use vam_vsock::frame::{Frame, FrameType, MessageReassembler};
+    let decode =
+        |bytes: &[u8]| vam_spec::v1::VsockEnvelope::decode(bytes).map_err(|e| e.to_string());
+    if first.frame_type == FrameType::ControlGrpc {
+        return decode(&first.payload);
+    }
+    let id = first.correlation_id;
+    let mut pieces = MessageReassembler::new(MAX_REQUEST_ENVELOPE_BYTES);
+    let mut frame = first;
+    loop {
+        if frame.frame_type != REQUEST_STREAM_FRAME || frame.correlation_id != id {
+            return Err(format!("Unexpected frame type: {:?}", frame.frame_type));
+        }
+        if let Some(whole) = pieces.handle_frame(&frame).map_err(|e| e.to_string())? {
+            let envelope = decode(&whole)?;
+            if envelope.method != "RunAppHandler" {
+                return Err(format!("{} can't come in pieces", envelope.method));
+            }
+            return Ok(envelope);
+        }
+        frame = Frame::read_from(stream).await.map_err(|e| e.to_string())?;
+    }
+}
 /// The frame type of a chunked `RunAppHandler` response. A response whose envelope fits one
 /// frame is a single `ControlGrpc` frame, as for every other method. A larger one is sent as
 /// `vam_vsock::frame::split_payload` chunks of the encoded envelope in `Stdout` frames (the
@@ -1492,5 +1530,87 @@ except OSError as e:
             .write(&app, b"{}")
             .unwrap();
         assert!(w.app.join("a/b/s.json").is_file());
+    }
+
+    /// A `RunAppHandler` envelope, or one of `method`, that is exactly `bytes` long.
+    fn long_envelope(method: &str, bytes: usize) -> vam_spec::v1::VsockEnvelope {
+        use prost::Message;
+        let mut env = vam_spec::v1::VsockEnvelope {
+            method: method.into(),
+            correlation_id: 7,
+            payload: vec![b'x'; bytes],
+            error: None,
+            trace_context: None,
+        };
+        let over = env.encoded_len() - bytes;
+        env.payload.truncate(bytes - over);
+        assert_eq!(env.encoded_len(), bytes);
+        env
+    }
+
+    fn pieces(env: &vam_spec::v1::VsockEnvelope) -> Vec<vam_vsock::frame::Frame> {
+        use prost::Message;
+        vam_vsock::frame::split_payload(
+            &env.encode_to_vec(),
+            env.correlation_id,
+            REQUEST_STREAM_FRAME,
+        )
+    }
+
+    /// What the guest makes of `frames`, after which the connection closes.
+    async fn read(
+        frames: Vec<vam_vsock::frame::Frame>,
+    ) -> Result<vam_spec::v1::VsockEnvelope, String> {
+        let mut bytes = Vec::new();
+        for frame in &frames[1..] {
+            frame.write_to(&mut bytes).await.unwrap();
+        }
+        read_request(&mut bytes.as_slice(), frames[0].clone()).await
+    }
+
+    #[tokio::test]
+    async fn a_request_in_one_frame_and_in_pieces_reads_the_same() {
+        use prost::Message;
+        let short = long_envelope("RunAppHandler", vam_vsock::frame::MAX_PAYLOAD_SIZE);
+        let one = vam_vsock::frame::Frame {
+            frame_type: vam_vsock::frame::FrameType::ControlGrpc,
+            correlation_id: 7,
+            payload: short.encode_to_vec().into(),
+        };
+        assert_eq!(read(vec![one]).await.unwrap(), short);
+
+        let long = long_envelope("RunAppHandler", vam_vsock::frame::MAX_PAYLOAD_SIZE + 1);
+        assert!(pieces(&long).len() > 1);
+        assert_eq!(read(pieces(&long)).await.unwrap(), long);
+    }
+
+    #[tokio::test]
+    async fn a_request_in_pieces_holds_2_mib_of_input_and_no_more_than_that() {
+        const { assert!(MAX_REQUEST_ENVELOPE_BYTES > 2 * 1024 * 1024) };
+        let most = long_envelope("RunAppHandler", MAX_REQUEST_ENVELOPE_BYTES);
+        assert_eq!(read(pieces(&most)).await.unwrap(), most);
+        let over = long_envelope("RunAppHandler", MAX_REQUEST_ENVELOPE_BYTES + 1);
+        let error = read(pieces(&over)).await.unwrap_err();
+        assert!(error.contains("exceeds maximum"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_request_that_breaks_off_or_changes_on_the_way_is_refused() {
+        let long = long_envelope("RunAppHandler", 200_000);
+        let mut cut = pieces(&long);
+        cut.pop();
+        assert!(read(cut).await.is_err());
+
+        let mut lost = pieces(&long);
+        lost.remove(1);
+        assert!(read(lost).await.is_err());
+
+        let mut mixed = pieces(&long);
+        mixed[1].correlation_id = 8;
+        assert!(read(mixed).await.is_err());
+
+        let other = long_envelope("AskAppData", 200_000);
+        let error = read(pieces(&other)).await.unwrap_err();
+        assert!(error.contains("can't come in pieces"), "{error}");
     }
 }
