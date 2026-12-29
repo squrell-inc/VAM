@@ -146,12 +146,13 @@ pub(super) fn is_short_line(text: &str) -> bool {
         && !text.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
 }
 
-/// The names in braces of a message: `{name}`, where a name is letters, digits and `_`.
-pub(super) fn slots(message: &str) -> impl Iterator<Item = &str> {
+/// The `{name}`s of a message, each with the byte of its `{`. A name is letters, digits and `_`.
+/// The reader checks them with this, and `vam-app` fills them in.
+pub fn slots(message: &str) -> impl Iterator<Item = (usize, &str)> {
     message.match_indices('{').filter_map(|(at, _)| {
         let rest = message.get(at + 1..)?;
         let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
-        (end > 0 && rest[end..].starts_with('}')).then(|| &rest[..end])
+        (end > 0 && rest[end..].starts_with('}')).then(|| (at, &rest[..end]))
     })
 }
 
@@ -163,7 +164,8 @@ fn check_message(message: &str, values: &[ValueDef]) -> Result<(), Bad> {
         ));
     }
     let declared: HashSet<&str> = values.iter().map(|value| value.name.as_str()).collect();
-    match slots(message).find(|slot| !declared.contains(slot)) {
+    let mut names = slots(message).map(|(_, name)| name);
+    match names.find(|slot| !declared.contains(slot)) {
         None => Ok(()),
         Some(slot) => Err(Bad::new(
             format!("the message uses `{{{slot}}}`, which is not a value of this action"),
