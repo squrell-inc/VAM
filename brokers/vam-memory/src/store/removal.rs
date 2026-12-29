@@ -509,6 +509,11 @@ impl Store {
                 }
             }
             going.extend(earlier);
+            // ME-R516: a message for an agent's list that was sent up to now does not come back.
+            if let Delete::List(list @ Scope::Personal { .. }) = what {
+                let sql = "INSERT OR REPLACE INTO deleted_lists (scope_key, at) VALUES (?1, ?2)";
+                tx.execute(sql, params![list.key(), ts])?;
+            }
             if let Some((under, key)) = key {
                 record_idem(&tx, under, key, &going.len().to_string(), "", &ts)?;
                 keep_beside(&tx, under, key, &batches.join(" "))?;
