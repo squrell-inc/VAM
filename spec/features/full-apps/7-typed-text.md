@@ -48,3 +48,4 @@ One pull request with the script and a dated row in `page-live-update/1`. Squrel
 |---|---|---|---|---|---|
 | 2026-12-29 | PL-R9, PL-R11 (page-live-update) | B | coordinator 2026-12-29 12:23Z | | A swap keeps what was typed and not sent (FA-R186) |
 | 2026-12-29 | FA-R186 | B | coordinator 2026-12-29 12:27Z | | Forms that are exactly alike: if their number changes, what was typed in them goes, so that it never lands in the wrong one |
+| 2026-12-29 | PL-R20 (page-live-update) | B | coordinator 2026-12-29 13:20Z | | After a swap the focus goes to the same field of the same form, and to no other form when that one is gone |
