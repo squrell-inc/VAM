@@ -7,6 +7,7 @@
 
 pub mod open;
 pub mod rows;
+pub mod rule;
 pub mod run;
 
 use std::path::Path;
