@@ -1639,8 +1639,14 @@ impl InferenceBrokerServer {
         // Added after the observer, so it is never recorded. It goes before any plan note.
         // `notes` counts the notes at the end: the moving cache mark sits before them.
         let mut notes = 0;
+        // A summary label counts on its own: the host answers Main when it could not record one.
+        let summary_hint = req
+            .context_hint
+            .as_ref()
+            .is_some_and(|h| h.lane == vam_spec::v1::context_hint::Lane::Summary as i32);
         let main = side_lane.is_none()
             && !job_hint
+            && !summary_hint
             && matches!(host_lane, ExchangeLane::Main | ExchangeLane::Note);
         if let Some(source) = host_wire.memory_note.as_ref().filter(|_| main) {
             // Read before the plan note changes the hint.
@@ -3671,6 +3677,12 @@ data: [DONE]\n\n";
             *rig.observer.lane.lock().unwrap() = Some(lane);
             assert_eq!(contents(&one_body(rig, &mut bodies).await), ["hi"]);
         }
+        // A summary request the host answered Main for, as when it could not record it.
+        let (port, mut bodies) = serve_replies(vec![sse("", "ok", None)]).await;
+        let mut rig =
+            rig_with_notes(think_entry(port, true), "drop", None, Some(source.clone())).await;
+        rig.hint = Some(hint(vam_spec::v1::context_hint::Lane::Summary, ""));
+        assert_eq!(contents(&one_body(rig, &mut bodies).await), ["hi"]);
         for (lane, side) in [
             (
                 ExchangeLane::Advisor,
