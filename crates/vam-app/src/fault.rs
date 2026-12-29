@@ -21,7 +21,7 @@ const MAX_NEAR_CHARS: usize = 80;
 
 /// The statement that failed.
 pub struct At<'a> {
-    pub file: &'static str,
+    pub file: &'a str,
     pub place: Option<Place>,
     pub sql: &'a Sql,
     pub under: Where,
@@ -217,8 +217,9 @@ fn elsewhere<'a>(
     at: &At<'_>,
     names: &[&str],
 ) -> Option<&'a Sql> {
-    // A statement of `tables.sql` is in that file already.
-    if at.under == Where::Tables {
+    // A statement of `tables.sql` is in that file already. A change file runs on the old tables,
+    // whose triggers and views are not those of the new `tables.sql`.
+    if matches!(at.under, Where::Tables | Where::Change(_)) {
         return None;
     }
     let sets_off = matches!(at.under, Where::Action | Where::Sample);
@@ -301,7 +302,12 @@ fn fix(conn: &Connection, at: &At<'_>, sql: &Sql, about: &About<'_>) -> String {
     match *about {
         About::Table(table) => did_you_mean(
             near(table, &tables(conn)),
-            "Use a table that tables.sql makes.",
+            // In a change file it is the old tables, as the changes before left them.
+            if matches!(at.under, Where::Change(_)) {
+                "Use a table that is there when this statement runs."
+            } else {
+                "Use a table that tables.sql makes."
+            },
         ),
         About::Column { table, column } => did_you_mean(
             near_column(conn, sql, table, column),
@@ -343,7 +349,7 @@ fn spoken<'a>(stopped: &'a rule::Stopped, about: &'a About<'_>) -> Vec<&'a str> 
 
 /// Where a fault is.
 pub struct Spot<'a> {
-    pub file: &'static str,
+    pub file: &'a str,
     pub line: u32,
     /// The statement that the mistake is in.
     sql: &'a Sql,

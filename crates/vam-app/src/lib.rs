@@ -3,7 +3,9 @@
 //! `spec/features/full-apps/1-the-core.md`.
 
 mod answers;
+pub mod changes;
 pub mod check;
+pub mod compare;
 pub mod end;
 pub mod fault;
 pub mod look;
@@ -19,7 +21,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use vam_spec::app_core::{code, CoreAnswer, CoreAsk, CorePart, CoreRequest, MAX_ANSWER_BYTES};
+use vam_spec::app_core::{
+    code, CoreAnswer, CoreAsk, CorePart, CoreRequest, OldTables, MAX_ANSWER_BYTES,
+};
 use vam_spec::app_files::{self, App};
 
 pub use run::{Phase, Run};
@@ -41,8 +45,7 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
     };
     run.note_questions(&app.questions);
     match &request.ask {
-        // W2 compares the new tables with `old`.
-        CoreAsk::Check { .. } => check(&app, run),
+        CoreAsk::Check { old } => check(&app, old.as_ref(), run),
         // W4 runs it on a copy.
         CoreAsk::Trial { .. } => answers::failed(code::REFUSED, "not in this part yet".to_string()),
         CoreAsk::Look { data_folder } => look::look(&app, Path::new(data_folder), run),
@@ -55,8 +58,8 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
     }
 }
 
-fn check(app: &App, run: &Arc<Run>) -> CoreAnswer {
-    match check::check(app, &run.clock) {
+fn check(app: &App, old: Option<&OldTables>, run: &Arc<Run>) -> CoreAnswer {
+    match check::check(app, old, &run.clock) {
         Ok(Ok(Checked::Columns(columns))) => {
             let answer = CoreAnswer {
                 ok: true,

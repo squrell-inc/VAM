@@ -7,11 +7,11 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{answer, faults, request};
+use common::{answer, faults, request, TABLES};
 use serde_json::{json, Value};
 use vam_app::check;
 use vam_ask::Clock;
-use vam_spec::app_core::{CoreAnswer, CoreAsk};
+use vam_spec::app_core::{CoreAnswer, CoreAsk, OldTables};
 use vam_spec::app_files::App;
 
 fn check(files: &[(&str, &str)]) -> CoreAnswer {
@@ -331,7 +331,7 @@ fn a_parameter_that_the_reader_did_not_find_is_a_fault_of_a_check() {
             let mut app = read.clone();
             change(&mut app, sql.clone());
             let clock = Arc::new(Clock::new(Duration::from_secs(10)));
-            let Ok(Err(failed)) = check::check(&app, &clock) else {
+            let Ok(Err(failed)) = check::check(&app, None, &clock) else {
                 panic!("{sql:?} passed");
             };
             let got: Vec<String> = failed.iter().map(ToString::to_string).collect();
@@ -365,4 +365,295 @@ fn a_table_that_takes_the_name_of_a_virtual_table_is_its_own_at_once() {
         ("sample.sql", "insert into dbstat values (1);"),
     ]);
     assert!(got.ok, "{got:?}");
+}
+
+/// A check of an app that is published again: `old` are the published tables, `published` how
+/// many change files that version has, `changes` all change files now, and `new` the new tables.
+fn republished(old: &str, published: u32, changes: &[&str], new: &str) -> CoreAnswer {
+    let names: Vec<String> = (1..=changes.len())
+        .map(|i| format!("changes/{i:03}-c.sql"))
+        .collect();
+    let mut files = vec![
+        ("tables.sql", new),
+        ("queries.sql", "-- name: q :many\nselect 1 as a;"),
+        ("actions.sql", "-- name: none :free\nselect 1;"),
+    ];
+    files.extend(
+        names
+            .iter()
+            .map(String::as_str)
+            .zip(changes.iter().copied()),
+    );
+    let old = Some(OldTables {
+        tables: old.to_string(),
+        changes: published,
+    });
+    answer(&request(&files, CoreAsk::Check { old }))
+}
+
+const OLD: &str = "create table todo (id integer primary key, title text, done integer);";
+
+/// The old tables, the change files, and new tables that are the same as what they give.
+#[test]
+fn old_tables_and_change_files_that_give_the_new_tables_pass() {
+    let cases: &[(&str, &[&str], &str)] = &[
+        // A new column, also before a table's own check.
+        (
+            OLD,
+            &["alter table todo add column due text;"],
+            "create table todo (id integer primary key, title text, done integer, due text);",
+        ),
+        (
+            "create table t (a, b, check (a < b));",
+            &["alter table t add column c default 'x';"],
+            "create table t (a, b, c default 'x', check (a < b));",
+        ),
+        // Renames, with what names them.
+        (
+            "create table todo (id integer primary key, title text);
+             create index by_title on todo (title);
+             create view v as select title from todo;
+             create table n (todo integer references todo);",
+            &["alter table todo rename to task;
+               alter table task rename column title to name;"],
+            "create table task (id integer primary key, name text);
+             create index by_title on task (name);
+             create view v as select name from task;
+             create table n (todo integer references task);",
+        ),
+        // A dropped column.
+        (
+            OLD,
+            &["alter table todo drop column done;"],
+            "create table todo (id integer primary key, title text);",
+        ),
+        // Constraints.
+        (
+            "create table t (a, b constraint low check (b < 9), c not null);",
+            &["alter table t drop constraint low;
+               alter table t alter column a set not null;
+               alter table t alter column c drop not null;
+               alter table t add check (a <> 'x');"],
+            "create table t (a not null, b, c, check (a <> 'x'));",
+        ),
+        // A table made anew while others point to it, with its view made again.
+        (
+            "create table list (id integer primary key, name text);
+             create table item (list integer references list on delete cascade);
+             create view names as select name from list;",
+            &[
+                "drop view names;
+               create table list_new (id integer primary key, name text not null);
+               insert into list_new select id, name from list;
+               drop table list;
+               alter table list_new rename to list;
+               create view names as select name from list;",
+            ],
+            "create table list (id integer primary key, name text not null);
+             create table item (list integer references list on delete cascade);
+             create view names as select name from list;",
+        ),
+        // Comments, spaces, quotes around names, the case of words and the order of the tables.
+        (
+            "CREATE TABLE Todo (Id INTEGER, \"title\" TEXT, s DEFAULT \"Open\"); create table b (x);",
+            &[],
+            "create table if not exists b(x);
+             -- the list
+             create table [todo] (`id` integer, /* its name */ title   text, s default 'Open');",
+        ),
+        // Rows alone change no table.
+        (
+            OLD,
+            &["insert into todo (title) values ('a'); update todo set done = 1;"],
+            OLD,
+        ),
+    ];
+    for (old, changes, new) in cases {
+        let got = republished(old, 0, changes, new);
+        assert!(got.ok, "{new}: {got:?}");
+    }
+}
+
+/// What the change files forgot, or did otherwise, is named with both sides.
+#[test]
+fn a_difference_between_the_new_tables_and_the_changes_is_a_fault() {
+    let column = "alter table todo add column due text;";
+    let due = "create table todo (id integer primary key, title text, done integer, due text";
+    let cases: &[(&str, &str, String, &str)] = &[
+        (
+            OLD,
+            column,
+            format!("{due} check (due <> ''));"),
+            "table todo is not the same: tables.sql has `... , due text check (due <> ...`",
+        ),
+        (
+            OLD,
+            column,
+            format!("{due} collate nocase);"),
+            "tables.sql has `... , due text collate nocase)`, and the change files give `... , due text)`",
+        ),
+        (
+            OLD,
+            column,
+            format!("{due}); create index by_due on todo (due);"),
+            "index by_due is in tables.sql, and the change files don't make it",
+        ),
+        (
+            OLD,
+            "create table todo_old (x);",
+            OLD.to_string(),
+            "table todo_old is left by the change files, and is not in tables.sql",
+        ),
+        (
+            OLD,
+            "alter table todo add column n int;",
+            "create table todo (id integer primary key, title text, done integer, n integer);"
+                .to_string(),
+            "tables.sql has `... integer, n integer)`, and the change files give `... integer, n int)`",
+        ),
+        (
+            "create table t (s default \"Open\");",
+            "",
+            "create table t (s default \"open\");".to_string(),
+            "tables.sql has `... (s default \"open\")`",
+        ),
+        (
+            "create table t (s check (s in ('a')));",
+            "",
+            "create table t (s check (s in ('A')));".to_string(),
+            "tables.sql has `... s in ('A')",
+        ),
+        (
+            "create table t (a); create view v as select a from t;",
+            "",
+            "create table t (a); create view v as select a from t where a = 1;".to_string(),
+            "view v is not the same",
+        ),
+        (
+            "create table t (a); create trigger g after insert on t begin delete from t; end;",
+            "",
+            "create table t (a); create trigger g after delete on t begin delete from t; end;"
+                .to_string(),
+            "trigger g is not the same",
+        ),
+        (
+            OLD,
+            "",
+            "create table todo (id integer primary key, title text);".to_string(),
+            "Make both the same, with a new file in changes/ or in tables.sql.",
+        ),
+    ];
+    for (old, change, new, words) in cases {
+        let changes: &[&str] = if change.is_empty() { &[] } else { &[change] };
+        let got = faults(&republished(old, 0, changes, new));
+        assert_eq!(got.len(), 1, "{new}: {got:?}");
+        assert!(got[0].starts_with("tables.sql: "), "{}", got[0]);
+        assert!(got[0].contains(words), "{}", got[0]);
+    }
+}
+
+#[test]
+fn a_column_in_the_middle_is_told_to_move_to_the_end() {
+    let changes = &["alter table todo add column due text;"];
+    for new in [
+        "create table todo (id integer primary key, due text, title text, done integer);",
+        "create table todo (due text, id integer primary key, title text, done integer);",
+    ] {
+        let got = faults(&republished(OLD, 0, changes, new));
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].ends_with(
+                " move `due` to the end of table todo in tables.sql: \
+                 a new column always comes last"
+            ),
+            "{}",
+            got[0]
+        );
+    }
+    // Not when more than the place differs.
+    let new = "create table todo (id integer primary key, due int, title text, done integer);";
+    let got = faults(&republished(OLD, 0, changes, new));
+    assert!(got[0].ends_with("or in tables.sql."), "{}", got[0]);
+}
+
+#[test]
+fn a_check_runs_only_the_change_files_that_are_not_published() {
+    let new = "create table todo (id integer primary key, title text, done integer, a, b);";
+    let old = "create table todo (id integer primary key, title text, done integer, a);";
+    let changes = &[
+        "alter table todo add column a;",
+        "alter table todo add column b;",
+    ];
+    let got = republished(old, 1, changes, new);
+    assert!(got.ok, "{got:?}");
+    // Without a published version nothing runs and nothing is compared.
+    let files = [("changes/001-c.sql", "drop table nope;")];
+    let got = check(&files);
+    assert!(got.ok, "{got:?}");
+}
+
+#[test]
+fn a_change_that_fails_is_a_fault_with_its_line_and_nothing_after_it_is_said() {
+    let changes = &[
+        "alter table todo add column a;\nalter table nope add column b;\nalter table nope2 add c;",
+        "alter table todo add column d;",
+    ];
+    let got = faults(&republished(OLD, 0, changes, OLD));
+    assert_eq!(
+        got,
+        ["changes/001-c.sql, line 2: no such table: nope. \
+          Use a table that is there when this statement runs."]
+        .map(str::to_string)
+        .to_vec(),
+    );
+    for (change, words) in [
+        (
+            "\ndelete from sqlite_sequence;",
+            "changes/001-c.sql, line 2: ",
+        ),
+        (
+            "create table n (a integer primary key autoincrement);\n\
+             insert into sqlite_sequence values ('n', 9);",
+            "changes/001-c.sql, line 2: a change file can't insert into `sqlite_sequence`",
+        ),
+        (
+            "alter table todo add column x check (load_extension(title) is null);",
+            "changes/001-c.sql, line 1: error in table todo after add column: \
+             unsafe use of load_extension()",
+        ),
+    ] {
+        let got = faults(&republished(OLD, 0, &[change], OLD));
+        assert_eq!(got.len(), 1, "{change}: {got:?}");
+        assert!(got[0].starts_with(words), "{change}: {}", got[0]);
+    }
+}
+
+/// With foreign keys on, the old table could not be dropped while rows point to it.
+#[test]
+fn a_check_runs_the_changes_with_foreign_keys_off() {
+    let tables = "create table list (id integer primary key);
+                  create table item (list integer references list);";
+    let changes = &["insert into list values (1);
+        insert into item values (1);
+        create table list_new (id integer primary key);
+        insert into list_new select id from list;
+        drop table list;
+        alter table list_new rename to list;"];
+    let got = republished(tables, 0, changes, tables);
+    assert!(got.ok, "{got:?}");
+}
+
+#[test]
+fn a_fault_of_a_change_is_listed_beside_those_of_the_questions() {
+    let files = [
+        ("changes/001-c.sql", "alter table todo add column a;"),
+        ("queries.sql", "-- name: q :many\nselect nope from todo;"),
+    ];
+    let old = Some(OldTables {
+        tables: TABLES.to_string(),
+        changes: 0,
+    });
+    let got = faults(&answer(&request(&files, CoreAsk::Check { old })));
+    let starts: Vec<&str> = got.iter().map(|f| f.split(':').next().unwrap()).collect();
+    assert_eq!(starts, ["queries.sql, line 2, question q", "tables.sql"]);
 }
