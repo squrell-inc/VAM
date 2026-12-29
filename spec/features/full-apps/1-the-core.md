@@ -1,0 +1,215 @@
+---
+feature: full-apps
+code: FA
+lane: feat/full-apps
+phase: FA1 (size M)
+title: The core, a small program that runs an app made of files
+status: approved
+approved_by: "the coordinator, under Roshan's delegation of 2026-12-29 10:59Z: yes to all five questions, by name"
+approved_at: 2026-12-29T11:16Z
+spec_page: https://claude.ai/artifact/EeeXyg5d9SmFYcTedgM9x4
+design: "design/full-apps-small-app.md (approved by the coordinator 2026-12-29, under Roshan's delegation of 10:59Z)"
+tracker: .cursor/workstreams/full-apps.md
+repos: [VAM]
+new_routes: []
+changed_routes: []
+new_internal_messages: []   # `vam-app` talks over stdin and stdout; the wire changes in FA2
+new_programs:
+  - "`vam-app`, in the machine image (design, section 2)"
+new_dependencies: []        # `rusqlite` is in the workspace; one more of its features, `column_decltype`
+changed_requirements: [HH-R12, HH-R13, HH-R16, HH-R50, HH-R51]   # one more program, as for `vam-ask`
+id_range: FA1 uses FA-R1 to FA-R18 (FA-R19 to FA-R29 stay free); FA2 starts at FA-R30
+depends_on_specs:
+  - agent-apps/6-ask-the-data.md (UA-R87, UA-R91, UA-R99, the pattern)
+  - page-apps/1-page-apps.md (AP-R10, AP-R11, AP-R31), read-anything/1-read-documents.md (RA-R10, RA-R18)
+  - harness-hardening/1-reader-in-the-kit.md and 5-node-check.md
+locked_decisions_relied_on:
+  - VAM never opens an app's database. The core sends only data, never blocks.
+  - What runs is the published version, handed over with each request.
+  - The core is started for each request (design, section 9, question 4).
+  - It has no network and reaches only the app's data folder.
+  - The number of change files that were run is kept inside `app.db`.
+---
+
+# FA1: The core
+
+Notes: code read on `feat/full-apps` `241215fe`. "Tested" means in small programs outside VAM, with VAM's SQLite, 3.54.1.
+
+**The core** is `vam-app`. **Value**: what an action takes. **Fault**: a mistake in the files. A request is a **check**, a
+**look**, a **prepare** or a **press**.
+
+## Intent
+
+One small program reads an app's files, runs its questions and actions, and names each mistake with its fix.
+
+## Out of scope
+
+- Publishing, press wiring and `page.json` (FA2). `changes/` (FA3). `try_app`, `use_app`, the guide (FA4). Opening (FA6).
+- `screens/`, `parts/`, `logic/`, `design/`, `look.json`, long lists in pages, buttons for connected tools.
+
+## Allowed routes
+
+None new or changed.
+
+## Requirements
+
+### The files
+
+**FA-R1** WHEN vamd or the core reads an app's files THE SYSTEM SHALL use one shared reader in `vam-spec`, which never runs SQL and needs no SQLite. It gives the questions, the actions with their values, mark, message and description, the notes, and each SQL statement with its line, or all faults (FA-R4). The types of the request and the answer live in `vam-spec` too.
+Proves: Unproven (unit test: vam-spec the to-do app; it builds without default features)
+Status: pending
+
+**FA-R2** WHEN the files are read THE SYSTEM SHALL accept only `app.blocks`, `queries.sql`, `actions.sql`, `tables.sql` (all four needed) and `sample.sql`, at most 256 KB together. `queries.sql` and `actions.sql` hold at least one entry each, because without an action nothing could ever fill the tables. `data/` belongs to VAM: whoever collects the files leaves it out, and the reader refuses it with "VAM makes it". `changes/` and the folders and files under Out of scope get "not in this part yet", `page.json` gets "VAM makes it" too, and any other name is refused with a near name if there is one.
+Proves: Unproven (unit test: vam-spec each refused name, a missing file, `query.sql`, both sides of 256 KB)
+Status: pending
+
+**FA-R3** WHEN the reader reads an SQL file THE SYSTEM SHALL follow this grammar:
+
+| | |
+|---|---|
+| Question | `-- name: todos :many` or `:one`, then one statement. It takes no values, so any parameter in it is a fault |
+| Action | `-- name: add (title: text, due: date = null) :free "Added {title}"`, then one or more statements. The brackets may be left out when there are no values |
+| Mark | `:free` or `:ask`, exactly one. The reader gives it back, and the core does not act on it |
+| Message and description | Both optional, as today. The description is the `--` line right under the header |
+| A value in SQL | `:title`. `?`, `?1`, `@title` and `$title` are faults |
+| Note | In `tables.sql`, for agents: the `--` lines right above `create table` or `create view` belong to the table, and a `--` at the end of a column's line to that column. Joined to one line; the limits of UA-R97 hold |
+| Names | `[a-z][a-z0-9_]{0,39}`, once per file; `back` and `go_...` for actions and `here` for questions are kept free and are a fault; at most 32 actions, and 32 values each (the limits of `page.json`) |
+| Values | `text`, `integer`, `number`, `date`, `boolean`. After `=`, a default as in JSON, of that type, or `null`. Without one the value is required |
+| Words | The message and the description are one line of 1 to 200 characters. `{value}` in the message must be a value of that action |
+
+A line that starts with `--` and `name:`, in any case or spacing, is a header. Inside text and `/* */` it is not. A statement ends at `;`, at the next header or at the end of the file, but not at a `;` inside text, a comment, a quoted name or the body of a trigger. The core gives SQLite one statement at a time, and more than one is a fault.
+Proves: Unproven (unit tests: vam-spec each row and its faults, each name kept free, no mark and both marks, a note on a table, a column and neither, a default with a comma, `--name:`, line ends of Windows; vam-app a list of tricky texts is cut as SQLite cuts them: `;` in text, in both kinds of comment, in `""`, `[]` and backticks, in a trigger with `case ... end`, a doubled quote, an unclosed text)
+Status: pending
+
+**FA-R4** WHEN there are faults THE SYSTEM SHALL list up to 20 at once, each with the file, the line, the question or action, what is wrong in at most 500 characters, and a fix, such as "actions.sql, line 4, action add: table todo has no column named titel. Did you mean title?" Near names come from the tables, columns, values, types or file names, with the measure that the page check uses. A value that is used but not declared, or declared but used in neither the SQL nor the message, is a fault.
+Proves: Unproven (unit tests: vam-spec; vam-app each SQLite message for a wrong table, column, value, function and syntax, one without a position, 21 faults)
+Status: pending
+
+**FA-R5** WHEN a statement is read THE SYSTEM SHALL check its first word: `select`, `with` or `values` in a question; also `insert`, `replace`, `update` or `delete` in an action; `insert` or `with` in `sample.sql`; and `create` with `table`, `index`, `unique index`, `view` or `trigger` in `tables.sql`. `create table ... as` is refused, because it brings rows. Tested: SQLite's list (FA-R10) misses this one, `explain`, `reindex`, and `vacuum` in a check.
+Proves: Unproven (unit test: vam-spec each word in each file, behind a comment too)
+Status: pending
+
+### Request and answer
+
+**FA-R6** WHEN the core starts THE SYSTEM SHALL read one JSON request of at most 2 MiB from its input, print one JSON answer and end. The request holds the kind, the files, the absolute path of the data folder (not for a check), the action with its values (for a press) and the time limit. The answer has the shape that an app's program gives today (AP-R31), and one more part: `ok`, `result.message`, `state` (the data, by question) or `error` with `code` and `message`. The new part, `core`, may hold `more` (questions with more rows), `faults`, `needs` (FA-R12) and `columns` (FA-R7). `app_output` drops parts it doesn't know today, so FA1 makes it hand `core` on; answers without it read as before. An answer with `needs` or `faults` and no saved press is an `error` with the code `needs_prepare` or `app_faults`. A request it can't read ends with code 2 and a fixed line. It logs no value, file or row.
+Proves: Unproven (tests of the program: vam-app each kind, a broken request, no environment; unit test: vam-spec `app_output` keeps `core` of each kind of answer, and an old answer reads as before)
+Status: pending
+
+**FA-R7** WHEN a check comes THE SYSTEM SHALL build the tables in memory, prepare every question and action, run the questions with no rows, then add `sample.sql`, if there is one, and run them again, and open no file. Column names (FA-R9) are checked here too, without any row. It answers all faults, or the columns of each question with the declared type if SQLite knows it, so a publish can check the page before there are rows.
+Proves: Unproven (unit test: vam-app no rows, sample rows, a sample row that breaks a rule, an action whose trigger is wrong, no file touched)
+Status: pending
+
+### Values and data
+
+**FA-R8** WHEN a press comes THE SYSTEM SHALL check its values with the check that vamd uses (`app_input`, where `text` is `string`), fill in the default for a value that is missing, null or, unless it is `text`, blank, and give SQLite: `text` and `date` as text, `integer` as a whole number, `number` always as a real one, so that 5 / 2 is 2.5, and `boolean` as 1 or 0. Values never become SQL text. A whole number that does not fit 64 bits is refused. The message is filled in one pass, so braces inside a value stay as they are, and is cut at 200 characters.
+Proves: Unproven (unit test: vam-app each type, each refused value, both ends of 64 bits, a date that does not exist, a default for a missing, a blank and a null value, `{x}` inside a value)
+Status: pending
+
+**FA-R9** WHEN a question gives rows THE SYSTEM SHALL answer `:many` as a list and `:one` as its first row, or null without one. Whole numbers stay exact beyond 2^53: VAM draws them as text and a button sends them back as text. Null and infinite numbers read null, and a blob `"<n bytes>"` (UA-R91). Two columns with one name, or a name that is not made of letters, digits and `_`, are a fault in a check and in every run: "add `as total`".
+Proves: Unproven (unit test: vam-app each kind of value, 9007199254740993 there and back, `count(*)`, two `id`)
+Status: pending
+
+### What SQL may do
+
+**FA-R10** WHEN SQL from the files runs THE SYSTEM SHALL let SQLite allow only what its place needs, on `main` alone. Everywhere: select, read, recursion and functions, never `load_extension`. In an action also insert, update and delete, and in `sample.sql` insert, but not on SQLite's own tables. A trigger of the app may insert, update and delete there too, so sample rows can set it off. In `tables.sql` also making tables, indexes, views and triggers. So these are refused: other database files, extensions, `PRAGMA` and the `pragma_` functions, `VACUUM`, temporary and virtual tables (question 1), dropping, altering, and `begin`, `commit` or `savepoint`. Code in the file's schema is not trusted, the schema can't be written directly, foreign keys count, and `"text"` in double quotes is a name and never a text.
+Proves: Unproven (unit test: vam-app each statement named here, in each kind of file, plain, behind a comment, inside `with` and inside a trigger, with the hash of `app.db` before and after; a sample row that sets off an updating trigger works)
+Status: pending
+
+**FA-R11** WHEN a look, or the questions after a press, run THE SYSTEM SHALL make a change impossible: for a look the file is opened read-only, SQLite is set to query only, and only the list for questions holds. A link in place of `app.db` is not followed.
+Proves: Unproven (unit test: vam-app a delete with `returning`, a link, the folder without the right to write)
+Status: pending
+
+### Tables, look and press
+
+**FA-R12** WHEN a look finds that it would have to write THE SYSTEM SHALL change nothing and answer `needs`: `tables` when `app.db` is missing, empty or has no tables, or `repair` when a write was cut off or the file is in WAL mode. VAM then sends a prepare. A prepare lets SQLite repair the file, leaves WAL mode, makes the tables if there are none, and answers like a look. A press does the same first. A damaged file gives `damaged` with the advice to go back to older data, and is never replaced. When a question fails on a look or a prepare, for example because the tables are not the ones it expects, the answer is `app_faults` with the question (FA-R4), and no part of the data.
+Proves: Unproven (unit tests: vam-app no file, 0 bytes, a killed press, a killed start, WAL with and without rows left, a file that is no database, an `app.db` with other tables; each look leaves the folder as it was)
+Status: pending
+
+**FA-R13** WHEN the tables are made THE SYSTEM SHALL run all of `tables.sql` once, in one transaction, and in it set `user_version` to the number of change files the app has, which is 0 in FA1. Two at once make them once. It never runs on this file again, and `sample.sql` never touches it.
+Proves: Unproven (unit test: vam-app killed after each statement, 8 at once, `tables.sql` without `if not exists` started twice, no sample row)
+Status: pending
+
+**FA-R14** WHEN a press runs THE SYSTEM SHALL run all statements of the action in one transaction, stop at the first that fails, and undo everything. The answer is then `refused`, with the text of the app's own `raise` or SQLite's words for a broken rule, and says that nothing was changed. An unknown action gives a near name.
+Proves: Unproven (unit test: vam-app a failing second statement, `raise(rollback)`, `insert or rollback`, a foreign key, an unknown action)
+Status: pending
+
+**FA-R15** WHEN the action is saved THE SYSTEM SHALL run the questions after it, and a question that fails SHALL NOT undo the press: the answer has `ok` and the message, but no `state`, and the fault names the question. Otherwise an app with too much data could not delete any.
+Proves: Unproven (unit test: vam-app a question that fails, runs out of time or gives too much after a press; the row is there)
+Status: pending
+
+### Limits
+
+**FA-R16** WHEN a request runs THE SYSTEM SHALL keep these limits. Their errors hold for a look, a prepare, a check and a press that is not saved yet; after the save FA-R15 holds:
+
+| | |
+|---|---|
+| Rows of a question | 200, and `more` names it when there are more |
+| The whole answer | 256 KB, what the message carries today. Over it nothing is cut: `too_much_data`, with the largest question and "choose fewer columns". |
+| Time | 10 s for a press with its questions and for a check, 5 s for a look or a prepare, or less if the request says so |
+| Memory | 64 MiB for SQLite, 1 MB per value, temporary data in memory, all within the 256 MiB of RA-R10 |
+| `app.db` | 256 MiB (question 2) |
+| Waiting for another writer | 1 s, then `busy` |
+
+Proves: Unproven (unit test: vam-app both sides of each limit, an endless question, a sort over 64 MiB)
+Status: pending
+
+**FA-R17** WHEN the time is over THE SYSTEM SHALL answer `too_slow` even if SQLite does not come back, with a watchdog as in `vam-ask`. The watchdog and the commit share one lock: before the commit it ends the program and nothing is kept, and after the commit has begun it waits for it and answers as FA-R15. So it never says "nothing was changed" about a saved press. Tested 400 times.
+Proves: Unproven (tests of the program: vam-app a slow `like`, 400 presses that end around the commit, the next look after a cut-off press)
+Status: pending
+
+### Build
+
+**FA-R18** WHEN VAM is built THE SYSTEM SHALL make `vam-app` a workspace crate and one static file, and bring it to the machine the way of `vam-ask` (UA-R99): `build-reader.sh app`; `/usr/local/bin/vam-app` in the image; `VAM_APP_PATH` for the image build; the release bundle, where `package.sh` needs `--app`; `vam node init`, where a new one rebuilds the image; `vamApp` in the base manifest's `tools`; and an optional row `app core` in `vam node check`. Without one in the bundle, `vam node init` goes on and says that apps made of files can't run. The order of lookup, which FA2 uses, is `VAM_APP_BIN`, beside `vam-runtime`, the image.
+Proves: Unproven (tests: `package.test.sh`, `rootfs-reader.test.sh`; unit tests: vam-cli install with and without it, the rebuild, the row; `cargo deny`)
+Status: pending
+
+## Scenarios
+
+No process scenario can exist until FA2, because nothing in VAM starts the core yet. Until then, tests run the real program.
+
+- `node-check-with-no-key-shows-the-local-features-and-changes-nothing` also expects the row `app core`.
+
+## Safety
+
+- FA1 applies the locks inside SQLite (FA-R10, FA-R11). FA2, which starts the core, applies the machine's locks: the agent's
+  user, no environment, 256 MiB, no network, and only the data folder, read-only for a look. Today's rules for a press are
+  too wide, for they open the whole workspace. Tested: a static program opens only `app.db`, its helper files and
+  `/dev/urandom`.
+- In its own workspace an agent can still change `app.db` by script, as today.
+
+## Delivery
+
+- One pull request into `feat/full-apps`.
+- First step: a static `vam-app` that answers a look. About 1.7 MB is expected, like `vam-ask`.
+- The locks of a connection and the clock are shared with `vam-ask`, not copied. The near-name measure moves out of the
+  `blocks` feature of `vam-spec`.
+- Touches what UA-R99 lists under Delivery, and `AGENTS.md`, `NOTICE` and `installation.md`.
+
+## Hand-offs
+
+- **FA2**: starts the core, turns the files into `page.json` with the shared reader (the notes become those of UA-R97), shows `more` on the page, and sends a prepare on `needs`.
+- **FA3**: allows `changes/`, and uses `user_version`. **FA4**: loads `sample.sql` into a throwaway copy, and tells agents about the grammar and the notes.
+
+## Spec changes
+
+| date | requirement | class | approved by | PR | note |
+|---|---|---|---|---|---|
+| 2026-12-29 | HH-R12, HH-R13, HH-R16 (harness-hardening) | B | coordinator 2026-12-29 11:16Z | | The bundle and the image also get `vam-app`, and a new one rebuilds the image (FA-R18). Same row there. |
+| 2026-12-29 | HH-R50, HH-R51 (harness-hardening) | B | coordinator 2026-12-29 11:16Z | | `tools` gains `vamApp`, and `vam node check` one optional row (FA-R18). Same row there. |
+
+## Questions to the owner
+
+All five are **not in the design**. The coordinator answered yes to each, under Roshan's delegation, 2026-12-29 11:16Z.
+
+1. May virtual tables, such as full-text search, be refused for now? `use_app` can't ask them either.
+   **Recommended: yes.** `like` still works.
+2. May a press be refused when `app.db` would pass 256 MiB? That is the default limit of a data folder, and VAM
+   could not save more. **Recommended: yes.**
+3. May the names `back`, `go_...` (actions) and `here` (questions) be kept free now? The trial needs them for many screens,
+   and taking them later would break apps. **Recommended: yes**, as a fault in FA-R3.
+4. `date('now')` is UTC, so in India it gives yesterday until 05:30. May FA1 leave it so? Today's apps do the same.
+   **Recommended: yes**, and FA4's guide says it. Local time is a follow-up in
+   the tracker.
+5. May the core use the limits and codes that the design does not give? They are 2 MiB for a request, 20 faults, 64 MiB of
+   SQLite memory, 1 MB per value, 10 s for a check, 1 s of waiting, and the codes in FA-R6, FA-R12, FA-R14, FA-R16 and
+   FA-R17. **Recommended: yes.** They follow `vam-ask`, and they stay inside VAM.
