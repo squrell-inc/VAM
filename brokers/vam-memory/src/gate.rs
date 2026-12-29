@@ -173,7 +173,7 @@ pub fn refuse_secret_in_words(text: &str) -> Result<(), ToolError> {
     }
 }
 
-/// The words for a password; `api` also needs `key` behind it.
+/// The words for a password; `api` also needs `key`, with at most `_`, `-` or spaces between.
 const PASSWORD_WORDS: &[&str] = &[
     "password",
     "passcode",
@@ -185,6 +185,15 @@ const PASSWORD_WORDS: &[&str] = &[
 /// The shortest value after `:` or `=`, and after `is` or `ist`.
 const MIN_AFTER_COLON: usize = 4;
 const MIN_AFTER_IS: usize = 6;
+/// Quotes that may stand between the word, the `:` or `=`, and the value.
+const CLOSING_QUOTES: &[char] = &[
+    '"', '\'', '`', '\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}',
+];
+
+/// A quote or a `*`, as JSON and Markdown put around a word.
+fn is_wrapping(c: char) -> bool {
+    c == '*' || CLOSING_QUOTES.contains(&c)
+}
 
 /// A word for a password with a value behind it: `password: x`, or `password is x` where the value
 /// holds a digit or a symbol.
@@ -197,10 +206,12 @@ fn password_in_words(text: &str) -> bool {
             }
             let mut rest = &text[at + word.len()..];
             if *word == "api" {
-                let key = rest.trim_start();
+                let key = rest
+                    .strip_prefix(['_', '-'])
+                    .unwrap_or_else(|| rest.trim_start());
                 match key.strip_prefix("key") {
-                    Some(after) if key.len() < rest.len() => rest = after,
-                    _ => return false,
+                    Some(after) => rest = after,
+                    None => return false,
                 }
             }
             !rest.starts_with(char::is_alphanumeric) && value_follows(rest)
@@ -211,7 +222,7 @@ fn password_in_words(text: &str) -> bool {
 /// Whether `rest`, the text behind the word, gives a value.
 fn value_follows(rest: &str) -> bool {
     let marks = [':', '='];
-    let mut rest = rest.trim_start();
+    let mut rest = rest.trim_start_matches(|c: char| c.is_whitespace() || is_wrapping(c));
     let mut colon = rest.starts_with(marks);
     if !colon {
         let Some(after) = rest.strip_prefix("ist").or_else(|| rest.strip_prefix("is")) else {
@@ -228,14 +239,18 @@ fn value_follows(rest: &str) -> bool {
     }
     let value = rest
         .split_whitespace()
-        .next()
+        // A lone `**` or quote is not the value; an empty pair of quotes is.
+        .find(|w| {
+            !w.chars().all(is_wrapping)
+                || w.chars().filter(|c| CLOSING_QUOTES.contains(c)).count() > 1
+        })
         .unwrap_or_default()
         .trim_start_matches([
-            '"', '\'', '\u{201c}', '\u{201e}', '\u{2018}', '(', '[', '{', '<', '`',
+            '"', '\'', '\u{201c}', '\u{201e}', '\u{2018}', '(', '[', '{', '<', '`', '*',
         ])
         .trim_end_matches([
             '.', '!', '?', '\u{2026}', ',', ';', ':', '"', '\'', '\u{201d}', '\u{201c}',
-            '\u{2019}', ')', ']', '}', '>', '`',
+            '\u{2019}', ')', ']', '}', '>', '`', '*',
         ]);
     let length = value.chars().count();
     if colon {
@@ -303,6 +318,16 @@ mod tests {
             "passcode is: abcd",
             "my passphrase ist = abcd",
             "a password policy, and then password: sunflower",
+            "api_key=abcd",
+            "API-KEY: abcd",
+            "MY_APIKEY=abcd",
+            "apiKey: \"abcd\"",
+            "\"password\": \"hunter22\"",
+            "{'api_key': 'abcd'}",
+            "**Password:** hunter2",
+            "**Password**: **hunter2**",
+            "`password` = sunflower",
+            "**Passwort** ist geheim1",
         ] {
             let e = refuse_secret_in_words(text).unwrap_err();
             assert_eq!(
@@ -327,6 +352,10 @@ mod tests {
             "mypassword: abcdef",
             "password isabella123",
             "apikey is missing",
+            "api__key: abcd",
+            "**Password:** abc",
+            "\"password\": \"\",",
+            "password: \"\"\nusername",
         ] {
             assert!(refuse_secret_in_words(text).is_ok(), "{text}");
         }

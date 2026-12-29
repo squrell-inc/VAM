@@ -323,3 +323,4 @@ time.
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-29 | ME-R405 | A | - | - | Spellings of `api key` (`api_key`, `api-key`, `apikey`) and quotes or `*` around the word count too. |
