@@ -42,7 +42,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 |---|---|---|---|
 | [ ] | FA1 The core | | `1-the-core.md`, approved 2026-12-29 |
 | [ ] | FA2 Publish and press | FA1 | `2-publish-and-press.md`, approved 2026-12-29 |
-| [ ] | FA3 Tables that change | FA2 | |
+| [ ] | FA3 Tables that change | FA2 | `3-tables-that-change.md`, approved 2026-12-29 |
 | [ ] | FA4 Agents test and use it | FA2 | |
 | [ ] | FA5 Every agent | FA4 | |
 | [ ] | FA6 Open and wake | FA2 | |
@@ -316,6 +316,10 @@ None touches a route or a locked decision.
 ## Follow-ups
 
 - **Before any release: FA3.** Until then a publish with changed tables is refused while the app has data (FA2 question 2).
+- **Decide before any release: room to try a change.** A microVM's disk starts with about 64 MiB free (read in code), so a change
+  works on up to about 60 MiB of data, or 30 MiB if it rewrites every row. An app may hold 255 MiB (FA3 question 6).
+- **A change that fails on older data** can't be mended, so presses wait there (FA3 question 7).
+- **Folding old change files** before an app reaches 256 KB (FA3).
 - **Local time in SQL.** `date('now')` is UTC, so in India "today" is wrong until 05:30. FA1 leaves it so, and FA4's
   guide says it. Later: give an app the person's own date (FA1 question 4).
 - **Virtual tables**, such as full-text search, are refused for now (FA1 question 1).
@@ -326,3 +330,4 @@ None touches a route or a locked decision.
 |---|---|---|
 | 2026-12-29 | FA1 | Spec approved by the coordinator under the owner's delegation; tracker opened. Nothing built |
 | 2026-12-29 | FA2 | Spec approved by the coordinator under the owner's delegation. Nothing built |
+| 2026-12-29 | FA3 | Spec approved by the coordinator under the owner's delegation. Nothing built |
