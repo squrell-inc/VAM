@@ -1,7 +1,7 @@
 //! What one request holds while it runs: its time, and how far it has come with what it saves.
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{ffi, Connection};
 use vam_ask::Clock;
@@ -37,6 +37,10 @@ pub enum Saved {
 pub struct Run {
     pub clock: Arc<Clock>,
     pub phase: Mutex<Phase>,
+    /// The time of the whole request.
+    limit: Duration,
+    /// The change files that passed on the copy of a trial.
+    passed: OnceLock<Vec<String>>,
     /// Each question with its line, for an answer that is given in their place.
     questions: OnceLock<Vec<(String, u32)>>,
 }
@@ -46,8 +50,32 @@ impl Run {
         Run {
             clock: Arc::new(Clock::new(limit)),
             phase: Mutex::new(Phase::Working),
+            limit,
+            passed: OnceLock::new(),
             questions: OnceLock::new(),
         }
+    }
+
+    /// Has what runs from here on end after `time`, or with the request if that is sooner.
+    pub fn end_within(&self, time: Duration) {
+        self.clock.set_query_end(Some(Instant::now() + time));
+    }
+
+    /// What runs from here on may take half of the time of the request (FA-R69).
+    pub fn end_at_half_time(&self) {
+        self.end_within(self.limit / 2);
+    }
+
+    /// Lifts a nearer end.
+    pub fn end_with_the_request(&self) {
+        self.clock.set_query_end(None);
+    }
+
+    /// Notes the change files of a trial once they and their checks have passed: from here on an
+    /// answer says so, also that of the watchdog (FA-R70).
+    pub fn passed(&self, files: &[String]) {
+        // There is one trial per request, so they are noted once.
+        let _ = self.passed.set(files.to_vec());
     }
 
     fn lock(&self) -> MutexGuard<'_, Phase> {
@@ -121,7 +149,10 @@ impl Run {
     pub fn time_is_over(&self, end: impl FnOnce(&CoreAnswer)) {
         let mut phase = self.lock();
         let answer = match &*phase {
-            Phase::Working => answers::too_slow(),
+            Phase::Working => {
+                let passed = self.passed.get().cloned().unwrap_or_default();
+                answers::with_changes(answers::too_slow(), passed)
+            }
             Phase::Saved { what, question } => {
                 let question = question.as_deref();
                 self.saved(what, question, answers::LATE, answers::LATE_FIX)

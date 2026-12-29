@@ -124,6 +124,14 @@ pub fn changed_without_data(files: Vec<String>, fault: Option<Fault>) -> CoreAns
     }
 }
 
+/// `answer` with the change files that passed on the copy of a trial (FA-R70).
+pub fn with_changes(mut answer: CoreAnswer, files: Vec<String>) -> CoreAnswer {
+    if !files.is_empty() {
+        answer.core.get_or_insert_with(CorePart::default).changes = files;
+    }
+    answer
+}
+
 /// The answer for data that says more changes were run than the app has, or less than none
 /// (FA-R66). It is not a mistake at a place in the files, so it has no fault in the list.
 pub fn wrong_number(number: i64, files: usize) -> CoreAnswer {

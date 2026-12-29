@@ -95,6 +95,10 @@ fn in_one_transaction(
     let Some(last) = missing.last() else {
         return Ok(Vec::new());
     };
+    if real {
+        // Changes run, so a prepare has all of its time (FA-R69).
+        run.end_with_the_request();
+    }
     let mut kept = counts::Kept::of(conn).map_err(|e| errored(&last.file, &e))?;
     let mut batch = Batch::new(app);
     for change in missing {

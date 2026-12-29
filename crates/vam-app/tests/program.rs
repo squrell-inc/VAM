@@ -5,6 +5,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -183,11 +184,14 @@ fn a_request_that_can_not_be_read_ends_with_code_2_and_a_fixed_line() {
     };
     assert!(run(&padded(LIMIT)).status.success());
     let relative = look(Path::new("data"), "-- name: a :one\nselect 1").to_string();
+    let mut trial = look(&folder, "-- name: a :one\nselect 1");
+    trial["ask"] = json!({"kind": "trial", "data_folder": folder, "copy_folder": "copy"});
     for input in [
         b"secret words".to_vec(),
         Vec::new(),
         b"{}".to_vec(),
         relative.into_bytes(),
+        trial.to_string().into_bytes(),
         padded(LIMIT + 1),
     ] {
         let out = run(&input);
@@ -439,7 +443,10 @@ fn a_folder_without_the_right_to_write_can_be_looked_at_and_stays_as_it_is() {
     let as_root = std::fs::metadata("/proc/self").unwrap().uid() == 0;
     let program = if as_root {
         let copy = root.join("vam-app");
-        std::fs::copy(PROGRAM, &copy).unwrap();
+        // Copied by another process: a child that another test starts takes along every file
+        // that this process has open for writing, and then the copy is "Text file busy".
+        let copied = Command::new("cp").arg(PROGRAM).arg(&copy).status();
+        assert!(copied.unwrap().success());
         allow(&copy, 0o755);
         copy
     } else {
@@ -479,4 +486,132 @@ fn a_large_value_that_the_message_uses_often_stays_within_the_memory() {
     let input = serde_json::to_vec(&request).unwrap();
     let got = answered(start(limited, &input));
     assert_eq!(got["result"]["message"], json!("é".repeat(200)), "{got}");
+}
+
+/// The to-do app with these change files, asked to prepare.
+fn change(folder: &Path, changes: &[&str]) -> Value {
+    let mut request = todo(json!({"kind": "prepare", "data_folder": folder}));
+    for (at, sql) in changes.iter().enumerate() {
+        request["files"][format!("changes/{:03}-c.sql", at + 1)] = json!(sql);
+    }
+    request
+}
+
+/// What the file holds: its number, its columns and how many rows have a value in the last one.
+fn held(folder: &Path) -> (i64, i64, i64) {
+    let conn = rusqlite::Connection::open(folder.join("app.db")).unwrap();
+    let number = |sql: &str| conn.query_row(sql, [], |row| row.get(0)).unwrap();
+    let columns = number("select count(*) from pragma_table_info('todo')");
+    let filled = if columns == 3 {
+        number("select count(due) from todo")
+    } else {
+        0
+    };
+    (number("pragma user_version"), columns, filled)
+}
+
+const ROWS: i64 = 20_000;
+/// A table of 20,000 rows.
+fn many() -> (TempDir, PathBuf) {
+    data(&format!(
+        "create table todo (id integer primary key, title text);
+         with recursive n(i) as (select 1 union all select i + 1 from n where i < {ROWS})
+         insert into todo (title) select printf('%0200d', i) from n;"
+    ))
+}
+
+const DUE: &str = "alter table todo add column due text;";
+
+/// The program is killed at moments all over its run and past it. What it leaves is the
+/// data before all changes or after all of them, and the next prepare gets to the end.
+#[test]
+fn a_prepare_that_is_killed_at_random_moments_runs_all_changes_or_none() {
+    const KILLS: u32 = 60;
+    let changes = [DUE, "update todo set due = title;"];
+    let (before, after) = ((0, 2, 0), (2, 3, ROWS));
+    let (_dir, whole) = many();
+    let started = Instant::now();
+    assert_eq!(answer(&change(&whole, &changes))["ok"], true);
+    let took = started.elapsed();
+    assert_eq!(held(&whole), after);
+
+    let (mut undone, mut done) = (0, 0);
+    for i in 0..KILLS {
+        let (_dir, folder) = many();
+        let request = change(&folder, &changes).to_string();
+        let mut child = start(Command::new(PROGRAM), request.as_bytes());
+        let jitter = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let part = f64::from(i) + f64::from(jitter.subsec_nanos() % 1000) / 1000.0;
+        // Most of them inside the run, and the last far past it, also on a busy machine.
+        std::thread::sleep(took.mul_f64(4.0 * (part / f64::from(KILLS)).powi(2)));
+        let _ = child.kill();
+        child.wait().unwrap();
+        // This connection may write, so it first undoes a write that was cut off.
+        match held(&folder) {
+            got if got == before => undone += 1,
+            got => {
+                assert_eq!(got, after, "{i}");
+                done += 1;
+            }
+        }
+        assert_eq!(answer(&change(&folder, &changes))["ok"], true);
+        assert_eq!(held(&folder), after);
+    }
+    // Without both the test would prove nothing.
+    assert!(
+        undone > 0 && done > 0,
+        "{undone} before and {done} after, {took:?}"
+    );
+}
+
+#[test]
+fn eight_prepares_at_once_run_the_changes_once() {
+    let (_dir, folder) = data("create table todo (id integer primary key, title text)");
+    let changes = [DUE, "insert into todo (title) values ('ran');"];
+    let request = change(&folder, &changes).to_string();
+    let all: Vec<Child> = (0..8)
+        .map(|_| start(Command::new(PROGRAM), request.as_bytes()))
+        .collect();
+    let mut ran = 0;
+    for child in all {
+        let got = answered(child);
+        // One that comes while another writes may have to give up.
+        assert!(got["ok"] == true || got["error"]["code"] == "busy", "{got}");
+        ran += usize::from(!got["core"]["changes"].is_null());
+    }
+    assert_eq!(ran, 1);
+    let conn = rusqlite::Connection::open(folder.join("app.db")).unwrap();
+    let count = "select count(*), (select * from pragma_user_version) from todo";
+    let got: (i64, i64) = conn
+        .query_row(count, [], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap();
+    assert_eq!(got, (1, 2));
+}
+
+/// 90 MB of data, which is more than SQLite may keep in memory, in a process of 256 MiB (RA-R10).
+/// A change to every row runs, and one that needs all of it in memory fails and changes nothing.
+#[test]
+fn changes_of_large_data_stay_within_the_memory() {
+    let (_dir, folder) = data(
+        "create table todo (id integer primary key, title text);
+         with recursive n(i) as (select 1 union all select i + 1 from n where i < 100)
+         insert into todo (title) select printf('%.*c', 900000, 'a') || i from n;",
+    );
+    let limited = |changes: &[&str]| {
+        let mut command = Command::new("sh");
+        command.args(["-c", "ulimit -v 262144 && exec \"$0\"", PROGRAM]);
+        let mut request = change(&folder, changes);
+        request["files"]["queries.sql"] =
+            json!("-- name: todos :one\nselect count(*) as n from todo");
+        request["limit_ms"] = json!(10_000);
+        answered(start(command, request.to_string().as_bytes()))
+    };
+    let all = "update todo set title = title || 'b';";
+    let got = limited(&[all]);
+    assert_eq!(got["state"]["todos"]["n"], 100, "{got}");
+    let got = limited(&[all, "create index by_title on todo (title);"]);
+    assert_eq!(got["error"]["code"], "change_failed", "{got}");
+    let message = got["error"]["message"].as_str().unwrap();
+    assert!(message.contains("out of memory"), "{message}");
+    assert_eq!(held(&folder), (1, 2, 0));
 }
