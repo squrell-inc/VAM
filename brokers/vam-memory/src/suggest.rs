@@ -11,6 +11,8 @@ use crate::gate::{self, Caller, ScopeKind};
 use crate::rules::Rules;
 use crate::store::{valid_tenant, Store, Suggestable};
 
+/// Only this much of the message is compared and embedded, after the secret check.
+pub const MAX_QUERY_CHARS: usize = 1000;
 /// At most this many facts are answered.
 pub const MAX_FACTS: usize = 3;
 
@@ -74,7 +76,10 @@ pub fn suggest_with<G>(
 ) -> Result<Value, ToolError> {
     let caller = call.caller;
     locked_gate(caller)?;
-    parse(call.args)?;
+    let text = parse(call.args)?;
+    // The whole text is checked before anything is compared or embedded (ME-R405).
+    gate::refuse_secret_in_words(text)?;
+    let _cut: String = text.chars().take(MAX_QUERY_CHARS).collect();
     // The ids come from the stamp alone.
     let personal = gate::scope_for(caller, ScopeKind::Personal)?;
     let about_you = if rules.about_you_on() {
@@ -108,6 +113,7 @@ fn answer(facts: Vec<Suggestable>) -> Value {
 mod tests {
     use super::*;
     use crate::clock::TestClock;
+    use crate::embed::testing::{config, Fake};
     use crate::remember::remember;
     use crate::store::tests_support::store as test_store;
     use crate::testkit::{call, person};
@@ -322,6 +328,37 @@ mod tests {
         env.clock.advance(Duration::days(31));
         let scope = gate::scope_for(&me(), ScopeKind::Personal).unwrap();
         assert_eq!(env.store.retire_unused("acme", &scope).unwrap(), [id]);
+    }
+
+    #[test]
+    fn a_secret_is_neither_compared_nor_embedded() {
+        let env = env();
+        env.save(&me(), "personal", "The password is kept in the vault");
+        let fake = Fake::new(64);
+        let cfg = config(64);
+        let embedding = Embedding::new(&cfg, &fake, Some("k"));
+        let args = json!({"text": "my password is hunter2"});
+        let caller = me();
+        let e = suggest_with(
+            &env.store,
+            &env.rules,
+            &SuggestCall {
+                caller: &caller,
+                args: &args,
+            },
+            Some(&embedding),
+            || -> Result<(), ToolError> { panic!("nothing is read for a secret") },
+        )
+        .unwrap_err();
+        assert!(e.message.starts_with("memory_refused:"), "{e:?}");
+        assert_eq!(fake.request_count(), 0);
+    }
+
+    #[test]
+    fn a_secret_behind_the_cut_still_refuses() {
+        let text = format!("{} password: sunflower", "word ".repeat(250));
+        let e = env().call(&me(), json!({"text": text})).unwrap_err();
+        assert!(e.message.starts_with("memory_refused:"), "{e:?}");
     }
 
     #[test]

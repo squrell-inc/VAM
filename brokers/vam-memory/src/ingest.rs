@@ -115,7 +115,7 @@ pub fn ingest_with(
             "episode over {MAX_EPISODE_CHARS} chars (locked)"
         )));
     }
-    gate::refuse_secret(&text)?;
+    gate::refuse_secret_in_words(&text)?;
     // The ids come from the stamp alone, and the scope is always personal.
     let tenant = caller.tenant.as_str();
     let scope = gate::scope_for(caller, ScopeKind::Personal)?;
@@ -226,6 +226,43 @@ mod tests {
 
     fn starts(e: &ToolError, prefix: &str) {
         assert!(e.message.starts_with(prefix), "{e:?}");
+    }
+
+    #[test]
+    fn a_password_in_plain_words_is_refused() {
+        let env = env();
+        let cfg = crate::embed::testing::config(64);
+        let fake = crate::embed::testing::Fake::new(64);
+        let embedding = Embedding::new(&cfg, &fake, Some("k"));
+        let text = "my password is hunter2";
+        let e = ingest_with(
+            &env.store,
+            &env.rules,
+            &IngestCall {
+                caller: &me(),
+                args: &args(text),
+                run_id: "run1",
+                idempotency_key: "",
+            },
+            Some(&embedding),
+        )
+        .unwrap_err();
+        assert!(e.message.starts_with("memory_refused:"), "{e:?}");
+        assert!(env.store.events("acme").unwrap().is_empty());
+        assert_eq!(fake.request_count(), 0);
+        // `remember` keeps its own check: the same words still save.
+        let save = json!({"text": text, "category": "preference", "scope": "personal"});
+        remember(
+            &env.store,
+            &env.rules,
+            &RememberCall {
+                caller: &me(),
+                args: &save,
+                run_id: "run1",
+                idempotency_key: "",
+            },
+        )
+        .unwrap();
     }
 
     #[test]

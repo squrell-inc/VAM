@@ -163,6 +163,91 @@ pub fn refuse_secret(text: &str) -> Result<(), ToolError> {
     }
 }
 
+/// [`refuse_secret`], plus a password written in plain words (ME-R405), for what a person typed.
+pub fn refuse_secret_in_words(text: &str) -> Result<(), ToolError> {
+    refuse_secret(text)?;
+    if password_in_words(text) {
+        Err(ToolError::refused("no secrets (locked rule)"))
+    } else {
+        Ok(())
+    }
+}
+
+/// The words for a password; `api` also needs `key` behind it.
+const PASSWORD_WORDS: &[&str] = &[
+    "password",
+    "passcode",
+    "passphrase",
+    "passwort",
+    "pwd",
+    "api",
+];
+/// The shortest value after `:` or `=`, and after `is` or `ist`.
+const MIN_AFTER_COLON: usize = 4;
+const MIN_AFTER_IS: usize = 6;
+
+/// A word for a password with a value behind it: `password: x`, or `password is x` where the value
+/// holds a digit or a symbol.
+fn password_in_words(text: &str) -> bool {
+    let text = text.to_lowercase();
+    PASSWORD_WORDS.iter().any(|word| {
+        text.match_indices(word).any(|(at, _)| {
+            if text[..at].ends_with(char::is_alphanumeric) {
+                return false;
+            }
+            let mut rest = &text[at + word.len()..];
+            if *word == "api" {
+                let key = rest.trim_start();
+                match key.strip_prefix("key") {
+                    Some(after) if key.len() < rest.len() => rest = after,
+                    _ => return false,
+                }
+            }
+            !rest.starts_with(char::is_alphanumeric) && value_follows(rest)
+        })
+    })
+}
+
+/// Whether `rest`, the text behind the word, gives a value.
+fn value_follows(rest: &str) -> bool {
+    let marks = [':', '='];
+    let mut rest = rest.trim_start();
+    let mut colon = rest.starts_with(marks);
+    if !colon {
+        let Some(after) = rest.strip_prefix("ist").or_else(|| rest.strip_prefix("is")) else {
+            return false;
+        };
+        if after.starts_with(char::is_alphanumeric) {
+            return false;
+        }
+        rest = after.trim_start();
+        colon = rest.starts_with(marks);
+    }
+    if colon {
+        rest = rest.trim_start_matches(marks);
+    }
+    let value = rest
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches([
+            '"', '\'', '\u{201c}', '\u{201e}', '\u{2018}', '(', '[', '{', '<', '`',
+        ])
+        .trim_end_matches([
+            '.', '!', '?', '\u{2026}', ',', ';', ':', '"', '\'', '\u{201d}', '\u{201c}',
+            '\u{2019}', ')', ']', '}', '>', '`',
+        ]);
+    let length = value.chars().count();
+    if colon {
+        length >= MIN_AFTER_COLON
+    } else {
+        length >= MIN_AFTER_IS
+            && value
+                .chars()
+                .any(|c| c.is_numeric() || !c.is_alphanumeric())
+    }
+}
+
 fn secret_shaped(text: &str) -> bool {
     use vam_spec::vamfile_lite::looks_like_secret;
     let trimmed = text.trim();
@@ -198,6 +283,53 @@ mod tests {
 
     fn pref(scope: &str) -> serde_json::Value {
         json!({"text": "Reply in German", "category": "preference", "scope": scope})
+    }
+
+    #[test]
+    fn a_password_in_plain_words_is_a_secret() {
+        for text in [
+            "password: sunflower",
+            "my password is hunter2",
+            "Mein Passwort ist geheim1!",
+            "WLAN-Passwort: Sonne",
+            "Passwort ist Sonne1",
+            "api key = abcd",
+            "API Key is x9-42-ab",
+            "pwd=1234",
+            "DB_PASSWORD=sunflower",
+            "My password is hunter2.",
+            "password:\"qwer\"",
+            "password:\nsunflower",
+            "passcode is: abcd",
+            "my passphrase ist = abcd",
+            "a password policy, and then password: sunflower",
+        ] {
+            let e = refuse_secret_in_words(text).unwrap_err();
+            assert_eq!(
+                e.message, "memory_refused: no secrets (locked rule)",
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn talk_about_passwords_is_not() {
+        for text in [
+            "my password is wrong",
+            "where is the password policy",
+            "Mein Passwort ist abgelaufen",
+            "Passwort ist Sonn1",
+            "api key: abc",
+            "password is wrong!",
+            "password is sunflower.",
+            "password is isn't",
+            "passwords: abcdef",
+            "mypassword: abcdef",
+            "password isabella123",
+            "apikey is missing",
+        ] {
+            assert!(refuse_secret_in_words(text).is_ok(), "{text}");
+        }
     }
 
     #[test]
