@@ -78,9 +78,9 @@ struct State {
     /// vamd gave up and reads before the service is done. Kept for the life of the process; a
     /// text goes when a share of it is answered and the person's rows could be rewritten.
     lost_texts: HashMap<String, HashSet<String>>,
-    /// People whose list was deleted while their rows could not be emptied: none of their lines
-    /// is served or written until a rewrite works.
-    unwritten: HashSet<String>,
+    /// People whose rows could not be rewritten yet. Tried again when their notes are next
+    /// touched or searched.
+    owed: HashMap<String, Owed>,
     /// People whose list delete was lost, and until when no search of theirs shows a fact.
     quiet: HashMap<String, Instant>,
     /// How far a test has moved the clock of `quiet`.
@@ -89,6 +89,15 @@ struct State {
     /// The searches under way.
     searches: HashMap<u64, Search>,
     next: u64,
+}
+
+/// A rewrite of a person's rows that has not worked yet.
+#[derive(Default)]
+struct Owed {
+    /// A list was deleted: until the rewrite works, none of their lines is served or written.
+    list: bool,
+    /// The records that wait for it.
+    records: Vec<i64>,
 }
 
 /// A search whose facts are not written yet.
@@ -115,10 +124,45 @@ impl State {
         now
     }
 
+    /// Whether a list of `person` was deleted and their rows still hold its lines.
+    fn emptying(&self, person: &str) -> bool {
+        self.owed.get(person).is_some_and(|owed| owed.list)
+    }
+
+    /// Notes that the rows of `person` are to be rewritten, and `record` with them.
+    fn owe(&mut self, person: &str, record: Option<i64>) -> &mut Owed {
+        let owed = self.owed.entry(person.to_string()).or_default();
+        owed.records.extend(record);
+        owed
+    }
+
+    /// Rewrites the rows of `person`, and takes away the records that waited for it. Returns how
+    /// many rows changed.
+    fn rewrite(
+        &mut self,
+        store: &SqliteWorkflowStore,
+        person: &str,
+    ) -> Result<usize, OrchestratorError> {
+        let records = self.owed.get(person).map(|owed| owed.records.as_slice());
+        let changed = rewrite_rows(store, self, person, records.unwrap_or_default())?;
+        self.owed.remove(person);
+        Ok(changed)
+    }
+
+    /// The notes of `person` are touched or searched: a rewrite that is owed is tried again.
+    fn catch_up(&mut self, store: &SqliteWorkflowStore, person: &str) {
+        if self.owed.contains_key(person) {
+            match self.rewrite(store, person) {
+                Ok(runs) => tracing::info!(runs, "memory notes rewritten after an earlier failure"),
+                Err(_) => tracing::warn!("memory notes not rewritten: the database failed"),
+            }
+        }
+    }
+
     /// Whether the search `key` of `person` may show no fact at all (ME-R520).
     fn shows_nothing(&self, person: &str, key: u64) -> bool {
         self.searches.get(&key).is_some_and(|s| s.dropped)
-            || self.unwritten.contains(person)
+            || self.emptying(person)
             || self.quiet.get(person).is_some_and(|end| self.now() < *end)
     }
 
@@ -158,7 +202,7 @@ impl State {
     /// The stored `lines` without the facts of `person` that are out. A line that is not of the
     /// shape `lines` writes is left out too.
     fn kept(&self, person: &str, lines: &str, texts: Option<&HashSet<String>>) -> String {
-        if self.unwritten.contains(person) {
+        if self.emptying(person) {
             return String::new();
         }
         lines
@@ -382,6 +426,7 @@ fn start_within(
 ) -> Option<Pending> {
     let question = question(store, run_id, session_id, may_use_memory)?;
     let person = question.caller.user_id.clone();
+    store.memory_notes.lock().catch_up(store, &person);
     // Registered before the request leaves, so no removal can fall between.
     let search = Registered::new(store, &person);
     let started = tokio::time::Instant::now();
@@ -644,7 +689,7 @@ pub fn note_for_session(
         return Ok(None);
     };
     // Held over the read: a note is never read half way through a removal.
-    let notes = store.memory_notes.lock();
+    let mut notes = store.memory_notes.lock();
     let row: Option<(String, Option<String>)> = {
         let connection = store
             .connection
@@ -663,7 +708,9 @@ pub fn note_for_session(
     let Some((lines, Some(person))) = row else {
         return Ok(None);
     };
+    // Filtered first: a rewrite that works now changes the row, not what was read from it.
     let lines = notes.kept(&person, &lines, None);
+    notes.catch_up(store, &person);
     Ok((!lines.is_empty()).then(|| note(&lines)))
 }
 
@@ -814,7 +861,7 @@ impl Removal<'_> {
 fn release(store: &SqliteWorkflowStore, person: &str, texts: &[String]) {
     let mut notes = store.memory_notes.lock();
     // A failed rewrite can have left a line of a text in a row. Rows first.
-    if rewrite_rows(store, &notes, person, None).is_ok() {
+    if notes.rewrite(store, person).is_ok() {
         notes.shared(person, texts);
     } else {
         tracing::warn!("a shared text stays out of notes: the database failed");
@@ -1058,10 +1105,9 @@ fn empty(store: &SqliteWorkflowStore, person: &str, lost: bool, record: Option<i
         let end = notes.now() + QUIET;
         notes.quiet.insert(person.to_string(), end);
     }
-    notes.unwritten.insert(person.to_string());
-    match rewrite_rows(store, &notes, person, record) {
+    notes.owe(person, record).list = true;
+    match notes.rewrite(store, person) {
         Ok(runs) => {
-            notes.unwritten.remove(person);
             tracing::info!(runs, "memory notes emptied after a list was deleted");
             true
         }
@@ -1090,10 +1136,9 @@ fn apply(
         let lost = notes.lost_texts.entry(person.to_string()).or_default();
         lost.extend(texts.iter().cloned());
     }
-    match rewrite_rows(store, &notes, person, record) {
+    notes.owe(person, record);
+    match notes.rewrite(store, person) {
         Ok(runs) => {
-            // Those rows were emptied by the rewrite.
-            notes.unwritten.remove(person);
             tracing::info!(runs, ?ids, "memory removed from notes");
             true
         }
@@ -1107,13 +1152,13 @@ fn apply(
     }
 }
 
-/// One transaction: the rows of the person's runs without the lines that are out, and the record
-/// of the removal gone. Returns how many rows changed.
+/// One transaction: the rows of the person's runs without the lines that are out, and the
+/// `records` of their removals gone. Returns how many rows changed.
 fn rewrite_rows(
     store: &SqliteWorkflowStore,
     notes: &State,
     person: &str,
-    record: Option<i64>,
+    records: &[i64],
 ) -> Result<usize, OrchestratorError> {
     let connection = store
         .connection
@@ -1140,7 +1185,7 @@ fn rewrite_rows(
             changed += 1;
         }
     }
-    if let Some(record) = record {
+    for record in records {
         transaction.execute("DELETE FROM memory_note_removals WHERE seq = ?1", [record])?;
     }
     transaction.commit()?;
@@ -3281,12 +3326,32 @@ mod tests {
         let pending = start_within(&node.store, "run-blocked", "sess-blocked", true, limit);
         assert_eq!(pending.unwrap().take().await, Outcome::None);
         assert_eq!(stored(&node.store, "run-blocked"), None);
-        // A later rewrite that works empties them.
+        // The next time a note is served the rows are emptied, and the record goes.
         sql(&node.store, "DROP TRIGGER stuck");
-        route(&node.store, RouteCall::Delete { id: ID_C }).answered(None);
+        assert_eq!(served(&node.store, "sess-later"), None);
         assert_eq!(stored(&node.store, "run-later"), None);
+        assert_eq!(node.records(), 0);
         node.noted("run-again", "sess-again", "u1").await;
         assert_eq!(node.holds("run-again", "sess-again"), BOTH);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_unwritten_rewrite_is_tried_again_by_a_search() {
+        let node = Node::new();
+        node.noted("run-a", "sess-a", "u1").await;
+        sql(
+            &node.store,
+            "CREATE TRIGGER stuck BEFORE UPDATE ON run_hook_context \
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        );
+        route(&node.store, RouteCall::DeleteList).answered(None);
+        assert!(stored(&node.store, "run-a").is_some());
+        sql(&node.store, "DROP TRIGGER stuck");
+        // The search of another run, not a note of the run that has the lines.
+        node.noted("run-b", "sess-b", "u1").await;
+        assert_eq!(stored(&node.store, "run-a"), None);
+        assert_eq!(node.holds("run-b", "sess-b"), BOTH);
+        assert_eq!(node.records(), 0);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3366,7 +3431,7 @@ mod tests {
         assert_eq!(node.holds("run-u", "sess-u"), BOTH);
         assert_eq!(node.records(), 0);
         let notes = node.store.memory_notes.lock();
-        assert!(notes.gone.is_empty() && notes.quiet.is_empty() && notes.unwritten.is_empty());
+        assert!(notes.gone.is_empty() && notes.quiet.is_empty() && notes.owed.is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
