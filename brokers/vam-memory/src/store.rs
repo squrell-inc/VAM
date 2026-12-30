@@ -23,9 +23,9 @@ mod episode;
 pub use episode::{EPISODE_CAP, SNIPPET_CHARS};
 mod removal;
 pub(crate) use removal::{finish, owes_work, rewrite_all};
-pub use removal::{Asker, Correction, Named};
+pub use removal::{Asker, ByPerson, Correction, Delete, Named};
 mod vectors;
-pub use vectors::{PendingText, VectorIndex, VectorRow};
+pub use vectors::{PendingText, Suggestable, VectorIndex, VectorRow};
 
 /// Schema versions, applied in order and tracked by `PRAGMA user_version`. Add, never edit.
 pub const MIGRATIONS: &[&str] = &[
@@ -146,6 +146,21 @@ ALTER TABLE facts_new RENAME TO facts;
 CREATE INDEX facts_scope ON facts (scope_key, retired_at);
 CREATE INDEX facts_lobe ON facts (scope_key, lobe, retired_at);
 CREATE INDEX facts_run ON facts (run_id);
+"#,
+    // 7 (ME5): what a person's own changes and deletes need. Not derived: a rebuild leaves it alone.
+    // `batch` is one value for the ids that went in one transaction (ME-R518). `gone` stands beside
+    // the key of such a call: the ids of the facts a `change` made gone, or the ids a delete
+    // counted (ME-R517). `deleted_lists` holds when each agent's list was last deleted (ME-R516).
+    // A message row of `unconfirmed` from before has no batch and is owed to nobody: it goes, so
+    // that no delete counts it. Ids and times only, no words.
+    r#"
+ALTER TABLE idempotency ADD COLUMN gone TEXT;
+ALTER TABLE unconfirmed ADD COLUMN batch TEXT;
+DELETE FROM unconfirmed WHERE message = 1;
+CREATE TABLE deleted_lists (
+    scope_key TEXT PRIMARY KEY,
+    at        TEXT NOT NULL
+);
 "#,
 ];
 
@@ -358,6 +373,12 @@ impl Store {
 
     pub fn state_dir(&self) -> &Path {
         &self.state_dir
+    }
+
+    /// A fact whose last use, or recorded time when never used, is before this has expired. The
+    /// mirror of `<` in `remove_unused`.
+    pub(crate) fn expiry_cutoff(&self) -> String {
+        fmt_ts(self.clock.now() - Duration::days(self.retention_days))
     }
 
     fn next_ulid(&self, now: DateTime<Utc>) -> Result<String, MemoryError> {
@@ -592,6 +613,42 @@ impl Store {
         Ok(outcome)
     }
 
+    /// A person's change of the pin alone (ME-R510): the event, `last_used` and the call's key in
+    /// one transaction. A value that is the same writes the key only, with no event (ME-R517).
+    /// `key` is the scope key it is kept under and the key itself.
+    pub fn change_pin(
+        &self,
+        tenant: &str,
+        fact_id: &str,
+        pinned: bool,
+        key: Option<(&str, &str)>,
+    ) -> Result<PinOutcome, MemoryError> {
+        let now = self.clock.now();
+        let ts = fmt_ts(now);
+        let event_id = self.next_ulid(now)?;
+        let outcome = self.with_conn(tenant, |conn| {
+            let tx = conn.transaction()?;
+            let (outcome, _) = pin_in_tx(&tx, tenant, fact_id, pinned, &event_id, &ts)?;
+            let event = match outcome {
+                PinOutcome::NotFound => return Ok(outcome),
+                PinOutcome::Unchanged => "",
+                PinOutcome::Changed => {
+                    use_in_tx(&tx, fact_id, &ts)?;
+                    event_id.as_str()
+                }
+            };
+            if let Some((under, key)) = key {
+                record_idem(&tx, under, key, fact_id, event, &ts)?;
+            }
+            tx.commit()?;
+            Ok(outcome)
+        })?;
+        if outcome == PinOutcome::Changed {
+            tracing::info!(tenant, fact_id, pinned, "memory event appended: pin change");
+        }
+        Ok(outcome)
+    }
+
     /// MB-R16: remove (why `unused`) the scope's unpinned live facts whose `last_used`, or recorded
     /// time when never used, is older than the retention days. Pinned facts never go this way, nor
     /// do messages. MB-4.3 calls this first on every remember and recall. Returns the ids.
@@ -659,6 +716,66 @@ impl Store {
                     |r| r.get(0),
                 )
                 .optional()?)
+        })
+    }
+
+    /// What a person's `change` or delete kept under its key (ME-R517): its result, the id of
+    /// the fact that stood then or the count, and the ids kept beside it.
+    pub(crate) fn kept_result(
+        &self,
+        tenant: &str,
+        scope_key: &str,
+        key: &str,
+    ) -> Result<Option<(String, Vec<String>)>, MemoryError> {
+        self.with_conn(tenant, |conn| {
+            let sql = "SELECT result, COALESCE(gone, '') FROM idempotency \
+                       WHERE scope_key = ?1 AND key = ?2";
+            Ok(conn
+                .query_row(sql, params![scope_key, key], |r| {
+                    let gone: String = r.get(1)?;
+                    let gone = gone.split_whitespace().map(str::to_string).collect();
+                    Ok((r.get(0)?, gone))
+                })
+                .optional()?)
+        })
+    }
+
+    /// ME-R516: whether the list was deleted at `sent` or later, to the second.
+    pub(crate) fn deleted_since(
+        &self,
+        tenant: &str,
+        scope: &Scope,
+        sent: DateTime<Utc>,
+    ) -> Result<bool, MemoryError> {
+        let at: Option<String> = self.with_conn(tenant, |conn| {
+            let sql = "SELECT at FROM deleted_lists WHERE scope_key = ?1";
+            Ok(conn
+                .query_row(sql, [scope.key()], |r| r.get(0))
+                .optional()?)
+        })?;
+        let Some(at) = at else {
+            return Ok(false);
+        };
+        let at = DateTime::parse_from_rfc3339(&at)
+            .map_err(|_| MemoryError::Internal("a deleted list's time cannot be read".into()))?;
+        Ok(sent.timestamp() <= at.timestamp())
+    }
+
+    /// Whether a fact is past its unused days: what [`Store::retire_unused`] removes.
+    pub(crate) fn is_expired(&self, fact: &Fact) -> bool {
+        let used = fact.last_used.as_ref().unwrap_or(&fact.recorded);
+        !fact.pinned && fact.lobe != EPISODE && *used < self.expiry_cutoff()
+    }
+
+    /// The scope key of a fact that is gone; `None` when it is not.
+    pub(crate) fn removed_from(
+        &self,
+        tenant: &str,
+        fact_id: &str,
+    ) -> Result<Option<String>, MemoryError> {
+        self.with_conn(tenant, |conn| {
+            let sql = "SELECT scope_key FROM events WHERE fact_id = ?1 AND kind = 'retired'";
+            Ok(conn.query_row(sql, [fact_id], |r| r.get(0)).optional()?)
         })
     }
 
@@ -1184,6 +1301,15 @@ fn set_mode(_path: &Path, _mode: u32) -> Result<(), MemoryError> {
 
 #[cfg(test)]
 pub(crate) mod removal_tests;
+
+/// Set `last_used` of a live fact: a person who changes it uses it.
+fn use_in_tx(tx: &rusqlite::Transaction<'_>, fact_id: &str, ts: &str) -> Result<(), MemoryError> {
+    tx.execute(
+        "UPDATE facts SET last_used = ?1 WHERE id = ?2 AND retired_at IS NULL",
+        params![ts, fact_id],
+    )?;
+    Ok(())
+}
 
 /// Pin or unpin a live fact, with its event. Returns what happened and the fact's scope key.
 fn pin_in_tx(
@@ -1725,7 +1851,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(v as usize, MIGRATIONS.len());
-        assert_eq!(MIGRATIONS.len(), 6);
+        assert_eq!(MIGRATIONS.len(), 7);
         let n: i64 = s
             .with_conn("acme", |c| {
                 Ok(c.query_row(

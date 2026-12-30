@@ -188,6 +188,7 @@ pub mod spaces;
 pub mod spend_limit;
 pub mod stored_refresh;
 pub mod stream;
+pub mod suggested_memories;
 pub mod suspend;
 mod suspend_end;
 pub mod ttl;

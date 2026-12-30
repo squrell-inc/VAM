@@ -3336,6 +3336,20 @@ pub(crate) mod tests {
         assert!(precious.exists());
     }
 
+    /// A `remember` call of `person` is answered with `answer`: how many snapshots went.
+    fn forget_answered(store: &SqliteWorkflowStore, person: &str, answer: &str) -> i64 {
+        let kept = || -> i64 {
+            let connection = lock(store).unwrap();
+            connection
+                .query_row("SELECT COUNT(*) FROM run_suspend", [], |row| row.get(0))
+                .unwrap()
+        };
+        let before = kept();
+        let args = prost_types::Struct::default();
+        crate::suggested_memories::removal_starts(store, person, &args).answered(answer);
+        before - kept()
+    }
+
     #[test]
     fn forget_drops_the_persons_snapshots() {
         let root = tempfile::tempdir().unwrap();
@@ -3358,23 +3372,17 @@ pub(crate) mod tests {
 
         // A save is not a forget: nothing goes.
         let saved = "Remembered f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)";
-        assert_eq!(
-            crate::memory_tool::forget_answered(&store, "alice", saved),
-            0
-        );
+        assert_eq!(forget_answered(&store, "alice", saved), 0);
         // A refused forget is not an answered one.
         assert_eq!(
-            crate::memory_tool::forget_answered(&store, "alice", "memory_not_found: no such fact"),
+            forget_answered(&store, "alice", "memory_not_found: no such fact"),
             0
         );
         assert!(dirs.iter().all(|d| d.exists()));
 
         // The broker answers a forget for alice: every snapshot of her runs goes, bob's stays.
         let forgot = "{\"text\":\"Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)\"}";
-        assert_eq!(
-            crate::memory_tool::forget_answered(&store, "alice", forgot),
-            2
-        );
+        assert_eq!(forget_answered(&store, "alice", forgot), 2);
         assert!(get(&store, "run-a1").unwrap().is_none() && !dirs[0].exists());
         assert!(get(&store, "run-a2").unwrap().is_none() && !dirs[1].exists());
         assert!(get(&store, "run-b1").unwrap().is_some() && dirs[2].exists());
@@ -3398,20 +3406,193 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_route_that_removes_drops_the_persons_snapshots() {
+        use crate::suggested_memories::{
+            finish_removals, minute_ends, route_removal_starts, RouteCall, RouteRemoval, Unfinished,
+        };
+        const ID: &str = "f_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        const NEW: &str = "f_01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        fn change(new_text: bool, new_scope: bool) -> RouteCall<'static> {
+            RouteCall::Change {
+                id: ID,
+                new_text: new_text.then_some("Something new"),
+                new_scope,
+            }
+        }
+        type End = fn(RouteRemoval<'_>);
+        fn answered(removal: RouteRemoval<'_>, words: Option<&str>) {
+            assert_eq!(removal.answered(words), Ok(()));
+        }
+        let lost: End = |r| drop(r);
+        let unfinished: End = |r| r.failed("memory_unavailable: the memory store failed");
+        let not_found: End = |r| r.failed("memory_not_found: no such fact");
+        let not_sent: End = |r| r.nothing_went();
+        let cases: [(RouteCall<'static>, End, bool); 13] = [
+            (
+                RouteCall::Delete { id: ID },
+                |r| answered(r, Some("Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)")),
+                true,
+            ),
+            (RouteCall::Delete { id: ID }, lost, true),
+            (RouteCall::Delete { id: ID }, unfinished, true),
+            (RouteCall::Delete { id: ID }, not_found, false),
+            (RouteCall::Delete { id: ID }, not_sent, false),
+            (RouteCall::DeleteList, |r| answered(r, None), true),
+            (RouteCall::DeleteList, lost, true),
+            (RouteCall::DeleteList, not_sent, false),
+            (change(true, false), lost, true),
+            (
+                change(false, true),
+                |r| {
+                    let words = format!("Remembered {NEW} (about_you), replaced {ID} (personal)");
+                    answered(r, Some(&words));
+                },
+                true,
+            ),
+            // The words were saved already and nothing went.
+            (
+                change(true, false),
+                |r| {
+                    answered(
+                        r,
+                        Some(&format!("Remembered {ID} (personal, already saved)")),
+                    )
+                },
+                false,
+            ),
+            // A change of the pin alone, answered or lost.
+            (
+                change(false, false),
+                |r| answered(r, Some(&format!("Pinned {ID} (personal)"))),
+                false,
+            ),
+            (change(false, false), lost, false),
+        ];
+        for (at, (call, end, dropped)) in cases.into_iter().enumerate() {
+            let root = tempfile::tempdir().unwrap();
+            let (store, dirs) = waiting_runs(root.path());
+            let removal = route_removal_starts(&store, "alice", call).unwrap();
+            assert!(dirs.iter().all(|d| d.exists()), "{at}: not at the start");
+            end(removal);
+            assert_eq!(dirs[0].exists(), !dropped, "{at}");
+            assert_eq!(get(&store, "run-a").unwrap().is_none(), dropped, "{at}");
+            assert!(
+                dirs[1].exists() && get(&store, "run-b").unwrap().is_some(),
+                "{at}"
+            );
+        }
+
+        // vamd dies between the send and the answer, of a route or of a run: the start drops them.
+        type Cut = fn(&SqliteWorkflowStore);
+        let cuts: [Cut; 3] = [
+            |s| {
+                let call = RouteCall::Delete { id: ID };
+                std::mem::forget(route_removal_starts(s, "alice", call).unwrap())
+            },
+            |s| std::mem::forget(route_removal_starts(s, "alice", RouteCall::DeleteList).unwrap()),
+            |s| {
+                let kind = Some(prost_types::value::Kind::StringValue(ID.into()));
+                let args = prost_types::Struct {
+                    fields: [("forget".to_string(), prost_types::Value { kind })].into(),
+                };
+                std::mem::forget(crate::suggested_memories::removal_starts(s, "alice", &args));
+            },
+        ];
+        for cut in cuts {
+            let root = tempfile::tempdir().unwrap();
+            let (store, dirs) = waiting_runs(root.path());
+            cut(&store);
+            assert!(dirs.iter().all(|d| d.exists()));
+            assert_eq!(finish_removals(&store).unwrap(), 1);
+            assert!(!dirs[0].exists() && dirs[1].exists());
+            minute_ends(&store);
+            assert_eq!(finish_removals(&store).unwrap(), 0);
+        }
+
+        // A machine that could not be dropped keeps the record, for the next start.
+        let root = tempfile::tempdir().unwrap();
+        let (store, _dirs) = waiting_runs(root.path());
+        sql(
+            &store,
+            "CREATE TRIGGER stuck BEFORE DELETE ON run_suspend \
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        );
+        // The route is told, and the record stays for the next start.
+        let again = || {
+            let call = RouteCall::DeleteList;
+            let removal = route_removal_starts(&store, "alice", call).unwrap();
+            removal.answered(None)
+        };
+        assert_eq!(again(), Err(Unfinished::Machines));
+        assert_eq!(finish_removals(&store).unwrap(), 0);
+        assert!(get(&store, "run-a").unwrap().is_some());
+        sql(&store, "DROP TRIGGER stuck");
+        assert_eq!(finish_removals(&store).unwrap(), 1);
+        assert!(get(&store, "run-a").unwrap().is_none());
+
+        // Or the same request again finishes it.
+        let root = tempfile::tempdir().unwrap();
+        let (store, dirs) = waiting_runs(root.path());
+        let words = "Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)";
+        let delete = || {
+            let call = RouteCall::Delete { id: ID };
+            let removal = route_removal_starts(&store, "alice", call).unwrap();
+            removal.answered(Some(words))
+        };
+        sql(
+            &store,
+            "CREATE TRIGGER stuck BEFORE DELETE ON run_suspend \
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        );
+        assert_eq!(delete(), Err(Unfinished::Machines));
+        sql(&store, "DROP TRIGGER stuck");
+        assert_eq!(delete(), Ok(()));
+        assert!(!dirs[0].exists() && dirs[1].exists());
+    }
+
+    /// A chat's forget: a cancelled call drops the machines too, and while they can't be dropped
+    /// the record stays for the next start.
+    #[test]
+    fn a_forget_keeps_its_record_until_the_snapshots_went() {
+        use crate::suggested_memories::{finish_removals, removal_starts, Removal};
+        const ID: &str = "f_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let kind = Some(prost_types::value::Kind::StringValue(ID.into()));
+        let args = prost_types::Struct {
+            fields: [("forget".to_string(), prost_types::Value { kind })].into(),
+        };
+        type End = fn(Removal<'_>);
+        let cancelled: End = |r| drop(r);
+        let answered: End = |r| r.answered("Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)");
+        for end in [cancelled, answered] {
+            let root = tempfile::tempdir().unwrap();
+            let (store, dirs) = waiting_runs(root.path());
+            end(removal_starts(&store, "alice", &args));
+            assert!(!dirs[0].exists() && dirs[1].exists());
+
+            let root = tempfile::tempdir().unwrap();
+            let (store, _dirs) = waiting_runs(root.path());
+            sql(
+                &store,
+                "CREATE TRIGGER stuck BEFORE DELETE ON run_suspend \
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            );
+            end(removal_starts(&store, "alice", &args));
+            assert!(get(&store, "run-a").unwrap().is_some());
+            sql(&store, "DROP TRIGGER stuck");
+            assert_eq!(finish_removals(&store).unwrap(), 1);
+            assert!(get(&store, "run-a").unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn a_replace_drops_the_persons_snapshots() {
         let root = tempfile::tempdir().unwrap();
         let (store, dirs) = waiting_runs(root.path());
         let similar = "memory_similar: not saved yet\n- f_01ARZ3NDEKTSV4RRFFQ69G5FAV \"x\"";
-        assert_eq!(
-            crate::memory_tool::forget_answered(&store, "alice", similar),
-            0
-        );
+        assert_eq!(forget_answered(&store, "alice", similar), 0);
         let replaced = "{\"result\":\"Remembered f_01ARZ3NDEKTSV4RRFFQ69G5FAW (space), \
              replaced f_01ARZ3NDEKTSV4RRFFQ69G5FAV (space)\"}";
-        assert_eq!(
-            crate::memory_tool::forget_answered(&store, "alice", replaced),
-            1
-        );
+        assert_eq!(forget_answered(&store, "alice", replaced), 1);
         assert!(!dirs[0].exists() && dirs[1].exists());
     }
 
@@ -3434,9 +3615,13 @@ pub(crate) mod tests {
         ] {
             let root = tempfile::tempdir().unwrap();
             let (store, dirs) = waiting_runs(root.path());
-            let went = crate::memory_tool::forget_unfinished(&store, "alice", &text(name), error);
-            assert_eq!(went, usize::from(gone), "{name} {error:?}");
-            assert_eq!(dirs[0].exists(), !gone);
+            let args = text(name);
+            let removal = crate::suggested_memories::removal_starts(&store, "alice", &args);
+            match error {
+                Some(error) => removal.failed(error),
+                None => removal.lost(),
+            }
+            assert_eq!(dirs[0].exists(), !gone, "{name} {error:?}");
             assert!(dirs[1].exists());
         }
     }
@@ -3528,10 +3713,7 @@ pub(crate) mod tests {
         // A memory forget is answered for erin: every between-runs snapshot of hers goes.
         sql(&store, "PRAGMA foreign_keys = OFF");
         let forgot = "{\"text\":\"Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)\"}";
-        assert_eq!(
-            crate::memory_tool::forget_answered(&store, "erin", forgot),
-            1
-        );
+        assert_eq!(forget_answered(&store, "erin", forgot), 1);
         assert!(gone("run-forget") && !dirs[at("run-forget")].exists());
         assert!(!gone("run-forget-other") && dirs[at("run-forget-other")].exists());
 

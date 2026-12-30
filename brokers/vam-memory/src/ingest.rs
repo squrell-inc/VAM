@@ -3,8 +3,9 @@
 //!
 //! Order of every call, each refusal before any write and no idempotency key recorded on one: the
 //! locked gate (here, not in `gate.rs`: no rules file loosens it), the `episode_memory` switch,
-//! the mark of a run in which the person had something forgotten (ME-R110), the arguments, the length, the secret check, the idempotency replay, the episode cap, then the
-//! write. The scope is always the caller's personal one; there is no scope argument. The text and
+//! the mark of a run in which the person had something forgotten (ME-R110), the arguments, the
+//! mark of a deleted list (ME-R516: a message sent up to that time, by `said_at` to the second),
+//! the length, the secret check, the idempotency replay, the episode cap, then the write. The scope is always the caller's personal one; there is no scope argument. The text and
 //! `said_at` are never logged. The caller serialises calls, so the cap check and the write after
 //! it cannot interleave with another call.
 
@@ -110,15 +111,20 @@ pub fn ingest_with(
         ));
     }
     let (text, said_at) = parse(call.args, store.clock().now())?;
+    // The ids come from the stamp alone, and the scope is always personal.
+    let tenant = caller.tenant.as_str();
+    let scope = gate::scope_for(caller, ScopeKind::Personal)?;
+    if store.deleted_since(tenant, &scope, said_at)? {
+        return Err(ToolError::refused(
+            "this list was deleted after the message was sent",
+        ));
+    }
     if text.chars().count() > MAX_EPISODE_CHARS {
         return Err(ToolError::refused(&format!(
             "episode over {MAX_EPISODE_CHARS} chars (locked)"
         )));
     }
-    gate::refuse_secret(&text)?;
-    // The ids come from the stamp alone, and the scope is always personal.
-    let tenant = caller.tenant.as_str();
-    let scope = gate::scope_for(caller, ScopeKind::Personal)?;
+    gate::refuse_secret_in_words(&text)?;
     let key = (!call.idempotency_key.is_empty()).then_some(call.idempotency_key);
     if let Some(k) = key {
         if let Some(done) = store.idempotent_result(tenant, &scope.key(), k)? {
@@ -148,6 +154,8 @@ pub fn ingest_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::{Clock, TestClock};
+    use crate::erase::{erase, EraseCall};
     use crate::remember::{remember, RememberCall};
     use crate::store::tests_support::store as test_store;
     use crate::store::Scope;
@@ -226,6 +234,43 @@ mod tests {
 
     fn starts(e: &ToolError, prefix: &str) {
         assert!(e.message.starts_with(prefix), "{e:?}");
+    }
+
+    #[test]
+    fn a_password_in_plain_words_is_refused() {
+        let env = env();
+        let cfg = crate::embed::testing::config(64);
+        let fake = crate::embed::testing::Fake::new(64);
+        let embedding = Embedding::new(&cfg, &fake, Some("k"));
+        let text = "my password is hunter2";
+        let e = ingest_with(
+            &env.store,
+            &env.rules,
+            &IngestCall {
+                caller: &me(),
+                args: &args(text),
+                run_id: "run1",
+                idempotency_key: "",
+            },
+            Some(&embedding),
+        )
+        .unwrap_err();
+        assert!(e.message.starts_with("memory_refused:"), "{e:?}");
+        assert!(env.store.events("acme").unwrap().is_empty());
+        assert_eq!(fake.request_count(), 0);
+        // `remember` keeps its own check: the same words still save.
+        let save = json!({"text": text, "category": "preference", "scope": "personal"});
+        remember(
+            &env.store,
+            &env.rules,
+            &RememberCall {
+                caller: &me(),
+                args: &save,
+                run_id: "run1",
+                idempotency_key: "",
+            },
+        )
+        .unwrap();
     }
 
     #[test]
@@ -798,5 +843,155 @@ mod tests {
         assert_eq!(fake.request_count(), 0);
         send("run2").unwrap();
         assert_eq!(fake.request_count(), 1);
+    }
+
+    // ---- a deleted list (ME-R516) ----
+
+    impl Env {
+        /// What vamd sends when the person deletes this agent's list.
+        fn delete_list(&self, caller: &Caller, all: &str) {
+            let mut stamp = caller.clone();
+            stamp.space.clear();
+            stamp.thread.clear();
+            let args = json!({ "all": all });
+            let call = EraseCall {
+                caller: &stamp,
+                args: &args,
+                idempotency_key: "",
+            };
+            erase(&self.store, &call).unwrap();
+        }
+
+        /// Ingest as `caller` a message sent at `at`.
+        fn said(&self, caller: &Caller, at: DateTime<Utc>, key: &str) -> Result<String, ToolError> {
+            let args = json!({"text": "My boat is red", "said_at": at.to_rfc3339()});
+            self.ingest_as(caller, args, "run1", key)
+        }
+    }
+
+    /// A store whose clock stands 500 ms into a second, and that time.
+    fn mid_second() -> (Env, TestClock, DateTime<Utc>) {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, clock) = test_store(dir.path());
+        clock.advance(Duration::milliseconds(3_600_500));
+        let now = clock.now();
+        let env = Env {
+            _dir: dir,
+            store,
+            rules: Rules::default(),
+        };
+        (env, clock, now)
+    }
+
+    #[test]
+    fn a_message_from_before_the_delete_is_refused() {
+        let (env, _, deleted) = mid_second();
+        let kept_then = env.said(&me(), deleted - Duration::hours(1), "ingest:run0");
+        assert!(kept_then.is_ok());
+        env.delete_list(&me(), "agent");
+        let cfg = crate::embed::testing::config(64);
+        let fake = crate::embed::testing::Fake::new(64);
+        let embedding = Embedding::new(&cfg, &fake, Some("k"));
+        let events = env.events();
+        // Long before, the start of that second, the delete itself and the rest of its second.
+        for off in [-3_600_000, -500, 0, 1, 499] {
+            let at = deleted + Duration::milliseconds(off);
+            let args = json!({"text": "My boat is red", "said_at": at.to_rfc3339()});
+            let call = IngestCall {
+                caller: &me(),
+                args: &args,
+                run_id: "run1",
+                idempotency_key: "",
+            };
+            let e = ingest_with(&env.store, &env.rules, &call, Some(&embedding)).unwrap_err();
+            starts(&e, "memory_refused:");
+        }
+        assert_eq!(fake.request_count(), 0);
+        // Also the call that was answered before, whatever its key says.
+        let e = env.said(&me(), deleted - Duration::hours(1), "ingest:run0");
+        starts(&e.unwrap_err(), "memory_refused:");
+        // Before every other check of the message: its length and its words.
+        for text in ["x".repeat(4001), "my password is hunter2".to_string()] {
+            let args = json!({"text": text, "said_at": deleted.to_rfc3339()});
+            let e = env.ingest_as(&me(), args, "run1", "").unwrap_err();
+            assert!(e.message.contains("list was deleted"), "{e:?}");
+        }
+        assert_eq!(env.events(), events);
+    }
+
+    #[test]
+    fn a_message_from_after_it_is_kept() {
+        let (env, clock, deleted) = mid_second();
+        env.delete_list(&me(), "agent");
+        // The next second.
+        let next = deleted + Duration::milliseconds(500);
+        assert!(env.said(&me(), next, "").is_ok());
+        // Another agent's list, and another person's, have no mark.
+        let old = deleted - Duration::hours(1);
+        for caller in [person("u1", "a2", ""), person("u2", "a1", "")] {
+            assert!(env.said(&caller, old, "").is_ok());
+        }
+        // A fact that the agent saves is kept, whenever its words were said.
+        let save = json!({"text": "Lunch at noon", "category": "preference", "scope": "personal"});
+        let who = me();
+        let call = crate::testkit::call(&who, &save, "run1", "");
+        assert!(remember(&env.store, &env.rules, &call).is_ok());
+        // A delete of About you marks no agent's list, and neither does one of an id.
+        let three = person("u1", "a3", "");
+        env.delete_list(&three, "about_you");
+        let id = id_of(&env.said(&three, old, "").unwrap());
+        let mut stamp = three.clone();
+        stamp.space.clear();
+        let args = json!({ "id": id });
+        let call = EraseCall {
+            caller: &stamp,
+            args: &args,
+            idempotency_key: "",
+        };
+        erase(&env.store, &call).unwrap();
+        assert!(env.said(&three, old, "").is_ok());
+        // The next delete of the list moves the mark.
+        clock.advance(Duration::seconds(10));
+        env.delete_list(&me(), "agent");
+        starts(&env.said(&me(), next, "").unwrap_err(), "memory_refused:");
+    }
+
+    #[test]
+    fn the_list_mark_survives_a_restart_and_a_rebuild() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = |dir: tempfile::TempDir| {
+            let (store, _) = test_store(dir.path());
+            Env {
+                _dir: dir,
+                store,
+                rules: Rules::default(),
+            }
+        };
+        let path = dir.path().to_path_buf();
+        let first = env(dir);
+        let old = crate::store::tests_support::t0() - Duration::hours(1);
+        let new = crate::store::tests_support::t0() + Duration::seconds(1);
+        // A tenant that had nothing saved gets the mark too.
+        first.delete_list(&me(), "agent");
+        let Env {
+            _dir: dir, store, ..
+        } = first;
+        drop(store);
+        let restarted = env(dir);
+        starts(
+            &restarted.said(&me(), old, "").unwrap_err(),
+            "memory_refused:",
+        );
+        let Env {
+            _dir: dir, store, ..
+        } = restarted;
+        drop(store);
+        assert_eq!(crate::rebuild::rebuild(&path, new).unwrap(), 1);
+        let rebuilt = env(dir);
+        starts(
+            &rebuilt.said(&me(), old, "").unwrap_err(),
+            "memory_refused:",
+        );
+        assert!(rebuilt.said(&me(), new, "").is_ok());
     }
 }

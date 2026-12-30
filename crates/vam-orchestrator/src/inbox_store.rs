@@ -676,6 +676,23 @@ impl SqliteWorkflowStore {
         Ok(Some(row))
     }
 
+    /// When the first of the steers that became `run_id` was received
+    /// ([`Self::merge_steers_into_queued`]); `None` for a run not made of steers.
+    pub(crate) fn first_joined_steer_at(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<i64>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        Ok(connection.query_row(
+            "SELECT MIN(created_at) FROM run_inbox WHERE started_run_id = ?1 AND mode = 'STEER'",
+            params![run_id],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Marks steers delivered without an acknowledgement from the guest: the thread
     /// log already holds them (the guest applied them, then died before acknowledging).
     pub fn mark_steers_delivered_by_seq(
