@@ -7,6 +7,7 @@
 use serde_json::{Map, Value};
 
 use crate::app_core::{CorePart, Place, MAX_CORE_LIST, MAX_FAULTS, MAX_WRONG_CHARS};
+use crate::app_place::MAX_AT_BYTES;
 use crate::v1::RunAppHandlerResponse;
 
 /// Longest `result.message` handed on, in characters.
@@ -139,6 +140,25 @@ pub fn read_core(resp: &RunAppHandlerResponse) -> Option<CorePart> {
     core.more.iter_mut().for_each(cut);
     core.changes.truncate(MAX_CORE_LIST);
     core.changes.iter_mut().for_each(cut);
+    core.pages = std::mem::take(&mut core.pages)
+        .into_iter()
+        .take(MAX_CORE_LIST)
+        .map(|(mut name, page)| {
+            cut(&mut name);
+            (name, page)
+        })
+        .collect();
+    // A place over the size of one is none; it is checked against the routes by who uses it.
+    core.at = core
+        .at
+        .take()
+        .filter(|at| serde_json::to_vec(at).is_ok_and(|bytes| bytes.len() <= MAX_AT_BYTES));
+    if let Some(at) = &mut core.at {
+        cut(&mut at.screen);
+        at.menu.iter_mut().for_each(cut);
+    }
+    // The guest takes the picture out before the answer leaves the machine.
+    core.picture = None;
     core.faults.truncate(MAX_FAULTS);
     for fault in &mut core.faults {
         cut(&mut fault.file);

@@ -903,6 +903,141 @@ fn clock(l: &Locale, t: i64) -> String {
     }
 }
 
+// ---- the categories of a chart that are times (FA-R303)
+
+/// Categories that are all months (`2026-07`), all days, or all days with a time, in UTC.
+pub(crate) struct ChartDates {
+    kind: DateKind,
+    times: Vec<i64>,
+    one_day: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum DateKind {
+    Month,
+    Day,
+    Time,
+}
+
+/// `None` when one category is something else: then all stay as they are written.
+pub(crate) fn chart_dates(cats: &[String]) -> Option<ChartDates> {
+    let read = |s: &str| {
+        let (kind, t) = match s.len() {
+            7 => (DateKind::Month, parse_iso(&format!("{s}-01"))?),
+            10 => (DateKind::Day, parse_iso(s)?),
+            _ => (DateKind::Time, parse_iso(s)?),
+        };
+        Some((kind, t))
+    };
+    let all: Vec<(DateKind, i64)> = cats.iter().map(|c| read(c)).collect::<Option<_>>()?;
+    let kind = all.first()?.0;
+    if all.iter().any(|(k, _)| *k != kind) {
+        return None;
+    }
+    let times: Vec<i64> = all.iter().map(|(_, t)| *t).collect();
+    let one_day = times
+        .iter()
+        .all(|t| t.div_euclid(86_400) == times[0].div_euclid(86_400));
+    Some(ChartDates {
+        kind,
+        times,
+        one_day,
+    })
+}
+
+impl ChartDates {
+    fn civil(&self, i: usize) -> (i64, i64, i64) {
+        civil_from_days(self.times[i].div_euclid(86_400))
+    }
+
+    pub(crate) fn year(&self, i: usize) -> i64 {
+        self.civil(i).0
+    }
+
+    /// Whether an axis label says the year at all: not when it is only a time of one day.
+    pub(crate) fn has_years(&self) -> bool {
+        !(self.kind == DateKind::Time && self.one_day)
+    }
+
+    /// The label under the axis: `Jul`, `12 Jul`, `12 Jul 14:00` or `14:00`.
+    pub(crate) fn short(&self, l: &Locale, i: usize, with_year: bool) -> String {
+        let (y, m, d) = self.civil(i);
+        let time = hours(self.times[i]);
+        if !self.has_years() {
+            return time;
+        }
+        let mon = l.months[(m - 1) as usize];
+        let day = || match (l.lang, with_year) {
+            ("en", false) => format!("{d} {mon}"),
+            ("en", true) => format!("{d} {mon} {y}"),
+            (_, true) => fill(
+                l.date,
+                &[("d", &d.to_string()), ("mon", mon), ("y", &y.to_string())],
+            ),
+            // The same pattern without its year, and without the word before it.
+            (_, false) => fill(
+                l.date.trim_end_matches("{y}").trim_end(),
+                &[("d", &d.to_string()), ("mon", mon)],
+            )
+            .trim_end_matches(" de")
+            .to_string(),
+        };
+        match self.kind {
+            DateKind::Month if with_year => format!("{mon} {y}"),
+            DateKind::Month => mon.to_string(),
+            DateKind::Day => day(),
+            DateKind::Time => format!("{} {time}", day()),
+        }
+    }
+
+    /// The name in full, for the value card: `July 2026`, `12 July 2026, 14:00`.
+    pub(crate) fn full(&self, l: &Locale, i: usize) -> String {
+        let (y, m, d) = self.civil(i);
+        let month = long_month(l.lang, m, self.kind != DateKind::Month);
+        let of = matches!(l.lang, "es" | "pt");
+        if self.kind == DateKind::Month {
+            let gap = if of { " de " } else { " " };
+            return format!("{month}{gap}{y}");
+        }
+        let day = match l.lang {
+            "de" | "da" | "nb" | "fi" => format!("{d}. {month} {y}"),
+            "es" | "pt" => format!("{d} de {month} de {y}"),
+            _ => format!("{d} {month} {y}"),
+        };
+        match self.kind {
+            DateKind::Time => format!("{day}, {}", hours(self.times[i])),
+            _ => day,
+        }
+    }
+}
+
+fn hours(t: i64) -> String {
+    let s = t.rem_euclid(86_400);
+    format!("{:02}:{:02}", s / 3600, (s % 3600) / 60)
+}
+
+/// The month names in full. `dated` is the form after a day number, where a language has its own.
+fn long_month(lang: &str, m: i64, dated: bool) -> String {
+    let names = match lang {
+        "de" => "Januar Februar M\u{e4}rz April Mai Juni Juli August September Oktober November Dezember",
+        "fr" => "janvier f\u{e9}vrier mars avril mai juin juillet ao\u{fb}t septembre octobre novembre d\u{e9}cembre",
+        "es" => "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre",
+        "it" => "gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre",
+        "nl" => "januari februari maart april mei juni juli augustus september oktober november december",
+        "pt" => "janeiro fevereiro mar\u{e7}o abril maio junho julho agosto setembro outubro novembro dezembro",
+        "sv" => "januari februari mars april maj juni juli augusti september oktober november december",
+        "da" => "januar februar marts april maj juni juli august september oktober november december",
+        "nb" => "januar februar mars april mai juni juli august september oktober november desember",
+        "fi" => "tammikuu helmikuu maaliskuu huhtikuu toukokuu kes\u{e4}kuu hein\u{e4}kuu elokuu syyskuu lokakuu marraskuu joulukuu",
+        "pl" if dated => "stycznia lutego marca kwietnia maja czerwca lipca sierpnia wrze\u{15b}nia pa\u{17a}dziernika listopada grudnia",
+        "pl" => "stycze\u{144} luty marzec kwiecie\u{144} maj czerwiec lipiec sierpie\u{144} wrzesie\u{144} pa\u{17a}dziernik listopad grudzie\u{144}",
+        _ => "January February March April May June July August September October November December",
+    };
+    let name = names.split(' ').nth((m - 1) as usize).unwrap_or("");
+    let end = if lang == "fi" && dated { "ta" } else { "" };
+    format!("{name}{end}")
+}
+
 /// `date(v)`; a value that is not a date shows as its own text.
 pub(crate) fn date(l: &Locale, v: &Value) -> String {
     match parse_time(v) {
