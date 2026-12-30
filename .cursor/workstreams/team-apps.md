@@ -38,6 +38,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 
 - [x] 1, the app's own place: built and verified 2026-12-30 (`1-own-place.md`).
 - [ ] 2, levels: spec approved 2026-12-30 (`2-levels.md`), waves planned, not built.
+- [ ] 4, your agent uses shared apps: spec approved 2026-12-30 (`4-agents-use-shared-apps.md`), waves planned, not built.
 - [ ] 3 to 9: see section 8 of the design.
 
 The lane is not released before phase 5: until then no agent can change a shared app.
@@ -521,6 +522,182 @@ R59, R60: 2.17. R61: 2.13, 2.18, 2.19. All 22 have an item. TA-2.1 has no requir
 ### Found in W4
 - **Closed 2026-12-30** (the step now asks for `press`). `only-the-owner-manages-a-shared-app` stayed pending, red at `then.14`: it wants `versions.0.cause` `moved_in` after a press and then the share. The move adds no data version when there is a history, so the newest stays `press` (as `sharing-an-app-moves-it-and-keeps-its-data-and-history` shows). Everything else in it passes (tried with that one field left out). TA-R51 stays pending with it.
 - `GET /v1/pages/{id}` checks access once, before it draws. TA-R45 asks no second check for a read.
+
+## Phase 4 breakdown
+
+**Not approved yet.** Written 2026-12-30 against `f577ef1c` (TA2's PR 1 is in, PR 2 is not). The contract is `spec/features/team-apps/4-agents-use-shared-apps.md`; what it doesn't settle is under
+"Where the spec needs a word". All is read in code; nothing was built or run for this plan. **Benchmark delta:** none. Files without a crate are in `crates/vam-orchestrator/src/`. **The place** = an
+app's own place; the struct `use_app::Place` is something else, the run's workspace. A wave's agent reads this head, "Facts", "Decided for all waves", its own part, "Rules for every wave" of phase 1,
+and in the spec the TA-R ids named there with "Notes for the builder".
+
+### Facts checked in code
+**Fits the spec's notes:** `place`, `find`, `apps` (`use_app.rs:112, 337, 312`); `run_press`, `own_machine` (`use_app/press.rs:158, 304`); `ask::run`, `ask::tables`; `Cause` (`whose_words.rs:93`),
+`stronger` (`:210`), `Findings::cause` and `standing_cause` (`:324, :350`), `write_mark_on` with `'others'` in SQL (`:712`), `chores.rs:623`. `pause` is at `:815`, not `:828`. The gate is
+`let_in` / `may_press` (`app_call.rs:266, 489`), and it needs no agent for an app in its place.
+
+**Beside the spec's notes**
+1. **The tool can't start a machine today.** `press::run` gets `&SqliteWorkflowStore`; a start wants `&Arc<SqliteWorkflowStore>` and a `SessionManager` (`SessionNeed`, `app_call.rs:1042`). Neither
+   reaches `handle_execute_host_tool` (`brokers.rs:654`): the brokers are started from inside the manager's own loop. TA-4.8 builds the way there.
+2. **A call can be dropped half way:** `ask::run` drops the question when the run stops, and a broken link drops a press (that is why `RowGuard` exists). A machine start that is dropped leaves a
+   session row that never boots. A person's press runs in a task of its own (`app_call.rs:172`); an agent's doesn't.
+3. `Cause::SharedApp` exists and means a shared **App** (an agent for others), stored as `shared_app`. The new cause needs another name and another word in the table.
+4. `Mark::stronger` and the SQL in `write_mark_on` hold the same order twice, and differ on purpose: a named cause in the table is never replaced by another named one.
+5. A node with 56 places taken answers `node_full` (`start_session`), not the `machine_unavailable` of TA-R104. It has to be translated.
+6. An app made of files is told no name, whoever presses, and only such apps can be shared. So "the app gets `by`" (TA-R106) means the value in `CallContext`, and no scenario can see it.
+7. The data history says only `{kind: agent, runId}` for an agent's press (`page_data/looking.rs`, `entry`), and the receipt line has neither title nor owner (`app_call.rs:1576`).
+8. `repeat` (`press.rs`) gives the stored answer of an earlier press, with the app's data in it, and checks nothing.
+9. `answer::read` and `answer::pressed` name files of the workspace (`buttonsIn`, "the rest is in the file"). For a shared app the agent has no such files, and a path must not be shown (TA-R101).
+10. `list_shared_apps` leaves the person's own apps out, and gives nothing to `local` and `operator`. The unit world of `use_app/tests.rs` runs as `LOCAL_USER_ID`: a colleague there must be a real, active user.
+11. The machine waits 630 s for a host tool (`vam-runtime/src/pep.rs:41, 824`), and `the_longest_wait_is_under_what_the_machine_waits` already compares. TA-R108 only adds a start and the line of a place.
+12. Room for the texts: the description has 775 of 1,000 characters, `apps.md` about 6.8 of 8 KiB (phase 6 wants 300 bytes too).
+
+### Where the spec needs a word
+| What | Default |
+|---|---|
+| **History:** TA-R106 wants the person and the agent's name in the data history. That is a changed answer of `GET /v1/pages/{id}/data`, but the head says `changed_routes: []` | Add optional fields to `by` of an agent's press in an app in its place: `userId`, `displayName`, `agent: {name}` (phase 6's form). `openapi.yaml` and one row in "Spec changes" |
+| **`runId` there** would show a colleague's run to the owner; TA-R187 (phase 6) forbids that for the activity | Left out when the presser isn't the owner |
+| **Receipt:** title and owner are two new fields of a line, also not in the head | Add `title` and `owner`, for shared apps only |
+| **A yes for one page id** (TA-R112) has no place where the id is kept with the card | One column, `approvals.app_page_id`, NULL for all else |
+| **A repeated call** (fact 8) isn't named in TA-R107 | It checks the level first, like a person's retry (TA-R45), else `app_not_found` or `level_too_low` |
+
+Nothing in the spec is impossible. No new route, tool, tool argument or locked decision.
+
+### Scenario delta
+All three are new, `needs: process`, `status: pending` with `expectFail: { step, class: product }`. Copy the app from `a-colleague-opens-and-presses-a-shared-app` and the mock of a tool loop from
+`an-agent-uses-an-app-made-of-files`. The agent is `agent-that-uses-apps` for both people; the colleague is an `org-member` with a chat of their own. The mock names the app by its title.
+
+| Scenario | Proves (TA-R) | Red today at | Green in |
+|---|---|---|---|
+| `an-agent-asks-and-presses-a-shared-app` | 100 to 106 | the list: "This workspace has no apps." | W4 |
+| `an-agent-is-refused-like-its-person` | 102, 104, 105, 107 | the count with "look": `app_not_found` | W3 |
+| `a-free-button-of-a-shared-app-stays-free` | 109 to 112 | the reading: `app_not_found` | W3 |
+
+TA-R108 and TA-R113 have unit tests only, as the spec says. Must stay green: `a-shared-app-and-a-background-job-get-no-use-app` and the scenarios of agent-apps 2 and 6.
+
+### Waves
+One pull request into `feat/team-apps`. One wave after the other in one worktree, each in a fresh agent.
+
+| Wave | Items | Model, effort | Why | Files | Depends on | Size | Status |
+|---|---|---|---|---|---|---|---|
+| W0 | 4.1 | Sonnet low | Three scenarios after a pattern | `e2e/scenarios/` | none | S, 350 YAML | [ ] |
+| W1 | 4.2, 4.3 | Sonnet high | Security: one wrong order lets a mail press a button | `whose_words.rs`, `whose_words/links.rs`, `choice_use.rs`, `chores.rs`, `open_thread.rs` | W0 | M, 500 | [ ] |
+| W2 | 4.4 to 4.7 | Sonnet high | Security: which apps, which words, which card | `use_app.rs`, `use_app/{answer,card,press}.rs`, new `use_app/shared.rs`, `page_share.rs`, `hitl.rs`, `security.rs` (`gate_use_app`) | W1 | L, 800 | [ ] |
+| W3 | 4.8 to 4.11 | Sonnet high | Security and concurrency: checks after a wait, a start that may be dropped | `use_app/{press,ask,shared}.rs`, `manager.rs` (a few lines), `workflow.rs` (one field), `app_call.rs` | W2, **TA2 PR 2** | L, 900 | [ ] |
+| W4 | 4.12 to 4.14 | Sonnet medium | A changed answer, and the texts in two crates | `page_data/looking.rs`, `app_call.rs` (`receipt_lines`), `openapi.yaml`, `vam-runtime/src/skills.rs`, `apps.head.md`, docs | W3 | M, 400 | [ ] |
+
+**After W2 and before W3** no agent can press or ask a shared app: `runnable_agent` still answers `app_changed`. So a stop between waves is safe.
+
+**CI line** (nothing runs on lane pull requests, the thread runs it; the body says what ran and what did not):
+`CI: scenarios=an-agent-asks-and-presses-a-shared-app,an-agent-is-refused-like-its-person,a-free-button-of-a-shared-app-stays-free,a-shared-app-and-a-background-job-get-no-use-app,an-agent-finds-reads-and-presses-an-app,an-agent-uses-an-app-made-of-files,an-agent-press-asks-where-the-app-is-marked,an-agent-press-asks-after-the-chat-reads-flagged-text,an-agent-press-with-bad-values-shows-no-card,an-agent-sees-why-a-press-failed,an-agent-asks-an-apps-data-and-nothing-changes,a-query-that-would-change-data-is-refused,an-agent-reads-an-apps-tables-and-notes,an-ask-rule-shows-the-query-on-the-card,a-tool-that-brings-outside-words-pauses-saved-choices,a-report-leaves-the-outside-words-pause-behind,a-colleague-opens-and-presses-a-shared-app lane=yes`
+
+**Once per pull request, by agents of their own:** what phase 1 lists under "Once per pull request", and the security review that the spec asks for, read-only, against the spec: every pair of marks,
+every place that asks for a cause, every row of TA-R107, and that no answer tells an app without a level from one that doesn't exist. **Not run until the release:** `vam-orchestrator`'s
+integration tests and a microVM (a cold start on a real node).
+
+### Decided for all waves
+- **The cause** is `Cause::AppWords(Option<AppRef>)`, last in the enum. `AppRef` is a small `Copy` value made from the page id (the first 16 bytes of its SHA-256), so `Cause` stays `Copy`. Stored as `app_words` or
+  `app_words:<hex>`. An unknown word still reads as a doubt.
+- **One order, one function**, for the memory, the findings and the table: nothing, app words without an app, with one app, others, "could not check", a named cause. Two different apps make `Others`.
+  `write_mark_on` reads the row, merges in Rust and writes under the same lock, in place of the SQL condition. A named cause in the table stays as it is (fact 4).
+- Like `Others`, the new cause never waits in memory, doesn't travel with a report, and is written for a run without a mark as "unchecked".
+- **The mark is written before anything is pressed or asked**, as soon as the app is known, so "the mark can't be written" is `storage_unavailable` with "nothing was pressed" or "nothing was changed". A list and an
+  `app_unclear` are marked just before their answer. A fault carries which app it was about: a refused press marks too.
+- **`app_not_found` is one text**, for a wrong name, an app without a level and one whose level went away. It never marks the chat and never says that an app exists.
+- **Shared or not** is asked of the page's workspace (an app in its own place), never of `audience`. All that is new for shared apps is in `use_app/shared.rs`; the other files call it in a few lines.
+- **A shared app that was published again** while the agent waited answers `app_changed`, as today. It doesn't go on with the new version like a person's press.
+
+### W0: the scenarios
+- [ ] `TA-4.1` **The three scenarios**, pending. What each shows is in the spec's table. The history step reads `versions.0.by` as in "Where the spec needs a word"; the receipt step reads `title` and `owner`.
+
+**Trap:** in `an-agent-is-refused-...` the owner takes the level away between `approval: pending` and `approve`, with a `:ask` button. "Look" and "use" are two `PUT`s of the audience in one scenario.
+**T0:** `cargo run -p vam-e2e -- check`; the three scenarios once, each red at its named step.
+
+### W1: the new cause
+- [ ] `TA-4.2` **The mark** (R109, R110). The cause, its word, the one merge, the findings (also behind a report), `pause`, and `pause_for_outside_words` with the cause as an argument. Tests: every pair of marks in both orders,
+  "could not check" too, in the table, in memory and in the findings; one app, a second app, a list before and after; a restart; a hand-off, a background job, a report, a schedule, a new chat and a continued one.
+- [ ] `TA-4.3` **Every place that asks** (R110). `card_reason` "this chat holds words from a shared app: asks every time, a new chat starts clean"; `words_note`; `choice_use`; the lists of causes in tests. No catch-all arm.
+  Tests: a saved choice for another tool asks; a chore asks.
+
+**Traps**
+1. The derived `Ord` on `Cause` must not merge two different apps: `min` would keep one of them.
+2. Nobody calls the new cause yet; W2 does. No `#[allow(dead_code)]` stays after W2.
+3. `Origin::Paused` and `another_started` never get it: it is no foreign start.
+
+**T1:** `cargo test -p vam-orchestrator --lib -- whose_words choice_use chores open_thread own_words grants`. Scenarios: `a-tool-that-brings-outside-words-pauses-saved-choices,a-report-leaves-the-outside-words-pause-behind`.
+
+### W2: which apps, which words, which card
+- [ ] `TA-4.4` **Finding and listing** (R100, R101, R102). The shared apps of the run's person: `list_shared_apps` and, by a new query beside it, their own in a place. The order of R102, `app_unclear` with the page id and the owner's name. Tests: the
+  spec's; the level taken away between two calls; no path and no workspace of another person in any answer; a run of a shared App and of a job get none.
+- [ ] `TA-4.5` **Reading** (R103 without the tables). `app` is the page id; `level`, `owner`, `shared`. No file names (fact 9): a long button list and cut data say so without a path. For the tables, until W3: the line that the machine sleeps.
+- [ ] `TA-4.6` **The words** (R109). The mark where the tool runs, for each kind of call. Tests: the spec's list, and a refused press, a wrong value and a repeat.
+- [ ] `TA-4.7` **The card** (R105's refusal, R111, R112). `level_too_low` before any card, by `let_in`. The exception for a free button. `named` for shared apps, the column, and `yes_stands` with the page id. Tests: every cause against a free button of
+  this app, of another shared one and of a private one; flagged text in a row; two apps with one title and owner.
+
+**Traps**
+1. `check_press` asks `runnable_agent`, which refuses a place. For a shared app ask `may_press` with `Level::Use` instead.
+2. A title is shown on one line (`card::one_line`) and stands in the app's part of an answer, never in VAM's. So does the name of an owner.
+3. The words are judged at the gate, before the mark of this very call. That is right: the agent hasn't read its answer yet.
+4. The folder that a moved app left (`links_of_space`) leads to the person's own app; still ask `let_in`, and pass over a page that is gone.
+5. `host_tools.rs:8412` lists the source files of the tool that may not touch the data's changes: add `use_app/shared.rs`.
+
+**T2:** `cargo test -p vam-orchestrator --lib -- use_app page_share hitl whose_words host_tools::`. Scenarios: `an-agent-finds-reads-and-presses-an-app,an-agent-uses-an-app-made-of-files,an-agent-press-asks-where-the-app-is-marked,an-agent-press-asks-after-the-chat-reads-flagged-text`.
+
+### W3: the machine of the place
+First merge the lane in, so that TA2's line (TA-2.15) is there.
+- [ ] `TA-4.8` **The way to a machine** (R104, R105). The store holds a weak link to the manager, bound in `SessionManager::new` (weak sender, weak store); from it the tool gets both for a start. None there: `machine_unavailable`. Start, wait and press run in a
+  task of their own, so a dropped call leaves neither half a machine nor an open row (fact 2). Tests: the call dropped during the start; no manager.
+- [ ] `TA-4.9` **Questions and tables** (R103, R104). In the place: its line, `data_before_a_start`, `ensure_session_for` with `OPEN_CAP`, `node_full` as `machine_unavailable`, then today's question. After it `take_back`, as an open does. The tables only when a
+  machine is awake. Tests: the spec's.
+- [ ] `TA-4.10` **Presses** (R105, R106's row). `caller` is the person, `owner` the page's, `by` the agent; the person's limiter of `app_call`; `ensure_session_for` with `SESSION_CAP`; then `forward`. Tests: the row, the history's `who`, `by`.
+- [ ] `TA-4.11` **After a wait** (R107, R108). At the turn, in this order: the run goes on (its own machine, looked up by the run's workspace), the level, the version and place. The line with the person's id and 15 s in all, a question too. The repeat. Tests:
+  each reason alone, during the card and during the line; 20 presses by hand and 11 by the agent; the fifth waiting call; the sum of the waits against 630 s, with a start.
+
+**Traps**
+1. `own_machine` answers two things at once. Take the check of the run out; never use its target for a shared app, and never the place's session for the check of the run.
+2. The limiter lets 10 through at once and 30 a minute: pass the times in, as `ten_calls_burst_...` does.
+3. The texts of `app_has_moved` say that an agent can't use a shared app yet. Now: "the app is shared now and has moved, call again".
+4. A stopped run ends a wait, but not a press that already runs.
+5. A question takes a call's turn, so it drops the shared screen of TA-2.16. That is wanted; it isn't an open.
+
+**T3:** `cargo test -p vam-orchestrator --lib -- use_app app_call app_queue app_open app_place page_calls`. Scenarios: `an-agent-is-refused-like-its-person,a-free-button-of-a-shared-app-stays-free,an-agent-asks-an-apps-data-and-nothing-changes,a-colleague-opens-and-presses-a-shared-app`.
+
+### W4: who pressed, and the papers
+- [ ] `TA-4.12` **History and receipt** (R106). As in "Where the spec needs a word". Tests: the owner's agent, a colleague's agent, an agent that is gone; the receipt line without values, a private app's line as before.
+- [ ] `TA-4.13` **What the agent is told** (R113). The description, the text of `app`, `apps.md`. Tests: the lengths, both name shared apps, the sum of waits in `vam-runtime`.
+- [ ] `TA-4.14` **Papers.** `openapi.yaml` and the types made from it, `tools.md`, the new cause in `permissions.md`, the two fields in `run-receipt.md`, `e2e/docs-features.yaml`, the rows in the other specs named in "Spec changes", statuses, this tracker.
+
+**T4:** `cargo test -p vam-orchestrator --lib -- page_data app_call receipt pages_skill`; `cargo test -p vam-runtime --lib -- skills pep`; `npm run check:gen` in `sdk/typescript`; `cargo run -p vam-e2e -- check`. Scenarios: the CI line.
+
+### Beside the other pull requests of the lane
+| Who | Where it meets this phase | How to keep it small |
+|---|---|---|
+| TA2 PR 2 | `app_queue.rs` (`call_turn` gets who waits), `app_call.rs`, `page_share.rs` | W1 and W2 don't need it. W3 calls the line in one function of `shared.rs` and never edits `app_queue.rs` |
+| TA6 | `use_app.rs` `check_press` and `answer::buttons` (TA-R173), `forward` (values kept, TA-R182), `looking.rs`, `apps.head.md`, the description | W2 leaves one place in `check_press` for refusals by mark. Whoever is second adds TA-R173 for shared apps. TA-R48's name comes with `:person` and is not built here |
+| Phase 3 | `page_share.rs`, `tools.md`. `pin_app` stays as it is | A new query at the end of the file, no change to `list_shared_apps` |
+| All | This tracker, `openapi.yaml`, "Spec changes" | Keep both sides. Merge the lane in before W3 and before the pull request, not between |
+
+**If TA2's PR 2 is not in the lane when W3 begins:** W3 is built with today's `call_turn` (four wait in all, 15 s only at the front), and all but the line part of TA-R108 is met. TA-R108 stays pending, and the pull request waits for PR 2 and then
+one small change in that one function with its two tests. It is not merged before, as the spec's "Delivery" says.
+
+### Risks, in order
+1. **Words of others press a button** (R109 to R111): a weaker mark replaces a stronger one, or a second app keeps the first one's mark. One merge function, a table test of every pair, the security review.
+2. **An agent does more than its person** (R102, R105, R107): a level read once and carried along, a stored answer, an answer that shows that an app exists. `let_in` at the gate, at the turn and before a repeat.
+3. **The way to a machine** (R104, R105): new wiring in `manager.rs`, a start that is dropped, a manager kept alive by the store. A weak link, a task of its own, and a cold start in all three scenarios.
+4. **An agent takes the line from people** (R108): one limiter and one share with its person.
+5. **W3 is too big.** If it passes about 1,000 lines, it stops after TA-4.9 and a new agent goes on.
+
+### Open questions
+| No | Question | Default | Changes behaviour, a route, a code, a format or a decision? |
+|---|---|---|---|
+| 1 | The history's `by` for an agent's press gets the person and the agent's name? | Yes, optional fields | Yes: the answer of `GET /v1/pages/{id}/data` |
+| 2 | Is `runId` left out there for a colleague's run? | Yes, as TA-R187 will | Yes: the same answer, only for shared apps |
+| 3 | `title` and `owner` in the receipt line of a shared app? | Yes, the spec asks for both | Yes: two optional fields of the receipt |
+| 4 | A column `approvals.app_page_id`? | Yes. The other way, the id on the card's first line, shows people an id | One column, no answer changes |
+| 5 | Does a repeated call check the level before it gives the stored answer? | Yes | Yes: a refusal that TA-R107 doesn't name |
+| 6 | Start W1 and W2 before TA2's PR 2 is merged? | Yes, the pull request still waits for it | No, only the order |
+
+### Coverage
+R100, R101, R102: 4.4. R103: 4.5, 4.9. R104: 4.8, 4.9. R105: 4.7, 4.8, 4.10. R106: 4.10, 4.12. R107, R108: 4.11. R109: 4.2, 4.6. R110: 4.2, 4.3. R111, R112: 4.7. R113: 4.13. All 14 have an item.
 
 ## Progress log
 
