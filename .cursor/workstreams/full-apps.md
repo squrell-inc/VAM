@@ -1310,7 +1310,8 @@ run; the way outs of W2, point 5; the record of an app call and of the same tool
 **Coverage.** R120: 5.6. R121: 5.6, 5.8, 5.9. R122: 5.4, 5.8. R123: 5.7, 5.11. R124: 5.4, 5.12, 5.14. R125: 5.4, 5.13. R126: 5.5, 5.16. R127: 5.8, 5.10. R128: 5.6. R129: 5.6, 5.10. R130: 5.17, 5.18. R131: 5.17, 5.18. R132: 5.3, 5.7. R133: 5.11. R134: 5.6, 5.19.
 
 ### Reviews and runs
-**Reviews**, read-only, Sonnet high, one per pull request against the spec. PR 1, in full: `every_agent.rs`, `session_targets.rs:1-545`, `sec:1289-2420`, `choice_use.rs`, `seccomp.rs`, `core_run.rs`, `primitives.rs:34-315` and the five tools; the reviewer tries each way out. PR 2: `try_app_refusal`, `run_start.rs:400-970`, `capability_map.rs`, `tool_words.rs`.
+**Approved** by the coordinator 2026-12-30 05:46Z, yes to all open questions. W2, W3 and W4 each get their own security review, right after the wave.
+**Reviews**, read-only, Sonnet high, and one per pull request against the spec. PR 1, in full: `every_agent.rs`, `session_targets.rs:1-545`, `sec:1289-2420`, `choice_use.rs`, `seccomp.rs`, `core_run.rs`, `primitives.rs:34-315` and the five tools; the reviewer tries each way out. PR 2: `try_app_refusal`, `run_start.rs:400-970`, `capability_map.rs`, `tool_words.rs`.
 
 **CI lines** (nothing runs on lane pull requests; the body also says what ran and what did not):
 - PR 1: `CI: scenarios=` the three of W1 and `an-agent-that-may-not-publish-is-not-offered-the-app-test,every-agent-starts-with-an-introduction,a-tool-description-names-only-tools-the-run-has,an-agent-without-file-or-shell-tools-reads-nothing-about-them,answer-only-offers-just-read-tools,a-shared-app-and-a-background-job-get-no-use-app,a-plain-agents-capability-map-says-what-is-not-here,always-deny-on-a-released-agent-blocks-later-calls,an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it`
