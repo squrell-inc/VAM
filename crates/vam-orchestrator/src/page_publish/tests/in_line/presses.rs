@@ -874,6 +874,7 @@ async fn agent_press(world: &World, key: &str) -> (Answer, crate::page_calls::Ca
         call_id: call_id.clone(),
         space_id: SPACE.into(),
         owner: page.owner_user_id.clone(),
+        caller: page.owner_user_id.clone(),
         agent: AgentSpec::default(),
         manifest,
         action: "add".into(),

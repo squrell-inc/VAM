@@ -362,7 +362,7 @@ async fn the_gate_answers_each_refusal_and_records_it() {
 }
 
 #[tokio::test]
-async fn only_the_space_owner_may_call_an_org_admin_included() {
+async fn anyone_but_the_owner_finds_no_page_an_org_admin_included() {
     let w = world();
     release_agent(&w);
     let page = seed_app(&w, Some(AGENT));
@@ -378,15 +378,12 @@ async fn only_the_space_owner_may_call_an_org_admin_included() {
         let (s, body, _) = call(&w, secret, &page, Some("m1"), json!({"action": "ping"})).await;
         assert_eq!(
             (s, code(&body)),
-            (StatusCode::FORBIDDEN, "owner_only"),
+            (StatusCode::NOT_FOUND, "page_not_found"),
             "{who}"
         );
     }
-    let rows = w.store.app_calls_for_page(&page).unwrap();
-    assert_eq!(rows.len(), 2);
-    assert!(rows.iter().all(|r| r.status == "refused"));
-    assert!(rows.iter().any(|r| r.user_id == "bob"));
-    assert!(rows.iter().any(|r| r.user_id == "dana"));
+    // Without access no row is kept (team-apps TA-R46).
+    assert!(w.store.app_calls_for_page(&page).unwrap().is_empty());
 }
 
 #[tokio::test]

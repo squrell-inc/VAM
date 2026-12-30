@@ -378,7 +378,7 @@ async fn only_the_owner_may_start_and_the_page_and_name_must_exist() {
         "a",
     )
     .await;
-    assert_eq!((s, code(&body)), (StatusCode::FORBIDDEN, "owner_only"));
+    assert_eq!((s, code(&body)), (StatusCode::NOT_FOUND, "page_not_found"));
     let (s, _, _) = start(&w, &alice, &page, "not_declared", json!({}), "b").await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     // An own-data action name is not an outside action.

@@ -1611,7 +1611,11 @@ export interface paths {
         /**
          * List the caller's pages
          * @description The pages the caller owns, most recently updated first. Another member's page is never
-         *     listed, and neither is a page shared with the caller. Filter by `spaceId` and `kind`. An app
+         *     listed, and neither is a page shared with the caller, except with `shared=true`: then the
+         *     list holds the apps on which the caller has a level now, by name or through the whole
+         *     company, and none of their own. Each has `level` and no `spaceId`, `path` or
+         *     `originThreadId`; with a `spaceId`, or a `kind` other than `app`, the list is empty.
+         *     Filter by `spaceId` and `kind`. An app
          *     that moved into its own place (`PUT /v1/pages/{id}/audience`) is listed with no `spaceId`,
          *     and no `spaceId` filter finds it. Scope `runs:write`; an App key is refused (403).
          *
@@ -1621,6 +1625,8 @@ export interface paths {
                 query?: {
                     spaceId?: string;
                     kind?: "card" | "document" | "deck" | "app";
+                    /** @description The apps shared with the caller */
+                    shared?: boolean;
                     pageSize?: number;
                     pageToken?: string;
                 };
@@ -1697,6 +1703,11 @@ export interface paths {
          *     inactive owner and a missing page all answer the same 404. The audience is read fresh
          *     on every call. A viewer's page read is counted once per reader per UTC day (assets are
          *     not), shown to the owner on `GET /v1/pages/{id}/audience`.
+         *
+         *     A shared app is read by a colleague with a level: `audience` `users` or `org` with them
+         *     named, or `org` with the node's `orgSharing` on, also after the owner's account is
+         *     closed. `page` then has `level` and no `originThreadId`, `version` has no `files` and an
+         *     empty `effects`, and no machine is started.
          *
          *     `?dataVersion=n`, owner only, draws an app with an older version of its data (see
          *     `GET /v1/pages/{id}/data`) and adds `data`. Nothing is started, stored or changed.
@@ -2122,7 +2133,8 @@ export interface paths {
         get?: never;
         /**
          * Share an app page as an org template
-         * @description Body `{"scope": "org"}`. Only the page owner may (403 `owner_only`); the page must be an
+         * @description Body `{"scope": "org"}`. Only the page owner may (403 `owner_only` for who else may read
+         *     it, 404 without access); the page must be an
          *     app (422 `not_an_app`). Returns the page with `templateScope`. Scope `runs:write`; an App
          *     key is refused (403). Error bodies carry `errorCode`.
          *
@@ -2582,7 +2594,11 @@ export interface paths {
          *     the same key and the same action and input returns the stored answer (an error after the
          *     gate included) and waits for it while the first call runs; the same key with another input
          *     is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) or a refusal over unusable data (`app_data_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time in a Space, up to 4 wait in order (each at most 15 s once it is next), and the next gets 429 `app_busy`.
-         *     Only the owner of the Space may call, an org admin included (403 `owner_only`). Every error
+         *     The owner of the page may call, and for a shared app a colleague with the level `use` or
+         *     `change`; their press counts against their own limit, and their user id goes into the data
+         *     history. `look` is 403 `level_too_low`. Without access the answer is 404 `page_not_found`,
+         *     as for no page. Access is asked again when the press gets its turn and before a stored
+         *     answer is given. Every error
          *     body is the VamError shape plus `errorCode`. The call row keeps the input's hash and size,
          *     never the input. String input for a number, integer or boolean field is converted first. With
          *     `Accept-Encoding: gzip` a body of 1 KB or more comes packed (`Content-Encoding: gzip`).
@@ -2630,7 +2646,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description Missing `sessions:write`, or an App key; `owner_only` (the caller is not the Space owner); `agent_not_runnable`. */
+                /** @description Missing `sessions:write`, or an App key; `level_too_low` (the caller may only look); `owner_only` (they may read this page, which is not a shared app); `agent_not_runnable`. */
                 403: {
                     headers: {
                         [name: string]: unknown;
@@ -2728,9 +2744,9 @@ export interface paths {
          * @description For an app made of files (`app.blocks`). An open wakes the app's machine, takes one look at
          *     the data with the files of the published version and answers with the page drawn again. It
          *     saves only when tables, changes or a repair were missing. With `"stay": true` it only says
-         *     that the app is still in view: it never starts a machine or waits, and answers 204. The same
-         *     caller as for a press: scope `sessions:write`, only the owner of the Space; an App key is
-         *     refused (403). No `Idempotency-Key` is needed. A person may make 120 calls a minute on one
+         *     that the app is still in view: it never starts a machine or waits, and answers 204. Scope
+         *     `sessions:write`; an App key is refused (403). The owner and every colleague with a level,
+         *     `look` too; without access 404 `page_not_found`. No `Idempotency-Key` is needed. A person may make 120 calls a minute on one
          *     page, opens and stays together (20 at once), apart from the count of presses. An open goes
          *     last in the Space's line, takes none of its waiting places and waits at most 15 s. An open
          *     writes no call row. A failed open changes no saved picture. Errors have the shape of a
@@ -2784,7 +2800,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description Missing `sessions:write`, or an App key; `owner_only`; `agent_not_runnable`. */
+                /** @description Missing `sessions:write`, or an App key; `owner_only` (the caller may read this page, which is not a shared app); `agent_not_runnable`. */
                 403: {
                     headers: {
                         [name: string]: unknown;
@@ -2920,9 +2936,12 @@ export interface paths {
          *
          *     The first `users` or `org` for an app made of files moves it out of its workspace into a
          *     place of its own, with its data, history, versions and address, and answers once that is
-         *     done. From then on only the audience changes. Until a later release only the owner can
-         *     open and use the app, whatever the audience says. An app in the older format can't be
+         *     done. From then on only the audience changes. An app in the older format can't be
          *     shared (`old_format`). A refused request changes nothing.
+         *
+         *     The body of an app has no `userIds`: `people` gives each person a `level` (1 to 50 with
+         *     `users`, 0 to 50 with `org`), and `org` needs `orgLevel`, `look` or `use`. Any other field
+         *     is refused.
          *
          */
         put: {
@@ -2949,7 +2968,7 @@ export interface paths {
                         "application/json": components["schemas"]["PageAudience"];
                     };
                 };
-                /** @description `audience_invalid`: an unknown audience, `users` without 1 to 50 `userIds`, or an id that is unknown, deactivated, the owner's own, a seeded row or a `marketplace:` row. Or `errorCode` `old_format`: `users` or `org` for an app in the older format, which must be rebuilt first. Nothing is changed. */
+                /** @description `level_not_allowed` (the message starts with it): `orgLevel` is `change`. `audience_invalid`: an unknown audience, a body of an app that isn't as above, `users` without 1 to 50 `userIds`, or an id that is unknown, deactivated, the owner's own, a seeded row or a `marketplace:` row. Or `errorCode` `old_format`: `users` or `org` for an app in the older format, which must be rebuilt first. Nothing is changed. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -3137,7 +3156,7 @@ export interface paths {
          *     writes a call record of kind `outside_action` with status `awaiting_confirm`, and answers
          *     with the confirm text; it sends nothing to the tool. The confirm is valid for 5 minutes
          *     (`expires_at`). Only the owner of the Space may start, an org admin included (403
-         *     `owner_only`). Scope `sessions:write`; an App key is refused (403).
+         *     `owner_only` for who may read the page, 404 without access). Scope `sessions:write`; an App key is refused (403).
          *
          *     A repeat of `idempotency_key` for the same page and caller returns the first confirm and
          *     writes no second record; the same key with another name or other values is 409
@@ -12793,6 +12812,22 @@ export interface paths {
                         "application/json": components["schemas"]["CreateSnapshotResponse"];
                     };
                 };
+                /** @description `snapshotId` must be 1 to 128 ASCII letters, digits, `-`, `_`, `.` or `:`, and not
+                 *     `.` or `..`.
+                 *      */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The snapshotId is already in use. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
             };
         };
         delete?: never;
@@ -12849,6 +12884,29 @@ export interface paths {
                     content: {
                         "application/json": components["schemas"]["RestoreSessionResponse"];
                     };
+                };
+                /** @description `newSessionId` must be 1 to 128 ASCII letters, digits, `-`, `_`, `.` or `:`, and not
+                 *     `.` or `..`.
+                 *      */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The snapshot doesn't exist or isn't the caller's. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The newSessionId is already in use. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
             };
         };
@@ -18443,8 +18501,13 @@ export interface components {
                 displayName?: string;
             };
             currentVersion: number;
-            /** @description The thread the page was first published from; empty when unknown. */
+            /** @description The thread the page was first published from; empty when unknown. Left out when a colleague reads a shared app. */
             originThreadId?: string;
+            /**
+             * @description The caller's level, only when a colleague reads a shared app, alone or in the list with `shared=true`.
+             * @enum {string}
+             */
+            level?: "look" | "use" | "change";
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -18917,8 +18980,19 @@ export interface components {
         PageAudience: {
             /** @enum {string} */
             audience: "owner" | "users" | "org";
-            /** @description The active people the page is shared with by name (empty unless `audience` is `users`). */
-            users: components["schemas"]["Person"][];
+            /** @description The active people the page is shared with by name (empty unless `audience` is `users`, or `org` on an app). */
+            users: (components["schemas"]["Person"] & {
+                /**
+                 * @description Apps only. Left out for a person named before there were levels.
+                 * @enum {string}
+                 */
+                level?: "look" | "use" | "change";
+            })[];
+            /**
+             * @description An app with `org` only: the level of the whole company. Left out for an app shared before there were levels.
+             * @enum {string}
+             */
+            orgLevel?: "look" | "use";
             /** @description The node switch. While it is off an `org` page reads as `owner`. */
             orgSharing: boolean;
             shareUrl: string | null;
@@ -18943,8 +19017,19 @@ export interface components {
         PutPageAudienceRequest: {
             /** @enum {string} */
             audience: "owner" | "users" | "org";
-            /** @description Required for `users`; ignored for `owner` and `org`. */
+            /** @description Not for an app. Required for `users`; ignored for `owner` and `org`. */
             userIds?: string[];
+            /** @description Apps only. Required for `users` (at least 1), optional for `org`, not for `owner`. */
+            people?: {
+                userId: string;
+                /** @enum {string} */
+                level: "look" | "use" | "change";
+            }[];
+            /**
+             * @description Apps only. Required for `org`, not for any other audience.
+             * @enum {string}
+             */
+            orgLevel?: "look" | "use";
         };
         ThemeFont: {
             name: string;

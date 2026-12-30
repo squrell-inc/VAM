@@ -88,9 +88,9 @@ Contract: `PUT /v1/pages/{id}/audience`
 Status: met
 
 **TA-R2** WHEN anyone but the owner reads, opens or presses an app THE SYSTEM SHALL answer as for an app that isn't shared, whatever audience is stored, until phase 2.
-Proves: a-shared-app-is-not-open-to-colleagues-yet
-Contract: none changed (`GET /v1/pages/{id}` 404, `/calls` and `/open` 403 `owner_only`)
-Status: met
+Proves: none any more: phase 2 ended this requirement, and `2-levels.md` (TA-R43 to TA-R53) says who gets in
+Contract: none
+Status: ended
 
 **TA-R3** WHEN the owner sends `users` or `org` for an old app THE SYSTEM SHALL answer 400 `old_format`, say that the app must be rebuilt first, and change nothing, while `owner` still works.
 Proves: an-old-app-cannot-be-shared

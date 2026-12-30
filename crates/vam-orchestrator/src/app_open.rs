@@ -27,7 +27,7 @@ use vam_storage::Cause;
 
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_call::{
-    self, busy_reply, core_refusal, data_before_a_start, data_in_the_session, has_data,
+    self, busy_reply, core_refusal, data_before_a_start, data_in_the_session, has_data, let_in,
     machine_for_open, may_press, node_layout, off_the_runtime, pinned_manifest, unanswered, NotNow,
     SessionNeed, Target, BY_VAM, OPEN_CAP,
 };
@@ -38,6 +38,7 @@ use crate::data_sets::saving::Why;
 use crate::manager::SessionManager;
 use crate::page_calls::{status, Reply};
 use crate::page_publish::{self, AppData};
+use crate::page_share::Level;
 use crate::pages::PageRow;
 use crate::small_app::{self, Answered, OPEN_LOOK_GRACE};
 use crate::workflow::SqliteWorkflowStore;
@@ -135,8 +136,8 @@ fn opens(page: &PageRow) -> bool {
 
 /// Who may open and keep awake (FA-R150), then the rate of this route (FA-R168).
 fn at_the_door(store: &SqliteWorkflowStore, page: &PageRow, caller: &str) -> Result<(), Reply> {
-    let (owner, _) = may_press(store, page, caller, opens)?;
-    check_open_rate(limiter(), &owner, &page.page_id, std::time::Instant::now())
+    let caller = may_press(store, page, caller, Level::Look, opens)?.caller;
+    check_open_rate(limiter(), &caller, &page.page_id, std::time::Instant::now())
 }
 
 /// The buckets of opens and stays. A press has its own, so neither counts for the other.
@@ -165,13 +166,15 @@ fn check_open_rate(
 /// Waits for the open's place and looks, within [`OPEN_WAIT`] for all the waiting (FA-R159).
 pub(crate) async fn looked(job: &OpenJob) -> Result<Seen, Reply> {
     let until = tokio::time::Instant::now() + OPEN_WAIT;
-    let busy = || busy_reply(Busy::Timeout);
+    // After a wait, who is no longer let in is told that and not that the app is busy
+    // (team-apps TA-R45).
+    let busy = |why| match let_in(&job.store, &job.page.page_id, &job.caller, Level::Look) {
+        Ok(_) => busy_reply(why),
+        Err(reply) => reply,
+    };
     let mut space = job.page.space_id.clone();
     loop {
-        let turn = queues()
-            .open_turn(&space, until)
-            .await
-            .map_err(busy_reply)?;
+        let turn = queues().open_turn(&space, until).await.map_err(busy)?;
         let seen = in_the_turn(job, &space).await;
         drop(turn);
         match seen {
@@ -184,7 +187,7 @@ pub(crate) async fn looked(job: &OpenJob) -> Result<Seen, Reply> {
                 tokio::time::sleep_until(again.min(until)).await;
                 // A free place is given after the time too, so the time is looked at here.
                 if tokio::time::Instant::now() >= until {
-                    return Err(busy());
+                    return Err(busy(Busy::Timeout));
                 }
             }
         }
@@ -201,7 +204,8 @@ async fn in_the_turn(job: &OpenJob, space: &str) -> Result<Seen, NotSeen> {
     if page.space_id != space {
         return Err(NotSeen::Moved(page.space_id));
     }
-    let (owner, agent) = may_press(store, &page, &job.caller, opens)?;
+    // Asked at the turn, so after any wait (team-apps TA-R45).
+    let may = may_press(store, &page, &job.caller, Level::Look, opens)?;
     let manifest = pinned_manifest(store, &page).await?;
     let layout = node_layout();
     data_before_a_start(store, &layout, &page, &manifest).await?;
@@ -209,8 +213,8 @@ async fn in_the_turn(job: &OpenJob, space: &str) -> Result<Seen, NotSeen> {
         store,
         manager: &job.manager,
         space_id: &page.space_id,
-        owner: &owner,
-        agent: &agent,
+        owner: &may.owner,
+        agent: &may.agent,
         label: crate::spaces::mint_id("app-open-"),
         cap: OPEN_CAP,
     };
@@ -404,6 +408,8 @@ pub(crate) async fn drawn(
 mod tests {
     use super::*;
     use crate::api::auth::app_key_allows;
+    use crate::data_sets::test_node::Node;
+    use crate::page_share::Audience;
     use axum::http::Method;
 
     /// FA-R168.
@@ -433,6 +439,57 @@ mod tests {
             assert!(check_open_rate(&limiter, "u", "pg", at).is_ok(), "call {n}");
         }
         assert!(check_open_rate(&limiter, "u", "pg", now + half * 120).is_err());
+    }
+
+    /// TA-R45: an open that gets no turn asks again who it answers.
+    #[tokio::test(start_paused = true)]
+    async fn an_open_without_a_turn_is_not_found_after_access_ended() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        let role = crate::users::UserRole::Publisher;
+        node.store
+            .create_user_with_role("bob", "bob", role)
+            .unwrap();
+        node.to_own_place(&page);
+        let mut page = node.store.get_page_any_owner(&page).unwrap().unwrap();
+        let (owner, id) = (page.owner_user_id.clone(), page.page_id.clone());
+        let share = |audience: &str, people: &[&str]| {
+            let people: Vec<String> = people.iter().map(|p| p.to_string()).collect();
+            let store = &node.store;
+            assert!(store
+                .set_page_audience(&owner, &id, audience, &people)
+                .unwrap());
+        };
+        let to = Audience {
+            audience: "users".into(),
+            org_level: None,
+            people: vec![("bob".into(), Some(Level::Look))],
+        };
+        assert!(node.store.save_page_audience(&owner, &id, &to).unwrap());
+        // A line of its own, so that no other test waits behind it.
+        page.space_id = "sp_no_turn".into();
+        let (manager, _stopped) = SessionManager::new(
+            node.store.clone(),
+            Arc::new(vam_core::CidAllocator::default()),
+            Arc::new(|_, _| Box::new(vam_core::MockVmm::new())),
+        );
+        let job = OpenJob {
+            store: node.store.clone(),
+            manager,
+            page,
+            caller: "bob".into(),
+        };
+        let _held = queues().call_turn("sp_no_turn").await.unwrap();
+        let reply = looked(&job).await.err().expect("no turn");
+        assert_eq!(reply.error_code(), Some("app_busy"));
+        let (reply, ()) = tokio::join!(looked(&job), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            share("owner", &[]);
+        });
+        let reply = reply.err().expect("no turn");
+        assert_eq!(
+            (reply.http_status, reply.error_code()),
+            (404, Some("page_not_found"))
+        );
     }
 
     /// FA-R150: the allowlist of an App key has no row for the route.

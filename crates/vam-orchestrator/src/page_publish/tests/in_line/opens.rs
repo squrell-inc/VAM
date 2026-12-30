@@ -347,7 +347,7 @@ async fn only_whom_a_press_lets_in_may_open_or_stay() {
     };
     let refused = |status, error: &str| (status, error.to_string());
     let got = both(page.clone(), "mallory".into()).await;
-    assert_eq!(got, refused(403, "owner_only"));
+    assert_eq!(got, refused(404, "page_not_found"));
     // An app with a program of its own has no look, and a card is no app.
     let mut old = page.clone();
     old.path = "apps/snacks/page.json".into();

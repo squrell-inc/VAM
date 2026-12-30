@@ -304,3 +304,4 @@ a second route or a message to the machine.
 9. May these small rules hold? (a) At most 20 calls of this route at once, and stays count in the 120. (b) An open of a workspace whose run
    waits without a machine answers "busy" at once. (c) VAM gives up on a look 2 s after the machine should have. **Recommended: yes**
    (FA-R168, FA-R162, FA-R156).
+| 2026-12-30 | FA-R150, FA-R155 | B | Roshan 2026-12-30 18:53Z | | Colleagues with a level open and stay; 404 without access (TA-R46, TA-R47). From `team-apps/2-levels.md`. |

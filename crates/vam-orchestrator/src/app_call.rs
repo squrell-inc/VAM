@@ -4,11 +4,13 @@
 //! The route (`api/page_calls.rs`) checks the scope, reads the body and the page, then hands the
 //! call to [`handle`]. The steps, in order:
 //!
-//! 1. [`handle`]: write the call row, or find the caller's row for this key and replay it.
-//! 2. [`gate`]: kind, owner, agent, pinned manifest, action, input. A refusal ends the row.
+//! 1. [`handle`]: who may press at all ([`at_the_door`], before any row), then write the call
+//!    row, or find the caller's row for this key and replay it.
+//! 2. [`gate`]: access, kind, agent, pinned manifest, action, input. A refusal ends the row.
 //! 3. [`admit`]: the Space's turn (`app_queue`: one call at a time, 4 waiting, `app_busy` for
 //!    the next), then [`ensure_session`] (a live run's session, or a live app session, or a new
 //!    app session from the golden snapshot), then [`forward`] over vsock `RunAppHandler`.
+//!    Access is asked again at the turn, and before a replay gives its stored answer.
 //! 4. [`after_successful_call`]: the one place that runs after a handler said `ok: true` and
 //!    before the answer is written, still inside the Space's turn.
 //!
@@ -49,6 +51,7 @@ use crate::page_calls::{
     check_input, input_hash, status, tail_text, Begun, CallRow, Finish, NewCall, Reply,
     STDERR_TAIL_BYTES,
 };
+use crate::page_share::{self, Access, Caller, Level};
 use crate::pages::PageRow;
 use crate::session::{AppSessionError, LiveSession, ObservedState};
 use crate::small_app;
@@ -125,7 +128,10 @@ pub struct CallContext {
     pub call_id: String,
     pub page: PageRow,
     pub space_id: String,
+    /// The page's owner: the machine is theirs.
     pub owner: String,
+    /// Who presses: theirs are the rate, the name, the history and the row (team-apps TA-R48).
+    pub caller: String,
     pub agent: vam_spec::v1::AgentSpec,
     /// The manifest pinned by the page version the call runs against.
     pub manifest: AppManifest,
@@ -152,7 +158,10 @@ pub async fn handle(job: CallJob) -> Reply {
     let job = Arc::new(job);
     // A key a capacity refusal released can come free while a retry waits on it: run again.
     for _ in 0..3 {
-        match begin(&job) {
+        if let Err(reply) = at_the_door(&job) {
+            return reply;
+        }
+        match begin(&job, job.key.as_deref()) {
             Err(reply) => return reply,
             Ok(Begun::Existing(row)) => match replay(&job, *row).await {
                 Some(reply) => return reply,
@@ -227,7 +236,67 @@ pub(crate) fn storage_unavailable() -> Reply {
     .retry_after(RETRY_AFTER_SECS)
 }
 
-fn begin(job: &CallJob) -> Result<Begun, Reply> {
+/// Before the call's row is written and its key looked at (team-apps TA-R46, TA-R49): without
+/// access there is no row and no stored answer, and a level that is too low leaves a refused row
+/// without the key.
+pub(crate) fn at_the_door(job: &CallJob) -> Result<(), Reply> {
+    let Err(reply) = still_let_in(job) else {
+        return Ok(());
+    };
+    match reply.error_code() {
+        // Someone who may read a shared page that is no app: the gate says so, on their row.
+        Some("owner_only") => Ok(()),
+        Some("level_too_low") => match begin(job, None)? {
+            Begun::New { call_id } => Err(refuse(&job.store, &call_id, reply)),
+            Begun::Existing(_) => Err(reply),
+        },
+        _ => Err(reply),
+    }
+}
+
+/// Whether the caller of `job` may press now.
+fn still_let_in(job: &CallJob) -> Result<(), Reply> {
+    let_in(&job.store, &job.page.page_id, &job.caller, Level::Use).map(drop)
+}
+
+/// Whether `caller` is the owner of the page or has at least `need` on the app, read from the
+/// store now and kept nowhere (team-apps TA-R45). Gives the page as it is now. Without access the
+/// answer is that of a missing page (TA-R46). Someone who may read a shared page that is not an
+/// app is told `owner_only`.
+pub(crate) fn let_in(
+    store: &SqliteWorkflowStore,
+    page_id: &str,
+    caller: &str,
+    need: Level,
+) -> Result<PageRow, Reply> {
+    let caller = Caller {
+        user_id: caller,
+        app_key: false,
+    };
+    match page_share::page_access(store, &caller, page_id) {
+        Ok(Some(Access::Owner(page))) => Ok(page),
+        Ok(Some(Access::Viewer(page, Some(level)))) if level >= need => Ok(page),
+        Ok(Some(Access::Viewer(_, Some(_)))) => Err(Reply::error(
+            403,
+            "PermissionDenied",
+            "level_too_low",
+            "your level on this app does not let you press its buttons",
+        )),
+        Ok(Some(Access::Viewer(_, None))) => Err(Reply::error(
+            403,
+            "PermissionDenied",
+            "owner_only",
+            "only the owner of the Space can call its app",
+        )),
+        Ok(None) => Err(crate::page_data::page_not_found()),
+        Err(e) => {
+            tracing::warn!(page = %page_id, "who may use the page was not read: {e}");
+            Err(storage_unavailable())
+        }
+    }
+}
+
+fn begin(job: &CallJob, key: Option<&str>) -> Result<Begun, Reply> {
     let (hash, bytes) = input_hash(&job.action, &job.input);
     job.store
         .begin_app_call(&NewCall {
@@ -236,7 +305,7 @@ fn begin(job: &CallJob) -> Result<Begun, Reply> {
             space_id: &job.page.space_id,
             user_id: crate::owner::resolved_owner(&job.caller),
             action: &job.action,
-            key: job.key.as_deref(),
+            key,
             input_sha256: &hash,
             input_bytes: bytes,
             agent_run: None,
@@ -255,6 +324,16 @@ fn end(store: &SqliteWorkflowStore, call_id: &str, finish: &Finish<'_>, reply: &
 
 /// Ends the row of a call the gate refused.
 pub(crate) fn refuse(store: &SqliteWorkflowStore, call_id: &str, reply: Reply) -> Reply {
+    refused(store, call_id, reply, false)
+}
+
+/// [`refuse`] that frees the key: for a press whose person lost their access or level while it
+/// waited, so that the same key works once they have it again (team-apps TA-R45).
+fn refuse_and_free(store: &SqliteWorkflowStore, call_id: &str, reply: Reply) -> Reply {
+    refused(store, call_id, reply, true)
+}
+
+fn refused(store: &SqliteWorkflowStore, call_id: &str, reply: Reply, release_key: bool) -> Reply {
     end(
         store,
         call_id,
@@ -265,11 +344,24 @@ pub(crate) fn refuse(store: &SqliteWorkflowStore, call_id: &str, reply: Reply) -
             stderr_tail: None,
             session_id: None,
             cold_start: false,
-            release_key: false,
+            release_key,
         },
         &reply,
     );
     reply
+}
+
+/// Ends the row of a press that stopped before anything ran. It keeps its key, so a retry replays
+/// `reply`. A person who lost their access or level meanwhile is told that instead, and the key
+/// is free again (team-apps TA-R45).
+fn refuse_or_free(job: &CallJob, call_id: &str, reply: Reply) -> Reply {
+    match still_let_in(job) {
+        // Who was never let in, on a shared page that is no app, keeps the key.
+        Err(gone) if gone.error_code() != Some("owner_only") => {
+            refuse_and_free(&job.store, call_id, gone)
+        }
+        _ => refuse(&job.store, call_id, reply),
+    }
 }
 
 /// The answer to a retry: the first call's, or 409 when the input differs (AP-R18, AP-R19).
@@ -284,11 +376,15 @@ async fn replay(job: &CallJob, row: CallRow) -> Option<Reply> {
             "this Idempotency-Key was used with another action or input",
         ));
     }
-    let deadline =
-        Instant::now() + Duration::from_secs(app_manifest::call_max_secs()) + REPLAY_WAIT_EXTRA;
+    let wait = Duration::from_secs(app_manifest::call_max_secs()) + REPLAY_WAIT_EXTRA;
+    let deadline = tokio::time::Instant::now() + wait;
     let mut row = row;
     while row.status == status::RUNNING {
-        if Instant::now() >= deadline {
+        if tokio::time::Instant::now() >= deadline {
+            // Also not after this long a wait (team-apps TA-R45).
+            if let Err(reply) = still_let_in(job) {
+                return Some(reply);
+            }
             let reply = machine_unavailable("the first call with this key is still running");
             return Some(unknown_end(&job.page, reply));
         }
@@ -299,6 +395,10 @@ async fn replay(job: &CallJob, row: CallRow) -> Option<Reply> {
         };
     }
     row.idempotency_key.as_ref()?;
+    // The person may have lost their access while this retry waited (team-apps TA-R45).
+    if let Err(reply) = still_let_in(job) {
+        return Some(reply);
+    }
     Some(row.reply().unwrap_or_else(|| {
         Reply::error(
             409,
@@ -325,18 +425,24 @@ async fn run_new(job: &CallJob, call_id: &str) -> Reply {
     }
     let ctx = match gate(job, call_id).await {
         Ok(ctx) => ctx,
-        Err(reply) => return refuse(store, call_id, reply),
+        Err(reply) => return refuse_or_free(job, call_id, reply),
     };
     admit(job, ctx).await
 }
 
 // ---- the gate -------------------------------------------------------------------------------
 
-/// Kind, owner, agent, the pinned manifest, the action and the input. The first rule broken
+/// Access, kind, agent, the pinned manifest, the action and the input. The first rule broken
 /// is the answer (AP-R11 to AP-R14).
-async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
+pub(crate) async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
     let page = &job.page;
-    let (owner, agent) = may_press(&job.store, page, &job.caller, |page| page.kind == "app")?;
+    let MayPress {
+        owner,
+        caller,
+        agent,
+    } = may_press(&job.store, page, &job.caller, Level::Use, |page| {
+        page.kind == "app"
+    })?;
 
     let manifest = pinned_manifest(&job.store, page).await?;
     action_in(&manifest, &job.action)?;
@@ -345,17 +451,18 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
     check_input_cap(input_bytes)?;
     check_rate(
         rate_limiter(),
-        &owner,
+        &caller,
         &page.page_id,
         std::time::Instant::now(),
     )?;
     let input = input_for(&manifest, &job.action, &job.input)?;
-    let by = pressed_by_person(&job.store, &owner);
+    let by = pressed_by_person(&job.store, &caller);
     Ok(CallContext {
         call_id: call_id.to_string(),
         page: page.clone(),
         space_id: page.space_id.clone(),
         owner,
+        caller,
         agent,
         manifest,
         action: job.action.clone(),
@@ -365,25 +472,32 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
     })
 }
 
-/// Who may press, open and keep awake an app (AP-R11 to AP-R13, FA-R150): its owner, while the
-/// page is what `is_app` takes, its Space exists and the Space's agent may still be run. Gives
-/// the owner and the agent. The first rule broken is the answer. An app in its own place needs no
-/// agent (team-apps TA-R11): the agent given for it is empty.
+/// Who [`may_press`] lets in: two people, who are one for the owner (team-apps TA-R48).
+pub(crate) struct MayPress {
+    /// The page's owner: the machine is theirs.
+    pub owner: String,
+    /// The person who asks.
+    pub caller: String,
+    pub agent: vam_spec::v1::AgentSpec,
+}
+
+/// Who may press, open and keep awake an app (AP-R11 to AP-R13, FA-R150, team-apps TA-R47): its
+/// owner and whoever has at least `need` on it ([`let_in`]), while the page is what `is_app`
+/// takes, its Space exists and the Space's agent may still be run by the owner. The first rule
+/// broken is the answer. An app in its own place needs no agent (team-apps TA-R11): the agent
+/// given for it is empty.
 pub(crate) fn may_press(
     store: &SqliteWorkflowStore,
     page: &PageRow,
     caller: &str,
+    need: Level,
     is_app: impl Fn(&PageRow) -> bool,
-) -> Result<(String, vam_spec::v1::AgentSpec), Reply> {
-    let owner = page.owner_user_id.clone();
-    if crate::owner::resolved_owner(caller) != owner {
-        return Err(Reply::error(
-            403,
-            "PermissionDenied",
-            "owner_only",
-            "only the owner of the Space can call its app",
-        ));
-    }
+) -> Result<MayPress, Reply> {
+    let now = let_in(store, &page.page_id, caller, need)?;
+    let caller = crate::owner::resolved_owner(caller).to_string();
+    let owner = now.owner_user_id.clone();
+    // A level counts for where the app is now: the page in hand can be older than the share.
+    let page = if caller == owner { page } else { &now };
     if !is_app(page) {
         return Err(Reply::error(
             404,
@@ -406,7 +520,11 @@ pub(crate) fn may_press(
         Err(_) => return Err(storage_unavailable()),
     };
     let agent = runnable_agent_of(store, page, &home)?;
-    Ok((owner, agent))
+    Ok(MayPress {
+        owner,
+        caller,
+        agent,
+    })
 }
 
 /// 404 `action_not_found` for a button the app does not have (AP-R14).
@@ -667,13 +785,17 @@ pub struct Target {
 async fn admit(job: &CallJob, mut ctx: CallContext) -> Reply {
     let _turn: Turn = match turn_where_the_app_is(job, &mut ctx).await {
         Ok(turn) => turn,
-        // Never ran: a refusal. The row keeps its key, so a retry replays this answer.
-        Err(reply) => return refuse(&job.store, &ctx.call_id, reply),
+        // Never ran: a refusal.
+        Err(reply) => return refuse_or_free(job, &ctx.call_id, reply),
     };
     // The app may have been deleted while this call waited (DS-R320).
     match job.store.get_page_any_owner(&ctx.page.page_id) {
         // An app made of files may have been published while this call waited (FA-R46).
         Ok(Some(now)) => {
+            // Asked at every turn, not only after a move (team-apps TA-R45).
+            if let Err(reply) = still_let_in(job) {
+                return refuse_and_free(&job.store, &ctx.call_id, reply);
+            }
             if let Err(reply) = core_press::published_since(job, &mut ctx, now).await {
                 return refuse(&job.store, &ctx.call_id, reply);
             }
@@ -727,11 +849,13 @@ async fn turn_where_the_app_is(job: &CallJob, ctx: &mut CallContext) -> Result<T
         };
         drop(turn);
         // In its place the app needs no agent, and its machine is its own (TA-R11).
-        let (_, agent) = may_press(&job.store, &now, &job.caller, |page| page.kind == "app")?;
+        let may = may_press(&job.store, &now, &job.caller, Level::Use, |page| {
+            page.kind == "app"
+        })?;
         job.store
             .move_app_call_to_space(&ctx.call_id, &now.space_id)
             .map_err(|_| storage_unavailable())?;
-        ctx.agent = agent;
+        ctx.agent = may.agent;
         ctx.space_id.clone_from(&now.space_id);
         ctx.page.space_id = now.space_id;
         let left = HEAD_WAIT.saturating_sub(began.elapsed());
@@ -1413,7 +1537,7 @@ fn allow_the_press_to_save(store: &SqliteWorkflowStore, ctx: &CallContext, targe
             page_id: ctx.page.page_id.clone(),
             why: crate::data_sets::saving::Why {
                 cause: vam_storage::Cause::Press,
-                who: ctx.owner.clone(),
+                who: ctx.caller.clone(),
                 press: Some(ctx.call_id.clone()),
             },
         },
@@ -1748,6 +1872,7 @@ mod tests {
             },
             space_id: "sp_1".into(),
             owner: "u".into(),
+            caller: "colleague".into(),
             agent: vam_spec::v1::AgentSpec::default(),
             manifest,
             action: "add".into(),
@@ -2364,7 +2489,7 @@ mod tests {
         let permit = node.store.app_data.permit(S).expect("allowed");
         assert_eq!(permit.page_id, page);
         assert_eq!(permit.why.cause, vam_storage::Cause::Press);
-        assert_eq!(permit.why.who, call.owner);
+        assert_eq!(permit.why.who, call.caller);
         assert_eq!(permit.why.press, Some(call.call_id.clone()));
     }
 
@@ -2468,12 +2593,12 @@ mod tests {
             store: node.store.clone(),
             manager,
             page: node.store.get_page_any_owner(&page).unwrap().unwrap(),
-            caller: "u".into(),
+            caller: "alice".into(),
             key: Some("key-1".into()),
             action: "add".into(),
             input: json!({}),
         };
-        let Begun::New { call_id } = begin(&job).unwrap() else {
+        let Begun::New { call_id } = begin(&job, job.key.as_deref()).unwrap() else {
             panic!("the first press");
         };
         let good = Finish {
@@ -2488,7 +2613,7 @@ mod tests {
         let answer = Reply::ok(json!({ "status": "ok", "state": { "count": 1 } }));
         end(&node.store, &call_id, &good, &answer);
         let again = || async {
-            let Begun::Existing(row) = begin(&job).unwrap() else {
+            let Begun::Existing(row) = begin(&job, job.key.as_deref()).unwrap() else {
                 panic!("the key is still taken");
             };
             replay(&job, *row)
@@ -2510,6 +2635,97 @@ mod tests {
         assert_eq!(node.store.app_calls_for_page(&page).unwrap().len(), 1);
     }
 
+    /// A press of "bob", who has "use" on the app of "u".
+    fn colleagues_press(node: &Node, page: &str, action: &str) -> CallJob {
+        let role = crate::users::UserRole::Publisher;
+        let _ = node.store.create_user_with_role("bob", "bob", role);
+        let (manager, _stopped) = SessionManager::new(
+            node.store.clone(),
+            Arc::new(vam_core::CidAllocator::default()),
+            Arc::new(|_, _| Box::new(vam_core::MockVmm::new())),
+        );
+        node.to_own_place(page);
+        give_bob(node, page, Some(Level::Use));
+        CallJob {
+            store: node.store.clone(),
+            manager,
+            page: node.store.get_page_any_owner(page).unwrap().unwrap(),
+            caller: "bob".into(),
+            key: Some("key-1".into()),
+            action: action.into(),
+            input: json!({}),
+        }
+    }
+
+    fn give_bob(node: &Node, page: &str, level: Option<Level>) {
+        let to = page_share::Audience {
+            audience: if level.is_some() { "users" } else { "owner" }.into(),
+            org_level: None,
+            people: level.map(|l| ("bob".into(), Some(l))).into_iter().collect(),
+        };
+        let owner = node.store.get_page_any_owner(page).unwrap().unwrap();
+        let owner = owner.owner_user_id;
+        assert!(node.store.save_page_audience(&owner, page, &to).unwrap());
+    }
+
+    fn new_row(job: &CallJob) -> String {
+        match begin(job, job.key.as_deref()).unwrap() {
+            Begun::New { call_id } => call_id,
+            Begun::Existing(row) => panic!("the key is taken: {:?}", row.error_code),
+        }
+    }
+
+    /// TA-R45: access that ends between the door and the gate leaves the key free.
+    #[tokio::test]
+    async fn access_that_ends_before_the_gate_frees_the_key() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        let job = colleagues_press(&node, &page, "add");
+        for (level, want) in [
+            (None, (404, "page_not_found")),
+            (Some(Level::Look), (403, "level_too_low")),
+        ] {
+            give_bob(&node, &page, Some(Level::Use));
+            assert!(at_the_door(&job).is_ok());
+            let call_id = new_row(&job);
+            give_bob(&node, &page, level);
+            let reply = run_new(&job, &call_id).await;
+            assert_eq!((reply.http_status, reply.error_code().unwrap()), want);
+        }
+        // Another refusal keeps the key: here the owner's, on a page that is no app.
+        let mut job = job;
+        job.caller = job.page.owner_user_id.clone();
+        job.page.kind = "doc".into();
+        let call_id = new_row(&job);
+        let reply = run_new(&job, &call_id).await;
+        assert_eq!(reply.error_code(), Some("not_an_app"));
+        let kept = begin(&job, job.key.as_deref()).unwrap();
+        assert!(matches!(kept, Begun::Existing(_)));
+    }
+
+    /// TA-R45: a retry that waits past its time asks again who it answers.
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_that_waited_too_long_is_not_told_after_access_ended() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        let job = colleagues_press(&node, &page, "add");
+        new_row(&job);
+        for (level, want) in [
+            (Some(Level::Use), (503, "machine_unavailable")),
+            (Some(Level::Look), (403, "level_too_low")),
+            (None, (404, "page_not_found")),
+        ] {
+            give_bob(&node, &page, Some(Level::Use));
+            let Begun::Existing(row) = begin(&job, job.key.as_deref()).unwrap() else {
+                panic!("the first press still runs");
+            };
+            let (reply, ()) = tokio::join!(replay(&job, *row), async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                give_bob(&node, &page, level);
+            });
+            let reply = reply.expect("an answer");
+            assert_eq!((reply.http_status, reply.error_code().unwrap()), want);
+        }
+    }
+
     /// The app was deleted while the press waited for its turn.
     #[tokio::test]
     async fn a_press_that_waited_for_a_delete_is_not_found() {
@@ -2528,7 +2744,7 @@ mod tests {
             action: "add".into(),
             input: json!({}),
         };
-        let Begun::New { call_id } = begin(&job).unwrap() else {
+        let Begun::New { call_id } = begin(&job, job.key.as_deref()).unwrap() else {
             panic!("the first press");
         };
         let mut call = call_of(&page, "bills", Some("data"));
