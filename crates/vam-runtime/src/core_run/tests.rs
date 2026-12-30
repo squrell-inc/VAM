@@ -951,9 +951,27 @@ async fn a_dropped_trial_is_killed_and_its_copy_folder_removed() {
     assert!(gone(&child), "the child of the core is still running");
 }
 
-/// Without a folder the core is told of none, and says that there is no room (FA-R72).
+/// Only a full disk leaves a trial without a folder, and the core then says that there is no room
+/// (FA-R72).
+#[test]
+fn only_a_full_disk_leaves_a_trial_without_a_folder() {
+    let failed = |errno| unless_full::<()>(Err(std::io::Error::from_raw_os_error(errno)));
+    for errno in [libc::ENOSPC, libc::EDQUOT] {
+        assert!(matches!(failed(errno), Ok(None)), "{errno}");
+    }
+    for errno in [libc::EACCES, libc::EROFS, libc::EIO, libc::ENOTDIR] {
+        let out = failed(errno);
+        assert!(
+            matches!(out, Err(AppHandlerError::MachineUnavailable(_))),
+            "{errno}: {out:?}"
+        );
+    }
+}
+
+/// A folder that can't be made, but not for lack of room, is a fault of the machine and not a
+/// trial that had no room (FA-R73).
 #[tokio::test]
-async fn a_trial_without_a_folder_for_its_copy_is_told_of_none() {
+async fn a_trial_whose_folder_cant_be_made_is_a_fault_of_the_machine() {
     for link in [true, false] {
         let Some(m) = machine().map(Machine::with_data) else {
             return;
@@ -967,9 +985,11 @@ async fn a_trial_without_a_folder_for_its_copy_is_told_of_none() {
             std::fs::create_dir(&copies).unwrap();
             open_to_all(&copies);
         }
-        let found = m.probe(Kind::Trial, "").await;
-        assert_eq!(found["copy folder"], "", "{link}");
-        assert_eq!(found["write data"], EACCES, "{link}");
+        let out = m.run(&m.request(Kind::Trial, "")).await;
+        assert!(
+            matches!(out, Err(AppHandlerError::MachineUnavailable(_))),
+            "{link}: {out:?}"
+        );
         assert!(names(&theirs).is_empty(), "{link}");
     }
 }

@@ -728,7 +728,10 @@ async fn a_copy_of_a_template_with_a_change_file_is_published_with_a_second_one(
         .unwrap()
         .execute("UPDATE sessions SET workspace_id = ?1", [&space])
         .unwrap();
-    // It starts as a session does there, holding the copy's data, which is empty.
+    // It starts as a session does there, holding the copy's data, which is empty. A real run
+    // does that by itself: seen with a scenario on 2026-12-30, where a copy never pressed and
+    // one pressed once were both published with a second change file, the pressed one saved as
+    // `tables_changed`.
     let copy = f.store.page_at(&space, ENTRY).unwrap().unwrap();
     if let Some(set) = f.store.data_set_of_page(&copy.page_id).unwrap() {
         let held = HeldSet {
