@@ -5,8 +5,8 @@ lane: feat/full-apps
 phase: FA10 (size L)
 title: Screens, an app with a menu, moves and questions for one screen
 status: approved
-approved_by: "the coordinator for Roshan (under Roshan's delegation of 2026-12-30)"
-approved_at: "2026-12-30 19:20Z"
+approved_by: "the coordinator, who chose the recommended answers for Roshan under his message of 2026-12-30 19:08Z"
+approved_at: 2026-12-30T19:20Z
 spec_page: https://claude.ai/artifact/1Uafp8zndiRy1JnKj2EKYy
 design: "design/full-apps-many-screens.md (approved 2026-12-30), sections 2 to 7"
 tracker: .cursor/workstreams/full-apps.md
@@ -91,6 +91,7 @@ Status: pending
 | `Go("Open", person, id: item.id)`, also with `icon` and `quiet`, anywhere a `Button` may stand, row actions too | A button that looks like a link in a table row | `go_person` | The named ones |
 | `Form("go_people", […])` | A form | `go_people` | Its fields and its `values` |
 | `Pages(data.people)` | "Page 2 of 40", Back and Next, with this screen's own values | `go_people` | All, with another `page` |
+| An entry of `Nav` | A button in the menu | `go_people` | Only `menu`, with the screen's own name, so that Squrell App knows it from a `Go` |
 | `Back()` | An arrow with "Back", only while `data.here.back` is true | `back` | None |
 
 A move has no `confirm` and no `tone`. It is no action: it is not in `page.json`'s `actions`, not in the page's list of actions, and a press with such a name is 404 `action_not_found`, as for any unknown name.
@@ -256,12 +257,13 @@ All run as process tests with the real core. On a real machine: FA8.
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| 2026-12-30 | FA-R2, FA-R5 | B | the coordinator for Roshan | | `screens/`, `queries/`, `actions/` are read (FA-R240), with first words of their own |
-| 2026-12-30 | FA-R3 | B | the coordinator for Roshan | | `:page N` in a header (FA-R251); a question may use route values (FA-R250) |
-| 2026-12-30 | FA-R6, FA-R7 | B | the coordinator for Roshan | | `at` in the request; `at`, `gone`, `pages`, `picture` in the answer (FA-R255 to FA-R261) |
-| 2026-12-30 | FA-R16 | B | the coordinator for Roshan | | `picture` has its own 256 KB (FA-R261) |
-| 2026-12-30 | FA-R43 | B | the coordinator for Roshan | | After a press only the questions of the place run (FA-R249, FA-R258) |
-| 2026-12-30 | FA-R46 | B | the coordinator for Roshan | | Also for a press that names an older version, and for old apps (FA-R260) |
-| 2026-12-30 | FA-R60 | B | the coordinator for Roshan | | 100 files in a version of an app made of files (FA-R241) |
-| 2026-12-30 | FA-R151, FA-R152 | B | the coordinator for Roshan | | The body may have `at`; the look is for one place (FA-R256) |
-| 2026-12-30 | AL-R210 | B | the coordinator for Roshan | | In apps made of files `Nav` names routes, with 1 to 8 entries (FA-R244) |
+| 2026-12-30 | FA-R2, FA-R5 | B | coordinator 2026-12-30T19:20Z | | `screens/`, `queries/`, `actions/` are read (FA-R240), with first words of their own |
+| 2026-12-30 | FA-R3 | B | coordinator 2026-12-30T19:20Z | | `:page N` in a header (FA-R251); a question may use route values (FA-R250) |
+| 2026-12-30 | FA-R6, FA-R7 | B | coordinator 2026-12-30T19:20Z | | `at` in the request; `at`, `gone`, `pages`, `picture` in the answer (FA-R255 to FA-R261) |
+| 2026-12-30 | FA-R16 | B | coordinator 2026-12-30T19:20Z | | `picture` has its own 256 KB (FA-R261) |
+| 2026-12-30 | FA-R43 | B | coordinator 2026-12-30T19:20Z | | After a press only the questions of the place run (FA-R249, FA-R258) |
+| 2026-12-30 | FA-R46 | B | coordinator 2026-12-30T19:20Z | | Also for a press that names an older version, and for old apps (FA-R260) |
+| 2026-12-30 | FA-R60 | B | coordinator 2026-12-30T19:20Z | | 100 files in a version of an app made of files (FA-R241) |
+| 2026-12-30 | FA-R151, FA-R152 | B | coordinator 2026-12-30T19:20Z | | The body may have `at`; the look is for one place (FA-R256) |
+| 2026-12-30 | AL-R210 | B | coordinator 2026-12-30T19:20Z | | In apps made of files `Nav` names routes, with 1 to 8 entries (FA-R244) |
+| 2026-12-30 | FA-R246 | A | told to the coordinator 2026-12-30 | | Clarifies how a menu entry differs from a `Go`: the value `menu`, a name that FA-R242 already keeps free (needed by FA15) |

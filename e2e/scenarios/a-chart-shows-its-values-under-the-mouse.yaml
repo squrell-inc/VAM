@@ -1,0 +1,52 @@
+# Proves: FA-R300, FA-R301
+id: a-chart-shows-its-values-under-the-mouse
+title: A chart shows its values under the mouse
+description: >
+  A run publishes a card with a line chart and a pie. The page answer holds a value card for each category and slice,
+  with the style that shows it under the mouse, and no second box from a title.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-card Write the card"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-snapshot Write the data", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-card Publish the card", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=card", status: 200, fields: { pages.0.title: Sales }, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.body: { contains: '<g class="vam-b-at">' } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.body: { contains: '<text x="21" y="33">Online 1,200</text>' } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.body: { contains: 'class="vam-b-wedge ' } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.css: { contains: ".vam-b-at:hover>*" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, lacks: "<title>Asha" }
+guards:
+  - vam:crates/vam-spec/src/blocks/svg.rs
+  - vam:spec/page/blocks/blocks.css
+mock:
+  - when: { step: write-card, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: cards/sales/page.blocks
+          content: |
+            root = Page("Sales", [LineChart(data.rows, "who", ["online"], names: ["Online"]), PieChart(data.rows, "who", "online")])
+  - when: { step: write-snapshot, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: cards/sales/snapshot.json
+          content: |
+            {"rows": [{"who": "Asha", "online": 1200}, {"who": "Ben", "online": 900}]}
+  - when: { step: publish-card, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: cards/sales/page.blocks, kind: card, title: Sales, size: 2x2 } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active
