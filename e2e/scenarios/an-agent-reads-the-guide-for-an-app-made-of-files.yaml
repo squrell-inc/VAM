@@ -34,5 +34,4 @@ mock:
     reply: { text: Loaded. }
   - when: { toolName: run }
     reply: { text: Read. }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

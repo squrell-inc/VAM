@@ -92,9 +92,9 @@ next step call `page_publish` with that path, `kind: "document"` or `kind: "deck
 
 ## Making an app
 
-An app is one folder with `page.json`, `page.blocks`, a handler and a data folder. Offer it first.
-Once the person says yes, read `/mnt/drive9/skills/vam-pages/apps.md` with `read_file` before you
-write any of it, and follow it. Then, also before you write:
+An app is one folder of short files: `app.blocks` (the page), `queries.sql`, `actions.sql` and
+`tables.sql`. Offer it first. Once the person says yes, read `/mnt/drive9/skills/vam-pages/apps.md`
+with `read_file` before you write any of it, and follow it. Then, also before you write:
 
 1. Read `/mnt/drive9/skills/vam-pages/recipes.md`, choose the closest of its apps and change it to fit.
 2. Read `/mnt/drive9/skills/vam-pages/pieces.md`: a menu, boxes, icons, people and buttons beside the title.
