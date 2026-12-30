@@ -56,7 +56,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 | [ ] | FA10 Screens | | `10-screens.md` |
 | [ ] | FA11 Logic and lists | | `11-logic-and-lists.md` |
 | [x] | FA12 Charts | | `12-charts.md`, approved 2026-12-30. Unproven: Safari, Firefox, a real touch screen, boxes under 250 px; the browser checks were throwaway Chromium scripts |
-| [ ] | FA13 Own blocks | FA10 | `13-own-blocks.md` |
+| [~] | FA13 Own blocks | FA10 | `13-own-blocks.md` |
 | [ ] | FA14 Design | FA12, FA13 | `14-design.md` |
 | [x] | FA15 Screens in Squrell App | FA10's spec | `15-screens.md` in Squrell-App, `15-new-screen.md` here (the page script) |
 | [ ] | FA16 Agents write them | FA10, FA11, FA13, FA14 | `16-agents-write-them.md` |
@@ -1875,6 +1875,144 @@ None changes a route or a locked decision. A: no change of behaviour. B: it sett
 10. **A route value with the default `null` (B).** Actions may have one, but FA-R250 says a value is never null. **Default: a fault at publish.**
 11. **"All faults come together" (A).** Today the reader's faults come first, then the core's, then those of the page. **Default: it stays,** and each of the three gives all of its own, of all screens.
 
+## FA13 breakdown
+
+Written 2026-12-30 against `feat/full-apps` `b1ba3157`. The contract is `spec/features/full-apps/13-own-blocks.md` (approved); it wins. **Plan approved 2026-12-30 by the coordinator,** with the defaults of its open questions.
+Short paths: **spec** = `crates/vam-spec/src/`.
+
+### Scenario delta
+The five of the spec, all new, `needs: process`, `org-admin` and `agent-that-builds-apps`, `status: pending` with `expectFail: { step: then.0, class: product }`. Only the first needs `screens/` ("Club" of FA10); the others use a one-screen app ("snacks").
+
+| Scenario | FA-R | App | Red today, because | Green in |
+|---|---|---|---|---|
+| `an-own-block-is-written-once-and-used-everywhere` | 310, 311, 315 | club, `PersonCard` on two screens and in the frame | Publish refuses `parts/` ("not in this part yet"), so there is no page | W7 |
+| `a-mistake-in-an-own-block-names-both-places` | 314, 322 | snacks, a wrong field in a block and one in a hole | The refusal does not name both places | W7 |
+| `an-html-part-draws-the-data-of-its-screen` | 316 | snacks with `stage_bar.html` | Publish refuses `parts/` | W7 |
+| `text-from-the-data-can-not-become-html` | 317, 318, 319 | snacks, a row named `<b>x</b>`, a second publish with `safe` | The same | W7 |
+| `a-button-in-html-still-asks-first` | 320 | snacks, an HTML form on an `:ask` action, a second publish with an unknown action | The same | W7 |
+
+They turn green only in W7, because publish and `try_app` refuse `parts/` until then. Before that the unit tests prove each wave. The fifth reads the question in the drawn page; the pressing is a browser test.
+**Expectations that move:** none. W3 checks `an-agent-with-no-tool-rules-makes-tests-and-uses-an-app` and `an-agent-that-may-not-run-commands-tests-only-apps-made-of-files`, which press through the API.
+
+### Waves
+
+| Wave | Items | FA-R | Model, effort | Why | Needs | Status |
+|---|---|---|---|---|---|---|
+| **PR 1** W1a | 13.2 | 320 (script) | Sonnet high | The page script | none | [x] #640 |
+| **PR 2** W0 | 13.1 | all five scenarios | Sonnet medium | Known pattern | none | [x] |
+| W1 | 13.3 to 13.5 | 310, 312, 316 (first line) | Sonnet medium | Reader, many small rules | W0 | [ ] |
+| W2 | 13.6 to 13.9 | 311, 313, 314, 315 | Sonnet medium | One clear module, much testing | W1 | [ ] |
+| **PR 3** W3 | 13.10 | 320 (drawing) | Sonnet high | Security-critical, small | none | [ ] |
+| W4 | 13.11, 13.12 | 318, 319 | Sonnet high | Security-critical: strangers' text | W1 | [ ] |
+| W5 | 13.13 to 13.15 | 317, 321, 322, 325 | Sonnet high | Security-critical: an engine on the host | W4 | [ ] |
+| W6 | 13.16 to 13.18 | 316, 320, 323, 324 | Sonnet high | Security-critical: buttons in an agent's HTML | W2, W3, W5, W1a | [ ] |
+| **PR 4** W7 | 13.19 to 13.21 | 310, 315, 321, 322 (wiring) | Sonnet medium | Joins what is checked already | W6, FA10 W2 to W7 | [ ] |
+| W8 | 13.22 | none | Sonnet low | Text after a pattern | W7, FA10 W8 | [ ] |
+
+W3 can run beside W1 and W2 in its own worktree. All others go one after the other.
+**Reviews** (read only): PR 1 its own; PR 2 Sonnet medium against the spec; PR 3 Sonnet high, security: FA-R317 to FA-R321; PR 4 Sonnet medium.
+
+**CI lines** (once per pull request):
+- PR 1: `CI: scenarios=a-one-screen-app-is-drawn-as-before`
+- PR 2: `CI: scenarios=a-one-screen-app-is-drawn-as-before,an-app-made-of-files-with-mistakes-is-not-published-and-each-has-a-fix`
+- PR 3: `CI: scenarios=a-one-screen-app-is-drawn-as-before,an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it,an-agent-with-no-tool-rules-makes-tests-and-uses-an-app,an-agent-that-may-not-run-commands-tests-only-apps-made-of-files`
+- PR 4: `CI: scenarios=` the five and `a-one-screen-app-is-drawn-as-before,an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it,an-agent-tests-an-app-made-of-files-with-made-up-data,an-app-with-many-screens-is-published-and-every-screen-opens,a-screen-asks-only-its-own-questions lane=yes`
+
+### Rules for every wave
+- Pull the lane first. The build settings, "never `cargo test --tests`", "never edit a `then`" and "stop if the spec can't be met" of "Rules for every wave" in "FA6 breakdown".
+- At the end: `cargo fmt --all --check`, `cargo check --workspace`, the wave's **T** line. Only affected tests, by name filter.
+- Commits have `Signed-off-by` (`AGENTS.md`, section 7). Text on FA-R320 says what the page does: a form asks before it sends.
+- An app without `parts/` and own blocks stays byte for byte the same, except for the question of an `:ask` action (W3).
+- `app_files/` and the blocks parser also build without the feature `blocks`, because the core reads them. Nothing there may use the catalog, vam-page or minijinja.
+- Until W7, `small_app::read_app` refuses `parts/` and own blocks with today's words ("not in this part yet").
+- New code goes in new files. In shared files only add lines; move or rename nothing:
+
+| File | Also touched by | FA13's part |
+|---|---|---|
+| `app_files/mod.rs` (`App`, `check_names`), `folders.rs`, `screens.rs` | FA10, FA11 (`logic/`) | A fourth folder; `App.blocks` at the end; one call in `screens::read` |
+| `blocks/parse.rs`, `model.rs` | FA10 | A second entry point; `Program` keeps its shape |
+| `small_app.rs` (`read_app`, `page_faults`, `drawn`) | FA10, FA11 | One call each |
+| `blocks/check.rs`, `render.rs`, `style.rs` | FA10, FA11 | One branch each |
+| `vam-app` `check.rs`, `rows.rs`, `spec/app_core.rs` | FA10, FA11 | W7 only, fields at the end |
+| `page_publish.rs` (`read_app_rendered`), `try_app/small.rs` | FA10, FA11 | W7 only |
+| `spec/page/runtime.js` | FA14 | W1a only |
+
+### W0: scenarios (PR 2)
+- [x] `FA-13.1` The five YAML files, pending. **T:** `cargo run -p vam-e2e -- check`. Not yet run red.
+
+### W1a: the page script (PR 1, two repos)
+- [x] `FA-13.2` A form that holds a question (`.vam-b-confirm`) sends only by the button of that open question. Enter or another submit button opens the question. Files: `spec/page/runtime.js`, Squrell App's copy with digest and headers, `runtime.test.ts`. A question stands inside its form, so W6 needs no second change of the script.
+
+### W1: the reader (PR 2)
+- [ ] `FA-13.3` **Files** (R310): `parts/<name>.blocks` and `.html` in `folders.rs`; they count as files. **Tests:** names, 100 files.
+- [ ] `FA-13.4` **`Name(a, b) = Piece(...)`** (R310, R312) in a part, a screen and `app.blocks`: new `app_files/parts.rs`, new entry point in `parse.rs`. **Tests:** a name twice, 61 blocks, 9 parameters, a plain statement in a part, `data`, `item` and `here` as a parameter; what a body may name.
+- [ ] `FA-13.5` **The first line of an HTML part** (R316). **Tests:** none, two, wrong name.
+
+**Traps.** A name of a piece or of its other names (`Card`, `Chart`) is refused in the page check, not in the reader, because the catalog is behind the feature. Each source file keeps today's 64 KB.
+**T:** `cargo test -p vam-spec --lib -- app_files blocks`; the same with `--no-default-features`.
+
+### W2: blocks in place (PR 2)
+- [ ] `FA-13.6` **Replace** (R311, R312): new `blocks/own.rs`, on the read program. **Tests:** each kind of value, `{` and a quote in a text, `p.a.b`, a parameter as action, tool button or screen, `Html` with `{p}`, wrong number, by name, `when` on both.
+- [ ] `FA-13.7` **Limits** (R313). It takes frame and screen as a list of programs. **Tests:** 300 and 301, 8 and 9, A-B-A, 60 blocks that double, under 1 s.
+- [ ] `FA-13.8` **Both places in a fault** (R314), once per fault; an unused block warns.
+- [ ] `FA-13.9` **Same as written out** (R315): questions and moves inside blocks count (`screens::questions_of` after the replacing); the page is byte for byte equal. Wired into the check of the one-screen app.
+
+**Traps**
+- Uses alone don't stop growth: a parameter that is a list of blocks and used 100 times in each of 8 blocks grows to 100^8 with 8 uses. Count copied pieces too and stop at today's 2,000 pieces.
+- `Expr` has a line but no file. FA10 W2 needs the same. Whoever is first makes one small table (`blocks/origin.rs`); the other uses it.
+- `check.rs` remembers judged `Html` by line and column only, so two files must not give the same pair.
+- A path or a text goes into `{...}` of a text: escape `{` and `}` there.
+
+**T:** `cargo test -p vam-spec --lib -- own app_files small_app blocks`; the same with `--no-default-features`.
+
+### W3: the question in VAM's own pieces (PR 3)
+- [ ] `FA-13.10` **The question of an `:ask` action** (R320): in `render.rs` `submit`, for a `Button`, a row button and a `Form` of an app made of files. `confirm` gives the words; else "Are you sure?" in the page's language. `Checked` carries which actions are `:ask`. **Tests:** each piece, with and without words, `:free`, tone `danger`, an old `page.json` app unchanged, a widget.
+
+**Trap.** Decide at drawing, not at the check: the words can come from the data. The class list in `style.rs` must bring the look of the question.
+**T:** `cargo test -p vam-spec --lib -- blocks small_app`; `cargo test -p vam-app --test starter`.
+
+### W4: what HTML may hold (PR 3)
+- [ ] `FA-13.11` **Where a hole may stand** (R318): new `blocks/holes.rs`, a reader of the part's text. It allows only `{{ }}`, `for`, `if`, `elif`, `else`, `set x =` and comments, and no `name(` outside a filter. **Tests:** each place, `x onclick=`, `1;color:red`, `"`, a tag split by `{% if %}`, `autoescape`, `raw`, `filter`, `with`, `do`, the long `set`.
+- [ ] `FA-13.12` **What the page check refuses beyond today** (R319): new `page/part.rs`, a strict mode only for parts, run on the agent's text and on the result. **Tests:** the whole list, an SVG, a form, an open tag at the end, `vam-b-confirm` as a class.
+
+**Traps.** This mode never uses `drawn: true`. Other pages keep today's rules. Each filling is cleaned alone, so an open tag ends with it.
+**T:** `cargo test -p vam-page`; `cargo test -p vam-spec --lib -- holes`.
+
+### W5: the filler (PR 3)
+- [ ] `FA-13.13` **First:** add `minijinja` to `vam-spec`, optional, under `blocks`; run `cargo deny check licenses` and build `vam-doc` for musl (R325). Two failed tries: stop and report. `cargo tree -p vam-app` must not show it.
+- [ ] `FA-13.14` **Fill** (R317, R322): new `blocks/fill.rs`, from `Environment::empty()` with only the named filters; VAM's five use `format.rs`. Own printing of values by place: text, `style` number, `class` letters. Null is nothing. A missing field is a fault in strict mode, nothing in open mode. `~` is refused in a hole, and `+` and `*` work on numbers only; the filters stop at 64 KB. If that can't be done safely, stop and report. **Tests:** each filter and refused word, `s.stgae`, null, an empty list.
+- [ ] `FA-13.15` **Limits** (R321): steps, 64 KB and 256 KB, 4 loops, `catch_unwind` around each filling. **Tests:** each limit, a huge text by filter, by `~`, `+` and `*`, 200 rows, under 200 ms in a release build.
+
+**Traps.** The limit of steps does not limit memory. A page that is too big is drawn up to 9 times to find how many rows fit: keep each filling and use it again. The page's limits count for one drawing.
+**T:** `cargo test -p vam-spec --lib -- fill holes`.
+
+### W6: HTML parts in the page (PR 3)
+- [ ] `FA-13.16` **A use in the page** (R316, R323, R324): one branch in `check.rs` and `render.rs`; also `style.rs`, `fit.rs` and `layout.rs`. The wrapper is a new class, not `vam-b-html`: that one brings the light panel, and the script ignores questions inside it. **Tests:** a list as a value, a block as a value (fault), a widget, old `Html` golden pages.
+- [ ] `FA-13.17` **Buttons** (R320): the action, move and fields are checked as for a `Form`; for `:ask` VAM puts its question into the form after the page check, and draws such a button only there. A button with `data-vam-action` outside a form, on an `:ask` action, gets a small form of its own with the question (only the open question's own button sends); inside another form it is a fault. **Tests:** unknown action, missing field, `go_x`, a widget, a second submit button. **Browser** (throwaway Chromium script): Enter and two submit buttons in a `Form` and in a part; light and dark.
+- [ ] `FA-13.18` **Strict and open drawing** (R321, R319): a fault in `try_app` and at publish; an empty place and one log line at an open.
+
+**T:** `cargo test -p vam-spec --lib -- blocks small_app fill`; `cargo test -p vam-doc`.
+
+### W7: wiring (PR 4)
+- [ ] `FA-13.19` **The refusal goes** in `read_app`; frame and screen of FA10 go through W2 together; publish pins and reads `parts/`; layout, size and warnings name the right file. The five scenarios go to `active`.
+- [ ] `FA-13.20` **Rows at publish** (R322): a new field in the answer of the core's check, only for apps with HTML parts, with the first 20 rows of each question of its two rounds (empty and sample), inside today's 256 KB; publish draws both in strict mode.
+- [ ] `FA-13.21` **Every open** (`read_app_rendered`, FA10's place, a press's answer, a widget) draws in open mode from the pinned files; `try_app` through `vam-doc` in strict mode.
+
+**T:** `cargo test -p vam-app --test check --test look`; `cargo test -p vam-spec --lib -- small_app app_core`; `cargo test -p vam-runtime --lib -- try_app`; `cargo test -p vam-orchestrator --lib -- page_publish small_app app_open every_agent`.
+
+### W8: papers (PR 4)
+- [ ] `FA-13.22` `spec/page/blocks/screens.md` (FA10 W8 makes it), `AGENTS.md`, the text of `page_publish`, `limit_sentence` in `every_agent.rs`, the spec's `Status`, `Proves` and "Spec changes", the tracker. The guide waits for FA16.
+
+**Before each pull request, once:** clippy 1.97.0 of the touched crates, lib tests of the touched crates, `vam-spec` also with `--no-default-features`, the CI line.
+
+### Where the spec and the code don't agree
+1. **`data-vam-ask` in the spec's `depends_on_specs`** is another thing: the `Ask` button that opens a chat (TD-R50). The question is `.vam-b-confirm`. Mend the reference in W8.
+2. **"A list inside a part that is used in a list" (FA-R312's test).** `Table`, `List` and charts are refused inside a row today. FA-R315 wants the same as written out, so the test expects that same fault.
+3. **"A tool button" (FA-R320, FA-R311)** doesn't exist in an app made of files before FA16 (`tools.json`). The check reads `effects` of `page.json`, as for a `Form`. Tested with a made `page.json`.
+4. **"Starts when FA10's reader is in the lane"** holds for PR 1 to 3 only. PR 4 needs FA10 W2 to W7.
+
+If FA10 is late, PR 1 to 3 are finished and merged, since `parts/` is still refused; PR 4 waits.
+
 ## Follow-ups
 
 - **Open from FA2, for the release PR:** `an-app-made-of-files-works-on-a-microvm` (FA-R42 stays `pending` until it is green) and
@@ -2016,3 +2154,4 @@ None changes a route or a locked decision. A: no change of behaviour. B: it sett
 | 2026-12-30 | FA9 | Verified. `vam-orchestrator` 4,979 unit tests and 194 process scenarios passed, clippy, fmt and `check:gen` clean; Squrell App 3,184 unit and 170 browser tests. A security review of W2 and a spec review of each part: all 17 requirements met. Mended: older rules could stay in a workspace after a run woke on its own parked machine. No CI, not on `main` |
 
 - FA15 (2026-12-31): built against a made-up node and merged (VAM #638, Squrell-App #182). Run by hand once FA10 is on the lane: `e2e/full-apps-screens.live.spec.ts` in Squrell-App, and recheck the field names (`at`, `version`, `gone`, `field`, `appAccents`). A widget move answers "This isn't possible here."
+| 2026-12-30 | FA13 | Wave plan approved by the coordinator with five defaults. W1a merged (#640). W0: five scenarios, all pending; `cargo run -p vam-e2e -- check` only, none run |
