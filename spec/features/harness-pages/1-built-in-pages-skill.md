@@ -70,7 +70,7 @@ Status: met
 Unproven: skill text; unit test `vam_pages_app_example_passes_the_checks` (new, in vam-orchestrator, reading the example from the built-in files).
 Status: met
 
-**HP-R7.** (Spec choice, see Spec changes.) THE SYSTEM SHALL keep `SKILLS.md` at or under 16 KiB and `apps.md` at or under 8 KiB.
+**HP-R7.** (Spec choice, see Spec changes.) THE SYSTEM SHALL keep `SKILLS.md` at or under 16 KiB and `apps.md` at or under 8 KiB. (changed by FA-R204)
 Unproven: size; unit test `vam_pages_stays_within_its_size` (new).
 Status: met
 
@@ -121,6 +121,7 @@ Both scenarios need new world pieces: an agent allowed `read_file`, `write_file`
 
 | Date | Requirement | Class | Approved by | PR | Note |
 |---|---|---|---|---|---|
+| 2026-12-29 | FA-R104, FA-R105 (full-apps), HP-R7, HP-R8 (harness-pages) | B | coordinator 2026-12-29 12:30Z | #634 | With rules, `apps.md` and `old-apps.md` begin with them, and the 8 KiB count without them (FA-R204, FA-R205) |
 | 2026-12-24 | HP-R6 | A | coordinator 2026-12-24 19:42Z (UA1 spec) | #526 | The guide teaches the marks, `by` and one list (UA-R14, UA-R15). |
 | 2026-12-10 | HP-R10, HP-R11 | A | coordinator, 2026-12-10 | none | Design said "listed when `page_publish` is offered"; the spec also requires `load_skill`, since a listed skill that cannot be loaded is a false promise. Same rule (follow the advertised list), no permission change. |
 | 2026-12-10 | HP-R7 | A | coordinator, 2026-12-10 | none | Size caps are a spec choice: the reference is about 7 KB, the rest of `SKILLS.md` about 6 KB, the PA's 1.5.0 skill 15.5 KB; caps keep load cost known. |
@@ -132,3 +133,4 @@ Both scenarios need new world pieces: an agent allowed `read_file`, `write_file`
 | 2026-12-27 | HP-R1, HP-R5, HP-R7 | B | Roshan, 2026-12-27 (AL2 spec, `spec/features/app-look/2-look-and-layout.md`) | AL2 | The skill also has `pieces.md` and `recipes.md`, at most 8 KB each, and `SKILLS.md` points to them (AL-R260, AL-R263). It says what to do about a layout warning (AL-R262). |
 | 2026-12-28 | HP-R1, HP-R5, HP-R7 | B | Roshan, 2026-12-28 (AL3 spec, `spec/features/app-look/3-filter-and-pop-ups.md`) | AL3 | `pieces.md` has pop-ups and filters, and `recipes.md` a fourth recipe, "work list" (AL-R360, R361). Both stay within 8 KB. |
 | 2026-12-29 | HP-R1, HP-R5, HP-R6, HP-R7 (harness-pages) | B | coordinator 2026-12-29 12:03Z | | `apps.md` teaches small apps, and `old-apps.md` joins the skill, at most 8 KiB (FA-R104, FA-R105) |
+| 2026-12-29 | HP-R10, HP-R13 | A | coordinator 2026-12-29 12:18Z | | The rules stay; every agent now has `page_publish` and `load_skill` unless a rule names them (FA-R130) |

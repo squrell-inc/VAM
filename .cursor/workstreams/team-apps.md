@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: team-apps
-current_phase: 1
+current_phase: 2
 design_docs:
   - design/team-apps.md
 specs: spec/features/team-apps/
@@ -36,10 +36,12 @@ Do not re-litigate without editing this list. All are from the design, approved 
 
 ## Phases
 
-- [~] 1, the app's own place: spec approved 2026-12-30 (`1-own-place.md`). The parts about an open need FA6 in the lane.
+- [x] 1, the app's own place: built and verified 2026-12-30 (`1-own-place.md`).
 - [ ] 2 to 9: see section 8 of the design.
 
 The lane is not released before phase 5: until then no agent can change a shared app.
+
+**Next step:** write the spec of phase 2 (colleagues open and press), from section 8 of the design and the hand-offs of `1-own-place.md`.
 
 ## Phase 1 breakdown
 
@@ -107,10 +109,10 @@ One after the other in one worktree, each in a fresh agent.
 |---|---|---|---|---|---|---|
 | **PR 1** W1 | 1.1, 1.2 | Sonnet medium | One runner step; 17 scenarios with one to copy each | none | M, 900, mostly YAML | [ ] |
 | W2 | 1.3 to 1.8 | Sonnet high | Security: decides who can reach a place | W1 | M, 900 | [x] |
-| **PR 2** W3 | 1.9 to 1.15 | Sonnet high | Moves a person's data; stops, locks and waiting presses cross | PR 1 | L, 1,000 | [ ] |
-| W4 | 1.16 to 1.20 | Sonnet high | Deletes files: a mistake loses data or leaves deleted data behind | W3 | L, 900 | [ ] |
-| W5 | 1.21 to 1.23 | Sonnet medium | Two small refusals after a pattern, then papers | W4 | S, 400 | [ ] |
-| **PR 3** W6 | 1.24 to 1.26 | Sonnet medium | One optional field and one branch in the restore | PR 2 | M, 400 | [ ] |
+| **PR 2** W3 | 1.9 to 1.15 | Sonnet high | Moves a person's data; stops, locks and waiting presses cross | PR 1 | L, 1,000 | [x] |
+| W4 | 1.16 to 1.20 | Sonnet high | Deletes files: a mistake loses data or leaves deleted data behind | W3 | L, 900 | [x] |
+| W5 | 1.21 to 1.23 | Sonnet medium | Two small refusals after a pattern, then papers | W4 | S, 400 | [x] |
+| **PR 3** W6 | 1.24 to 1.26 | Sonnet medium | One optional field and one branch in the restore | PR 2 | M, 400 | [x] |
 
 No Haiku wave: the mechanical part is the papers, and it costs less inside W5. **Reviews**, read-only, Sonnet high, one per pull request against the spec. PR 1: who reaches a
 place. PR 2: the move and its stops, the second look after each hold, everything that deletes. PR 3: `restore/switch.rs`, and that other apps' lists keep their checksum.
@@ -189,23 +191,23 @@ Nothing makes a place in production yet: tests make one with TA-1.3. Allow dead 
 requests delegation background::tests run_start copies::tests`. Scenarios: the CI line of PR 1.
 
 ### W3: the move (PR 2)
-- [ ] `TA-1.9` **The lists** (R6). New file `app_move.rs`, no change in `page_publish.rs` but a word of visibility. For each kept version (up to 20) copy `page-<hash>` **byte for byte**
+- [x] `TA-1.9` **The lists** (R6). New file `app_move.rs`, no change in `page_publish.rs` but a word of visibility. For each kept version (up to 20) copy `page-<hash>` **byte for byte**
   from the old `manifests/` to the place's, and read it back against its name. Sync each file, then `manifests/`, the place's folder and `workspaces/`. Tests: 20 versions; two versions
   with one list; a list that can't be read gives `storage_unavailable` and changes nothing.
-- [ ] `TA-1.10` **The step** (R1, R5, R6). Order: `hold_alone` 15 s; the checks and the end of the machine as `Changes::hold`; read the page again; `check_readable`, no started removal;
+- [x] `TA-1.10` **The step** (R1, R5, R6). Order: `hold_alone` 15 s; the checks and the end of the machine as `Changes::hold`; read the page again; `check_readable`, no started removal;
   `Mover::move_space` and `finish_cuts` for the old workspace; TA-1.9; then **one** `durably`: look again for `space_blocked_in` and a live session, `make_place_in`, `pages.space_id`,
   `data_sets.space_id`, `add_link_in`, the audience (`set_page_audience` split into an `_in(tx)` part), the rows of sleeping machines. Files of those machines go after the
   commit. Runs in `detached` (`turn.rs:369`). Tests: TA-R5's rows, and that no other table changes.
-- [ ] `TA-1.11` **The route** (R1, R3, R4, R10). `put_audience` (`api/pages.rs:714`): owner, body, `org_sharing_off`, then `old_format`, then: `owner`, or already in a place, changes only the
+- [x] `TA-1.11` **The route** (R1, R3, R4, R10). `put_audience` (`api/pages.rs:714`): owner, body, `org_sharing_off`, then `old_format`, then: `owner`, or already in a place, changes only the
   audience and holds nothing; else TA-1.10. Tests: each kind of run (going, waiting, paused, ending), and one that begins between the look and the step: 409.
-- [ ] `TA-1.12` **A second look after each hold** (R8). `go_back`, `delete`, `delete_page_only`, the clean-up's `thin` and `trim_big` (`cleanup.rs:280, 348`) and a second share read the
+- [x] `TA-1.12` **A second look after each hold** (R8). `go_back`, `delete`, `delete_page_only`, the clean-up's `thin` and `trim_big` (`cleanup.rs:280, 348`) and a second share read the
   page again once they hold; if it is elsewhere they let go and hold the new one. Tests: each pair of TA-R8 in both orders; a caller that hangs up.
-- [ ] `TA-1.13` **Who waited in the old line** (R9). A press: `admit` (`app_call.rs:636`) sees after its turn that the page moved, gives the turn back, waits in the new line with the time left,
+- [x] `TA-1.13` **Who waited in the old line** (R9). A press: `admit` (`app_call.rs:636`) sees after its turn that the page moved, gives the turn back, waits in the new line with the time left,
   and moves its call row's `space_id` (pattern: `move_app_call_to_version`). An open: `in_the_turn` answers "moved" and `looked` goes on in the new line with the same `until`.
   Tests: each held across the step: no machine in the old workspace, one history entry, never more than its time.
-- [ ] `TA-1.14` **What a stop leaves** (R7). At a start and in the daily clean-up, under the hold: a `page-` list goes when no page **of that workspace** uses it, also old lists after a
+- [x] `TA-1.14` **What a stop leaves** (R7). At a start and in the daily clean-up, under the hold: a `page-` list goes when no page **of that workspace** uses it, also old lists after a
   move; a workspace folder of a move that never got its row goes too. Tests: `data_sets::test_node` and the five stops of TA-R7, each version of page and data read after each.
-- [ ] `TA-1.15` **Nothing else changes** (R13). Tests only: address, versions, history, going back, deleting the data, pin, unpin, template and its copy, before and after.
+- [x] `TA-1.15` **Nothing else changes** (R13). Tests only: address, versions, history, going back, deleting the data, pin, unpin, template and its copy, before and after.
 
 **Traps**
 1. `durably` answers an error: read where the page is. In the place: sync again and go on, answer 200. In the old one: refuse, and leave the copied lists to TA-1.14. Never undo.
@@ -220,17 +222,19 @@ requests delegation background::tests run_start copies::tests`. Scenarios: the C
 Scenarios: the ten marked W3.
 
 ### W4: the old workspace, deleting and cleaning (PR 2)
-- [ ] `TA-1.16` **Deleting a moved app** (R15). `carry_out` (`page_data.rs:591`) works on the place as it is. After its last step: the place's row, sessions and folder. The link stays until TA-1.19
+- [x] `TA-1.16` **Deleting a moved app** (R15). `carry_out` (`page_data.rs:591`) works on the place as it is. After its last step: the place's row, sessions and folder. The link stays until TA-1.19
   lets it go (question 1). The clean-up finds a place whose page is gone, so a stop at any step, and an app without data, end the same way. Tests: a stop at each `Step`.
-- [ ] `TA-1.17` **A start from an old save** (R17). `folders_outside_head` stays as it is for new saves. For a **base** list from before the move, the linked `data` folder is left out too:
+- [x] `TA-1.17` **A start from an old save** (R17). `folders_outside_head` stays as it is for new saves. For a **base** list from before the move, the linked `data` folder is left out too:
   a turn's save, a snapshot, and HEAD put back from a snapshot (`manager.rs` `restore_head_from_snapshot_if_missing_at`; `vam-storage/src/workspace.rs:150, 1844`). Finished marks older than
   the link no longer count for its folder (fact 9). Tests: each kind of save; a `data/app.db` written after the move is kept and never reaches the app.
-- [ ] `TA-1.18` **Background jobs** (R19). `hidden_folders` (`data_sets/copying.rs:66`) also names linked folders whose `made_at` is not before the job's copy. Tests: a copy from before the move,
+- [x] `TA-1.18` **Background jobs** (R19). `hidden_folders` (`data_sets/copying.rs:66`) also names linked folders whose `made_at` is not before the job's copy. Tests: a copy from before the move,
   reviewed and applied after it; one made after it keeps its own `data/` files.
-- [ ] `TA-1.19` **Old saves** (R18). `cleanup.rs:249` `spaces()` adds linked workspaces and their background copies; `cleanup/copies.rs:208` `apps()` adds the linked app, only for lists
+- [x] `TA-1.19` **Old saves** (R18). `cleanup.rs:249` `spaces()` adds linked workspaces and their background copies; `cleanup/copies.rs:208` `apps()` adds the linked app, only for lists
   from before the move. Sound history: 30 days. Data or app deleted since: the next pass. The link goes when its app is gone or no such save is left, and never before.
   Tests: 30 days, a damaged history, a save after the move, another app at the same path, a deleted app.
-- [ ] `TA-1.20` **The old workspace goes** (R20). `app_retention.rs:199, 215` and `removing.rs` work by `space_id`, so the app stays; also clear the moved page's `origin_thread_id` and
+  Built so: a link goes only once no such save is left **and** the app is gone or the old workspace is deleted or emptied. While both live it stays, because TA-R16 and phase 5 find
+  the old folder by it. A move is written in a later second than the one its link names, so no save from after it counts as one from before.
+- [x] `TA-1.20` **The old workspace goes** (R20). `app_retention.rs:199, 215` and `removing.rs` work by `space_id`, so the app stays; also clear the moved page's `origin_thread_id` and
   `refresh_thread_id` through the link. Links go after trees and copies. Tests: by a person, idle, a background copy that outlives it, a stop halfway, then open and press.
 
 **Traps**
@@ -243,24 +247,29 @@ Scenarios: the ten marked W3.
 workspace`. Scenarios: the three marked W4, and the existing ones about deleting and background jobs in the CI line.
 
 ### W5: two refusals and the papers (PR 2)
-- [ ] `TA-1.21` **Publishing from the old folder** (R16). `page_publish.rs:1407` `run`, right after the run's context: `app_place::moved_away(space, path)`; the words of TA-R16. It joins `pages`,
+- [x] `TA-1.21` **Publishing from the old folder** (R16). `page_publish.rs:1407` `run`, right after the run's context: `app_place::moved_away(space, path)`; the words of TA-R16. It joins `pages`,
   so after the app is deleted the folder may publish again. Tests: nothing stored, no second page; another folder; a page of another kind in the same folder is not refused.
-- [ ] `TA-1.22` **Refreshing a pin** (R23). `api/pin_refresh.rs:162`, beside the Inbox check, before any run, thread or claim. Test: 422, no run, the hourly count unchanged.
-- [ ] `TA-1.23` **Papers** (R1, 3, 4, 5, 14, 16, 23). `docs/api/openapi.yaml` (`:1451` on, the errors; `:13059`, `spaceId`), generated types, `AGENTS.md:135`; the row of "Spec changes" in AR-R3, SL-R19, AP-R13,
+- [x] `TA-1.22` **Refreshing a pin** (R23). `api/pin_refresh.rs:162`, beside the Inbox check, before any run, thread or claim. Test: 422, no run, the hourly count unchanged.
+- [x] `TA-1.23` **Papers** (R1, 3, 4, 5, 14, 16, 23). `docs/api/openapi.yaml` (`:1451` on, the errors; `:13059`, `spaceId`), generated types, `AGENTS.md:135`; the row of "Spec changes" in AR-R3, SL-R19, AP-R13,
   AP-R22, FA-R43, FA-R150, FA-R46, FA-R159, FA-R30, DB-R17, DS-R251, DS-R326 and DS-R417's files; statuses in the spec; this tracker.
+
+  Built so: the publish of a background copy of the old workspace is refused too, so that a job makes no second app for the folder either.
 
 **T5:** `cargo test -p vam-orchestrator --lib -- page_publish pin_refresh app_place`; `npm run check:gen` in `sdk/typescript`. Scenarios: the two marked W5.
 
 ### W6: copies and restore (PR 3)
-- [ ] `TA-1.24` **The mark** (R24). `vam-storage/src/copy_format/lists.rs:70` `WorkspaceFacts`: one optional field, `default` and left out when empty, so other apps' lists keep their checksum;
+- [x] `TA-1.24` **The mark** (R24). `vam-storage/src/copy_format/lists.rs:70` `WorkspaceFacts`: one optional field, `default` and left out when empty, so other apps' lists keep their checksum;
   the format number stays 1. `copies/facts.rs:164` sets it and names no agent for a place. Tests: a list with and without it, one from before; the round after the move sends a new list.
-- [ ] `TA-1.25` **The restore** (R24, R25). `restore/switch.rs:378` `workspace`: with the mark, a row as TA-1.3 makes it (agent and App empty, `app_place_of` set); without it, as today. Tests: after
+- [x] `TA-1.25` **The restore** (R24, R25). `restore/switch.rs:378` `workspace`: with the mark, a row as TA-1.3 makes it (agent and App empty, `app_place_of` set); without it, as today. Tests: after
   the restore and one more start still no agent and no App; a list from before the share makes the old workspace, audience `owner`.
-- [ ] `TA-1.26` **Papers** (R24). DS-R616's row in the data-sets spec, statuses, this tracker.
+- [x] `TA-1.26` **Papers** (R24). DS-R616's row in the data-sets spec, statuses, this tracker.
 
 **Traps**
 1. `workspace_in` takes the page's agent when the workspace has none; for a place that would bring an agent back.
 2. A restore brings no link (spec, notes): the clean-up must do without one.
+
+  Built so: the list's agent entry stays the page's agent, as for any app (DS-R618): the restored page keeps it, and an outside action needs it. The place's row has no agent. The restore also
+  writes no files into a place, which had only the lists of its versions.
 
 **T6:** `cargo test -p vam-storage --lib -- copy_format`; `cargo test -p vam-orchestrator --lib -- copies restore app_place`. Scenarios: the CI line of PR 3.
 
@@ -287,3 +296,11 @@ workspace`. Scenarios: the three marked W4, and the existing ones about deleting
 ### Coverage
 R1: 1.10, 1.11. R2: 1.7. R3, R4: 1.11. R5: 1.10. R6: 1.3, 1.9, 1.10. R7: 1.14. R8: 1.12. R9: 1.13. R10: 1.11. R11: 1.7. R12: 1.3, 1.8. R13: 1.15. R14: 1.5. R15: 1.16. R16: 1.21.
 R17: 1.17. R18: 1.19. R19: 1.18. R20: 1.20. R21: 1.5, 1.6. R22: 1.1, 1.4, 1.6. R23: 1.22. R24: 1.3, 1.24, 1.25. R25: 1.25. All 25 have an item, and every item names a requirement.
+
+## Progress log
+
+| Date | Phase | What landed (end with the scoreboard: scenarios green, red, fix cycles, wall time) |
+|---|---|---|
+| 2026-12-30 | 1 | W1 to W5: the 17 scenarios and the `place-of-app` step; an app's own place; the move on the first share; deleting, old saves and the old workspace; the refusals of a publish from the old folder and of a pin refresh; the papers. W6 (copies and restore) is left. Scoreboard: 15 of the new scenarios green, 2 pending (W6); fix cycles and wall time not recorded |
+| 2026-12-30 | 1 | W6: the mark of an app's own place in its list, the restore that makes the place again, the papers. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |
+| 2026-12-30 | 1 | Verified, with the last review points: the report of a restore for an app in its own place, the missing tests and the spec changes found in the build. Pull requests 632 and 635; waves 3 to 6 are in one pull request. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |

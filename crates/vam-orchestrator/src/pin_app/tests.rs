@@ -637,7 +637,8 @@ fn a_moved_app_is_listed_with_no_workspace() {
     let kept = page(&fx, "ada", &kept, "app", "Sales");
     let place = {
         let conn = fx.store.connection.lock().unwrap();
-        let place = crate::app_place::make_place_in(&conn, "ada", &moved).unwrap();
+        let place = crate::app_place::new_place_id();
+        crate::app_place::make_place_in(&conn, &place, "ada", &moved).unwrap();
         conn.execute(
             "UPDATE pages SET space_id = ?2 WHERE page_id = ?1",
             [&moved, &place],

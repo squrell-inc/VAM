@@ -140,7 +140,7 @@ Status: met
 ### The tools
 
 **FA-R101** WHEN a run's tools are put together THE SYSTEM SHALL offer `try_app` by the rules of today: `page_publish` and `run` must be offered too (UA-R41), and `path` is checked as a file read (UA-R43). FA5 changes this for small apps.
-Proves: an-agent-that-may-not-run-commands-is-not-offered-the-app-test (existing); unit tests: vam-orchestrator `try_app_path_of_an_app_made_of_files_is_checked_as_a_file_read`
+Proves: an-agent-that-may-not-run-commands-tests-only-apps-made-of-files (FA-R126); unit tests: vam-orchestrator `try_app_path_of_an_app_made_of_files_is_checked_as_a_file_read`
 Status: met
 
 **FA-R102** WHEN `try_app` is offered THE SYSTEM SHALL describe the three words of `data` in at most 600 characters (a draft has 506), name `app.blocks` first and `page.json` second in the schema of `path`, and use a small app in its example. `sample` with an old app is a tool error: "sample needs an app with app.blocks".
@@ -153,11 +153,11 @@ Status: met
 
 ### The guide and the starter app
 
-**FA-R104** WHEN vamd writes the skill `vam-pages` THE SYSTEM SHALL make `apps.md` the guide for small apps, and keep today's text for old apps, without changes, as `old-apps.md` (question 5). `apps.md` has 2 bytes left of its 8 KiB today, so both can't share it. Each stays within 8 KiB. `SKILLS.md`, within its 16 KiB, sends an agent to `apps.md` for every new app. `apps.md` sends it to `old-apps.md` only for an app folder that has a `page.json`, or for an app that needs a button that calls a connected tool or takes a list of rows: that whole app is then written in the old format. `recipes.md` gets one short note: write the buttons shown as JSON as headers in `actions.sql`; each list becomes a `:many` question, read as `data.<question>` with `item.<column>`; single values become columns of a `:one` question, read as `data.<question>.<column>`. `old-apps.md` goes with the old apps.
+**FA-R104** WHEN vamd writes the skill `vam-pages` THE SYSTEM SHALL make `apps.md` the guide for small apps, and keep today's text for old apps, without changes, as `old-apps.md` (question 5). `apps.md` has 2 bytes left of its 8 KiB today, so both can't share it. Each stays within 8 KiB. `SKILLS.md`, within its 16 KiB, sends an agent to `apps.md` for every new app. `apps.md` sends it to `old-apps.md` only for an app folder that has a `page.json`, or for an app that needs a button that calls a connected tool or takes a list of rows: that whole app is then written in the old format. `recipes.md` gets one short note: write the buttons shown as JSON as headers in `actions.sql`; each list becomes a `:many` question, read as `data.<question>` with `item.<column>`; single values become columns of a `:one` question, read as `data.<question>.<column>`. `old-apps.md` goes with the old apps. (changed by FA-R204)
 Proves: an-agent-reads-the-guide-for-an-app-made-of-files; unit tests: vam-orchestrator `pages_skill::tests::` `vam_pages_stays_within_its_size`, `seed_replaces_a_package_folder_named_vam_pages`, `each_link_of_the_skill_leads_to_a_file`
 Status: met
 
-**FA-R105** WHEN an agent reads `apps.md` THE SYSTEM SHALL tell it, in this order:
+**FA-R105** WHEN an agent reads `apps.md` THE SYSTEM SHALL tell it, in this order: (changed by FA-R204)
 
 | Part | What it says |
 |---|---|
@@ -239,6 +239,7 @@ before it publishes.
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-29 | FA-R104, FA-R105 (full-apps), HP-R7, HP-R8 (harness-pages) | B | coordinator 2026-12-29 12:30Z | #634 | With rules, `apps.md` and `old-apps.md` begin with them, and the 8 KiB count without them (FA-R204, FA-R205) |
 | 2026-12-29 | FA-R6 (full-apps) | B | coordinator 2026-12-29 12:03Z | | One more kind of request, `sample`, which only a test sends (FA-R94) |
 | 2026-12-29 | FA-R34, FA-R37 (full-apps) | A | coordinator 2026-12-29 12:03Z | | The maker of `page.json` and the words of the faults live in `vam-spec` (FA-R91) |
 | 2026-12-29 | FA-R49 (full-apps) | B | coordinator 2026-12-29 12:03Z | | `try_app` now takes a small app (FA-R90) |
@@ -253,6 +254,7 @@ before it publishes.
 | 2026-12-30 | FA-R93, FA-R95 | B | coordinator 2026-12-30 02:47Z | #627 | What a test says when the core gives no answer at the start (question 3) |
 | 2026-12-30 | FA-R93 | B | coordinator 2026-12-30 02:47Z | #627 | The words of `app_busy` after three tries to copy (question 4) |
 | 2026-12-30 | FA-R93 | A | coordinator 2026-12-30 05:01Z | #627 | clarification from the review: the words for data that the app can't read, for a time to copy that ends after a changed try, and for one that ends without |
+| 2026-12-29 | FA-R101 (full-apps) | B | coordinator 2026-12-29 12:18Z | | `try_app` no longer needs `run` for an app made of files (FA-R126). `an-agent-that-may-not-run-commands-is-not-offered-the-app-test` is replaced by `an-agent-that-may-not-run-commands-tests-only-apps-made-of-files` |
 
 ## Questions to the owner
 

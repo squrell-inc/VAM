@@ -141,7 +141,7 @@ impl Bench {
     }
 
     /// A machine's disk image in `templates/`.
-    fn image(&self, space: &str, head: &str) -> PathBuf {
+    pub fn image(&self, space: &str, head: &str) -> PathBuf {
         let path = self.layout.template_path(space, head, "none");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, SECRET).unwrap();
@@ -149,7 +149,7 @@ impl Bench {
     }
 
     /// A disk copy made through the API.
-    fn disk_copy(&self, id: &str) -> PathBuf {
+    pub fn disk_copy(&self, id: &str) -> PathBuf {
         let dir = self.places.snapshots.join(id);
         std::fs::create_dir_all(&dir).unwrap();
         let meta = serde_json::json!({ "workspace_id": SPACE }).to_string();
@@ -185,7 +185,7 @@ impl Bench {
 }
 
 /// A damaged history: its first bytes are gone.
-fn damage(bench: &Bench, page: &str) {
+pub(crate) fn damage(bench: &Bench, page: &str) {
     let path = bench.history_path(page);
     let mut bytes = std::fs::read(&path).unwrap();
     bytes[..64].fill(0);
@@ -1333,4 +1333,80 @@ fn a_record_behind_a_linked_folder_is_found() {
     bench.delete(&bench.page, RemovalKind::Data);
     bench.days(5);
     assert!(bench.has_piece(SECRET));
+}
+
+// ---- after a move (team-apps TA-R7, TA-R8) ----
+
+#[derive(Clone)]
+struct NoMachines;
+
+impl crate::page_data::turn::EndAppSession for NoMachines {
+    async fn end(&self, session: String, _space: String) -> Result<(), OrchestratorError> {
+        panic!("no machine to end: {session}");
+    }
+}
+
+/// Shares the app of the bench, which moves it into its own place.
+pub(crate) fn share(bench: &Bench) -> String {
+    bench.sql(&format!(
+        "INSERT INTO spaces (space_id, owner_user_id, label, is_default, created_via,
+             created_at, last_active_at)
+         VALUES ('{SPACE}', 'alice', 'Money', 0, 'api', 1, 1)"
+    ));
+    let changes = crate::page_data::turn::Changes {
+        store: bench.node.store.clone(),
+        layout: bench.layout.clone(),
+        queues: Box::leak(Box::new(SpaceQueues::default())),
+        machines: NoMachines,
+    };
+    let page = bench
+        .store
+        .get_page_any_owner(&bench.page)
+        .unwrap()
+        .unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let shared = changes.share(page, "org".into(), Vec::new());
+    runtime.block_on(shared).unwrap();
+    let page = bench
+        .store
+        .get_page_any_owner(&bench.page)
+        .unwrap()
+        .unwrap();
+    assert_ne!(page.space_id, SPACE);
+    page.space_id
+}
+
+#[test]
+fn a_days_pass_takes_the_lists_that_a_moved_app_left_and_nothing_of_its_place() {
+    let bench = Bench::new();
+    let versions = bench.store.list_page_versions(&bench.page).unwrap();
+    let name = crate::page_publish::manifest_file_name(&versions[0].manifest_hash);
+    let place = share(&bench);
+    let in_place = bench.layout.manifest_path(&place, &name);
+    assert!(bench.has_list(&name) && in_place.exists());
+    // Not while somebody is in the old workspace.
+    let turn = bench.queues.try_idle_turn(SPACE).unwrap();
+    bench.pass();
+    assert!(bench.has_list(&name));
+    drop(turn);
+    bench.days(40);
+    assert!(!bench.has_list(&name));
+    assert!(in_place.exists());
+    assert!(bench.layout.workspace_dir(&place).exists());
+    assert_eq!(
+        bench.newest(&bench.page),
+        [("a".to_string(), SECRET.to_vec())]
+    );
+}
+
+#[test]
+fn the_turn_that_a_pass_waits_for_is_that_of_where_the_app_is() {
+    let bench = Bench::new();
+    let place = share(&bench);
+    let cleaner = bench.cleaner(&|_| {});
+    // The pass read the workspace before the move.
+    let turn = cleaner.wait_for_turn_of(&bench.page, SPACE).unwrap();
+    assert!(bench.queues.try_idle_turn(&place).is_none());
+    assert!(bench.queues.try_idle_turn(SPACE).is_some());
+    drop(turn);
 }

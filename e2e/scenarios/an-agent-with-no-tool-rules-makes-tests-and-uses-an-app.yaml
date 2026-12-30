@@ -1,0 +1,100 @@
+# Proves: FA-R120, FA-R122, FA-R127, FA-R130, FA-R131, FA-R134
+id: an-agent-with-no-tool-rules-makes-tests-and-uses-an-app
+title: An agent with no tool rules makes, tests and uses an app
+description: >
+  An agent with default deny and no rule loads the pages guide, reads apps.md, writes an app, tests it with its sample rows, publishes it and presses a free button, all without a card. A button marked ask shows its card. Its first request says that the files and the publishing are for apps only.
+tags: [chat, apps, approval]
+needs: process
+given:
+  - org-admin
+  - agent-with-no-tool-rules
+when:
+  - chat: { text: "e2e-step:build Make a to-do app", harness: { context: { capabilityMap: true } } }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:press Add one", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:remove Remove it", thread: continue }
+then:
+  - expect: { approval: pending, tool: use_app, fields: { approvalMessage: { contains: "remove" } } }
+  - approve: latest
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "apps.md" } }
+  - expect: { thread: { role: tool, contains: "\"page\":\"ok\"" } }
+  - expect: { thread: { role: tool, contains: "Added Feed the cat" } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0.title: To-do } }
+guards:
+  - vam:crates/vam-orchestrator/src/every_agent.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-runtime/src/tool_words.rs
+  - vam:crates/vam-runtime/src/try_app/mod.rs
+# A guest of this lane is a process with no /mnt/drive9/skills, so the read of apps.md is shown to be allowed and not what it holds; the guide's text comes with load_skill.
+mock:
+  - when: { step: press, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: apps/todo, button: add, values: { title: Feed the cat } } } }
+  - when: { step: remove, lastRole: user, contains: "has already executed" }
+    reply: { text: Removed. }
+  - when: { step: remove, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: apps/todo, button: remove, values: { id: 1 } } } }
+  - when:
+      step: build
+      stepStart: true
+      toolDescribed: { tool: write_file, contains: "Here it works only on the files of apps, in apps/." }
+      systemContains: ["Make: apps with page_publish.", "vam-pages"]
+    reply: { toolCall: { name: load_skill, args: { skill: vam-pages } } }
+  - when: { step: build, stepStart: true }
+    reply: { text: the words for apps are missing }
+  - when: { step: build, toolName: load_skill }
+    reply: { toolCall: { name: read_file, args: { path: /mnt/drive9/skills/vam-pages/apps.md } } }
+  - when: { step: build, toolName: read_file, contains: "denied by security policy" }
+    reply: { text: the guide was refused }
+  - when: { step: build, toolName: read_file }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/todo/app.blocks
+          content: |
+            root = Page("To-do", [Table(data.todos, [Col("To-do", item.title)], actions: [Button("Remove", "remove", values: {id: item.id})], empty: "Nothing to do"), Form("add", [Input("title", "New to-do", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/todo/queries.sql
+            content: |
+              -- name: todos :many
+              select id, title from todo order by id;
+        - name: write_file
+          args:
+            path: apps/todo/actions.sql
+            content: |
+              -- name: add (title: text) :free "Added {title}"
+              -- Adds one to-do
+              insert into todo (title) values (:title);
+
+              -- name: remove (id: integer) :ask "Removed"
+              -- Deletes a to-do
+              delete from todo where id = :id;
+        - name: write_file
+          args:
+            path: apps/todo/tables.sql
+            content: |
+              -- One row per to-do
+              create table todo (
+                id integer primary key,
+                title text not null
+              );
+        - name: write_file
+          args:
+            path: apps/todo/sample.sql
+            content: |
+              insert into todo (title) values ('Buy milk');
+  - when: { step: build, toolName: write_file }
+    reply: { toolCall: { name: try_app, args: { path: apps/todo/app.blocks, data: sample, presses: [{ button: add, values: { title: Water plants } }] } } }
+  - when: { step: build, toolName: try_app }
+    reply: { toolCall: { name: page_publish, args: { path: apps/todo/app.blocks, kind: app, title: To-do } } }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+  - when: { toolName: use_app }
+    reply: { text: Done. }
+status: active

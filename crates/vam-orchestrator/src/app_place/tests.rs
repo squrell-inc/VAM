@@ -340,6 +340,96 @@ async fn a_place_has_no_list_of_pages_and_its_page_names_no_workspace() {
 /// Table B, what has no route of its own: the reads of a run's start, the thread makers of a
 /// hand-off, a request, a prepared chat and a background job, a schedule's or trigger's saved
 /// place, an upgrade's binding and "Always allow".
+/// TA-R23: the pin of a moved app stays, and a refresh starts no run and takes nothing.
+#[tokio::test]
+async fn a_pin_of_a_moved_app_is_not_refreshed_by_an_agent() {
+    let old = Old::new();
+    let mut api = Api::new(old.store.clone());
+    let pin = json!({"kind": "page", "pageId": old.page});
+    let (status, made) = api.call(KEY, "POST", "/v1/pins", &pin).await;
+    assert_eq!(status, 201, "{made}");
+    let made: Value = serde_json::from_str(&made).unwrap();
+    let id = made["pinId"].as_str().unwrap().to_string();
+    old.turn();
+
+    let uri = format!("/v1/pins/{id}/refresh");
+    let (status, body) = api.call(KEY, "POST", &uri, &Value::Null).await;
+    assert_eq!(status, 422, "{body}");
+    assert!(body.contains("not_refreshable"), "{body}");
+    assert!(api.asked.try_recv().is_err());
+    let pin = old.store.get_pin(OWNER, &id).unwrap().unwrap();
+    assert_eq!(pin.refresh_state, "idle");
+    let times = old.store.refresh_run_times_since(&id, 0).unwrap();
+    assert!(times.is_empty(), "{times:?}");
+}
+
+const SCHEDULER: &str = "scheduler";
+
+/// A broker that may fire stored schedules and triggers.
+fn approve_scheduler(store: &SqliteWorkflowStore) {
+    let manifest = vam_spec::v1::CapabilityManifest {
+        broker_id: SCHEDULER.into(),
+        trust_tier: vam_spec::v1::TrustTier::FirstParty as i32,
+        tools: vec![vam_spec::v1::ToolExport {
+            tool_name: "schedule_create".into(),
+            ..Default::default()
+        }],
+        run_request_permission: Some(vam_spec::v1::RunRequestPermission {
+            grant_tools: vec!["schedule_create".into()],
+            loop_guarded_tools: vec!["schedule_create".into()],
+            surface: "schedule".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    store.upsert_hsp_broker_approval(&manifest).unwrap();
+}
+
+/// Fires a schedule that was stored with this place to run in. `Err` when the place is gone.
+fn fire_stored(store: &Arc<SqliteWorkflowStore>, space: &str, thread: &str) -> Result<(), String> {
+    use vam_spec::v1::DenyReason;
+    let constraints = crate::grants::GrantConstraints {
+        agent_urn: AGENT.into(),
+        space_id: space.into(),
+        thread_id: thread.into(),
+        message: "water".into(),
+        playbook_ref: None,
+        inputs: json!({}),
+        on_busy: "QUEUE".into(),
+    };
+    let (_, token) = store
+        .insert_grant_credential(&crate::credentials::GrantInsert {
+            name: "schedule".into(),
+            owner_user_id: OWNER.into(),
+            holder: format!("broker:{SCHEDULER}"),
+            target_kind: "space".into(),
+            target_id: space.into(),
+            constraints_json: serde_json::to_string(&constraints).unwrap(),
+            issued_via: "invoke".into(),
+            source_run_id: None,
+            tool_name: Some("schedule_create".into()),
+            scopes: vec!["runs:start".into()],
+            expires_at: 4_102_444_800,
+        })
+        .unwrap();
+    let state = crate::api::decide::tests::app(store.clone());
+    let request = vam_spec::v1::RequestRunTriggerRequest {
+        run_grant: token,
+        idempotency_key: spaces::mint_id("fire-"),
+        kind: 1,
+        ..Default::default()
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let answer = runtime.block_on(crate::gateway::fire(&state, SCHEDULER, None, request));
+    match DenyReason::try_from(answer.deny_reason) {
+        Ok(DenyReason::TargetGone) => Err(format!("{:?}", answer.error)),
+        _ => Ok(()),
+    }
+}
+
 #[test]
 fn every_way_in_by_function_is_not_found() {
     let old = Old::new();
@@ -361,6 +451,7 @@ fn every_way_in_by_function_is_not_found() {
             .thread_id
     };
 
+    approve_scheduler(store);
     type Way<'a> = (&'a str, Box<dyn Fn(&str) -> Result<(), String> + 'a>);
     fn done<T, E: std::fmt::Debug>(got: Result<T, E>) -> Result<(), String> {
         got.map(drop).map_err(|e| format!("{e:?}"))
@@ -502,6 +593,10 @@ fn every_way_in_by_function_is_not_found() {
         ),
         ("a schedule's or trigger's place", Box::new(grant)),
         (
+            "a stored schedule or trigger that fires",
+            Box::new(|s| fire_stored(store, s, thread)),
+        ),
+        (
             "bind_space_agent",
             Box::new(|s| done(store.bind_space_agent(OWNER, s, AGENT))),
         ),
@@ -527,12 +622,19 @@ fn every_way_in_by_function_is_not_found() {
         .unwrap()
         .is_some());
     old.turn();
+    let runs = || -> i64 {
+        let sql = "SELECT COUNT(*) FROM runs";
+        conn().query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let started = runs();
     for (what, way) in &ways {
         let unknown = spaces::mint_id(spaces::SPACE_PREFIX);
         let refused = way(&unknown).map_err(|e| e.replace(&unknown, "the-id"));
         let place = way(&old.space).map_err(|e| e.replace(&old.space, "the-id"));
         assert_eq!(place, refused, "{what}");
     }
+    assert!(fire_stored(store, &old.space, thread).is_err());
+    assert_eq!(runs(), started);
     // What says nothing for an unknown id says nothing for a place either, and changes nothing.
     assert!(store
         .find_child_thread(OWNER, AGENT, &child)
@@ -568,7 +670,8 @@ impl Moved {
             .unwrap()
             .space_id;
         let page = publish(&store, &space, "snacks");
-        let place = make_place_in(&store.connection.lock().unwrap(), OWNER, &page).unwrap();
+        let place = new_place_id();
+        make_place_in(&store.connection.lock().unwrap(), &place, OWNER, &page).unwrap();
         sql(
             &store,
             &format!("UPDATE pages SET space_id = '{place}' WHERE page_id = '{page}'"),
@@ -764,9 +867,10 @@ fn an_old_database_opens_twice_and_an_app_has_one_place() {
     let store = open();
     let (place, link) = {
         let conn = store.connection.lock().unwrap();
-        let place = make_place_in(&conn, OWNER, "pg_1").unwrap();
-        assert!(make_place_in(&conn, OWNER, "pg_1").is_err());
-        assert!(make_place_in(&conn, OWNER, "pg_2").is_ok());
+        let place = new_place_id();
+        make_place_in(&conn, &place, OWNER, "pg_1").unwrap();
+        assert!(make_place_in(&conn, &new_place_id(), OWNER, "pg_1").is_err());
+        assert!(make_place_in(&conn, &new_place_id(), OWNER, "pg_2").is_ok());
         let link = Link {
             space_id: "sp_old".into(),
             path: "apps/snacks".into(),
@@ -872,7 +976,8 @@ mod machine {
         store.initialize_catalog_schema().unwrap();
         let _ = store.create_user_with_role(APP_OWNER, APP_OWNER, UserRole::Publisher);
         let page = publish_app(&store, node.wm.layout(), SPACE, "bills", None);
-        let place = make_place_in(&store.connection.lock().unwrap(), APP_OWNER, &page).unwrap();
+        let place = new_place_id();
+        make_place_in(&store.connection.lock().unwrap(), &place, APP_OWNER, &page).unwrap();
         sql(
             &store,
             &format!("UPDATE pages SET space_id = '{place}' WHERE page_id = '{page}'"),
@@ -1160,6 +1265,71 @@ mod machine {
                 call.await.unwrap().unwrap();
             }
         }
+    }
+
+    /// TA-R12: the rate of a person's presses on one app is the same in a place.
+    #[tokio::test]
+    async fn presses_in_a_place_are_held_to_the_rate_of_any_app() {
+        let rig = rig();
+        let store = rig.node.store.clone();
+        let manifest = json!({
+            "v": 1, "format": "blocks/1", "page": "page.blocks",
+            "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+            "actions": { "add": {
+                "askFirst": false,
+                "input": { "by": { "type": "integer", "required": true } }
+            } }
+        });
+        let files = [("page.json".to_string(), manifest.to_string().into_bytes())];
+        let stored =
+            crate::page_publish::store_files(rig.node.wm.layout(), &rig.place, &files, 1).unwrap();
+        store
+            .publish_page_version(&NewVersion {
+                owner_user_id: APP_OWNER,
+                space_id: &rig.place,
+                path: "apps/bills/page.json",
+                kind: "app",
+                title: "bills",
+                size: None,
+                refresh_note: None,
+                agent_urn: AGENT,
+                agent_version: "1.0.0",
+                thread_id: "",
+                manifest_hash: &stored.manifest_hash,
+                source_manifest: None,
+                run_id: "run-2",
+                call_id: "",
+                bytes_total: stored.bytes_total,
+                asset_count: stored.asset_count,
+                clean_report: "[]",
+            })
+            .unwrap();
+        let press = async |key: String| {
+            let reply = app_call::handle(app_call::CallJob {
+                store: store.clone(),
+                manager: rig.manager.clone(),
+                page: store.get_page_any_owner(&rig.page).unwrap().unwrap(),
+                caller: APP_OWNER.into(),
+                key: Some(key),
+                action: "add".into(),
+                // Refused for its input after it is counted, so no machine is needed.
+                input: json!({}),
+            })
+            .await;
+            let code = reply.error_code().unwrap_or_default().to_string();
+            (reply.http_status, code)
+        };
+        for i in 0..10 {
+            let pressed = press(format!("press-{i}")).await;
+            assert_eq!(pressed, (400, "input_invalid".to_string()), "press {i}");
+        }
+        // One comes back every 2 s, so a slow machine may let a few more through.
+        let limited = (429, "rate_limited".to_string());
+        let mut refused = false;
+        for i in 10..20 {
+            refused = refused || press(format!("press-{i}")).await == limited;
+        }
+        assert!(refused);
     }
 
     /// TA-1.6 and table B: a snapshot of a machine in a place restores as one that doesn't exist.

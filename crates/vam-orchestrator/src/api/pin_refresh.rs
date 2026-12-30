@@ -4,7 +4,8 @@
 //! row refreshes from that call with no run and answers 200 (`stored_refresh.rs`); any other pin
 //! takes the agent-run refresh below, unchanged, and answers 202.
 //!
-//! Order of checks: the pin is the caller's (404), it is not the Inbox (422 `not_refreshable`),
+//! Order of checks: the pin is the caller's (404), it is not the Inbox or a moved app (422
+//! `not_refreshable`),
 //! the `Idempotency-Key` was not seen for this pin (the first `{runId}` again), the pin is not
 //! already `running` (409 `refresh_running`), the hourly cap (429 `refresh_cap`), then the start
 //! with `skip_if_busy` (409 `space_busy`). Every refusal starts nothing and leaves the pin as it
@@ -75,6 +76,18 @@ fn target_of(state: &AppState, user: &str, pin: &PinRow) -> Result<Target, ApiEr
         space_id,
         page_id: None,
         thread_label: format!("Refresh: {tool}"),
+    })
+}
+
+/// Whether the pinned page is an app in its own place, where no run can start (TA-R23).
+fn shows_a_moved_app(state: &AppState, user: &str, pin: &PinRow) -> Result<bool, ApiError> {
+    let Some(page_id) = pin.page_id.as_deref() else {
+        return Ok(false);
+    };
+    let page = state.store.get_page(user, page_id)?;
+    Ok(match page {
+        Some(page) => state.store.is_app_place(&page.space_id)?,
+        None => false,
     })
 }
 
@@ -161,6 +174,11 @@ pub(crate) async fn refresh_pin(
     }
     if !cr::refreshable(&pin) {
         return Err(not_refreshable("the Inbox tile has nothing to refresh"));
+    }
+    if shows_a_moved_app(&state, &user, &pin)? {
+        return Err(not_refreshable(
+            "this app is shared and lives in its own place; an agent can't refresh it yet",
+        ));
     }
 
     // No key means no dedupe: each call is a new attempt (design question 9).

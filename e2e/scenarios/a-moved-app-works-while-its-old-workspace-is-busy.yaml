@@ -5,6 +5,7 @@ description: >
   After the owner shares an app, an agent's run in the old workspace waits for an approval. The app opens and takes a press, and the run's receipt has no line for them.
 tags: [workspace, apps]
 needs: process
+status: active
 given:
   - org-admin
   - agent-that-builds-apps
@@ -21,6 +22,7 @@ when:
   - expect: { approval: pending, tool: delete_file }
 then:
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, fields: { status: ok, coldStart: true, page.clean.body: { contains: "No snacks yet" } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 204, body: { stay: true } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k1, body: { action: add, input: { title: Tea, cost: "10" } }, fields: { status: ok, durable: true, state.items.0.title: Tea } }
   - approve: latest
   - expect: { run: succeeded }
@@ -78,5 +80,3 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.6, class: product }

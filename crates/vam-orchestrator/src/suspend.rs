@@ -261,6 +261,9 @@ const SU3_COLUMNS: [(&str, &str); 1] = [("diff_base", "TEXT")];
 /// The column for the versions of the apps' data on the kept disk (DS-R240).
 const APP_DATA_COLUMNS: [(&str, &str); 1] = [("app_data", "TEXT")];
 
+/// The column for the session a run was parked on, `''` in every other row.
+const PARKED_SESSION_COLUMNS: [(&str, &str); 1] = [("parked_session", "TEXT NOT NULL DEFAULT ''")];
+
 pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), OrchestratorError> {
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS run_suspend (
@@ -296,6 +299,7 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         .into_iter()
         .chain(SU3_COLUMNS)
         .chain(APP_DATA_COLUMNS)
+        .chain(PARKED_SESSION_COLUMNS)
     {
         if !have.contains(name) {
             connection.execute(
@@ -423,6 +427,20 @@ pub fn begin_write(
     now: i64,
 ) -> Result<PathBuf, OrchestratorError> {
     begin_write_checked(store, drive9_root, snapshot, now, None)
+}
+
+/// The session that the run of this row was parked on. `None` when the row names none or can't be
+/// read.
+pub(crate) fn parked_session(store: &SqliteWorkflowStore, run_id: &str) -> Option<String> {
+    let found: String = lock(store)
+        .ok()?
+        .query_row(
+            "SELECT parked_session FROM run_suspend WHERE run_id = ?1",
+            [run_id],
+            |row| row.get(0),
+        )
+        .ok()?;
+    (!found.is_empty()).then_some(found)
 }
 
 /// The `expected` of the error [`begin_park_write`] returns when the park is no longer due.
@@ -558,8 +576,8 @@ fn begin_write_checked(
     let inserted = connection.execute(
         "INSERT OR IGNORE INTO run_suspend
             (run_id, state, golden_key, workspace_head, vm_size, dir, bytes, expires_at, created_at,
-             kind, thread_ref, agent_id, workspace_id, person_id)
-         VALUES (?1, 'WRITING', ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             kind, thread_ref, agent_id, workspace_id, person_id, parked_session)
+         VALUES (?1, 'WRITING', ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             snapshot.run_id,
             snapshot.golden_key,
@@ -572,7 +590,8 @@ fn begin_write_checked(
             owner.thread_ref,
             owner.agent_id,
             owner.workspace_id,
-            owner.person_id
+            owner.person_id,
+            parked_on.unwrap_or_default()
         ],
     )?;
     if inserted == 0 {
@@ -1348,6 +1367,7 @@ pub fn check_follow_up(
 
 /// KT-R427: a kept machine still has the skills it booted with. A session that has others boots its
 /// own machine, so that what the session notes about its tools is true of the machine it runs on.
+/// The same for the company's rules for apps, which stand in a skill (FA-R207).
 pub(crate) fn check_kept_skills(
     store: &SqliteWorkflowStore,
     kept_run: &str,
@@ -1361,7 +1381,11 @@ pub(crate) fn check_kept_skills(
             .filter(|t| !matches!(t.command.as_str(), "builtin" | "host"))
             .map(|t| (t.tool_name, t.command, t.entrypoint, t.digest))
             .collect();
-        Ok((code, store.tool_skills(session)?))
+        Ok((
+            code,
+            store.tool_skills(session)?,
+            store.noted_app_rules(session)?,
+        ))
     };
     let kept = store
         .get_run_session_id(kept_run)
@@ -1407,31 +1431,49 @@ pub async fn wait_for_park_write(
 fn drop_stored(connection: &Connection, run_ids: &[String]) -> Result<usize, OrchestratorError> {
     let mut dropped = 0;
     for run_id in run_ids {
-        let dir: Option<String> = connection
-            .query_row(
-                "SELECT dir FROM run_suspend WHERE run_id = ?1",
-                params![run_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(dir) = dir else { continue };
-        let dir = PathBuf::from(dir);
-        let under_suspend = dir
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == SUSPEND_DIR);
-        if under_suspend {
-            remove_dir_quietly(&dir);
-        } else {
-            tracing::warn!(
-                "[suspend] run '{run_id}': the row names {}, not under a {SUSPEND_DIR} folder; its row goes, the folder stays",
-                dir.display()
-            );
-        }
-        connection.execute("DELETE FROM run_suspend WHERE run_id = ?1", params![run_id])?;
+        let Some(dir) = take_row(connection, run_id)? else {
+            continue;
+        };
         dropped += 1;
+        remove_taken(&dir);
     }
     Ok(dropped)
+}
+
+/// Deletes the row of one run and answers its folder, `None` without a row.
+fn take_row(connection: &Connection, run_id: &str) -> Result<Option<PathBuf>, OrchestratorError> {
+    let dir: Option<String> = connection
+        .query_row(
+            "SELECT dir FROM run_suspend WHERE run_id = ?1",
+            params![run_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(dir) = dir else { return Ok(None) };
+    connection.execute("DELETE FROM run_suspend WHERE run_id = ?1", params![run_id])?;
+    let dir = PathBuf::from(dir);
+    let under_suspend = dir
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == SUSPEND_DIR);
+    if !under_suspend {
+        tracing::warn!(
+            "[suspend] run '{run_id}': the row names {}, not under a {SUSPEND_DIR} folder; its row goes, the folder stays",
+            dir.display()
+        );
+    }
+    Ok(Some(dir))
+}
+
+/// Deletes the folder of a row that [`take_row`] took, when it is one of ours.
+pub(crate) fn remove_taken(dir: &Path) {
+    let under_suspend = dir
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == SUSPEND_DIR);
+    if under_suspend {
+        remove_dir_quietly(dir);
+    }
 }
 
 fn run_ids_by(
@@ -1462,14 +1504,34 @@ pub(crate) fn drop_rows_of_space(
     connection: &Connection,
     space_id: &str,
 ) -> Result<usize, OrchestratorError> {
-    let run_ids = run_ids_by(
+    drop_stored(connection, &runs_of_space(connection, space_id)?)
+}
+
+/// The rows of [`drop_rows_of_space`] alone, for a transaction that may still fail: the folders
+/// are answered, and [`remove_taken`] deletes them after the commit. A stop between leaves folders
+/// without a row, which the next start removes (SU-R13).
+pub(crate) fn take_rows_of_space(
+    connection: &Connection,
+    space_id: &str,
+) -> Result<Vec<PathBuf>, OrchestratorError> {
+    let mut dirs = Vec::new();
+    for run_id in runs_of_space(connection, space_id)? {
+        dirs.extend(take_row(connection, &run_id)?);
+    }
+    Ok(dirs)
+}
+
+fn runs_of_space(
+    connection: &Connection,
+    space_id: &str,
+) -> Result<Vec<String>, OrchestratorError> {
+    run_ids_by(
         connection,
         "SELECT run_id FROM run_suspend
          WHERE run_id IN (SELECT run_id FROM runs WHERE space_id = ?1)
             OR (kind = 'between_runs' AND workspace_id = ?1)",
         space_id,
-    )?;
-    drop_stored(connection, &run_ids)
+    )
 }
 
 /// SU-R23: deletes the thread's between-runs snapshot (the thread was deleted).
@@ -3634,6 +3696,39 @@ pub(crate) mod tests {
         assert_eq!(check("s-same"), Err(Refusal::DifferentSkills));
         // Neither has a tool of a skill.
         assert_eq!(check_kept_skills(&store, "run-gone", "s-none"), Ok(()));
+    }
+
+    #[test]
+    fn a_kept_machine_with_other_rules_for_apps_is_not_used() {
+        let store = store();
+        for (session, vm) in [("s-prev", "vm"), ("s-new", "vm-2")] {
+            store
+                .create_session(session, None, vm, vm, "storage-default")
+                .unwrap();
+        }
+        store
+            .persist_run_spec_with_owner("run-prev", "{}", Some("s-prev"), "a", None, "", "")
+            .unwrap();
+        let note = |session: &str, rules: &str| store.note_app_rules(session, rules).unwrap();
+        let check = || check_kept_skills(&store, "run-prev", "s-new");
+        // None on either side.
+        assert_eq!(check(), Ok(()));
+        for (kept, new, same) in [
+            ("Euros only.", "Euros only.", true),
+            ("Euros only.", "Rupees only.", false),
+            ("Euros only.", "", false),
+            ("", "Euros only.", false),
+            ("", "", true),
+        ] {
+            note("s-prev", kept);
+            note("s-new", new);
+            let want = if same {
+                Ok(())
+            } else {
+                Err(Refusal::DifferentSkills)
+            };
+            assert_eq!(check(), want, "{kept:?} then {new:?}");
+        }
     }
 
     #[test]

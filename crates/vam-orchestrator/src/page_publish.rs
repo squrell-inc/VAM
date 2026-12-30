@@ -59,6 +59,9 @@ mod in_the_line;
 pub const TOOL: &str = "page_publish";
 pub const MAX_TITLE_CHARS: usize = 120;
 pub const MAX_REFRESH_CHARS: usize = 1000;
+const MOVED_AWAY: &str =
+    "page_refused: this app is shared and lives in its own place; publishing to \
+                          it is not possible yet";
 /// Prefix of a page manifest's file name in the Space's manifest folder.
 pub const MANIFEST_PREFIX: &str = "page-";
 const INDEX_FILE: &str = "index.html";
@@ -1402,8 +1405,44 @@ fn is_card_refresh(store: &SqliteWorkflowStore, run_id: &str) -> bool {
     source.is_some_and(|source| source.starts_with(crate::card_refresh::SOURCE_PREFIX))
 }
 
+/// What the answer of the first publish of an app in a run says before the company's rules
+/// (full-apps FA-R206).
+const COMPANY_RULES: &str = "Your company's rules for apps, written by an admin. If this app \
+    breaks one, change it and publish once more, unless the person asked for it. If not, do nothing.";
+
+/// The `companyRules` part of the answer to the stored version of an app (FA-R206): only for the
+/// first one of the run, and never in a run that only refreshes a pinned page, which nobody
+/// watches and which must not change the app (AH-R308). Where VAM can't tell, there is none.
+fn company_rules(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    run_id: &str,
+    page_id: &str,
+    version: i64,
+) -> Option<String> {
+    let rules = crate::app_rules::for_session(store, session_id);
+    if rules.is_empty() {
+        return None;
+    }
+    // Not `is_card_refresh`: that one takes an unreadable source for no refresh.
+    let asked = store.run_source(run_id).and_then(|source| {
+        let refresh = crate::card_refresh::SOURCE_PREFIX;
+        Ok(!source.is_some_and(|source| source.starts_with(refresh))
+            && store.is_first_app_of_run(run_id, page_id, version)?)
+    });
+    match asked {
+        Ok(true) => Some(format!("{COMPANY_RULES}\n\n{rules}")),
+        Ok(false) => None,
+        Err(why) => {
+            tracing::warn!("{run_id}: the answer has no rules for apps: {why}");
+            None
+        }
+    }
+}
+
 /// Runs one call: `Ok` is the tool result text (`{"pageId","version","kind","title"}`, `"size"`
-/// for a card or an app that has one, and `"warnings"` when there are any).
+/// for a card or an app that has one, `"warnings"` when there are any, and `"companyRules"` as
+/// [`company_rules`] says).
 pub async fn run(
     store: &SqliteWorkflowStore,
     layout: Drive9Layout,
@@ -1418,6 +1457,14 @@ pub async fn run(
     store
         .refuse_if_space_is_going(&ctx.space_id)
         .map_err(|e| typed(format!("page_not_saved: {e}")))?;
+    // The folder of a moved app would make a second app (TA-R16).
+    if args.kind == "app"
+        && store
+            .moved_away(&ctx.space_id, &args.path)
+            .map_err(|_| fault("page_not_saved: the page could not be recorded"))?
+    {
+        return Err(typed(MOVED_AWAY));
+    }
     if !publish_rate().allow(run_id, Instant::now()) {
         return Err(typed(format!(
             "rate_limited: a run publishes at most {MAX_PUBLISHES_PER_WINDOW} pages a minute; wait and try again"
@@ -1695,6 +1742,12 @@ pub async fn run(
     }
     if !warnings.is_empty() {
         answer["warnings"] = json!(warnings);
+    }
+    if args.kind == "app" {
+        let (page_id, version) = (&published.page_id, published.version);
+        if let Some(rules) = company_rules(store, session_id, run_id, page_id, version) {
+            answer["companyRules"] = json!(rules);
+        }
     }
     Ok(answer.to_string())
 }
@@ -3111,9 +3164,10 @@ pub fn delete_manifest(
     }
 }
 
-/// At start: deletes every page manifest file no version row names (PG-R14). The manifest is
-/// written before its row, so a crash between the two leaves one of these. A name that is not a
-/// page manifest (a turn manifest, a `.tmp-` file) is never touched. Returns how many went.
+/// At start: deletes every page manifest file that no version of a page of its workspace names
+/// (PG-R14, team-apps TA-R7). The manifest is written before its row, so a crash between the two
+/// leaves one of these, and so does an app that moved out. A name that is not a page manifest (a
+/// turn manifest, a `.tmp-` file) is never touched. Returns how many went.
 pub fn sweep_orphan_manifests(store: &SqliteWorkflowStore, layout: &Drive9Layout) -> usize {
     let Ok(spaces) = std::fs::read_dir(layout.workspaces_dir()) else {
         return 0;
@@ -3123,21 +3177,9 @@ pub fn sweep_orphan_manifests(store: &SqliteWorkflowStore, layout: &Drive9Layout
         let Some(space_id) = space.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        let Ok(files) = std::fs::read_dir(layout.manifests_dir(&space_id)) else {
-            continue;
-        };
-        for file in files.flatten() {
-            let name = file.file_name().to_string_lossy().to_string();
-            let Some(hash) = name.strip_prefix(MANIFEST_PREFIX) else {
-                continue;
-            };
-            // A failed lookup keeps the file: only a clear "no row" deletes.
-            if matches!(store.page_manifest_in_use(hash), Ok(false)) {
-                delete_manifest(store, layout, &space_id, hash);
-                removed += 1;
-            }
-        }
+        removed += crate::app_move::remove_unused_lists(store, layout, &space_id);
     }
+    crate::app_move::remove_left_places(store, layout, true);
     if removed > 0 {
         tracing::info!(removed, "orphan page manifests removed at start");
     }

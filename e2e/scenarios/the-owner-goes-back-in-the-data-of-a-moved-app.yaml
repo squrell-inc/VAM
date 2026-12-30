@@ -5,6 +5,7 @@ description: >
   One press before the move and one after it. The owner goes back to the data from before the move and opens the app, which shows the old row only. After the data is deleted, an open shows an empty list.
 tags: [workspace, apps]
 needs: process
+status: active
 given:
   - org-admin
   - agent-that-builds-apps
@@ -73,5 +74,3 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.7, class: product }

@@ -1307,7 +1307,9 @@ async fn the_audit_log_names_no_apps_own_place() {
     rig.store.set_audit_ledger(ledger.clone());
     let place = {
         let conn = rig.store.connection.lock().unwrap();
-        crate::app_place::make_place_in(&conn, "alice", &rig.page).unwrap()
+        let place = crate::app_place::new_place_id();
+        crate::app_place::make_place_in(&conn, &place, "alice", &rig.page).unwrap();
+        place
     };
     rig.sql("UPDATE pages SET space_id = ?1", &[&place]);
     rig.sql("UPDATE data_sets SET space_id = ?1", &[&place]);

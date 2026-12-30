@@ -7,10 +7,16 @@
 //! ([`crate::session_targets::SessionToolTarget::for_app_calls`]).
 
 use prost_types::value::Kind;
-use vam_security::{EvaluationRequest, PolicyDecisionPoint};
+use vam_security::{
+    resolve_tool, CedarPolicyEngine, EvaluationContext, EvaluationRequest, PolicyDecisionPoint,
+    PolicyMode, ScopeRule, ToolQuery,
+};
 use vam_spec::permissions::Target;
-use vam_spec::v1::AgentPermissions;
+use vam_spec::small_app::APP_TOOLS_ONLY_INPUT;
+use vam_spec::v1::{AgentPermissions, AgentSpec, RunSpec, SideEffectClass};
 
+use crate::capability_map::Make;
+use crate::catalog_resolve::ResolveMode;
 use crate::error::OrchestratorError;
 use crate::security::PolicyResolutionKind;
 use crate::session_targets::{SessionToolTarget, SourceKind};
@@ -65,6 +71,180 @@ pub(crate) fn unpermitted(pdp: &dyn PolicyDecisionPoint, mut request: Evaluation
     let first = pdp.evaluate(&request).nothing_permits();
     request.context.hitl_approved = Some(true);
     first && pdp.evaluate(&request).nothing_permits()
+}
+
+/// What a run is told about these tools at its start (FA-R131). It grants nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ForRun {
+    /// Those of the file, publish and skill tools that are offered only for apps.
+    pub only: Vec<String>,
+    /// The capability map's "Make" line.
+    pub make: Make,
+}
+
+/// The tools of [`TOOLS`] whose text or calls are narrower when only apps give them. `try_app`
+/// and `use_app` are about apps anyway.
+const NARROWED: [&str; 7] = [
+    "page_publish",
+    "load_skill",
+    "read_file",
+    "write_file",
+    "edit_file",
+    "delete_file",
+    "glob",
+];
+
+/// What own settings say of a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Own {
+    /// They refuse it and name nothing, so only apps give it.
+    Nothing,
+    /// The default, or an old-format policy, allows it or asks.
+    Gives,
+    /// A rule names it, a `forbid` refuses it, or what decides can't be read.
+    Other,
+}
+
+/// [`ForRun`] for a run of `agent`. A shared App's run gets none of this (FA-R128), and nor
+/// does an agent whose declared old-format policy is missing.
+pub(crate) fn for_run(
+    store: &SqliteWorkflowStore,
+    spec: &RunSpec,
+    agent: &AgentSpec,
+    caller: &str,
+    shared: bool,
+) -> ForRun {
+    // As today: only a rule that allows or asks.
+    let ruled = crate::capability_map::page_publish_rule(agent.permissions.as_ref());
+    let as_ruled = if ruled { Make::All } else { Make::No };
+    let shared = shared
+        || store
+            .is_shared_app_workspace(spec.space_id.trim())
+            .unwrap_or(true);
+    let (owner, mode) = crate::catalog_resolve::run_resolve_context(store, spec, caller);
+    if shared || crate::permissions_view::declared_policy_missing(store, agent, &owner, mode) {
+        return ForRun {
+            only: Vec::new(),
+            make: as_ruled,
+        };
+    }
+    let own = own_settings(store, spec, agent, &owner, mode);
+    let only = NARROWED
+        .into_iter()
+        .filter(|tool| own(tool) == Own::Nothing)
+        .map(str::to_string)
+        .collect();
+    let make = match own("page_publish") {
+        _ if ruled => Make::All,
+        Own::Nothing => Make::Apps,
+        Own::Gives => Make::All,
+        Own::Other => Make::No,
+    };
+    ForRun { only, make }
+}
+
+/// What own settings say of each of [`NARROWED`], by the agent's rules or its old-format policy.
+fn own_settings<'a>(
+    store: &SqliteWorkflowStore,
+    spec: &RunSpec,
+    agent: &'a AgentSpec,
+    owner: &str,
+    mode: ResolveMode,
+) -> Box<dyn Fn(&str) -> Own + 'a> {
+    if let Some(permissions) = agent.permissions.as_ref() {
+        return Box::new(move |tool| by_rules(permissions, tool));
+    }
+    let urn = spec
+        .agent_ref
+        .as_ref()
+        .and_then(|r| r.resource_id.as_ref())
+        .map_or_else(|| crate::run_context::agent_urn(agent), |id| id.urn.clone());
+    let pdp = crate::permissions_view::legacy_cedar(store, agent, &urn, owner, mode)
+        .ok()
+        .and_then(|cedar| {
+            CedarPolicyEngine::from_default_schema(&cedar, PolicyMode::Enforce, 1).ok()
+        });
+    match pdp {
+        Some(pdp) => Box::new(move |tool| by_policy(&pdp, &urn, tool)),
+        None => Box::new(|_| Own::Other),
+    }
+}
+
+fn by_rules(permissions: &AgentPermissions, tool: &str) -> Own {
+    if names(permissions, tool) {
+        return Own::Other;
+    }
+    let Ok(target) = Target::parse(&format!("builtin:{tool}")) else {
+        return Own::Other;
+    };
+    let query = ToolQuery {
+        name: tool,
+        target: &target,
+        side_effect: Some(SideEffectClass::MutableLocal),
+        source: None,
+        org: None,
+    };
+    match resolve_tool(permissions, "agent", query) {
+        Ok(scoped) if scoped.agent.decision == ScopeRule::Deny => Own::Nothing,
+        Ok(_) => Own::Gives,
+        Err(_) => Own::Other,
+    }
+}
+
+/// Old format (FA-R129).
+fn by_policy(pdp: &CedarPolicyEngine, urn: &str, tool: &str) -> Own {
+    let side_effect = crate::session::builtin_tool_catalog()
+        .into_iter()
+        .find(|entry| entry.tool_name == tool)
+        .map(|entry| i64::from(entry.side_effect));
+    let mut request = EvaluationRequest {
+        principal: format!("Agent::\"{urn}\""),
+        action: "Action::\"ExecuteTool\"".to_string(),
+        resource: format!("Tool::\"{tool}\""),
+        context: EvaluationContext {
+            side_effect,
+            ..Default::default()
+        },
+        entities: Vec::new(),
+    };
+    if unpermitted(pdp, request.clone()) {
+        return Own::Nothing;
+    }
+    let allowed = pdp.evaluate(&request).is_allowed();
+    request.context.hitl_approved = Some(true);
+    if allowed || pdp.evaluate(&request).is_allowed() {
+        Own::Gives
+    } else {
+        Own::Other
+    }
+}
+
+/// Removes a caller's `app_tools_only` from the run's inputs, before anything reads them.
+pub(crate) fn remove_caller_value(inputs: &mut Option<prost_types::Struct>) {
+    if let Some(fields) = inputs.as_mut() {
+        fields.fields.remove(APP_TOOLS_ONLY_INPUT);
+    }
+}
+
+/// Writes the names into the run's inputs as a JSON list, dropping any earlier value. No name
+/// leaves no input.
+pub(crate) fn insert_app_only(
+    inputs: Option<prost_types::Struct>,
+    only: &[String],
+) -> Option<prost_types::Struct> {
+    let mut inputs = inputs;
+    remove_caller_value(&mut inputs);
+    if only.is_empty() {
+        return inputs;
+    }
+    let mut merged = inputs.unwrap_or_default();
+    merged.fields.insert(
+        APP_TOOLS_ONLY_INPUT.to_string(),
+        prost_types::Value {
+            kind: Some(Kind::StringValue(serde_json::json!(only).to_string())),
+        },
+    );
+    Some(merged)
 }
 
 /// The session's marked row of `tool`, and whether this call of it is an app call (FA-R122,
@@ -177,7 +357,7 @@ fn judged_here(store: &SqliteWorkflowStore, session_id: &str) -> Result<bool, Or
     let Some((run_id, agent_urn)) = store.run_binding_for_session(session_id)? else {
         return Ok(false);
     };
-    if agent_urn.is_none_or(|urn| urn.is_empty()) || store.run_shared_app_id(&run_id)?.is_some() {
+    if agent_urn.is_none_or(|urn| urn.is_empty()) {
         return Ok(false);
     }
     let mut session = crate::policy_legacy::load_session_agent(store, session_id, None)?;
@@ -193,15 +373,33 @@ fn judged_here(store: &SqliteWorkflowStore, session_id: &str) -> Result<bool, Or
             return Ok(false);
         }
     }
-    // The workspace the session holds, and the Space the run names.
-    let held = store.session_workspace_id(session_id)?;
     let named = session.run_spec.map(|spec| spec.space_id);
-    for space_id in std::iter::once(held).chain(named) {
+    Ok(!in_a_shared_app(
+        store,
+        session_id,
+        &run_id,
+        named.as_deref(),
+    )?)
+}
+
+/// Whether the run is a shared App's, or works in one's workspace: the one the session holds, or
+/// the Space `named` by the run (FA-R128, FA-R208). An error where that can't be read.
+pub(crate) fn in_a_shared_app(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    run_id: &str,
+    named: Option<&str>,
+) -> Result<bool, OrchestratorError> {
+    if store.run_shared_app_id(run_id)?.is_some() {
+        return Ok(true);
+    }
+    let held = store.session_workspace_id(session_id)?;
+    for space_id in std::iter::once(held.as_str()).chain(named) {
         if store.is_shared_app_workspace(space_id.trim())? {
-            return Ok(false);
+            return Ok(true);
         }
     }
-    Ok(true)
+    Ok(false)
 }
 
 /// Whether this call of `tool` is one of those FA-R122 lists. Each argument is read as the code

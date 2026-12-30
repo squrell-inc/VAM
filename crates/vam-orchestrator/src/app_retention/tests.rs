@@ -352,6 +352,13 @@ impl World {
         }
     }
 
+    /// Shares the app with the organisation, which moves it into its own place.
+    async fn share(&self, page: &str) {
+        let page = self.store.get_page_any_owner(page).unwrap().unwrap();
+        let changes = self.changes();
+        changes.share(page, "org".into(), Vec::new()).await.unwrap();
+    }
+
     /// `DELETE /v1/apps/{id}/spaces/{space}`.
     async fn ask(&self, app_data: Option<&str>) -> Result<Removed, Reply> {
         let ask = Request {
@@ -887,6 +894,48 @@ fn an_emptied_workspace_is_not_emptied_every_minute() {
         .unwrap();
     assert_eq!(world.reap(now + 1200).deleted, [SPACE]);
     assert!(!world.has_space());
+}
+
+#[tokio::test]
+async fn an_idle_workspace_stays_while_a_moved_apps_history_is_unsound() {
+    // Without another app with data it would be deleted, with one it would be emptied.
+    for another in [false, true] {
+        let world = World::new();
+        if another {
+            world.add_version(&world.empty, &files(&[("a", b"of empty")]));
+        }
+        world.share(&world.bills).await;
+        let history = world.history_path(&world.bills);
+        let good = std::fs::read(&history).unwrap();
+        world.damage(&world.bills);
+        world.sql(
+            "UPDATE apps SET retention_json = '{\"mode\":\"idle_ttl\",\"idleTtlSeconds\":60}'",
+        );
+        let now = crate::spaces::now() + 100;
+        assert_eq!(world.reap(now), Reaped::default(), "{another}");
+        assert!(world.has_space() && !world.started(), "{another}");
+        assert!(world.store.is_left_alone(SPACE, now + 24 * 3600 - 1));
+        // Readable again, it goes like any idle one.
+        std::fs::write(&history, good).unwrap();
+        let reaped = world.reap(now + 24 * 3600);
+        let gone = if another {
+            reaped.emptied
+        } else {
+            reaped.deleted
+        };
+        assert_eq!(gone, [SPACE], "{another}");
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_moved_app_stops_no_delete_by_a_person() {
+    let world = World::new();
+    world.share(&world.bills).await;
+    world.damage(&world.bills);
+    assert_eq!(
+        world.remove(SpaceRemovalKind::Workspace),
+        Ok(Removed::Deleted)
+    );
 }
 
 #[tokio::test]

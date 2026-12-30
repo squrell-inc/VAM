@@ -5,6 +5,7 @@ description: >
   An agent's run in the app's workspace waits for an approval. Sharing the app answers 409 and the app stays private. After the approval and the end of the run, sharing answers 200.
 tags: [workspace, apps]
 needs: process
+status: active
 given:
   - org-admin
   - agent-that-builds-apps-with-shell-and-asks
@@ -77,5 +78,3 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: then.0, class: product }

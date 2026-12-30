@@ -47,7 +47,7 @@ pub(crate) struct SessionAgent {
 
 /// Load the session's run spec. A stored spec that does not parse is corrupt
 /// state, never "no pin".
-fn load_run_spec(
+pub(crate) fn load_run_spec(
     store: &SqliteWorkflowStore,
     session_id: &str,
 ) -> Result<Option<RunSpec>, OrchestratorError> {

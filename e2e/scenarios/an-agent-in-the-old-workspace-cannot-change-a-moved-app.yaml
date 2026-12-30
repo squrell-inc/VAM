@@ -5,6 +5,7 @@ description: >
   After the owner shares an app, a script in the old workspace looks for the app's data and finds none, then writes a file where the data was. The app shows its own rows.
 tags: [workspace, apps]
 needs: process
+status: active
 given:
   - org-admin
   - agent-that-builds-apps-with-shell
@@ -84,5 +85,3 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.7, class: product }
