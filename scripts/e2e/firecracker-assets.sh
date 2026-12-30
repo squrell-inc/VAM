@@ -117,7 +117,13 @@ if [ "$check" -eq 1 ]; then
   exit 0
 fi
 
-want="$(cat scripts/build-rootfs.sh scripts/release/build-guest.sh | sha256sum | cut -d' ' -f1)-$(git ls-files crates/vam-runtime crates/vam-ask Cargo.lock | xargs cat | sha256sum | cut -d' ' -f1)-$(git ls-files scripts/base scripts/images | xargs cat | sha256sum | cut -d' ' -f1)-${VAM_BASE}-${VAM_EXTRA_IMAGES}-doc${VAM_ASSETS_DOC:-0}"
+# Everything compiled into the guest binaries: the workspace crates that vam-runtime (and the
+# vam-doc and vam-ask readers) link, plus the spec files they embed. A new one goes here and into
+# the fc-assets cache keys; scripts/ci/check-guest-crates.sh fails until it does.
+GUEST_CRATES="vam-ask vam-doc vam-page vam-runtime vam-security vam-spec vam-vsock"
+guest_src=(spec/jig spec/page Cargo.lock)
+for c in $GUEST_CRATES; do guest_src+=("crates/$c"); done
+want="$(cat scripts/build-rootfs.sh scripts/release/build-guest.sh | sha256sum | cut -d' ' -f1)-$(git ls-files "${guest_src[@]}" | xargs cat | sha256sum | cut -d' ' -f1)-$(git ls-files scripts/base scripts/images | xargs cat | sha256sum | cut -d' ' -f1)-${VAM_BASE}-${VAM_EXTRA_IMAGES}-doc${VAM_ASSETS_DOC:-0}"
 if [ -f "$ROOTFS" ] && [ -f "$BASE_MANIFEST" ] && [ "$(cat "$STAMP" 2>/dev/null)" = "$want" ]; then
   echo "rootfs up to date"
   # A cached assets folder also holds images that earlier lane runs built (`vam image build`

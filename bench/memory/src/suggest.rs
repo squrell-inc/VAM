@@ -8,8 +8,9 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::json;
 use vam_memory::clock::SystemClock;
+use vam_memory::embed::Embedding;
 use vam_memory::gate::Caller;
-use vam_memory::remember::{remember, RememberCall};
+use vam_memory::remember::{remember_with, RememberCall};
 use vam_memory::rules::Rules;
 use vam_memory::store::Store;
 use vam_memory::suggest::{suggest, word_score, SuggestCall};
@@ -77,7 +78,18 @@ pub fn load(path: &Path) -> Result<Set, String> {
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-pub fn score(set: &Set) -> Result<(Score, Vec<Row>), String> {
+/// The set's facts saved in a fresh store of the service, as the person's own.
+pub struct Seeded {
+    pub store: Store,
+    pub rules: Rules,
+    pub caller: Caller,
+    /// The id the service gave each fact, to its key.
+    pub keys: BTreeMap<String, String>,
+    _dir: tempfile::TempDir,
+}
+
+/// Save every fact of `set`; with an `embedding`, with its vector.
+pub fn seed(set: &Set, embedding: Option<&Embedding<'_>>) -> Result<Seeded, String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let rules = Rules::default();
     let store = Store::open(
@@ -92,7 +104,6 @@ pub fn score(set: &Set) -> Result<(Score, Vec<Row>), String> {
         agent: "assistant".into(),
         ..Caller::default()
     };
-    // The id the service gave each fact, to its key.
     let mut keys = BTreeMap::new();
     for fact in &set.facts {
         let args = json!({
@@ -107,10 +118,27 @@ pub fn score(set: &Set) -> Result<(Score, Vec<Row>), String> {
             run_id: "bench",
             idempotency_key: "",
         };
-        let said = remember(&store, &rules, &call).map_err(|e| e.message)?;
+        let said = remember_with(&store, &rules, &call, embedding).map_err(|e| e.message)?;
         let id = said.split_whitespace().nth(1).unwrap_or_default();
         keys.insert(id.to_string(), fact.key.clone());
     }
+    Ok(Seeded {
+        store,
+        rules,
+        caller,
+        keys,
+        _dir: dir,
+    })
+}
+
+pub fn score(set: &Set) -> Result<(Score, Vec<Row>), String> {
+    let Seeded {
+        store,
+        rules,
+        caller,
+        keys,
+        _dir,
+    } = seed(set, None)?;
     let mut score = Score::default();
     let mut rows = Vec::new();
     for message in &set.messages {
@@ -219,14 +247,28 @@ mod tests {
 
     #[test]
     fn the_set_is_complete() {
-        let set = set();
-        assert!((13..=17).contains(&set.facts.len()));
+        complete(&set(), 13..=17, 40);
+    }
+
+    #[test]
+    fn the_second_set_is_complete() {
+        let second =
+            load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("suggest/set-2.json")).unwrap();
+        complete(&second, 12..=15, 20);
+        assert_ne!(second.person, set().person);
+        let first: HashSet<String> = set().facts.into_iter().map(|f| f.text).collect();
+        assert!(second.facts.iter().all(|f| !first.contains(&f.text)));
+    }
+
+    /// Half of the messages have a fact that fits, both lists have facts, nothing is twice.
+    fn complete(set: &Set, facts: std::ops::RangeInclusive<usize>, messages: usize) {
+        assert!(facts.contains(&set.facts.len()));
         for list in ["personal", "about_you"] {
             assert!(set.facts.iter().any(|f| f.list == list), "{list}");
         }
-        assert_eq!(set.messages.len(), 40);
+        assert_eq!(set.messages.len(), messages);
         let fitting = set.messages.iter().filter(|m| !m.fits.is_empty()).count();
-        assert_eq!(fitting, 20);
+        assert_eq!(fitting, messages / 2);
         let keys: HashSet<&str> = set.facts.iter().map(|f| f.key.as_str()).collect();
         assert_eq!(keys.len(), set.facts.len(), "a key twice");
         for key in set.messages.iter().flat_map(|m| &m.fits) {
