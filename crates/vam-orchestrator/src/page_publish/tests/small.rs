@@ -481,7 +481,7 @@ async fn the_reader_names_every_fault_of_the_files_before_the_machine_is_asked()
         &machine,
         &[
             ("tables.sql", ""),
-            ("screens/more.blocks", "x"),
+            ("parts/more.blocks", "x"),
             ("page.json", "{}"),
             ("changes/1.sql", "x"),
         ],
@@ -492,7 +492,7 @@ async fn the_reader_names_every_fault_of_the_files_before_the_machine_is_asked()
         "page_refused: changes/1.sql: not the name of a change file. Name it like \
          changes/001-due-date.sql: three digits, then 1 to 40 of a-z, 0-9 and -.\n\
          page.json: VAM makes it. Leave it out of the app's files.\n\
-         screens/more.blocks: not in this part yet. Remove it.\n\
+         parts/more.blocks: not in this part yet. Remove it.\n\
          tables.sql: the file is missing. Write it, then publish in a later step."
     );
     assert!(machine.seen().is_empty());
@@ -916,4 +916,71 @@ async fn more_than_40_change_files_are_published() {
         // 45 change files, the four files and `page.json`.
         assert_eq!(pinned(&f).len(), 50, "{saved:?}");
     }
+}
+
+/// FA-R241: 100 files, not counting the `page.json` that VAM made.
+#[tokio::test]
+async fn an_app_made_of_files_may_hold_100_files() {
+    let mut columns = columns();
+    let extra: Vec<(String, String)> = (0..96)
+        .map(|n| {
+            let name = format!("q{n:02}");
+            columns[&name] = json!([{"name": "id", "type": "INTEGER"}]);
+            let text = format!("-- name: {name} :many\nselect id from snack;\n");
+            (format!("queries/{name}.sql"), text)
+        })
+        .collect();
+    let extra: Vec<(&str, &str)> = extra.iter().map(|(n, t)| (&**n, &**t)).collect();
+    let machine = guest_with_columns(columns);
+    let f = with_app(&machine, &extra);
+    publish(&f, "call-1").await.unwrap();
+    assert_eq!(pinned(&f).len(), 101);
+}
+
+/// FA-R240, FA-R245, FA-R254: an app with screens is stored with its routes, and each warning
+/// names the file and the line that the agent wrote.
+#[tokio::test]
+async fn an_app_with_screens_is_published_with_warnings_of_its_files() {
+    let frame = "root = Page(\"Snacks\", [menu, screen])\nmenu = Nav([items, about])\n";
+    let table = "Table(data.items, [Col(\"What\", item.title)])";
+    let items = format!(
+        "route items()\nscreen = Column([Section(\"All\", [{table}, {table}, {table}, {table}])])\n"
+    );
+    let about = "route about()\nscreen = Column([Text(data.total.line), \
+        Form(\"add\", [Input(\"title\", \"What\"), Number(\"cost\", \"Cost\")])])\n";
+    let lost = "route lost()\nscreen = Column([Text(\"Lost\")])\n";
+    let queries = format!("{QUERIES}\n-- name: spare :many\nselect id from snack;\n");
+    let mut columns = columns();
+    columns["spare"] = json!([{"name": "id", "type": "INTEGER"}]);
+    let machine = guest_with_columns(columns);
+    let f = with_app(
+        &machine,
+        &[
+            ("app.blocks", frame),
+            ("queries.sql", &queries),
+            ("screens/items.blocks", &items),
+            ("screens/about.blocks", about),
+            ("screens/lost.blocks", lost),
+        ],
+    );
+    let answer: Value = serde_json::from_str(&publish(&f, "call-1").await.unwrap()).unwrap();
+    let warnings = answer["warnings"].to_string();
+    for said in [
+        "Section at screens/items.blocks:2:",
+        "screens/lost.blocks, line 1: no menu entry",
+        "question spare",
+    ] {
+        assert!(warnings.contains(said), "{said}: {warnings}");
+    }
+    let version = f
+        .store
+        .page_versions_for_run(&f.run)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let file = crate::app_manifest::MANIFEST_FILE;
+    let made = read_app_file(&f.layout, &f.space, &version.manifest_hash, file);
+    let made: Value = serde_json::from_slice(&made.unwrap().unwrap()).unwrap();
+    assert_eq!(made["first"], "items");
+    assert_eq!(made["screens"]["items"]["menu"], true);
 }

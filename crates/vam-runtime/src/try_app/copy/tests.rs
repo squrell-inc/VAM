@@ -168,8 +168,8 @@ fn files_over_256_kb_are_refused_and_none_is_read() {
 fn files_that_an_app_has_none_of_are_named_and_not_read() {
     let m = Machine::new();
     std::fs::write(m.folder.join("page.json"), "{}").unwrap();
-    std::fs::create_dir(m.folder.join("screens")).unwrap();
-    std::fs::write(m.folder.join("screens/x.blocks"), "x").unwrap();
+    std::fs::create_dir(m.folder.join("parts")).unwrap();
+    std::fs::write(m.folder.join("parts/x.blocks"), "x").unwrap();
     // Not an app's file, so its size does not count and nothing of it is read.
     m.sized("photo.raw", 1 << 40);
     let files = m.app().small_files(soon()).unwrap();
@@ -177,7 +177,7 @@ fn files_that_an_app_has_none_of_are_named_and_not_read() {
     let said = faults(files);
     assert!(said.contains("page.json: VAM makes it"), "{said}");
     assert!(
-        said.contains("screens/x.blocks: not in this part yet"),
+        said.contains("parts/x.blocks: not in this part yet"),
         "{said}"
     );
     assert!(
