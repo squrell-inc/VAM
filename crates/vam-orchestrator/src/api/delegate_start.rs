@@ -29,6 +29,9 @@ pub async fn start_children(state: &AppState) -> usize {
         let Some(prepared) = crate::delegation::prepare_child_start(store, &child) else {
             continue;
         };
+        if held(&prepared.spec) {
+            continue;
+        }
         let opts = StartOpts {
             skip_if_busy: false,
             idempotency_key: prepared.spec.idempotency_key.clone(),
@@ -75,6 +78,12 @@ pub async fn start_children(state: &AppState) -> usize {
         }
     }
     started
+}
+
+/// A Space whose line is held is left for the next pass. The start would wait for the press
+/// there, up to 90 s, and every other start on the node behind it.
+fn held(spec: &vam_spec::v1::RunSpec) -> bool {
+    crate::app_queue::queues().is_held(&spec.space_id)
 }
 
 /// Starts every recorded background job whose run has not started yet (BG-R7): as the person
@@ -146,6 +155,9 @@ pub async fn start_reports(state: &AppState) -> usize {
         let Some(prepared) = crate::delegation::prepare_report_start(store, &report) else {
             continue;
         };
+        if held(&prepared.spec) {
+            continue;
+        }
         let opts = StartOpts {
             skip_if_busy: false,
             idempotency_key: prepared.spec.idempotency_key.clone(),
@@ -202,6 +214,9 @@ pub async fn start_reply_reports(state: &AppState) -> usize {
         let Some(prepared) = crate::requests::prepare_reply_report_start(store, &report) else {
             continue;
         };
+        if held(&prepared.spec) {
+            continue;
+        }
         let opts = StartOpts {
             skip_if_busy: false,
             idempotency_key: prepared.spec.idempotency_key.clone(),

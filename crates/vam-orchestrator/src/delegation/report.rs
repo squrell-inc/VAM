@@ -1161,7 +1161,7 @@ pub fn queue_report_after_busy_start(store: &SqliteWorkflowStore, report_run_id:
     let Ok(Some(row)) = delegation_for_report(store, report_run_id) else {
         return false;
     };
-    let Ok(Some(live)) = crate::api::inbox::holding_run_on(store, &row.parent_space_id) else {
+    let Some(live) = crate::api::inbox::behind_busy_start(store, &row.parent_space_id) else {
         return false;
     };
     let target = match delivery(store, &row) {
