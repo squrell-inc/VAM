@@ -350,7 +350,7 @@ One after the other in one worktree, each in a fresh agent.
 |---|---|---|---|---|---|---|
 | **PR 1** W1 | 2.1, 2.2 | Sonnet medium | One small merge with a check to prove; 11 scenarios after a pattern | none | M, 900, mostly YAML | [x] |
 | W2 | 2.3 to 2.5 | Sonnet high | Security: who has which level | W1 | M, 700 | [x] |
-| W3 | 2.6 to 2.9 | Sonnet high | Security: each press and open is checked, also after a wait | W2 | L, 900 | [ ] |
+| W3 | 2.6 to 2.9 | Sonnet high | Security: each press and open is checked, also after a wait | W2 | L, 900 | [x], one scenario open (Found in W3) |
 | W4 | 2.10 to 2.12 | Sonnet medium | What a colleague reads, after an existing pattern, and the papers | W3 | M, 700 | [ ] |
 | **PR 2** W5 | 2.13, 2.14 | Sonnet medium | One number, raised in few places | PR 1 | M, 500 | [ ] |
 | W6 | 2.15, 2.16 | Sonnet high | Many people at once: a mistake shows old data or lets the line hang | W5 | M, 800 | [ ] |
@@ -409,13 +409,13 @@ integration tests, a microVM, many people on a real node (phase 9).
 **T2:** `cargo test -p vam-orchestrator --lib -- page_share app_move api::pages pages::`. Scenarios: the one of W2, the TA1 ones that share.
 
 ### W3: every press and open (PR 1)
-- [ ] `TA-2.6` **The door** (R46, R49). A check before `begin`: no access gives 404 and no row; "look" gives 403 and a refused row without its key. The same 404 in `post_open`, `put_template` and
+- [x] `TA-2.6` **The door** (R46, R49). A check before `begin`: no access gives 404 and no row; "look" gives 403 and a refused row without its key. The same 404 in `post_open`, `put_template` and
   `post_start` (`api/page_actions.rs`), before the kind of page. Tests: every route for an app, an old app, a document and no page, byte for byte the same.
-- [ ] `TA-2.7` **The caller is not the owner** (R47, R48). `may_press` lets a level in and gives both. Rate, opens, name, the history's `who` and the row take the caller. Tests: 31 presses of one
+- [x] `TA-2.7` **The caller is not the owner** (R47, R48). `may_press` lets a level in and gives both. Rate, opens, name, the history's `who` and the row take the caller. Tests: 31 presses of one
   person beside one of the owner; the name in the app; the id in the history.
-- [ ] `TA-2.8` **Checked again** (R45). At its turn for every press, not only after a move; in `in_the_turn` for an open; in `replay` right before the stored answer. A refusal there frees the key. Tests: each row of
+- [x] `TA-2.8` **Checked again** (R45). At its turn for every press, not only after a move; in `in_the_turn` for an open; in `replay` right before the stored answer. A refusal there frees the key. Tests: each row of
   the table of R45, with the switch off and with the account closed while a press waits.
-- [ ] `TA-2.9` **The scenarios that change** (R46): one goes, three say 404.
+- [x] `TA-2.9` **The scenarios that change** (R46): one goes, three say 404.
 
 **Traps**
 1. The agent's way (`use_app`) calls neither `handle` nor the door. It must stay as it is: no agent gets into a place (phase 4).
@@ -509,6 +509,14 @@ R59, R60: 2.17. R61: 2.13, 2.18, 2.19. All 22 have an item. TA-2.1 has no requir
 - `level_not_allowed` is answered for every app body with a known `audience` and `orgLevel` `change`, whatever else is wrong in it.
 - A person named before the levels has no `level` in the audience answer, and an `org` app from then has no `orgLevel`: both are optional in `openapi.yaml` (W4).
 - Until W7 a copy holds no level and names nobody beside `org`, so a restored shared app is open to its owner alone.
+
+### Found in W3
+- **Open question.** `the-whole-company-has-a-level-...` stays pending, red at `then.5`: it asks for `errorCode` `page_not_found` on `GET /v1/pages/{id}` of a person without access. That route's 404 for a
+  page that doesn't exist has no `errorCode` (only with `dataVersion`), and the spec asks for none. All other steps pass (tried with that one field left out). `a-removed-person-...` (W4) asks the same.
+- `app_call::let_in` is the check of a level on a press, an open, a stay and a replay; `may_press` calls it. W5's `?since=` and W6's shared answer need the same question.
+- A retry that is refused right before the stored answer frees no key when the first press ran: else the same key could press twice. A press refused at its own turn frees its key.
+- The core of an app made of files is told no name, for the owner either: the name (`CallContext.by`) reaches only the program of an old app, which can't be shared. `:person` is phase 6.
+- TA-R2 in `1-own-place.md` still names the removed scenario (W4, papers).
 
 ## Progress log
 
