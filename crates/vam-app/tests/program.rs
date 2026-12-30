@@ -5,7 +5,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -421,6 +421,43 @@ fn a_question_that_needs_too_much_memory_after_a_press_does_not_undo_it() {
     assert_eq!(got["core"]["faults"][0]["wrong"], "out of memory");
     let got = answer(&todo(json!({"kind": "look", "data_folder": folder})));
     assert_eq!(got["state"]["todos"].as_array().unwrap().len(), 2);
+}
+
+/// Logic needs no more of the process than SQL does (FA-R285): the program runs it with no
+/// environment and says nothing on its error output, also when it is stopped.
+#[test]
+fn a_press_runs_logic_and_stops_it_when_it_does_not_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    let press = |title: &str| {
+        let mut request = add(&folder, title);
+        request["files"]["actions.sql"] = json!("-- name: clear :free\ndelete from todo");
+        request["files"]["logic/add.js"] = json!(
+            "// name: add (title: text) :free \"Added {title}\"\n\
+             function add({ title }) {\n\
+               app.run('insert into todo (title) values (:title)', { title });\n\
+               if (title === 'loop') for (;;) {}\n\
+               if (title === 'no') app.stop('No');\n\
+               if (title === 'who') return app.by + ' ' + new Date(0).getUTCFullYear() + app.today.length;\n\
+             }"
+        );
+        request["ask"]["by"] = json!("person");
+        answer(&request)
+    };
+    assert_eq!(press("milk")["result"]["message"], "Added milk");
+    assert_eq!(press("who")["result"]["message"], "person 197010");
+    assert_eq!(
+        press("no")["error"],
+        json!({"code": "stopped", "message": "No"})
+    );
+    let started = Instant::now();
+    assert_eq!(press("loop")["error"]["code"], "too_slow");
+    assert!(started.elapsed() < Duration::from_secs(4));
+    let got = answer(&todo(json!({"kind": "look", "data_folder": folder})));
+    assert_eq!(
+        got["state"]["todos"],
+        json!([{"title": "milk"}, {"title": "who"}])
+    );
 }
 
 /// Root may write anywhere, so then the program runs as `nobody`, from a copy that it can reach.

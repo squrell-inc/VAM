@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 use vam_doc::app_page::{AppPageRequest, SmallPage};
-use vam_spec::app_core::{code, CoreAsk, CorePart, CoreRequest};
+use vam_spec::app_core::{code, By, CoreAsk, CorePart, CoreRequest};
 use vam_spec::app_files::{App, Files};
 use vam_spec::app_input::check_input;
 use vam_spec::app_manifest::AppManifest;
@@ -381,6 +381,8 @@ async fn press(
         data_folder: data_folder.to_string(),
         action: wanted.button.clone(),
         values,
+        // A test is the agent's press (FA-R283).
+        by: Some(By::Agent),
     };
     let ran = core.ask(ask, Some(copy)).await?;
     Ok(judge(press.ran(), &ran))
@@ -420,7 +422,7 @@ fn judge(press: Press, ran: &Ran) -> Tested {
             }
         }
         HandlerAnswer::Refused { code, message } => match code.as_str() {
-            code::REFUSED => {
+            code::REFUSED | code::STOPPED => {
                 let press = press.result("app_refused").error(&code);
                 press.core_message(&message).into()
             }

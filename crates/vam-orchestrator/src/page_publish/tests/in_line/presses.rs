@@ -130,6 +130,7 @@ async fn a_press_asks_the_core_with_the_published_files_and_answers_as_always() 
         action,
         values,
         data_folder,
+        ..
     } = &sent.core.ask
     else {
         panic!("not a press: {:?}", sent.core.ask);

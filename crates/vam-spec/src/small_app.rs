@@ -449,7 +449,7 @@ pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checke
         .iter()
         .filter(|a| a.mark == Mark::Free && asking.contains(&a.name))
         .map(|a| Fault {
-            file: "actions.sql".into(),
+            file: file_of(a).into(),
             line: Some(a.line),
             place: Some(Place::Action(a.name.clone())),
             wrong: "marked :free, but the page asks the person there (confirm, or tone danger)"
@@ -515,6 +515,11 @@ fn sentence(mut text: String) -> String {
     text
 }
 
+/// The file that an action is written in.
+fn file_of(action: &Action) -> &str {
+    action.logic.as_deref().unwrap_or("actions.sql")
+}
+
 /// A warning for each action that is free to press and has a name like delete or send (UA-R5),
 /// as [`crate::app_manifest::risky_name_warnings`] gives it for an app with `page.json`.
 pub fn risky_name_warnings(app: &App) -> Vec<String> {
@@ -523,9 +528,11 @@ pub fn risky_name_warnings(app: &App) -> Vec<String> {
         .filter(|a| a.mark == Mark::Free && is_risky_name(&a.name))
         .map(|a| {
             format!(
-                "actions.sql, line {}: action {} is marked :free; mark it :ask if the press can't \
+                "{}, line {}: action {} is marked :free; mark it :ask if the press can't \
                  be undone or reaches other people",
-                a.line, a.name
+                file_of(a),
+                a.line,
+                a.name
             )
         })
         .collect()

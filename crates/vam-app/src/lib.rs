@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use vam_spec::app_core::{
-    code, CoreAnswer, CoreAsk, CorePart, CoreRequest, OldTables, LOOK_LIMIT, MAX_ANSWER_BYTES,
+    code, By, CoreAnswer, CoreAsk, CorePart, CoreRequest, OldTables, LOOK_LIMIT, MAX_ANSWER_BYTES,
 };
 use vam_spec::app_files::{self, App};
 
@@ -66,7 +66,12 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
             data_folder,
             action,
             values,
-        } => press::press(&app, Path::new(data_folder), action, values, run),
+            by,
+        } => {
+            // Without it, logic holds the presser to what an agent may.
+            let by = by.unwrap_or(By::Agent);
+            press::press(&app, Path::new(data_folder), action, values, by, run)
+        }
     }
 }
 
