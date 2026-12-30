@@ -225,7 +225,7 @@ impl<E: EndAppSession + Clone> Changes<E> {
                 .await?
             };
             let (held, _) = me
-                .hold_where(&page.page_id, &page.space_id, Some(&page.page_id))
+                .hold_where(&page.page_id, &page.space_id, &who, Some(&page.page_id))
                 .await?;
             blocking(move || {
                 let _held = held;
@@ -275,7 +275,8 @@ impl<E: EndAppSession + Clone> Changes<E> {
                 // As before there was app data: also while an agent works (DS-R333).
                 Target::PageOnly if !in_place => (None, space_id),
                 _ => {
-                    let (held, space_id) = me.hold_where(&page_id, &space_id, None).await?;
+                    let held = me.hold_where(&page_id, &space_id, &asker.user_id, None);
+                    let (held, space_id) = held.await?;
                     (Some(held), space_id)
                 }
             };
@@ -296,12 +297,29 @@ impl<E: EndAppSession + Clone> Changes<E> {
     /// Waits for the Space and keeps everyone else out of it. An idle app machine is ended first.
     /// With `must_save`, a page whose last changes could not be saved then refuses (DS-R316).
     pub async fn hold(&self, space_id: &str, must_save: Option<&str>) -> Result<Held, Refusal> {
+        self.hold_for(space_id, None, must_save).await
+    }
+
+    /// [`Self::hold`] that says who waits: in an app's own place each person has their own share
+    /// of the line (team-apps TA-R58).
+    async fn hold_for(
+        &self,
+        space_id: &str,
+        who: Option<&str>,
+        must_save: Option<&str>,
+    ) -> Result<Held, Refusal> {
         if crate::app_idle::app_sessions_stopping() {
             return Err(Refusal::Busy);
         }
-        let busy = |_| Refusal::Busy;
-        let turn = self.queues.call_turn(space_id).await.map_err(busy)?;
-        let line = Line::Turn { _turn: turn };
+        let turn = if self.store.is_app_place(space_id)? {
+            let who = who.map(crate::owner::resolved_owner);
+            self.queues.place_turn(space_id, who, Instant::now()).await
+        } else {
+            self.queues.call_turn(space_id).await
+        };
+        let line = Line::Turn {
+            _turn: turn.map_err(|_| Refusal::Busy)?,
+        };
         let deadline = Instant::now() + LET_GO;
         self.hold_in(line, space_id, must_save, deadline).await
     }
@@ -333,12 +351,13 @@ impl<E: EndAppSession + Clone> Changes<E> {
         &self,
         page_id: &str,
         space_id: &str,
+        who: &str,
         must_save: Option<&str>,
     ) -> Result<(Held, String), Refusal> {
         let mut space = space_id.to_string();
         loop {
             // A refusal of the workspace that the app has left says nothing about the app.
-            let held = self.hold(&space, must_save).await;
+            let held = self.hold_for(&space, Some(who), must_save).await;
             match self.where_is(page_id)? {
                 Some(now) if now != space => {
                     drop(held);
