@@ -12681,6 +12681,13 @@ export interface paths {
                         "application/json": components["schemas"]["RestoreSessionResponse"];
                     };
                 };
+                /** @description The snapshot doesn't exist or isn't the caller's. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
             };
         };
         delete?: never;

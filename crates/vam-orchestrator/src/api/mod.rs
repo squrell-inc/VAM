@@ -1586,6 +1586,9 @@ async fn restore_session(
         .as_ref()
         .map(|r| r.urn.clone())
         .ok_or_else(|| OrchestratorError::InvalidContract("snapshot_id required".into()))?;
+    state
+        .store
+        .load_snapshot_for_owner(&snapshot_id, auth.owner_user_id())?;
     let new_session_id = req
         .new_session_id
         .as_ref()

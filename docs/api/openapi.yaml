@@ -6580,6 +6580,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RestoreSessionResponse"
+        "404":
+          description: The snapshot doesn't exist or isn't the caller's.
 
   /v1/people:
     get:

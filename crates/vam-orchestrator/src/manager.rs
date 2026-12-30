@@ -1738,6 +1738,7 @@ pub struct SessionManager {
     cmd_tx: mpsc::Sender<ManagerCommand>,
     cid_allocator: Arc<CidAllocator>,
     space_moves: Arc<crate::data_sets::daily::SpaceMoves>,
+    store: Arc<SqliteWorkflowStore>,
 }
 
 impl SessionManager {
@@ -1752,6 +1753,7 @@ impl SessionManager {
                 space_moves: store.space_moves.clone(),
                 cmd_tx,
                 cid_allocator,
+                store,
             },
             cmd_rx,
         )
@@ -1930,7 +1932,7 @@ impl SessionManager {
         new_session_id: String,
     ) -> Result<(), OrchestratorError> {
         // As in `create_session_with_claim`. A snapshot that can't be read is refused below.
-        let _start = match read_snapshot_meta(&snapshot_id) {
+        let _start = match self.store.load_snapshot_meta(&snapshot_id) {
             Ok(meta) => Some(self.space_moves.begin_start(&meta.workspace_id).await),
             Err(_) => None,
         };
@@ -4077,17 +4079,6 @@ async fn handle_create_snapshot(
     Ok(meta)
 }
 
-fn read_snapshot_meta(snapshot_id: &str) -> Result<SnapshotMetadata, OrchestratorError> {
-    let meta_path = snapshot_root().join(snapshot_id).join("meta.json");
-    if !meta_path.exists() {
-        return Err(OrchestratorError::NotFound(format!(
-            "Snapshot {snapshot_id} not found"
-        )));
-    }
-    let meta = std::fs::read_to_string(&meta_path)?;
-    serde_json::from_str(&meta).map_err(|e| OrchestratorError::Core(e.to_string()))
-}
-
 #[allow(clippy::too_many_arguments)] // flat parameter list is the established call shape; a params struct would change callers
 async fn handle_restore_session(
     store: Arc<SqliteWorkflowStore>,
@@ -4101,7 +4092,7 @@ async fn handle_restore_session(
     new_session_id: String,
     telemetry_capture: vam_telemetry::TelemetryCapture,
 ) -> Result<(), OrchestratorError> {
-    let meta = read_snapshot_meta(&snapshot_id)?;
+    let meta = store.load_snapshot_meta(&snapshot_id)?;
 
     let vm_id = format!("vm-{}", new_session_id);
     let storage_profile_id = "default".to_string();

@@ -5,17 +5,22 @@
 //! two users is `crates/vam-orchestrator/tests/evidence_pack_test.rs`
 //! (`two_user_evidence_export_verify_isolated`).
 
+// SNAPSHOT_STATE_LOCK is held for a whole test (process env); no deadlock risk.
+#![allow(clippy::await_holding_lock)]
+
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use tokio::net::UnixStream;
 use tower::ServiceExt;
 use vam_core::{CidAllocator, MockVmm};
+use vam_network::NetResourcePool;
 use vam_orchestrator::api::auth::ControlPlanePdp;
 use vam_orchestrator::api::{self, AppState};
 use vam_orchestrator::keys::{mint_api_key_secret, MEMBER_SCOPES, PUBLISHER_SCOPES};
-use vam_orchestrator::manager::SessionManager;
+use vam_orchestrator::manager::{drive9_runtime, run_manager_loop, SessionManager};
 use vam_orchestrator::secrets::SecretsVault;
 use vam_orchestrator::users::UserRole;
 use vam_orchestrator::workflow::SqliteWorkflowStore;
@@ -603,4 +608,240 @@ async fn isolation_two_user_coverage_map_single_user_parity() {
     let runs = app.oneshot(bearer_get("/v1/runs", &secret)).await.unwrap();
     let runs_body = response_body(runs).await;
     assert!(runs_body.contains("run-local-map"), "{runs_body}");
+}
+
+// --- Snapshot restore: restore answers only the snapshot's owner ---
+
+/// The tests below point the drive9 and snapshot roots (process env) at their own folder.
+static SNAPSHOT_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A two-member node with a running manager on `MockVmm`.
+struct RestoreRig {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    dir: tempfile::TempDir,
+    store: Arc<SqliteWorkflowStore>,
+    manager: SessionManager,
+    app: axum::Router,
+    alice: String,
+    bob: String,
+}
+
+fn restore_rig() -> RestoreRig {
+    let lock = SNAPSHOT_STATE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().expect("state tempdir");
+    let _ = vam_orchestrator::signing::install(vam_orchestrator::signing::NodeKeys::ephemeral());
+    for (name, key) in [
+        ("drive9", "VAM_DRIVE9_ROOT"),
+        ("snapshots", "VAM_SNAPSHOT_ROOT"),
+    ] {
+        let root = dir.path().join(name);
+        std::fs::create_dir_all(&root).expect("state root");
+        std::env::set_var(key, &root);
+    }
+    let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+    store.initialize_catalog_schema().unwrap();
+    let (alice, bob) = two_members(&store);
+
+    let vault = SecretsVault::for_tests(store.clone());
+    let cid_allocator = Arc::new(CidAllocator::default());
+    let vmm_factory: VmmFactory = Arc::new(|_vm_id, _guest_cid| Box::new(MockVmm::new()));
+    let (manager, cmd_rx) =
+        SessionManager::new(store.clone(), cid_allocator.clone(), vmm_factory.clone());
+    let (workspace_manager, catalog_cache) = drive9_runtime().expect("drive9 runtime");
+    tokio::spawn(run_manager_loop(
+        store.clone(),
+        vault.clone(),
+        cid_allocator,
+        vmm_factory,
+        workspace_manager,
+        catalog_cache,
+        Arc::new(NetResourcePool::for_tests()),
+        cmd_rx,
+        vam_telemetry::TelemetryCapture::default(),
+    ));
+    let app = test_app(AppState {
+        store: store.clone(),
+        vault,
+        manager: manager.clone(),
+        pdp: Arc::new(ControlPlanePdp::new().expect("pdp")),
+        listen_addr: "127.0.0.1:8080".to_string(),
+        draining: Arc::new(AtomicBool::new(false)),
+        ready: Arc::new(AtomicBool::new(true)),
+        e2e_mock_scripts: false,
+    });
+    RestoreRig {
+        _lock: lock,
+        dir,
+        store,
+        manager,
+        app,
+        alice,
+        bob,
+    }
+}
+
+/// An id no other test process uses: VM sockets are named after it.
+fn unique_id(name: &str) -> String {
+    format!("{name}-{}", std::process::id())
+}
+
+/// Registers the guest of one VM when its host listener appears.
+fn spawn_guest(vm_id: String) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let socket = format!(
+            "{}_52",
+            vam_core::jail::vsock_uds_path(&vm_id).to_string_lossy()
+        );
+        for _ in 0..500 {
+            if let Ok(stream) = UnixStream::connect(&socket).await {
+                let _ = vam_vsock::run_guest_registration(stream, &vm_id, 3).await;
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+}
+
+/// Bob boots a session on `workspace_id`, snapshots it through the route and ends it.
+async fn bob_snapshot(rig: &RestoreRig, workspace_id: &str, name: &str) -> String {
+    let session_id = unique_id(&format!("src-{name}"));
+    let vm_id = format!("vm-{session_id}");
+    rig.store
+        .create_session_with_owner(&session_id, None, &vm_id, workspace_id, "default", "bob")
+        .unwrap();
+    let guest = spawn_guest(vm_id.clone());
+    rig.manager
+        .create_session(
+            session_id.clone(),
+            None,
+            vm_id,
+            workspace_id.to_string(),
+            "default".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+    guest.abort();
+    let snapshot_id = format!("snap-{name}");
+    let resp = rig
+        .app
+        .clone()
+        .oneshot(bearer_json(
+            "POST",
+            &format!("/v1/sessions/{session_id}/snapshots"),
+            &rig.bob,
+            &format!("snapshot-{name}"),
+            serde_json::json!({"snapshotId": {"urn": snapshot_id}, "kind": 1}),
+        ))
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body = response_body(resp).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.manager.terminate_session(session_id).await.unwrap();
+    snapshot_id
+}
+
+async fn restore(
+    rig: &RestoreRig,
+    secret: &str,
+    snapshot_id: &str,
+    new_session_id: &str,
+) -> (StatusCode, String) {
+    let guest = spawn_guest(format!("vm-{new_session_id}"));
+    let resp = rig
+        .app
+        .clone()
+        .oneshot(bearer_json(
+            "POST",
+            "/v1/sessions/restore",
+            secret,
+            &format!("restore-{new_session_id}"),
+            serde_json::json!({
+                "snapshotId": {"urn": snapshot_id},
+                "newSessionId": {"urn": new_session_id}
+            }),
+        ))
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body = response_body(resp).await;
+    guest.abort();
+    (status, body)
+}
+
+/// The answer is the one for a snapshot id that was never used, and no session was made.
+async fn assert_not_found(rig: &RestoreRig, secret: &str, snapshot_id: &str, name: &str) {
+    let new_session_id = unique_id(name);
+    let (status, body) = restore(rig, secret, snapshot_id, &new_session_id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{snapshot_id}: {body}");
+    let unknown = "snap-never-taken";
+    let (unknown_status, unknown_body) =
+        restore(rig, secret, unknown, &unique_id(&format!("{name}-unknown"))).await;
+    assert_eq!(unknown_status, StatusCode::NOT_FOUND, "{unknown_body}");
+    assert_eq!(
+        body.replace(snapshot_id, "ID"),
+        unknown_body.replace(unknown, "ID")
+    );
+    assert!(
+        rig.store.load_session(&new_session_id).is_err(),
+        "no session row for {new_session_id}"
+    );
+}
+
+#[tokio::test]
+async fn restore_of_another_members_snapshot_is_not_found() {
+    let rig = restore_rig();
+    let snapshot_id = bob_snapshot(&rig, "bob--ws", "other").await;
+    assert_not_found(&rig, &rig.alice, &snapshot_id, "new-other").await;
+}
+
+#[tokio::test]
+async fn restore_of_an_own_snapshot_succeeds() {
+    let rig = restore_rig();
+    let space = rig
+        .store
+        .create_space("bob", None, "Bob's Space", "api", None)
+        .unwrap();
+    for (workspace_id, name) in [("bob--ws", "own"), (space.space_id.as_str(), "own-space")] {
+        let snapshot_id = bob_snapshot(&rig, workspace_id, name).await;
+        let new_session_id = unique_id(&format!("new-{name}"));
+        let (status, body) = restore(&rig, &rig.bob, &snapshot_id, &new_session_id).await;
+        assert_eq!(status, StatusCode::OK, "{workspace_id}: {body}");
+        assert!(body.contains(&new_session_id), "{body}");
+        rig.manager.terminate_session(new_session_id).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn restore_on_a_workspace_the_caller_does_not_own_is_not_found() {
+    let rig = restore_rig();
+    let space = rig
+        .store
+        .create_space("alice", None, "Alice's Space", "api", None)
+        .unwrap();
+    let snapshot_id = bob_snapshot(&rig, &space.space_id, "space").await;
+    assert_not_found(&rig, &rig.bob, &snapshot_id, "new-space").await;
+}
+
+#[tokio::test]
+async fn restore_of_a_snapshot_the_store_does_not_record_is_not_found() {
+    let rig = restore_rig();
+    let recorded = bob_snapshot(&rig, "bob--ws", "recorded").await;
+    let root = rig.dir.path().join("snapshots");
+    let meta: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join(&recorded).join("meta.json")).unwrap(),
+    )
+    .unwrap();
+    for (snapshot_id, name) in [("snap-file-only", "file"), ("../outside-root", "outside")] {
+        let mut meta = meta.clone();
+        meta["snapshot_id"] = snapshot_id.into();
+        std::fs::create_dir_all(root.join(snapshot_id)).unwrap();
+        std::fs::write(root.join(snapshot_id).join("meta.json"), meta.to_string()).unwrap();
+        for (secret, who) in [(&rig.alice, "alice"), (&rig.bob, "bob")] {
+            assert_not_found(&rig, secret, snapshot_id, &format!("new-{name}-{who}")).await;
+        }
+    }
 }
