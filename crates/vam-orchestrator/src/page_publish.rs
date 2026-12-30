@@ -4483,6 +4483,7 @@ more = Card([Text("More")])
                 std::fs::write(dir.path().join(name), bytes).unwrap();
             }
             let tested = check(&AppPageRequest {
+                app: None,
                 dir: dir.path().to_string_lossy().into_owned(),
                 files: files.iter().map(|(name, _)| name.to_string()).collect(),
                 program: program.clone(),
