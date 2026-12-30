@@ -6,11 +6,11 @@
 //! app whole in one place: the old one until the commit, the new one after it. Nothing is ever
 //! undone. What the other place keeps goes at the next start or in the daily clean-up.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
@@ -63,10 +63,28 @@ pub(crate) enum MoveStep {
 /// `false` stops the move there, as a failure or a stop of VAM would.
 pub(crate) type Watch = Arc<dyn Fn(MoveStep) -> bool + Send + Sync>;
 
+/// Makes the audience changes of one page take effect one after the other, in the order they
+/// came (TA-R8). Taken before the line of any workspace.
+#[derive(Debug, Default)]
+pub(crate) struct AudienceOrder(Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
+
+impl AudienceOrder {
+    async fn turn(&self, page_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
+            // One that somebody holds or waits for has more than this reference.
+            map.retain(|_, lock| Arc::strong_count(lock) > 1);
+            Arc::clone(map.entry(page_id.to_string()).or_default())
+        };
+        lock.lock_owned().await
+    }
+}
+
 impl<E: EndAppSession + Clone> Changes<E> {
-    /// Shares a small app that its caller saw in a workspace: moves it into its own place and
-    /// stores the audience in the same step (TA-R1). A share that moved it meanwhile leaves the
-    /// audience alone to change. The move goes on when the caller hangs up.
+    /// Stores who a page is shared with. A small app that is shared for the first time moves into
+    /// its own place in the same step (TA-R1). Once it is there, and for `owner`, only the
+    /// audience changes (TA-R10). A change that comes while a move runs takes effect after it, so
+    /// the move never overwrites it (TA-R8). The change goes on when the caller hangs up.
     pub(crate) async fn share(
         &self,
         page: PageRow,
@@ -87,26 +105,30 @@ impl<E: EndAppSession + Clone> Changes<E> {
         let me = self.clone();
         detached(async move {
             let deadline = Instant::now() + LET_GO;
+            let _turn = me.store.audience_order.turn(&page.page_id).await;
+            // Read again: this may have waited, behind a move too.
+            let now = me.store.get_page_any_owner(&page.page_id)?;
+            let now = now.ok_or(Refusal::NotFound)?;
+            let moves = now.kind == "app"
+                && audience != "owner"
+                && !me.store.is_app_place(&now.space_id)?;
+            if !moves {
+                let owner = &now.owner_user_id;
+                return match me
+                    .store
+                    .set_page_audience(owner, &now.page_id, &audience, &users)?
+                {
+                    true => Ok(()),
+                    false => Err(Refusal::NotFound),
+                };
+            }
             let held = me
-                .hold_for_move(&page.space_id, &page.page_id, deadline)
+                .hold_for_move(&now.space_id, &now.page_id, deadline)
                 .await;
             blocking(move || {
-                // Read again: this may have waited, behind another share too (TA-R8).
+                // And once more: it may have been published or deleted meanwhile.
                 let now = me.store.get_page_any_owner(&page.page_id)?;
                 let now = now.ok_or(Refusal::NotFound)?;
-                if now.space_id != page.space_id || me.store.is_app_place(&now.space_id)? {
-                    drop(held);
-                    let owner = &now.owner_user_id;
-                    return match me.store.set_page_audience(
-                        owner,
-                        &now.page_id,
-                        &audience,
-                        &users,
-                    )? {
-                        true => Ok(()),
-                        false => Err(Refusal::NotFound),
-                    };
-                }
                 let _held = held?;
                 let moving = Move {
                     store: &me.store,
@@ -133,6 +155,18 @@ pub(crate) fn refused(store: &SqliteWorkflowStore, caller: &str, refusal: &Refus
         Some(run) => reply.with("runId", serde_json::json!(run)),
         None => reply,
     }
+}
+
+/// Answers the second it is called in, once that second is over. A saved file list says to the
+/// second when it was made, and one made at or before the second of a move is from before it
+/// (TA-R17). So the move is written in a later second than the one it names: what an agent
+/// writes in the old workspace after it is never taken for data from before.
+fn end_of_second() -> i64 {
+    let second = crate::spaces::now();
+    while crate::spaces::now() == second {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    second
 }
 
 /// One move. Its caller holds the old workspace.
@@ -184,12 +218,13 @@ impl Move<'_> {
         })?;
         self.reached(MoveStep::Listed)?;
 
+        let made_at = end_of_second();
         let link = Link {
             space_id: old.to_string(),
             path: folder.to_string(),
             page_id: page.page_id.clone(),
             base_version: page.current_version,
-            made_at: crate::spaces::now(),
+            made_at,
         };
         let slept = self.store.data_set_locks.with(old, || {
             self.write_step(page, &place, &link, &kept, audience, users)
