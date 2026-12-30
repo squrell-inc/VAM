@@ -1732,6 +1732,145 @@ export const lookChanged = ...;                           // today's isChanged. 
 5. **A session without a run (A).** **Default: no rules** ("VAM can't tell"). These are woken apps.
 6. **The sentence in `SKILLS.md` (B, a text).** FA-R205 gives only its content. **Default: the one in FA-9.7.**
 
+## FA10 breakdown
+
+Written 2026-12-30 against `feat/full-apps` `b2db45cd`. The contract is `spec/features/full-apps/10-screens.md` (W0 commits it). Read in code, not run. **Benchmark delta:** none (FA8).
+Files without a crate are in `crates/vam-orchestrator/src/`. Each wave is one fresh agent with a short brief; it reads "Rules for every wave", its items, and the FA-R ids named there.
+
+### Scenario delta
+18 scenarios, all `needs: process`, `org-admin` and `agent-that-builds-apps`. 17 land as `status: pending` with `expectFail: { step, class: product }`. "Club" is one small app that all but three copy: a frame with `Nav([people, notes])`,
+screens `people` (search, `:page 2`), `person` (`id` without a default) and `notes`, five people. The others use the one-screen app of `an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it` ("snacks").
+
+| Scenario | FA-R | App | Red today, because | Green in |
+|---|---|---|---|---|
+| `a-one-screen-app-is-drawn-as-before` | 243 | snacks | It is green from the start and guards every wave | W0 |
+| `a-deal-can-not-skip-a-step` | 263 | snacks with a `-- moves:` line | The press answers 200: the line is a comment | W5 |
+| `an-app-with-many-screens-is-published-and-every-screen-opens` | 240, 242, 256 | club | Publish refuses `screens/`, so the first look for the page finds none | W6 |
+| `the-menu-marks-the-entry-you-came-by` | 244 | club | The same | W6 |
+| `moves-carry-the-values-of-their-row` | 246 | club | The same | W6 |
+| `a-move-is-never-a-press` | 246 | club | The same | W6 |
+| `a-wrong-move-is-refused-with-file-line-and-fix` | 247, 253 | club, two faults in two screens | The refusal names no line of a screen | W6 |
+| `a-search-keeps-its-words-in-the-field` | 248 | club | No page | W6 |
+| `a-screen-asks-only-its-own-questions` | 249 | club | No page | W6 |
+| `a-search-finds-only-what-you-typed` | 250 | club | No page | W6 |
+| `a-long-list-comes-page-by-page` | 251 | club | No page | W6 |
+| `a-deleted-record-says-that-it-is-gone` | 252, 257 | club | No page | W6 |
+| `an-unknown-place-is-refused-with-its-field` | 255 | club | No page | W6 |
+| `opening-a-place-saves-nothing` | 256 | club | No page | W6 |
+| `a-press-brings-back-the-screen-it-came-from` | 258 | club | No page | W7 |
+| `deleting-the-open-record-says-so-and-keeps-the-message` | 259 | club | No page | W7 |
+| `the-saved-picture-stays-the-first-screen` | 261 | club | No page | W7 |
+| `an-old-page-can-not-press-a-button-that-now-asks` | 260 | snacks and an old app | The press answers 200: `version` is ignored | W7 |
+
+**Expectations that move:** none. Unit tests only, as the spec says: FA-R241, 245, 254, 262, 264, 265, 266.
+
+### Waves
+
+| Wave | Items | FA-R | Model | Why | Needs | Budget: lines, context | Status |
+|---|---|---|---|---|---|---|---|
+| **PR 1** W0 | 10.1, 10.2 | all 18 scenarios | Sonnet medium | YAML with patterns to copy, but each must be red for its reason | none | 1,200 YAML, 200K | [ ] |
+| W1 | 10.3 to 10.7 | 240 to 242, 249 to 251 (reading), 254, 255 (rule), 263, 265 (reading) | Sonnet medium | One reader, many small rules, all in `vam-spec` | W0 | 1,200, 250K | [ ] |
+| W2 | 10.8 to 10.11 | 243 to 248, 253 (screens) | Sonnet medium | The page check over frame and screen | W1 | 1,000, 250K | [ ] |
+| W3 | 10.12 to 10.14 | 243, 244, 246, 248, 262 | Sonnet medium | Drawing after today's pieces | W2 | 800, 200K | [ ] |
+| W4 | 10.15 to 10.18 | 249 to 253, 259, 261 (core) | Sonnet high | Bound values from the page, and work after a commit | W1 | 1,000, 250K | [ ] |
+| W5 | 10.19, 10.20 | 263 to 265 | Sonnet high | A rule on a person's data that must have no way around | W4 | 500, 150K | [ ] |
+| **PR 2** W6 | 10.21 to 10.24 | 241, 253 to 257, 261 (guest), 266 | Sonnet high | Untrusted place in, untrusted answer out, the saved picture | PR 1 | 1,100, 250K | [ ] |
+| W7 | 10.25 to 10.28 | 258 to 261, 266 | Sonnet high | A press on a person's data, and what a stricter button allows | W6 | 900, 250K | [ ] |
+| W8 | 10.29, 10.30 | contract and papers | Sonnet low | Text after a pattern | W7 | 400, 120K | [ ] |
+
+One after the other, one agent at a time. No Haiku wave: the mechanical rows are less than an agent's start and stand in W8. A wave that reaches its context budget stops at a green commit and reports; the rest goes to a new agent.
+**Reviews**, read-only, Sonnet high, one per pull request against the spec. PR 1: binding, paging, the time after a commit, the allowed steps. PR 2: `at`, `version`, what of the machine's answer is believed, who may open.
+
+**CI lines** (nothing runs on lane pull requests; the body says what ran and what did not):
+- PR 1: `CI: scenarios=a-one-screen-app-is-drawn-as-before,a-deal-can-not-skip-a-step,an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it,an-app-made-of-files-says-that-there-are-more-rows,a-change-that-fails-on-older-data-leaves-it-as-it-was,an-app-with-a-menu-is-published-and-opens`
+- PR 2: `CI: scenarios=` the 18 and `an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it,an-owner-presses-an-app-button-and-the-data-changes,opening-an-app-wakes-it-and-shows-the-newest-data,opening-an-app-changes-nothing-and-leaves-no-trace,opening-a-copy-of-an-app-makes-its-tables,going-back-past-a-change-runs-it-again,an-app-with-a-menu-is-published-and-opens lane=yes`
+
+**Once per pull request, by the lane owner:** lib tests of each touched crate, all tests of `vam-app`, `vam-spec` also with `--no-default-features`, clippy 1.97.0 of the touched crates, fmt, `npm run check:gen` (PR 2), one `scripts/e2e/run.sh` build and the CI line.
+Not run before the release: `vam-orchestrator`'s integration tests, a microVM.
+
+### Rules for every wave
+- The build settings, "never `cargo test --tests`", "never edit a `then`" and "the spec wins, stop if it can't be met" of "Rules for every wave" in "FA6 breakdown". Commits have `Signed-off-by` and no AI lines (`AGENTS.md`, section 7).
+- Only the affected tests, by name filter. A set over about 5 minutes runs detached (`setsid nohup ... > /tmp/fa10-<wave>.log 2>&1 &`), and only its last lines are read.
+- An app without `screens/` stays byte for byte the same in page, `page.json`, request and answer. New fields are left out when empty.
+- **FA11 and FA12 are built beside this, on the same lane.** Pull the lane before each wave. New code goes into new files; in the files below only add lines, at the end of a list, and move or rename nothing:
+
+| File | Also touched by | FA10's part |
+|---|---|---|
+| `vam-spec/src/app_files/mod.rs` (`check_names`, `read`, `Action`), `header.rs` | FA11 | Thin calls into `screens.rs`, `folders.rs` and `steps.rs`; `ValueKind` is FA11's |
+| `vam-spec/src/app_core.rs`, `app_output.rs` (`read_core`) | FA11 | Fields at the end of each struct |
+| `vam-spec/src/app_manifest.rs`, `small_app.rs` (`page_json`) | FA11 | The limit of 64, `screens`, `first` |
+| `vam-app/src/press.rs`, `check.rs`, `rows.rs` | FA11 | FA11's logic runs in the same transaction |
+| `vam-spec/src/blocks/render.rs`, `style.rs`, `blocks.css`, `catalog.json`, `blocks/golden/` | FA12 | Go, Back, Pages, Nav in new `render/moves.rs`; own block at the end of `blocks.css`. The digest of the catalog: whoever merges second makes it anew |
+| `docs/api/openapi.yaml`, `sdk/typescript/src/generated/openapi.d.ts` | FA11 | W8 alone. On a clash keep both texts and run `npm run gen` |
+| `crates/vam-orchestrator/skills/vam-pages/*`, `spec/page/blocks/reference.md` | FA11, FA12, FA16 | Untouched (question 5) |
+| `AGENTS.md` (row `vam-app`), this tracker | all | One sentence; own section and own log rows |
+
+### W0: the contract and the scenarios (PR 1)
+- [x] `FA-10.1` The approved spec as `spec/features/full-apps/10-screens.md`, its `@@` fields filled, and its three wrong references mended (question 8).
+- [ ] `FA-10.2` The 18 scenarios. 17 are run once, red at the step that the table names.
+
+### W1: the reader (PR 1, `vam-spec`)
+- [ ] `FA-10.3` **One parser for both ends** (R249). `blocks/{lex,parse,model,issue}.rs` also build without the feature `blocks`; the rest of `blocks` stays behind it. `vam-app` must not pull `vam-page`.
+- [ ] `FA-10.4` **Files and limits** (R240, R241). `queries/` and `actions/`, names once over all files, each fault with its own file; 64 actions, 100 files, 40 screens. An old app keeps 32 and 40.
+- [ ] `FA-10.5` **Routes** (R242): the first statement of a screen, reserved names, the first screen from `Nav`.
+- [ ] `FA-10.6` **Questions and screens** (R248 to R251): which questions a screen and the frame name, `:value` in questions, `:page N`; the faults and warnings of each.
+- [ ] `FA-10.7` **What is pinned, and the rule of a place** (R254, R255), new `app_place.rs`; the line `-- moves:` as data (R263, R265). Until W6 a publish still refuses `screens/` with today's words (question 7).
+
+### W2: the page check (PR 1, `vam-spec`)
+- [ ] `FA-10.8` **Frame and screen as one program** (R243), new `blocks/screens.rs`: names apart, lines that lead back to the file, today's limits for both together.
+- [ ] `FA-10.9` **`Nav` of routes** (R244) and screens that nothing leads to (R245).
+- [ ] `FA-10.10` **Moves** (R246, R247): `Go`, `Back`, `Pages` in the catalog, a `Form` named `go_...`, and their faults.
+- [ ] `FA-10.11` **`data.here`** (R248), and all faults of all screens in one answer, each once, at most 20 (R253).
+
+### W3: the drawing (PR 1, `vam-spec`)
+- [ ] `FA-10.12` **Place in, page out:** `data.here`, `Go`, `Back`, `Pages`, a form's move, drawn with today's messages of a press (R246, R248).
+- [ ] `FA-10.13` **The menu** (R244): today's markup and CSS, entries as moves (question 1).
+- [ ] `FA-10.14` **Widget** (R262), style per piece, golden pages for the new pieces; the old ones unchanged (R243).
+
+### W4: the core (PR 1, `vam-app`)
+- [ ] `FA-10.15` **A place in look, prepare, press and trial** (R249, R250): only its questions, on one state; its values bound by type.
+- [ ] `FA-10.16` **Pages of a list** (R251) and **a record that is gone** (R252, R257, R259).
+- [ ] `FA-10.17` **The check** runs every question with the defaults (R253).
+- [ ] `FA-10.18` **The picture** (R261): the first screen after the commit, and the answer that stays when it fails or is late.
+
+### W5: allowed steps (PR 1, `vam-app`)
+- [ ] `FA-10.19` **The rule on the connection** (R263, R264), new `steps.rs`.
+- [ ] `FA-10.20` **The check** of the line and of every `replace` (R265).
+
+### W6: publish, open and the guest (PR 2)
+- [ ] `FA-10.21` **The guest** (R261): reads up to both parts, writes `picture`, takes it out of the answer.
+- [ ] `FA-10.22` **Publish** (R241, R253, R254): 100 files, every screen, warnings; the refusal of 10.7 goes.
+- [ ] `FA-10.23` **Drawing a place** from the pinned files, for an open, a page read and a widget; `try_app` stays on the first screen.
+- [ ] `FA-10.24` **An open with `at`** (R255 to R257), its prepare, and what of the answer is believed (R266).
+
+### W7: a press with `at` and `version` (PR 2)
+- [ ] `FA-10.25` **`at`** (R258): the check before the action, the fall back to the first screen, `use_app` without a place.
+- [ ] `FA-10.26` **`version`** (R260), for both kinds of app, right before the press runs.
+- [ ] `FA-10.27` **Gone after a press** (R259), and the page of the place on the answer.
+- [ ] `FA-10.28` **The first screen everywhere else** (R261): `open_data` never takes the state of another place (question 3).
+
+### W8: the contract and the papers (PR 2)
+- [ ] `FA-10.29` `docs/api/openapi.yaml` (`at`, `version`, `gone`, codes) and the made types.
+- [ ] `FA-10.30` `AGENTS.md`, the text of `page_publish`, the `Status` lines, the dated rows of the changed specs, "From FA10's build" in Follow-ups, the release note, the log row.
+
+**Coverage.** R240, 242: 10.4, 10.5. R241: 10.4, 10.22. R243: 10.8, 10.14. R244: 10.9, 10.13. R245: 10.9. R246, 247: 10.10, 10.12. R248: 10.6, 10.11, 10.12. R249, 250: 10.6, 10.15. R251, 252: 10.6, 10.16.
+R253: 10.11, 10.17, 10.22. R254: 10.7, 10.22. R255: 10.7, 10.24, 10.25. R256: 10.24. R257: 10.16, 10.24. R258: 10.25. R259: 10.16, 10.27. R260: 10.26. R261: 10.18, 10.21, 10.28. R262: 10.14. R263, 264: 10.19. R265: 10.7, 10.20. R266: 10.24, 10.25.
+
+### Open questions
+None changes a route or a locked decision. A: no change of behaviour. B: it settles something that the spec leaves open or contradicts. **Not approved yet.**
+
+1. **What does a menu entry send? (B, a message; FA15 needs it)** FA-R246 has no row for it, and an entry must differ from a `Go` to the same screen. **Default: `go_<screen>` with the one value `menu: "<screen>"`.** The page script sends a button's `name` and `value` already, and `menu` can't be a route value (FA-R242).
+2. **The guest can't tell "this is the first screen" from "the picture failed" (B, an internal message).** Without it, it would save another screen as the picture. **Default: one more field in the core's answer, `old_picture: true`: write nothing.**
+3. **`GET /v1/pages/{id}` while the machine is awake (B).** Today it takes the state of the newest press, which may now be another screen, and VAM never gets the picture. **Default: skip a state whose answer has `at`, and use the last saved picture.** After a press that could not be saved it is one press old.
+4. **A press that is saved, but whose screen's question failed (B).** The spec is silent. **Default: the message of FA-R44, without `at`, `state` and `page`,** so the screen stays. The first screen would look like a jump.
+5. **Where are the new pieces described? (B)** The spec names `blocks/grammar.md`, which is gone, and wants the guide unchanged. Its successor `reference.md` goes to agents word for word, and a test asks for every piece of the catalog there. **Default: new `spec/page/blocks/screens.md`, and a mark `screens` in the catalog that the test skips.** FA16 joins them.
+6. **`page`, `last` and `total` of a `:page` question (B).** `data.people` is the list, so it can't have fields. **Default: only `Pages(data.people)` shows them;** they travel as `_pages`, like `_more`.
+7. **Between the two pull requests (A).** The lane could publish what it can't draw. **Default: a publish refuses `screens/` with today's words until W6.**
+8. **Three wrong references in the spec (A).** `app-look/2-look-and-pieces.md` is `2-look-and-layout.md`; FA-R262 means AL-R220, not AL-R230 (`Card`); `grammar.md` as in question 5. **Default: mend them in W0,** no row in "Spec changes".
+9. **The same `Idempotency-Key` with another place or version (B).** **Default: 409 `idempotency_conflict`,** as for another input. Without `at` and `version` the key's hash stays as it is.
+10. **A route value with the default `null` (B).** Actions may have one, but FA-R250 says a value is never null. **Default: a fault at publish.**
+11. **"All faults come together" (A).** Today the reader's faults come first, then the core's, then those of the page. **Default: it stays,** and each of the three gives all of its own, of all screens.
+
 ## Follow-ups
 
 - **Open from FA2, for the release PR:** `an-app-made-of-files-works-on-a-microvm` (FA-R42 stays `pending` until it is green) and
