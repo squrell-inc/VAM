@@ -4336,7 +4336,8 @@ export interface paths {
         /**
          * Read the org theme
          * @description The theme pages are drawn with: closed colour, font and size tokens, an optional logo,
-         *     the locked list, `locale` and `currency` (defaults `en`, `EUR`), the uploaded brand
+         *     the locked list, `locale` and `currency` (defaults `en`, `EUR`), the company's rules for
+         *     apps (`appRules`, `""` when there are none), the uploaded brand
          *     fonts, and the bundled font families. The VAM default theme (no `updatedAt`) until an
          *     org admin stores one, and when the stored row cannot be read. Requires `node:read`.
          *
@@ -4379,6 +4380,7 @@ export interface paths {
          * Set the org theme
          * @description Stores the whole theme and answers as GET does. Requires `users:admin`.
          *     Idempotency-Key is required. Every rule is checked before anything is stored.
+         *     `appRules` alone stays as saved when it is left out.
          *
          */
         put: {
@@ -4409,7 +4411,7 @@ export interface paths {
                         "application/json": components["schemas"]["NodeTheme"];
                     };
                 };
-                /** @description `InvalidArgument` (InvalidContract). An unknown token name, a colour that is not `#RRGGBB`, text on surface or brandText on brand under 4.5:1 contrast, a font token that names a font that is neither bundled nor uploaded, a logo over 64 KiB or not a `data:` PNG, JPEG, WebP, GIF, AVIF or SVG, `locked` naming anything but `logo` or `brand`, a bad `locale` or `currency`, a body over 96 KiB, or a missing Idempotency-Key. */
+                /** @description `InvalidArgument` (InvalidContract). An unknown token name, a colour that is not `#RRGGBB`, text on surface or brandText on brand under 4.5:1 contrast, a font token that names a font that is neither bundled nor uploaded, a logo over 64 KiB or not a `data:` PNG, JPEG, WebP, GIF, AVIF or SVG, `locked` naming anything but `logo` or `brand`, a bad `locale` or `currency`, an `appRules` that is no text, over 4,096 bytes or with a control character, a body over 96 KiB, or a missing Idempotency-Key. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -18361,6 +18363,13 @@ export interface components {
              * @enum {string}
              */
             motion: "normal" | "calm" | "none";
+            /** @description The company's rules for apps. Left out, the saved rules stay. An empty text, or one
+             *     of only spaces, removes them. Line ends become `\n` and white space at both ends is
+             *     dropped; then at most 4,096 bytes of UTF-8 fit, with no control character other than
+             *     a line end or a tab. Everyone with `node:read` reads them, so they are no place for
+             *     secrets.
+             *      */
+            appRules?: string;
         };
         NodeTheme: {
             tokens: components["schemas"]["ThemeTokens"];
@@ -18375,6 +18384,8 @@ export interface components {
             look?: "clean" | "paper" | "soft" | "slate" | "bold";
             /** @enum {string} */
             motion: "normal" | "calm" | "none";
+            /** @description The company's rules for apps, `""` when there are none. */
+            appRules: string;
             fonts: components["schemas"]["ThemeFont"][];
             /** @description The bundled font families. */
             bundledFonts: string[];

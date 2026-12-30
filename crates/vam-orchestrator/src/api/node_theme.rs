@@ -14,6 +14,7 @@ use vam_spec::v1::VamErrorCode;
 use crate::api::auth::{require_idempotency_key, AuthContext};
 use crate::api::error::ApiError;
 use crate::api::{ensure_ready, json_http_response, AppState};
+use crate::app_rules;
 use crate::error::OrchestratorError;
 use crate::keys::USERS_ADMIN_SCOPE;
 use crate::node_theme::{bundled_families, Theme, MAX_FONT_BYTES, MAX_THEME_BYTES};
@@ -38,6 +39,7 @@ fn theme_view(state: &AppState) -> Result<Response, ApiError> {
     let mut body = serde_json::to_value(&theme).unwrap_or_else(|_| json!({}));
     body["fonts"] = serde_json::to_value(&fonts).unwrap_or_else(|_| json!([]));
     body["bundledFonts"] = json!(bundled_families());
+    body["appRules"] = json!(state.store.app_rules()?);
     if let Some(at) = at {
         body["updatedAt"] = json!(at);
     }
@@ -64,11 +66,19 @@ async fn put_theme(
     if body.len() > MAX_THEME_BYTES {
         return Err(OrchestratorError::InvalidContract("theme is over 96 KiB".into()).into());
     }
-    let raw: Value = serde_json::from_slice(&body)
+    let mut raw: Value = serde_json::from_slice(&body)
         .map_err(|e| OrchestratorError::InvalidContract(format!("body is not JSON: {e}")))?;
+    // The rules are no part of the theme (FA-R203), and a refusal must not repeat their text.
+    let rules = raw
+        .as_object_mut()
+        .and_then(|fields| fields.remove("appRules"))
+        .map(|raw| app_rules::tidy(&raw))
+        .transpose()?;
     let theme: Theme = serde_json::from_value(raw)
         .map_err(|e| OrchestratorError::InvalidContract(format!("theme: {e}")))?;
-    state.store.put_node_theme(auth.owner_user_id(), &theme)?;
+    state
+        .store
+        .put_node_theme(auth.owner_user_id(), &theme, rules.as_deref())?;
     theme_view(&state)
 }
 
