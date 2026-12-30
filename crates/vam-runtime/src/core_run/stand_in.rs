@@ -156,9 +156,6 @@ fn main() {
     note("tcp bind", how(std::net::TcpListener::bind("127.0.0.1:0")));
     note("unix", how(std::os::unix::net::UnixDatagram::unbound()));
     note("tmp", how(File::create("/tmp/vam-core-stand-in-was-here")));
-    note("urandom", how(File::open("/dev/urandom").and_then(|mut f| {
-        f.read_exact(&mut [0; 4])
-    })));
     // In its own place, so that it is Landlock that answers, and in a new process.
     let mut other = std::process::Command::new("/bin/true");
     note("other program", how(Err::<(), _>(other.exec())));
