@@ -70,7 +70,6 @@ pub(crate) fn find_core() -> Option<PathBuf> {
 /// file limit of a test. `data` is the opened data folder of the copy, the only one the core gets,
 /// and a check gets none. No picture is written and nothing is saved. `started` is told the core's
 /// process group and ends it by saying no. Dropping this kills the core.
-#[allow(dead_code)] // W3 calls this and removes this line.
 pub(crate) async fn run_for_test(
     program: &Path,
     request: &CoreRequest,

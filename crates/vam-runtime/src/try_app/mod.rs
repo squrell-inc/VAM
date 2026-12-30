@@ -11,11 +11,15 @@
 //! 4. each press, by the code of a real press (`app_handler`) with folder rules that leave only
 //!    the copy to write to; the page is drawn again after a press that gave new data.
 //!
+//! An app made of files (full-apps FA4) takes other steps, in [`small`]: its logic is the SQL that
+//! the core runs, under the locks of a real press.
+//!
 //! Nothing is written to the workspace and vamd is asked for no checkpoint: the copy is deleted
 //! when the call ends, however it ends.
 
 mod copy;
 mod report;
+mod small;
 #[cfg(test)]
 mod tests;
 
@@ -45,7 +49,7 @@ or change an app, and press every button. `data` is `copy` (a copy of today's da
 or `empty` (no data yet). Presses run in order, each on the data the last one left. The answer \
 says if the page opens, how each press ended, the buttons not pressed and the data at the end.";
 
-pub const INPUT_SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The app's page.json, such as apps/todo/page.json"},"data":{"type":"string","enum":["copy","empty"]},"presses":{"type":"array","maxItems":40,"items":{"type":"object","properties":{"button":{"type":"string","description":"A name from actions in page.json"},"values":{"type":"object","description":"The values the button sends"}},"required":["button"]}}},"required":["path"]}"#;
+pub const INPUT_SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The app's page.json, such as apps/todo/page.json"},"data":{"type":"string","enum":["copy","empty","sample"]},"presses":{"type":"array","maxItems":40,"items":{"type":"object","properties":{"button":{"type":"string","description":"A name from actions in page.json"},"values":{"type":"object","description":"The values the button sends"}},"required":["button"]}}},"required":["path"]}"#;
 
 /// Most presses in one call (UA-R44).
 const MAX_PRESSES: usize = 40;
@@ -102,6 +106,8 @@ struct Setting<'a> {
     scratch: PathBuf,
     /// The `vam-doc` binary; `None` leaves the page unchecked.
     reader: Option<PathBuf>,
+    /// The `vam-app` binary, which runs an app made of files; `None` can't test one.
+    core: Option<PathBuf>,
     agent_name: &'a str,
     /// The lease the running press is registered under, so that a stopped run stops the test.
     lease: Option<&'a str>,
@@ -121,6 +127,7 @@ pub async fn run(
         workspace: crate::primitives::workspace_root(),
         scratch: PathBuf::from("/tmp"),
         reader: crate::docs::find_vam_doc(),
+        core: crate::core_run::find_core(),
         agent_name,
         lease,
         files: &APP_FILES,
@@ -149,38 +156,23 @@ async fn run_in(
         ));
     }
 
+    if args.small {
+        return small::run(&args, setting, deadline).await;
+    }
+
     let folder = AppFolder::open(&setting.workspace, &args.dir)?;
     let manifest = read_manifest(&folder)?;
-    let mut report = Report::new(&manifest);
+    let mut report = Report::new(manifest.actions.clone());
 
-    // From here on a stopped run is seen, also while this waits.
-    let lease = LeaseSlot::take(setting.lease);
-    // What a crash left. No press waits for it, and a large one does not take the test's time:
-    // it is deleted on its own thread, whether or not this waits for the end.
-    let scratch = setting.scratch.clone();
-    let swept = tokio::task::spawn_blocking(move || copy::sweep(&scratch));
-    let _ = tokio::time::timeout(SWEEP_WAIT, swept).await;
-
-    // The copy, while no app's logic runs. The hold is given back as soon as it is made.
-    let wait = setting.limits.busy.min(left(deadline));
-    let hold = tokio::select! {
-        hold = setting.files.copying(wait) => hold,
-        () = lease.until_cancelled() => return Err("the run was stopped".to_string()),
-    };
+    let (lease, hold) = claim(setting, deadline).await?;
     let Some(hold) = hold else {
-        if left(deadline).is_zero() {
-            report.out_of_time(&args.presses);
-            return Ok(report.text());
-        }
-        return Err(format!(
-            "app_busy: a button of an app was still working after {} seconds; try again later",
-            setting.limits.busy.as_secs()
-        ));
+        report.out_of_time(&args.presses);
+        return Ok(report.text());
     };
     let made = {
         let (scratch, manifest) = (setting.scratch.clone(), manifest.clone());
         let (with_data, stop_at) = (
-            args.with_data,
+            args.data == Data::Copy,
             deadline.min(Instant::now() + setting.limits.copy),
         );
         tokio::task::spawn_blocking(move || {
@@ -221,6 +213,35 @@ async fn run_in(
     Ok(report.text())
 }
 
+/// What a test takes before it copies: its place under the run's lease, so that from here on a
+/// stopped run is seen, also while this waits, and the hold under which no app's logic runs. No
+/// hold means that the test's own time ran out.
+async fn claim(
+    setting: &Setting<'_>,
+    deadline: Instant,
+) -> Result<(LeaseSlot, Option<Hold>), String> {
+    let lease = LeaseSlot::take(setting.lease);
+    // What a crash left. No press waits for it, and a large one does not take the test's time:
+    // it is deleted on its own thread, whether or not this waits for the end.
+    let scratch = setting.scratch.clone();
+    let swept = tokio::task::spawn_blocking(move || copy::sweep(&scratch));
+    let _ = tokio::time::timeout(SWEEP_WAIT, swept).await;
+
+    // The hold is given back as soon as the copy is made.
+    let wait = setting.limits.busy.min(left(deadline));
+    let hold = tokio::select! {
+        hold = setting.files.copying(wait) => hold,
+        () = lease.until_cancelled() => return Err("the run was stopped".to_string()),
+    };
+    if hold.is_none() && !left(deadline).is_zero() {
+        return Err(format!(
+            "app_busy: a button of an app was still working after {} seconds; try again later",
+            setting.limits.busy.as_secs()
+        ));
+    }
+    Ok((lease, hold))
+}
+
 fn left(deadline: Instant) -> Duration {
     deadline.saturating_duration_since(Instant::now())
 }
@@ -237,11 +258,22 @@ struct WantedPress {
     values: Map<String, Value>,
 }
 
+/// What data a test starts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Data {
+    Copy,
+    Empty,
+    /// The rows of `sample.sql`, for an app made of files only.
+    Sample,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Args {
     /// The app folder's names, from the workspace down.
     dir: Vec<String>,
-    with_data: bool,
+    /// Whether the path names an app made of files.
+    small: bool,
+    data: Data,
     presses: Vec<WantedPress>,
 }
 
@@ -253,11 +285,12 @@ impl Args {
             Value::Null | Value::String(_) => return Err("try_app: path is required".to_string()),
             _ => return Err("try_app: path must be a string".to_string()),
         };
-        let with_data = match &args["data"] {
-            Value::Null => true,
-            Value::String(data) if data == "copy" => true,
-            Value::String(data) if data == "empty" => false,
-            _ => return Err("try_app: data must be `copy` or `empty`".to_string()),
+        let data = match &args["data"] {
+            Value::Null => Data::Copy,
+            Value::String(data) if data == "copy" => Data::Copy,
+            Value::String(data) if data == "empty" => Data::Empty,
+            Value::String(data) if data == "sample" => Data::Sample,
+            _ => return Err("try_app: data must be `copy`, `empty` or `sample`".to_string()),
         };
         let presses = match &args["presses"] {
             Value::Null => &Vec::new(),
@@ -267,9 +300,14 @@ impl Args {
         if presses.len() > MAX_PRESSES {
             return Err(format!("try_app: presses takes at most {MAX_PRESSES}"));
         }
+        let (dir, small) = app_dir(path)?;
+        if data == Data::Sample && !small {
+            return Err("sample needs an app with app.blocks".to_string());
+        }
         Ok(Self {
-            dir: app_dir(path)?,
-            with_data,
+            dir,
+            small,
+            data,
             presses: presses
                 .iter()
                 .enumerate()
@@ -294,12 +332,13 @@ impl WantedPress {
     }
 }
 
-/// The app folder a `path` names. The permission check reads the text in the same way
+/// The app folder a `path` names, and whether it is an app made of files: `apps/<name>/app.blocks`
+/// is one, and a `page.json` is an app with its own logic. The permission check reads the text in the same way
 /// ([`vam_spec::validation::entry_path`]); it also takes the workspace's own mount.
-fn app_dir(path: &str) -> Result<Vec<String>, String> {
+fn app_dir(path: &str) -> Result<(Vec<String>, bool), String> {
     let bad = || {
         format!(
-            "try_app: path must name page.json inside the app folder, such as apps/todo/page.json, not `{}`",
+            "try_app: path must name app.blocks or page.json inside the app folder, such as apps/todo/app.blocks or apps/todo/page.json, not `{}`",
             clip_chars(path, MAX_MESSAGE_CHARS)
         )
     };
@@ -316,15 +355,16 @@ fn app_dir(path: &str) -> Result<Vec<String>, String> {
         .filter(|name| !matches!(*name, "" | "."))
         .map(str::to_string)
         .collect();
+    let small = vam_spec::small_app::is_small_app(&names.join("/"));
     let file = names.pop();
-    if file.as_deref() != Some(app_manifest::MANIFEST_FILE)
+    if (!small && file.as_deref() != Some(app_manifest::MANIFEST_FILE))
         || names.is_empty()
         || names[0] == ".vam"
         || names.iter().any(|name| name == "..")
     {
         return Err(bad());
     }
-    Ok(names)
+    Ok((names, small))
 }
 
 // ---- the app's own files ----------------------------------------------------------------------
@@ -349,7 +389,7 @@ fn read_manifest(folder: &AppFolder) -> Result<AppManifest, String> {
     app_manifest::validate(&value, MAX_TIMEOUT_SECS).map_err(|e| e.text())
 }
 
-// ---- the test ---------------------------------------------------------------------------------
+// ---- the page ---------------------------------------------------------------------------------
 
 /// One look at the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -358,6 +398,44 @@ enum PageCheck {
     Fault(String),
     NotChecked,
 }
+
+/// Has the limited `vam-doc` child check and draw the page of `request`.
+async fn draw_page(
+    setting: &Setting<'_>,
+    deadline: Instant,
+    lease: &LeaseSlot,
+    request: AppPageRequest,
+) -> PageCheck {
+    let Some(reader) = setting.reader.clone() else {
+        return PageCheck::NotChecked;
+    };
+    let time_left = left(deadline);
+    if time_left.is_zero() || lease.cancelled() {
+        return PageCheck::NotChecked;
+    }
+    let wall = setting.limits.draw.min(time_left);
+    let drawn = tokio::task::spawn_blocking(move || {
+        let input = serde_json::to_vec(&request).unwrap_or_default();
+        crate::docs::run_child(&reader, &["app-page"], &input, wall).0
+    })
+    .await;
+    match drawn {
+        Ok(Ok(out)) => match serde_json::from_slice::<AppPageExport>(&out) {
+            Ok(AppPageExport::Ok) => PageCheck::Opens,
+            Ok(AppPageExport::Fault(text)) => PageCheck::Fault(text),
+            Err(_) => PageCheck::Fault("the page check gave no answer".to_string()),
+        },
+        Ok(Err(DocError::ParseTimeout)) if wall < setting.limits.draw => PageCheck::NotChecked,
+        Ok(Err(DocError::ParseTimeout)) => PageCheck::Fault(format!(
+            "drawing the page took longer than {} seconds",
+            setting.limits.draw.as_secs()
+        )),
+        Ok(Err(e)) => PageCheck::Fault(format!("the page could not be drawn ({e})")),
+        Err(e) => PageCheck::Fault(format!("the page could not be drawn ({e})")),
+    }
+}
+
+// ---- the test ---------------------------------------------------------------------------------
 
 struct Test<'a> {
     setting: &'a Setting<'a>,
@@ -370,18 +448,13 @@ struct Test<'a> {
 impl Test<'_> {
     /// Checks and draws the page with `data`, with the code that opens an app (UA-R51).
     async fn draw(&mut self, data: Option<Value>) -> PageCheck {
-        let Some(reader) = self.setting.reader.clone() else {
+        if self.setting.reader.is_none() {
             return PageCheck::NotChecked;
-        };
+        }
         let program = match &self.copy.program {
             Ok(program) => program.clone(),
             Err(fault) => return PageCheck::Fault(fault.clone()),
         };
-        let time_left = left(self.deadline);
-        if time_left.is_zero() || self.lease.cancelled() {
-            return PageCheck::NotChecked;
-        }
-        let wall = self.setting.limits.draw.min(time_left);
         let request = AppPageRequest {
             app: None,
             dir: self.copy.app.to_string_lossy().into_owned(),
@@ -390,27 +463,7 @@ impl Test<'_> {
             manifest: self.manifest.value.clone(),
             data,
         };
-        let drawn = tokio::task::spawn_blocking(move || {
-            let input = serde_json::to_vec(&request).unwrap_or_default();
-            crate::docs::run_child(&reader, &["app-page"], &input, wall).0
-        })
-        .await;
-        match drawn {
-            Ok(Ok(out)) => match serde_json::from_slice::<AppPageExport>(&out) {
-                Ok(AppPageExport::Ok) => PageCheck::Opens,
-                Ok(AppPageExport::Fault(text)) => PageCheck::Fault(text),
-                Err(_) => PageCheck::Fault("the page check gave no answer".to_string()),
-            },
-            Ok(Err(DocError::ParseTimeout)) if wall < self.setting.limits.draw => {
-                PageCheck::NotChecked
-            }
-            Ok(Err(DocError::ParseTimeout)) => PageCheck::Fault(format!(
-                "drawing the page took longer than {} seconds",
-                self.setting.limits.draw.as_secs()
-            )),
-            Ok(Err(e)) => PageCheck::Fault(format!("the page could not be drawn ({e})")),
-            Err(e) => PageCheck::Fault(format!("the page could not be drawn ({e})")),
-        }
+        draw_page(self.setting, self.deadline, self.lease, request).await
     }
 
     /// One press: its line in the answer, and the data it left when it worked and gave any. The

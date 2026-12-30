@@ -58,16 +58,16 @@ None new or changed.
 ### The test: files and faults
 
 **FA-R90** WHEN `try_app` gets a path that FA-R30 takes as a small app THE SYSTEM SHALL read the app's files as they are now in the machine, with files written in the same turn, never through a link, and check names and sizes before it reads any. `data/` is left out. The shared reader (FA-R1) judges them. A path that ends in `/page.json` is an old app, and any other path is refused with both forms.
-Proves: an-agent-tests-an-app-made-of-files-with-made-up-data; Unproven (unit test: vam-runtime each path, a link, 257 KB, `page.json` in the folder)
-Status: pending
+Proves: an-agent-tests-an-app-made-of-files-with-made-up-data; unit tests: vam-runtime `try_app::tests::a_path_names_an_app_made_of_files_or_an_old_one`; `try_app::copy::tests::` `the_files_are_those_of_the_app_as_they_are_now`, `a_link_is_left_out_and_never_followed`, `files_over_256_kb_are_refused_and_none_is_read`, `files_that_an_app_has_none_of_are_named_and_not_read`
+Status: met
 
 **FA-R91** WHEN the files are read THE SYSTEM SHALL send the core a check, make the same `page.json` that a publish would make (FA-R37), and check it with the rules of `page.json`. Faults of the reader, the core or these rules end the test before any press. The answer is a tool error with the text that `page_publish` gives for the same files, beginning with `page_refused:`. Faults of the page itself, `app.blocks`, are FA-R92. So the functions that make `page.json` and word the faults live in `vam-spec`, and vamd and the machine share them.
-Proves: a-mistake-in-an-app-made-of-files-reads-the-same-in-a-test-and-at-publishing; Unproven (unit test: vam-spec the same files give the same `page.json` and the same words for both callers)
-Status: pending
+Proves: a-mistake-in-an-app-made-of-files-reads-the-same-in-a-test-and-at-publishing; unit tests: vam-spec `small_app::shared_tests::` `the_same_files_give_the_same_page_json_and_the_same_words`, `a_file_that_is_not_text_and_one_that_is_missing_are_told`, `a_page_json_over_256_kb_is_not_made`; vam-runtime `try_app::tests::small::` `a_fault_of_the_files_or_the_check_reads_as_at_publishing`
+Status: met
 
 **FA-R92** WHEN the page is checked and drawn THE SYSTEM SHALL do it in the limited `vam-doc` child, as UA-R51 says, at the start and after each press that gave new data, with all faults of FA-R34, also an action marked `:free` where the page asks. The words are those of the publish without `page_refused:`, one fault per line: they name `app.blocks`, `queries.sql` or `actions.sql` with the line, never `page.json`. For that the child also gets the names, files and lines that the shared reader found, and the columns from the core. A page fault is no tool error: it stands in `page`, cut to 1,000 characters as today, and doesn't stop the presses. Questions with more rows go to the drawing as `_more` (FA-R48).
-Proves: a-mistake-in-an-app-made-of-files-reads-the-same-in-a-test-and-at-publishing; Unproven (unit tests: vam-doc a wrong column, `:free` with `confirm`, 201 rows; vam-runtime no `vam-doc` gives `not_checked`)
-Status: pending
+Proves: a-mistake-in-an-app-made-of-files-reads-the-same-in-a-test-and-at-publishing; unit tests: vam-doc `app_page::small_tests::` `a_wrong_column_is_told_with_its_line`, `a_free_action_that_the_page_asks_about_is_a_fault`, `a_fault_of_the_drawing_has_the_words_of_the_app`, `a_good_page_is_drawn_empty_and_with_rows`; vam-runtime `try_app::tests::small::` `the_page_is_drawn_from_the_files_and_its_fault_is_given`, `the_answer_has_the_data_the_presses_left_and_the_buttons_not_pressed`
+Status: met
 
 ### The test: the data
 
@@ -80,12 +80,12 @@ Status: pending
 | `sample` | Empty | The new kind `sample` (FA-R94) |
 
 The data of the answer is the first screen. No press of an app runs in this machine while the files are copied (UA-R47). If they changed meanwhile, because a script wrote to them, they are copied anew, three times, then "app_busy: the app's data kept changing while it was copied; try again later". If the first request fails, the test ends with a tool error: the core's code, its words and "no button was pressed". No answer of the core to the check reads as at publishing (`page_not_saved:`, FA-R91), and to the first request as `handler_exit`, `handler_bad_output` or `too_slow` with "no button was pressed"; when the test's own time is over, every press is `not_run`. An `app.db` or helper file that is a link, a folder or has a second name ends the test with the core's own words, "damaged: app.db is a link or a folder, not a file; no button was pressed". A question that fails on the data after the changes ran ends the test as a failed first request does, without the sentence about `changes/`. With `copy` and `app_faults` it adds: "This is a copy of today's data. If you changed tables.sql, add a file in changes/." Until FA3 is in the lane, that last sentence is the way out of FA-R36: "If you changed tables.sql, put the old tables back."
-Proves: an-agent-tests-an-app-made-of-files-with-made-up-data; a-test-of-an-app-made-of-files-leaves-the-real-data-alone; Unproven (unit test: vam-runtime each word, a cut-off write, a writer beside it, a damaged file, a question that fails on the data)
-Status: pending
+Proves: an-agent-tests-an-app-made-of-files-with-made-up-data; a-test-of-an-app-made-of-files-leaves-the-real-data-alone; unit tests: vam-runtime `try_app::tests::small::` `each_word_of_data_starts_the_copy_in_its_own_way`, `a_first_request_that_fails_ends_the_test`, `a_damaged_file_no_sample_and_no_core_are_said_before_any_press`, `a_write_that_was_cut_off_is_tested_on_a_copy_and_stays`; `try_app::copy::tests::` `data_that_changes_while_it_is_copied_is_copied_anew`, `a_writer_that_never_stops_ends_the_copy`, `a_link_a_folder_or_a_second_name_is_damaged_data`
+Status: met
 
 **FA-R94** WHEN the core gets the kind `sample` THE SYSTEM SHALL make a new `app.db` with the tables as FA-R13 does, `user_version` included, so that no change file is missing, add the rows of `sample.sql` under the rules that FA-R10 has for it, all in one transaction, and answer like a prepare. It refuses if an `app.db` or a helper file of it is there, so made-up rows can never mix with real ones. Only `try_app` sends this kind; vamd has no code for it (question 1). An app without `sample.sql` gets "apps/todo has no sample.sql. Write it, or test with `empty`". A fault in `sample.sql` ends the test already in the check of FA-R91.
-Proves: an-agent-tests-an-app-made-of-files-with-made-up-data; Unproven (unit tests: vam-app a file that is there, also with 0 bytes, stays as it was, a sample row that sets off a trigger, killed halfway, with FA3 a press after it in an app with a change file; vam-runtime no `sample.sql`)
-Status: pending
+Proves: an-agent-tests-an-app-made-of-files-with-made-up-data; unit tests: vam-app `tests/sample.rs` `a_sample_makes_the_tables_and_the_rows_and_answers_like_a_prepare`, `a_row_of_the_sample_sets_off_a_trigger`, `a_row_that_fails_leaves_no_table`, `an_app_with_a_change_file_has_no_change_missing_and_takes_a_press`; vam-runtime `core_run::tests::a_sample_that_vamd_sends_is_refused_and_makes_nothing`, `try_app::tests::small::a_damaged_file_no_sample_and_no_core_are_said_before_any_press`
+Status: met
 
 ### The test: presses and the answer
 
@@ -101,12 +101,12 @@ Status: pending
 | Ends with another code, or prints no answer | `failed` | `handler_exit` or `handler_bad_output` |
 
 When the core gives no answer at the start, the test ends as FA-R93 says. `value_refused`, `no_such_button` and `not_run` stay as they are, and `connected_tool` can't happen. The words of the core in an error may have 1,000 characters here, not 200, because they name the fix (question 4). The app's own message keeps 200. The limit of 16 KiB in UA-R54 still holds.
-Proves: an-agent-tests-an-app-made-of-files-with-made-up-data (`worked`, `app_refused`, `value_refused`); Unproven (unit test: vam-runtime each row, compared with what FA-R44 makes of the same answer)
-Status: pending
+Proves: an-agent-tests-an-app-made-of-files-with-made-up-data (`worked`, `app_refused`, `value_refused`); unit tests: vam-runtime `try_app::tests::small::` `each_answer_of_the_core_has_its_result`, `values_are_checked_before_the_core_is_asked`
+Status: met
 
 **FA-R96** WHEN a test ends THE SYSTEM SHALL answer with the object of UA-R53 (`page`, `presses`, `notPressed`, `state`), with one new part, `changes` (FA-R100). `state` is what the page would get, by question, with `_more` if there is any. Data over 16 KiB is cut as today. Nothing else is left behind: UA-R55 holds, and the owner's data gets no new version.
-Proves: a-test-of-an-app-made-of-files-leaves-the-real-data-alone; Unproven (unit test: vam-runtime the copy is gone after a success, an error, a timeout and a stopped run)
-Status: pending
+Proves: a-test-of-an-app-made-of-files-leaves-the-real-data-alone; unit tests: vam-runtime `try_app::tests::small::` `the_answer_has_the_data_the_presses_left_and_the_buttons_not_pressed`, `the_time_ends_in_a_check_a_prepare_and_a_press`, `a_stopped_run_ends_the_test_in_its_check_or_first_request`, `a_first_request_that_fails_ends_the_test`
+Status: met
 
 **FA-R97** WHEN the machine starts the core for a test THE SYSTEM SHALL set the locks of FA-R42, but with the file limit of FA-R98, and with the copy's data folder as the only one it can write in or read, and none for the check. So a test never runs code or opens a path that the agent chose: only SQL, inside the core. FA5 rests on this. If a lock can't be set, the answer is `machine_unavailable`. Without a `vam-app` in the machine it is the text of FA-R33.
 Proves: a-test-of-an-app-made-of-files-leaves-the-real-data-alone; an-app-made-of-files-works-on-a-microvm (FA2's, changed); Unproven (unit test: vam-runtime a stand-in program tries the real `app.db`, the workspace, `/tmp` beside the copy, the network and the environment; no program)
@@ -123,8 +123,8 @@ Status: pending
 | A file that the core writes | 100 MiB, as in a test today, because the copy lies in the machine's memory. A press that needs more is `failed` |
 
 The limits of FA-R16 hold too. The node's own maximum is left to publishing (UA-R48).
-Proves: Unproven (unit test: vam-runtime 64 and 65 MiB, a press that writes over 100 MiB, the time ends during a check, a prepare and a press)
-Status: pending
+Proves: unit tests: vam-runtime `try_app::copy::tests::` `data_over_64_mib_is_refused_by_its_size`; `core_run::tests::a_file_over_100_mib_is_refused_in_a_test_and_not_in_a_press`; `try_app::tests::small::` `the_time_ends_in_a_check_a_prepare_and_a_press`
+Status: met
 
 ### The test: changed tables
 
@@ -134,8 +134,8 @@ Status: pending
 
 **FA-R100** WHEN a test with `copy` finds missing changes THE SYSTEM SHALL run them on the copy, because its first request is a prepare (FA-R67), with all checks of FA-R71 against lost data. The answer has `changes`, the names of the files that ran. `change_failed` ends the test as FA-R93 says, with file, line and reason. A question that fails on the data after the changes ran ends it the same way, with "app_faults" and the core's fault. With `empty` and `sample` no change file runs (FA-R77).
 **This requirement needs FA3** (see Delivery). Until FA3 is in the lane, the shared reader refuses `changes/` in a test as at publishing.
-Proves: a-change-to-the-tables-is-tested-on-a-copy-of-the-data; Unproven (unit test: vam-runtime two missing files, a change that fails, one that loses values, the hash of the real `app.db` before and after)
-Status: pending
+Proves: a-change-to-the-tables-is-tested-on-a-copy-of-the-data; unit tests: vam-runtime `try_app::tests::small::` `the_change_files_that_ran_are_named`, `a_first_request_that_fails_ends_the_test`, `many_long_refusals_and_change_files_still_fit`
+Status: met
 
 ### The tools
 
@@ -181,7 +181,7 @@ Status: pending
 
 **FA-R107** WHEN `try_app` gets the `page.json` of an old app THE SYSTEM SHALL work as before, in every requirement of UA3.
 Proves: an-agent-tests-an-app-it-has-just-written; an-app-test-leaves-the-real-data-alone; a-broken-button-shows-its-error-in-the-app-test (all existing, unchanged)
-Status: pending
+Status: met
 
 ## Tested
 

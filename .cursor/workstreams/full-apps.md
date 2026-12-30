@@ -997,15 +997,15 @@ The three scenarios of FA-R107 and `an-agent-that-may-not-run-commands-is-not-of
   allowed in a press; no lock and no program; `started` that says no ends it; killed when dropped.
 
 **W3: the test itself**
-- [ ] `FA-4.7` **The two ways in** (R90, R102, R107). `try_app/mod.rs:241` `Args`: `path` is `app.blocks` by `small_app::app_name` or ends in `/page.json`, any other is refused with both
+- [x] `FA-4.7` **The two ways in** (R90, R102, R107). `try_app/mod.rs:241` `Args`: `path` is `app.blocks` by `small_app::app_name` or ends in `/page.json`, any other is refused with both
   forms; `data` is a word of three; `sample` with `page.json` is the error of R102. The enum of `INPUT_SCHEMA` (`:48`) grows here, or no agent could send `sample`. Tests: each path, the
   mounted and the `./` form, the test at `tests.rs:281` turns round.
-- [ ] `FA-4.8` **Check, start, press** (R91, R93, R95, R98, R100). New `try_app/small.rs`, called from `run_in` after the time check: files, `sample.sql` there, copy, core's check, `page.json`, first request, page,
+- [x] `FA-4.8` **Check, start, press** (R91, R93, R95, R98, R100). New `try_app/small.rs`, called from `run_in` after the time check: files, `sample.sql` there, copy, core's check, `page.json`, first request, page,
   presses. A press: `check_input` with the made `page.json` as in `Test::press`, then the core. It keeps the lease, the wait for a real press and the test's time. Tests in a new
   `try_app/tests/small.rs`: each word of `data`, a cut-off write, a damaged file, a question that fails on the data, no `sample.sql`; each row of R95's table beside the words of
   `saved_unseen` and `read_answer`; two missing files, a change that fails, one that loses values; the time ends in a check, a prepare and a press; a stopped run; vamd's
   words for each kind of fault.
-- [ ] `FA-4.9` **The page and the answer** (R92, R96, R100). `draw` (`mod.rs:372`) takes the request ready made, `Report::new` (`report.rs:144`) the names from `app.actions`, because the time may end before
+- [x] `FA-4.9` **The page and the answer** (R92, R96, R100). `draw` (`mod.rs:372`) takes the request ready made, `Report::new` (`report.rs:144`) the names from `app.actions`, because the time may end before
   there is a `page.json`. `Press` gets words of 1,000
   characters; `changes` in the answer (trap 5). After a press that saved without data, `page` holds the core's fault and `state` stays. Tests: no `vam-doc` gives
   `not_checked`, 1,000 characters, the 16 KiB with 40 long refusals and 200 change files, `_more` in `state`, the copy gone after success, error, timeout and stop.
