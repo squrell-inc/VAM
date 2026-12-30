@@ -362,6 +362,14 @@ impl<'a> Changer<'a> {
     }
 
     fn audit(&self, who: &str, event: &str, facts: &serde_json::Value) {
+        // An app's own place is named to nobody (team-apps TA-R21): the page id stays.
+        let mut facts = facts.clone();
+        let place = facts["workspaceId"]
+            .as_str()
+            .is_some_and(|id| !matches!(self.store.is_app_place(id), Ok(false)));
+        if let (true, Some(map)) = (place, facts.as_object_mut()) {
+            map.retain(|key, _| key != "workspaceId");
+        }
         let written =
             self.store
                 .record_identity_audit_event(who, event, facts.to_string().as_bytes());

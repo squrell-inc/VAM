@@ -486,10 +486,13 @@ fn runnable_agent_of(
         (Ok(false), Ok(true)) => return Err(not_runnable()),
         _ => return Err(storage_unavailable()),
     }
-    // Asked before the page's agent is looked at: a place has none (TA-R11). The machine gets the
-    // node's image and the default size from an empty spec (TA-R12).
+    // Asked before the page's agent is looked at: a place has none (TA-R11). The spec names the
+    // node's own image and nothing else, so the machine gets that in the default size (TA-R12).
     if home.is_place {
-        return Ok(vam_spec::v1::AgentSpec::default());
+        return Ok(vam_spec::v1::AgentSpec {
+            image_ref: crate::node_base::own_image_ref(),
+            ..Default::default()
+        });
     }
     let Some(agent_urn) = agent_urn else {
         return Err(not_runnable());
