@@ -1137,18 +1137,39 @@ impl SessionSecurityContext {
     }
 
     /// Why a `try_app` call is refused whatever its own rule says (UA-R41): the agent may not
-    /// publish or may not run commands, by a rule or by its default. An ask counts as may.
-    fn try_app_refusal(&self, store: &SqliteWorkflowStore) -> Option<String> {
-        let missing = TRY_APP_NEEDS.into_iter().find(|tool| {
+    /// publish, or the test would run an old app's program and it may not run commands
+    /// (FA-R126), by a rule or by its default. An ask counts as may.
+    fn try_app_refusal(
+        &self,
+        store: &SqliteWorkflowStore,
+        args: Option<&prost_types::Struct>,
+    ) -> Option<String> {
+        let may = |tool: &str| {
             // Fail closed: a tool that cannot be read counts as denied.
             let Ok(Some(entry)) = store.get_tool(&self.session_id, tool) else {
-                return true;
+                return false;
             };
-            !self.may_offer(store, tool, entry.side_effect)
-        })?;
-        Some(format!(
-            "{TRY_APP_TOOL} is not available to this agent, because it may not use {missing}"
-        ))
+            self.may_offer(store, tool, entry.side_effect)
+        };
+        if let Some(missing) = TRY_APP_NEEDS.into_iter().find(|tool| !may(tool)) {
+            return Some(format!(
+                "{TRY_APP_TOOL} is not available to this agent, because it may not use {missing}"
+            ));
+        }
+        // A test of an app made of files starts only the core. A path that can't be read is
+        // taken as an old app's.
+        let path = args.and_then(|a| match a.fields.get("path")?.kind.as_ref()? {
+            prost_types::value::Kind::StringValue(path) => Some(path.as_str()),
+            _ => None,
+        });
+        let small = matches!(
+            path.and_then(vam_spec::small_app::tested_app),
+            Some((_, true))
+        );
+        (!small && !may("run")).then(|| {
+            "testing an app with page.json runs its program, and this agent may not use run"
+                .to_string()
+        })
     }
 
     /// Whether the run is offered `tool`: by own settings, or because its row is marked for app
@@ -1964,11 +1985,11 @@ impl SessionSecurityContext {
             decided_by = crate::run_facts::decided_by::APP_LIMIT;
         }
 
-        // try_app: refused before any card when the agent may not publish or run commands
-        // (UA-R41). It only refuses; an App's own refusal keeps its text (UA-R42).
+        // try_app: refused before any card when the agent may not publish, or for an old app
+        // may not run commands (UA-R41, FA-R126). It only refuses; an App's own refusal keeps its text (UA-R42).
         let try_app_refused =
             tool_name == TRY_APP_TOOL && decided_by != crate::run_facts::decided_by::APP_LIMIT && {
-                match self.try_app_refusal(store) {
+                match self.try_app_refusal(store, request.arguments.as_ref()) {
                     Some(reason) => {
                         decided_by = crate::run_facts::decided_by::GATE;
                         used = None;
@@ -8730,9 +8751,10 @@ pub(crate) mod permissions_mode_tests {
     }
 
     #[test]
-    fn try_app_is_not_offered_and_refused_without_run_or_page_publish() {
+    fn try_app_without_run_or_page_publish() {
         use PermissionDecision::{Allow, Ask, Deny};
-        // Each needed tool, denied by a rule and by the default; its own rule allows or asks.
+        // Each needed tool, denied by a rule; `run` for an old app also by the default, which
+        // no longer takes `page_publish` away (FA-R120). Its own rule allows or asks.
         for (missing, other) in [("run", "page_publish"), ("page_publish", "run")] {
             let (missing_target, other_target) =
                 (format!("builtin:{missing}"), format!("builtin:{other}"));
@@ -8741,23 +8763,33 @@ pub(crate) mod permissions_mode_tests {
                 let mut by_rule = base.to_vec();
                 by_rule.push((missing_target.as_str(), Deny));
                 let mut cases = vec![with_default(ToolDefault::Allow, &by_rule)];
-                // A default no longer takes `page_publish` away (FA-R120).
                 if missing == "run" {
                     cases.push(deny_default(&base));
                 }
                 for permissions in cases {
                     let store = setup(Some(permissions), draft_ver());
                     let ctx = context(&store);
-                    assert!(!ctx
-                        .advertised_tool_names(&store)
-                        .contains(&TRY_APP_TOOL.to_string()));
+                    // FA-R126: without `run` it is offered, and refused for an old app.
+                    assert_eq!(
+                        ctx.advertised_tool_names(&store)
+                            .contains(&TRY_APP_TOOL.to_string()),
+                        missing == "run"
+                    );
                     let answer = try_app_call(&ctx, &store, APP_PATH);
                     // Denied, not suspended: no card for a call that can never run.
                     assert_eq!(answer.disposition, Disposition::Denied as i32);
                     assert!(
-                        format!("{answer:?}").contains(&format!("it may not use {missing}")),
+                        answer
+                            .error
+                            .as_ref()
+                            .is_some_and(|e| e.message.contains(&format!("may not use {missing}"))),
                         "{answer:?}"
                     );
+                    // An app made of files needs no `run`.
+                    if missing == "run" {
+                        let small = try_app_call(&ctx, &store, "apps/todo/app.blocks");
+                        assert_ne!(small.disposition, Disposition::Denied as i32, "{small:?}");
+                    }
                 }
             }
         }

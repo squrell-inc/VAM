@@ -1193,7 +1193,7 @@ One after the other in one worktree, each in a fresh agent.
 | W2 | 5.4 to 5.7 | Sonnet high | Which call is an app call: one wrong path form opens the workspace | W1 | M, 600 | [x] |
 | W3 | 5.8 to 5.12 | Sonnet high | The permission check of every tool call | W2 | M, 650 | [x] |
 | W4 | 5.13 to 5.15 | Sonnet high | Links, shared files and the core's locks in the machine | none | M, 450 | [x] |
-| **PR 2** W5 | 5.16 to 5.20 | Sonnet medium | One need moves, one run input after a pattern, texts, two scenarios, papers | PR 1 | M, 750 | [ ] |
+| **PR 2** W5 | 5.16 to 5.20 | Sonnet medium | One need moves, one run input after a pattern, texts, two scenarios, papers | PR 1 | M, 750 | [x] |
 
 No Haiku wave: the mechanical parts (rules on test agents, papers) are smaller than what a fresh agent reads first.
 
@@ -1303,14 +1303,14 @@ run; the way outs of W2, point 5; the record of an app call and of the same tool
 **T4:** `cargo test -p vam-runtime --lib -- primitives seccomp core_run app_handler try_app`; `cargo check -p vam-runtime --target aarch64-unknown-linux-musl` if the target is there, else say so.
 
 ### W5: the test tool, the texts, the papers (PR 2)
-- [ ] `FA-5.16` **`try_app` without `run`** (R126). `vam-spec/src/validation.rs:3792`: `TRY_APP_NEEDS` is `["page_publish"]`; the guest (`try_app/mod.rs:68`) follows by itself. `try_app_refusal` (`sec:1084`) gets the arguments: without `page_publish` as today; for a path that `tested_app` calls an old app, or can't read, and no `run`: "testing an app with
+- [x] `FA-5.16` **`try_app` without `run`** (R126). `vam-spec/src/validation.rs:3792`: `TRY_APP_NEEDS` is `["page_publish"]`; the guest (`try_app/mod.rs:68`) follows by itself. `try_app_refusal` (`sec:1084`) gets the arguments: without `page_publish` as today; for a path that `tested_app` calls an old app, or can't read, and no `run`: "testing an app with
   page.json runs its program, and this agent may not use run", before any card. An ask for `run` counts as may. Tests: `:8442` split in two; both kinds, `run` denied by a rule and by default; `try_app/tests.rs:220`.
-- [ ] `FA-5.17` **`app_tools_only`** (R131, R130). `every_agent::only_for_apps(store, agent, shared) -> Vec<String>`: those of the seven file, publish and skill tools that own settings deny and no rule names; old format by `permissions_view::legacy_cedar` (`:1056`) and `classify_tools`. A JSON list as text, written in `api/run_start.rs` before the map (`:951`), taken from
+- [x] `FA-5.17` **`app_tools_only`** (R131, R130). `every_agent::only_for_apps(store, agent, shared) -> Vec<String>`: those of the seven file, publish and skill tools that own settings deny and no rule names; old format by `permissions_view::legacy_cedar` (`:1056`) and `classify_tools`. A JSON list as text, written in `api/run_start.rs` before the map (`:951`), taken from
   the caller at `:428`, named in `run_context.rs:56`. `capability_map.rs:89`: `page_publish_rule: bool` becomes `make: Make { No, Apps, All }`. Tests: a caller can't set it; it is in the stored spec, so a resumed run says the same; both forms of the line with each default; shared App.
-- [ ] `FA-5.18` **The guest's words** (R131). `vam-runtime/src/tool_words.rs:241` `settle` ends the texts with the three sentences; the names are kept for the task as `set_delegate_agents` does (`agent.rs:104`) and are empty without the input. `instruction.rs`: question 4. Measure: bytes of name, text and schema of the eight tools, in a test's output, and the number into the spec's
+- [x] `FA-5.18` **The guest's words** (R131). `vam-runtime/src/tool_words.rs:241` `settle` ends the texts with the three sentences; the names are kept for the task as `set_delegate_agents` does (`agent.rs:104`) and are empty without the input. `instruction.rs`: question 4. Measure: bytes of name, text and schema of the eight tools, in a test's output, and the number into the spec's
   "Cost". Tests: each sentence and at most 120 characters, none without the input, none on a skill's tool of the same name; `vam-pages` is listed with both tools and not without one.
-- [ ] `FA-5.19` **Two scenarios**; the old one goes, and its name in specs `agent-apps/3-try-app.md` and `4-agents-test-and-use.md` is noted there as replaced (R120, R126, R127, R134).
-- [ ] `FA-5.20` **Papers.** `docs/src/content/docs/security/permissions.md` "Defaults" (`:60`) and its `proves`; `runtime/tools.md:93, 250, 468`; `AGENTS.md:135`; the head of `keep_outbox_tool`. `Status` in spec 5; the rows of its table "Spec changes" in the changed specs, and FA-R42 in spec 2. This tracker: items, waves, the log, "The core's locks" in Follow-ups goes.
+- [x] `FA-5.19` **Two scenarios**; the old one goes, and its name in specs `agent-apps/3-try-app.md` and `4-agents-test-and-use.md` is noted there as replaced (R120, R126, R127, R134).
+- [x] `FA-5.20` **Papers.** `docs/src/content/docs/security/permissions.md` "Defaults" (`:60`) and its `proves`; `runtime/tools.md:93, 250, 468`; `AGENTS.md:135`; the head of `keep_outbox_tool`. `Status` in spec 5; the rows of its table "Spec changes" in the changed specs, and FA-R42 in spec 2. This tracker: items, waves, the log, "The core's locks" in Follow-ups goes.
 
 **Traps:** `settle` sets the text of 12 tools anew, and `write_file` is not one of them, so end its text from the candidate's and never twice. A warm machine serves one run after another: set the names also when the list is empty. An older machine ignores the input and still hides `try_app` without `run`: say so in the pull request.
 
@@ -1666,10 +1666,6 @@ None touches a route, a message or a locked decision, so "changes" below is abou
   guide says it. Later: give an app the person's own date (FA1 question 4).
 - **An older screen on a dashboard**: an open does not refresh the saved picture (FA6 question 5).
 - **Virtual tables**, such as full-text search, are refused for now (FA1 question 1).
-- **The core's locks leave some calls open.** FA-R42 covers files, network, memory and time, but not signals, file modes and times, `setsid`, or
-  new processes. A memory bug in SQLite, reached by an agent's SQL, could then end that agent user's own processes in its machine. The handlers
-  of old apps have the same gap. Later: a system call list of the core's own (`crates/vam-runtime/src/seccomp.rs`), decided before agents without
-  the right to run commands can make apps (FA5).
 - **Decide before any release: a page that was open before a publish.** A press sends no version, so a button that has since become `:ask` runs
   without asking. FA-R46 covers only a press that waited in the line; old apps do the same. Closing it needs the page's version in the press
   request.
@@ -1736,3 +1732,4 @@ None touches a route, a message or a locked decision, so "changes" below is abou
 | 2026-12-30 | FA5 W4 | FA-5.13 to 5.15: the file tools follow no link in `apps/`, a file with two names gets its own copy before a write, the core has its own list of refused calls, which covers other processes and keys too. Shown by unit tests; no microVM |
 | 2026-12-30 | FA6 W3 to W5 | Opens in the line and the clock for stays; the route `POST /v1/pages/{id}/open` with the open itself; the contract, types and papers. FA-R150 to R163 and R165 to R169 met; FA-R152 and R156 are not shown on a microVM before the release PR. The ten new process scenarios passed and are active |
 | 2026-12-30 | FA6 | Verified: FA-R150 to R169 met. FA-R152 and R156 on a real machine wait for the microVM scenario in the release pull request. Merged with #628 and #629 |
+| 2026-12-30 | FA5 W5 | FA-5.16 to 5.20: `try_app` needs `run` only for an app with `page.json`; the run input `app_tools_only`, the sentences on the tools, the "Make" line and the file advice; two scenarios in place of one; papers. FA-R120 to R134 met. The eight tools measure 6,642 bytes. Not run: the rest of the orchestrator's tests, the other process scenarios, a microVM |

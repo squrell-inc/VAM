@@ -448,14 +448,16 @@ pub(crate) fn refused_outright(
 
 /// Whether the agent declares a policy in the old format that the catalog lacks, as a session
 /// start would find it. FA5 gives nothing then. What can't be read counts as missing.
-fn declared_policy_missing(store: &SqliteWorkflowStore, loaded: &LoadedAgent) -> bool {
-    let Some(urn) = capability_policy_urn(&loaded.spec) else {
+pub(crate) fn declared_policy_missing(
+    store: &SqliteWorkflowStore,
+    agent: &AgentSpec,
+    owner: &str,
+    mode: ResolveMode,
+) -> bool {
+    let Some(urn) = capability_policy_urn(agent) else {
         return false;
     };
-    let own_draft = loaded.mode == ResolveMode::Draft
-        && store
-            .get_policy_visible(&urn, &loaded.resolve_owner)
-            .is_ok();
+    let own_draft = mode == ResolveMode::Draft && store.get_policy_visible(&urn, owner).is_ok();
     !own_draft && store.get_policy(&urn).is_err()
 }
 
@@ -587,7 +589,7 @@ fn legacy_tool_explanation(
         scope.rule
     );
     if crate::every_agent::gets(row, None)
-        && !declared_policy_missing(store, loaded)
+        && !declared_policy_missing(store, &loaded.spec, &loaded.resolve_owner, loaded.mode)
         && old_format_leaves_apps(&cedar, urn, row)?
     {
         text.push_str(APP_CALLS_LINE);
@@ -1175,7 +1177,7 @@ fn permissions_of(spec: &AgentSpec) -> AgentPermissions {
     spec.permissions.clone().unwrap_or_default()
 }
 
-fn legacy_cedar(
+pub(crate) fn legacy_cedar(
     store: &SqliteWorkflowStore,
     agent: &AgentSpec,
     urn: &str,

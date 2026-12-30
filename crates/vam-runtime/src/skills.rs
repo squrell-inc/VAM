@@ -1805,7 +1805,7 @@ mod tests {
         ] {
             let mut tools = vec![spec.clone()];
             tools.extend(crate::memory::tool_spec(kinds));
-            crate::tool_words::settle(&mut tools, &agents, &[]);
+            crate::tool_words::settle(&mut tools, &agents, &[], &[]);
             assert_eq!(
                 tools[0].description.contains("find others with memory"),
                 shown,
