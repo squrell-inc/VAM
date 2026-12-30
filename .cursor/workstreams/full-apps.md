@@ -975,7 +975,7 @@ One after the other in one worktree, each in a fresh agent.
 
 | Wave | Items | Model | Why | Needs | Size | Status |
 |---|---|---|---|---|---|---|
-| **PR 1** W1 | 6.1 to 6.5 | Sonnet high | Order of line, save and files: a mistake loses an upload or starts two machines | none | M, 700 | [ ] |
+| **PR 1** W1 | 6.1 to 6.5 | Sonnet high | Order of line, save and files: a mistake loses an upload or starts two machines | none | M, 700 | [x] |
 | **PR 2** W2 | 6.6, 6.7 | Sonnet medium | One runner step, ten scenarios with one to copy each | PR 1 | M, 700, mostly YAML | [ ] |
 | W3 | 6.8 to 6.11 | Sonnet high | Opens, presses, runs and the sweep cross in one line | W2 | M, 700 | [ ] |
 | W4 | 6.12 to 6.15 | Sonnet high | New route; look, repair and save on a person's data | W3 | L, 1,000 | [ ] |
@@ -1005,15 +1005,15 @@ The new scenarios are also run once red, on the commit that adds them, and lose 
   `vam-doc` and `skills.rs` are FA4's: FA6 changes none of them. Pull the lane before each wave and before each pull request.
 
 ### W1: an awake app is no working agent (PR 1; FA-R164)
-- [ ] `FA-6.1` **Scenarios**, first commit: the two of W1. The app is woken by a press, because the route comes in PR 2 (question 1).
-- [ ] `FA-6.2` **A hold for one alone.** `app_queue.rs`: `hold_alone`. It blocks the line at once like `run_start` (`:216`), waits for the turn, and takes it too.
+- [x] `FA-6.1` **Scenarios**, first commit: the two of W1. The app is woken by a press, because the route comes in PR 2 (question 1).
+- [x] `FA-6.2` **A hold for one alone.** `app_queue.rs`: `hold_alone`. It blocks the line at once like `run_start` (`:216`), waits for the turn, and takes it too.
   Tests: beside `:402`: two holds go one after the other, before four waiting presses; a run start waits for a hold; a dropped or timed-out hold frees the line.
-- [ ] `FA-6.3` **Putting the machine away.** `app_idle.rs:278`: the part after the guard becomes `put_app_away`, for a run start and the four callers. Tests with a
+- [x] `FA-6.3` **Putting the machine away.** `app_idle.rs:278`: the part after the guard becomes `put_app_away`, for a run start and the four callers. Tests with a
   made-up `EndAppSession` (`page_data/turn.rs:163`) and `SpaceQueues::default()`: nothing live, an app, a run, an end that fails, a press running meanwhile.
-- [ ] `FA-6.4` **Who counts as working.** `api/inbox.rs:104` `busy_run_on`: a live session with origin `app` and no live run on it is skipped (question 2). That frees
+- [x] `FA-6.4` **Who counts as working.** `api/inbox.rs:104` `busy_run_on`: a live session with origin `app` and no live run on it is skipped (question 2). That frees
   queued messages (`api/queue.rs:239`), tasks (`delegation.rs:1058, 1371`) and reports (`delegation/report.rs:492, 1164`, `requests.rs:918, 1182`). Tests: each kind
   starts, and a live run, a parked run and a run to resume still hold each.
-- [ ] `FA-6.5` **The three writers.** Each: today's refusals first, then `put_app_away`, the checks again, the write, and only then the hold is dropped.
+- [x] `FA-6.5` **The three writers.** Each: today's refusals first, then `put_app_away`, the checks again, the write, and only then the hold is dropped.
   *File:* `put_workspace_file` (`api/workspace_files.rs:338`; refusal `:350`). *Version:* `set_space_agent_version` (`api/space_upgrade.rs:236`) becomes async, the
   hold right before `while_no_run_starts` (`:313`); so do `move_space_to_version` (`:364`) and `decide_denial` (`api/change_requests.rs:404`). *Background job:*
   `apply_pending` (`background/apply.rs:184`, called at `api/queue.rs:52`) becomes async and takes the machines; `apply_one` stays sync and runs under the hold, so its
@@ -1231,6 +1231,9 @@ None touches a route, a message or a locked decision, so "changes" below is abou
   into one file changes the other. Reproduced 2026-12-29 without a microVM: a workspace with two folders that hold the same `app.db`, written out
   with VAM's own `materialize` on ext4, gives an image where both names are one inode with a link count of 2; the folder backend gives two. App
   data with a history is safe. A background job's copy, and data that was never published, are not. Proposed: copy there, never link.
+- **From FA6's build, part 1:**
+  - Queued work skips a Space whose line is held. Presses without a pause could so keep it waiting. Not seen, and a person can't press that fast for long.
+  - A run start that finds a live run takes no hold. If that run ends in the middle of it, a file could be stored between. As before FA6.
 - **FA7: a check on a real node.** Once FA2 to FA6 are in the lane, run `e2e/full-apps.live.spec.ts` of Squrell-App, and look at the desktop app by hand.
 - **Not this lane, small: a message sent within 400 ms of the last one is lost.** Squrell-App takes it as a double click and sends nothing, but
   the box is emptied already (`WorkspaceChatContext.tsx`, `sendMessage`). Found while mending an App home scenario; hardly possible by hand.
@@ -1310,3 +1313,4 @@ None touches a route, a message or a locked decision, so "changes" below is abou
 | 2026-12-30 | FA3 review, part 2 | A press whose second answer also asks for changes takes its save permit back. A trial's folder that can't be made is a fault of the machine ("Anything else" of FA-R73), and only a full disk says there is no room. A template copy of an app with a change file takes a second one, never pressed and pressed once, seen with a temporary scenario (not kept, no fault). Two clarifications of FA-R76 and three follow-ups. Ran: fmt, check of the workspace, clippy 1.97.0 for orchestrator and runtime, e2e check, vam-orchestrator `page_publish small_app app_call use_app` 292, vam-runtime `core_run app_ask landlock` 39, ten scenarios of 10. Not run: the rest of the orchestrator's tests, a full disk for real, a microVM, macOS and arm64; fix cycles 0 |
 | 2026-12-30 | FA3 | Verified: FA-R60 to R77 met, FA-R72's real locks wait for the microVM scenario in the release pull request. Merged with #625 and #626 |
 | 2026-12-30 | FA6 | Wave plan written and approved by the coordinator with six defaults, two of them as dated rows in spec 6. Building |
+| 2026-12-30 | FA6 W1 | FA-6.1 to 6.5: a hold for one alone, the app's machine is put away for a file, a version, a background job and queued work. The review asked that a writer also waits for a run that is starting: done, with tests. FA-R164 met |

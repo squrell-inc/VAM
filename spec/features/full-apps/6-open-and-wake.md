@@ -152,7 +152,7 @@ Status: pending
 
 Putting away waits for a running press or open, and saves the data, as before a run. The workspace's line stays held until the file, the version or the changes are stored, as a run start holds it until its session exists. Else a press in between would start a machine on the old files, and its end would undo the upload. A press or open that waits then runs on the new files. If the machine can't be put away, the answer is the one of today, and nothing is stored.
 Proves: a-handed-over-task-starts-while-an-app-is-open; a-file-is-added-while-an-app-is-open; Unproven (unit test: vam-orchestrator each row, a press running meanwhile, a press that comes between putting away and storing, a live run still refuses each)
-Status: pending
+Status: met
 
 ### Staying awake
 
