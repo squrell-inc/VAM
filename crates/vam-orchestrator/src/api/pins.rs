@@ -511,6 +511,10 @@ mod tests {
         give(&api, &app, Some(Level::Look));
         let (status, body) = post(&api, &app).await;
         assert_eq!(status, 201, "{body}");
+        api.store
+            .pin_page("olga", &app, &Default::default(), None)
+            .unwrap();
+        let owners = api.store.list_pins("olga").unwrap();
         let (look, pin) = listed(&api, "").await;
         assert_eq!(pin["page"]["level"], "look", "{pin}");
         assert_eq!(pin["page"]["title"], "Snack money");
@@ -544,6 +548,22 @@ mod tests {
         let (status, _, body) = ask(&api, "PATCH", &uri, &json!({ "size": "l" }), "").await;
         assert_eq!(status, 200, "{body}");
         assert!(!body.contains("money"), "{body}");
+
+        // TA-R73: without a level the pin still moves, orders and goes, for this person alone.
+        let moved = json!({ "dashboardId": null });
+        let (status, _, body) = ask(&api, "PATCH", &uri, &moved, "").await;
+        assert_eq!(status, 200, "{body}");
+        for list in [Value::Null, json!("sidebar")] {
+            let mut order = json!({ "pinIds": [pin["pinId"]] });
+            if !list.is_null() {
+                order["list"] = list;
+            }
+            let (status, _, body) = ask(&api, "PUT", "/v1/pins/order", &order, "").await;
+            assert_eq!(status, 204, "{body}");
+        }
+        let (status, _, body) = ask(&api, "DELETE", &uri, &Value::Null, "").await;
+        assert_eq!(status, 204, "{body}");
+        assert_eq!(api.store.list_pins("olga").unwrap(), owners);
 
         let readers = api.store.list_page_readers(&app, now_secs()).unwrap();
         assert!(readers.is_empty(), "{readers:?}");
