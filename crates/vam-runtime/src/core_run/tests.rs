@@ -682,6 +682,13 @@ async fn the_core_signals_nothing_starts_nothing_and_changes_no_mode() {
         ("clone", libc::SYS_clone, &[libc::SIGCHLD as i64]),
         ("setsid", libc::SYS_setsid, &[]),
         ("setpgid", libc::SYS_setpgid, &[0, 0]),
+        ("socketpair", libc::SYS_socketpair, &[1, 1]),
+        ("setpriority", libc::SYS_setpriority, &[0, victim, 19]),
+        ("ioprio_set", libc::SYS_ioprio_set, &[1, victim, 3 << 13]),
+        ("setscheduler", libc::SYS_sched_setscheduler, &[victim, 5]),
+        ("setparam", libc::SYS_sched_setparam, &[victim]),
+        ("setattr", libc::SYS_sched_setattr, &[victim]),
+        ("setaffinity", libc::SYS_sched_setaffinity, &[victim]),
         ("fchmod", libc::SYS_fchmod, &[1, 0o777]),
         ("fchown", libc::SYS_fchown, &[1, -1, -1]),
         ("utimensat", libc::SYS_utimensat, &[1]),
@@ -693,6 +700,10 @@ async fn the_core_signals_nothing_starts_nothing_and_changes_no_mode() {
         ("perf", libc::SYS_perf_event_open, &[0]),
         ("userfaultfd", libc::SYS_userfaultfd, &[0]),
         ("keyctl", libc::SYS_keyctl, &[-1]),
+        ("add_key", libc::SYS_add_key, &[0]),
+        ("request_key", libc::SYS_request_key, &[0]),
+        // `file_setattr`, which `libc` lacks.
+        ("file_setattr", 469, &[-1]),
     ];
     let mut marks: String = refused
         .iter()

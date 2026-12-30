@@ -21,9 +21,10 @@
 //! safe to call from `pre_exec`.
 //!
 //! [`CoreFilter`] is the longer list for the core of an app made of files (full-apps FA-R42),
-//! which runs SQL that an agent wrote. It refuses what [`SocketFilter`] does, in the same way,
-//! and also signals, new processes, changes of a file's mode, owner, times or attributes,
-//! namespaces and a few calls more. A thread can still be made.
+//! which runs SQL that an agent wrote. It refuses what [`SocketFilter`] does, in the same way but
+//! for `socketpair(2)`, which fails with `EPERM` for every family. It also refuses signals, new
+//! processes, another priority or scheduling, changes of a file's mode, owner, times or
+//! attributes, the kernel's keys, namespaces and a few calls more. A thread can still be made.
 
 #[cfg(all(
     target_os = "linux",
@@ -47,6 +48,7 @@ mod imp {
     const SYS_FCHMODAT2: u32 = 452;
     const SYS_SETXATTRAT: u32 = 463;
     const SYS_REMOVEXATTRAT: u32 = 466;
+    const SYS_FILE_SETATTR: u32 = 469;
     const F_SETOWN: u32 = 8;
     const F_SETOWN_EX: u32 = 15;
     const FIOSETOWN: u32 = 0x8901;
@@ -60,6 +62,22 @@ mod imp {
     const RET_KILL_PROCESS: u32 = 0x8000_0000;
     const RET_ERRNO: u32 = 0x0005_0000;
     const X32_BIT: u32 = 0x4000_0000;
+
+    /// The older forms of calls that the core is refused.
+    #[cfg(target_arch = "x86_64")]
+    const OLDER_FORMS: &[libc::c_long] = &[
+        libc::SYS_fork,
+        libc::SYS_vfork,
+        libc::SYS_chmod,
+        libc::SYS_chown,
+        libc::SYS_lchown,
+        libc::SYS_utime,
+        libc::SYS_utimes,
+        libc::SYS_futimesat,
+    ];
+    /// aarch64 has only the `..at` forms of them.
+    #[cfg(target_arch = "aarch64")]
+    const OLDER_FORMS: &[libc::c_long] = &[];
 
     fn stmt(code: u16, k: u32) -> sock_filter {
         sock_filter {
@@ -184,16 +202,10 @@ mod imp {
         ] {
             calls.push((nr(n), Error(libc::EACCES)));
         }
-        calls.push((
-            nr(libc::SYS_socketpair),
-            OnlyValue {
-                arg: 0,
-                value: libc::AF_UNIX as u32,
-                error: libc::EACCES,
-            },
-        ));
 
-        let mut refused = vec![
+        let refused = [
+            // The core has no child to talk to.
+            libc::SYS_socketpair,
             // No signal to anything.
             libc::SYS_kill,
             libc::SYS_tkill,
@@ -205,6 +217,13 @@ mod imp {
             // Out of the group that is killed with the core.
             libc::SYS_setsid,
             libc::SYS_setpgid,
+            // No other priority or scheduling, for itself or for another process.
+            libc::SYS_setpriority,
+            libc::SYS_ioprio_set,
+            libc::SYS_sched_setscheduler,
+            libc::SYS_sched_setparam,
+            libc::SYS_sched_setattr,
+            libc::SYS_sched_setaffinity,
             // Landlock does not cover mode, owner, times and attributes of a file.
             libc::SYS_fchmod,
             libc::SYS_fchmodat,
@@ -224,21 +243,17 @@ mod imp {
             libc::SYS_perf_event_open,
             libc::SYS_userfaultfd,
             libc::SYS_keyctl,
+            libc::SYS_add_key,
+            libc::SYS_request_key,
         ];
-        // aarch64 has only the `..at` forms of these.
-        #[cfg(target_arch = "x86_64")]
-        refused.extend([
-            libc::SYS_fork,
-            libc::SYS_vfork,
-            libc::SYS_chmod,
-            libc::SYS_chown,
-            libc::SYS_lchown,
-            libc::SYS_utime,
-            libc::SYS_utimes,
-            libc::SYS_futimesat,
-        ]);
-        calls.extend(refused.into_iter().map(|n| (nr(n), Error(libc::EPERM))));
-        for n in [SYS_FCHMODAT2, SYS_SETXATTRAT, SYS_REMOVEXATTRAT] {
+        let refused = refused.iter().chain(OLDER_FORMS);
+        calls.extend(refused.map(|&n| (nr(n), Error(libc::EPERM))));
+        for n in [
+            SYS_FCHMODAT2,
+            SYS_SETXATTRAT,
+            SYS_REMOVEXATTRAT,
+            SYS_FILE_SETATTR,
+        ] {
             calls.push((n, Error(libc::EPERM)));
         }
 
@@ -581,19 +596,20 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         let (refused, sockets): (&[u32], &[u32]) = (
             &[
-                56, 57, 58, 62, 90, 91, 92, 93, 94, 109, 112, 129, 132, 188, 189, 190, 197, 198,
-                199, 200, 234, 235, 250, 260, 261, 268, 272, 280, 297, 298, 308, 321, 323, 424,
-                434, 452, 463, 466,
+                53, 56, 57, 58, 62, 90, 91, 92, 93, 94, 109, 112, 129, 132, 141, 142, 144, 188,
+                189, 190, 197, 198, 199, 200, 203, 234, 235, 248, 249, 250, 251, 260, 261, 268,
+                272, 280, 297, 298, 308, 314, 321, 323, 424, 434, 452, 463, 466, 469,
             ],
-            &[41, 53, 101, 310, 311, 425, 426, 427, 438],
+            &[41, 101, 310, 311, 425, 426, 427, 438],
         );
         #[cfg(target_arch = "aarch64")]
         let (refused, sockets): (&[u32], &[u32]) = (
             &[
-                5, 6, 7, 14, 15, 16, 52, 53, 54, 55, 88, 97, 129, 130, 131, 138, 154, 157, 219,
-                220, 240, 241, 268, 280, 282, 424, 434, 452, 463, 466,
+                5, 6, 7, 14, 15, 16, 30, 52, 53, 54, 55, 88, 97, 118, 119, 122, 129, 130, 131, 138,
+                140, 154, 157, 199, 217, 218, 219, 220, 240, 241, 268, 274, 280, 282, 424, 434,
+                452, 463, 466, 469,
             ],
-            &[117, 198, 199, 270, 271, 425, 426, 427, 438],
+            &[117, 198, 270, 271, 425, 426, 427, 438],
         );
         for nr in 0..1024u32 {
             let want = if refused.contains(&nr) {
@@ -630,11 +646,9 @@ mod tests {
         for (request, want) in [(0x8901, eperm), (0x8902, eperm), (0x5401, ALLOW)] {
             assert_eq!(core(libc::SYS_ioctl, [3, request]), want, "{request:x}");
         }
-        assert_eq!(core(libc::SYS_socketpair, [libc::AF_UNIX as u64, 0]), ALLOW);
-        assert_eq!(
-            core(libc::SYS_socketpair, [libc::AF_INET as u64, 0]),
-            errno(libc::EACCES)
-        );
+        for family in [libc::AF_UNIX, libc::AF_INET] {
+            assert_eq!(core(libc::SYS_socketpair, [family as u64, 0]), eperm);
+        }
     }
 
     #[test]
@@ -656,7 +670,13 @@ mod tests {
                 let was = run(sockets.program(), ARCH, nr, [first, 0]);
                 if was != ALLOW {
                     let is = run(core.program(), ARCH, nr, [first, 0]);
-                    assert_eq!(is, was, "call {nr} with {first}");
+                    // The core has no socket pair at all, and says so as for its own list.
+                    let want = if nr == libc::SYS_socketpair as u32 {
+                        errno(libc::EPERM)
+                    } else {
+                        was
+                    };
+                    assert_eq!(is, want, "call {nr} with {first}");
                 }
             }
         }
