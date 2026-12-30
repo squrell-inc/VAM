@@ -37,11 +37,12 @@ Do not re-litigate without editing this list. All are from the design, approved 
 ## Phases
 
 - [x] 1, the app's own place: built and verified 2026-12-30 (`1-own-place.md`).
-- [ ] 2 to 9: see section 8 of the design.
+- [ ] 2, levels: spec approved 2026-12-30 (`2-levels.md`), not built.
+- [ ] 3 to 9: see section 8 of the design.
 
 The lane is not released before phase 5: until then no agent can change a shared app.
 
-**Next step:** write the spec of phase 2 (colleagues open and press), from section 8 of the design and the hand-offs of `1-own-place.md`.
+**Next step:** plan the waves of phase 2 from `2-levels.md`.
 
 ## Phase 1 breakdown
 
