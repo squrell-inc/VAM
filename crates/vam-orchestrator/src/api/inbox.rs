@@ -119,6 +119,29 @@ pub(crate) fn holding_run_on(
     Ok(busy_run_on(store, workspace_id)?.map(|busy| busy.run_id))
 }
 
+/// Begins the `run_inbox.run_id` of a message that waits behind an app's machine that could not
+/// be ended. No run has such an id: the queue starter looks only at the workspace for it.
+const BEHIND_APP_MACHINE: &str = "app-machine:";
+
+/// What a recorded start that answered Busy waits behind: the run that holds the workspace, else
+/// the app's machine that is still there, which the start could not end. Such a start so gets the
+/// waiting window it has behind a live run, and is not tried for ever.
+pub(crate) fn behind_busy_start(
+    store: &crate::workflow::SqliteWorkflowStore,
+    workspace_id: &str,
+) -> Option<String> {
+    if let Some(run_id) = holding_run_on(store, workspace_id).ok()? {
+        return Some(run_id);
+    }
+    let live = store.live_session_on_workspace(workspace_id).ok()??;
+    (live.origin == "app").then(|| format!("{BEHIND_APP_MACHINE}{}", live.session_id))
+}
+
+/// Whether what a queued message waits behind is an app's machine, and no run.
+pub(crate) fn is_app_machine(behind: &str) -> bool {
+    behind.starts_with(BEHIND_APP_MACHINE)
+}
+
 fn busy_run_on(
     store: &crate::workflow::SqliteWorkflowStore,
     workspace_id: &str,

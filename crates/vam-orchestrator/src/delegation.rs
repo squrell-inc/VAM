@@ -1358,9 +1358,10 @@ fn enqueue_on(
 
 /// A recorded child whose start answered Busy (a task took its Space after the tool answered
 /// `started`): it is queued behind that task now, with its 24-hour window from now, and its
-/// row and card read `queued` (PA-R215, R216). `false` when nothing holds the Space any more
-/// (the starter tries again) or the child cannot be queued; a full queue records the child
-/// `not_started` (`start failed`).
+/// row and card read `queued` (PA-R215, R216). An app's machine that could not be ended holds
+/// the Space the same way. `false` when nothing holds the Space any more (the starter tries
+/// again) or the child cannot be queued; a full queue records the child `not_started`
+/// (`start failed`).
 pub fn queue_after_busy_start(store: &SqliteWorkflowStore, child_run_id: &str) -> bool {
     let Ok(Some(row)) = store.get_delegation(child_run_id) else {
         return false;
@@ -1368,7 +1369,7 @@ pub fn queue_after_busy_start(store: &SqliteWorkflowStore, child_run_id: &str) -
     let Some((space_id, thread_id)) = child_place(store, child_run_id) else {
         return false;
     };
-    let Ok(Some(live_run)) = crate::api::inbox::holding_run_on(store, &space_id) else {
+    let Some(live_run) = crate::api::inbox::behind_busy_start(store, &space_id) else {
         return false;
     };
     let caller: Option<crate::inbox::QueuedCaller> = store.connection.lock().ok().and_then(|c| {
@@ -4058,6 +4059,91 @@ pub(crate) mod tests {
         free_space(&store);
         crate::api::queue::run_queue_pass(&state).await;
         assert_eq!(run_row(&store, &child).0, "EXPIRED");
+    }
+
+    /// An app's machine in `space` that nothing can end: the manager of [`app`] answers nobody.
+    fn stuck_app(store: &SqliteWorkflowStore, space: &str) {
+        store
+            .create_app_session("s-app", "k-app", "vm-app", space, "u1", 64)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_child_behind_an_app_machine_that_stays_waits_24h_and_no_longer() {
+        let store = std::sync::Arc::new(world());
+        let state = app(store.clone());
+        let person = person_run(&store);
+        let space = store
+            .default_space("u1", Some(KID), crate::spaces::DefaultKind::Released, "Kid")
+            .unwrap()
+            .space_id;
+        stuck_app(&store, &space);
+        let answer: serde_json::Value =
+            serde_json::from_str(&run(&store, &person, &good(KID), "call-1").unwrap()).unwrap();
+        assert_eq!(answer["state"], "started", "an app's machine holds nothing");
+        let child = answer["childRunId"].as_str().unwrap().to_string();
+
+        let before = crate::catalog::unix_timestamp();
+        crate::api::queue::run_queue_pass(&state).await;
+        assert_eq!(state_and_reason(&store, &child).0, STATE_QUEUED);
+        assert_eq!(run_row(&store, &child).0, "PENDING");
+        let row = queue_row_of(&store, &child).expect("a queue row");
+        assert!(crate::api::inbox::is_app_machine(&row.run_id), "{row:?}");
+        let window = queued_start(&row).caller.not_after.unwrap();
+        assert!(window >= before + QUEUE_WINDOW_SECS);
+
+        // The next pass tries again and leaves it queued.
+        crate::api::queue::run_queue_pass(&state).await;
+        assert_eq!(state_and_reason(&store, &child).0, STATE_QUEUED);
+        // The machine is gone after all: the starter starts the child.
+        store
+            .update_observed_state("s-app", crate::session::ObservedState::Terminated)
+            .unwrap();
+        assert!(matches!(
+            crate::api::queue::prepare_queued(&state, &row),
+            crate::api::queue::Next::Start { queued_run, .. } if queued_run == child
+        ));
+
+        // It is not, and the window passes.
+        rewrite_not_after(&store, &child, crate::catalog::unix_timestamp() - 1);
+        crate::api::queue::run_queue_pass(&state).await;
+        assert_eq!(run_row(&store, &child).0, "EXPIRED");
+        assert_eq!(
+            state_and_reason(&store, &child),
+            (STATE_NOT_STARTED.into(), REASON_EXPIRED.into())
+        );
+    }
+
+    /// As behind a live run, a report has no window: it waits in the queue.
+    #[tokio::test]
+    async fn a_report_behind_an_app_machine_that_stays_is_queued() {
+        let store = std::sync::Arc::new(world());
+        let state = app(store.clone());
+        let person = person_run(&store);
+        let child = started_child(&store, &person, "call-1");
+        end_child(&store, &child, "SUCCEEDED", "done");
+        age_end(&store, &child);
+        assert!(queue_report_if_due(&store, &child));
+        let report = report_runs(&store, &child)[0].0.clone();
+        let space = assistant_space(&store);
+        // The asking thread, which the report starts in.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO threads (space_id, thread_id, label, state, created_via, created_at) \
+                 VALUES (?1, 'th_asking', 't', 'live', 'api', 1)",
+                [&space],
+            )
+            .unwrap();
+        stuck_app(&store, &space);
+
+        crate::api::queue::run_queue_pass(&state).await;
+        let row = queue_row_of(&store, &report).expect("a queue row");
+        assert!(crate::api::inbox::is_app_machine(&row.run_id), "{row:?}");
+        assert_eq!(queued_start(&row).caller.not_after, None);
+        assert_eq!(run_row(&store, &report).0, "PENDING");
     }
 
     #[tokio::test]

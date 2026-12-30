@@ -232,11 +232,13 @@ pub(crate) fn prepare_queued(state: &AppState, row: &InboxRow) -> Next {
             return Next::Nothing;
         }
     }
-    // The task it waits behind must have ended, and the workspace be free.
-    if !store
-        .get_run_state(&row.run_id)
-        .map(|s| is_terminal(&s))
-        .unwrap_or(false)
+    // The task it waits behind must have ended, and the workspace be free. A row behind an
+    // app's machine waits for no task: its start tries again to put the machine away.
+    if !super::inbox::is_app_machine(&row.run_id)
+        && !store
+            .get_run_state(&row.run_id)
+            .map(|s| is_terminal(&s))
+            .unwrap_or(false)
     {
         return Next::Nothing;
     }
