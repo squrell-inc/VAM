@@ -239,7 +239,7 @@ before it publishes.
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| 2026-12-29 | FA-R104, FA-R105 (full-apps), HP-R7, HP-R8 (harness-pages) | B | coordinator 2026-12-29 12:30Z | | With rules, `apps.md` and `old-apps.md` begin with them, and the 8 KiB count without them (FA-R204, FA-R205) |
+| 2026-12-29 | FA-R104, FA-R105 (full-apps), HP-R7, HP-R8 (harness-pages) | B | coordinator 2026-12-29 12:30Z | #634 | With rules, `apps.md` and `old-apps.md` begin with them, and the 8 KiB count without them (FA-R204, FA-R205) |
 | 2026-12-29 | FA-R6 (full-apps) | B | coordinator 2026-12-29 12:03Z | | One more kind of request, `sample`, which only a test sends (FA-R94) |
 | 2026-12-29 | FA-R34, FA-R37 (full-apps) | A | coordinator 2026-12-29 12:03Z | | The maker of `page.json` and the words of the faults live in `vam-spec` (FA-R91) |
 | 2026-12-29 | FA-R49 (full-apps) | B | coordinator 2026-12-29 12:03Z | | `try_app` now takes a small app (FA-R90) |

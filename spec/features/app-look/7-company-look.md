@@ -228,9 +228,9 @@ Approved by Roshan with this spec, 2026-12-28 09:43 IST, all as recommended. No 
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| 2026-12-29 | AL-R700 (app-look), PP-R24, PP-R25, PP-R26 (page-protocol) | B | coordinator 2026-12-29 12:30Z | | The theme has one more field, `appRules`. Left out of a `PUT`, it stays (FA-R200 to FA-R202) |
-| 2026-12-29 | AL-R741, AL-R762 (VAM app-look) | B | coordinator 2026-12-29 12:30Z | | The Look screen also has the rules for apps, and "Back to the default" leaves them (FA-R220, FA-R224) |
-| 2026-12-29 | AL-R760 (VAM app-look) | B | coordinator 2026-12-29 12:30Z | | A save leaves `appRules` out unless it was changed, and rules alone set no look (FA-R222) |
+| 2026-12-29 | AL-R700 (app-look), PP-R24, PP-R25, PP-R26 (page-protocol) | B | coordinator 2026-12-29 12:30Z | #634 | The theme has one more field, `appRules`. Left out of a `PUT`, it stays (FA-R200 to FA-R202) |
+| 2026-12-29 | AL-R741, AL-R762 (VAM app-look) | B | coordinator 2026-12-29 12:30Z | Squrell-App #181 | The Look screen also has the rules for apps, and "Back to the default" leaves them (FA-R220, FA-R224) |
+| 2026-12-29 | AL-R760 (VAM app-look) | B | coordinator 2026-12-29 12:30Z | Squrell-App #181 | A save leaves `appRules` out unless it was changed, and rules alone set no look (FA-R222) |
 | 2026-12-28 | R714, R770 | A | build | this wave | Built sizes: every piece 23,265 of 24,576 bytes, `card-small` 8,141 of 8,192. |
 | 2026-12-28 | R730 | A | build | this wave | An app that was opened while the theme couldn't be read keeps VAM's default theme until it is opened again too. To draw it again would take away what was typed. The logo in the line above a shared page belongs to the app around it, and changes at once. |
 | 2026-12-28 | R740 | A | build | this wave | A member who opens the address of the screen sees the message with the normal menu at the side, not the settings' own. |
