@@ -1324,6 +1324,8 @@ pub struct FileExpect {
     pub present: Option<bool>,
     pub absent: Option<bool>,
     pub equals: Option<String>,
+    /// The file's text holds this (for wording a real model chooses).
+    pub contains: Option<String>,
 }
 
 impl Scenario {

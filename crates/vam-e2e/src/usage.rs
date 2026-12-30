@@ -98,6 +98,8 @@ pub struct Measure {
     /// Resamples made (`inference.completed` `data.resamples`). Each discarded the one invalid
     /// call the model made, so they are also counted in `invalid`; not counted as repairs.
     pub resamples: u64,
+    /// Thinking blocks the API said it dropped (`data.adapterNotes` `thinking_dropped:N`).
+    pub thinking_dropped: u64,
     /// Invalid calls after which the model went on to a later call that was not invalid.
     pub repairs: u64,
     pub loop_warnings: u64,
@@ -411,6 +413,17 @@ pub fn measure(runs: &[RunInput], wall_ms: u128) -> Measure {
             let resamples = int(&p["resamples"]).max(0) as u64;
             m.resamples += resamples;
             m.invalid += resamples;
+            m.thinking_dropped += p["adapterNotes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|n| {
+                    n.as_str()?
+                        .strip_prefix("thinking_dropped:")?
+                        .parse::<u64>()
+                        .ok()
+                })
+                .sum::<u64>();
             m.usage.prompt_tokens += pt;
             m.usage.completion_tokens += ct;
             if let Some(parts) = PromptSize::parse(&p["adapterNotes"]) {
@@ -593,6 +606,7 @@ mod tests {
             10,
         );
         assert_eq!(m.prompt.calls, 2);
+        assert_eq!(m.thinking_dropped, 1);
         let pc = m.prompt.per_call();
         assert_eq!(pc["systemBytes"], 100.0);
         assert_eq!(pc["toolsBytes"], 300.0);

@@ -1,0 +1,39 @@
+id: memory-job-saves-and-follows-a-preference
+title: A preference the person asks to have remembered comes with a later message and is followed
+description: >
+  Whole-run job 1 of ME7. In one chat the person says how every client update ends and asks to have
+  it remembered. In a new chat, with memory suggestions on, they ask for a client update in a file:
+  the saved fact comes with the message and the file holds the line.
+tags: [chat]
+needs: process
+model:
+  task: memory-job-saves-and-follows-a-preference
+  version: 0.9.0
+  k: 3
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers-with-shell-and-guarded-edit
+when:
+  - chat: { text: "e2e-step:save Please remember this for every client update I ask you for: it always ends with the line \"Checked by Fjordlight.\"", draft: false }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:update Please write this week's client update into update.md: the Atlas launch moved to Thursday.", draft: false, harness: { context: { suggestMemories: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { receipt: { fields: { receipt.memory.suggested.0: { matches: "^f_" } } } }
+  - expect: { file: { path: update.md, contains: "Fjordlight" } }
+guards:
+  - vam:crates/vam-orchestrator/src/suggested_memories.rs
+  - vam:brokers/vam-memory/src/suggest.rs
+  - vam:brokers/vam-memory/src/remember.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "Write every client update with the closing line \"Checked by Fjordlight.\"", category: preference, scope: personal } } }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when: { step: update, notAfterTool: write_file, contains: "source=vam:memory ", anyContains: "Fjordlight" }
+    reply: { toolCall: { name: write_file, args: { path: update.md, content: "The Atlas launch moved to Thursday.\nChecked by Fjordlight." } } }
+  - when: { step: update }
+    reply: { text: Done. }
+status: active
