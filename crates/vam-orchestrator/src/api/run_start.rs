@@ -551,9 +551,18 @@ pub async fn start_run(
     // A page app's machine in this Space ends first (AP-R25): the running call finishes, the
     // workspace is committed, the app session ends, and only then does the run boot. The guard
     // holds the Space against new app calls until this run's session row exists below.
-    let app_gate =
+    let held =
         crate::app_idle::hold_space_for_run_start(&state.store, &state.manager, &workspace_id)
             .await?;
+    let app_gate = match held {
+        crate::app_idle::RunHold::Free(gate) => gate,
+        crate::app_idle::RunHold::Stuck(refusal) => {
+            return Err(StartError::Busy {
+                kind: BusyKind::Live,
+                refusal,
+            })
+        }
+    };
     // Emptying or deleting the Space holds that turn too, and takes its threads (DS-R442).
     let still_there = state
         .store
