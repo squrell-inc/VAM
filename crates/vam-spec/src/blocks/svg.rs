@@ -13,7 +13,26 @@ pub(crate) const SVG_TAGS: &[&str] = &[
 /// Most points one chart draws; the rest are dropped and noted (BK-R93).
 pub(crate) const MAX_POINTS: usize = 200;
 
-const W: f64 = 480.0;
+/// Letter size as a part of the chart's box: in a box under 400 px, and in one from 640 px, where
+/// every label shows. `blocks.css` has the same numbers, and two steps more (FA-R304).
+pub(super) const NARROW: f64 = 0.04;
+pub(super) const WIDE: f64 = 0.0156;
+
+/// How wide the drawing of a chart is, for the share of the page's columns that its box has.
+pub(super) fn units(share: f64) -> f64 {
+    if share > 0.75 {
+        720.0
+    } else if share > 0.45 {
+        480.0
+    } else {
+        320.0
+    }
+}
+
+/// How much larger than 11 units the letters of a drawing `w` wide are, at `k`.
+fn scale(w: f64, k: f64) -> f64 {
+    w * k / 11.0
+}
 
 pub(super) fn n(x: f64) -> String {
     let s = format!("{x:.1}");
@@ -73,22 +92,97 @@ fn clip(s: &str, max: usize) -> String {
     }
 }
 
-fn open(h: f64, label: &str) -> String {
+fn open(w: f64, h: f64, label: &str) -> String {
+    let class = match w as u32 {
+        480 => String::new(),
+        w => format!(" class=\"vam-b-w{w}\""),
+    };
     format!(
-        "<svg viewBox=\"0 0 {} {}\" role=\"img\" aria-label=\"{}\" preserveAspectRatio=\"xMidYMid meet\">",
-        n(W),
+        "<svg{class} viewBox=\"0 0 {} {}\" role=\"img\" aria-label=\"{}\" preserveAspectRatio=\"xMidYMid meet\">",
+        n(w),
         n(h),
         esc(label)
     )
 }
 
-fn text_at(x: f64, y: f64, anchor: &str, s: &str) -> String {
+/// A label of an axis: `x` along the bottom, hanging from `y`; `y` beside it, centred on `y`.
+fn text_at(x: f64, y: f64, anchor: &str, class: &str, odd: bool, s: &str) -> String {
+    let odd = if odd { " vam-b-odd" } else { "" };
     format!(
-        "<text class=\"vam-b-axis\" x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\">{}</text>",
+        "<text class=\"vam-b-axis vam-b-{class}{odd}\" x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\">{}</text>",
         n(x),
         n(y),
         esc(s)
     )
+}
+
+/// A label that shows: where it stands, what it says, and whether a small box leaves it out.
+struct Mark {
+    at: f64,
+    text: String,
+    odd: bool,
+}
+
+/// The labels of one axis, so few that none is over another. `text(thin)` has every `thin`th,
+/// empty elsewhere, at `at(i)`. `size` is the room a label takes at 11 units. In a box from 640 px
+/// all of them show; in a smaller one every second may hide, unless `needed` says it says more.
+fn spread(
+    w: f64,
+    base: usize,
+    text: impl Fn(usize) -> Vec<String>,
+    at: impl Fn(usize, &str) -> f64,
+    size: impl Fn(&str) -> f64,
+    needed: impl Fn(usize, &str) -> bool,
+) -> Vec<Mark> {
+    let (wide, narrow) = (scale(w, WIDE), scale(w, NARROW));
+    let mut thin = base.max(1);
+    loop {
+        let all = text(thin);
+        let marks: Vec<(usize, Mark)> = all
+            .into_iter()
+            .enumerate()
+            .filter(|(_, s)| !s.is_empty())
+            .map(|(i, text)| {
+                let at = at(i, &text);
+                (
+                    i,
+                    Mark {
+                        at,
+                        text,
+                        odd: false,
+                    },
+                )
+            })
+            .collect();
+        let fits = |step: usize, by: f64| {
+            let shown: Vec<&Mark> = marks.iter().step_by(step).map(|m| &m.1).collect();
+            shown.windows(2).all(|p| {
+                (p[1].at - p[0].at).abs() >= (size(&p[0].text) + size(&p[1].text)) / 2.0 * by
+            })
+        };
+        let last = marks.len() <= 1;
+        if last || fits(1, wide) {
+            let every = last || fits(1, narrow);
+            let odd = !every
+                && fits(2, narrow)
+                && !marks
+                    .iter()
+                    .skip(1)
+                    .step_by(2)
+                    .any(|(i, m)| needed(*i, &m.text));
+            if every || odd {
+                return marks
+                    .into_iter()
+                    .enumerate()
+                    .map(|(j, (_, m))| Mark {
+                        odd: odd && j % 2 == 1,
+                        ..m
+                    })
+                    .collect();
+            }
+        }
+        thin += 1;
+    }
 }
 
 fn tip(cat: &str, name: &str, v: &str) -> String {
@@ -174,24 +268,39 @@ const fn left(line: &Line) -> f64 {
 }
 
 /// What shows while the mouse is over `hit` (or a finger tapped it): CSS alone, no script. The card
-/// stands beside `at` and stays inside the `room` of the drawing (FA-R300, R301).
-fn hover(hit: &str, at: (f64, f64), room: (f64, f64), lines: &[Line]) -> String {
+/// stands beside `at` and stays inside the `room` of the drawing (FA-R300, R301), also at `g` times
+/// its size, which the style makes it in a small box. It grows from the corner it stands by.
+fn hover(
+    hit: &str,
+    at: (f64, f64),
+    room: (f64, f64),
+    (g, written): (f64, bool),
+    lines: &[Line],
+) -> String {
     let w = lines
         .iter()
         .map(|l| left(l) + width(&l.1) + 9.0)
         .fold(0.0, f64::max)
-        .min(room.0);
+        .min(room.0 / g);
     let h = lines.len() as f64 * 16.0 + 10.0;
-    let x = if at.0 + 10.0 + w <= room.0 {
-        at.0 + 10.0
+    // `from` is where the card starts, seen from the point it grows from.
+    let (x, from) = if at.0 + 10.0 + w * g <= room.0 {
+        (at.0 + 10.0, 0.0)
     } else {
-        (at.0 - 10.0 - w).max(0.0)
+        ((at.0 - 10.0).max(w * g), -w)
     };
-    let y = at.1.min(room.1 - h).max(0.0);
+    let y = at.1.min(room.1 - h * g).max(0.0);
+    // A pie's card has one size in every box, so it is written here and not left to the style.
+    let size = if written {
+        format!(" scale({g:.3})")
+    } else {
+        String::new()
+    };
     let mut o = format!(
-        "<g class=\"vam-b-at\">{hit}<g class=\"vam-b-tip\" transform=\"translate({} {})\"><rect width=\"{}\" height=\"{}\" rx=\"6\"/>",
+        "<g class=\"vam-b-at\">{hit}<g class=\"vam-b-tip\" transform=\"translate({} {}){size}\"><rect x=\"{}\" width=\"{}\" height=\"{}\" rx=\"6\"/>",
         n(x),
         n(y),
+        n(from),
         n(w),
         n(h)
     );
@@ -199,14 +308,15 @@ fn hover(hit: &str, at: (f64, f64), room: (f64, f64), lines: &[Line]) -> String 
         let base = 17.0 + i as f64 * 16.0;
         if let Some(si) = line.0 {
             o.push_str(&format!(
-                "<circle class=\"vam-b-s{}\" cx=\"12\" cy=\"{}\" r=\"4\"/>",
+                "<circle class=\"vam-b-s{}\" cx=\"{}\" cy=\"{}\" r=\"4\"/>",
                 si % 6,
+                n(from + 12.0),
                 n(base - 4.0)
             ));
         }
         o.push_str(&format!(
             "<text x=\"{}\" y=\"{}\">{}</text>",
-            n(left(line)),
+            n(from + left(line)),
             n(base),
             esc(&line.1)
         ));
@@ -223,6 +333,8 @@ pub(crate) struct Chart<'a> {
     pub names: &'a [String],
     pub height: &'a str,
     pub label: &'a str,
+    /// The share of the page's columns that the chart's box has.
+    pub share: f64,
 }
 
 impl Chart<'_> {
@@ -236,6 +348,26 @@ impl Chart<'_> {
     fn full(&self, dates: Option<&ChartDates>, i: usize) -> String {
         dates.map_or_else(|| self.cats[i].clone(), |d| d.full(self.loc, i))
     }
+    /// The height of the drawing: the chosen one, or what the tallest value card needs where
+    /// its letters are largest. A drawing over 480 units wide keeps the shape of one that is 480,
+    /// so that it is no flatter on a phone.
+    fn tall(&self, w: f64) -> f64 {
+        let chosen = chart_height(self.height) * (w / 480.0).max(1.0);
+        if self.cats.len() > MAX_TIPS {
+            return chosen;
+        }
+        let rows = (0..self.cats.len())
+            .map(|i| {
+                self.series
+                    .iter()
+                    .filter(|s| s.get(i).copied().flatten().is_some())
+                    .count()
+            })
+            .max()
+            .unwrap_or(0);
+        let card = (rows + 1) as f64 * 16.0 + 10.0;
+        chosen.max((card * scale(w, NARROW)).ceil())
+    }
     /// The value cards of every category, to stand on top of the drawing, or `None` for too many.
     /// `strip` gives the x, y, width and height that answer for a category.
     fn tips(
@@ -248,17 +380,18 @@ impl Chart<'_> {
         if self.cats.len() > MAX_TIPS {
             return None;
         }
+        let g = scale(room.0, NARROW);
         let mut o = String::new();
         for ci in 0..self.cats.len() {
             let name = match dates {
                 Some(d) => d.full(self.loc, ci),
                 None => clip(&self.cats[ci], 28),
             };
-            let mut lines = vec![(None, fit(&name, room.0 - 18.0))];
+            let mut lines = vec![(None, fit(&name, room.0 / g - 18.0))];
             for (si, s) in self.series.iter().enumerate() {
                 if let Some(v) = s.get(ci).copied().flatten() {
                     let row = format!("{} {}", clip(self.name(si), 20), self.fmt(v));
-                    lines.push((Some(si), fit(row.trim(), room.0 - 30.0)));
+                    lines.push((Some(si), fit(row.trim(), room.0 / g - 30.0)));
                 }
             }
             if lines.len() == 1 {
@@ -280,29 +413,19 @@ impl Chart<'_> {
                     n(y + h)
                 ));
             }
-            o.push_str(&hover(&hit, (x + w / 2.0, y + 6.0), room, &lines));
+            o.push_str(&hover(
+                &hit,
+                (x + w / 2.0, y + 6.0),
+                room,
+                (g, false),
+                &lines,
+            ));
             if o.len() > MAX_TIP_BYTES {
                 return None;
             }
         }
         Some(o)
     }
-}
-
-/// How many categories share one label along the bottom. Dates take the room their words need.
-fn thinning(c: &Chart<'_>, dates: Option<&ChartDates>, plot: f64) -> usize {
-    let count = c.cats.len().max(1);
-    let most = dates.map_or(8, |d| {
-        let longest = |year: bool| {
-            (0..count)
-                .map(|i| d.short(c.loc, i, year).chars().count())
-                .max()
-                .unwrap_or(1) as f64
-        };
-        let slot = (longest(false) + longest(d.has_years())) * 3.0 + 4.0;
-        ((plot / slot) as usize).clamp(1, 8)
-    });
-    count.div_ceil(most).max(1)
 }
 
 /// The label of each category that has one, by its index: every `thin`th. A date says its year
@@ -322,8 +445,69 @@ fn labels(c: &Chart<'_>, dates: Option<&ChartDates>, thin: usize, cut: usize) ->
         .collect()
 }
 
+/// The labels of the categories along the bottom of a plot from `x0` to `x1`.
+fn along(c: &Chart<'_>, dates: Option<&ChartDates>, w: f64, x0: f64, x1: f64) -> Vec<Mark> {
+    let count = c.cats.len().max(1);
+    let cw = (x1 - x0) / count as f64;
+    spread(
+        w,
+        count.div_ceil(8),
+        |thin| labels(c, dates, thin, 10),
+        |i, s| inside(w, x0 + (i as f64 + 0.5) * cw, s),
+        |s| width(s) + 4.0,
+        |i, s| says_year(c, dates, i, s),
+    )
+}
+
+/// Where a label centred at `x` stands, so that the edge of the drawing does not cut it.
+fn inside(w: f64, x: f64, s: &str) -> f64 {
+    let half = (width(s) / 2.0 * scale(w, NARROW)).min(w / 2.0);
+    x.clamp(half, w - half)
+}
+
+/// Whether the label of a date says the year, which a small box must not leave out.
+fn says_year(c: &Chart<'_>, dates: Option<&ChartDates>, i: usize, s: &str) -> bool {
+    dates.is_some_and(|d| d.has_years() && s != d.short(c.loc, i, false))
+}
+
+/// The numbers of the value axis beside the plot, at the height `sy` gives each.
+fn up(w: f64, ticks: &[String], sy: impl Fn(usize) -> f64) -> Vec<Mark> {
+    spread(
+        w,
+        1,
+        |thin| {
+            let kept = |(i, s): (usize, &String)| {
+                if i % thin == 0 {
+                    s.clone()
+                } else {
+                    String::new()
+                }
+            };
+            ticks.iter().enumerate().map(kept).collect()
+        },
+        |i, _| sy(i),
+        |_| 13.0,
+        |_, _| false,
+    )
+}
+
+/// The room around a plot with the categories along the bottom: left, top and bottom.
+fn margins(w: f64, ticks: &[String]) -> (f64, f64, f64) {
+    let g = scale(w, NARROW);
+    let widest = ticks.iter().map(|s| width(s)).fold(0.0, f64::max);
+    let below = under(w);
+    (widest * g + 10.0, (7.0 * g).max(8.0), below + 13.0 * g)
+}
+
+/// How far under the plot the labels of the bottom axis start.
+fn under(w: f64) -> f64 {
+    (6.0 * scale(w, NARROW)).max(6.0)
+}
+
 pub(crate) fn bar(c: &Chart<'_>, stacked: bool, horizontal: bool) -> String {
-    let h = chart_height(c.height);
+    let w = units(c.share);
+    let h = c.tall(w);
+    let g = scale(w, NARROW);
     let count = c.cats.len().max(1);
     let k = c.series.len().max(1);
     // Value range: stacked sums or single values.
@@ -349,55 +533,81 @@ pub(crate) fn bar(c: &Chart<'_>, stacked: bool, horizontal: bool) -> String {
     }
     let (tmin, tmax, ticks) = axis(lo, hi);
     let tick_labels: Vec<String> = ticks.iter().map(|t| compact(c.loc, *t)).collect();
-    let max_tick = tick_labels
-        .iter()
-        .map(|s| s.chars().count())
-        .max()
-        .unwrap_or(1) as f64;
     let dates = chart_dates(c.cats);
-    let max_cat = match &dates {
-        Some(_) => labels(c, dates.as_ref(), count.div_ceil(8).max(1), 18),
-        None => c.cats.to_vec(),
-    }
-    .iter()
-    .map(|s| s.chars().count().min(18))
-    .max()
-    .unwrap_or(1) as f64;
-    let mut o = open(h, c.label);
+    let mut o = open(w, h, c.label);
     let (l, r, t, b) = if horizontal {
-        ((8.0 + max_cat * 6.2).min(130.0), 12.0, 8.0, 22.0)
+        let widest = labels(c, dates.as_ref(), 1, 18)
+            .iter()
+            .map(|s| width(s))
+            .fold(0.0, f64::max);
+        let last = tick_labels.last().map_or(0.0, |s| width(s));
+        (
+            (widest * g + 10.0).min(w * 0.4),
+            (last / 2.0 * g).max(12.0),
+            (7.0 * g).max(8.0),
+            under(w) + 13.0 * g,
+        )
     } else {
-        (10.0 + max_tick * 6.2, 8.0, 8.0, 24.0)
+        let (l, t, b) = margins(w, &tick_labels);
+        (l, 8.0, t, b)
     };
-    let (x0, x1, y0, y1) = (l, W - r, t, h - b);
+    let (x0, x1, y0, y1) = (l, w - r, t, h - b);
     if horizontal {
-        let names = labels(c, dates.as_ref(), count.div_ceil(8).max(1), 18);
         let sx = |v: f64| x0 + (v - tmin) / (tmax - tmin) * (x1 - x0);
-        for (i, tk) in ticks.iter().enumerate() {
+        for tk in &ticks {
             o.push_str(&format!(
                 "<line class=\"vam-b-grid-line\" x1=\"{0}\" y1=\"{1}\" x2=\"{0}\" y2=\"{2}\"/>",
                 n(sx(*tk)),
                 n(y0),
                 n(y1)
             ));
-            o.push_str(&text_at(sx(*tk), y1 + 14.0, "middle", &tick_labels[i]));
+        }
+        let below = spread(
+            w,
+            1,
+            |thin| {
+                let kept = |(i, s): (usize, &String)| {
+                    if i % thin == 0 {
+                        s.clone()
+                    } else {
+                        String::new()
+                    }
+                };
+                tick_labels.iter().enumerate().map(kept).collect()
+            },
+            |i, s| inside(w, sx(ticks[i]), s),
+            |s| width(s) + 4.0,
+            |_, _| false,
+        );
+        for m in below {
+            o.push_str(&text_at(m.at, y1 + under(w), "middle", "x", m.odd, &m.text));
         }
         let ch = (y1 - y0) / count as f64;
         let gh = ch * 0.7;
         let bh = if stacked { gh } else { gh / k as f64 };
-        let tips = c.tips(dates.as_ref(), (W, h), false, |i| {
+        let tips = c.tips(dates.as_ref(), (w, h), false, |i| {
             (x0, y0 + i as f64 * ch, x1 - x0, ch)
         });
-        for (ci, name) in names.iter().enumerate() {
+        let names = spread(
+            w,
+            count.div_ceil(8),
+            |thin| labels(c, dates.as_ref(), thin, 18),
+            |i, _| y0 + (i as f64 + 0.5) * ch,
+            |_| 12.0,
+            |i, s| says_year(c, dates.as_ref(), i, s),
+        );
+        for m in names {
+            o.push_str(&text_at(
+                x0 - 6.0,
+                m.at,
+                "end",
+                "y",
+                m.odd,
+                &fit(&m.text, (x0 - 8.0) / g),
+            ));
+        }
+        for ci in 0..c.cats.len() {
             let top = y0 + ci as f64 * ch + (ch - gh) / 2.0;
-            if !name.is_empty() {
-                o.push_str(&text_at(
-                    x0 - 6.0,
-                    y0 + ci as f64 * ch + ch / 2.0 + 4.0,
-                    "end",
-                    name,
-                ));
-            }
             let (mut pos, mut neg) = (0.0, 0.0);
             for (si, s) in c.series.iter().enumerate() {
                 let Some(v) = s.get(ci).copied().flatten() else {
@@ -440,32 +650,28 @@ pub(crate) fn bar(c: &Chart<'_>, stacked: bool, horizontal: bool) -> String {
         o.push_str(tips.as_deref().unwrap_or(""));
     } else {
         let sy = |v: f64| y1 - (v - tmin) / (tmax - tmin) * (y1 - y0);
-        for (i, tk) in ticks.iter().enumerate() {
+        for tk in &ticks {
             o.push_str(&format!(
                 "<line class=\"vam-b-grid-line\" x1=\"{}\" y1=\"{2}\" x2=\"{}\" y2=\"{2}\"/>",
                 n(x0),
                 n(x1),
                 n(sy(*tk))
             ));
-            o.push_str(&text_at(x0 - 6.0, sy(*tk) + 4.0, "end", &tick_labels[i]));
+        }
+        for m in up(w, &tick_labels, |i| sy(ticks[i])) {
+            o.push_str(&text_at(x0 - 6.0, m.at, "end", "y", m.odd, &m.text));
         }
         let cw = (x1 - x0) / count as f64;
         let gw = cw * 0.7;
         let bw = if stacked { gw } else { gw / k as f64 };
-        let names = labels(c, dates.as_ref(), thinning(c, dates.as_ref(), x1 - x0), 10);
-        let tips = c.tips(dates.as_ref(), (W, h), false, |i| {
+        let tips = c.tips(dates.as_ref(), (w, h), false, |i| {
             (x0 + i as f64 * cw, y0, cw, y1 - y0)
         });
-        for (ci, name) in names.iter().enumerate() {
+        for m in along(c, dates.as_ref(), w, x0, x1) {
+            o.push_str(&text_at(m.at, y1 + under(w), "middle", "x", m.odd, &m.text));
+        }
+        for ci in 0..c.cats.len() {
             let left = x0 + ci as f64 * cw + (cw - gw) / 2.0;
-            if !name.is_empty() {
-                o.push_str(&text_at(
-                    x0 + ci as f64 * cw + cw / 2.0,
-                    y1 + 16.0,
-                    "middle",
-                    name,
-                ));
-            }
             let (mut pos, mut neg) = (0.0, 0.0);
             for (si, s) in c.series.iter().enumerate() {
                 let Some(v) = s.get(ci).copied().flatten() else {
@@ -512,7 +718,8 @@ pub(crate) fn bar(c: &Chart<'_>, stacked: bool, horizontal: bool) -> String {
 }
 
 pub(crate) fn line(c: &Chart<'_>, area: bool) -> String {
-    let h = chart_height(c.height);
+    let w = units(c.share);
+    let h = c.tall(w);
     let count = c.cats.len().max(1);
     let (mut lo, mut hi) = (0.0f64, 0.0f64);
     for s in c.series {
@@ -523,33 +730,28 @@ pub(crate) fn line(c: &Chart<'_>, area: bool) -> String {
     }
     let (tmin, tmax, ticks) = axis(lo, hi);
     let tick_labels: Vec<String> = ticks.iter().map(|t| compact(c.loc, *t)).collect();
-    let max_tick = tick_labels
-        .iter()
-        .map(|s| s.chars().count())
-        .max()
-        .unwrap_or(1) as f64;
-    let (x0, x1, y0, y1) = (10.0 + max_tick * 6.2, W - 8.0, 8.0, h - 24.0);
+    let (x0, y0, below) = margins(w, &tick_labels);
+    let (x1, y1) = (w - 8.0, h - below);
     let sy = |v: f64| y1 - (v - tmin) / (tmax - tmin) * (y1 - y0);
     let cw = (x1 - x0) / count as f64;
     let px = |i: usize| x0 + (i as f64 + 0.5) * cw;
-    let mut o = open(h, c.label);
-    for (i, tk) in ticks.iter().enumerate() {
+    let mut o = open(w, h, c.label);
+    for tk in &ticks {
         o.push_str(&format!(
             "<line class=\"vam-b-grid-line\" x1=\"{}\" y1=\"{2}\" x2=\"{}\" y2=\"{2}\"/>",
             n(x0),
             n(x1),
             n(sy(*tk))
         ));
-        o.push_str(&text_at(x0 - 6.0, sy(*tk) + 4.0, "end", &tick_labels[i]));
+    }
+    for m in up(w, &tick_labels, |i| sy(ticks[i])) {
+        o.push_str(&text_at(x0 - 6.0, m.at, "end", "y", m.odd, &m.text));
     }
     let dates = chart_dates(c.cats);
-    let names = labels(c, dates.as_ref(), thinning(c, dates.as_ref(), x1 - x0), 10);
-    for (ci, name) in names.iter().enumerate() {
-        if !name.is_empty() {
-            o.push_str(&text_at(px(ci), y1 + 16.0, "middle", name));
-        }
+    for m in along(c, dates.as_ref(), w, x0, x1) {
+        o.push_str(&text_at(m.at, y1 + under(w), "middle", "x", m.odd, &m.text));
     }
-    let tips = c.tips(dates.as_ref(), (W, h), true, |i| {
+    let tips = c.tips(dates.as_ref(), (w, h), true, |i| {
         (x0 + i as f64 * cw, y0, cw, y1 - y0)
     });
     let title = |i: usize, si: usize, v: f64| match tips {
@@ -759,6 +961,8 @@ fn pie_tips(
     }
     let c = size / 2.0;
     let outer = c * 0.92;
+    // The pie is at most 260 px wide, so this makes its letters 12 px there.
+    let g = scale(size, 0.046);
     let inner = if donut { outer * 0.55 } else { 0.0 };
     let mut o = String::new();
     let mut from = 0.0;
@@ -771,11 +975,11 @@ fn pie_tips(
             wedge(c, outer, inner, from, to)
         );
         let name = clip(labels.get(i).map(String::as_str).unwrap_or(""), 28);
-        let mut lines: Vec<Line> = wrap(&name, size - 18.0)
+        let mut lines: Vec<Line> = wrap(&name, size / g - 18.0)
             .into_iter()
             .map(|row| (None, row))
             .collect();
-        lines.push((Some(i), fit(&share(loc, *v, total), size - 30.0)));
+        lines.push((Some(i), fit(&share(loc, *v, total), size / g - 30.0)));
         // In the middle of the drawing, and on the side that the slice is not on.
         let lower = (((from + to) / 2.0 - 0.25) * std::f64::consts::TAU).sin() > 0.0;
         let wide = lines
@@ -783,8 +987,8 @@ fn pie_tips(
             .map(|l| left(l) + width(&l.1) + 9.0)
             .fold(0.0, f64::max);
         let y = if lower { 2.0 } else { size };
-        let at = ((size - wide) / 2.0 - 10.0, y);
-        o.push_str(&hover(&hit, at, (size, size - 2.0), &lines));
+        let at = ((size - wide * g) / 2.0 - 10.0, y);
+        o.push_str(&hover(&hit, at, (size, size - 2.0), (g, true), &lines));
         if o.len() > MAX_TIP_BYTES {
             return None;
         }

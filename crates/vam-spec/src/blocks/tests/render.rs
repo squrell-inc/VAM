@@ -608,7 +608,7 @@ mod charts {
         assert_eq!(count(&b, "vam-b-area"), 0);
         let b = svg_of("root = Page(\"T\", [LineChart(data.rows, \"m\", \"a\", area: true, height: \"large\")])\n", &d);
         assert_eq!(count(&b, "vam-b-area"), 1);
-        assert!(b.contains("viewBox=\"0 0 480 320\""));
+        assert!(b.contains("viewBox=\"0 0 720 480\""));
         // One point: a dot and no line.
         let b = svg_of(
             "root = Page(\"T\", [LineChart(data.rows, \"m\", \"a\")])\n",
