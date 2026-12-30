@@ -256,6 +256,24 @@ impl Node {
         (node, page)
     }
 
+    /// Puts the app in its own place, as a share does: only there does a level count.
+    pub fn to_own_place(&self, page: &str) {
+        let conn = self.store.connection.lock().unwrap();
+        let owner: String = conn
+            .query_row(
+                "SELECT owner_user_id FROM pages WHERE page_id = ?1",
+                [page],
+                |r| r.get(0),
+            )
+            .unwrap();
+        crate::app_place::make_place_in(&conn, "sp_own_place", &owner, page).unwrap();
+        conn.execute(
+            "UPDATE pages SET space_id = 'sp_own_place' WHERE page_id = ?1",
+            [page],
+        )
+        .unwrap();
+    }
+
     /// Damages an app's history so that it can't be read.
     pub fn damage(&self, page: &str) {
         std::fs::write(self.history_path(page), b"not a history").unwrap();

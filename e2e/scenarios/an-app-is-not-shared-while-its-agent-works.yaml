@@ -19,12 +19,12 @@ when:
   - chat: { text: "e2e-step:hold Delete the scratch file", thread: continue }
   - expect: { approval: pending, tool: delete_file }
 then:
-  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 409, body: { audience: users, userIds: ["{org-member.userId}"] }, contains: "Share it when the agent is done", fields: { errorCode: app_in_use } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 409, body: { audience: users, people: [{ userId: "{org-member.userId}", level: use }] }, contains: "Share it when the agent is done", fields: { errorCode: app_in_use } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/audience", status: 200, fields: { audience: owner } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.spaceId: { present: true } } }
   - approve: latest
   - expect: { run: succeeded }
-  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, userIds: ["{org-member.userId}"] }, fields: { audience: users } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, people: [{ userId: "{org-member.userId}", level: use }] }, fields: { audience: users } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.spaceId: { absent: true } } }
 guards:
   - vam:crates/vam-orchestrator/src/api/pages.rs

@@ -1,37 +1,34 @@
-# Proves: TA-R2
-id: a-shared-app-is-not-open-to-colleagues-yet
-title: A shared app is not open to colleagues yet
+# Proves: TA-R47, TA-R49
+id: a-person-with-look-opens-but-cannot-press
+title: A person with look opens but cannot press
 description: >
-  The owner shares an app with a member and then with the whole org. Both times the member gets 404 for the page, 403 for a press and an open, and finds nothing among their pages.
+  A person with look opens a shared app and stays in it. A press is refused with 403 level_too_low and adds no row. With use, the same press with the same key works.
 tags: [workspace, apps]
 needs: process
 status: active
 given:
   - org-admin
   - agent-that-builds-apps
-  - org-member
+  - { piece: org-member, as: ann }
 when:
   - chat: { text: "e2e-step:build Write the snack app" }
   - expect: { run: succeeded }
   - chat: { text: "e2e-step:publish Publish it", thread: continue }
   - expect: { run: succeeded }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Snack money } }
-  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, userIds: ["{org-member.userId}"] }, fields: { audience: users } }
-  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.spaceId: { absent: true } } }
 then:
-  - identity-request: { as: org-member, credential: key, path: "/v1/pages/{{pg}}", status: 404 }
-  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 403, idempotencyKey: m1, body: { action: add, input: { title: Tea, cost: "1" } }, fields: { errorCode: owner_only } }
-  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 403, body: {}, fields: { errorCode: owner_only } }
-  - identity-request: { as: org-member, credential: key, path: "/v1/pages", status: 200, fields: { pages.0: { absent: true } } }
-  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: org }, fields: { audience: org } }
-  - identity-request: { as: org-member, credential: key, path: "/v1/pages/{{pg}}", status: 404 }
-  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 403, idempotencyKey: m2, body: { action: add, input: { title: Tea, cost: "1" } }, fields: { errorCode: owner_only } }
-  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 403, body: {}, fields: { errorCode: owner_only } }
-  - identity-request: { as: org-member, credential: key, path: "/v1/pages", status: 200, fields: { pages.0: { absent: true } } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, people: [{ userId: "{ann.userId}", level: look }] }, fields: { audience: users, "users.userId={ann.userId}.level": look } }
+  - identity-request: { as: ann, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, fields: { status: ok, page.clean.body: { contains: "No snacks yet" } } }
+  - identity-request: { as: ann, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 204, body: { stay: true } }
+  - identity-request: { as: ann, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 403, idempotencyKey: k1, body: { action: add, input: { title: Tea, cost: "12" } }, fields: { errorCode: level_too_low } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, lacks: Tea, fields: { status: ok, page.clean.body: { contains: "No snacks yet" } } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, people: [{ userId: "{ann.userId}", level: use }] }, fields: { audience: users, "users.userId={ann.userId}.level": use } }
+  - identity-request: { as: ann, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k1, body: { action: add, input: { title: Tea, cost: "12" } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, contains: Tea, fields: { status: ok, page.clean.body: { contains: "Total: 12 rupees" } } }
 guards:
-  - vam:crates/vam-orchestrator/src/api/pages.rs
-  - vam:crates/vam-orchestrator/src/api/page_calls.rs
   - vam:crates/vam-orchestrator/src/app_call.rs
+  - vam:crates/vam-orchestrator/src/app_open.rs
+  - vam:crates/vam-orchestrator/src/page_share.rs
 mock:
   - when: { step: build, stepStart: true }
     reply:

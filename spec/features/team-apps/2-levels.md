@@ -101,27 +101,27 @@ The design also names `level_too_low` for `/open`. It can't come there: every le
 **TA-R40** WHEN the owner sends `PUT /v1/pages/{id}/audience` for a small app THE SYSTEM SHALL take the body of the table above, replace the audience and all levels in one commit (for a first share, the commit of the move), and answer with the levels as stored.
 Proves: sharing-an-app-takes-a-level-for-each-person; Unproven (unit test: vam-orchestrator each row of the table, 50 and 51 people)
 Contract: `PUT /v1/pages/{id}/audience`, `GET /v1/pages/{id}/audience`, 200
-Status: pending
+Status: met
 
 **TA-R41** WHEN that request is wrong THE SYSTEM SHALL change nothing and answer the first of these: 404 for anyone but the owner, 400 `audience_invalid` or `level_not_allowed` for the body, 403 `org_sharing_off`, 400 `audience_invalid` for a person who can't be named, 400 `old_format`, and then the refusals of a move (TA-R4, TA-R5).
 Proves: sharing-an-app-takes-a-level-for-each-person; Unproven (unit test: vam-orchestrator each pair in this order; `userIds` for an app, a person twice, no level, an unknown level, `approver`)
 Contract: `PUT /v1/pages/{id}/audience`, 400, 403, 404
-Status: pending
+Status: met
 
 **TA-R42** WHEN the page isn't an app THE SYSTEM SHALL take, store and answer the audience as today, with `userIds` and without levels.
 Proves: a-page-shared-with-named-people-reads-for-them-only (existing); an-org-page-reads-for-every-active-member (existing)
 Contract: none changed
-Status: pending
+Status: met
 
 ### Who gets in
 
 **TA-R43** WHEN anyone but the owner uses an app on any route THE SYSTEM SHALL read the level fresh from the store, and give one only if the app is in its own place, the person is active and no App key is used: the stored level of a named person under `users` or `org`, or `orgLevel` under `org`, whichever is higher.
 Proves: the-whole-company-has-a-level-and-named-people-a-higher-one; Unproven (unit test: vam-orchestrator a row and an `org` of phase 1 without a level stay closed, an app in a workspace with a stored audience, the seeded `operator` and `local`, an App key)
-Status: pending
+Status: met
 
 **TA-R44** WHEN sharing with the whole company is switched off THE SYSTEM SHALL stop counting `orgLevel` from the next check on and keep it stored, while named people keep their own level, also in an app with `org` (question 3).
 Proves: the-whole-company-has-a-level-and-named-people-a-higher-one
-Status: pending
+Status: met
 
 **TA-R45** WHEN a level changes or access ends while something of that person is under way THE SYSTEM SHALL do this:
 
@@ -135,48 +135,49 @@ Status: pending
 
 Proves: a-removed-person-is-refused-at-the-next-click; Unproven (unit test: vam-orchestrator each row, also with sharing switched off or the person deactivated while a press waits)
 Contract: `POST /v1/pages/{id}/calls`, `/open`, 403, 404
-Status: pending
+Status: met
 
 **TA-R46** WHEN someone without access names a page of any kind on a route of table A THE SYSTEM SHALL answer the 404 of a page that doesn't exist, before it looks at the kind of page, a stored answer or anything else of it, and keep no press row (question 2).
 Proves: someone-without-access-cannot-tell-that-an-app-exists; a-removed-person-is-refused-at-the-next-click (the key of an earlier press gives no old answer)
 Contract: `POST /v1/pages/{id}/calls`, `/open`, `/actions/{name}/start`, `PUT /v1/pages/{id}/template`, 404
-Status: pending
+Status: met
 
 ### What a colleague can do
 
 **TA-R47** WHEN a colleague of any level opens a shared app or stays in it THE SYSTEM SHALL do what it does for the owner (FA-R150 to FA-R169), also start the machine and make missing tables, and count the 120 a minute for each person.
 Proves: a-colleague-opens-and-presses-a-shared-app; a-person-with-look-opens-but-cannot-press
 Contract: `POST /v1/pages/{id}/open`, 200, 204
-Status: pending
+Status: met
 
 **TA-R48** WHEN a colleague with "use" or "change" presses a button THE SYSTEM SHALL press it once as that person: their name goes to the app, their user id into the press row and the data history, and it counts against their own 30 presses a minute, never the owner's.
 Proves: a-colleague-opens-and-presses-a-shared-app; Unproven (unit test: vam-orchestrator 31 presses of one person beside one of the owner)
 Contract: `POST /v1/pages/{id}/calls`, 200
 Status: pending
+Note: all of it is met but "their name goes to the app". An app made of files is told no name, the owner's too, so this comes with `:person` in phase 6.
 
 **TA-R49** WHEN a person with "look" presses a button THE SYSTEM SHALL answer 403 `level_too_low` before the key, the button and the values are looked at, count nothing against the 30, and keep the press as refused without its key, so that the same key works once the person has "use".
 Proves: a-person-with-look-opens-but-cannot-press
 Contract: `POST /v1/pages/{id}/calls`, 403
-Status: pending
+Status: met
 
 **TA-R50** WHEN a colleague reads a shared app with `GET /v1/pages/{id}` THE SYSTEM SHALL answer the newest version as table B says, start no machine, and count the read in the owner's list of readers (SL-R13).
 Proves: a-colleague-opens-and-presses-a-shared-app; Unproven (unit test: vam-orchestrator each row of table B; a page that can't be drawn gives no reason)
 Contract: `GET /v1/pages/{id}`, 200; schemas `Page`, `PageRead`
-Status: pending
+Status: met
 
 **TA-R51** WHEN a colleague of any level uses a route that table A keeps for the owner THE SYSTEM SHALL refuse it with the answer in that table and change nothing, except where the table lets an admin do it.
 Proves: only-the-owner-manages-a-shared-app
 Contract: none changed
-Status: pending
+Status: met
 
 **TA-R52** WHEN a person sends `GET /v1/pages?shared=true` THE SYSTEM SHALL list the apps on which they have a level now, by name or through the whole company (question 6), each as table B shows a page, with `level`, newest first and with today's paging and `kind`, while the list without the parameter still has only the caller's own pages.
 Proves: an-app-shared-with-you-is-in-your-list; Unproven (unit test: vam-orchestrator paging when apps without access lie between, own apps are left out)
 Contract: `GET /v1/pages`, `shared`; schema `Page`, `level`
-Status: pending
+Status: met
 
 **TA-R53** WHEN the owner's account is closed THE SYSTEM SHALL let colleagues go on with a shared app as before, while pages that aren't apps close as today, and leave sharing and deleting the app waiting for phase 7.
 Proves: a-shared-app-works-after-its-owners-account-is-closed
-Status: pending
+Status: met
 
 ### Anything new?
 

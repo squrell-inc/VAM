@@ -24,8 +24,8 @@ when:
   - expect: { run: succeeded }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.title=Counter.pageId, as: old } }
 then:
-  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 403, body: {}, fields: { errorCode: owner_only } }
-  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 403, body: { stay: true }, fields: { errorCode: owner_only } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 404, body: {}, fields: { errorCode: page_not_found } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 404, body: { stay: true }, fields: { errorCode: page_not_found } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{old}}/open", status: 404, body: {}, fields: { errorCode: not_an_app } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{old}}/open", status: 404, body: { stay: true }, fields: { errorCode: not_an_app } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{old}}/calls", status: 200, idempotencyKey: c1, body: { action: add, input: { by: "2" } }, fields: { status: ok, state.count: 2 } }

@@ -2,7 +2,7 @@
 id: an-app-call-by-someone-other-than-the-owner-is-refused
 title: An app call by someone other than the Space owner is refused, an org admin included
 description: >
-  With the counter app published by the owner, a member and an org admin each call add and are answered 403 owner_only. The owner's own call answers 200.
+  With the counter app published by the owner, a member and an org admin each call add and are answered 404, as for a page that does not exist. The owner's own call answers 200.
 tags: [chat, apps]
 needs: process
 given:
@@ -21,8 +21,8 @@ when:
   - expect: { run: succeeded }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Counter } }
 then:
-  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 403, idempotencyKey: m1, body: {"action": "add", "input": {"by": "1"}}, fields: { errorCode: owner_only } }
-  - identity-request: { as: org-administrator, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 403, idempotencyKey: a1, body: {"action": "add", "input": {"by": "1"}}, fields: { errorCode: owner_only } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 404, idempotencyKey: m1, body: {"action": "add", "input": {"by": "1"}}, fields: { errorCode: page_not_found } }
+  - identity-request: { as: org-administrator, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 404, idempotencyKey: a1, body: {"action": "add", "input": {"by": "1"}}, fields: { errorCode: page_not_found } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: o1, body: {"action": "add", "input": {"by": "1"}}, fields: { status: ok, state.count: 1, result.message: { present: true }, callId: { matches: "^pc_" } } }
 guards:
   - vam:crates/vam-orchestrator/src/page_publish.rs

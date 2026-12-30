@@ -258,7 +258,11 @@ impl CopiesLab {
             machines: crate::app_idle::made_up::Machines::stuck(),
         };
         let row = self.store.get_page_any_owner(page).unwrap().unwrap();
-        let shared = changes.share_watched(row, "org".into(), Vec::new(), watch);
+        let shared = changes.share_watched(
+            row,
+            crate::page_share::Audience::without_levels("org", &[]),
+            watch,
+        );
         self.rt.block_on(shared).unwrap();
         let row = self.store.get_page_any_owner(page).unwrap().unwrap();
         assert_ne!(row.space_id, SPACE);

@@ -14,6 +14,7 @@ use crate::data_sets::test_node::Node;
 use crate::data_sets::tests::{files, page_json, SPACE};
 use crate::page_data::Step;
 use crate::page_publish::{store_files, sweep_orphan_manifests};
+use crate::page_share::Level;
 use crate::pages::NewVersion;
 use crate::session_end::Disposition;
 
@@ -263,7 +264,11 @@ impl Rig {
     async fn share_watched(&self, page: PageRow, watch: Watch) -> Result<(), Refusal> {
         let users = vec!["bob".to_string()];
         self.changes
-            .share_watched(page, "users".into(), users, watch)
+            .share_watched(
+                page,
+                crate::page_share::Audience::without_levels("users", &users),
+                watch,
+            )
             .await
     }
 
@@ -274,6 +279,39 @@ impl Rig {
     fn start_of_vamd(&self) {
         sweep_orphan_manifests(&self.node.store, &self.node.layout);
     }
+}
+
+/// Team-apps TA-R40: the move and a later change of the audience store the same levels.
+#[tokio::test]
+async fn the_move_and_a_later_change_store_the_same_levels() {
+    let rig = Rig::new();
+    let company = Audience {
+        audience: "org".into(),
+        org_level: Some(Level::Look),
+        people: vec![("bob".into(), Some(Level::Change))],
+    };
+    let people = Audience {
+        audience: "users".into(),
+        org_level: None,
+        people: vec![("bob".into(), Some(Level::Use))],
+    };
+    let stored = || {
+        (
+            rig.text("SELECT audience, org_level FROM pages"),
+            rig.text("SELECT user_id, level FROM page_audience_users"),
+        )
+    };
+    let share = |to: &Audience| rig.changes.share(rig.row(), to.clone());
+    assert_eq!(share(&company).await, Ok(()));
+    assert!(rig.node.store.is_app_place(&rig.row().space_id).unwrap());
+    let moved = stored();
+    assert_eq!(moved.0, [r#"[Text("org"), Text("look")]"#]);
+    assert_eq!(moved.1, [r#"[Text("bob"), Text("change")]"#]);
+    assert_eq!(share(&people).await, Ok(()));
+    assert_eq!(stored().0, [r#"[Text("users"), Null]"#]);
+    assert_eq!(stored().1, [r#"[Text("bob"), Text("use")]"#]);
+    assert_eq!(share(&company).await, Ok(()));
+    assert_eq!(stored(), moved);
 }
 
 #[tokio::test]
@@ -641,8 +679,14 @@ async fn a_second_share_changes_the_audience_of_the_moved_app() {
     let second = async {
         arrives(reached).await;
         let changes = rig.changes.clone();
-        let second =
-            tokio::spawn(async move { changes.share(stale, "org".into(), Vec::new()).await });
+        let second = tokio::spawn(async move {
+            changes
+                .share(
+                    stale,
+                    crate::page_share::Audience::without_levels("org", &[]),
+                )
+                .await
+        });
         // It waits for the workspace now: a share alone is in no count of the line.
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!second.is_finished());
@@ -662,7 +706,11 @@ async fn the_move_goes_on_when_its_caller_hangs_up() {
     let (changes, page) = (rig.changes.clone(), rig.row());
     let asked = tokio::spawn(async move {
         changes
-            .share_watched(page, "org".into(), Vec::new(), watch)
+            .share_watched(
+                page,
+                crate::page_share::Audience::without_levels("org", &[]),
+                watch,
+            )
             .await
     });
     arrives(reached).await;

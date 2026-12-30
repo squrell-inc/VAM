@@ -1,0 +1,96 @@
+# Proves: TA-R53
+id: a-shared-app-works-after-its-owners-account-is-closed
+title: A shared app works after its owner's account is closed
+description: >
+  A member builds an app and a document and shares both. An admin closes the account. The colleague still opens the app, presses and has it in the list, and the document answers 404.
+tags: [workspace, apps]
+needs: process
+status: active
+given:
+  - org-admin
+  - agent-that-builds-apps
+  - { piece: org-member, as: maker }
+  - { piece: org-member, as: ann }
+when:
+  - chat: { text: "e2e-step:build Write the snack app", as: maker }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue, as: maker }
+  - expect: { run: succeeded }
+  - identity-request: { as: maker, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Snack money } }
+  - chat: { text: "e2e-step:write-html Write the notes", thread: continue, as: maker }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-doc Publish the notes", thread: continue, as: maker }
+  - expect: { run: succeeded }
+  - identity-request: { as: maker, credential: key, path: "/v1/pages?kind=document", status: 200, remember: { field: pages.0.pageId, as: doc }, fields: { pages.0.title: Snack notes } }
+  - identity-request: { as: maker, credential: key, method: put, path: "/v1/pages/{{doc}}/audience", status: 200, body: { audience: users, userIds: ["{ann.userId}"] } }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages/{{doc}}", status: 200 }
+then:
+  - identity-request: { as: maker, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, people: [{ userId: "{ann.userId}", level: use }] }, fields: { audience: users, "users.userId={ann.userId}.level": use } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/users/{maker.userId}/deactivate", status: 200 }
+  - identity-request: { as: ann, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, fields: { status: ok } }
+  - identity-request: { as: ann, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: a1, body: { action: add, input: { title: Tea, cost: "12" } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: ann, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, contains: Tea, fields: { status: ok, page.clean.body: { contains: "Total: 12 rupees" } } }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { viewerMode: viewer, page.level: use } }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages?shared=true", status: 200, fields: { pages.0.pageId: "{{pg}}", pages.0.level: use, pages.1: { absent: true } } }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages/{{doc}}", status: 404 }
+guards:
+  - vam:crates/vam-orchestrator/src/page_share.rs
+  - vam:crates/vam-orchestrator/src/app_call.rs
+  - vam:crates/vam-orchestrator/src/app_open.rs
+  - vam:crates/vam-orchestrator/src/users.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { step: write-html, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: report.html
+          content: |
+            <!doctype html>
+            <html lang="en"><head><title>Snack notes</title></head><body><h1>Snack notes</h1></body></html>
+  - when: { step: publish-doc, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: report.html, kind: document, title: "Snack notes" } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }

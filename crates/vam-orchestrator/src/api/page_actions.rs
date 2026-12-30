@@ -23,6 +23,7 @@ use crate::api::{ensure_ready, AppState};
 use crate::outside_action::{self, StartJob};
 use crate::outside_action_confirm::{self, ConfirmJob, Decision};
 use crate::page_calls::Reply;
+use crate::page_share::{self, Access, Caller};
 
 const SCOPE: &str = "sessions:write";
 const MAX_KEY_CHARS: usize = 255;
@@ -100,14 +101,15 @@ async fn post_start(
         }
     };
 
-    // Any owner's page: a caller who is not the owner is told so (403), not "not found".
-    let Some(page) = state.store.get_page_any_owner(&page_id)? else {
-        return Ok(reply_response(Reply::error(
-            404,
-            "NotFound",
-            "page_not_found",
-            "page not found",
-        )));
+    // Without access, a missing page (team-apps TA-R46). Who may read it and is not the owner
+    // is told `owner_only` by the start.
+    let caller = Caller {
+        user_id: auth.owner_user_id(),
+        app_key: auth.app_key().is_some(),
+    };
+    let page = match page_share::page_access(&state.store, &caller, &page_id)? {
+        Some(Access::Owner(page) | Access::Viewer(page, _)) => page,
+        None => return Ok(reply_response(crate::page_data::page_not_found())),
     };
     let reply = outside_action::start(StartJob {
         store: state.store.clone(),
