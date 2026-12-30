@@ -16,14 +16,14 @@ when:
   - chat: { text: "e2e-step:publish Publish it", thread: continue }
   - expect: { run: succeeded }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Snack money } }
-  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, userIds: ["{org-member.userId}"] }, fields: { audience: users } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, people: [{ userId: "{org-member.userId}", level: use }] }, fields: { audience: users } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.spaceId: { absent: true } } }
 then:
   - identity-request: { as: org-member, credential: key, path: "/v1/pages/{{pg}}", status: 404 }
   - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 403, idempotencyKey: m1, body: { action: add, input: { title: Tea, cost: "1" } }, fields: { errorCode: owner_only } }
   - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 403, body: {}, fields: { errorCode: owner_only } }
   - identity-request: { as: org-member, credential: key, path: "/v1/pages", status: 200, fields: { pages.0: { absent: true } } }
-  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: org }, fields: { audience: org } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: org, orgLevel: look }, fields: { audience: org } }
   - identity-request: { as: org-member, credential: key, path: "/v1/pages/{{pg}}", status: 404 }
   - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 403, idempotencyKey: m2, body: { action: add, input: { title: Tea, cost: "1" } }, fields: { errorCode: owner_only } }
   - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 403, body: {}, fields: { errorCode: owner_only } }
