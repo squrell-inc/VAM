@@ -41,6 +41,8 @@ enum Prepares {
     Closes,
     /// The guest's error.
     Fails(i32),
+    /// The guest's response, without a save.
+    Responds(vam_spec::v1::RunAppHandlerResponse),
     /// Asks a node that can't save app data, and answers.
     CantBeSaved,
     /// Takes the data folder away, then asks for the save.
@@ -73,6 +75,8 @@ enum Presses {
     SavesAndSays(Value),
     /// Answers this without having asked for a save.
     Says(Value),
+    /// Writes nothing, asks for the save as after every press, and says that changes are missing.
+    NeedsChanges,
     /// The guest's response, without a save.
     Responds(vam_spec::v1::RunAppHandlerResponse),
     /// The guest's error.
@@ -84,6 +88,8 @@ enum Presses {
 
 struct Machine {
     presses: Presses,
+    /// What the next presses do, before `presses`.
+    first: std::collections::VecDeque<Presses>,
     /// What a look answers. `None`: whether there is data decides.
     look: Option<Value>,
     /// Closes the connection on a look.
@@ -156,12 +162,18 @@ fn says(code: &str, core: Value) -> Value {
     json!({"ok": false, "error": {"code": code, "message": "the core's words"}, "core": core})
 }
 
+/// The answer of a core that did not press because change files have not run.
+fn needs_changes() -> Value {
+    says(code::NEEDS_PREPARE, json!({"needs": Needs::Changes}))
+}
+
 impl World {
     async fn new() -> Self {
         let one = ONE_AT_A_TIME.lock().await;
         let chat = Chat::new();
         let machine = Arc::new(Mutex::new(Machine {
             presses: Presses::Saves,
+            first: Default::default(),
             look: None,
             silent_look: false,
             lost: false,
@@ -195,6 +207,26 @@ impl World {
             calls: Default::default(),
             _one: one,
         }
+    }
+
+    /// Gives the session a machine that answers as the first did. The stand-in takes one request
+    /// at a time, so one that was left hanging answers nothing else.
+    fn new_machine(&mut self) {
+        let saver = Saver {
+            store: self.chat.node.store.clone(),
+            committer: self.chat.node.committer(),
+            run: self.chat.run.clone(),
+            machine: self.machine.clone(),
+        };
+        let tree = self.chat.node.tree(SESSION);
+        self.guest = guest(move |request| answer(request, &tree, &saver));
+        let store = &self.chat.node.store;
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute("UPDATE sessions SET vm_id = ?1", [&self.guest.vm])
+            .unwrap();
     }
 
     /// Writes the files of an app made of files, with `tables` as its `tables.sql`.
@@ -369,6 +401,7 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
                 Prepares::Says(answer) => Reply::Says(answer),
                 Prepares::Closes => Reply::Close,
                 Prepares::Fails(code) => Reply::Code(code),
+                Prepares::Responds(response) => Reply::Response(response),
                 Prepares::CantBeSaved => Reply::After(Box::pin(async move {
                     write(&folder);
                     saver.save_without_a_node().await;
@@ -403,7 +436,8 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
             values,
         } => {
             machine.asked.push("press");
-            let presses = machine.presses.clone();
+            let first = machine.first.pop_front();
+            let presses = first.unwrap_or_else(|| machine.presses.clone());
             let folder = folder(data_folder);
             let saver = saver.clone();
             let message = format!(
@@ -429,6 +463,10 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
                     })
                 })),
                 Presses::Says(answer) => Reply::Says(answer),
+                Presses::NeedsChanges => Reply::After(Box::pin(async move {
+                    saver.save().await;
+                    Reply::Says(needs_changes())
+                })),
                 Presses::Responds(response) => Reply::Response(response),
                 Presses::Fails(code) => Reply::Code(code),
                 Presses::Closes => Reply::Close,

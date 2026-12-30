@@ -336,11 +336,13 @@ async fn what_cant_be_used_is_no_answer() {
     };
     assert!(matches!(said(timed_out).await, Err(NoAnswer::Hung(_))));
     let long = json!({"ok": true, "result": {"message": "x".repeat(MAX_ANSWER_BYTES)}});
+    let failed = RunAppHandlerResponse {
+        exit_code: 2,
+        ..ok(r#"{"ok":true}"#.into())
+    };
+    let got = said(failed).await;
+    assert!(matches!(got, Err(NoAnswer::Bad { exit_code: 2, .. })));
     for response in [
-        RunAppHandlerResponse {
-            exit_code: 2,
-            ..ok(r#"{"ok":true}"#.into())
-        },
         RunAppHandlerResponse {
             stdout_truncated: true,
             ..ok(r#"{"ok":true}"#.into())
@@ -350,7 +352,7 @@ async fn what_cant_be_used_is_no_answer() {
     ] {
         assert!(matches!(
             said(response).await,
-            Err(NoAnswer::Unreachable(_))
+            Err(NoAnswer::Bad { exit_code: 0, .. })
         ));
     }
     for reply in [3, 14] {

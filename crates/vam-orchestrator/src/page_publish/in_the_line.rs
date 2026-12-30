@@ -337,7 +337,7 @@ pub(super) async fn prepare(
         Ok(answered) => answered,
         Err(NoAnswer::NoData) => return failed(DATA_MISSING),
         Err(NoAnswer::CantRun) => return failed(CANT_RUN),
-        Err(NoAnswer::Hung(_) | NoAnswer::Unreachable(_)) => {
+        Err(NoAnswer::Hung(_) | NoAnswer::Unreachable(_) | NoAnswer::Bad { .. }) => {
             return failed("the machine gave no answer")
         }
     };
