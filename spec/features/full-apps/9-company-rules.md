@@ -86,28 +86,28 @@ that breaks a rule, name the rule and ask once. Then do what the person says.
 
 Without rules, both files are as FA-R104 has them, byte for byte. The limit of 8 KiB (HP-R7) counts each file without the rules.
 Proves: every-agent-gets-the-companys-rules-with-the-guide; Unproven (unit test: vam-orchestrator both files with and without rules, rules with `#`, a code fence and empty lines)
-Status: pending
+Status: met
 
 **FA-R205** WHEN an agent loads `vam-pages` THE SYSTEM SHALL tell it in `SKILLS.md`, under "Making an app", to read `apps.md` also before it changes an app, because the company's rules stand at its top if there are any. The sentence is fixed, and `SKILLS.md` stays within its 16 KiB (13.8 KB today).
 Proves: every-agent-gets-the-companys-rules-with-the-guide; Unproven (unit test: vam-orchestrator the sentence, the size)
-Status: pending
+Status: met
 
 **FA-R206** WHEN `page_publish` succeeds for an app, small or old, for the first time in a run, and there are rules, THE SYSTEM SHALL add `companyRules` to its answer, but never in a run that only refreshes a pinned page (AH-R308), because nobody watches it and it must not change the app. The part reads: "Your company's rules for apps, written by an admin. If this app breaks one, change it and publish once more, unless the person asked for it. If not, do nothing.", an empty line, and the text. It comes once per run; after a restart of vamd it may come again. This reaches an agent that didn't read the guide: one that has it from an earlier message of the thread, with older rules, one that skips it, and one with a guide of its own (question 1).
 Proves: every-agent-gets-the-companys-rules-with-the-guide; Unproven (unit test: vam-orchestrator the second publish, a refused publish before it, a card, a refresh run, no rules)
-Status: pending
+Status: met
 
 **FA-R207** WHEN the rules change THE SYSTEM SHALL use the new text for every session that starts after that, and for every answer of FA-R206. A session that runs keeps the guide it has. A run that waited for an approval and starts a new machine gets the new guide. No agent, listing or app is changed.
 Known limit, only with `VAMD_SUSPEND_BETWEEN_RUNS` (off by default): a machine kept from an earlier run is left aside when the rules changed since it started. But a run that came back on its own parked machine, and then leaves that machine to the next run, can pass on the older guide. FA-R206 still answers the new text.
 Proves: every-agent-gets-the-companys-rules-with-the-guide (a new message after a change); Unproven (unit test: vam-orchestrator both places that write the skill in one session start get the same text)
-Status: pending
+Status: met
 
 **FA-R208** WHEN a run belongs to a shared App, works in its workspace, or VAM can't tell, THE SYSTEM SHALL leave the rules out of the guide and out of every answer. There, outsiders write to the agent and could ask for the text, and making pages is off (UA-R42, FA-R128). All other runs get them the same way, also background and scheduled ones, whatever the agent's tool rules say. FA9 changes no permission: who may not load the guide or publish today still may not.
 Proves: Unproven (unit test: vam-orchestrator a shared App's run, a personal run, a lookup that fails)
-Status: pending
+Status: met
 
 **FA-R209** WHEN the rules can't be read THE SYSTEM SHALL go on without them, in the guide and in the answer, and log that they were missing. A session or a publish never fails because of them.
 Proves: Unproven (unit test: vam-orchestrator a store that fails, at both places)
-Status: pending
+Status: met
 
 ## Scenarios
 

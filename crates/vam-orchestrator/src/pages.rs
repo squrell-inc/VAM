@@ -780,6 +780,24 @@ impl SqliteWorkflowStore {
 
     /// The versions one run published, oldest first, with their page ids (the receipt's page
     /// lines).
+    /// Whether the version is the first one of an app that the run published: no version of an app
+    /// page with this run was stored before it (full-apps FA-R206).
+    pub(crate) fn is_first_app_of_run(
+        &self,
+        run_id: &str,
+        page_id: &str,
+        version: i64,
+    ) -> Result<bool, OrchestratorError> {
+        let earlier: bool = self.pages_conn()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM page_versions v JOIN pages p ON p.page_id = v.page_id \
+             WHERE v.run_id = ?1 AND p.kind = 'app' AND v.rowid < \
+             (SELECT rowid FROM page_versions WHERE page_id = ?2 AND version = ?3))",
+            params![run_id, page_id, version],
+            |row| row.get(0),
+        )?;
+        Ok(!earlier)
+    }
+
     pub fn page_versions_for_run(
         &self,
         run_id: &str,

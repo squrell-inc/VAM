@@ -2306,6 +2306,13 @@ async fn handle_create_session(
     let seed_label = seed_label(&store, &session_id, &workspace_id);
     let seed_dir_for_materialize = resolve_seed_dir(&seed_label);
 
+    // The company's rules for apps (FA-R204), read once, so both places that write the guide give
+    // the same text (FA-R207).
+    let app_rules = crate::app_rules::for_session(&store, &session_id);
+    if let Err(why) = store.note_app_rules(&session_id, &app_rules) {
+        tracing::warn!(session = %session_id, "which rules for apps it has was not noted: {why}");
+    }
+
     // Which skill each folder holds: a company's key works only through some skills (KT-R427).
     let mut staged_skills = std::collections::HashMap::new();
     let catalog_skills = {
@@ -2319,7 +2326,7 @@ async fn handle_create_session(
         // guest catalog can `load_skill` them (seed_hsp after materialize is host-only).
         let web_enabled = crate::web_admission::session_web_enabled(&store, &session_id, None);
         crate::hsp_store::seed_hsp_skills(&overlay_root, &store, web_enabled)?;
-        crate::pages_skill::seed_or_log(&overlay_root);
+        crate::pages_skill::seed_or_log(&overlay_root, &app_rules);
         crate::mcp_registry::seed_mcp_skills(
             &overlay_root,
             &store,
@@ -2523,7 +2530,7 @@ async fn handle_create_session(
             // for these rewrites (a non-root vamd gets EACCES otherwise; root does not).
             let mcp_plan = vam_storage::with_skills_writable(&skills_dir, || {
                 crate::hsp_store::seed_hsp_skills(&skills_dir, &store_catalog, web_enabled)?;
-                crate::pages_skill::seed_or_log(&skills_dir);
+                crate::pages_skill::seed_or_log(&skills_dir, &app_rules);
                 crate::mcp_registry::seed_mcp_skills(
                     &skills_dir,
                     &store_catalog,
