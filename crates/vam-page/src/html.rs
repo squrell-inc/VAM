@@ -24,6 +24,16 @@ pub(crate) fn clean_page(
     files: &dyn FileSource,
     opts: &CleanOptions,
 ) -> Result<CleanPage, Vec<PageIssue>> {
+    clean_page_as(entry, files, opts, false)
+}
+
+/// [`clean_page`]; with `part`, the rules for an app's HTML part hold too.
+pub(crate) fn clean_page_as(
+    entry: &str,
+    files: &dyn FileSource,
+    opts: &CleanOptions,
+    part: bool,
+) -> Result<CleanPage, Vec<PageIssue>> {
     let limits = opts.effective_limits();
     let entry_path = match resolve("", entry) {
         Ok(p) => p,
@@ -74,6 +84,7 @@ pub(crate) fn clean_page(
         files,
         limits,
         drawn: opts.drawn,
+        part,
         root: dir_of(&entry_path),
         issues: Vec::new(),
         warnings: Vec::new(),
@@ -405,6 +416,12 @@ impl<'w, 'a> Walker<'w, 'a> {
             );
             return;
         }
+        if self.cx.part && ctx.in_body {
+            if let Some((kind, message, fix)) = crate::part::element(local, is_svg) {
+                self.issue(kind, line, message, fix);
+                return;
+            }
+        }
         let inner = Ctx {
             depth,
             parent_svg: is_svg,
@@ -696,6 +713,9 @@ impl<'w, 'a> Walker<'w, 'a> {
         inner: Ctx,
     ) {
         let out_attrs = self.attributes(local, svg, allowed, attrs, line);
+        if self.cx.part && ctx.in_body {
+            self.part_attributes(local, attrs, &out_attrs, line);
+        }
         if !svg {
             self.html_warnings(local, attrs, line, ctx);
         }
@@ -726,6 +746,24 @@ impl<'w, 'a> Walker<'w, 'a> {
             self.out.push_str("</");
             self.out.push_str(local);
             self.out.push('>');
+        }
+    }
+
+    fn part_attributes(
+        &mut self,
+        local: &str,
+        attrs: &[Attribute],
+        out: &[(String, String)],
+        line: u32,
+    ) {
+        let written: Vec<(String, String)> = attrs
+            .iter()
+            .map(|a| (attr_name(&a.name), a.value.to_string()))
+            .collect();
+        let style = out.iter().find(|(name, _)| name == "style");
+        let style = style.map(|(_, value)| value.as_str());
+        for issue in crate::part::attributes(local, &written, style, &self.file, line) {
+            self.cx.report(issue);
         }
     }
 
