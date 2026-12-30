@@ -976,8 +976,8 @@ One after the other in one worktree, each in a fresh agent.
 | Wave | Items | Model | Why | Needs | Size | Status |
 |---|---|---|---|---|---|---|
 | **PR 1** W1 | 6.1 to 6.5 | Sonnet high | Order of line, save and files: a mistake loses an upload or starts two machines | none | M, 700 | [x] |
-| **PR 2** W2 | 6.6, 6.7 | Sonnet medium | One runner step, ten scenarios with one to copy each | PR 1 | M, 700, mostly YAML | [ ] |
-| W3 | 6.8 to 6.11 | Sonnet high | Opens, presses, runs and the sweep cross in one line | W2 | M, 700 | [ ] |
+| **PR 2** W2 | 6.6, 6.7 | Sonnet medium | One runner step, ten scenarios with one to copy each | PR 1 | M, 700, mostly YAML | [x] |
+| W3 | 6.8 to 6.11 | Sonnet high | Opens, presses, runs and the sweep cross in one line | W2 | M, 700 | [x] |
 | W4 | 6.12 to 6.15 | Sonnet high | New route; look, repair and save on a person's data | W3 | L, 1,000 | [ ] |
 | W5 | 6.16, 6.17 | Sonnet low | Contract text and papers after a pattern | W4 | S, 300 | [ ] |
 
@@ -1080,15 +1080,15 @@ data_sets::daily page_data`; `cargo run -p vam-e2e -- check`.
 ### W3: the line, the clock and the machine for an open (PR 2)
 No route yet: everything here is called by unit tests only, so allow dead code on the new functions until W4 and say so in the commit.
 
-- [ ] `FA-6.8` **An open goes last** (R159, R160, R163). `app_queue.rs`: `State.open` and `open_turn`, which takes the turn only if nobody holds, blocks or waits, and
+- [x] `FA-6.8` **An open goes last** (R159, R160, R163). `app_queue.rs`: `State.open` and `open_turn`, which takes the turn only if nobody holds, blocks or waits, and
   never joins `waiting`. While an open has the turn, `call_turn` (`:161`) lets 5 wait and the first one's 15 s have not begun; they begin when the open ends. `run_start` and
   `hold_alone` wait for it as for a press. The 10 old tests stay unchanged. Tests: R159's and R160's lists, the rows of the spec's "Tested" about the line, a dropped open.
-- [ ] `FA-6.9` **The clock** (R165, R166, R167). New `app_use.rs`, a field of `SqliteWorkflowStore` (beside `use_app`, `workflow.rs:438`), in memory, by session id.
+- [x] `FA-6.9` **The clock** (R165, R166, R167). New `app_use.rs`, a field of `SqliteWorkflowStore` (beside `use_app`, `workflow.rs:438`), in memory, by session id.
   `app_idle.rs:60` `idle_app_sessions` leaves out a session whose newest open or counted stay is younger than the limit; it is asked before and under the turn, so both
   see it. `forget` beside `app_data.forget` (`workflow.rs:3578`). Tests, with `now` given: R165 to R167's lists.
-- [ ] `FA-6.10` **A machine for an open** (R161, R162). `app_call.rs:839` `SessionNeed.cap` (64 for the two users of today, `:853` and `outside_action_confirm.rs:818`), used
+- [x] `FA-6.10` **A machine for an open** (R161, R162). `app_call.rs:839` `SessionNeed.cap` (64 for the two users of today, `:853` and `outside_action_confirm.rs:818`), used
   at `:1007`; `OPEN_CAP` 56; `machine_for_open`, which never waits. Tests: R161's and R162's lists, with `MockVmm` as at `:2441`.
-- [ ] `FA-6.11` **Time** (R156). `small_app.rs:151` `request` and `:115` `ask` get the time that vamd waits after the guest: `GUEST_GRACE` (10 s) for all of today, 2 s for
+- [x] `FA-6.11` **Time** (R156). `small_app.rs:151` `request` and `:115` `ask` get the time that vamd waits after the guest: `GUEST_GRACE` (10 s) for all of today, 2 s for
   the look of an open. Tests: 8 s for a look of an open, 16 s for that of a publish, 21 s for a prepare.
 
 ```rust
