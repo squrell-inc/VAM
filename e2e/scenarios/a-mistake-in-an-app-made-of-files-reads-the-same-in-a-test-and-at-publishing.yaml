@@ -1,0 +1,96 @@
+# Proves: FA-R91, FA-R92
+id: a-mistake-in-an-app-made-of-files-reads-the-same-in-a-test-and-at-publishing
+title: A mistake in an app made of files reads the same in a test and at publishing
+description: >
+  A wrong column in the SQL ends the test before any press, with the words that the publish gives next. Then a wrong column on the page: the test gives the publish's line as the page fault, still presses the button, and nothing is listed.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-tests-apps
+when:
+  - chat: "e2e-step:sql Write the app and test it"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:first Publish it", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread-records: { kind: message, role: tool, contains: "page_refused: actions.sql, line 3, action add: table snack has no column named titel. Did you mean title?", min: 2, fields: { message.role: tool } } }
+  - chat: { text: "e2e-step:screen Mend the SQL and test it", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:second Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread-records: { kind: message, role: tool, contains: "app.blocks, line 1: item has no field 'titel'. Did you mean item.title?", min: 2, fields: { message.role: tool } } }
+  - expect: { thread: { role: tool, contains: "\"page\":\"app.blocks, line 1: item has no field 'titel'. Did you mean item.title?" } }
+  - expect: { thread: { role: tool, contains: "{\"button\":\"add\",\"result\":\"worked\",\"message\":\"Added Tea\"" } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0: { absent: true } } }
+guards:
+  - vam:crates/vam-runtime/src/try_app/mod.rs
+  - vam:crates/vam-spec/src/small_app.rs
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-doc/src/app_page.rs
+mock:
+  - when: { step: sql, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (titel, cost) values (:title, :cost);
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+        - {"name": "try_app", "args": {"path": "apps/snacks/app.blocks", "data": "empty", "presses": [{"button": "add", "values": {"title": "Tea", "cost": 12}}]}}
+  - when: { step: first, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { step: screen, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/actions.sql
+          content: |
+            -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+            -- Adds one thing to the list
+            insert into snack (title, cost) values (:title, :cost);
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/app.blocks
+            content: |
+              root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.titel), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+        - {"name": "try_app", "args": {"path": "apps/snacks/app.blocks", "data": "empty", "presses": [{"button": "add", "values": {"title": "Tea", "cost": 12}}]}}
+  - when: { step: second, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { toolName: try_app }
+    reply: { text: Tested. }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: pending
+expectFail: { step: then.0, class: product }
