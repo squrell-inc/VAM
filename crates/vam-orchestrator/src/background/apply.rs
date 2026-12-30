@@ -26,6 +26,10 @@ use super::review::{
     REVIEW_STEP,
 };
 use super::*;
+use crate::app_idle::{put_app_away, PutAway};
+use crate::app_queue::SpaceQueues;
+use crate::page_data::turn::EndAppSession;
+use std::time::Duration;
 use vam_storage::{
     apply_changes, ApplyError, Change, ChunkStore, Drive9Layout, ManifestManager, MerkleManifest,
 };
@@ -177,15 +181,28 @@ fn jobs_to_apply(store: &SqliteWorkflowStore) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// How long an apply waits for a press that runs in the main Space: the queue pass that calls it
+/// is one for the whole node.
+const PRESS_WAIT: Duration = Duration::from_secs(2);
+
 /// Applies every `applying` job whose main Space is free. Called first in the queue pass, so a
 /// job that waited for a task is applied before the pass starts queued work on that Space, and
 /// once when vamd starts, which retries a job a crash left `applying` (BG-R25). Returns how many
 /// were applied.
-pub fn apply_pending(store: &SqliteWorkflowStore) -> usize {
-    apply_pending_with(store, &drive9_layout())
+pub async fn apply_pending<E: EndAppSession + Clone>(
+    store: &SqliteWorkflowStore,
+    queues: &SpaceQueues,
+    machines: &E,
+) -> usize {
+    apply_pending_with(store, &drive9_layout(), queues, machines).await
 }
 
-pub(crate) fn apply_pending_with(store: &SqliteWorkflowStore, layout: &Drive9Layout) -> usize {
+pub(crate) async fn apply_pending_with<E: EndAppSession + Clone>(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    queues: &SpaceQueues,
+    machines: &E,
+) -> usize {
     static QUIET_UNTIL: std::sync::Mutex<Option<std::collections::HashMap<String, i64>>> =
         std::sync::Mutex::new(None);
     let mut applied = 0;
@@ -199,7 +216,7 @@ pub(crate) fn apply_pending_with(store: &SqliteWorkflowStore, layout: &Drive9Lay
         if quiet {
             continue;
         }
-        match apply_one(store, layout, &job_id) {
+        match apply_away(store, layout, queues, machines, &job_id).await {
             Outcome::Applied(_) => applied += 1,
             Outcome::Retry(why) => {
                 tracing::warn!("background: {job_id}: not applied, will retry: {why}");
@@ -212,6 +229,46 @@ pub(crate) fn apply_pending_with(store: &SqliteWorkflowStore, layout: &Drive9Lay
         }
     }
     applied
+}
+
+/// [`apply_one`] with the app's machine put away and the main Space held until the files are
+/// written (FA-R164). A job that has to wait for an agent ends no machine.
+async fn apply_away<E: EndAppSession + Clone>(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    queues: &SpaceQueues,
+    machines: &E,
+    job_id: &str,
+) -> Outcome {
+    let job = match store.get_background_job(job_id) {
+        Ok(Some(job)) if job.state == STATE_APPLYING => job,
+        Ok(_) => return Outcome::NotApplying,
+        Err(e) => return Outcome::Retry(e.to_string()),
+    };
+    match main_is_free(store, &job) {
+        Ok(true) => {}
+        Ok(false) => return Outcome::Waiting,
+        Err(e) => return Outcome::Retry(e.to_string()),
+    }
+    let space = &job.main_space_id;
+    match put_app_away(store, queues, machines, space, PRESS_WAIT, false).await {
+        Ok(PutAway::Free(_hold)) => {
+            #[cfg(test)]
+            assert!(queues.held_alone(space), "written without the hold");
+            apply_one(store, layout, job_id)
+        }
+        // Without the hold nothing is written: a press could start a machine meanwhile.
+        Ok(PutAway::Working(_) | PutAway::Stuck(_))
+        | Err(OrchestratorError::AgentRunning { .. }) => Outcome::Waiting,
+        Err(e) => Outcome::Retry(e.to_string()),
+    }
+}
+
+/// No agent's session, no run waiting for its resume, no active reservation. A reservation of
+/// this job's own run is its own, left by a crash.
+fn main_is_free(store: &SqliteWorkflowStore, job: &JobRow) -> Result<bool, OrchestratorError> {
+    let holder = crate::api::inbox::holding_run_on(store, &job.main_space_id)?;
+    Ok(holder.is_none_or(|run| run == job.run_id))
 }
 
 /// Holds the main Space's reservation for the job's (ended) run until dropped.
@@ -254,17 +311,7 @@ pub(crate) fn apply_one_hooked(
         Ok(_) => return Outcome::NotApplying,
         Err(e) => return Outcome::Retry(e.to_string()),
     };
-    // Free: no live session, no run waiting for its resume, no active reservation. A
-    // reservation of this job's own run is its own, left by a crash.
-    let free = |store: &SqliteWorkflowStore| match crate::api::inbox::holding_run_on(
-        store,
-        &job.main_space_id,
-    ) {
-        Ok(None) => Ok(true),
-        Ok(Some(run)) => Ok(run == job.run_id),
-        Err(e) => Err(e),
-    };
-    match free(store) {
+    match main_is_free(store, &job) {
         Ok(true) => {}
         Ok(false) => return Outcome::Waiting,
         Err(e) => return Outcome::Retry(e.to_string()),
@@ -287,7 +334,7 @@ pub(crate) fn apply_one_hooked(
         run_id: &job.run_id,
     };
     // A task may have started between the first look and the reservation.
-    match free(store) {
+    match main_is_free(store, &job) {
         Ok(true) => {}
         Ok(false) => return Outcome::Waiting,
         Err(e) => return Outcome::Retry(e.to_string()),

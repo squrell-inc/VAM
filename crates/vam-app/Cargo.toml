@@ -23,3 +23,5 @@ libc = "0.2"
 rusqlite = { workspace = true, features = ["column_decltype", "trace"] }
 sha2.workspace = true
 tempfile = "3"
+# The page check and the drawing of the starter app (tests/starter.rs).
+vam-spec = { path = "../vam-spec", default-features = false, features = ["blocks"] }

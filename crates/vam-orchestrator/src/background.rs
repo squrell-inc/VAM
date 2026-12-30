@@ -3530,8 +3530,8 @@ mod tests {
             .map(|r| r.run_id)
     }
 
-    #[test]
-    fn apply_moves_head_last_and_retries() {
+    #[tokio::test]
+    async fn apply_moves_head_last_and_retries() {
         let (store, space) = world();
         let dir = tempfile::tempdir().unwrap();
         let (layout, base, _) = layout_with_files(dir.path(), &space);
@@ -3566,7 +3566,7 @@ mod tests {
             apply::apply_one(&store, &layout, &job.job_id),
             apply::Outcome::Waiting
         );
-        assert_eq!(apply::apply_pending_with(&store, &layout), 0);
+        assert_eq!(apply_now(&store, &layout).await, 0);
         assert_eq!(
             manifests_of(&layout).read_head(&space).unwrap().as_deref(),
             Some(base.as_str())
@@ -3874,8 +3874,85 @@ mod tests {
         );
     }
 
-    #[test]
-    fn apply_pending_applies_each_approved_job_and_skips_the_rest() {
+    /// One apply pass on a node where no app is awake.
+    async fn apply_now(store: &SqliteWorkflowStore, layout: &vam_storage::Drive9Layout) -> usize {
+        let none = crate::app_idle::made_up::Machines::stuck();
+        apply::apply_pending_with(store, layout, &Default::default(), &none).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_apply_puts_the_apps_machine_away_and_writes_only_when_it_is_gone() {
+        use crate::app_idle::made_up::Machines;
+        use crate::session::ObservedState;
+        let (store, space) = world();
+        let store = std::sync::Arc::new(store);
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, base, _) = layout_with_files(dir.path(), &space);
+        let job = approve_review(&store, &layout, &job_in_review(&store, &layout));
+        store
+            .create_app_session("s-app", "k-app", "vm-app", &space, "u1", 64)
+            .unwrap();
+        let head = || manifests_of(&layout).read_head(&space).unwrap().unwrap();
+        let queues = crate::app_queue::SpaceQueues::default();
+        let machines = {
+            let store = store.clone();
+            Machines::new(move |id| store.update_observed_state(id, ObservedState::Terminated))
+        };
+        let state = || {
+            store
+                .get_background_job(&job.job_id)
+                .unwrap()
+                .unwrap()
+                .state
+        };
+
+        // A press that does not end in time.
+        let press = queues.call_turn(&space).await.unwrap();
+        assert_eq!(
+            apply::apply_pending_with(&store, &layout, &queues, &machines).await,
+            0
+        );
+        drop(press);
+        // A machine that stays.
+        let stuck = Machines::stuck();
+        assert_eq!(
+            apply::apply_pending_with(&store, &layout, &queues, &stuck).await,
+            0
+        );
+        // A run of vamd's own on the app's machine.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO runs (run_id, state, revision, session_id) \
+                 VALUES ('sys-1', 'PAUSED', 1, 's-app')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            apply::apply_pending_with(&store, &layout, &queues, &machines).await,
+            0
+        );
+        assert!(machines.ended().is_empty());
+        assert_eq!(
+            (head(), state()),
+            (base.clone(), STATE_APPLYING.to_string())
+        );
+        assert_eq!(reserved_by(&store, &space), None);
+        store.update_run_state("sys-1", "SUCCEEDED").unwrap();
+
+        assert_eq!(
+            apply::apply_pending_with(&store, &layout, &queues, &machines).await,
+            1
+        );
+        assert_eq!(machines.ended(), ["s-app"]);
+        assert_ne!(head(), base);
+        assert!(!queues.is_held(&space));
+    }
+
+    #[tokio::test]
+    async fn apply_pending_applies_each_approved_job_and_skips_the_rest() {
         let (store, space) = world();
         let dir = tempfile::tempdir().unwrap();
         let (layout, _, _) = layout_with_files(dir.path(), &space);
@@ -3885,7 +3962,7 @@ mod tests {
             write_in(&layout, &job.copy_space_id, "workspace/second.txt", "two");
             reach_review(&store, &layout, &job, "ok")
         };
-        assert_eq!(apply::apply_pending_with(&store, &layout), 1);
+        assert_eq!(apply_now(&store, &layout).await, 1);
         assert_eq!(
             store
                 .get_background_job(&approved.job_id)
