@@ -228,7 +228,9 @@ async fn go(
         }
     };
     match store.get_page_any_owner(&page.page_id) {
-        Ok(Some(now)) if now.current_version == page.current_version => {}
+        // Not either when a share moved the app meanwhile: no agent reaches it there.
+        Ok(Some(now))
+            if now.current_version == page.current_version && now.space_id == page.space_id => {}
         Ok(_) => {
             refuse(
                 store,

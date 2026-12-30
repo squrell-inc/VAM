@@ -66,7 +66,7 @@ pub enum Refusal {
 
 impl Refusal {
     /// A history that could not be read or written.
-    fn of_history(e: HistoryError) -> Self {
+    pub(crate) fn of_history(e: HistoryError) -> Self {
         if matches!(e.kind, vam_storage::HistoryErrorKind::VersionGone { .. }) {
             return Refusal::VersionGone;
         }
@@ -429,7 +429,7 @@ impl<'a> Changer<'a> {
         Ok((!there.link).then_some(folder))
     }
 
-    fn why_no_row(&self, page: &PageRow) -> Result<Refusal, Refusal> {
+    pub(crate) fn why_no_row(&self, page: &PageRow) -> Result<Refusal, Refusal> {
         let Some(folder) = self.unmoved_folder(page)? else {
             return Ok(Refusal::NotFound);
         };

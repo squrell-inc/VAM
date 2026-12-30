@@ -33,6 +33,7 @@ use crate::app_queue::{SpaceQueues, Turn};
 use crate::data_sets::removals::Removal;
 use crate::data_sets::{histories, now_ms, DataSet, Reason, State, HISTORY_WAIT};
 use crate::error::OrchestratorError;
+use crate::page_data::turn::hold_if_free;
 use crate::workflow::SqliteWorkflowStore;
 use clock::{Clocks, Counted, DAY_MS};
 
@@ -209,7 +210,7 @@ impl Cleaner<'_> {
         for space in self.spaces(&sets, &marks)? {
             self.clean_space(&space, &mut done, &mut clear);
         }
-        for step in [Self::clean_kept, Self::report_orphans] {
+        for step in [Self::clean_kept, Self::report_orphans, Self::clean_moves] {
             if let Err(e) = step(self, &mut done) {
                 tracing::error!("a part of the clean-up failed: {e}");
                 done.kept("failed");
@@ -239,6 +240,9 @@ impl Cleaner<'_> {
             }
             // The marks go in the next pass, which looks at their pieces.
             self.clean_space(space, &mut done, &mut BTreeSet::new());
+            if !self.store.links_of_space(space)?.is_empty() {
+                self.clean_moved(space, &mut done)?;
+            }
         }
         if done != Cleaned::default() {
             self.report(&done);
@@ -262,6 +266,45 @@ impl Cleaner<'_> {
         Ok(spaces)
     }
 
+    /// What a move left behind (team-apps TA-R7): the lists of the versions in the workspace
+    /// that an app moved out of, and the folder of a move that never got its row.
+    fn clean_moves(&self, done: &mut Cleaned) -> Result<(), OrchestratorError> {
+        for space in self.store.moved_from()? {
+            self.clean_moved(&space, done)?;
+        }
+        crate::app_move::remove_left_places(self.store, self.layout, false);
+        Ok(())
+    }
+
+    /// The lists go while the workspace is held, so no publish there is between its list and
+    /// its row.
+    fn clean_moved(&self, space_id: &str, done: &mut Cleaned) -> Result<(), OrchestratorError> {
+        if !crate::app_move::has_unused_lists(self.store, self.layout, space_id) {
+            return Ok(());
+        }
+        let held = hold_if_free(self.store, self.layout, self.queues, space_id)?;
+        if held.is_none() {
+            done.kept("in_use");
+            done.in_use.insert(space_id.to_string());
+            return Ok(());
+        }
+        crate::app_move::remove_unused_lists(self.store, self.layout, space_id);
+        Ok(())
+    }
+
+    /// The turn of the workspace that the app is in once it is had: it may have moved while this
+    /// waited (team-apps TA-R8). `None` when the turn does not come.
+    fn wait_for_turn_of(&self, set_id: &str, space_id: &str) -> Option<Turn> {
+        let mut space = space_id.to_string();
+        loop {
+            let turn = self.wait_for_turn(&space)?;
+            match self.store.data_set_of_page(set_id) {
+                Ok(Some(now)) if now.space_id != space => space = now.space_id,
+                _ => return Some(turn),
+            }
+        }
+    }
+
     /// The workspace's turn for app calls, waited for like a press does (DS-R414).
     fn wait_for_turn(&self, space_id: &str) -> Option<Turn> {
         let turn = self.queues.call_turn(space_id);
@@ -278,7 +321,7 @@ impl Cleaner<'_> {
 
     /// Notes what a history has and removes the versions whose time has come.
     fn thin(&self, set: &DataSet, done: &mut Cleaned) {
-        let Some(_turn) = self.wait_for_turn(&set.space_id) else {
+        let Some(_turn) = self.wait_for_turn_of(&set.id, &set.space_id) else {
             done.kept("in_use");
             done.in_use.insert(set.space_id.clone());
             return;
@@ -364,7 +407,7 @@ impl Cleaner<'_> {
             if now.0 <= self.max_bytes || tried.get(&set.id) == Some(&now) {
                 continue;
             }
-            let Some(_turn) = self.wait_for_turn(&set.space_id) else {
+            let Some(_turn) = self.wait_for_turn_of(&set.id, &set.space_id) else {
                 continue;
             };
             if self.store.started_removal(&set.id)?.is_some() {

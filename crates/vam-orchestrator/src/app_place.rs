@@ -14,7 +14,6 @@ use crate::spaces::{mint_id, space_from_row, SpaceRow, SPACE_COLUMNS, SPACE_PREF
 use crate::workflow::SqliteWorkflowStore;
 
 /// The label of every place. No example files come for it.
-#[cfg_attr(not(test), allow(dead_code))] // the move makes the first places
 const PLACE_LABEL: &str = "App's own place";
 
 /// The column and the table of the places. Run by `spaces::initialize_schema`, safe on every start.
@@ -46,7 +45,6 @@ pub(crate) struct Home {
 }
 
 /// The folder that a moved app came from.
-#[cfg_attr(not(test), allow(dead_code))] // read by the move and what follows it
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Link {
     /// The old workspace.
@@ -60,25 +58,28 @@ pub(crate) struct Link {
     pub made_at: i64,
 }
 
-/// Makes the place of `page_id` for the app's owner, on a connection the caller holds, and
-/// answers its id. A second place for one app is an error.
-#[cfg_attr(not(test), allow(dead_code))] // called by the move
+/// The id of a place that is about to be made: the move fills its folder first.
+pub(crate) fn new_place_id() -> String {
+    mint_id(SPACE_PREFIX)
+}
+
+/// Makes the place of `page_id` for the app's owner under `space_id`, on a connection the caller
+/// holds. A second place for one app is an error.
 pub(crate) fn make_place_in(
     conn: &Connection,
+    space_id: &str,
     owner: &str,
     page_id: &str,
-) -> Result<String, OrchestratorError> {
-    let space_id = mint_id(SPACE_PREFIX);
+) -> Result<(), OrchestratorError> {
     conn.execute(
         "INSERT INTO spaces (space_id, owner_user_id, label, is_default, created_via, \
          created_at, last_active_at, app_place_of) VALUES (?1, ?2, ?3, 0, 'api', ?4, ?4, ?5)",
         params![space_id, owner, PLACE_LABEL, crate::spaces::now(), page_id],
     )?;
-    Ok(space_id)
+    Ok(())
 }
 
 /// Links the old folder of a moved app, on a connection the caller holds.
-#[cfg_attr(not(test), allow(dead_code))] // called by the move
 pub(crate) fn add_link_in(conn: &Connection, link: &Link) -> Result<(), OrchestratorError> {
     conn.execute(
         "INSERT INTO app_copies (space_id, path, page_id, base_version, made_at) \
@@ -94,7 +95,6 @@ pub(crate) fn add_link_in(conn: &Connection, link: &Link) -> Result<(), Orchestr
     Ok(())
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // read by the move and what follows it
 fn links_in(
     conn: &Connection,
     condition: &str,
@@ -163,14 +163,24 @@ impl SqliteWorkflowStore {
         .ok_or_else(|| OrchestratorError::NotFound("space not found".into()))
     }
 
+    /// The workspaces that an app moved out of.
+    pub(crate) fn moved_from(&self) -> Result<Vec<String>, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let mut stmt =
+            conn.prepare("SELECT DISTINCT space_id FROM app_copies ORDER BY space_id")?;
+        let spaces = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(spaces)
+    }
+
     /// The links of the folders that apps moved out of `space_id`, the oldest first.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the clean-up of the old workspace
     pub(crate) fn links_of_space(&self, space_id: &str) -> Result<Vec<Link>, OrchestratorError> {
         links_in(&*self.spaces_conn()?, "space_id", space_id)
     }
 
     /// The link of a moved app, `None` for an app that didn't move.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the clean-up and the publish
+    #[cfg_attr(not(test), allow(dead_code))] // read by the clean-up of old saves and the publish
     pub(crate) fn link_of_page(&self, page_id: &str) -> Result<Option<Link>, OrchestratorError> {
         Ok(links_in(&*self.spaces_conn()?, "page_id", page_id)?.pop())
     }

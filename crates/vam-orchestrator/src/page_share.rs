@@ -143,6 +143,45 @@ pub fn utc_day(secs: i64) -> String {
         .unwrap_or_default()
 }
 
+/// The writes of [`SqliteWorkflowStore::set_page_audience`] in a transaction of the caller, for
+/// the move that stores the audience in its own step (team-apps TA-R6).
+pub(crate) fn set_page_audience_in(
+    tx: &rusqlite::Connection,
+    owner: &str,
+    page_id: &str,
+    audience: &str,
+    user_ids: &[String],
+) -> Result<bool, OrchestratorError> {
+    let now = now_secs();
+    let changed = tx.execute(
+        "UPDATE pages SET audience = ?3, audience_updated_at = ?4
+         WHERE page_id = ?1 AND owner_user_id = ?2",
+        params![page_id, crate::owner::resolved_owner(owner), audience, now],
+    )?;
+    if changed == 0 {
+        return Ok(false);
+    }
+    tx.execute(
+        "DELETE FROM page_audience_users WHERE page_id = ?1",
+        params![page_id],
+    )?;
+    if audience == "users" {
+        for id in user_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO page_audience_users (page_id, user_id, added_at)
+                 VALUES (?1, ?2, ?3)",
+                params![page_id, id, now],
+            )?;
+        }
+    }
+    tx.execute(
+        "DELETE FROM page_audience_users WHERE page_id = ?1 AND user_id IN
+            (SELECT user_id FROM users WHERE deactivated_at IS NOT NULL)",
+        params![page_id],
+    )?;
+    Ok(true)
+}
+
 impl SqliteWorkflowStore {
     /// Why `user_ids` may not be named on the page, or `None` when every one may: an id must be
     /// an active user and not the owner's own, the seeded `operator`/`local` or a `marketplace:`
@@ -178,33 +217,9 @@ impl SqliteWorkflowStore {
     ) -> Result<bool, OrchestratorError> {
         let mut connection = self.pages_conn()?;
         let tx = connection.transaction()?;
-        let now = now_secs();
-        let changed = tx.execute(
-            "UPDATE pages SET audience = ?3, audience_updated_at = ?4
-             WHERE page_id = ?1 AND owner_user_id = ?2",
-            params![page_id, crate::owner::resolved_owner(owner), audience, now],
-        )?;
-        if changed == 0 {
+        if !set_page_audience_in(&tx, owner, page_id, audience, user_ids)? {
             return Ok(false);
         }
-        tx.execute(
-            "DELETE FROM page_audience_users WHERE page_id = ?1",
-            params![page_id],
-        )?;
-        if audience == "users" {
-            for id in user_ids {
-                tx.execute(
-                    "INSERT OR IGNORE INTO page_audience_users (page_id, user_id, added_at)
-                     VALUES (?1, ?2, ?3)",
-                    params![page_id, id, now],
-                )?;
-            }
-        }
-        tx.execute(
-            "DELETE FROM page_audience_users WHERE page_id = ?1 AND user_id IN
-                (SELECT user_id FROM users WHERE deactivated_at IS NOT NULL)",
-            params![page_id],
-        )?;
         tx.commit()?;
         Ok(true)
     }

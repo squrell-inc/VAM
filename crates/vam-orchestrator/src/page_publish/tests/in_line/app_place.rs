@@ -1,6 +1,10 @@
 //! Presses, opens and stays of an app in its own place (team-apps TA-R11): with the agent that
 //! built it gone, retired and not allowed. The same app in its workspace says
-//! `agent_not_runnable`, and anybody else is told nothing more for a shared page.
+//! `agent_not_runnable`, and anybody else is told nothing more for a shared page. A press and an
+//! open that waited in the old line while the app moved go on in the new place (TA-R9).
+
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use vam_core::{CidAllocator, MockVmm};
@@ -9,8 +13,11 @@ use vam_spec::v1::{AgentSpec, ResourceId, Version};
 use super::presses::{owner, pressing, AGENT};
 use super::*;
 use crate::app_call::{self, CallJob};
+use crate::app_move::{MoveStep, Watch};
 use crate::app_open::{self, OpenJob};
+use crate::error::OrchestratorError;
 use crate::manager::SessionManager;
+use crate::page_data::turn::{Changes, EndAppSession};
 
 const GONE: &str = "urn:vam:agent:local.vam.dev/acme/no-longer-here";
 const OTHERS: &str = "urn:vam:agent:local.vam.dev/acme/mallorys-own";
@@ -40,7 +47,9 @@ fn move_out(world: &World) -> String {
     let page = world.page(SNACKS);
     let place = {
         let conn = store.connection.lock().unwrap();
-        crate::app_place::make_place_in(&conn, &page.owner_user_id, &page.page_id).unwrap()
+        let place = crate::app_place::new_place_id();
+        crate::app_place::make_place_in(&conn, &place, &page.owner_user_id, &page.page_id).unwrap();
+        place
     };
     let layout = world.chat.node.wm.layout();
     files_of(&layout.workspace_dir(SPACE), &layout.workspace_dir(&place));
@@ -247,4 +256,144 @@ async fn page_of(world: &World, who: &str, id: &str) -> u16 {
         .unwrap();
     let routes = crate::api::pages::routes().with_state(state);
     routes.oneshot(request).await.unwrap().status().as_u16()
+}
+
+/// No machine of the old workspace is left to end in these tests.
+#[derive(Clone)]
+struct NoMachines;
+
+impl EndAppSession for NoMachines {
+    async fn end(&self, session: String, _space: String) -> Result<(), OrchestratorError> {
+        panic!("no machine to end: {session}");
+    }
+}
+
+/// A move of the app that waits where it holds the old workspace, until the sender says go on.
+/// Right after its step the machine of the tests becomes the machine of the app's own place, and
+/// `then` runs while the move still holds the old workspace.
+struct Move {
+    share: tokio::task::JoinHandle<Result<(), crate::page_data::Refusal>>,
+    go: mpsc::Sender<()>,
+}
+
+async fn held_move(world: &World, then: impl Fn(&str) + Send + Sync + 'static) -> Move {
+    // The run is over and its machine is gone.
+    sql(
+        world,
+        "UPDATE sessions SET observed_state = 'TERMINATED';
+         UPDATE runs SET state = 'SUCCEEDED';",
+    );
+    let (there, reached) = mpsc::channel();
+    let (go, wait) = mpsc::channel::<()>();
+    let (there, wait) = (Mutex::new(there), Mutex::new(wait));
+    let store = world.chat.node.store.clone();
+    let id = world.page(SNACKS).page_id;
+    let watch: Watch = Arc::new(move |step| {
+        if step == MoveStep::Held {
+            there.lock().unwrap().send(()).unwrap();
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(30));
+        }
+        if step == MoveStep::Moved {
+            let place = store.get_page_any_owner(&id).unwrap().unwrap().space_id;
+            let conn = store.connection.lock().unwrap();
+            let sql = "UPDATE sessions SET workspace_id = ?1, origin = 'app',
+                           observed_state = 'RUNNING' WHERE session_id = ?2";
+            conn.execute(sql, [place.as_str(), SESSION]).unwrap();
+            drop(conn);
+            then(&place);
+        }
+        true
+    });
+    let changes = Changes {
+        store: world.chat.node.store.clone(),
+        layout: world.chat.node.wm.layout().clone(),
+        queues: queues(),
+        machines: NoMachines,
+    };
+    let page = world.page(SNACKS);
+    let share = tokio::spawn(async move {
+        changes
+            .share_watched(page, "org".into(), Vec::new(), watch)
+            .await
+    });
+    tokio::task::spawn_blocking(move || reached.recv_timeout(Duration::from_secs(30)).unwrap())
+        .await
+        .unwrap();
+    Move { share, go }
+}
+
+/// The workspaces that have a machine.
+fn machines_in(world: &World) -> Vec<String> {
+    let conn = world.chat.node.store.connection.lock().unwrap();
+    let sql = "SELECT workspace_id FROM sessions
+               WHERE observed_state NOT IN ('TERMINATED', 'FAILED')";
+    let mut stmt = conn.prepare(sql).unwrap();
+    let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+#[tokio::test]
+async fn a_press_and_an_open_that_waited_for_the_move_go_on_in_the_new_place() {
+    let world = pressing().await;
+    let caller = owner(&world);
+    let before = world.page(SNACKS);
+    let id = before.page_id.clone();
+    let versions = |world: &World| world.chat.node.history(&id).newest().unwrap().number;
+    let data = versions(&world);
+    let press = super::presses::job(&world, "held", "add", json!({"title": "tea"}));
+    let manager = press.manager.clone();
+    let moving = held_move(&world, |_| {}).await;
+    let pressed = tokio::spawn(app_call::handle(press));
+    while queues().waiting(SPACE) == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let opened = tokio::spawn(app_open::open(OpenJob {
+        store: world.chat.node.store.clone(),
+        manager,
+        page: before.clone(),
+        caller: caller.clone(),
+    }));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!pressed.is_finished() && !opened.is_finished());
+    moving.go.send(()).unwrap();
+    assert_eq!(moving.share.await.unwrap(), Ok(()));
+    let pressed = pressed.await.unwrap();
+    assert_eq!(pressed.http_status, 200, "{}", pressed.body);
+    let opened = opened.await.unwrap();
+    assert_eq!(opened.http_status, 200, "{}", opened.body);
+    // Once, in the place, and no machine came up in the old workspace.
+    assert_eq!(versions(&world), data + 1);
+    let page = moved_page(&world, &before.page_id);
+    assert_ne!(page.space_id, SPACE);
+    assert_eq!(machines_in(&world), std::slice::from_ref(&page.space_id));
+    let store = &world.chat.node.store;
+    let row = store
+        .app_call_by_key(&page.page_id, &page.owner_user_id, "held")
+        .unwrap()
+        .unwrap();
+    assert_eq!((row.status.as_str(), &row.space_id), ("ok", &page.space_id));
+}
+
+/// The line of the new place does not give a press a new 15 seconds.
+#[tokio::test]
+async fn a_press_that_waited_has_only_the_time_it_has_left() {
+    let world = pressing().await;
+    let kept = Arc::new(Mutex::new(None));
+    let busy = kept.clone();
+    let press = super::presses::job(&world, "late", "add", json!({"title": "tea"}));
+    let moving = held_move(&world, move |place| {
+        *busy.lock().unwrap() = queues().try_idle_turn(place);
+    })
+    .await;
+    let began = Instant::now();
+    let pressed = tokio::spawn(app_call::handle(press));
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    moving.go.send(()).unwrap();
+    assert_eq!(moving.share.await.unwrap(), Ok(()));
+    let pressed = pressed.await.unwrap();
+    assert_eq!(pressed.error_code(), Some("app_busy"), "{}", pressed.body);
+    let waited = began.elapsed();
+    let limit = crate::app_queue::HEAD_WAIT;
+    assert!(waited < limit + Duration::from_secs(2), "{waited:?}");
+    assert!(kept.lock().unwrap().is_some());
 }

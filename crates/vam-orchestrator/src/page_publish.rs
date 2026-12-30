@@ -3111,9 +3111,10 @@ pub fn delete_manifest(
     }
 }
 
-/// At start: deletes every page manifest file no version row names (PG-R14). The manifest is
-/// written before its row, so a crash between the two leaves one of these. A name that is not a
-/// page manifest (a turn manifest, a `.tmp-` file) is never touched. Returns how many went.
+/// At start: deletes every page manifest file that no version of a page of its workspace names
+/// (PG-R14, team-apps TA-R7). The manifest is written before its row, so a crash between the two
+/// leaves one of these, and so does an app that moved out. A name that is not a page manifest (a
+/// turn manifest, a `.tmp-` file) is never touched. Returns how many went.
 pub fn sweep_orphan_manifests(store: &SqliteWorkflowStore, layout: &Drive9Layout) -> usize {
     let Ok(spaces) = std::fs::read_dir(layout.workspaces_dir()) else {
         return 0;
@@ -3123,21 +3124,9 @@ pub fn sweep_orphan_manifests(store: &SqliteWorkflowStore, layout: &Drive9Layout
         let Some(space_id) = space.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        let Ok(files) = std::fs::read_dir(layout.manifests_dir(&space_id)) else {
-            continue;
-        };
-        for file in files.flatten() {
-            let name = file.file_name().to_string_lossy().to_string();
-            let Some(hash) = name.strip_prefix(MANIFEST_PREFIX) else {
-                continue;
-            };
-            // A failed lookup keeps the file: only a clear "no row" deletes.
-            if matches!(store.page_manifest_in_use(hash), Ok(false)) {
-                delete_manifest(store, layout, &space_id, hash);
-                removed += 1;
-            }
-        }
+        removed += crate::app_move::remove_unused_lists(store, layout, &space_id);
     }
+    crate::app_move::remove_left_places(store, layout, true);
     if removed > 0 {
         tracing::info!(removed, "orphan page manifests removed at start");
     }
