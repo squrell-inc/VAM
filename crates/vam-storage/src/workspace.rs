@@ -372,7 +372,7 @@ fn copy_dir_all(
             let to = dst.as_ref().join(entry.file_name());
             // Replace, never write through: the file may be read-only (a skill restored from the
             // manifest is 0444; open-for-write is EACCES for a non-root user, root ignores it)
-            // or a hard link into the chunk cache, which a write would corrupt.
+            // or a hard link.
             if to.symlink_metadata().is_ok() {
                 std::fs::remove_file(&to)?;
             }
@@ -666,10 +666,12 @@ impl WorkspaceManager {
         &self.chunk_store
     }
 
-    /// Not where [`Drive9Layout::no_template_path`] is there, or can't be looked for.
+    /// Only an image with [`Drive9Layout::current_image_path`] beside it, and not where
+    /// [`Drive9Layout::no_template_path`] is there, or can't be looked for.
     fn may_be_template(&self, session_id: &str) -> bool {
         let marker = self.layout.no_template_path(session_id);
-        matches!(marker.try_exists(), Ok(false))
+        self.layout.current_image_path(session_id).is_file()
+            && matches!(marker.try_exists(), Ok(false))
     }
 
     fn install_template(
@@ -685,8 +687,7 @@ impl WorkspaceManager {
         if let Some(parent) = template_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        self.cache_manager
-            .clone_image(session_image, &template_path)
+        self.cache_manager.clone_file(session_image, &template_path)
     }
 
     /// Materializes a workspace's state into a session directory on the host.
@@ -757,7 +758,7 @@ impl WorkspaceManager {
                 .get_manifest(workspace_id, &manifest_hash)?;
 
             // 4. Reconstruct directory files from cached/stored chunks
-            let cache_files_dir = self.layout.cache_dir().join("files");
+            let cache_files_dir = self.layout.cached_files_dir();
             io_at(
                 fs::create_dir_all(&cache_files_dir),
                 "materialize.create_cache_dir",
@@ -813,17 +814,8 @@ impl WorkspaceManager {
                 // Pin the chunks for this session
                 self.cache_manager.pin_chunks(&file.chunks)?;
 
-                // Clone/link from the cache to the session's materialized folder. On the
-                // directory backend the guest writes this folder in place (`fs::write`
-                // truncates the inode), so a hardlink would let one session rewrite the
-                // shared cache file and every later session that materializes the same
-                // content: reflink or copy there, never a hardlink.
-                let clone = || match self.backend {
-                    Drive9Backend::Directory => self
-                        .cache_manager
-                        .clone_image(&cached_file_path, &file_path),
-                    _ => self.cache_manager.clone_file(&cached_file_path, &file_path),
-                };
+                // A file made from a list is its own copy, not a link to the cache file.
+                let clone = || self.cache_manager.clone_file(&cached_file_path, &file_path);
                 let cloned = match clone() {
                     // The daily clean-up took the file after the look above (DS-R425).
                     Err(_) if !cached_file_path.exists() => assemble().and_then(|()| clone()),
@@ -923,8 +915,7 @@ impl WorkspaceManager {
                     parent,
                 )?;
             }
-            // A new inode: on a host without reflinks the committed file can be a hard link
-            // into the shared cache, which a write in place would change.
+            // A new file: the committed one can be read-only.
             match fs::remove_file(&todo_path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -970,7 +961,7 @@ impl WorkspaceManager {
         if template_path.is_file()
             && self
                 .cache_manager
-                .clone_image(&template_path, &image_path)
+                .clone_file(&template_path, &image_path)
                 .map_err(|e| {
                     tracing::warn!(
                         "template image clone failed, rebuilding: {}",
@@ -1005,6 +996,8 @@ impl WorkspaceManager {
             record_step(&mut timing, "materialize_build_image", build_t);
             let _ = self.install_template(workspace_id, &head_key, &skills_key, &image_path);
         }
+        let current = self.layout.current_image_path(session_id);
+        io_at(fs::write(&current, b""), "materialize.note_image", &current)?;
 
         Ok(materialized_dir)
     }
@@ -2044,9 +2037,8 @@ mod tests {
 
     #[test]
     fn copy_dir_all_replaces_read_only_and_hard_linked_files() {
-        // A skill restored from the manifest is a 0444 hard link into the chunk cache. The catalog
-        // overlay copy must replace it without writing through (EACCES for a non-root user, a
-        // corrupted cache file for anyone). Root ignores the mode, so this only failed on CI.
+        // A file in the way can be read-only or a hard link. The catalog overlay copy must replace
+        // it without writing through. Root ignores the mode, so only a non-root run sees EACCES.
         use std::os::unix::fs::PermissionsExt;
         let dir = tempdir().unwrap();
         let cache = dir.path().join("cache-file");
@@ -2665,6 +2657,146 @@ mod tests {
         manager.discard("sess-b", workspace_id).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn every_file_of_a_list_is_its_own_copy() {
+        use std::os::unix::fs::MetadataExt;
+        // Both print their version for `-V`.
+        let there = |tool: &str| std::process::Command::new(tool).arg("-V").output().is_ok();
+        if !there("mke2fs") || !there("debugfs") {
+            eprintln!("skipping: mke2fs or debugfs is not installed");
+            return;
+        }
+
+        let dir = tempdir().unwrap();
+        let manager = e2fs_manager(dir.path());
+        let profile = StorageProfile::small_for_test();
+        let ws = "ws-own-copy";
+        let files = [("workspace/one/a", 0o644u32), ("workspace/two/b", 0o755)];
+        let chunk = manager.chunk_store.put_chunk(b"same content").unwrap();
+        let mut manifest = crate::manifest::MerkleManifest::new(ws.to_string(), None);
+        for (path, mode) in files {
+            manifest.files.push(crate::manifest::ManifestFile {
+                path: path.to_string(),
+                size_bytes: 12,
+                mode_permissions: mode,
+                chunks: vec![chunk.clone()],
+            });
+        }
+        let head = manager.manifest_manager.commit_manifest(&manifest).unwrap();
+        manager.manifest_manager.write_head(ws, &head).unwrap();
+
+        // The second session finds the cache files there.
+        manager
+            .materialize("sess-a", ws, &profile, None, None, None)
+            .unwrap();
+        manager.discard("sess-a", ws).unwrap();
+        std::fs::remove_dir_all(manager.layout().workspace_templates_dir(ws)).unwrap();
+        let tree = manager
+            .materialize("sess-b", ws, &profile, None, None, None)
+            .unwrap();
+
+        let cached = manager
+            .layout()
+            .cached_files_dir()
+            .join(crate::gc::cached_file_name(&manifest.files[0]));
+        let cached_ino = fs::metadata(cached).unwrap().ino();
+        let in_tree = files.map(|(path, mode)| {
+            let meta = fs::metadata(tree.join(path)).unwrap();
+            assert_eq!(meta.mode() & 0o777, mode, "{path}");
+            assert_ne!(meta.ino(), cached_ino, "{path}");
+            meta.ino()
+        });
+        assert_ne!(in_tree[0], in_tree[1]);
+
+        let image = manager.layout().session_image_path("sess-b");
+        let in_image = files.map(|(path, mode)| {
+            let out = std::process::Command::new("debugfs")
+                .args(["-R", &format!("stat {path}")])
+                .arg(&image)
+                .output()
+                .expect("debugfs");
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let after = |label: &str| {
+                let rest = text.split(label).nth(1).expect(label);
+                rest.split_whitespace().next().unwrap().to_string()
+            };
+            assert_eq!(after("Links:"), "1", "{path}");
+            assert_eq!(u32::from_str_radix(&after("Mode:"), 8), Ok(mode), "{path}");
+            after("Inode:")
+        });
+        assert_ne!(in_image[0], in_image[1]);
+    }
+
+    #[test]
+    fn a_template_under_an_earlier_name_is_not_used() {
+        let dir = tempdir().unwrap();
+        let manager = mock_manager(dir.path());
+        let ws = "ws-earlier-name";
+        let earlier = manager
+            .layout()
+            .workspace_templates_dir(ws)
+            .join("empty_none.ext4");
+        fs::create_dir_all(earlier.parent().unwrap()).unwrap();
+        fs::write(&earlier, b"earlier").unwrap();
+
+        let mut steps = Vec::new();
+        manager
+            .materialize("sess", ws, &small_profile(), None, None, Some(&mut steps))
+            .unwrap();
+        assert!(!timing_has(&steps, "materialize_clone_image"));
+        assert!(timing_has(&steps, "materialize_build_image"));
+        assert_eq!(fs::read(&earlier).unwrap(), b"earlier");
+    }
+
+    #[test]
+    fn only_an_image_of_this_version_is_made_a_template() {
+        let dir = tempdir().unwrap();
+        let manager = mock_manager(dir.path());
+        let templates = |ws: &str| {
+            fs::read_dir(manager.layout().workspace_templates_dir(ws)).map_or(0, |d| d.count())
+        };
+
+        // A session folder with an image that `materialize` did not make here.
+        let tree = manager.layout().session_dir("sess-a").join("materialized");
+        fs::create_dir_all(tree.join("workspace")).unwrap();
+        fs::write(manager.layout().session_image_path("sess-a"), b"image").unwrap();
+        manager.commit("sess-a", "ws-a").unwrap();
+        assert_eq!(templates("ws-a"), 0);
+
+        manager
+            .materialize("sess-b", "ws-b", &small_profile(), None, None, None)
+            .unwrap();
+        fs::remove_dir_all(manager.layout().workspace_templates_dir("ws-b")).unwrap();
+        manager.commit("sess-b", "ws-b").unwrap();
+        assert_eq!(templates("ws-b"), 1);
+    }
+
+    #[test]
+    fn a_cache_file_in_an_earlier_folder_is_not_used() {
+        let dir = tempdir().unwrap();
+        let manager = mock_manager(dir.path());
+        let ws = "ws-earlier-cache";
+        let file = crate::manifest::ManifestFile {
+            path: "workspace/a".to_string(),
+            size_bytes: 5,
+            mode_permissions: 0o644,
+            chunks: vec![manager.chunk_store.put_chunk(b"saved").unwrap()],
+        };
+        let earlier = manager.layout().cache_dir().join("files");
+        fs::create_dir_all(&earlier).unwrap();
+        fs::write(earlier.join(crate::gc::cached_file_name(&file)), b"other").unwrap();
+        let mut manifest = crate::manifest::MerkleManifest::new(ws.to_string(), None);
+        manifest.files.push(file);
+        let head = manager.manifest_manager.commit_manifest(&manifest).unwrap();
+        manager.manifest_manager.write_head(ws, &head).unwrap();
+
+        let tree = manager
+            .materialize("sess", ws, &small_profile(), None, None, None)
+            .unwrap();
+        assert_eq!(fs::read(tree.join("workspace/a")).unwrap(), b"saved");
+    }
+
     #[test]
     fn test_commit_refreshes_template_at_new_head() {
         if !mke2fs_available() {
@@ -2920,7 +3052,7 @@ mod tests {
         let src = dir.path().join("template.ext4");
         let dst = dir.path().join("session.ext4");
         fs::write(&src, vec![0u8; 4096]).unwrap();
-        cache.clone_image(&src, &dst).unwrap();
+        cache.clone_file(&src, &dst).unwrap();
 
         #[cfg(unix)]
         {
@@ -2962,7 +3094,7 @@ mod tests {
             f.seek(SeekFrom::Start(len - 10)).unwrap();
             f.write_all(b"last bytes").unwrap();
         }
-        cache.clone_image(&src, &dst).unwrap();
+        cache.clone_file(&src, &dst).unwrap();
         let copy = fs::metadata(&dst).unwrap();
         assert_eq!(copy.len(), len);
         assert!(
