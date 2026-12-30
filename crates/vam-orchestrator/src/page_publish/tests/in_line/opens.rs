@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use tokio::sync::Notify;
+use vam_core::{CidAllocator, MockVmm};
 use vam_spec::v1::RunAppHandlerResponse;
 
 use super::presses::{job, owner, pressing};
@@ -13,6 +14,7 @@ use crate::app_call;
 use crate::app_data::Permit;
 use crate::app_open::{self, OpenJob};
 use crate::data_sets::saving::Why;
+use crate::manager::{ManagerCommand, SessionManager};
 use crate::page_calls::Reply as Answer;
 
 const GO_NEWER: &str = "Go to newer data in the history, or delete the data.";
@@ -385,6 +387,23 @@ async fn a_stay_keeps_the_apps_own_machine_and_asks_it_nothing() {
 }
 
 #[tokio::test]
+async fn an_open_whose_look_fails_counts_as_use_like_a_good_one() {
+    let world = pressing().await;
+    let store = &world.chat.node.store;
+    let page = world.page(SNACKS);
+    // The app's machine, started more than the 30 minutes of the stays ago.
+    sql(&world, "UPDATE sessions SET origin = 'app', created_at = 1");
+    assert_eq!(stay(&world, &page, &owner(&world)), None);
+    assert_eq!(store.app_use.last(SESSION), None);
+    world.set(|m| m.look = Some(says("refused", json!({}))));
+    fails(&world, "refused", 422, "app_error").await;
+    let opened = store.app_use.last(SESSION).expect("the open counts as use");
+    let now = crate::spaces::now();
+    assert!(store.idle_app_sessions(now, 300, None).unwrap().is_empty());
+    assert!(store.note_stay(&page.space_id, opened + 30 * 60).unwrap());
+}
+
+#[tokio::test]
 async fn opens_and_stays_share_a_rate_that_a_press_does_not() {
     let world = pressing().await;
     let page = world.page(SNACKS);
@@ -454,6 +473,45 @@ async fn an_open_waits_for_a_runs_machine_and_lets_a_press_go_meanwhile() {
     let started = tokio::time::Instant::now();
     assert_eq!(code(&open(&world).await), (429, "app_busy"));
     assert_eq!(started.elapsed().as_secs(), 15);
+}
+
+#[tokio::test]
+async fn an_open_with_no_machine_there_starts_one_and_says_cold_start() {
+    let world = pressing().await;
+    sql(&world, "UPDATE sessions SET observed_state = 'TERMINATED'");
+    world.set(|m| m.look = Some(json!({"ok": true, "state": state()})));
+    let mut job = open_job(&world);
+    let factory: crate::VmmFactory = Arc::new(|_, _| Box::new(MockVmm::new()));
+    let (manager, mut commands) = SessionManager::new(
+        job.store.clone(),
+        Arc::new(CidAllocator::default()),
+        factory,
+    );
+    job.manager = manager;
+    // The new machine is the stand-in: its socket leads there.
+    let guest = world.guest.target().vm_id;
+    let booted = async {
+        let Some(ManagerCommand::CreateSession {
+            session_id,
+            vm_id,
+            reply,
+            ..
+        }) = commands.recv().await
+        else {
+            panic!("no machine was asked for");
+        };
+        world.chat.node.wm.release_lock(SPACE, SESSION).unwrap();
+        world.chat.node.lay_out(&session_id);
+        let socket = vam_core::jail::vsock_uds_path(&vm_id);
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(vam_core::jail::vsock_uds_path(&guest), &socket).unwrap();
+        reply.send(Ok(())).unwrap();
+        socket
+    };
+    let (answer, socket) = tokio::join!(app_open::open(job), booted);
+    let _ = std::fs::remove_file(socket);
+    assert_eq!(answer.http_status, 200, "{}", answer.body);
+    assert_eq!(answer.body["coldStart"], true);
 }
 
 #[tokio::test]

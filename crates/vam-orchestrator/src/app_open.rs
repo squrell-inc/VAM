@@ -210,6 +210,10 @@ async fn in_the_turn(job: &OpenJob) -> Result<Seen, NotSeen> {
         NotNow::Later => NotSeen::Later,
         NotNow::No(reply) => NotSeen::No(reply),
     })?;
+    // Opens count as use, also one that fails from here on (FA-R166).
+    store
+        .app_use
+        .opened(&target.session_id, crate::spaces::now());
     data_in_the_session(store, &layout, &page, &manifest, &target.session_id)?;
     let has_data = has_data(store, &layout, &page)?;
     let version = store
@@ -227,10 +231,11 @@ async fn in_the_turn(job: &OpenJob) -> Result<Seen, NotSeen> {
     // Nothing is saved after a look (FA-R41), also not by what an earlier request left open in a
     // run's machine.
     store.app_data.take_back(&target.session_id);
-    let data = look(store, &page, &target, files, has_data).await?;
+    let data = look(store, &page, &target, files, has_data).await;
     store
         .app_use
         .opened(&target.session_id, crate::spaces::now());
+    let data = data?;
     Ok(Seen {
         page,
         manifest_hash: version.manifest_hash,
