@@ -221,13 +221,29 @@ async fn claim(
     setting: &Setting<'_>,
     deadline: Instant,
 ) -> Result<(LeaseSlot, Option<Hold>), String> {
+    let lease = sweep_slot(setting).await;
+    let hold = hold_files(setting, deadline, &lease).await?;
+    Ok((lease, hold))
+}
+
+/// The first half of [`claim`]: the place under the run's lease, after what a crash left is
+/// deleted.
+async fn sweep_slot(setting: &Setting<'_>) -> LeaseSlot {
     let lease = LeaseSlot::take(setting.lease);
     // What a crash left. No press waits for it, and a large one does not take the test's time:
     // it is deleted on its own thread, whether or not this waits for the end.
     let scratch = setting.scratch.clone();
     let swept = tokio::task::spawn_blocking(move || copy::sweep(&scratch));
     let _ = tokio::time::timeout(SWEEP_WAIT, swept).await;
+    lease
+}
 
+/// The second half of [`claim`]: the hold under which no app's logic runs.
+async fn hold_files(
+    setting: &Setting<'_>,
+    deadline: Instant,
+    lease: &LeaseSlot,
+) -> Result<Option<Hold>, String> {
     // The hold is given back as soon as the copy is made.
     let wait = setting.limits.busy.min(left(deadline));
     let hold = tokio::select! {
@@ -240,7 +256,7 @@ async fn claim(
             setting.limits.busy.as_secs()
         ));
     }
-    Ok((lease, hold))
+    Ok(hold)
 }
 
 fn left(deadline: Instant) -> Duration {

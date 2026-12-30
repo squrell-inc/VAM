@@ -16,11 +16,11 @@ use vam_spec::app_output::{MAX_APP_MESSAGE_CHARS, MAX_MESSAGE_CHARS};
 use vam_spec::small_app::{self, CheckFound, NotMade, ReadApp, CANT_RUN, NOT_CHECKED, TOO_BIG};
 use vam_spec::v1::RunAppHandlerResponse;
 
-use super::copy::{AppFolder, CopyStop, SmallCopy};
+use super::copy::{has_data, AppFolder, CopyStop, SmallCopy};
 use super::report::{Press, Report};
 use super::{
-    claim, draw_page, left, Args, Data, LeaseSlot, PageCheck, Setting, WantedPress,
-    MAX_INPUT_BYTES, MAX_TIMEOUT_SECS,
+    draw_page, hold_files, left, sweep_slot, Args, Data, LeaseSlot, PageCheck, Setting,
+    WantedPress, MAX_INPUT_BYTES, MAX_TIMEOUT_SECS,
 };
 
 /// What is said when a test with a copy finds tables that don't fit the data (FA-R93).
@@ -29,6 +29,8 @@ const ADD_A_CHANGE: &str =
 /// As vamd says it of a press.
 const TOO_LONG_TO_READ: &str = "the app's answer is too long to read";
 const OUT_OF_TEST_TIME: &str = "the test's own time ran out";
+/// Most of the text of a tool error: the faults of many files, each with long words.
+const MAX_ERROR_CHARS: usize = 16 * 1024;
 
 /// Why a step before the presses did not give what the test needs.
 enum Stop {
@@ -47,7 +49,8 @@ impl From<String> for Stop {
 /// One answer of the core.
 struct Ran {
     response: RunAppHandlerResponse,
-    /// Whether the test's own time was less than the kind of request may take.
+    /// Whether the test's own time is what ended the request: it was less than the kind may take,
+    /// and the request used all of it. The core ends some sooner by itself (FA-R69).
     cut: bool,
     /// The time the request had.
     time: Duration,
@@ -82,11 +85,12 @@ impl Core<'_> {
         };
         let started = |group: u32| self.lease.running(group);
         let data = copy.map(|copy| &copy.folder);
+        let since = Instant::now();
         let response = crate::core_run::run_for_test(self.program, &request, data, &started).await;
         self.lease.running(0);
         Ok(Ran {
             response: response.map_err(|e| e.to_string())?,
-            cut: time_left < limit,
+            cut: time_left < limit && since.elapsed().as_millis() >= time.as_millis(),
             time,
         })
     }
@@ -119,17 +123,32 @@ pub(super) async fn run(
     setting: &Setting<'_>,
     deadline: Instant,
 ) -> Result<String, String> {
+    tested(args, setting, deadline)
+        .await
+        .map_err(|text| clip_chars(&text, MAX_ERROR_CHARS))
+}
+
+async fn tested(args: &Args, setting: &Setting<'_>, deadline: Instant) -> Result<String, String> {
     let program = setting.core.as_deref().ok_or(CANT_RUN)?;
 
     // The files as they are now, and what the shared reader says of them (FA-R90, FA-R91).
     let folder = AppFolder::open(&setting.workspace, &args.dir)?;
     let (folder, raw) = tokio::task::spawn_blocking(move || {
-        let raw = folder.small_files();
+        let raw = folder.small_files(deadline);
         (folder, raw)
     })
     .await
     .map_err(|e| super::machine_unavailable(&format!("the files were not read ({e})")))?;
-    let raw = raw.map_err(|faults| small_app::refused(&faults))?;
+    let raw = match raw {
+        Ok(raw) => raw,
+        // The buttons are not known yet.
+        Err(_) if left(deadline).is_zero() => {
+            let mut report = Report::new(Vec::new());
+            report.out_of_time(&args.presses);
+            return Ok(report.text());
+        }
+        Err(faults) => return Err(small_app::refused(&faults)),
+    };
     let ReadApp { files, app } =
         small_app::read_app(raw).map_err(|faults| small_app::refused(&faults))?;
     let app = app.map_err(|faults| small_app::refused(&faults))?;
@@ -142,14 +161,22 @@ pub(super) async fn run(
     let actions = app.actions.iter().map(|action| action.name.clone());
     let mut report = Report::new(actions.collect());
 
-    let (lease, hold) = claim(setting, deadline).await?;
-    let Some(hold) = hold else {
-        report.out_of_time(&args.presses);
-        return Ok(report.text());
+    let lease = sweep_slot(setting).await;
+    // Only a test that reads data keeps real presses waiting. Data that appears after this look
+    // is not copied.
+    let with_data = args.data == Data::Copy && has_data(&folder);
+    let hold = match with_data {
+        true => match hold_files(setting, deadline, &lease).await? {
+            Some(hold) => Some(hold),
+            None => {
+                report.out_of_time(&args.presses);
+                return Ok(report.text());
+            }
+        },
+        false => None,
     };
     let made = {
         let scratch = setting.scratch.clone();
-        let with_data = args.data == Data::Copy;
         let stop_at = deadline.min(Instant::now() + setting.limits.copy);
         tokio::task::spawn_blocking(move || {
             SmallCopy::make(&folder, with_data, &scratch, stop_at, hold)
@@ -163,6 +190,7 @@ pub(super) async fn run(
             report.out_of_time(&args.presses);
             return Ok(report.text());
         }
+        Err(CopyStop::OutOfTime) => return Err(CopyStop::SmallDataSlow.text(setting.limits.copy)),
         Err(stop) => return Err(stop.text(setting.limits.copy)),
     };
     let data_folder = copy.path.to_str().ok_or_else(|| {
