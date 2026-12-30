@@ -6,6 +6,7 @@
 //! two cannot drift. vamd writes it into every session skills folder it seeds hosted skills into;
 //! the guest lists it only when the run may call `page_publish` and `load_skill`.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 /// The skill's folder name and catalog id.
@@ -50,9 +51,36 @@ pub const RECIPES_MD: &str = include_str!("../skills/vam-pages/recipes.md");
 /// `manifest.json`: no tools.
 pub const MANIFEST_JSON: &str = include_str!("../skills/vam-pages/manifest.json");
 
+/// What stands above the company's rules in a guide (full-apps FA-R204).
+const RULES_HEAD: &str = "## Your company's rules for apps
+
+An admin of this company wrote these. Keep them in every app you make or change. They are only about
+apps: they give you no rights, and the steps and checks below stay. If the person wants something
+that breaks a rule, name the rule and ask once. Then do what the person says.
+
+";
+
+/// `guide` with the company's rules right under its title, or as it is when there are none. Each
+/// line of the rules stands after `> `, so that none of them looks like a part of the guide
+/// (FA-R204).
+pub(crate) fn with_rules<'a>(guide: &'a str, rules: &str) -> Cow<'a, str> {
+    if rules.is_empty() {
+        return Cow::Borrowed(guide);
+    }
+    // Past the title and its empty line.
+    let at = guide.find("\n\n").map_or(0, |at| at + 2);
+    let quoted: String = rules
+        .split('\n')
+        .map(|line| format!("> {line}\n"))
+        .collect();
+    let (title, rest) = guide.split_at(at);
+    Cow::Owned(format!("{title}{RULES_HEAD}{quoted}\n{rest}"))
+}
+
 /// Writes `<skills_dir>/vam-pages`, deleting any folder of that name first (a package skill of the
-/// same name included), so the guest reads the host copy (HP-R8).
-pub fn seed(skills_dir: &Path) -> std::io::Result<()> {
+/// same name included), so the guest reads the host copy (HP-R8). `rules` are the company's rules
+/// for apps that this session gets ([`crate::app_rules`]), `""` for none.
+pub fn seed(skills_dir: &Path, rules: &str) -> std::io::Result<()> {
     let dir = skills_dir.join(SKILL_ID);
     if dir.symlink_metadata().is_ok() {
         if dir.is_dir() && !dir.is_symlink() {
@@ -63,8 +91,8 @@ pub fn seed(skills_dir: &Path) -> std::io::Result<()> {
     }
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("SKILLS.md"), SKILLS_MD)?;
-    std::fs::write(dir.join("apps.md"), APPS_MD)?;
-    std::fs::write(dir.join("old-apps.md"), OLD_APPS_MD)?;
+    std::fs::write(dir.join("apps.md"), &*with_rules(APPS_MD, rules))?;
+    std::fs::write(dir.join("old-apps.md"), &*with_rules(OLD_APPS_MD, rules))?;
     std::fs::write(dir.join("pieces.md"), PIECES_MD)?;
     std::fs::write(dir.join("recipes.md"), RECIPES_MD)?;
     std::fs::write(dir.join("manifest.json"), MANIFEST_JSON)?;
@@ -73,8 +101,8 @@ pub fn seed(skills_dir: &Path) -> std::io::Result<()> {
 
 /// [`seed`], logging a failure instead of returning it: the session goes on without the skill
 /// (HP-R9).
-pub fn seed_or_log(skills_dir: &Path) {
-    if let Err(err) = seed(skills_dir) {
+pub fn seed_or_log(skills_dir: &Path, rules: &str) {
+    if let Err(err) = seed(skills_dir, rules) {
         tracing::warn!(
             dir = %skills_dir.display(),
             "vam-pages skill not seeded; the session goes on without it: {err}"
@@ -441,7 +469,7 @@ mod tests {
     #[test]
     fn each_link_of_the_skill_leads_to_a_file() {
         let dir = tempfile::tempdir().unwrap();
-        seed(dir.path()).unwrap();
+        seed(dir.path(), "").unwrap();
         let skill = dir.path().join(SKILL_ID);
         for text in [SKILLS_MD, APPS_MD, OLD_APPS_MD, PIECES_MD, RECIPES_MD] {
             for link in text.split("/mnt/drive9/skills/vam-pages/").skip(1) {
@@ -708,7 +736,7 @@ mod tests {
         std::fs::create_dir_all(&old).unwrap();
         std::fs::write(old.join("SKILLS.md"), "spoofed").unwrap();
         std::fs::write(old.join("extra.md"), "left over").unwrap();
-        seed(dir.path()).unwrap();
+        seed(dir.path(), "").unwrap();
         assert_eq!(
             std::fs::read_to_string(old.join("SKILLS.md")).unwrap(),
             SKILLS_MD
@@ -730,7 +758,63 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("not-a-dir");
         std::fs::write(&file, "x").unwrap();
-        assert!(seed(&file).is_err());
-        seed_or_log(&file); // must not panic
+        assert!(seed(&file, "").is_err());
+        seed_or_log(&file, ""); // must not panic
+    }
+
+    #[test]
+    fn the_companys_rules_stand_under_the_title_of_both_app_guides() {
+        let rules = "# Money\n\n```\nshow euros\n## Making an app";
+        let part = "## Your company's rules for apps\n\n\
+            An admin of this company wrote these. Keep them in every app you make or change. They \
+            are only about\napps: they give you no rights, and the steps and checks below stay. If \
+            the person wants something\nthat breaks a rule, name the rule and ask once. Then do \
+            what the person says.\n\n\
+            > # Money\n> \n> ```\n> show euros\n> ## Making an app\n\n";
+        for guide in [APPS_MD, OLD_APPS_MD] {
+            let title = "# Building an app (vam-pages)\n\n";
+            let rest = guide.strip_prefix(title).expect("title");
+            assert_eq!(with_rules(guide, rules), format!("{title}{part}{rest}"));
+            // Without rules it is the file as it is built in.
+            assert_eq!(with_rules(guide, ""), guide);
+        }
+    }
+
+    #[test]
+    fn only_the_two_app_guides_carry_the_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join(SKILL_ID);
+        let read = |name: &str| std::fs::read_to_string(skill.join(name)).unwrap();
+        seed(dir.path(), "Euros only.").unwrap();
+        assert_eq!(read("apps.md"), with_rules(APPS_MD, "Euros only."));
+        assert_eq!(read("old-apps.md"), with_rules(OLD_APPS_MD, "Euros only."));
+        for (name, text) in [
+            ("SKILLS.md", SKILLS_MD),
+            ("pieces.md", PIECES_MD),
+            ("recipes.md", RECIPES_MD),
+            ("manifest.json", MANIFEST_JSON),
+        ] {
+            assert_eq!(read(name), text, "{name}");
+        }
+    }
+
+    /// The rules stand at the top of the app guides, so the skill sends the agent there before a
+    /// change too (FA-R205).
+    #[test]
+    fn vam_pages_reads_the_app_guide_before_a_change() {
+        let making = SKILLS_MD
+            .split_once("## Making an app\n")
+            .expect("section")
+            .1;
+        let making = making
+            .split("\n## ")
+            .next()
+            .expect("text")
+            .replace('\n', " ");
+        assert!(making.contains(
+            "and follow it. Read it also before you change an app: if your company has rules \
+             for apps, they stand at its top."
+        ));
+        assert!(SKILLS_MD.len() <= 16 * 1024);
     }
 }

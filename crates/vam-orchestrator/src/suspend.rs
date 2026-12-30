@@ -1348,6 +1348,7 @@ pub fn check_follow_up(
 
 /// KT-R427: a kept machine still has the skills it booted with. A session that has others boots its
 /// own machine, so that what the session notes about its tools is true of the machine it runs on.
+/// The same for the company's rules for apps, which stand in a skill (FA-R207).
 pub(crate) fn check_kept_skills(
     store: &SqliteWorkflowStore,
     kept_run: &str,
@@ -1361,7 +1362,11 @@ pub(crate) fn check_kept_skills(
             .filter(|t| !matches!(t.command.as_str(), "builtin" | "host"))
             .map(|t| (t.tool_name, t.command, t.entrypoint, t.digest))
             .collect();
-        Ok((code, store.tool_skills(session)?))
+        Ok((
+            code,
+            store.tool_skills(session)?,
+            store.noted_app_rules(session)?,
+        ))
     };
     let kept = store
         .get_run_session_id(kept_run)
@@ -3634,6 +3639,39 @@ pub(crate) mod tests {
         assert_eq!(check("s-same"), Err(Refusal::DifferentSkills));
         // Neither has a tool of a skill.
         assert_eq!(check_kept_skills(&store, "run-gone", "s-none"), Ok(()));
+    }
+
+    #[test]
+    fn a_kept_machine_with_other_rules_for_apps_is_not_used() {
+        let store = store();
+        for (session, vm) in [("s-prev", "vm"), ("s-new", "vm-2")] {
+            store
+                .create_session(session, None, vm, vm, "storage-default")
+                .unwrap();
+        }
+        store
+            .persist_run_spec_with_owner("run-prev", "{}", Some("s-prev"), "a", None, "", "")
+            .unwrap();
+        let note = |session: &str, rules: &str| store.note_app_rules(session, rules).unwrap();
+        let check = || check_kept_skills(&store, "run-prev", "s-new");
+        // None on either side.
+        assert_eq!(check(), Ok(()));
+        for (kept, new, same) in [
+            ("Euros only.", "Euros only.", true),
+            ("Euros only.", "Rupees only.", false),
+            ("Euros only.", "", false),
+            ("", "Euros only.", false),
+            ("", "", true),
+        ] {
+            note("s-prev", kept);
+            note("s-new", new);
+            let want = if same {
+                Ok(())
+            } else {
+                Err(Refusal::DifferentSkills)
+            };
+            assert_eq!(check(), want, "{kept:?} then {new:?}");
+        }
     }
 
     #[test]
