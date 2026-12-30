@@ -7,8 +7,8 @@
 //! Share links (SL-R2 to SL-R21): a page and its assets are read by the owner or, through
 //! `page_share::page_access`, by the audience the owner set. A viewer gets a trimmed body and only
 //! the current version. The versions list, delete, the template routes and the audience routes are
-//! owner only. A page of kind `app` is read by its owner only: a viewer gets 404 (the app is drawn
-//! from the owner's call data, and its calls are the owner's).
+//! owner only. A colleague with a level reads the newest version of a shared app and finds it under
+//! `?shared=true` (team-apps TA-R50, TA-R52); its files, thread and older data stay the owner's.
 
 use std::collections::HashMap;
 
@@ -150,6 +150,17 @@ fn viewer_page_json(state: &AppState, row: &PageRow) -> Value {
     page
 }
 
+/// A colleague's view of a shared app (team-apps TA-R50): their level, and also no thread, which
+/// names a chat of the owner.
+fn shared_app_json(state: &AppState, row: &PageRow, level: Level) -> Value {
+    let mut page = viewer_page_json(state, row);
+    if let Some(o) = page.as_object_mut() {
+        o.remove("originThreadId");
+        o.insert("level".into(), json!(level.as_str()));
+    }
+    page
+}
+
 /// `?version=n`: absent is the current version; a non-number is 400.
 fn version_query(extra: &HashMap<String, String>, current: i64) -> Result<i64, ApiError> {
     match extra
@@ -196,6 +207,25 @@ async fn list_pages(
         .get("spaceId")
         .map(String::as_str)
         .filter(|s| !s.is_empty());
+    if extra.get("shared").is_some_and(|s| s == "true") {
+        // A shared app names no workspace.
+        let caller = Caller {
+            user_id: auth.owner_user_id(),
+            app_key: auth.app_key().is_some(),
+        };
+        let mut rows = match space.is_none() && kind.is_none_or(|k| k == "app") {
+            true => state.store.list_shared_apps(&caller, after, size + 1)?,
+            false => Vec::new(),
+        };
+        let more = rows.len() > size;
+        rows.truncate(size);
+        let last = rows.last().filter(|_| more).map(|(page, _)| page.seq);
+        let pages = rows
+            .iter()
+            .map(|(page, level)| shared_app_json(&state, page, *level))
+            .collect();
+        return Ok(listed(pages, last));
+    }
     let filter = PageFilter {
         space_id: space,
         kind,
@@ -214,18 +244,21 @@ async fn list_pages(
     };
     let more = rows.len() > size;
     rows.truncate(size);
-    let next = match (more, rows.last()) {
-        (true, Some(last)) => paging::token("pages", &[last.seq.to_string()]),
-        _ => String::new(),
+    let last = rows.last().filter(|_| more).map(|page| page.seq);
+    let pages = rows.iter().map(|r| page_json(&state, r)).collect();
+    Ok(listed(pages, last))
+}
+
+/// A page of the list; `last` is the `seq` to go on after, when there is more.
+fn listed(pages: Vec<Value>, last: Option<i64>) -> Response {
+    let next = match last {
+        Some(seq) => paging::token("pages", &[seq.to_string()]),
+        None => String::new(),
     };
-    Ok(json_http_response(
+    json_http_response(
         StatusCode::OK,
-        json!({
-            "pages": rows.iter().map(|r| page_json(&state, r)).collect::<Vec<_>>(),
-            "pagination": { "nextPageToken": next },
-        })
-        .to_string(),
-    ))
+        json!({ "pages": pages, "pagination": { "nextPageToken": next } }).to_string(),
+    )
 }
 
 async fn get_page(
@@ -250,9 +283,9 @@ async fn get_page(
             return Ok(reply_response(page_not_found()));
         }
     }
-    let (page, viewer) = match reach(&state, &auth, &id)? {
-        Access::Owner(page) => (page, false),
-        Access::Viewer(page, _) => (page, true),
+    let (page, viewer, level) = match reach(&state, &auth, &id)? {
+        Access::Owner(page) => (page, false, None),
+        Access::Viewer(page, level) => (page, true, level),
     };
     let version = version_query(&extra, page.current_version)?;
     // A viewer reads the current version only (SL-R11).
@@ -266,10 +299,6 @@ async fn get_page(
     let theme = crate::app_call_page::node_theme(&state.store);
     let is_app = page.kind == "app";
     let mut looked = None;
-    // A page of kind app is the owner's: a viewer gets the missing-page 404.
-    if is_app && viewer {
-        return Err(missing());
-    }
     let (stored, files, effects) = if is_app {
         // An app is drawn from its pinned page.blocks with the newest data (AP-R35, PG-R47); a
         // page open starts no machine.
@@ -296,9 +325,12 @@ async fn get_page(
         };
         let (layout_for_effects, space_for_effects, hash_for_effects) =
             (layout.clone(), space.clone(), hash.clone());
-        let files = {
+        // The names and sizes of the source files are the owner's to see.
+        let files = if viewer {
+            None
+        } else {
             let (layout, space, hash) = (layout.clone(), space.clone(), hash.clone());
-            tokio::task::spawn_blocking(move || {
+            let read = tokio::task::spawn_blocking(move || {
                 page_publish::read_app_files(&layout, &space, &hash)
             })
             .await
@@ -306,7 +338,8 @@ async fn get_page(
             .map_err(|e| {
                 tracing::warn!("page {id} version {version} not readable: {e}");
                 OrchestratorError::StorageUnavailable
-            })?
+            })?;
+            Some(read)
         };
         let drawn = page_publish::read_app_rendered_guarded(
             layout,
@@ -319,17 +352,19 @@ async fn get_page(
         .await;
         let stored = match opened(&id, version, "drawn", true, drawn) {
             Ok(stored) => stored,
-            // A viewer never gets here for an app (404 above).
-            Err(reason) => return Ok(unopened(reason)),
+            Err(reason) => return Ok(unopened(reason.filter(|_| !viewer))),
         };
         // OA-R6: the names of the outside actions this version declares (names only).
-        let effects = {
+        let effects = if viewer {
+            // A small app, the only kind that is shared, has no outside action.
+            Vec::new()
+        } else {
             let (layout, space, hash) = (layout_for_effects, space_for_effects, hash_for_effects);
             tokio::task::spawn_blocking(move || app_effect_names(&layout, &space, &hash))
                 .await
                 .map_err(|_| OrchestratorError::StorageUnavailable)?
         };
-        (stored, Some(files), Some(effects))
+        (stored, files, Some(effects))
     } else {
         let read = page_publish::read_version_guarded(layout, space, hash, theme).await;
         // A card is drawn on open; a document or a deck is only read.
@@ -351,7 +386,11 @@ async fn get_page(
             crate::owner::resolved_owner(auth.owner_user_id()),
             version,
         );
-        json!({ "viewerMode": "viewer", "page": viewer_page_json(&state, &page) })
+        let shown = match level.filter(|_| is_app) {
+            Some(level) => shared_app_json(&state, &page, level),
+            None => viewer_page_json(&state, &page),
+        };
+        json!({ "viewerMode": "viewer", "page": shown })
     } else {
         json!({
             "viewerMode": "owner",
@@ -1103,6 +1142,68 @@ mod tests {
         }
         assert_eq!(seen[3].1["errorCode"], "owner_only");
         assert_eq!(seen[4].1["errorCode"], "owner_only");
+    }
+
+    /// Team-apps TA-R50, TA-R51 and table A: what a colleague with the highest level is refused,
+    /// and their list of shared apps.
+    #[tokio::test]
+    async fn a_colleague_reads_and_manages_nothing() {
+        let api = Api::new();
+        let app = page_of_ada(&api.store, "apps/snacks/app.blocks", "app");
+        let change = Audience {
+            audience: "users".into(),
+            org_level: None,
+            people: vec![("olga".into(), Some(Level::Change))],
+        };
+        assert!(api.store.save_page_audience("ada", &app, &change).unwrap());
+        let at = |rest: &str| format!("/v1/pages/{app}{rest}");
+        let none = Value::Null;
+        for (method, rest) in [
+            ("GET", "/versions"),
+            ("GET", "?version=2"),
+            ("GET", "?dataVersion=1"),
+            ("GET", "/audience"),
+            ("PUT", "/audience"),
+            ("GET", "/data"),
+            ("POST", "/data/restore"),
+            ("GET", "/assets/a.png"),
+            ("DELETE", ""),
+        ] {
+            let body = json!({ "audience": "owner", "version": 1 });
+            let body = if method == "GET" { &none } else { &body };
+            // The colleague is an admin: what an admin may delete beside this is not in the list.
+            let (status, answer) = api.call(ADMIN, method, &at(rest), body).await;
+            assert_eq!(status, 404, "{method} {rest}: {answer}");
+        }
+        assert!(api.store.get_page("ada", &app).unwrap().is_some());
+
+        let list = |query: &str| {
+            let (api, uri) = (&api, format!("/v1/pages{query}"));
+            async move { api.call(ADMIN, "GET", &uri, &Value::Null).await }
+        };
+        let (status, body) = list("?shared=true").await;
+        assert_eq!(status, 200, "{body}");
+        let page = &body["pages"][0];
+        assert_eq!(
+            (&page["pageId"], &page["level"]),
+            (&json!(app), &json!("change"))
+        );
+        for left_out in ["spaceId", "path", "originThreadId"] {
+            assert!(page.get(left_out).is_none(), "{left_out}: {body}");
+        }
+        assert_eq!(body["pages"].as_array().unwrap().len(), 1);
+        assert_eq!(list("?shared=true&kind=app").await.1, body);
+        for empty in [
+            "",
+            "?shared=true&spaceId=sp_work",
+            "?shared=true&kind=document",
+        ] {
+            assert_eq!(list(empty).await.1["pages"], json!([]), "{empty}");
+        }
+        // The page has no stored files here: it can't be drawn, and no reason is told.
+        let (status, body) = api.call(ADMIN, "GET", &at(""), &none).await;
+        assert_eq!(status, 503, "{body}");
+        assert!(body.get("reason").is_none(), "{body}");
     }
 
     /// Team-apps TA-R40 to TA-R42 on the route: the answer holds the levels as stored, and of

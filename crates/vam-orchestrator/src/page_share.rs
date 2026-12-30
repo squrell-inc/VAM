@@ -219,6 +219,51 @@ fn org_level_of(
     Ok(word.as_deref().and_then(Level::parse))
 }
 
+impl SqliteWorkflowStore {
+    /// The apps `caller` has a level on now, newest first, at most `limit` after `after`, each with
+    /// that level (team-apps TA-R52). The rule of [`page_access`] is in the query itself, so that a
+    /// page of the list is full.
+    pub fn list_shared_apps(
+        &self,
+        caller: &Caller<'_>,
+        after: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<(PageRow, Level)>, OrchestratorError> {
+        let connection = self.pages_conn()?;
+        let reader = crate::owner::resolved_owner(caller.user_id);
+        if caller.app_key || !is_nameable_user_id(reader) || !is_active_user(&connection, reader)? {
+            return Ok(Vec::new());
+        }
+        let company_on = crate::node_sharing::settings_on(&connection)?.org_sharing;
+        let mut stmt = connection.prepare(&format!(
+            "SELECT {PAGE_COLUMNS} FROM pages
+             WHERE kind = 'app' AND owner_user_id <> ?1 AND audience IN ('users', 'org')
+               AND EXISTS (SELECT 1 FROM spaces s
+                   WHERE s.space_id = pages.space_id AND s.app_place_of = pages.page_id)
+               AND (EXISTS (SELECT 1 FROM page_audience_users a
+                       WHERE a.page_id = pages.page_id AND a.user_id = ?1
+                           AND a.level IN ('look', 'use', 'change'))
+                   OR (?2 AND audience = 'org' AND org_level IN ('look', 'use', 'change')))
+               AND (?3 IS NULL OR seq < ?3)
+             ORDER BY seq DESC
+             LIMIT ?4"
+        ))?;
+        let rows = stmt
+            .query_map(
+                params![reader, company_on, after, limit as i64],
+                page_from_row,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut apps = Vec::with_capacity(rows.len());
+        for page in rows {
+            if let Some(level) = level_on_app(&connection, &page, reader)? {
+                apps.push((page, level));
+            }
+        }
+        Ok(apps)
+    }
+}
+
 /// One reader in the owner's "who opened it" list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReaderRow {
@@ -537,11 +582,17 @@ mod tests {
     /// A small app of `owner` that was published in a workspace and, with `moved`, is in its own
     /// place.
     fn app(store: &SqliteWorkflowStore, owner: &str, moved: bool) -> String {
+        app_at(store, owner, 0, moved)
+    }
+
+    /// [`app`], the `n`th one of `owner`.
+    fn app_at(store: &SqliteWorkflowStore, owner: &str, n: usize, moved: bool) -> String {
+        let (path, place) = (format!("apps/{n}/app.blocks"), format!("sp_place{n}"));
         let id = store
             .publish_page_version(&NewVersion {
                 owner_user_id: owner,
                 space_id: "sp_a",
-                path: "apps/snacks/app.blocks",
+                path: &path,
                 kind: "app",
                 title: "Snacks",
                 size: None,
@@ -561,10 +612,10 @@ mod tests {
             .page_id;
         if moved {
             let conn = store.pages_conn().unwrap();
-            crate::app_place::make_place_in(&conn, "sp_place", owner, &id).unwrap();
+            crate::app_place::make_place_in(&conn, &place, owner, &id).unwrap();
             conn.execute(
-                "UPDATE pages SET space_id = 'sp_place' WHERE page_id = ?1",
-                params![id],
+                "UPDATE pages SET space_id = ?2 WHERE page_id = ?1",
+                params![id, place],
             )
             .unwrap();
         }
@@ -592,6 +643,70 @@ mod tests {
             Some(Access::Viewer(_, level)) => level.map_or("viewer", Level::as_str),
             None => "none",
         }
+    }
+
+    /// Team-apps TA-R52: the list has exactly the apps the check lets in, with the same level, and
+    /// its pages are full although apps without access lie between.
+    #[test]
+    fn the_shared_list_and_the_check_agree() {
+        use Level::{Look, Use};
+        let store = store_with(&["alice", "bob", "carol"]);
+        let mut ids = Vec::new();
+        let kinds: [(&str, Option<Level>, Option<Option<Level>>, bool); 9] = [
+            ("users", None, Some(Some(Use)), true),
+            ("users", None, None, true),
+            ("org", Some(Look), None, true),
+            ("org", Some(Look), Some(Some(Use)), true),
+            ("users", None, Some(None), true),
+            ("owner", None, None, true),
+            ("org", None, None, true),
+            ("org", None, Some(Some(Look)), true),
+            ("users", None, Some(Some(Use)), false),
+        ];
+        for (n, (audience, org_level, named, moved)) in kinds.into_iter().enumerate() {
+            let id = app_at(&store, "alice", n, moved);
+            let people: Vec<(&str, Option<Level>)> =
+                named.map(|level| ("bob", level)).into_iter().collect();
+            give(&store, &id, audience, org_level, &people);
+            ids.push(id);
+        }
+        let agree = |user: &str| {
+            let listed = store.list_shared_apps(&who(user), None, 100).unwrap();
+            let mut checked = Vec::new();
+            for id in ids.iter().rev() {
+                if let Some(Access::Viewer(page, Some(level))) =
+                    page_access(&store, &who(user), id).unwrap()
+                {
+                    checked.push((page, level));
+                }
+            }
+            assert_eq!(listed, checked, "{user}");
+            let mut paged = Vec::new();
+            let mut after = None;
+            loop {
+                let some = store.list_shared_apps(&who(user), after, 2).unwrap();
+                after = some.last().map(|(page, _)| page.seq);
+                let last = some.len() < 2;
+                paged.extend(some);
+                if last {
+                    break;
+                }
+            }
+            assert_eq!(paged, checked, "{user}");
+            checked.len()
+        };
+        assert_eq!(agree("bob"), 4);
+        assert_eq!(agree("carol"), 2);
+        assert_eq!(agree("alice"), 0, "own apps are left out");
+        assert_eq!(agree("nobody"), 0);
+        store.put_node_org_sharing(false).unwrap();
+        assert_eq!(agree("bob"), 3);
+        assert_eq!(agree("carol"), 0);
+        store.put_node_org_sharing(true).unwrap();
+        store.deactivate_user("alice").unwrap();
+        assert_eq!(agree("bob"), 4);
+        store.deactivate_user("bob").unwrap();
+        assert_eq!(agree("bob"), 0);
     }
 
     /// Team-apps TA-R43: who has no level, and the level of a named person.
