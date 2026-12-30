@@ -16,7 +16,9 @@ made up: never keep it. The rest of `page.json` and the handler are in `old-apps
 For an app made of files (`apps.md`), write the buttons shown as JSON as headers in `actions.sql`
 (`askFirst` true is `:ask`). Each list becomes a `:many` question, read as `data.<question>` with
 `item.<column>`; a `Select` needs the columns `value` and `label`. Single values become columns of a
-`:one` question, read as `data.<question>.<column>`.
+`:one` question, read as `data.<question>.<column>`. `page.blocks` is `app.blocks`, type `string` is
+`text`, a value that isn't required gets `= null`, and `data/snapshot.json` is `tables.sql` plus
+`sample.sql`.
 
 ## numbers
 

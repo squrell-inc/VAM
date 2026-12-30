@@ -355,7 +355,8 @@ mod tests {
             "Read `warnings` too.",
             "Reply in one or two lines",
             "which buttons you may press alone and which ask them first",
-            "When a button does it, press it with `use_app`. Never change the app's data in another way.",
+            "When a button can do what the person asks, press it with `use_app`. Never change the app's data in another way.",
+            "A fine test doesn't promise a publish",
             // Questions and actions.
             "`-- name: todos :many`",
             "`-- name: totals :one`",
@@ -365,7 +366,8 @@ mod tests {
             "## Actions",
             "`text`, `integer`, `number`, `date`, `boolean`",
             "A value with a default",
-            "Mark each `:ask` when",
+            "`:free` lets an agent press alone; `:ask` asks the person first.",
+            "Use `:ask` when",
             "a `check` in the table",
             "`raise(abort, 'Say why')`",
             // Tables.
@@ -380,7 +382,7 @@ mod tests {
             "A published change file never changes",
             "Keep a column that has values, and leave it out of the page.",
             "make the table anew",
-            "First drop views and triggers that use it, and make them again at the end.",
+            "First drop views and triggers that use it, and make them again at the end, and the table's indexes.",
             // Not possible yet, and the example.
             "## Not possible yet",
             "`screens/`, `parts/`, `logic/`, `design/`, `look.json`",

@@ -191,12 +191,13 @@ fn the_guides_change_file_and_a_table_made_anew_lose_no_row() {
         [[Value::Null], [Value::Null]]
     );
 
-    // What `alter table` can't do: a rule on a column, with a view and a trigger on the table.
+    // What `alter table` can't do: a rule on a column, with a view, a trigger and an index on the table.
     const VIEW: &str = "create view open_todo as select title from todo where done = 0;\n";
     const TRIGGER: &str = "create trigger trimmed after insert on todo begin\n\
         update todo set title = trim(title) where id = new.id;\nend;\n";
+    const INDEX: &str = "create index todo_due on todo (due);\n";
     let mut old = second.clone();
-    *old.get_mut("tables.sql").unwrap() += &format!("{VIEW}{TRIGGER}");
+    *old.get_mut("tables.sql").unwrap() += &format!("{VIEW}{TRIGGER}{INDEX}");
     let (_dir, folder) = common::folder();
     ask(
         &old,
@@ -222,7 +223,7 @@ fn the_guides_change_file_and_a_table_made_anew_lose_no_row() {
     );
     kept.insert(
         "tables.sql".into(),
-        format!("{}{VIEW}{TRIGGER}", table("todo")),
+        format!("{}{VIEW}{TRIGGER}{INDEX}", table("todo")),
     );
     kept.insert("changes/002-done.sql".into(), no_drop);
     let refused = common::answer(&CoreRequest {
@@ -239,7 +240,7 @@ fn the_guides_change_file_and_a_table_made_anew_lose_no_row() {
     let mut new = old.clone();
     new.insert(
         "tables.sql".into(),
-        format!("{}{VIEW}{TRIGGER}", table("todo")),
+        format!("{}{VIEW}{TRIGGER}{INDEX}", table("todo")),
     );
     let rebuild = format!(
         "drop view open_todo;\ndrop trigger trimmed;\n{}\
@@ -247,7 +248,24 @@ fn the_guides_change_file_and_a_table_made_anew_lose_no_row() {
          alter table todo_new rename to todo;\n{VIEW}{TRIGGER}",
         table("todo_new")
     );
-    new.insert("changes/002-done.sql".into(), rebuild);
+    // `drop table` took the index, and a publish refuses until the change file makes it again.
+    let mut without = new.clone();
+    without.insert("changes/002-done.sql".into(), rebuild.clone());
+    let refused = common::answer(&CoreRequest {
+        files: without,
+        ask: CoreAsk::Check {
+            old: Some(OldTables {
+                tables: old["tables.sql"].clone(),
+                changes: 1,
+            }),
+        },
+        limit_ms: 30_000,
+    });
+    assert!(!refused.ok, "{refused:?}");
+    let faults = refused.core.expect("the faults").faults;
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert!(faults[0].wrong.contains("todo_due"), "{faults:?}");
+    new.insert("changes/002-done.sql".into(), rebuild + INDEX);
     change(&old, &new, 1, &folder, "changes/002-done.sql");
     assert_eq!(rows(&folder, ROWS), before);
     assert_eq!(

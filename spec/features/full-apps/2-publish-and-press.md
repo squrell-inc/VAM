@@ -174,8 +174,8 @@ Status: met
 
 ### Agents and old apps
 
-**FA-R49** WHEN an agent lists, reads, presses or asks a small app with `use_app` THE SYSTEM SHALL work as for an old app, because `use_app` reads `page.json`: `:ask` asks the person first, the values show their defaults, and an ask opens `data/app.db` with the notes of `tables.sql`. A list of buttons that is too long names `actions.sql` under `buttonsIn`, not `app.blocks`. `try_app` keeps refusing a small app until FA4, as today.
-Proves: an-agent-uses-an-app-made-of-files; unit tests: vam-orchestrator `use_app::tests::a_long_button_list_gives_names_and_where_to_read_the_rest`; vam-runtime `try_app::tests` (a path of `app.blocks` is refused)
+**FA-R49** WHEN an agent lists, reads, presses or asks a small app with `use_app` THE SYSTEM SHALL work as for an old app, because `use_app` reads `page.json`: `:ask` asks the person first, the values show their defaults, and an ask opens `data/app.db` with the notes of `tables.sql`. A list of buttons that is too long names `actions.sql` under `buttonsIn`, not `app.blocks`. `try_app` takes a small app by its `app.blocks` (FA-R90).
+Proves: an-agent-uses-an-app-made-of-files; unit tests: vam-orchestrator `use_app::tests::a_long_button_list_gives_names_and_where_to_read_the_rest`
 Status: met
 
 **FA-R50** WHEN an old app is published or pressed THE SYSTEM SHALL work as before. An old and a small app in one folder are two pages with the same data folder, so the second publish is refused as today, in words that name the folder and not `/dataFolder`.
