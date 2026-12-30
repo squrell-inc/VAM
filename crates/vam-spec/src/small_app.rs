@@ -610,6 +610,8 @@ impl FileSource for NoFiles {
 }
 
 #[cfg(all(test, feature = "blocks"))]
+mod ask_tests;
+#[cfg(all(test, feature = "blocks"))]
 mod page_tests;
 /// The host-only run input with the names of the tools that are offered only for apps, as a
 /// JSON list (FA-R131). The host writes it, the guest reads it, and it grants nothing.
