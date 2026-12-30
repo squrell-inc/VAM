@@ -58,7 +58,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 | [x] | FA12 Charts | | `12-charts.md`, approved 2026-12-30. Unproven: Safari, Firefox, a real touch screen, boxes under 250 px; the browser checks were throwaway Chromium scripts |
 | [ ] | FA13 Own blocks | FA10 | `13-own-blocks.md` |
 | [ ] | FA14 Design | FA12, FA13 | `14-design.md` |
-| [ ] | FA15 Screens in Squrell App | FA10's spec | `15-screens.md` in Squrell-App, `15-new-screen.md` here (the page script) |
+| [x] | FA15 Screens in Squrell App | FA10's spec | `15-screens.md` in Squrell-App, `15-new-screen.md` here (the page script) |
 | [ ] | FA16 Agents write them | FA10, FA11, FA13, FA14 | `16-agents-write-them.md` |
 
 FA8 comes last and proves the whole lane: `8-proof.md`.
@@ -1891,3 +1891,5 @@ W3 (four of them), W4 (the many rows one), W5 (the reading and the mistake ones)
 | 2026-12-30 | FA5 | Verified: FA-R120 to R134 met; all 910 process scenarios passed. Links, files with two names and the core's list of calls are shown by unit tests until the microVM scenario of the release pull request. Merged with #631 and #633 |
 | 2026-12-30 | FA9 W3 | FA-9.10: the papers for the company rules. `runtime/tools.md` and `runtime/workflow.md` (the kept-machine case, closed by 984407a4). Rows of spec 9 copied into app-look/7 (with the two Squrell-App rows), page-protocol/2, full-apps/4, harness-pages/1 and artifacts-dashboard/1; "(changed by FA-R2xx)" on six older requirements. Docs only; spec 9 stays approved, not verified. Ran: `cargo run -p vam-e2e -- check` (958 scenarios, ok); fix cycles 0 |
 | 2026-12-30 | FA9 | Verified. `vam-orchestrator` 4,979 unit tests and 194 process scenarios passed, clippy, fmt and `check:gen` clean; Squrell App 3,184 unit and 170 browser tests. A security review of W2 and a spec review of each part: all 17 requirements met. Mended: older rules could stay in a workspace after a run woke on its own parked machine. No CI, not on `main` |
+
+- FA15 (2026-12-31): built against a made-up node and merged (VAM #638, Squrell-App #182). Run by hand once FA10 is on the lane: `e2e/full-apps-screens.live.spec.ts` in Squrell-App, and recheck the field names (`at`, `version`, `gone`, `field`, `appAccents`). A widget move answers "This isn't possible here."
