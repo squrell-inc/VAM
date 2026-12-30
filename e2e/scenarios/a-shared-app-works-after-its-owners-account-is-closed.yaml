@@ -5,8 +5,7 @@ description: >
   A member builds an app and a document and shares both. An admin closes the account. The colleague still opens the app, presses and has it in the list, and the document answers 404.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
 given:
   - org-admin
   - agent-that-builds-apps

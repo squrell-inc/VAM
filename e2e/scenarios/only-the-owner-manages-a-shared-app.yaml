@@ -6,7 +6,7 @@ description: >
 tags: [workspace, apps]
 needs: process
 status: pending
-expectFail: { step: then.0, class: product }
+expectFail: { step: then.14, class: product }
 given:
   - org-admin
   - agent-that-builds-apps

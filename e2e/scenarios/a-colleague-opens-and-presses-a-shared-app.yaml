@@ -5,8 +5,7 @@ description: >
   A member with use reads, opens, stays and presses. The owner sees the row and the data history names the member. The member's page has no path, workspace or thread, and the owner's list of readers has the member.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
 given:
   - org-admin
   - agent-that-builds-apps
