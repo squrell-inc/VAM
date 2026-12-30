@@ -45,6 +45,15 @@ fn each_kind_of_value_reads_as_json() {
 }
 
 #[test]
+fn one_does_not_step_past_its_first_row() {
+    let (_dir, got) = look(
+        "create table s (t); insert into s values ('1'), ('oops');",
+        "-- name: first :one\nselect json(t) as j from s;\n",
+    );
+    assert_eq!(state(got), json!({"first": {"j": "1"}}));
+}
+
+#[test]
 fn a_whole_number_beyond_2_to_the_53_comes_out_exact() {
     let (_dir, got) = look(
         "create table t (v integer); insert into t values (9007199254740993);",

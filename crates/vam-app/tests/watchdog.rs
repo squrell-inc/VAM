@@ -472,3 +472,64 @@ fn four_hundred_presses_that_end_around_the_commit_say_what_the_file_holds() {
     // Without both the test would prove nothing.
     assert!(saved >= 40 && cut >= 40, "{saved} saved, {cut} cut off");
 }
+
+/// The answer of a press at another screen whose first screen is `first`, and what the program
+/// said on its error output.
+fn pressed_at_another_screen(folder: &Path, first: &str) -> (CoreAnswer, String) {
+    let queries = format!("-- name: first :one\n{first};\n-- name: other :one\nselect 2 as v;\n");
+    let mut ask = press_ask(folder, "add", json!({}));
+    if let CoreAsk::Press { at, .. } = &mut ask {
+        *at = Some(vam_spec::app_place::At {
+            screen: "second".into(),
+            values: Default::default(),
+            menu: None,
+            back: false,
+        });
+    }
+    let request = within(
+        &[
+            ("app.blocks", "menu = Nav([first, second])\n"),
+            (
+                "screens/first.blocks",
+                "route first()\nx = Text(data.first.v)\n",
+            ),
+            (
+                "screens/second.blocks",
+                "route second()\nx = Text(data.other.v)\n",
+            ),
+            ("queries.sql", &queries),
+            (
+                "actions.sql",
+                "-- name: add :free \"Added\"\ninsert into todo (title) values ('milk');",
+            ),
+        ],
+        ask,
+        2000,
+    );
+    let out = program(&request).wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let got = serde_json::from_slice(&out.stdout).unwrap();
+    (got, String::from_utf8(out.stderr).unwrap())
+}
+
+#[test]
+fn a_late_or_failed_picture_costs_only_the_picture() {
+    // The watchdog ends the first, SQLite's look at the clock the second, and the third fails.
+    for first in [
+        SLOW,
+        "with recursive n(i) as (select 1 union all select i + 1 from n) select count(*) as v from n",
+        "select json(title) as v from todo",
+    ] {
+        let (_dir, folder) = folder();
+        db(&folder, TABLES);
+        let (got, said) = pressed_at_another_screen(&folder, first);
+        assert!(got.ok && got.error.is_none(), "{got:?}");
+        assert_eq!(state(&got), json!({"other": {"v": 2}}), "{first}");
+        assert_eq!(got.result.unwrap().message, "Added");
+        let part = got.core.unwrap();
+        assert!(part.old_picture && part.picture.is_none(), "{first}");
+        assert!(part.faults.is_empty(), "{first}");
+        assert_eq!(said, format!("{}\n", vam_app::place::NO_PICTURE));
+        assert_eq!(titles(&folder), ["milk"]);
+    }
+}
