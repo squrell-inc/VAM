@@ -80,6 +80,7 @@ impl Small {
             reader: self.app.reader.clone(),
             core,
             agent_name: "Builder",
+            person: "",
             lease,
             files: self.app.files,
             limits: self.app.limits,
@@ -593,4 +594,18 @@ fn many_long_refusals_and_change_files_still_fit() {
     assert_eq!(answer["changes"].as_array().unwrap().len(), 5);
     let notes = answer["notes"].to_string();
     assert!(notes.contains("first 5 change files"), "{notes}");
+}
+
+/// TA-R174: a test is on a copy, so a button for approvers is pressed like any other.
+#[tokio::test]
+async fn an_approvers_only_button_runs_in_a_test() {
+    let Some(app) = Small::new() else { return };
+    app.app.write(
+        "actions.sql",
+        "-- name: add :approvers \"Done\"\ninsert into todo (title) values (:person);\n",
+    );
+    let worked = r#"{"ok":true,"result":{"message":"Done"},"state":{"total":{"count":2}}}"#;
+    app.marks(&[("check", CHECK), ("prepare", START), ("press:add", worked)]);
+    let answer = app.call("copy", &["add"]).await.unwrap();
+    assert_eq!(answer["presses"][0]["result"], "worked", "{answer}");
 }

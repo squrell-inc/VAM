@@ -14,7 +14,7 @@ use vam_spec::app_core::{
     code, Fault, OldTables, Place, MAX_FAULTS, MAX_QUESTION_ROWS, MAX_WRONG_CHARS,
 };
 use vam_spec::app_files::sql::Sql;
-use vam_spec::app_files::{self, App, Question, ValueDef};
+use vam_spec::app_files::{self, App, Question, ValueDef, PERSON_PARAM};
 use vam_spec::app_output::clip_chars;
 
 use crate::fault::{self, At, Batch};
@@ -192,7 +192,11 @@ pub fn check(
                 under: Where::Action,
             };
             let prepared = batch.list.under(&mut conn, at.under, |conn| {
-                Ok(unknown_param(&conn.prepare(&sql.text)?, &action.values))
+                Ok(unknown_param(
+                    &conn.prepare(&sql.text)?,
+                    &action.values,
+                    true,
+                ))
             });
             match prepared {
                 Ok(None) => {}
@@ -233,13 +237,14 @@ fn sample(sql: &Sql) -> At<'_> {
 
 /// The second lock of the parameters, after the reader's (FA-R3): the first one that SQLite found
 /// in `statement` and that is not `:name` of one of the `values`, by its name in SQLite. A
-/// parameter without a name is `?`.
-fn unknown_param(statement: &Statement<'_>, values: &[ValueDef]) -> Option<String> {
+/// parameter without a name is `?`. An action, and nothing else, may also use `:person` (TA-R180).
+fn unknown_param(statement: &Statement<'_>, values: &[ValueDef], action: bool) -> Option<String> {
     (1..=statement.parameter_count()).find_map(|at| {
         let name = statement.parameter_name(at).unwrap_or("?");
         let known = name
             .strip_prefix(':')
-            .is_some_and(|name| values.iter().any(|value| value.name == name));
+            .is_some_and(|name| values.iter().any(|value| value.name == name))
+            || (action && name == PERSON_PARAM);
         (!known).then(|| name.to_string())
     })
 }
@@ -260,7 +265,7 @@ fn param_fault(at: At<'_>, name: &str) -> Fault {
 fn step<'a>(conn: &mut Connection, batch: &mut Batch<'a>, at: At<'a>, failed: &mut Failures) {
     let done = batch.list.under(conn, at.under, |conn| {
         let mut statement = conn.prepare(&at.sql.text)?;
-        if let Some(name) = unknown_param(&statement, &[]) {
+        if let Some(name) = unknown_param(&statement, &[], false) {
             return Ok(Some(name));
         }
         let mut rows = statement.raw_query();
@@ -292,7 +297,10 @@ fn prepare_question<'a>(
 ) -> Option<Vec<Column>> {
     let prepared = batch.list.under(conn, Where::Question, |conn| {
         let statement = conn.prepare(&question.sql.text)?;
-        Ok((unknown_param(&statement, &[]), rows::columns(&statement)))
+        Ok((
+            unknown_param(&statement, &[], false),
+            rows::columns(&statement),
+        ))
     });
     match prepared {
         Ok((Some(name), _)) => failed.add(param_fault(question_at(question), &name)),

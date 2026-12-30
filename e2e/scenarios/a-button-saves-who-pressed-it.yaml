@@ -5,8 +5,7 @@ description: >
   A button writes the name of the person who pressed it, in a test and for colleagues: the name others see with the login name. A colleague who takes another's display name keeps their own login name in the row. A press that sends a value called person is refused.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: when.6, class: product }
+status: active
 given:
   - org-admin
   - agent-that-tests-apps

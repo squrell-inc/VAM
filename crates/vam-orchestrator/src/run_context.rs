@@ -56,6 +56,7 @@ const HOST_INPUT_FIELDS: &[&str] = &[
     crate::capability_map::FIELD,
     vam_spec::small_app::APP_TOOLS_ONLY_INPUT,
     crate::risky_step_facts::FIELD,
+    crate::run_person::FIELD,
 ];
 
 /// Run-input string with the task model's context window in tokens (host-owned).

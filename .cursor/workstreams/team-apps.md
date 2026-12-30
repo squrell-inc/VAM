@@ -567,7 +567,7 @@ One pull request into `feat/team-apps`, one worktree, waves one after the other,
 |---|---|---|---|---|---|
 | W0 | 6.1 the six scenarios | Sonnet low | Follows a pattern (playbook's row for wave 0) | none | [x] |
 | W1 | 6.2 mark, 6.3 manifest, 6.4 drawn mark | Sonnet medium | Three crates, a field in a stored format | W0 | [x] |
-| W2 | 6.5 `:person` in the files, 6.6 filled in, 6.7 in tests | Sonnet medium | Reader, core, host and guest | W1 | [ ] |
+| W2 | 6.5 `:person` in the files, 6.6 filled in, 6.7 in tests | Sonnet medium | Reader, core, host and guest | W1 | [x] |
 | W3 | 6.8 stored and shown, 6.9 copies | Sonnet medium | A column, two routes, the copy format | W1, **TA2's W5 to W7 merged** | [ ] |
 | W4 | 6.10 the check, 6.11 the limit, 6.12 agents | Sonnet **high** | Security: decides who may approve | W3 | [ ] |
 | W5 | 6.13 keeping, 6.14 hiding secrets, 6.15 deleting, 6.16 the note | Sonnet **high** | Security: secrets and people's words | W4 | [ ] |

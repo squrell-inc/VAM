@@ -1711,7 +1711,14 @@ async fn run_react_loop(
                     let remaining = budget.remaining();
                     let lease_urn = lease.lease_id.as_ref().map(|id| id.urn.as_str());
                     let agent_name = crate::instruction::agent_name(inputs);
-                    let test = crate::try_app::run(&args_struct, &agent_name, lease_urn, remaining);
+                    let person = crate::instruction::run_person(inputs);
+                    let test = crate::try_app::run(
+                        &args_struct,
+                        &agent_name,
+                        &person,
+                        lease_urn,
+                        remaining,
+                    );
                     let tested = match budget.guest_step(test).await {
                         Ok(tested) => tested,
                         Err(_) => {

@@ -130,11 +130,14 @@ async fn a_press_asks_the_core_with_the_published_files_and_answers_as_always() 
         action,
         values,
         data_folder,
+        person,
     } = &sent.core.ask
     else {
         panic!("not a press: {:?}", sent.core.ask);
     };
     assert_eq!(action, "add");
+    // The owner has no display name: the login name alone (TA-R179).
+    assert_eq!(person.as_deref(), Some(owner(&world).as_str()));
     assert_eq!(values.get("title"), Some(&json!("tea")));
     assert!(data_folder.ends_with("/apps/snacks/data"), "{data_folder}");
     assert_eq!(world.newest_data(SNACKS), (3, Cause::Press, owner(&world)));
@@ -899,7 +902,16 @@ async fn agent_press(world: &World, key: &str) -> (Answer, crate::page_calls::Ca
 async fn an_agents_press_runs_the_changes_the_same_way() {
     let world = pressing().await;
     world.needs_changes(Presses::NeedsChanges, runs_changes(), Presses::Saves);
+    let from = world.guest.seen().len();
     let (answer, row) = agent_press(&world, "a1").await;
+    // An agent's press names its person, never the agent (TA-R179).
+    let told = world.guest.seen()[from..]
+        .iter()
+        .find_map(|sent| match &sent.core.ask {
+            CoreAsk::Press { person, .. } => person.clone(),
+            _ => None,
+        });
+    assert_eq!(told, Some(owner(&world)));
     assert_eq!(answer.http_status, 200, "{}", answer.body);
     assert_eq!(row.session_id.as_deref(), Some(SESSION));
     assert_eq!(world.asked(), ["press", "prepare", "press"]);

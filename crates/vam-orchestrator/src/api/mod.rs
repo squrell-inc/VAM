@@ -5350,6 +5350,7 @@ async fn drive_resumed_guest(
 ) -> Result<(), OrchestratorError> {
     // AA-R504: written again from what is stored now, for this task only.
     let inputs = crate::risky_step_facts::apply(store, run_id, session_id, Some(inputs));
+    let inputs = crate::run_person::apply(store, run_id, inputs);
     let task_outcome = match crate::driver::run_task_on_guest_classified(
         vsock_path,
         lease,
@@ -5714,6 +5715,8 @@ async fn dispatch_run_prompt(
     let _ = store.begin_active_segment(&run_id, unix_now_secs());
     // AA-R504: the facts of this task. They go to the guest and are never stored with the run.
     let inputs = crate::risky_step_facts::apply(store.as_ref(), &run_id, &session_id, inputs);
+    // TA-R181: the person of the run, for a test of an app.
+    let inputs = crate::run_person::apply(store.as_ref(), &run_id, inputs);
     let outcome = crate::driver::run_task_on_guest_classified(
         &vsock_path,
         &lease,

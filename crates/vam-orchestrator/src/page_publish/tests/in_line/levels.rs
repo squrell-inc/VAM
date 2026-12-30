@@ -347,3 +347,28 @@ async fn an_open_that_waited_is_checked_again_and_a_running_one_ends() {
     let next = stay(&world, &id, "opn").expect("refused");
     assert_eq!(said(&next), (404, "page_not_found"));
 }
+
+/// TA-R179, TA-R180: the core is told who presses, from VAM's records, and a press can't say it.
+#[tokio::test]
+async fn the_core_is_told_who_presses() {
+    let (world, id, _place) = shared(&["col"]).await;
+    give(&world, &id, "col", Some(Level::Use));
+    let store = &world.chat.node.store;
+    // Somebody else's display name stays beside their own login name.
+    store.set_display_name("col", Some("Asha Rao")).unwrap();
+    let from = world.guest.seen().len();
+    let pressed = press(&world, &id, "col", Some("p1")).await;
+    assert_eq!(said(&pressed), (200, ""), "{}", pressed.body);
+    let seen = world.guest.seen();
+    let told = seen[from..].iter().find_map(|sent| match &sent.core.ask {
+        vam_spec::app_core::CoreAsk::Press { person, .. } => person.clone(),
+        _ => None,
+    });
+    assert_eq!(told.as_deref(), Some("Asha Rao (col)"));
+
+    let mut job = press_of(&world, &id, "col", Some("p2"));
+    job.input = json!({"title": "tea", "person": "Somebody"});
+    let refused = app_call::handle(job).await;
+    assert_eq!(said(&refused), (400, "input_invalid"), "{}", refused.body);
+    assert_eq!(refused.body["field"], "person");
+}

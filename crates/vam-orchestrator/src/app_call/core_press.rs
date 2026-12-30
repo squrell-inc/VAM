@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 use vam_spec::app_core::{code, CoreAsk, CoreError, Needs};
-use vam_spec::app_files::Files;
+use vam_spec::app_files::{Files, PERSON_PARAM};
 use vam_spec::app_output::{
     clip_chars, read_answer, read_core, HandlerAnswer, MAX_APP_CODE_CHARS, MAX_MESSAGE_CHARS,
 };
@@ -94,12 +94,37 @@ pub(super) async fn request(
         data_folder: String::new(),
         action: ctx.action.clone(),
         values: ctx.input.clone(),
+        person: person(store, &ctx.caller, &files)?,
     };
     let root = guest_workspace_root(&target.session_id);
     let cwd = app_folder_in(&root, &ctx.page.path);
     let (request, wait) =
         small_app::request(&cwd, files.clone(), ask, has_data, GUEST_GRACE).map_err(not_greeted)?;
     Ok((request, wait, Again { files, has_data }))
+}
+
+/// What `:person` is in this press: whoever presses now, for an agent's press its person
+/// (TA-R179). A press that needs it and can't name the person is not sent.
+fn person(
+    store: &SqliteWorkflowStore,
+    caller: &str,
+    files: &Files,
+) -> Result<Option<String>, Reply> {
+    match crate::run_person::name_of(store, caller) {
+        Ok(name) => Ok(Some(name)),
+        Err(e) => {
+            let needed = files
+                .get("actions.sql")
+                .is_some_and(|sql| sql.contains(PERSON_PARAM));
+            match needed {
+                true => {
+                    tracing::warn!("who pressed was not read: {e}");
+                    Err(storage_unavailable())
+                }
+                false => Ok(None),
+            }
+        }
+    }
 }
 
 /// The answer of a press whose machine could not be asked for the core. Nothing was sent that
@@ -368,4 +393,19 @@ pub(super) async fn published_since(
     ctx.manifest = manifest;
     ctx.input = input;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// TA-R179: a button that writes `:person` is not sent for a person who can't be named.
+    #[test]
+    fn a_press_that_needs_the_person_is_not_sent_without_one() {
+        let store = SqliteWorkflowStore::open(":memory:").unwrap();
+        let files = |sql: &str| Files::from([("actions.sql".to_string(), sql.to_string())]);
+        let refused = person(&store, "nobody", &files("select :person")).unwrap_err();
+        assert_eq!(refused.http_status, 503);
+        assert_eq!(person(&store, "nobody", &files("select 1")).unwrap(), None);
+    }
 }
