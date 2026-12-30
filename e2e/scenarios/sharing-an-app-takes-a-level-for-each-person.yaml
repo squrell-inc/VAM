@@ -5,8 +5,7 @@ description: >
   The owner shares an app with one person with look, then use, then with the whole org with look and that person with change. Each answer holds the levels. A level of change for the org, a userIds list, a person without a level and an unknown level are refused, and the audience stays as it was.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
 given:
   - org-admin
   - agent-that-builds-apps

@@ -23,7 +23,7 @@ when:
   - chat: { text: "e2e-step:again Publish it", thread: continue }
   - expect: { run: succeeded }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k3, body: { action: add, input: { title: Milk, cost: "7" } }, fields: { status: ok, durable: true } }
-  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, userIds: ["{org-member.userId}"] }, fields: { audience: users } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, people: [{ userId: "{org-member.userId}", level: use }] }, fields: { audience: users } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.spaceId: { absent: true } } }
 then:
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.pageId: "{{pg}}", version.version: 2, version.html: { contains: "Total: 22 rupees" } } }
