@@ -11,6 +11,8 @@ use vam_spec::app_files::{Action, App};
 use vam_spec::app_output::clip_chars;
 use vam_spec::near::nearest;
 
+use crate::place::{self, Place};
+use crate::rows::NoData;
 use crate::rule::{self, List, Where};
 use crate::values::{self, Filled, MAX_NAME_CHARS};
 use crate::{answers, changes, open, prepare, rows, Run, Saved};
@@ -20,6 +22,7 @@ pub fn press(
     data_folder: &Path,
     name: &str,
     sent: &Map<String, Value>,
+    place: Option<&Place>,
     run: &Arc<Run>,
 ) -> CoreAnswer {
     // Nothing is opened, made or repaired for a press that can't run.
@@ -44,7 +47,7 @@ pub fn press(
         return answers::stopped(stopped);
     }
     // Saved. Whatever happens now, the answer is `ok` (FA-R15).
-    after(&mut conn, app, filled.message, run)
+    after(&mut conn, app, filled.message, place, run)
 }
 
 fn unknown(app: &App, name: &str) -> String {
@@ -93,25 +96,22 @@ fn step(
 ) -> Result<(), rule::Stopped> {
     list.under(conn, Where::Action, |conn| {
         let mut statement = conn.prepare(&sql.text)?;
-        for at in 1..=statement.parameter_count() {
-            let name = statement.parameter_name(at).unwrap_or_default();
-            let value = name
-                .strip_prefix(':')
-                .and_then(|name| filled.values.get(name));
-            // SQLite would take a value that is not given as null.
-            let Some(value) = value else {
-                return Err(rusqlite::Error::InvalidParameterName(name.to_string()));
-            };
-            statement.raw_bind_parameter(at, value)?;
-        }
+        values::bind(&mut statement, &filled.values)?;
         let mut rows = statement.raw_query();
         while rows.next()?.is_some() {}
         Ok(())
     })
 }
 
-/// The answer of a saved press: its message and the data, or the question that stands in its way.
-fn after(conn: &mut Connection, app: &App, message: String, run: &Run) -> CoreAnswer {
+/// The answer of a saved press: its message and the data of the place, or that the place is gone,
+/// or the question that stands in its way; and the picture to save.
+fn after(
+    conn: &mut Connection,
+    app: &App,
+    message: String,
+    place: Option<&Place>,
+    run: &Run,
+) -> CoreAnswer {
     // Without the lock against changes no question runs.
     if let Err(e) = open::to_read(conn) {
         let (_, words) = open::stopped(&e);
@@ -125,10 +125,12 @@ fn after(conn: &mut Connection, app: &App, message: String, run: &Run) -> CoreAn
         }),
         ..CoreAnswer::default()
     };
-    match rows::add(conn, app, run, saved) {
+    let answer = match rows::add(conn, app, run, saved, place) {
         Ok(answer) => answer,
-        Err(no_data) => answers::saved_without_data(message, Some(no_data.into_fault())),
-    }
+        Err(NoData::Gone) => answers::gone_after(answers::saved_without_data(message, None)),
+        Err(no_data) => answers::saved_without_data(message, no_data.into_fault()),
+    };
+    place::with_picture(conn, app, run, place, answer)
 }
 
 #[cfg(test)]
@@ -158,7 +160,7 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         // A transaction is open already, so `to_read` can't begin one.
         conn.execute_batch("BEGIN").unwrap();
-        let got = after(&mut conn, &app, "Done".into(), &run);
+        let got = after(&mut conn, &app, "Done".into(), None, &run);
         assert!(got.ok && got.state.is_none(), "{got:?}");
         assert_eq!(got.result.unwrap().message, "Done");
         assert_eq!(

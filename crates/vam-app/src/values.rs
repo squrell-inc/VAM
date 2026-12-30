@@ -5,9 +5,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::types::Value as Bound;
+use rusqlite::Statement;
 use serde_json::{Map, Value};
-use vam_spec::app_files::{slots, Action, ValueDef, ValueKind};
-use vam_spec::app_input::check_input;
+use vam_spec::app_files::{input_fields, slots, Action, ValueDef, ValueKind};
+use vam_spec::app_input::{check_input, InputError};
 use vam_spec::app_output::{clip_chars, MAX_MESSAGE_CHARS};
 
 /// The longest name of the request that is given back in words.
@@ -22,39 +23,81 @@ pub struct Filled {
     pub message: String,
 }
 
+/// The values of a press or of a place, checked and completed with the defaults.
+pub(crate) struct Taken {
+    /// What SQLite is given, by name.
+    pub bound: BTreeMap<String, Bound>,
+    /// The same as JSON: what was sent, converted to its type, or else the default.
+    pub used: Map<String, Value>,
+    /// Those that were sent and not left empty.
+    sent: Map<String, Value>,
+}
+
+/// Checks `sent` against `defs`, for actions and places alike, or gives the field and what is
+/// wrong with it.
+pub(crate) fn take(defs: &[ValueDef], sent: &Map<String, Value>) -> Result<Taken, InputError> {
+    let checked = check_input(Some(&input_fields(defs)), sent)?;
+    let mut bound = BTreeMap::new();
+    let mut used = Map::new();
+    for def in defs {
+        let value = checked.get(&def.name).or(def.default.as_ref());
+        let value = value.unwrap_or(&Value::Null);
+        bound.insert(def.name.clone(), to_bound(def, value)?);
+        used.insert(def.name.clone(), value.clone());
+    }
+    Ok(Taken {
+        bound,
+        used,
+        sent: checked,
+    })
+}
+
+/// Binds each parameter of `statement` to the value of its name. A value is only ever bound.
+pub(crate) fn bind(
+    statement: &mut Statement<'_>,
+    values: &BTreeMap<String, Bound>,
+) -> rusqlite::Result<()> {
+    for at in 1..=statement.parameter_count() {
+        let name = statement.parameter_name(at).unwrap_or_default();
+        let value = name.strip_prefix(':').and_then(|name| values.get(name));
+        // SQLite would take a value that is not given as null.
+        let Some(value) = value else {
+            return Err(rusqlite::Error::InvalidParameterName(name.to_string()));
+        };
+        statement.raw_bind_parameter(at, value)?;
+    }
+    Ok(())
+}
+
 /// Fills in the values that were `sent`, or says which one can't be used.
 pub fn fill(action: &Action, sent: &Map<String, Value>) -> Result<Filled, String> {
-    let checked = check_input(Some(&action.input_fields()), sent).map_err(|e| {
+    let taken = take(&action.values, sent).map_err(|e| {
         format!(
             "value `{}`: {}",
             clip_chars(&e.field, MAX_NAME_CHARS),
             e.message
         )
     })?;
-    let mut values = BTreeMap::new();
-    let mut shown = HashMap::new();
-    for def in &action.values {
-        // The value that was sent, or the default. The message shows it as it was written there:
-        // the check may have made a number of a text.
-        let (value, written) = match checked.get(&def.name) {
-            Some(value) => (value, sent.get(&def.name)),
-            None => {
-                let default = def.default.as_ref().unwrap_or(&Value::Null);
-                (default, Some(default))
-            }
-        };
-        values.insert(def.name.clone(), bound(def, value)?);
-        shown.insert(def.name.as_str(), words(written.unwrap_or(value)));
-    }
+    // The message shows a value as it was written where it was sent: the check may have made a
+    // number of a text.
+    let shown: HashMap<&str, String> = action
+        .values
+        .iter()
+        .map(|def| {
+            let written = taken.sent.get(&def.name).and(sent.get(&def.name));
+            let value = written.or(taken.used.get(&def.name));
+            (def.name.as_str(), words(value.unwrap_or(&Value::Null)))
+        })
+        .collect();
     let template = action.message.as_deref().unwrap_or_default();
     Ok(Filled {
-        values,
+        values: taken.bound,
         message: filled(template, &shown),
     })
 }
 
 /// What SQLite is given for `value`, which is of the type of `def`, or null.
-fn bound(def: &ValueDef, value: &Value) -> Result<Bound, String> {
+fn to_bound(def: &ValueDef, value: &Value) -> Result<Bound, InputError> {
     if value.is_null() {
         return Ok(Bound::Null);
     }
@@ -67,9 +110,13 @@ fn bound(def: &ValueDef, value: &Value) -> Result<Bound, String> {
         ValueKind::Number => value.as_f64().map(Bound::Real),
         ValueKind::Boolean => value.as_bool().map(|on| Bound::Integer(i64::from(on))),
     }
-    .ok_or_else(|| match def.kind {
-        ValueKind::Integer => format!("value `{}`: does not fit 64 bits", def.name),
-        _ => format!("value `{}`: is of the wrong type", def.name),
+    .ok_or_else(|| InputError {
+        field: def.name.clone(),
+        message: match def.kind {
+            ValueKind::Integer => "does not fit 64 bits",
+            _ => "is of the wrong type",
+        }
+        .to_string(),
     })
 }
 

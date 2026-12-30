@@ -1772,7 +1772,7 @@ screens `people` (search, `:page 2`), `person` (`id` without a default) and `not
 | W1 | 10.3 to 10.7 | 240 to 242, 249 to 251 (reading), 254, 255 (rule), 263, 265 (reading) | Sonnet medium | One reader, many small rules, all in `vam-spec` | W0 | 1,200, 250K | [x] |
 | W2 | 10.8 to 10.11 | 243 to 248, 253 (screens) | Sonnet medium | The page check over frame and screen | W1 | 1,000, 250K | [x] |
 | W3 | 10.12 to 10.14 | 243, 244, 246, 248, 262 | Sonnet medium | Drawing after today's pieces | W2 | 800, 200K | [x] |
-| W4 | 10.15 to 10.18 | 249 to 253, 259, 261 (core) | Sonnet high | Bound values from the page, and work after a commit | W1 | 1,000, 250K | [ ] |
+| W4 | 10.15 to 10.18 | 249 to 253, 259, 261 (core) | Sonnet high | Bound values from the page, and work after a commit | W1 | 1,000, 250K | [x] |
 | W5 | 10.19, 10.20 | 263 to 265 | Sonnet high | A rule on a person's data that must have no way around | W4 | 500, 150K | [ ] |
 | **PR 2** W6 | 10.21 to 10.24 | 241, 253 to 257, 261 (guest), 266 | Sonnet high | Untrusted place in, untrusted answer out, the saved picture | PR 1 | 1,100, 250K | [ ] |
 | W7 | 10.25 to 10.28 | 258 to 261, 266 | Sonnet high | A press on a person's data, and what a stricter button allows | W6 | 900, 250K | [ ] |
@@ -1832,10 +1832,10 @@ the files of `screens/` (**W6 removes it**, 10.22) and each `-- moves:` line of 
 - [x] `FA-10.14` **Widget** (R262), style per piece, golden pages for the new pieces; the old ones unchanged (R243).
 
 ### W4: the core (PR 1, `vam-app`)
-- [ ] `FA-10.15` **A place in look, prepare, press and trial** (R249, R250): only its questions, on one state; its values bound by type.
-- [ ] `FA-10.16` **Pages of a list** (R251) and **a record that is gone** (R252, R257, R259).
-- [ ] `FA-10.17` **The check** runs every question with the defaults (R253).
-- [ ] `FA-10.18` **The picture** (R261): the first screen after the commit, and the answer that stays when it fails or is late.
+- [x] `FA-10.15` **A place in look, prepare, press and trial** (R249, R250): only its questions, on one state; its values bound by type.
+- [x] `FA-10.16` **Pages of a list** (R251) and **a record that is gone** (R252, R257, R259).
+- [x] `FA-10.17` **The check** runs every question with the defaults (R253).
+- [x] `FA-10.18` **The picture** (R261): the first screen after the commit, and the answer that stays when it fails or is late.
 
 ### W5: allowed steps (PR 1, `vam-app`)
 - [ ] `FA-10.19` **The rule on the connection** (R263, R264), new `steps.rs`.
