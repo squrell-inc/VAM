@@ -109,7 +109,7 @@ One after the other in one worktree, each in a fresh agent.
 | W2 | 1.3 to 1.8 | Sonnet high | Security: decides who can reach a place | W1 | M, 900 | [x] |
 | **PR 2** W3 | 1.9 to 1.15 | Sonnet high | Moves a person's data; stops, locks and waiting presses cross | PR 1 | L, 1,000 | [x] |
 | W4 | 1.16 to 1.20 | Sonnet high | Deletes files: a mistake loses data or leaves deleted data behind | W3 | L, 900 | [x] |
-| W5 | 1.21 to 1.23 | Sonnet medium | Two small refusals after a pattern, then papers | W4 | S, 400 | [ ] |
+| W5 | 1.21 to 1.23 | Sonnet medium | Two small refusals after a pattern, then papers | W4 | S, 400 | [x] |
 | **PR 3** W6 | 1.24 to 1.26 | Sonnet medium | One optional field and one branch in the restore | PR 2 | M, 400 | [ ] |
 
 No Haiku wave: the mechanical part is the papers, and it costs less inside W5. **Reviews**, read-only, Sonnet high, one per pull request against the spec. PR 1: who reaches a
@@ -245,11 +245,13 @@ Scenarios: the ten marked W3.
 workspace`. Scenarios: the three marked W4, and the existing ones about deleting and background jobs in the CI line.
 
 ### W5: two refusals and the papers (PR 2)
-- [ ] `TA-1.21` **Publishing from the old folder** (R16). `page_publish.rs:1407` `run`, right after the run's context: `app_place::moved_away(space, path)`; the words of TA-R16. It joins `pages`,
+- [x] `TA-1.21` **Publishing from the old folder** (R16). `page_publish.rs:1407` `run`, right after the run's context: `app_place::moved_away(space, path)`; the words of TA-R16. It joins `pages`,
   so after the app is deleted the folder may publish again. Tests: nothing stored, no second page; another folder; a page of another kind in the same folder is not refused.
-- [ ] `TA-1.22` **Refreshing a pin** (R23). `api/pin_refresh.rs:162`, beside the Inbox check, before any run, thread or claim. Test: 422, no run, the hourly count unchanged.
-- [ ] `TA-1.23` **Papers** (R1, 3, 4, 5, 14, 16, 23). `docs/api/openapi.yaml` (`:1451` on, the errors; `:13059`, `spaceId`), generated types, `AGENTS.md:135`; the row of "Spec changes" in AR-R3, SL-R19, AP-R13,
+- [x] `TA-1.22` **Refreshing a pin** (R23). `api/pin_refresh.rs:162`, beside the Inbox check, before any run, thread or claim. Test: 422, no run, the hourly count unchanged.
+- [x] `TA-1.23` **Papers** (R1, 3, 4, 5, 14, 16, 23). `docs/api/openapi.yaml` (`:1451` on, the errors; `:13059`, `spaceId`), generated types, `AGENTS.md:135`; the row of "Spec changes" in AR-R3, SL-R19, AP-R13,
   AP-R22, FA-R43, FA-R150, FA-R46, FA-R159, FA-R30, DB-R17, DS-R251, DS-R326 and DS-R417's files; statuses in the spec; this tracker.
+
+  Built so: the publish of a background copy of the old workspace is refused too, so that a job makes no second app for the folder either.
 
 **T5:** `cargo test -p vam-orchestrator --lib -- page_publish pin_refresh app_place`; `npm run check:gen` in `sdk/typescript`. Scenarios: the two marked W5.
 
@@ -289,3 +291,9 @@ workspace`. Scenarios: the three marked W4, and the existing ones about deleting
 ### Coverage
 R1: 1.10, 1.11. R2: 1.7. R3, R4: 1.11. R5: 1.10. R6: 1.3, 1.9, 1.10. R7: 1.14. R8: 1.12. R9: 1.13. R10: 1.11. R11: 1.7. R12: 1.3, 1.8. R13: 1.15. R14: 1.5. R15: 1.16. R16: 1.21.
 R17: 1.17. R18: 1.19. R19: 1.18. R20: 1.20. R21: 1.5, 1.6. R22: 1.1, 1.4, 1.6. R23: 1.22. R24: 1.3, 1.24, 1.25. R25: 1.25. All 25 have an item, and every item names a requirement.
+
+## Progress log
+
+| Date | Phase | What landed (end with the scoreboard: scenarios green, red, fix cycles, wall time) |
+|---|---|---|
+| 2026-12-30 | 1 | W1 to W5: the 17 scenarios and the `place-of-app` step; an app's own place; the move on the first share; deleting, old saves and the old workspace; the refusals of a publish from the old folder and of a pin refresh; the papers. W6 (copies and restore) is left. Scoreboard: 15 of the new scenarios green, 2 pending (W6); fix cycles and wall time not recorded |

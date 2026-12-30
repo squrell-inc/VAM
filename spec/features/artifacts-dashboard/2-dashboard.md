@@ -318,3 +318,4 @@ Squrell-App `e2e/dashboard.spec.ts`, Desktop Web, vamd mocked:
 | 2026-12-26 | DB-R12 | B | coordinator for Roshan, 2026-12-26 19:50Z (AH4 spec, `spec/features/app-home/4-named-dashboards.md` in Squrell-App) | AH4 | `PATCH` also takes `dashboardId` and `sidebar`. It never removes a pin (AH-R403). |
 | 2026-12-26 | DB-R13 | B | coordinator for Roshan, 2026-12-26 19:50Z (AH4 spec, `spec/features/app-home/4-named-dashboards.md` in Squrell-App) | AH4 | With `list: "sidebar"` the order is that of the sidebar and names every pin in it (AH-R404). |
 | 2026-12-26 | DB-R41 | B | coordinator for Roshan, 2026-12-26 19:50Z (AH4 spec, `spec/features/app-home/4-named-dashboards.md` in Squrell-App) | AH4 | Only the open dashboard refreshes, each stale widget at most once until the person leaves the dashboard page (AH-R413). |
+| 2026-12-30 | DB-R17 | B | Roshan 2026-12-30 04:20Z | | A pin of a moved app starts no run (TA-R23). From `team-apps/1-own-place.md`. |

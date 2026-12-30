@@ -347,3 +347,4 @@ Squrell-App `e2e/page-apps.spec.ts`, Desktop Web, vamd mocked:
 | 2026-12-29 | AP-R22, AP-R23 | B | coordinator 2026-12-29 12:09Z | | An open starts a machine only below 56 of the 64 places (FA-R161) |
 | 2026-12-29 | AP-R25 | B | coordinator 2026-12-29 12:09Z | | The app's machine is also put away for an upload, a change of the agent's version and an approved background job (FA-R164) |
 | 2026-12-29 | AP-R26 | B | coordinator 2026-12-29 12:09Z | | Opens and stays count as use, stays for at most 30 minutes (FA-R166, FA-R167) |
+| 2026-12-30 | AP-R13, AP-R22 | B | Roshan 2026-12-30 04:20Z | | A moved app needs no agent, and its machine has the node's image and size (TA-R11, TA-R12). From `team-apps/1-own-place.md`. |
