@@ -232,6 +232,26 @@ fn the_description_is_short() {
     assert!(DESCRIPTION.len() <= 600, "{} bytes", DESCRIPTION.len());
 }
 
+/// FA-R102.
+#[test]
+fn the_texts_name_an_app_made_of_files_first_and_the_three_words_of_data() {
+    for word in ["`copy`", "`empty`", "`sample`", "sample.sql", "app.blocks"] {
+        assert!(DESCRIPTION.contains(word), "{word}");
+    }
+    let schema: Value = serde_json::from_str(INPUT_SCHEMA).unwrap();
+    let path = schema["properties"]["path"]["description"]
+        .as_str()
+        .unwrap();
+    let small = path.find("app.blocks").expect("app.blocks");
+    assert!(small < path.find("page.json").expect("page.json"), "{path}");
+    let example = crate::tool_examples::example_args(TOOL_NAME).unwrap();
+    let example: Value = serde_json::from_str(example).unwrap();
+    let args = vam_spec::harness::json_to_struct(&example).unwrap();
+    let args = Args::read(&args).unwrap();
+    assert!(args.small);
+    assert_eq!(args.data, Data::Sample);
+}
+
 #[test]
 fn a_bad_argument_is_named() {
     let path = "apps/counter/page.json";

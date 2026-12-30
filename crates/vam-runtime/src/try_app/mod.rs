@@ -45,11 +45,12 @@ pub const TOOL_NAME: &str = vam_spec::validation::TRY_APP_TOOL;
 
 pub const DESCRIPTION: &str = "Test an app before you publish it: presses its buttons on a \
 throwaway copy and says what broke. The app's real data is never touched. Use it after you write \
-or change an app, and press every button. `data` is `copy` (a copy of today's data, the default) \
-or `empty` (no data yet). Presses run in order, each on the data the last one left. The answer \
-says if the page opens, how each press ended, the buttons not pressed and the data at the end.";
+or change an app, and press every button. `data` is `copy` (a copy of today's data, the default), \
+`empty` (no data yet) or `sample` (the rows of sample.sql, for an app with app.blocks). Presses \
+run in order, each on the data the last one left. The answer says if the page opens, how each \
+press ended, the buttons not pressed and the data at the end.";
 
-pub const INPUT_SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The app's page.json, such as apps/todo/page.json"},"data":{"type":"string","enum":["copy","empty","sample"]},"presses":{"type":"array","maxItems":40,"items":{"type":"object","properties":{"button":{"type":"string","description":"A name from actions in page.json"},"values":{"type":"object","description":"The values the button sends"}},"required":["button"]}}},"required":["path"]}"#;
+pub const INPUT_SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The app's app.blocks, such as apps/todo/app.blocks, or the page.json of an older app"},"data":{"type":"string","enum":["copy","empty","sample"]},"presses":{"type":"array","maxItems":40,"items":{"type":"object","properties":{"button":{"type":"string","description":"A name from actions.sql, or from actions in page.json"},"values":{"type":"object","description":"The values the button sends"}},"required":["button"]}}},"required":["path"]}"#;
 
 /// Most presses in one call (UA-R44).
 const MAX_PRESSES: usize = 40;
