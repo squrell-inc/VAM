@@ -1602,7 +1602,10 @@ impl<'a> R<'a> {
         if name == "PieChart" {
             let lf = a.get("label").and_then(|x| self.field(x));
             let vf = a.get("value").and_then(|x| self.field(x));
-            let labels: Vec<String> = shown.iter().map(|r| cell(r, &lf)).collect();
+            let mut labels: Vec<String> = shown.iter().map(|r| cell(r, &lf)).collect();
+            if let Some(dates) = format::chart_dates(&labels) {
+                labels = (0..labels.len()).map(|i| dates.full(loc, i)).collect();
+            }
             let values: Vec<f64> = shown.iter().map(|r| num(r, &vf).unwrap_or(0.0)).collect();
             let donut = self.flag(a.get("donut"), false, sc);
             let aria = labels.join(", ");
