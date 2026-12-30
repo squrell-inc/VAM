@@ -53,7 +53,7 @@ An admin picks one of five looks, a colour, a logo and a font on a new **Look** 
 
 ### What VAM keeps
 
-**AL-R700** WHEN an admin sends `look` (one of the five) or `motion` (`normal`, `calm`, `none`) in `PUT /v1/node/theme` THE SYSTEM SHALL save it with the rest of the theme, answer it in every `GET` that follows, and name the changed field in the audit record. A `PUT` replaces the whole theme, as today, so a field that is left out is unset.
+**AL-R700** WHEN an admin sends `look` (one of the five) or `motion` (`normal`, `calm`, `none`) in `PUT /v1/node/theme` THE SYSTEM SHALL save it with the rest of the theme, answer it in every `GET` that follows, and name the changed field in the audit record. A `PUT` replaces the whole theme, as today, so a field that is left out is unset. (changed by FA-R201)
 Scenario: `an-org-admin-picks-a-look-and-every-member-reads-it` (YAML, new); unit in `node_theme.rs` for the names in the audit record. Contract: `openapi.yaml`, `PutNodeThemeRequest`, `NodeTheme`. Status: met
 
 **AL-R701** WHEN no look is saved THE SYSTEM SHALL answer the theme without `look`. WHEN no motion is saved it SHALL answer `motion: normal`.
@@ -228,6 +228,9 @@ Approved by Roshan with this spec, 2026-12-28 09:43 IST, all as recommended. No 
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-29 | AL-R700 (app-look), PP-R24, PP-R25, PP-R26 (page-protocol) | B | coordinator 2026-12-29 12:30Z | | The theme has one more field, `appRules`. Left out of a `PUT`, it stays (FA-R200 to FA-R202) |
+| 2026-12-29 | AL-R741, AL-R762 (VAM app-look) | B | coordinator 2026-12-29 12:30Z | | The Look screen also has the rules for apps, and "Back to the default" leaves them (FA-R220, FA-R224) |
+| 2026-12-29 | AL-R760 (VAM app-look) | B | coordinator 2026-12-29 12:30Z | | A save leaves `appRules` out unless it was changed, and rules alone set no look (FA-R222) |
 | 2026-12-28 | R714, R770 | A | build | this wave | Built sizes: every piece 23,265 of 24,576 bytes, `card-small` 8,141 of 8,192. |
 | 2026-12-28 | R730 | A | build | this wave | An app that was opened while the theme couldn't be read keeps VAM's default theme until it is opened again too. To draw it again would take away what was typed. The logo in the line above a shared page belongs to the app around it, and changes at once. |
 | 2026-12-28 | R740 | A | build | this wave | A member who opens the address of the screen sees the message with the normal menu at the side, not the settings' own. |
