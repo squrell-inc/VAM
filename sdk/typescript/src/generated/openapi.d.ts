@@ -13220,7 +13220,8 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description The snapshot doesn't exist or isn't the caller's. */
+                /** @description The snapshot doesn't exist or isn't the caller's. Also when the caller has no access to
+                 *     the agent bound to the snapshot's Space. */
                 404: {
                     headers: {
                         [name: string]: unknown;
