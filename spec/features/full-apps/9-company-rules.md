@@ -146,10 +146,10 @@ it puts the default theme back with a `PUT`, and one without the field now keeps
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| 2026-12-29 | AL-R700 (app-look), PP-R24, PP-R25, PP-R26 (page-protocol) | B | coordinator 2026-12-29 12:30Z | | The theme has one more field, `appRules`. Left out of a `PUT`, it stays (FA-R200 to FA-R202) |
-| 2026-12-29 | FA-R104, FA-R105 (full-apps), HP-R7, HP-R8 (harness-pages) | B | coordinator 2026-12-29 12:30Z | | With rules, `apps.md` and `old-apps.md` begin with them, and the 8 KiB count without them (FA-R204, FA-R205) |
-| 2026-12-29 | PG-R20 (artifacts-dashboard) | B | coordinator 2026-12-29 12:30Z | | The first publish of an app in a run also answers `companyRules` (FA-R206) |
-| 2026-12-30 | FA-R207 | A | coordinator 2026-12-30 10:55Z | | A known limit of kept machines was written down, and the case was closed while building |
+| 2026-12-29 | AL-R700 (app-look), PP-R24, PP-R25, PP-R26 (page-protocol) | B | coordinator 2026-12-29 12:30Z | #634 | The theme has one more field, `appRules`. Left out of a `PUT`, it stays (FA-R200 to FA-R202) |
+| 2026-12-29 | FA-R104, FA-R105 (full-apps), HP-R7, HP-R8 (harness-pages) | B | coordinator 2026-12-29 12:30Z | #634 | With rules, `apps.md` and `old-apps.md` begin with them, and the 8 KiB count without them (FA-R204, FA-R205) |
+| 2026-12-29 | PG-R20 (artifacts-dashboard) | B | coordinator 2026-12-29 12:30Z | #634 | The first publish of an app in a run also answers `companyRules` (FA-R206) |
+| 2026-12-30 | FA-R207 | A | coordinator 2026-12-30 10:55Z | #634 | A known limit of kept machines was written down, and the case was closed while building |
 
 ## Questions to the owner
 
