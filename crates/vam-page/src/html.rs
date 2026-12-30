@@ -5,6 +5,7 @@
 use crate::asset::{At, UrlUse};
 use crate::css::{self, CssChunk};
 use crate::issue::{IssueKind, PageIssue};
+use crate::part::{Added, Sending};
 use crate::rules::{
     html_element_attrs, is_svg_element, DRAWN_DATA_ATTRS, GLOBAL_ATTRS, REFUSED_ATTRS,
     REFUSED_ELEMENTS, RESERVED_DATA_ATTRS, SVG_ANIMATION, SVG_ATTRS, SVG_URL_ATTRS, VOID_ELEMENTS,
@@ -24,15 +25,16 @@ pub(crate) fn clean_page(
     files: &dyn FileSource,
     opts: &CleanOptions,
 ) -> Result<CleanPage, Vec<PageIssue>> {
-    clean_page_as(entry, files, opts, false)
+    clean_page_as(entry, files, opts, None)
 }
 
-/// [`clean_page`]; with `part`, the rules for an app's HTML part hold too.
+/// [`clean_page`]; with `part`, the rules for an app's HTML part hold too, and `part` takes what
+/// the fragment sends.
 pub(crate) fn clean_page_as(
     entry: &str,
     files: &dyn FileSource,
     opts: &CleanOptions,
-    part: bool,
+    part: Option<&mut Sending<'_>>,
 ) -> Result<CleanPage, Vec<PageIssue>> {
     let limits = opts.effective_limits();
     let entry_path = match resolve("", entry) {
@@ -84,7 +86,7 @@ pub(crate) fn clean_page_as(
         files,
         limits,
         drawn: opts.drawn,
-        part,
+        part: part.is_some(),
         root: dir_of(&entry_path),
         issues: Vec::new(),
         warnings: Vec::new(),
@@ -104,6 +106,7 @@ pub(crate) fn clean_page_as(
         return Err(vec![cap_issue(kind, &entry_path, line, &limits)]);
     }
     let mut walk = Walker::new(&mut cx, &parsed, entry_path.clone(), Mode::Page);
+    walk.sending = part;
     walk.document();
     let done = walk.finish();
     let css = if done.css_too_large {
@@ -250,7 +253,9 @@ struct Done {
     lang: Option<String>,
 }
 
-struct Walker<'w, 'a> {
+struct Walker<'w, 'a, 's> {
+    /// Set while an HTML part is checked.
+    sending: Option<&'w mut Sending<'s>>,
     cx: &'w mut Cx<'a>,
     parsed: &'w Parsed,
     file: String,
@@ -269,9 +274,10 @@ struct Walker<'w, 'a> {
     last_heading: u8,
 }
 
-impl<'w, 'a> Walker<'w, 'a> {
+impl<'w, 'a, 's> Walker<'w, 'a, 's> {
     fn new(cx: &'w mut Cx<'a>, parsed: &'w Parsed, file: String, mode: Mode) -> Self {
         Walker {
+            sending: None,
             cx,
             parsed,
             file,
@@ -720,17 +726,16 @@ impl<'w, 'a> Walker<'w, 'a> {
             self.html_warnings(local, attrs, line, ctx);
         }
         let emit = self.emitting(ctx);
+        let mut out_attrs = out_attrs;
+        let part = emit && self.sending.is_some();
+        let added = if part {
+            self.press(local, svg, &mut out_attrs, line)
+        } else {
+            Added::default()
+        };
         if emit {
-            self.out.push('<');
-            self.out.push_str(local);
-            for (name, value) in &out_attrs {
-                self.out.push(' ');
-                self.out.push_str(name);
-                self.out.push_str("=\"");
-                escape_attr(&mut self.out, value);
-                self.out.push('"');
-            }
-            self.out.push('>');
+            self.out.push_str(&added.before);
+            self.open_tag(local, &out_attrs);
             if matches!(local, "pre" | "textarea") && first_text_starts_with_newline(node) {
                 self.out.push('\n');
             }
@@ -742,11 +747,50 @@ impl<'w, 'a> Walker<'w, 'a> {
             };
             self.children(node, inner);
         }
+        let mut added = added;
+        if part {
+            if let Some(sending) = self.sending.as_deref_mut() {
+                sending.leave(local, &mut added);
+            }
+        }
         if emit && !(!svg && VOID_ELEMENTS.contains(&local)) {
+            self.out.push_str(&added.last);
             self.out.push_str("</");
             self.out.push_str(local);
             self.out.push('>');
+            self.out.push_str(&added.after);
         }
+    }
+
+    fn open_tag(&mut self, local: &str, attrs: &[(String, String)]) {
+        self.out.push('<');
+        self.out.push_str(local);
+        for (name, value) in attrs {
+            self.out.push(' ');
+            self.out.push_str(name);
+            self.out.push_str("=\"");
+            escape_attr(&mut self.out, value);
+            self.out.push('"');
+        }
+        self.out.push('>');
+    }
+
+    /// What one element of a part sends, what may not send so, and what VAM adds to it.
+    fn press(
+        &mut self,
+        local: &str,
+        svg: bool,
+        attrs: &mut Vec<(String, String)>,
+        line: u32,
+    ) -> Added {
+        let Some(sending) = self.sending.as_deref_mut() else {
+            return Added::default();
+        };
+        let (added, wrong) = sending.enter(local, svg, attrs, line);
+        for (message, fix) in wrong {
+            self.issue(IssueKind::AttributeNotAllowed, line, message, fix);
+        }
+        added
     }
 
     fn part_attributes(

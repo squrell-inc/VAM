@@ -6,6 +6,7 @@
 //! no rule plays stay behind too, and the cleaner prints what is left without spaces (AL-R204).
 
 use super::model::{Call, Expr, ExprKind, Program};
+use super::parts::Parts;
 use super::render::HOST_CSS;
 use super::Kind;
 use std::collections::{HashMap, HashSet};
@@ -45,6 +46,9 @@ const SUBMIT: &[&str] = &[
     "confirm-text",
     "confirm-buttons",
 ];
+
+/// The classes of a use of an HTML part, which is no piece of the catalog.
+pub(super) const PART: &[&str] = &["part", "bform"];
 
 /// The classes a piece can bring, without the prefix. `None` for a name the catalog doesn't have.
 pub(super) fn classes(piece: &str) -> Option<Vec<&'static [&'static str]>> {
@@ -216,10 +220,10 @@ impl<'a> Reached<'a> {
 }
 
 /// The part of [`HOST_CSS`] that `program` can use, in the file's order.
-pub(super) fn style_of(program: &Program, kind: Kind) -> String {
+pub(super) fn style_of(program: &Program, kind: Kind, parts: &Parts) -> String {
     static SHEET: OnceLock<Vec<Rule>> = OnceLock::new();
     let sheet = SHEET.get_or_init(|| parse(HOST_CSS));
-    let allowed = allowed(program);
+    let allowed = allowed(program, parts);
     // A page that borrows a look gets the whole style, but the value cards and the sizes of a
     // drawing are only for a chart, so their rules come with a chart alone (FA-R305).
     let charted = Reached::of(program)
@@ -228,6 +232,11 @@ pub(super) fn style_of(program: &Program, kind: Kind) -> String {
         .any(|c| c.name.ends_with("Chart"));
     // The same for moves and an app with screens, so other pages keep their style (FA-R243).
     let screens = screened(program);
+    // And for the box of an HTML part, which other pages don't have.
+    let parted = Reached::of(program)
+        .calls
+        .iter()
+        .any(|c| parts.get(&c.name).is_some());
     let may = |selector: &Selector| {
         let moving = selector.classes.iter().any(|c| MOVES.contains(&c.as_str()));
         let launch = kind == Kind::App || !selector.text.contains(LAUNCH);
@@ -237,6 +246,7 @@ pub(super) fn style_of(program: &Program, kind: Kind) -> String {
                 .iter()
                 .any(|c| CARD.contains(&c.as_str()) || DRAWN.contains(&c.as_str()));
         launch
+            && (parted || !selector.classes.iter().any(|c| c == "part"))
             && (charted || !card)
             && (screens || !moving)
             && allowed
@@ -251,7 +261,7 @@ pub(super) fn style_of(program: &Program, kind: Kind) -> String {
 }
 
 /// The classes the pieces of `program` can bring. `None` for all of them.
-fn allowed(program: &Program) -> Option<HashSet<&'static str>> {
+fn allowed(program: &Program, parts: &Parts) -> Option<HashSet<&'static str>> {
     let reached = Reached::of(program);
     let mut allowed: HashSet<&str> = SHARED.iter().copied().collect();
     for call in &reached.calls {
@@ -264,7 +274,15 @@ fn allowed(program: &Program) -> Option<HashSet<&'static str>> {
         if borrows {
             return None;
         }
-        allowed.extend(classes(&call.name)?.into_iter().flatten());
+        if let Some(part) = parts.get(&call.name) {
+            allowed.extend(PART.iter().chain(SUBMIT));
+            let go = |p: &vam_page::Press| p.action.starts_with("go_");
+            if screened(program) && part.presses.iter().any(go) {
+                allowed.insert("go");
+            }
+        } else {
+            allowed.extend(classes(&call.name)?.into_iter().flatten());
+        }
         if call.name == "Form" && moves(program, reached.text(call, "action")) {
             allowed.insert("go");
         }

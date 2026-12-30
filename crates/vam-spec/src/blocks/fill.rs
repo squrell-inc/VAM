@@ -36,21 +36,24 @@ pub const MAX_FILL_BYTES: usize = 64 * 1024;
 pub const MAX_PAGE_BYTES: usize = 256 * 1024;
 
 /// What a missing name does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mode {
     /// At publish and in `try_app`: a fault.
+    #[default]
     Strict,
     /// At every later open: it reads as nothing.
     Open,
 }
 
 /// An HTML part that passed [`holes::check`] and that the engine can read.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Filler {
     file: String,
     params: Vec<String>,
     source: String,
     places: Arc<[Place]>,
+    /// The part's HTML without its template words ([`holes::Part::html`]).
+    pub(super) html: String,
     pub warnings: Vec<Issue>,
 }
 
@@ -69,6 +72,7 @@ impl Filler {
             params: params.to_vec(),
             source: part.source,
             places: part.holes.iter().map(|h| h.place).collect(),
+            html: part.html,
             warnings: part.warnings,
         };
         let engine = Environment::empty();

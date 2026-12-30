@@ -6,10 +6,12 @@
 //! does no I/O: files come through the caller's file source, the time from `Theme::now`.
 
 use super::catalog::{catalog, Catalog, Component};
+use super::fill::{Fills, Mode};
 use super::format::{self, Locale, DASH};
 use super::issue::{Code, Issue, Severity};
 use super::model::{Call, Expr, ExprKind, PathRoot};
 use super::parse::parse_inner;
+use super::parts::Parts;
 use super::style::style_of;
 use super::svg;
 use super::template::{self as t, fill, h, Slot};
@@ -23,6 +25,7 @@ use vam_page::{
 };
 
 mod moves;
+mod parts;
 mod pieces;
 mod pop_ups;
 
@@ -126,6 +129,11 @@ struct R<'a> {
     screens: Option<&'a Value>,
     /// The menu of those, once its `Nav` is drawn.
     menu_of_screens: Option<moves::Menu>,
+    /// The HTML parts of the app, and their fillings.
+    parts: &'a Parts,
+    fills: &'a mut Fills,
+    /// The places of parts that this drawing left empty, for the log.
+    left_empty: Vec<Issue>,
 }
 
 /// One child of a list of children, as drawn.
@@ -236,6 +244,8 @@ pub struct Drawn {
     /// (AL-R110).
     pub row_limit: Option<usize>,
     pub crowded: Vec<CrowdedFilter>,
+    /// The HTML parts that could not be filled, at an open (FA-R321); the caller logs them.
+    pub left_empty: Vec<Issue>,
 }
 
 /// A `Filter` whose field has more values than it has choices (AL-R330).
@@ -275,13 +285,20 @@ pub fn draw(
     files: &dyn FileSource,
     print_css: Option<&str>,
 ) -> Result<Drawn, Vec<Issue>> {
-    let once = |limit| draw_with(checked, snapshot, theme, files, print_css, limit, false);
+    let mut fills = Fills::new(theme.clone(), checked.parts.mode);
+    let mut once = |limit| {
+        let fills = &mut fills;
+        draw_with(
+            checked, snapshot, theme, files, print_css, limit, false, fills,
+        )
+    };
     let (first, longest) = match once(None) {
-        Ok((page, crowded)) => {
+        Ok((page, crowded, left_empty)) => {
             return Ok(Drawn {
                 page,
                 row_limit: None,
                 crowded,
+                left_empty,
             })
         }
         Err(Refused::TooBig { issues, longest }) => (issues, longest),
@@ -293,11 +310,12 @@ pub fn draw(
     while low < high {
         let limit = low + (high - low) / 2;
         match once(Some(limit)) {
-            Ok((page, crowded)) => {
+            Ok((page, crowded, left_empty)) => {
                 best = Some(Drawn {
                     page,
                     row_limit: Some(limit),
                     crowded,
+                    left_empty,
                 });
                 low = limit + 1;
             }
@@ -334,7 +352,12 @@ pub fn draw_once(
     print_css: Option<&str>,
     row_limit: Option<usize>,
 ) -> Result<CleanPage, Refused> {
-    draw_with(checked, snapshot, theme, files, print_css, row_limit, false).map(|(page, _)| page)
+    let mut fills = Fills::new(theme.clone(), checked.parts.mode);
+    let fills = &mut fills;
+    draw_with(
+        checked, snapshot, theme, files, print_css, row_limit, false, fills,
+    )
+    .map(|(page, ..)| page)
 }
 
 /// The files that a page too big to show uses with all its rows, checked as those of any page. So
@@ -346,10 +369,17 @@ pub fn files_of_all_rows(
     theme: &Theme,
     files: &dyn FileSource,
 ) -> Result<Vec<String>, Refused> {
-    let (page, _) = draw_with(checked, snapshot, theme, files, None, None, true)?;
+    let mut fills = Fills::new(theme.clone(), checked.parts.mode);
+    let (page, ..) = draw_with(
+        checked, snapshot, theme, files, None, None, true, &mut fills,
+    )?;
     Ok(page.assets.into_iter().map(|a| a.path).collect())
 }
 
+/// A drawn page, its crowded filters and its empty places.
+type Once = (CleanPage, Vec<CrowdedFilter>, Vec<Issue>);
+
+#[allow(clippy::too_many_arguments)]
 fn draw_with(
     checked: &Checked,
     snapshot: &Value,
@@ -358,7 +388,9 @@ fn draw_with(
     print_css: Option<&str>,
     row_limit: Option<usize>,
     whole: bool,
-) -> Result<(CleanPage, Vec<CrowdedFilter>), Refused> {
+    fills: &mut Fills,
+) -> Result<Once, Refused> {
+    fills.draw_again();
     let cat = catalog().map_err(|e| {
         Refused::Other(vec![Issue::new(
             Severity::Error,
@@ -408,6 +440,9 @@ fn draw_with(
         cols: 0,
         screens: checked.schema.as_ref().and_then(|s| s.get("screens")),
         menu_of_screens: None,
+        parts: &checked.parts,
+        fills,
+        left_empty: Vec::new(),
     };
     let Some(root) = r.stmts.get("root").copied() else {
         return Err(Refused::Other(vec![Issue::new(
@@ -429,7 +464,7 @@ fn draw_with(
     let doc = format!(
         "<!doctype html><html lang=\"{lang}\"><head><title>{}</title><style>{}</style></head><body>{body}{print}</body></html>",
         t::esc(&title),
-        style_of(&checked.program, checked.kind)
+        style_of(&checked.program, checked.kind, &checked.parts)
     );
     let mem = Mem {
         html: doc.into_bytes(),
@@ -447,7 +482,7 @@ fn draw_with(
         ..CleanOptions::default()
     };
     let list: Vec<_> = match clean(ENTRY, &mem, &opts) {
-        Ok(page) => return Ok((page, r.crowded)),
+        Ok(page) => return Ok((page, r.crowded, r.left_empty)),
         Err(list) => list.into_iter().filter(|i| !i.kind.is_warning()).collect(),
     };
     // The cap on CSS is a `TooLarge` too, and fewer rows don't help there.
@@ -934,7 +969,7 @@ impl<'a> R<'a> {
             return String::new();
         };
         let Some(spec) = self.cat.component(&call.name) else {
-            return String::new();
+            return self.part(call, e, sc, extra);
         };
         let a = Args {
             call,

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::*;
+use crate::app_files::Body;
 use crate::blocks::{check_screen, screen_targets, Code, Failed};
 
 /// [`super::page_faults`] for an app with screens: the program of the first screen with the
@@ -94,6 +95,17 @@ fn unreachable(files: &Files, app: &App) -> Vec<Issue> {
         .map(|s| s.name.clone())
         .collect();
     found.extend(targets(SCREEN));
+    // A move in an HTML part leads there too, whichever screen uses the part.
+    for block in &app.blocks {
+        if let Body::Html(text) = &block.body {
+            let moves = routes.keys().filter(|name| {
+                ['"', '\'']
+                    .iter()
+                    .any(|q| text.contains(&format!("go_{name}{q}")))
+            });
+            found.extend(moves.map(|name| name.to_string()));
+        }
+    }
     let mut open: Vec<String> = found.iter().cloned().collect();
     while let Some(name) = open.pop() {
         let Some(screen) = routes.get(name.as_str()) else {

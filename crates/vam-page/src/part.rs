@@ -9,6 +9,11 @@
 use crate::issue::{IssueKind, PageIssue};
 use crate::{html, CleanOptions, CleanPage, FileSource, ReadError};
 
+pub(crate) use sending::{Added, Sending};
+pub use sending::{Press, Sends};
+
+mod sending;
+
 /// The file that a part's issues name; the caller puts the part's own file in its place.
 const ENTRY: &str = "part.html";
 
@@ -124,18 +129,95 @@ impl FileSource for Fragment {
     }
 }
 
+fn page(body: &str) -> Fragment {
+    let document = format!(
+        "<!doctype html><html lang=\"en\"><head><title>part</title></head><body>{body}</body></html>"
+    );
+    Fragment(document.into_bytes())
+}
+
 /// Checks one filling of a part and returns it written out again from the parsed tree, or every
 /// issue found. Lines are those of `fragment`.
 pub fn clean_part(fragment: &str) -> Result<CleanPage, Vec<PageIssue>> {
-    let document = format!(
-        "<!doctype html><html lang=\"en\"><head><title>part</title></head><body>{fragment}</body></html>"
-    );
-    html::clean_page_as(
+    checked(fragment, &mut Sending::new(None))
+}
+
+/// The forms and buttons of a part that send, in the order of the text.
+pub fn part_presses(fragment: &str) -> Result<Vec<Press>, Vec<PageIssue>> {
+    let mut sending = Sending::new(None);
+    checked(fragment, &mut sending)?;
+    Ok(sending.presses)
+}
+
+/// [`clean_part`] with what VAM adds to each form and button that sends (full-apps FA-R320):
+/// `add` says it for an action. A form gets a line for the answer, and its question when there is
+/// one; a button outside a form that has a question is put into a form of its own.
+pub fn send_part(
+    fragment: &str,
+    add: &mut dyn FnMut(&str) -> Sends,
+) -> Result<String, Vec<PageIssue>> {
+    let mut failed = None;
+    let mut written = |action: &str| {
+        let mut sends = add(action);
+        let written = [Some(&mut sends.message), sends.question.as_mut()];
+        for html in written.into_iter().flatten() {
+            match as_written(html) {
+                Ok(same) => *html = same,
+                Err(issues) => failed = Some(issues),
+            }
+        }
+        sends
+    };
+    let out = checked(fragment, &mut Sending::new(Some(&mut written)))?.body;
+    if let Some(issues) = failed {
+        return Err(issues);
+    }
+    stable(&out)?;
+    Ok(out)
+}
+
+/// VAM's own HTML as the cleaner writes it, so that [`stable`] can compare the whole.
+fn as_written(html: &str) -> Result<String, Vec<PageIssue>> {
+    let options = CleanOptions {
+        drawn: true,
+        ..CleanOptions::default()
+    };
+    html::clean_page_as(ENTRY, &page(html), &options, None).map(|page| page.body)
+}
+
+fn checked(fragment: &str, sending: &mut Sending<'_>) -> Result<CleanPage, Vec<PageIssue>> {
+    let checked = html::clean_page_as(
         ENTRY,
-        &Fragment(document.into_bytes()),
+        &page(fragment),
         &CleanOptions::default(),
-        true,
-    )
+        Some(sending),
+    )?;
+    // The question goes in after this, so what stands here must read the same again.
+    if sending.adds() {
+        return Ok(checked);
+    }
+    stable(&checked.body)?;
+    Ok(checked)
+}
+
+/// Whether a browser reads `body` as it is written, also inside a row of a list. A form or a
+/// question that the browser would move somewhere else is no form or question there.
+fn stable(body: &str) -> Result<(), Vec<PageIssue>> {
+    let around = format!("<ul><li><section>{body}</section></li></ul>");
+    let options = CleanOptions {
+        drawn: true,
+        ..CleanOptions::default()
+    };
+    match html::clean_page_as(ENTRY, &page(&around), &options, None) {
+        Ok(again) if again.body == around => Ok(()),
+        _ => Err(vec![PageIssue::new(
+            IssueKind::ElementNotAllowed,
+            ENTRY,
+            1,
+            "a browser would read this part another way than it is written",
+            "put each element where HTML allows it, such as <li> in <ul> and <td> in <tr>",
+        )]),
+    }
 }
 
 /// Why a part may not have this element, when it may not.
@@ -188,6 +270,10 @@ pub(crate) fn attributes(
             "href" | "xlink:href" => Some(not_allowed(
                 "a part has no addresses; use a button with data-vam-action",
             )),
+            "method" => Some(not_allowed("remove it; VAM sends the form")),
+            "name" if value.to_ascii_lowercase().starts_with("vam-") => {
+                Some(not_allowed("names that start with vam- are VAM's"))
+            }
             "pointer-events" | "overflow" | "filter" | "mask" => {
                 Some(not_allowed("remove the attribute"))
             }
