@@ -8,6 +8,7 @@ use vam_spec::app_ask::Tables;
 use super::{folder, not_pressed, refused, Published, MAX_LISTED, TOOL};
 use crate::page_calls::{status, CallRow};
 use crate::pages::PageRow;
+use crate::whose_words::Cause;
 use crate::workflow::SqliteWorkflowStore;
 
 /// Who wrote the fenced text (UA-R36).
@@ -31,6 +32,8 @@ pub(crate) struct Answer {
     /// Empty when the app has no part in it.
     pub app: String,
     pub failed: bool,
+    /// The mark that the chat gets before this is answered (TA-R109).
+    pub words: Option<Cause>,
 }
 
 impl From<String> for Answer {
@@ -45,6 +48,7 @@ impl Answer {
             ours: ours.into(),
             app: app.into(),
             failed: false,
+            words: None,
         }
     }
 
@@ -53,6 +57,7 @@ impl Answer {
             ours,
             app: String::new(),
             failed: true,
+            words: None,
         }
     }
 
@@ -107,7 +112,7 @@ impl Data {
         }
         let rest = match snapshot {
             Some(file) => format!("the rest is in the file {file}"),
-            None => "the app has no snapshot file that holds the rest".to_string(),
+            None => "the app has no snapshot file that holds the rest for you to read".to_string(),
         };
         let kept = first_bytes(&text, MAX_DATA_BYTES);
         Data {
@@ -184,11 +189,20 @@ pub(crate) fn read(
                     `app`, `button` and its `values`."
         .to_string();
     let mut body = Map::new();
-    body.insert("app".into(), Value::from(folder(&app.page)));
-    body.insert("title".into(), Value::from(app.page.title.as_str()));
+    match &app.shared {
+        Some(shared) => body.extend(shared.fields(&app.page)),
+        None => {
+            body.insert("app".into(), Value::from(folder(&app.page)));
+            body.insert("title".into(), Value::from(app.page.title.as_str()));
+        }
+    }
     let list = Value::Array(buttons(app));
     if list.to_string().len() <= MAX_BUTTONS_BYTES {
         body.insert("buttons".into(), list);
+    } else if app.shared.is_some() {
+        // Its files are not the agent's to read.
+        ours.push_str(" The button list is too long, so only the names are here.");
+        body.insert("buttons".into(), json!(app.manifest.actions));
     } else {
         ours.push_str(
             " The button list is too long, so only the names are here: read the file under \
@@ -221,7 +235,8 @@ pub(crate) fn read(
             .collect();
         body.insert("toolButtons".into(), Value::Array(tools));
     }
-    let file = snapshot_file(&app.page, app.manifest.snapshot.as_deref());
+    let file =
+        snapshot_file(&app.page, app.manifest.snapshot.as_deref()).filter(|_| app.shared.is_none());
     let data = Data::new(data, file.as_deref());
     if let Some(whole) = data.whole {
         body.insert("data".into(), whole);
@@ -321,6 +336,7 @@ pub(crate) fn pressed(row: &CallRow, snapshot: Option<&str>) -> Answer {
                 None => said.to_string(),
             },
             failed: true,
+            words: None,
         };
     }
     let reason = refused(code, text("message"));
@@ -339,5 +355,6 @@ pub(crate) fn pressed(row: &CallRow, snapshot: Option<&str>) -> Answer {
         ours,
         app: printed.unwrap_or_default().to_string(),
         failed: true,
+        words: None,
     }
 }

@@ -93,8 +93,6 @@ pub(crate) const MAX_CHAT_CHAIN: usize = 64;
 pub struct AppRef(u128);
 
 impl AppRef {
-    // Nothing but tests names an app until `use_app` marks the chat.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn of(page_id: &str) -> Self {
         let mut first = [0; 16];
         first.copy_from_slice(&Sha256::digest(page_id.as_bytes())[..16]);

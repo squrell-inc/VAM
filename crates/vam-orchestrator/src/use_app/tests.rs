@@ -21,6 +21,7 @@ use crate::users::LOCAL_USER_ID;
 use crate::whose_words::{Cause, Clear, NotCounted, Unchecked};
 
 mod ask;
+mod shared_apps;
 
 const CASH: &str = "apps/petty-cash";
 const RULE: &str = "builtin:use_app";
@@ -250,7 +251,7 @@ fn ended(
         panic!("not a press")
     };
     let place = place(&w.store, RUN).unwrap();
-    let page = find(apps(&w.store, &place).unwrap(), &app).unwrap();
+    let (page, _) = shared::find(&w.store, &place, &app).unwrap();
     let begun = w
         .store
         .begin_app_call(&NewCall {
@@ -457,7 +458,7 @@ fn an_app_is_found_by_folder_path_id_then_title() {
     publish_app(&w, "apps/x", "Same", &m);
     publish_app(&w, "apps/y", "SAME", &m);
     let place = place(&w.store, RUN).unwrap();
-    let find = |name: &str| find(apps(&w.store, &place).unwrap(), name).map(|p| p.page_id);
+    let find = |name: &str| shared::find(&w.store, &place, name).map(|(p, _)| p.page_id);
     for name in [
         CASH,
         "./apps/petty-cash/",
@@ -503,7 +504,7 @@ fn an_app_made_of_files_is_found_by_the_path_of_app_blocks() {
         "/workspace/apps/todo/app.blocks",
         "apps/todo",
     ] {
-        let found = find(apps(&w.store, &place).unwrap(), name).map(|p| p.page_id);
+        let found = shared::find(&w.store, &place, name).map(|(p, _)| p.page_id);
         assert_eq!(found.as_ref(), Ok(&id), "{name}");
     }
 }
@@ -540,11 +541,7 @@ async fn reading_an_app_gives_its_buttons_and_data_and_writes_no_row() {
 
 fn cash(w: &World) -> Published {
     let place = place(&w.store, RUN).unwrap();
-    published(
-        &w.store,
-        find(apps(&w.store, &place).unwrap(), CASH).unwrap(),
-    )
-    .unwrap()
+    shared::open(&w.store, &place, CASH).unwrap()
 }
 
 #[test]
