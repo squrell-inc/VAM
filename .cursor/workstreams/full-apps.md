@@ -1479,6 +1479,8 @@ None touches a route, a message or a locked decision, so "changes" below is abou
   - If a goal is missed: stop a look when a press comes, and end a machine that only looked without a new HEAD. The second also matters
     for `VAMD_SUSPEND_BETWEEN_RUNS`.
   - A machine's first check can take up to 21 s. It counts as starting the machine, not as part of the look.
+  - An open takes back a save that an earlier press with a broken link still had open on a run's machine; the data is kept by the next save or the
+    machine's end.
 
 ## Progress log
 
@@ -1529,4 +1531,4 @@ None touches a route, a message or a locked decision, so "changes" below is abou
 | 2026-12-30 | FA4 | Verified: FA-R90 to R107 met, except that FA-R97 (locks) waits for the microVM scenario in the release pull request. One pull request, #627, not two. Reviews: spec and security, no serious finding, all fixed. 14 of 14 scenarios |
 | 2026-12-30 | FA6 | Wave plan written and approved by the coordinator with six defaults, two of them as dated rows in spec 6. Building |
 | 2026-12-30 | FA6 W1 | FA-6.1 to 6.5: a hold for one alone, the app's machine is put away for a file, a version, a background job and queued work. The review asked that a writer also waits for a run that is starting: done, with tests. FA-R164 met |
-| 2026-12-30 | FA6 W3 to W5 | Opens in the line and the clock for stays; the route `POST /v1/pages/{id}/open` with the open itself; the contract, types and papers. FA-R150 to R163 and R165 to R169 met; FA-R152 and R156 are not shown on a microVM before the release PR. The new scenarios are run by the lane owner |
+| 2026-12-30 | FA6 W3 to W5 | Opens in the line and the clock for stays; the route `POST /v1/pages/{id}/open` with the open itself; the contract, types and papers. FA-R150 to R163 and R165 to R169 met; FA-R152 and R156 are not shown on a microVM before the release PR. The ten new process scenarios passed and are active |
