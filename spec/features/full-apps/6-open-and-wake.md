@@ -4,7 +4,7 @@ code: FA
 lane: feat/full-apps
 phase: FA6 (size M)
 title: Open and wake, an open app shows the newest data and stays awake
-status: approved
+status: verified
 approved_by: "the coordinator, under Roshan's delegation of 2026-12-29 10:59Z: yes to all nine questions, by name"
 approved_at: 2026-12-29T12:09Z
 spec_page: https://claude.ai/artifact/DYiiwha3p3D6spEtS4cDgd
