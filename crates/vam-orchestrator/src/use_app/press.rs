@@ -12,6 +12,7 @@ use vam_spec::app_press::PressedBy;
 
 use super::answer::{self, Answer};
 use super::ask;
+use super::shared;
 use super::{
     earlier_press, is_question, not_changed, not_here, not_pressed, parse, place, press_hash,
     press_key, refused, unavailable, CheckedPress, Cleared, Place, Published, Request,
@@ -59,9 +60,24 @@ async fn answer(store: &SqliteWorkflowStore, call: &Call<'_>) -> Result<Answer, 
     let cleared = store
         .use_app
         .take(call.session_id, call.call_id, call.args_digest);
+    // Before anything is answered, pressed or asked (TA-R109).
+    if let Some(cleared) = &cleared {
+        shared::mark(store, call.session_id, cleared.words()).map_err(|fault| {
+            match (asking, call.args.fields.contains_key("button")) {
+                (true, _) => not_changed(fault),
+                (false, true) => not_pressed(fault),
+                (false, false) => fault,
+            }
+        })?;
+    }
     match cleared {
         Some(Cleared::Fault(fault)) => Ok(fault),
-        Some(Cleared::List) => Ok(answer::list(&super::apps(store, &place)?)),
+        Some(Cleared::List) => {
+            let apps = super::apps(store, &place)?;
+            let listed = shared::list(&apps, &shared::all(store, &place)?);
+            shared::mark(store, call.session_id, listed.words)?;
+            Ok(listed)
+        }
         Some(Cleared::Read(app)) => read(store, call, *app).await,
         Some(Cleared::Ask(question)) => Ok(ask::run(store, call, &place, *question).await),
         Some(Cleared::Press(press)) => Ok(run_press(store, call, &place, *press).await),
@@ -87,7 +103,16 @@ async fn read(
     call: &Call<'_>,
     app: Published,
 ) -> Result<Answer, String> {
-    let tables = ask::tables(store, call, &app).await;
+    // A shared app's place is not looked into until a reading can see whether it is awake
+    // (TA-4.9).
+    let tables = match app.shared {
+        Some(_) => app
+            .manifest
+            .data_folder
+            .as_ref()
+            .map(|_| Err(shared::ASLEEP)),
+        None => ask::tables(store, call, &app).await,
+    };
     let data = crate::app_call_page::open_data(store, &app.page).map_err(|_| unavailable())?;
     let layout = super::layout();
     tokio::task::spawn_blocking(move || {
@@ -173,7 +198,9 @@ async fn run_press(
         }
         Err(_) => return Answer::refusal(not_pressed(unavailable())),
     };
-    let snapshot = answer::snapshot_file(page, press.app.manifest.snapshot.as_deref());
+    // The files of a shared app's place are not the agent's, so no path of them is named.
+    let snapshot = answer::snapshot_file(page, press.app.manifest.snapshot.as_deref())
+        .filter(|_| press.app.shared.is_none());
     {
         let guard = RowGuard {
             store,
@@ -341,6 +368,17 @@ async fn repeat(
             "this call id was already used for another press",
         )));
     }
+    // The stored answer holds the app's words too.
+    let placed = store
+        .is_app_place(&row.space_id)
+        .map_err(|_| format!("{}; {}", unavailable(), answer::MAY_HAVE_SAVED))?;
+    let words = row
+        .page_id
+        .as_deref()
+        .filter(|_| placed)
+        .map(shared::words_of);
+    shared::mark(store, call.session_id, words)
+        .map_err(|fault| format!("{fault}; {}", answer::MAY_HAVE_SAVED))?;
     let deadline = Instant::now()
         + Duration::from_secs(crate::app_manifest::call_max_secs())
         + REPEAT_WAIT_EXTRA;
@@ -359,7 +397,7 @@ async fn repeat(
             .flatten()
             .ok_or_else(|| format!("{}; {}", unavailable(), answer::MAY_HAVE_SAVED))?;
     }
-    let snapshot = snapshot_of(store, &row);
+    let snapshot = snapshot_of(store, &row).filter(|_| !placed);
     Ok(answer::pressed(&row, snapshot.as_deref()))
 }
 

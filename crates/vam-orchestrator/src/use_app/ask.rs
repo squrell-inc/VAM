@@ -14,8 +14,8 @@ use super::press::{own_machine, Call};
 use super::{not_changed, refused, reply_fault, Place, Published};
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_call::{
-    app_folder_in, check_rate, data_in_the_session, guest_workspace_root, peek_rate, run_is_ending,
-    Target,
+    app_folder_in, app_has_moved, check_rate, data_in_the_session, guest_workspace_root, peek_rate,
+    run_is_ending, Target,
 };
 use crate::app_queue::queues;
 use crate::driver::{self, AppHandlerCallError, VAM_CODE_UNIMPLEMENTED};
@@ -96,6 +96,10 @@ pub(super) async fn run(
     question: Question,
 ) -> Answer {
     let page = &question.app.page;
+    // Until a question can start the machine of an app's place (TA-4.9).
+    if question.app.shared.is_some() {
+        return Answer::refusal(not_changed(reply_fault(&app_has_moved())));
+    }
     if let Err(reply) = check_rate(rate_limiter(), &place.owner, &page.page_id, Instant::now()) {
         return Answer::refusal(not_changed(too_many(&reply)));
     }
@@ -325,6 +329,7 @@ fn stopped_answer(stopped: &Stopped, file: Option<&str>) -> Answer {
         ours,
         app: detail.to_string(),
         failed: true,
+        words: None,
     }
 }
 

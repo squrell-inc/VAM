@@ -3691,10 +3691,13 @@ impl SessionSecurityContext {
             Some(expires_at),
             Some(&approval),
         ) {
-            Ok(()) => Ok(DecisionOutcome::Suspend {
-                approval_request_id: request_id,
-                diagnostic_message: "Using the app needs the person's approval".to_string(),
-            }),
+            Ok(()) => {
+                crate::use_app::shared::keep_card_app(store, &request_id, &plan.cleared);
+                Ok(DecisionOutcome::Suspend {
+                    approval_request_id: request_id,
+                    diagnostic_message: "Using the app needs the person's approval".to_string(),
+                })
+            }
             Err(e) => Err(ToolFailure::Fault(format!(
                 "failed to register HITL suspend: {e}"
             ))),

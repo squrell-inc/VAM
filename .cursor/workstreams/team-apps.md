@@ -581,7 +581,7 @@ One pull request into `feat/team-apps`. One wave after the other in one worktree
 |---|---|---|---|---|---|---|---|
 | W0 | 4.1 | Sonnet low | Three scenarios after a pattern | `e2e/scenarios/` | none | S, 350 YAML | [ ] |
 | W1 | 4.2, 4.3 | Sonnet high | Security: one wrong order lets a mail press a button | `whose_words.rs`, `whose_words/links.rs`, `choice_use.rs`, `chores.rs`, `open_thread.rs` | W0 | M, 500 | [ ] |
-| W2 | 4.4 to 4.7 | Sonnet high | Security: which apps, which words, which card | `use_app.rs`, `use_app/{answer,card,press}.rs`, new `use_app/shared.rs`, `page_share.rs`, `hitl.rs`, `security.rs` (`gate_use_app`) | W1 | L, 800 | [ ] |
+| W2 | 4.4 to 4.7 | Sonnet high | Security: which apps, which words, which card | `use_app.rs`, `use_app/{answer,card,press}.rs`, new `use_app/shared.rs`, `page_share.rs`, `hitl.rs`, `security.rs` (`gate_use_app`) | W1 | L, 800 | [x] |
 | W3 | 4.8 to 4.11 | Sonnet high | Security and concurrency: checks after a wait, a start that may be dropped | `use_app/{press,ask,shared}.rs`, `manager.rs` (a few lines), `workflow.rs` (one field), `app_call.rs` | W2, **TA2 PR 2** | L, 900 | [ ] |
 | W4 | 4.12 to 4.14 | Sonnet medium | A changed answer, and the texts in two crates | `page_data/looking.rs`, `app_call.rs` (`receipt_lines`), `openapi.yaml`, `vam-runtime/src/skills.rs`, `apps.head.md`, docs | W3 | M, 400 | [ ] |
 
@@ -628,11 +628,11 @@ W1 and W2 may be built before TA2's second PR merges (coordinator for Roshan, 20
 **T1:** `cargo test -p vam-orchestrator --lib -- whose_words choice_use chores open_thread own_words grants`. Scenarios: `a-tool-that-brings-outside-words-pauses-saved-choices,a-report-leaves-the-outside-words-pause-behind`.
 
 ### W2: which apps, which words, which card
-- [ ] `TA-4.4` **Finding and listing** (R100, R101, R102). The shared apps of the run's person: `list_shared_apps` and, by a new query beside it, their own in a place. The order of R102, `app_unclear` with the page id and the owner's name. Tests: the
+- [x] `TA-4.4` **Finding and listing** (R100, R101, R102). The shared apps of the run's person: `list_shared_apps` and, by a new query beside it, their own in a place. The order of R102, `app_unclear` with the page id and the owner's name. Tests: the
   spec's; the level taken away between two calls; no path and no workspace of another person in any answer; a run of a shared App and of a job get none.
-- [ ] `TA-4.5` **Reading** (R103 without the tables). `app` is the page id; `level`, `owner`, `shared`. No file names (fact 9): a long button list and cut data say so without a path. For the tables, until W3: the line that the machine sleeps.
-- [ ] `TA-4.6` **The words** (R109). The mark where the tool runs, for each kind of call. Tests: the spec's list, and a refused press, a wrong value and a repeat.
-- [ ] `TA-4.7` **The card** (R105's refusal, R111, R112). `level_too_low` before any card, by `let_in`. The exception for a free button. `named` for shared apps, the column, and `yes_stands` with the page id. Tests: every cause against a free button of
+- [x] `TA-4.5` **Reading** (R103 without the tables). `app` is the page id; `level`, `owner`, `shared`. No file names (fact 9): a long button list and cut data say so without a path. For the tables, until W3: the line that the machine sleeps.
+- [x] `TA-4.6` **The words** (R109). The mark where the tool runs, for each kind of call. Tests: the spec's list, and a refused press, a wrong value and a repeat.
+- [x] `TA-4.7` **The card** (R105's refusal, R111, R112). `level_too_low` before any card, by `let_in`. The exception for a free button. `named` for shared apps, the column, and `yes_stands` with the page id. Tests: every cause against a free button of
   this app, of another shared one and of a private one; flagged text in a row; two apps with one title and owner.
 
 **Traps**
