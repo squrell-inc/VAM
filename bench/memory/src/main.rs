@@ -2,6 +2,7 @@
 //! `retrieve`, `run` and `report` (MBM-7.3). `run` makes model calls and needs `--base-url` and `--yes`.
 
 mod answer;
+mod answers;
 mod fetch;
 mod judge;
 mod locomo;
@@ -117,6 +118,9 @@ enum Command {
         #[arg(long, default_value = "bench/memory/suggest/set.json")]
         set: PathBuf,
     },
+    /// The paid test of the memory note (ME7): the search by meaning and the answers with and
+    /// without the note. Prints the planned calls and an upper cost, and stops, without `--yes`.
+    Answers(answers::Options),
     /// Regenerate the table `README.md` from the result files in a directory.
     Report {
         #[arg(long, default_value = "bench/results/memory")]
@@ -139,6 +143,7 @@ fn git_commit() -> String {
 fn run(args: Args) -> Result<(), String> {
     match args.command {
         Command::Suggest { set } => suggest::run(&set),
+        Command::Answers(options) => answers::run(&options),
         Command::Fetch { datasets, only } => {
             let text = std::fs::read_to_string(&datasets)
                 .map_err(|e| format!("read {}: {e}", datasets.display()))?;

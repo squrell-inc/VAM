@@ -569,6 +569,11 @@ pub fn rows_asked(
             let mut prompt = crate::usage::PromptSize::default();
             ts.iter().for_each(|t| prompt.merge(&t.measure.prompt));
             row["promptPerCall"] = prompt.per_call();
+            // Only when the gateway reported any (ME-R707).
+            let dropped: u64 = ts.iter().map(|t| t.measure.thinking_dropped).sum();
+            if dropped > 0 {
+                row["thinkingDropped"] = json!(dropped);
+            }
             if let Some(v) = &variant {
                 row["variant"] = json!(v);
                 row["gridPinned"] = json!(ts.iter().any(|t| t.grid_pinned));
