@@ -1,0 +1,222 @@
+---
+feature: full-apps
+code: FA
+lane: feat/full-apps
+phase: FA14 (size M)
+title: An app's own design, inside the house rules
+status: approved
+approved_by: "the coordinator, who chose the recommended answers for Roshan under his message of 2026-12-30 19:08Z"
+approved_at: 2026-12-30T19:47Z
+spec_page: https://claude.ai/artifact/NvW4VHEvJFSyofhMnRNn7j
+design: "design/full-apps-many-screens.md (approved 2026-12-30), sections 2, 4 and 5; design/app-look-themes.md (approved by Roshan 2026-12-27), sections 5 and 7, phase AL8"
+tracker: .cursor/workstreams/full-apps.md
+repos: [VAM]
+new_routes: []
+changed_routes:
+  - "GET and PUT /v1/node/theme: the field `appAccents`, as approved in design/app-look-themes.md"
+changed_internal_messages: []
+new_dependencies: []
+changed_requirements: [FA-R2, AL-R101, AL-R104, CO-R205]
+id_range: FA14 uses FA-R330 to FA-R349 (FA-R350 to FA-R359 stay free)
+depends_on_specs:
+  - full-apps/10-screens.md, 12-charts.md, 13-own-blocks.md, 15-new-screen.md (FA-R386), Squrell-App full-apps/15-screens.md (FA-R379 to R381)
+  - app-look/6-light-and-dark.md, 7-company-look.md; chat-order (CO-R205 to CO-R210)
+locked_decisions_relied_on:
+  - The company's colours and letters win. Apps differ in layout, shape and motion.
+  - Every page can be read in light, dark, high contrast and the company look.
+  - VAM checks all CSS of agents with one checker.
+---
+
+# FA14: Design
+
+Read on `feat/full-apps` `58f1c060`.
+
+**House names** are the CSS values `--h-…` that VAM gives. The **design** of an app is `design/app.css` with the files it brings in,
+`design/print.css` and `look.json`.
+
+## Intent
+
+An app can look like itself: own layout, shapes and motion, in its own colour. It still fits the company, light and dark, and can be read.
+
+## Out of scope
+
+- Pictures, own fonts, own colours outside the house names. Own style in old apps, cards and documents.
+- Colours of a person (`ownThemes`, phase AL9 of the looks).
+- Working out the shades of the app's colour in the frame, and the admin's screen for it (FA15).
+
+## Allowed routes
+
+None new. `openapi.yaml` gets `appAccents` in the company theme.
+
+## Requirements
+
+### What can be styled
+
+**FA-R330** WHEN an app has `design/app.css` THE SYSTEM SHALL make these names classes that it can use:
+
+| In the files | In CSS |
+|---|---|
+| A statement, `people_table = Table(...)`, in the frame or a screen | `.people_table` |
+| A column, `Col("Last talk", …)` | `.last-talk`, on its cells |
+| An own block, `PersonCard` | `.PersonCard` |
+| A piece of VAM | `.Table`, and its named parts such as `.Stat-value` |
+| The open screen | `.at-people` on the page |
+| `class: "hot stage-{item.stage}"` on any piece or use | `.hot`, `.stage-lead` |
+| `class="…"` in an HTML part | As written |
+
+A value in `class:` is made small, with `-` for all but letters and digits. The list of pieces with their parts is one file in `spec/page/blocks/`, and names in it are kept from then on.
+Proves: an-app-wears-its-own-design; Unproven (unit test: vam-spec each row, a value `Won / lost`, two columns of one name)
+Status: pending
+
+**FA-R331** WHEN a page is drawn THE SYSTEM SHALL write only those classes that the app's CSS uses. An app without `design/` is drawn byte for byte as before.
+Proves: Unproven (unit test: vam-spec golden pages; an app with one rule)
+Status: pending
+
+**FA-R332** WHEN a class in the CSS is none of these THE SYSTEM SHALL refuse the app with file, line and a near name. A class with a value in it is known by its fixed start of at least two letters. `class:`, also in an HTML part, can't start with a capital or `vam-`, nor with `fx-` or `at-` unless VAM gives that name (FA-R330, FA-R341).
+Proves: a-mistake-in-the-design-names-file-line-and-fix; Unproven (unit test: vam-spec `.poeple_table`, `.stage-x`, `.vam-b-page`)
+Status: pending
+
+### The files
+
+**FA-R333** WHEN an app is read THE SYSTEM SHALL accept `design/<name>.css` and take `design/app.css` as the start. `@import "cards.css";` at its top brings in files of `design/`, each once. They hold at most 64 KB together. A file that nothing brings in warns.
+Proves: an-app-wears-its-own-design; Unproven (unit test: vam-spec a circle, `../`, an address, `app.css` missing, 65 KB)
+Status: pending
+
+**FA-R334** WHEN the CSS is read THE SYSTEM SHALL let every rule start from a known class, `:opening` or, for own values, `:root`, and allow behind it tags, `:hover`, `:focus-visible`, `:active`, `:first-child` and its family, `:has`, `:is`, `:not`, `::before`, `::after`, `[open]` and `[aria-current]`. The classes sit on pieces inside the page only. The "Are you sure?" box, VAM's messages and marks are no part of any piece's names, and rules are written so that they don't match inside them. VAM's own style for the box starts from fixed values and takes nothing over from the page around it: no colour, visibility, spacing, size or motion. `*`, ids, other attributes and names with `vam-` are refused. `@media` for width, contrast and motion, `@container`, `@supports` and `@keyframes` are allowed.
+Proves: a-design-can-not-touch-the-question-that-asks-first; Unproven (unit test: vam-spec each allowed and refused form, nested rules, `.hot ~ *`; browser test: `.at-people { color: transparent; visibility: hidden }`, `.at-people button`, and `:has` against the box, wherever it is drawn)
+Status: pending
+
+### The house rules
+
+**FA-R335** THE SYSTEM SHALL refuse these, each with what to write instead:
+
+| Refused | Instead |
+|---|---|
+| Any colour but the house names, `transparent`, `currentColor`, and `color-mix()` and gradients of them | `var(--h-main)` … |
+| `font-family`, `@font-face`, `font-size` outside `--h-t1` to `--h-t6` | The house sizes |
+| `border-radius` outside `--h-r1` to `--h-r3`, 0 and 50% | The house corners |
+| `url()`, `image-set()`, pictures, `@import` elsewhere, `@layer`, `@namespace`, `@page` | A piece of VAM |
+| `!important` | A closer selector |
+| `filter`, `backdrop-filter`, `mix-blend-mode`, `mask`, and `opacity` under 0.4 except in the steps of a motion that ends visible | A lighter house colour |
+| `position: absolute` on anything that can be pressed | `grid` or `flex` |
+| `position: fixed` and `sticky` | The page keeps its own scroll |
+| `infinite`, more than 3 repeats, motion that with its delay takes over 2 s | Motion that ends |
+| `content` with more than 40 characters, `pointer-events`, `user-select`, `cursor` other than `pointer` and `default` | Text belongs in blocks |
+| Setting a name with `--h-`, `--b-` or `--vam-`, or reading one with `--b-` or `--vam-` | Own names `--…`, and house names |
+
+Own names are followed to what they hold, so `--mine: red` is caught where it is set. The short forms (`font`, `background`, `border`, `animation`) are held to the same rules.
+Proves: a-design-keeps-the-house-rules; Unproven (unit test: vam-spec each row, also inside `var()` with a second value, `calc()`, `@media`, nesting, escapes and comments)
+Status: pending
+
+**FA-R336** WHEN VAM checks the CSS THE SYSTEM SHALL read it with the checker that all page CSS goes through, and add the rules above on what was read, never on the text. What the checker can't read is refused, not passed on. The result is written new from what was read.
+Proves: a-design-keeps-the-house-rules; Unproven (unit test: vam-page the known tricks of the page check's tests run on `design/`)
+Status: pending
+
+**FA-R337** THE SYSTEM SHALL give these house names, worked out from the names that the looks already set (`--b-…`, `--vam-…`), so they follow light, dark, high contrast, compact, the company and the app's colour:
+
+| Name | For |
+|---|---|
+| `--h-main`, `--h-on-main`, `--h-deep`, `--h-soft` | The app's colour, text on it, its strong and its light shade |
+| `--h-ground`, `--h-paper`, `--h-ink`, `--h-quiet`, `--h-line` | Page, boxes, text, quiet text, lines |
+| `--h-good`, `--h-warn`, `--h-bad` | The state colours |
+| `--h-t1` to `--h-t6` | Letter sizes from a large title to small print |
+| `--h-r1` to `--h-r3` | Corners: small, large, round |
+| `--h-fast`, `--h-slow`, `--h-ease` | Pace of motion |
+
+They are sent only with a page whose app uses them.
+Proves: a-design-follows-light-dark-and-the-company; Unproven (browser test: each name in the four sets of looks)
+Status: pending
+
+**FA-R338** THE SYSTEM SHALL make sure that `ink`, `quiet` and `deep` can be read on `ground`, `paper` and `soft`, and `on-main` on `main`, in every look (AL-R202). A rule that sets letters and ground to another pair is published with a warning that names it.
+Proves: a-design-follows-light-dark-and-the-company; Unproven (unit test: vam-spec each pair, a pair over an own name)
+Status: pending
+
+**FA-R339** WHEN HTML parts have `style`, `fill` or `stroke` THE SYSTEM SHALL allow house names there, and in the other colour attributes of FA-R319, and hold `style` to all rules of FA-R335 and to the list of properties of FA-R319.
+Proves: Unproven (unit test: vam-spec `fill="red"`, `fill="var(--h-main)"`)
+Status: pending
+
+### Motion
+
+**FA-R340** WHEN CSS says `:opening .hero { … }` THE SYSTEM SHALL let it play only while a screen opens (FA-R386), so never on an update or after a press on the same screen. `animation` outside `:opening`, `:hover`, `:focus-visible` and `:active` is refused; `transition` is allowed.
+Proves: Unproven (unit test: vam-spec; browser test: open, press, update)
+Status: pending
+
+**FA-R341** THE SYSTEM SHALL give three ready effects for `class:`, also without a `design/`: `fx-rise` and `fx-draw` when a screen opens, `fx-lift` under the mouse. They are sent only when used.
+Proves: Unproven (unit test: vam-spec an app with one effect and no `design/`)
+Status: pending
+
+**FA-R342** WHEN a person's device asks for less motion, or the company's `motion` is `none`, THE SYSTEM SHALL play none of an app's motion, and with `calm` only changes of colour and see-through. No rule of an app can win over this.
+Proves: Unproven (browser test: both settings, with a rule that is very specific)
+Status: pending
+
+### Drawing
+
+**FA-R343** WHEN a page of such an app is drawn THE SYSTEM SHALL send the app's CSS after VAM's own, all of it with every screen of a version, so that Squrell App can swap screens in place, at most 64 KB, beside the 32 KB of VAM's pieces. A widget gets only the rules that its first screen can use.
+Proves: an-app-wears-its-own-design; Unproven (unit test: vam-spec the bytes of an app and of its widget)
+Status: pending
+
+**FA-R344** THE SYSTEM SHALL keep an app's design inside the app: in Squrell App's frame, in widgets and on share pages it can't cover or move anything outside its own box.
+Proves: Unproven (browser test: a widget with negative margins, `absolute` and `transform`)
+Status: pending
+
+**FA-R345** WHEN an app has `design/print.css` THE SYSTEM SHALL use it as `printCss` is used today (CO-R205 to CO-R210), with its 32 KB, the names of FA-R330 and the house rules, but with `@page` allowed. `@media print` in `app.css` is refused and points there.
+Proves: Unproven (unit test: vam-spec the made `page.json`; an app without screens)
+Status: pending
+
+### The app's colour
+
+**FA-R346** WHEN an app has `look.json` THE SYSTEM SHALL accept `{"colour": "<name>"}` with one of the eight names in `spec/page/accents.json` (FA-R380), which it reads from that one file, and pin it in `page.json` as `accent`. Another name or key is a fault with a near name. Old apps may write `"accent"` in `page.json` themselves, as the looks' design says.
+Proves: an-app-has-its-own-colour-until-an-admin-says-no; Unproven (unit test: vam-spec `Teal`, `turquoise`, `{}`)
+Status: pending
+
+**FA-R347** WHEN a page of an app is drawn, for an open, a press, a read, a widget or a share, THE SYSTEM SHALL give `accent` in `clean` if the company allows that name now. So a change of the admin counts at the next drawing, also for apps published before.
+Proves: an-app-has-its-own-colour-until-an-admin-says-no; Unproven (unit test: vam-orchestrator each way a page is read)
+Status: pending
+
+**FA-R348** WHEN an admin saves the company theme THE SYSTEM SHALL take `appAccents`, a list of these names, each once. Missing means all eight, empty means none. Another name is refused as other wrong fields are today. Only who may change the theme today may change it.
+Proves: an-app-has-its-own-colour-until-an-admin-says-no; Unproven (unit test: vam-orchestrator missing, `[]`, a wrong name; a copy and a restore of the node keep it)
+Status: pending
+
+### The check
+
+**FA-R349** WHEN an app is published or checked THE SYSTEM SHALL list all faults of the design with the others, at most 20, by file and line of the file that the agent wrote, also for a file that was brought in.
+Proves: a-mistake-in-the-design-names-file-line-and-fix; Unproven (unit test: vam-spec a fault in the second of three files)
+Status: pending
+
+## Scenarios
+
+| Scenario | Proves |
+|---|---|
+| an-app-wears-its-own-design | FA-R330, FA-R333, FA-R343 |
+| a-mistake-in-the-design-names-file-line-and-fix | FA-R332, FA-R349 |
+| a-design-can-not-touch-the-question-that-asks-first | FA-R334 |
+| a-design-keeps-the-house-rules | FA-R335, FA-R336 |
+| a-design-follows-light-dark-and-the-company | FA-R337, FA-R338 |
+| an-app-has-its-own-colour-until-an-admin-says-no | FA-R346 to FA-R348 |
+
+## Safety
+
+- CSS can lie: hide a question, or make "delete" look like "save". So it can't reach VAM's own question (FA-R334), can't write long texts, and can't lay an invisible button over another one (FA-R335).
+- CSS can't load anything (FA-R335), so it can't tell anyone that a page was opened.
+- FA-R334 to FA-R336 are security-critical: their wave gets its own review.
+
+## Delivery
+
+- Starting point: the playground's `design.rs`, `house.css` and `rules.mjs` on `claude/project-thread-ofsxjd`. There rules look at the text; here at what lightningcss has read (`vam-page/src/css.rs`).
+- Starts after FA12 and FA13 are in the lane.
+- `spec/page/accents.json` is made by FA15. Use that file, and don't make another.
+- Update `docs/api/openapi.yaml`, `AGENTS.md`, `page_publish`'s text, and `spec/page/blocks/screens.md`.
+
+## Hand-offs
+
+- **FA15**: applies `accent`; the admin's switches.
+- **FA16**: the guide's chapter on design, with the house names and the example app.
+- **Follow-up**: a person's own theme (AL9).
+
+## Spec changes
+
+| date | requirement | class | approved by | PR | note |
+|---|---|---|---|---|---|
+| 2026-12-30 | FA-R2 | B | coordinator 2026-12-30T19:47Z | | `design/` and `look.json` are read (FA-R333, FA-R346) |
+| 2026-12-30 | AL-R101, AL-R104 | B | coordinator 2026-12-30T19:47Z | | An app's own CSS comes beside VAM's (FA-R343) |
+| 2026-12-30 | CO-R205 | B | coordinator 2026-12-30T19:47Z | | `design/print.css` in an app made of files (FA-R345) |

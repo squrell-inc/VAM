@@ -91,6 +91,7 @@ Status: pending
 | `Go("Open", person, id: item.id)`, also with `icon` and `quiet`, anywhere a `Button` may stand, row actions too | A button that looks like a link in a table row | `go_person` | The named ones |
 | `Form("go_people", […])` | A form | `go_people` | Its fields and its `values` |
 | `Pages(data.people)` | "Page 2 of 40", Back and Next, with this screen's own values | `go_people` | All, with another `page` |
+| An entry of `Nav` | A button in the menu | `go_people` | Only `menu`, with the screen's own name, so that Squrell App knows it from a `Go` |
 | `Back()` | An arrow with "Back", only while `data.here.back` is true | `back` | None |
 
 A move has no `confirm` and no `tone`. It is no action: it is not in `page.json`'s `actions`, not in the page's list of actions, and a press with such a name is 404 `action_not_found`, as for any unknown name.
@@ -265,3 +266,4 @@ All run as process tests with the real core. On a real machine: FA8.
 | 2026-12-30 | FA-R60 | B | coordinator 2026-12-30T19:20Z | | 100 files in a version of an app made of files (FA-R241) |
 | 2026-12-30 | FA-R151, FA-R152 | B | coordinator 2026-12-30T19:20Z | | The body may have `at`; the look is for one place (FA-R256) |
 | 2026-12-30 | AL-R210 | B | coordinator 2026-12-30T19:20Z | | In apps made of files `Nav` names routes, with 1 to 8 entries (FA-R244) |
+| 2026-12-30 | FA-R246 | A | told to the coordinator 2026-12-30 | | Clarifies how a menu entry differs from a `Go`: the value `menu`, a name that FA-R242 already keeps free (needed by FA15) |
