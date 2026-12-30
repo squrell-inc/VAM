@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 use vam_spec::app_core::{code, CoreAnswer, CorePart};
-use vam_spec::app_files::{self, App};
+use vam_spec::app_files::{self, App, Sql};
 
 use crate::open::{self, Found};
 use crate::rule::{self, List, Where};
@@ -31,7 +31,7 @@ pub fn ready_file(app: &App, file: &Path, run: &Run) -> Result<Connection, Box<C
     let (mut conn, tables) =
         open::repaired(file, &run.clock).map_err(|e| Box::new(answers::sqlite(&e)))?;
     if !tables {
-        make_once(&mut conn, app, run)?;
+        make_once(&mut conn, app, &[], run)?;
     }
     Ok(conn)
 }
@@ -49,12 +49,17 @@ impl<E: Into<rule::Stopped>> From<E> for NotMade {
     }
 }
 
-/// Makes the tables in one transaction, all or none of them.
-fn make_once(conn: &mut Connection, app: &App, run: &Run) -> Result<(), Box<CoreAnswer>> {
+/// Makes the tables in one transaction, all or none of them, and in it the rows of `sample`.
+pub(crate) fn make_once(
+    conn: &mut Connection,
+    app: &App,
+    sample: &[Sql],
+    run: &Run,
+) -> Result<(), Box<CoreAnswer>> {
     let done = conn
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(NotMade::from)
-        .and_then(|()| make(conn, app, run));
+        .and_then(|()| make(conn, app, sample, run));
     open::roll_back(conn);
     done.map_err(|not_made| {
         Box::new(match not_made {
@@ -65,7 +70,7 @@ fn make_once(conn: &mut Connection, app: &App, run: &Run) -> Result<(), Box<Core
 }
 
 /// Inside the transaction. Leaves it open when there is nothing to make, or nothing was made.
-fn make(conn: &mut Connection, app: &App, run: &Run) -> Result<(), NotMade> {
+fn make(conn: &mut Connection, app: &App, sample: &[Sql], run: &Run) -> Result<(), NotMade> {
     // Another prepare or press may have made them while this one waited for the lock.
     if open::has_tables(conn)? {
         return Ok(());
@@ -74,21 +79,30 @@ fn make(conn: &mut Connection, app: &App, run: &Run) -> Result<(), NotMade> {
     for sql in &app.tables {
         // The first failure ends it: after it SQLite may have left the transaction, and then a
         // later statement would be kept.
-        list.under(conn, Where::Tables, |conn| {
-            let mut statement = conn.prepare(&sql.text)?;
-            let mut rows = statement.raw_query();
-            while rows.next()?.is_some() {}
-            Ok(())
-        })?;
+        step(conn, &mut list, Where::Tables, sql)?;
     }
     if !open::has_tables(conn)? {
         return Err(NotMade::NoTable);
+    }
+    for sql in sample {
+        step(conn, &mut list, Where::Sample, sql)?;
     }
     // `tables.sql` gives the tables as they are after all change files, so none of them runs
     // (FA-R66, FA-R77).
     let number = app.changes.len();
     conn.execute_batch(&format!("PRAGMA user_version = {number}"))?;
     run.commit_tables(conn)?;
+    Ok(())
+}
+
+/// Runs one statement under the list of `place`, and drops the rows that it gives.
+fn step(conn: &mut Connection, list: &mut List, place: Where, sql: &Sql) -> Result<(), NotMade> {
+    list.under(conn, place, |conn| {
+        let mut statement = conn.prepare(&sql.text)?;
+        let mut rows = statement.raw_query();
+        while rows.next()?.is_some() {}
+        Ok(())
+    })?;
     Ok(())
 }
 

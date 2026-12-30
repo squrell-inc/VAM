@@ -434,6 +434,8 @@ pub struct SqliteWorkflowStore {
     pub(crate) effect_inflight: Mutex<std::collections::HashMap<String, usize>>,
     /// Paused marks that did not save yet (`whose_words`): every check reads them.
     pub(crate) unsaved_marks: crate::whose_words::UnsavedMarks,
+    /// The opens and stays that keep an app's machine awake (FA-R166).
+    pub(crate) app_use: crate::app_use::AppUse,
     /// `use_app` calls the gate cleared and the tool has not run yet (UA-R30).
     pub(crate) use_app: crate::use_app::Clearances,
     /// Woken when a run reaches a terminal state: a queued message may be able to
@@ -692,6 +694,7 @@ impl SqliteWorkflowStore {
             deferred_runs: Mutex::new(std::collections::HashMap::new()),
             effect_inflight: Mutex::new(std::collections::HashMap::new()),
             unsaved_marks: Default::default(),
+            app_use: Default::default(),
             use_app: Default::default(),
             queue_wake: tokio::sync::Notify::new(),
             resume_wake: tokio::sync::Notify::new(),
@@ -3576,6 +3579,7 @@ impl SqliteWorkflowStore {
     pub fn remove_thread_recorder(&self, session_id: &str) {
         crate::skill_cards::forget_session(session_id);
         self.app_data.forget(session_id);
+        self.app_use.forget(session_id);
         self.session_ends.forget_guest(session_id);
         if let Ok(mut lock) = self.thread_recorders.write() {
             lock.remove(session_id);
@@ -6309,6 +6313,7 @@ mod tests {
             deciding_rule: String::new(),
             always_offered: always,
             locked_reason: reason.to_string(),
+            for_app_calls: false,
         };
         store
             .record_session_tool_targets(
@@ -6413,6 +6418,7 @@ mod tests {
                         deciding_rule: String::new(),
                         always_offered: false,
                         locked_reason: stamped.to_string(),
+                        for_app_calls: false,
                     }],
                 )
                 .expect("rows");

@@ -9,6 +9,10 @@ pub enum PolicyMode {
     Shadow,
 }
 
+/// The engine's words for a denial that no policy caused: nothing permits the request.
+pub(crate) const NO_PERMIT: &str =
+    "Policy explicitly denied or no permit rule matched (deny-by-default)";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DecisionOutcome {
     Allow {
@@ -35,6 +39,14 @@ impl DecisionOutcome {
 
     pub fn is_suspended(&self) -> bool {
         matches!(self, DecisionOutcome::Suspend { .. })
+    }
+
+    /// True only for "no permit matched": no policy is named and the words are the engine's
+    /// own for that case. A `forbid`, an evaluation error (which names no policy either) and
+    /// every other denial answer false.
+    pub fn nothing_permits(&self) -> bool {
+        matches!(self, DecisionOutcome::Deny { diagnostic_message, matching_policies }
+            if matching_policies.is_empty() && diagnostic_message == NO_PERMIT)
     }
 
     /// Policies Cedar reported for this outcome.
@@ -309,4 +321,40 @@ pub trait PolicyDecisionPoint: Send + Sync {
     fn mode(&self) -> PolicyMode;
     fn generation(&self) -> u64;
     fn policy_bundle_digest(&self) -> String;
+}
+
+#[cfg(test)]
+mod nothing_permits_tests {
+    use super::*;
+    use crate::engine::CedarPolicyEngine;
+
+    fn answer(cedar: &str) -> DecisionOutcome {
+        CedarPolicyEngine::from_default_schema(cedar, PolicyMode::Enforce, 1)
+            .expect("compiles")
+            .evaluate(&EvaluationRequest {
+                principal: "Agent::\"a\"".into(),
+                action: "Action::\"ExecuteTool\"".into(),
+                resource: "Tool::\"use_app\"".into(),
+                context: EvaluationContext {
+                    side_effect: Some(2),
+                    ..Default::default()
+                },
+                entities: Vec::new(),
+            })
+    }
+
+    #[test]
+    fn only_a_missing_permit_is_nothing_permits() {
+        let other = r#"permit (principal, action, resource == Tool::"run");"#;
+        assert!(answer(other).nothing_permits());
+        assert!(!answer("permit (principal, action, resource);").nothing_permits());
+        assert!(!answer("forbid (principal, action, resource);").nothing_permits());
+        // An evaluation error can be a denial that names no policy.
+        let error = answer(
+            r#"permit (principal, action, resource)
+               when { context has side_effect && context.side_effect + 9223372036854775807 > 0 };"#,
+        );
+        assert!(error.is_denied() && error.matching_policies().is_empty());
+        assert!(!error.nothing_permits());
+    }
 }

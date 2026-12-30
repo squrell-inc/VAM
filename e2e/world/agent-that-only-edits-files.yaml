@@ -15,3 +15,5 @@ body:
         rules:
           - { target: "builtin:read_file", decision: allow }
           - { target: "builtin:edit_file", decision: allow }
+          - { target: "builtin:page_publish", decision: deny }
+          - { target: "builtin:write_file", decision: deny }

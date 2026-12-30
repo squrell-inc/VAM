@@ -1,0 +1,250 @@
+//! Presses, opens and stays of an app in its own place (team-apps TA-R11): with the agent that
+//! built it gone, retired and not allowed. The same app in its workspace says
+//! `agent_not_runnable`, and anybody else is told nothing more for a shared page.
+
+use serde_json::json;
+use vam_core::{CidAllocator, MockVmm};
+use vam_spec::v1::{AgentSpec, ResourceId, Version};
+
+use super::presses::{owner, pressing, AGENT};
+use super::*;
+use crate::app_call::{self, CallJob};
+use crate::app_open::{self, OpenJob};
+use crate::manager::SessionManager;
+
+const GONE: &str = "urn:vam:agent:local.vam.dev/acme/no-longer-here";
+const OTHERS: &str = "urn:vam:agent:local.vam.dev/acme/mallorys-own";
+
+fn sql(world: &World, sql: &str) {
+    let conn = world.chat.node.store.connection.lock().unwrap();
+    conn.execute_batch(sql).unwrap();
+}
+
+fn files_of(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            files_of(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+/// Puts the app in a place of its own, as the move does: the page, its data set and the published
+/// files. The machine of the tests goes along, as the app's own.
+fn move_out(world: &World) -> String {
+    let store = &world.chat.node.store;
+    let page = world.page(SNACKS);
+    let place = {
+        let conn = store.connection.lock().unwrap();
+        crate::app_place::make_place_in(&conn, &page.owner_user_id, &page.page_id).unwrap()
+    };
+    let layout = world.chat.node.wm.layout();
+    files_of(&layout.workspace_dir(SPACE), &layout.workspace_dir(&place));
+    sql(
+        world,
+        &format!(
+            "UPDATE pages SET space_id = '{place}' WHERE page_id = '{id}';
+             UPDATE data_sets SET space_id = '{place}' WHERE page_id = '{id}';
+             UPDATE sessions SET workspace_id = '{place}', origin = 'app' \
+             WHERE session_id = '{SESSION}';",
+            id = page.page_id
+        ),
+    );
+    place
+}
+
+fn moved_page(world: &World, id: &str) -> PageRow {
+    let store = &world.chat.node.store;
+    store.get_page_any_owner(id).unwrap().unwrap()
+}
+
+/// The status and code of a press, an open and a stay of the page by `caller`.
+async fn all_three(world: &World, page: &PageRow, caller: &str, key: &str) -> [(u16, String); 3] {
+    let manager = || {
+        let factory: crate::VmmFactory = Arc::new(|_, _| Box::new(MockVmm::new()));
+        let store = world.chat.node.store.clone();
+        // The app's machine is there, so nothing asks for a new one.
+        SessionManager::new(store, Arc::new(CidAllocator::default()), factory).0
+    };
+    let call = |key: &str| CallJob {
+        store: world.chat.node.store.clone(),
+        manager: manager(),
+        page: page.clone(),
+        caller: caller.to_string(),
+        key: Some(key.into()),
+        action: "add".into(),
+        input: json!({"title": "tea"}),
+    };
+    let pressed = app_call::handle(call(key)).await;
+    let opened = app_open::open(OpenJob {
+        store: world.chat.node.store.clone(),
+        manager: manager(),
+        page: page.clone(),
+        caller: caller.to_string(),
+    })
+    .await;
+    let stayed = app_open::stay(&world.chat.node.store, page, caller, crate::spaces::now());
+    let said = |status: u16, code: Option<&str>| (status, code.unwrap_or_default().to_string());
+    [
+        said(pressed.http_status, pressed.error_code()),
+        said(opened.http_status, opened.error_code()),
+        stayed.map_or(said(204, None), |s| said(s.http_status, s.error_code())),
+    ]
+}
+
+fn works() -> [(u16, String); 3] {
+    [200, 200, 204].map(|status| (status, String::new()))
+}
+
+fn refused(status: u16, code: &str) -> [(u16, String); 3] {
+    [0; 3].map(|_| (status, code.to_string()))
+}
+
+/// Publishes an agent of another person that is not for the page's owner.
+fn not_for_the_owner(world: &World) {
+    let store = &world.chat.node.store;
+    let role = crate::users::UserRole::Publisher;
+    let _ = store.create_user_with_role("mallory", "mallory", role);
+    let spec = AgentSpec {
+        resource_id: Some(ResourceId { urn: OTHERS.into() }),
+        display_name: "Hers".into(),
+        description: "test".into(),
+        role: "assistant".into(),
+        instruction_source: Some(
+            vam_spec::v1::agent_spec::InstructionSource::SystemInstructions("x".into()),
+        ),
+        ..Default::default()
+    };
+    store
+        .publish_agent_draft_with_owner(&spec, "mallory")
+        .unwrap();
+    let version = Version {
+        major: 1,
+        ..Default::default()
+    };
+    store.release_agent(OTHERS, &version).unwrap();
+    sql(
+        world,
+        &format!(
+            "INSERT OR REPLACE INTO agent_access_policy \
+             (urn, visibility, access_mode, updated_by, updated_at) \
+             VALUES ('{OTHERS}', 'restricted', 'approval', 'mallory', 1)"
+        ),
+    );
+}
+
+/// The agent that built the app, in one of three ways it can be lost.
+fn lose_the_agent(world: &World, how: &str) {
+    let named = |urn: &str| {
+        sql(
+            world,
+            &format!(
+                "UPDATE pages SET agent_urn = '{urn}';
+                 UPDATE spaces SET agent_urn = '{urn}' WHERE app_place_of IS NULL;"
+            ),
+        )
+    };
+    match how {
+        "gone" => {
+            named(GONE);
+        }
+        // A shared agent that was switched off 30 days ago and more (DS-R439).
+        "retired" => {
+            named(AGENT);
+            let store = &world.chat.node.store;
+            let app = store
+                .create_shared_app_once(&owner(world), "k", "n", AGENT, "1.0.0")
+                .unwrap()
+                .app_id;
+            sql(
+                world,
+                &format!(
+                    "UPDATE spaces SET app_id = '{app}' WHERE space_id = '{SPACE}';
+                     UPDATE apps SET deactivated_at = 1 WHERE app_id = '{app}';"
+                ),
+            );
+        }
+        _ => {
+            not_for_the_owner(world);
+            named(OTHERS);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_moved_app_works_with_the_agent_gone_retired_and_not_allowed() {
+    for how in ["gone", "retired", "not allowed"] {
+        let world = pressing().await;
+        let caller = owner(&world);
+        let id = world.page(SNACKS).page_id;
+        lose_the_agent(&world, how);
+        // In the workspace, the app needs its agent.
+        let page = moved_page(&world, &id);
+        assert_eq!(
+            all_three(&world, &page, &caller, "p1").await,
+            refused(403, "agent_not_runnable"),
+            "{how}, in the workspace"
+        );
+        move_out(&world);
+        let page = moved_page(&world, &id);
+        assert_eq!(
+            all_three(&world, &page, &caller, "p2").await,
+            works(),
+            "{how}, in its own place"
+        );
+    }
+}
+
+/// Also for a page that others may see, as a later step of sharing stores it.
+#[tokio::test]
+async fn anybody_else_is_told_owner_only_and_finds_no_page() {
+    let world = pressing().await;
+    let id = world.page(SNACKS).page_id;
+    let owner = owner(&world);
+    move_out(&world);
+    let store = &world.chat.node.store;
+    let role = crate::users::UserRole::Publisher;
+    let _ = store.create_user_with_role("bob", "bob", role);
+    for audience in ["owner", "users", "org"] {
+        sql(&world, &format!("UPDATE pages SET audience = '{audience}'"));
+        let page = moved_page(&world, &id);
+        assert_eq!(page.audience, audience);
+        assert_eq!(
+            all_three(&world, &page, "bob", audience).await,
+            refused(403, "owner_only"),
+            "{audience}"
+        );
+        assert_eq!(page_of(&world, "bob", &id).await, 404, "{audience}");
+    }
+    assert_eq!(page_of(&world, &owner, &id).await, 200);
+}
+
+/// The status of `GET /v1/pages/{id}` for this person.
+async fn page_of(world: &World, who: &str, id: &str) -> u16 {
+    use tower::ServiceExt;
+    let state = crate::api::decide::tests::app(world.chat.node.store.clone());
+    let record = crate::keys::ApiKeyRecord {
+        key_id: "key".into(),
+        owner_user_id: who.into(),
+        scopes: crate::keys::default_scopes_for_role(crate::users::UserRole::Publisher),
+        ..Default::default()
+    };
+    let auth = crate::api::auth::AuthContext {
+        key: crate::keys::AuthenticatedKey {
+            record,
+            source: crate::keys::AuthSource::ApiKey,
+            role: crate::users::UserRole::Publisher,
+        },
+    };
+    let request = axum::http::Request::builder()
+        .uri(format!("/v1/pages/{id}"))
+        .extension(auth)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let routes = crate::api::pages::routes().with_state(state);
+    routes.oneshot(request).await.unwrap().status().as_u16()
+}

@@ -88,7 +88,7 @@ Rules:
 - **One call at a time per Space.** Up to 4 more wait in order, each for at most 15 s; the next one is refused with 429 `app_busy`.
 - **Agent run live in the Space:** the call goes into that run's session (the workspace lock allows one session). Nothing writes from outside the machine.
 - **Run starts while an app session is live:** vamd lets the current call finish, commits and ends the app session, then boots the run as today. This costs one extra boot; adopting the session is in "Later".
-- **Idle end:** `VAMD_APP_IDLE_SECS` (default 300), a node setting like `VAMD_SESSION_IDLE_TTL_SECS`. The app sweep only ends sessions with `origin = 'app'` and no run.
+- **Idle end:** `VAMD_APP_IDLE_SECS` (default 300), a node setting like `VAMD_SESSION_IDLE_TTL_SECS`. The app sweep only ends sessions with `origin = 'app'` and no run. Opens and stays also count as use (full-apps FA-R166); under 120, an open app sleeps between two stays, which come every 2 minutes.
 - **Size:** an app session uses the same image and VM size as a run of the Space's agent (floor 2 vCPU, 512 MiB). It counts toward the node cap of 64 sessions.
 
 ## 3. Data

@@ -2279,6 +2279,42 @@ mod tests {
         (m, version)
     }
 
+    /// The folder of an app in its own place, where no file makes it: in the tree, and in the
+    /// disk image a machine boots from. A folder that is there keeps what it holds.
+    #[test]
+    fn a_folder_is_made_for_a_session_on_both_backends() {
+        let profile = StorageProfile::new("t".into(), 512 * 1024 * 1024);
+        for backend in [Drive9Backend::Directory, Drive9Backend::Ext4Image] {
+            let d = tempdir().unwrap();
+            let (m, _) = with_a_data_set(d.path(), backend);
+            m.materialize("s1", "ws", &profile, None, None, None)
+                .unwrap();
+            for folder in ["workspace/apps/new", "workspace/apps/bills"] {
+                m.make_folder("s1", folder).unwrap();
+                m.make_folder("s1", folder).unwrap();
+            }
+            let tree = m.layout().session_dir("s1").join("materialized");
+            assert!(tree.join("workspace/apps/new").is_dir(), "{backend:?}");
+            assert!(tree.join("workspace/apps/bills/page.json").is_file());
+            assert!(!m.layout().session_dir("s1").join("empty-folder").exists());
+            if backend == Drive9Backend::Ext4Image {
+                let image = m.layout().session_image_path("s1");
+                let asked = |path: &str| {
+                    let out = std::process::Command::new("debugfs")
+                        .args(["-R", &format!("stat /{path}")])
+                        .arg(&image)
+                        .output()
+                        .unwrap();
+                    String::from_utf8_lossy(&out.stdout).into_owned()
+                };
+                assert!(asked("workspace/apps/new").contains("Type: directory"));
+                assert!(asked("workspace/apps/bills/page.json").contains("Type: regular"));
+                assert!(!asked("workspace/apps/none").contains("Type:"));
+            }
+            assert!(m.make_folder("s1", "../out").is_err());
+        }
+    }
+
     #[test]
     fn a_start_puts_the_newest_version_in_on_both_backends() {
         use crate::history_file::{Cause, HistoryStore, VersionFacts};

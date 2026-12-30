@@ -199,6 +199,7 @@ VAM `e2e/scenarios/` (process):
 | 2026-12-27 | UA-R5 | B | Roshan, 2026-12-27 (AL1 spec, `spec/features/app-look/1-light-and-steady-base.md`) | AL1 | In `warnings`, one line about the rows shown can stand before the notes from Blocks (AL-R113). |
 | 2026-12-28 | UA-R2 | B | Roshan, 2026-12-28 (AL3 spec, `spec/features/app-look/3-filter-and-pop-ups.md`) | AL3 | A button or a form in a pop-up counts as any other (AL-R351). |
 | 2026-12-28 | UA-R5 | B | Roshan, 2026-12-28 (AL3 spec, `spec/features/app-look/3-filter-and-pop-ups.md`) | AL3 | In `warnings`, a line for each `Filter` with too many values can stand before the notes from Blocks (AL-R330). |
+| 2026-12-29 | UA-R14, UA-R15 | A | coordinator 2026-12-29 12:03Z | | Its text for `apps.md` now stands in `old-apps.md`. What holds for small apps too is also in the new `apps.md` (FA-R104, FA-R105, `full-apps/4-agents-test-and-use.md`) |
 
 ## Questions to the owner
 

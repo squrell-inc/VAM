@@ -1,0 +1,12 @@
+root = Page("To-do", [main])
+main = Grid([list, side], cols: 3, gap: "large")
+list = Section("My list", [Table(data.todos, [
+  Col("To-do", item.title),
+  Col("Due", date(item.due)),
+  Col("Status", Badge(item.status, tone: {open: "warning", done: "success"})),
+], actions: [
+  Button("Done", "done", values: {id: item.id}, when: item.status == "open"),
+  Button("Remove", "remove", values: {id: item.id}, confirm: "Remove this to-do?", tone: "danger"),
+], empty: "Nothing to do")], span: 2)
+side = Column([Stat("Open", number(data.totals.open)), add], span: 1)
+add = Form("add", [Input("title", "New to-do", required: true, maxLength: 200), Date("due", "Due")], submit: "Add")

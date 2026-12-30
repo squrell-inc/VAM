@@ -11,16 +11,19 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use vam_spec::v1::VamErrorCode;
 use vam_storage::{
-    list_workspace_files_from_head, put_workspace_file_checked, read_workspace_file_from_head,
-    Drive9Error, Drive9Layout, PutWorkspaceFile, WorkspaceFileEntry, WorkspaceFilesListing,
-    DEFAULT_MAX_LIST_FILES, MAX_DOWNLOAD_BYTES,
+    list_workspace_files_from_head, normalize_workspace_write_path, put_workspace_file_checked,
+    read_workspace_file_from_head, Drive9Error, Drive9Layout, PutWorkspaceFile, WorkspaceFileEntry,
+    WorkspaceFilesListing, DEFAULT_MAX_LIST_FILES, MAX_DOWNLOAD_BYTES,
 };
 
 use crate::api::auth::AuthContext;
 use crate::api::error::ApiError;
 use crate::api::{drive9_root, ensure_ready, json_http_response, percent_decode_path, AppState};
+use crate::app_idle::{put_app_away, PutAway, RUN_START_WAIT};
+use crate::app_queue::{queues, SpaceQueues};
 use crate::data_sets::{reading, DataSet, Reason};
 use crate::error::OrchestratorError;
+use crate::page_data::turn::{EndAppSession, Machines};
 use crate::workflow::SqliteWorkflowStore;
 
 const SCOPE: &str = "sessions:write";
@@ -335,6 +338,83 @@ async fn download_workspace_file(
         .into_response())
 }
 
+/// The refusals of an upload that need no lock.
+fn refuse_upload(store: &SqliteWorkflowStore, workspace_id: &str) -> Result<(), ApiError> {
+    if let Some(active) = super::inbox::working_session_on(store, workspace_id)? {
+        let run_id = store
+            .find_run_id_for_session(&active.session_id)?
+            .unwrap_or_else(|| "unknown".to_string());
+        return Err(OrchestratorError::AgentRunning {
+            workspace_id: workspace_id.to_string(),
+            session_id: active.session_id,
+            run_id,
+        }
+        .into());
+    }
+    store.refuse_if_space_is_going(workspace_id)?;
+    // A background apply holds the Space by a reservation while it moves HEAD; an upload then
+    // could be lost or could undo the applied changes.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if let Some(held) = store.active_workspace_reservation(workspace_id, now)? {
+        if store.get_background_job_of_run(&held.run_id)?.is_some() {
+            return Err(OrchestratorError::WorkspaceReserved {
+                workspace_id: workspace_id.to_string(),
+                cancel_command: crate::error::cancel_run_command(&held.run_id),
+                run_id: held.run_id,
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Stores an upload that passed [`refuse_upload`]. The app's machine is put away first and the
+/// Space stays held until the file is stored (FA-R164), or a press would start a machine on the
+/// old files and its end would undo the upload.
+async fn upload<E: EndAppSession + Clone>(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    queues: &SpaceQueues,
+    machines: &E,
+    workspace_id: &str,
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<PutWorkspaceFile, ApiError> {
+    // A path or a size that is refused leaves the machine alone.
+    normalize_workspace_write_path(rel_path)?;
+    let size = bytes.len() as u64;
+    if size > MAX_DOWNLOAD_BYTES {
+        return Err(Drive9Error::FileTooLarge {
+            size,
+            max: MAX_DOWNLOAD_BYTES,
+        }
+        .into());
+    }
+    let away = put_app_away(store, queues, machines, workspace_id, RUN_START_WAIT, false).await?;
+    let _hold = match away {
+        PutAway::Free(hold) => hold,
+        PutAway::Working(live) | PutAway::Stuck(live) => {
+            let run_id = store
+                .find_run_id_for_session(&live.session_id)?
+                .unwrap_or_else(|| "unknown".to_string());
+            return Err(OrchestratorError::AgentRunning {
+                workspace_id: workspace_id.to_string(),
+                session_id: live.session_id,
+                run_id,
+            }
+            .into());
+        }
+    };
+    // What came while this waited.
+    refuse_upload(store, workspace_id)?;
+    #[cfg(test)]
+    assert!(queues.held_alone(workspace_id), "stored without the hold");
+    put_file(store, layout, workspace_id, rel_path, bytes)
+}
+
 async fn put_workspace_file(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -347,49 +427,27 @@ async fn put_workspace_file(
 
     let workspace_id =
         crate::spaces::space_for_route(&state.store, auth.owner_user_id(), &guest_workspace_id)?;
-    if let Some(active) = super::find_active_session_on_workspace(&state.store, &workspace_id)? {
-        let run_id = state
-            .store
-            .find_run_id_for_session(&active.session_id)?
-            .unwrap_or_else(|| "unknown".to_string());
-        return Err(OrchestratorError::AgentRunning {
-            workspace_id,
-            session_id: active.session_id,
-            run_id,
-        }
-        .into());
-    }
-    state.store.refuse_if_space_is_going(&workspace_id)?;
-    // A background apply holds the Space by a reservation while it moves HEAD; an upload then
-    // could be lost or could undo the applied changes.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    if let Some(held) = state
-        .store
-        .active_workspace_reservation(&workspace_id, now)?
-    {
-        if state
-            .store
-            .get_background_job_of_run(&held.run_id)?
-            .is_some()
-        {
-            return Err(OrchestratorError::WorkspaceReserved {
-                workspace_id,
-                cancel_command: crate::error::cancel_run_command(&held.run_id),
-                run_id: held.run_id,
-            }
-            .into());
-        }
-    }
+    refuse_upload(&state.store, &workspace_id)?;
 
     let content_type = headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok());
     let bytes = decode_upload_body(content_type, &body)?;
 
     let rel_path = percent_decode_path(rest.trim_start_matches('/'));
     let layout = Drive9Layout::new(drive9_root());
-    let put = put_file(&state.store, &layout, &workspace_id, &rel_path, &bytes)?;
+    let machines = Machines {
+        manager: state.manager.clone(),
+        layout: crate::manager::drive9_layout(),
+    };
+    let put = upload(
+        &state.store,
+        &layout,
+        queues(),
+        &machines,
+        &workspace_id,
+        &rel_path,
+        &bytes,
+    )
+    .await?;
 
     let workspace_id_display = display_workspace_id(&guest_workspace_id, &workspace_id);
     let json = serde_json::to_string(&PutResponse {
@@ -406,8 +464,111 @@ async fn put_workspace_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_idle::made_up::Machines as MadeUp;
     use crate::data_sets::test_node::Node;
     use crate::data_sets::tests::SPACE;
+    use crate::session_end::Disposition;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    const NEW: &str = "workspace/new.txt";
+
+    /// A node with an app awake in the workspace that wrote a file of its own.
+    fn awake() -> (Arc<Node>, &'static SpaceQueues) {
+        let (node, _) = Node::with_bills(&[("a.txt", b"one")]);
+        node.start("s-app", None);
+        node.write("s-app", "by-the-app.txt", b"app");
+        (Arc::new(node), Box::leak(Box::default()))
+    }
+
+    fn ending(node: &Arc<Node>) -> MadeUp {
+        let node = node.clone();
+        MadeUp::new(move |session| {
+            node.end(session, Disposition::Live);
+            Ok(())
+        })
+    }
+
+    async fn add(
+        node: &Node,
+        queues: &SpaceQueues,
+        machines: &MadeUp,
+        path: &str,
+    ) -> Result<PutWorkspaceFile, StatusCode> {
+        let put = upload(
+            &node.store,
+            &node.layout,
+            queues,
+            machines,
+            SPACE,
+            path,
+            b"new",
+        );
+        put.await.map_err(|e| e.status)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_is_stored_while_the_apps_machine_is_awake_and_a_press_then_has_it() {
+        let (node, queues) = awake();
+        // A press that comes right after the machine is gone, before the file is stored.
+        let press = Arc::new(Mutex::new(None));
+        let machines = {
+            let (node, press) = (node.clone(), press.clone());
+            MadeUp::new(move |session| {
+                node.end(session, Disposition::Live);
+                let node = node.clone();
+                *press.lock().unwrap() = Some(tokio::spawn(async move {
+                    let _turn = queues.call_turn(SPACE).await.unwrap();
+                    node.start("s-next", None);
+                    node.read("s-next", "new.txt")
+                }));
+                std::thread::sleep(Duration::from_millis(100));
+                Ok(())
+            })
+        };
+        add(&node, queues, &machines, NEW).await.unwrap();
+        assert_eq!(machines.ended(), ["s-app"]);
+        let press = press.lock().unwrap().take().expect("a press");
+        assert_eq!(press.await.unwrap(), Some(b"new".to_vec()));
+        // Ending that machine keeps the upload, and what the first one wrote is there too.
+        node.end("s-next", Disposition::Live);
+        assert_eq!(node.saved_file("new.txt"), b"new");
+        assert_eq!(node.saved_file("by-the-app.txt"), b"app");
+    }
+
+    #[tokio::test]
+    async fn a_machine_that_stays_or_a_run_refuses_the_file_and_nothing_is_stored() {
+        let (node, queues) = awake();
+        let head = node.head_hash();
+        let stuck = MadeUp::stuck();
+        let refused = add(&node, queues, &stuck, NEW).await;
+        assert_eq!(refused.err(), Some(StatusCode::CONFLICT));
+
+        // A run of vamd's own on the app's machine, and then a run's machine.
+        node.add_run("s-app", "sys-1");
+        assert!(refuse_upload(&node.store, SPACE).is_err());
+        let machines = ending(&node);
+        let refused = add(&node, queues, &machines, NEW).await;
+        assert_eq!(refused.err(), Some(StatusCode::CONFLICT));
+        node.close("s-app");
+        node.add_session("s-run", Some("run-1"));
+        assert!(refuse_upload(&node.store, SPACE).is_err());
+        let refused = add(&node, queues, &machines, NEW).await;
+        assert_eq!(refused.err(), Some(StatusCode::CONFLICT));
+        assert!(machines.ended().is_empty());
+        assert_eq!(node.head_hash(), head);
+        assert!(!queues.is_held(SPACE));
+    }
+
+    #[tokio::test]
+    async fn a_refused_path_leaves_the_apps_machine_alone() {
+        let (node, queues) = awake();
+        assert!(refuse_upload(&node.store, SPACE).is_ok());
+        let machines = ending(&node);
+        let refused = add(&node, queues, &machines, "skills/x").await;
+        assert!(refused.is_err());
+        assert!(machines.ended().is_empty());
+    }
 
     fn paths(node: &Node, max: usize) -> (Vec<String>, bool) {
         let listing = list_files(&node.store, &node.layout, SPACE, max).unwrap();

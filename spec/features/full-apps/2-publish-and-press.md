@@ -174,8 +174,8 @@ Status: met
 
 ### Agents and old apps
 
-**FA-R49** WHEN an agent lists, reads, presses or asks a small app with `use_app` THE SYSTEM SHALL work as for an old app, because `use_app` reads `page.json`: `:ask` asks the person first, the values show their defaults, and an ask opens `data/app.db` with the notes of `tables.sql`. A list of buttons that is too long names `actions.sql` under `buttonsIn`, not `app.blocks`. `try_app` keeps refusing a small app until FA4, as today.
-Proves: an-agent-uses-an-app-made-of-files; unit tests: vam-orchestrator `use_app::tests::a_long_button_list_gives_names_and_where_to_read_the_rest`; vam-runtime `try_app::tests` (a path of `app.blocks` is refused)
+**FA-R49** WHEN an agent lists, reads, presses or asks a small app with `use_app` THE SYSTEM SHALL work as for an old app, because `use_app` reads `page.json`: `:ask` asks the person first, the values show their defaults, and an ask opens `data/app.db` with the notes of `tables.sql`. A list of buttons that is too long names `actions.sql` under `buttonsIn`, not `app.blocks`. `try_app` takes a small app by its `app.blocks` (FA-R90).
+Proves: an-agent-uses-an-app-made-of-files; unit tests: vam-orchestrator `use_app::tests::a_long_button_list_gives_names_and_where_to_read_the_rest`
 Status: met
 
 **FA-R50** WHEN an old app is published or pressed THE SYSTEM SHALL work as before. An old and a small app in one folder are two pages with the same data folder, so the second publish is refused as today, in words that name the folder and not `/dataFolder`.
@@ -257,6 +257,11 @@ stand-in is needed.
 | 2026-12-29 | FA-R38 | B | coordinator 2026-12-29 11:52Z | | Its save has cause `tables_changed` when it ran changes (FA-R74, FA-R76). From FA3, `full-apps/3-tables-that-change.md`. |
 | 2026-12-29 | FA-R40, FA-R41, FA-R42 | B | coordinator 2026-12-29 11:52Z | | A trial is also marked `only_look`, makes no data folder, and gets a private folder to write in (FA-R70, FA-R72). From FA3, `full-apps/3-tables-that-change.md`. |
 | 2026-12-29 | FA-R43, FA-R44, FA-R45 | B | coordinator 2026-12-29 11:52Z | | A press on data with missing changes prepares and presses again; `change_failed` in the first row (FA-R75). From FA3, `full-apps/3-tables-that-change.md`. |
+| 2026-12-29 | FA-R34, FA-R37 (full-apps) | A | coordinator 2026-12-29 12:03Z | | The maker of `page.json` and the words of the faults live in `vam-spec` (FA-R91) |
+| 2026-12-29 | FA-R49 (full-apps) | B | coordinator 2026-12-29 12:03Z | | `try_app` now takes a small app (FA-R90) |
+| 2026-12-29 | FA-R39 | B | coordinator 2026-12-29 12:09Z | | A copy's tables are made by the first open or press, whichever comes first (FA-R153) |
+| 2026-12-29 | FA-R42 | B | coordinator 2026-12-29 12:09Z | | For the look of an open vamd waits 2 s longer than the guest, not 10 (FA-R156) |
+| 2026-12-29 | FA-R44 | B | coordinator 2026-12-29 12:09Z | | The codes and times also hold for an open, with `app_change_failed` for `change_failed` (FA-R155, FA-R156) |
 
 ## Questions to the owner
 

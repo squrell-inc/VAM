@@ -5,6 +5,8 @@
 //! value on stdout. The check and the drawing are the ones a page open uses
 //! (`vam_spec::blocks::{check_app_page, draw_app_page}`); the runtime never runs them itself.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -21,6 +23,16 @@ pub struct AppPageRequest {
     pub manifest: Value,
     /// The data the page shows; `None` is the empty state.
     pub data: Option<Value>,
+    /// For an app made of files (full-apps FA-R92). Then `dir`, `files` and `program` are empty.
+    #[serde(default)]
+    pub app: Option<SmallPage>,
+}
+
+/// The files of an app made of files, by name inside its folder. The child reads them with the
+/// shared reader again; the columns are in `manifest.schema`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmallPage {
+    pub files: BTreeMap<String, String>,
 }
 
 /// Whether the page opens.
@@ -37,12 +49,13 @@ pub use draw::{draw, STACK_BYTES};
 
 #[cfg(feature = "app-page")]
 mod draw {
-    use std::collections::HashSet;
+    use std::collections::{BTreeMap, HashSet};
     use std::io::Read;
     use std::path::{Path, PathBuf};
 
     use vam_page::{FileSource, ReadError};
     use vam_spec::blocks::{check_app_page, draw_app_page, Theme};
+    use vam_spec::{app_files, small_app};
 
     use super::{AppPageExport, AppPageRequest};
 
@@ -94,6 +107,9 @@ mod draw {
 
     /// Checks the page and draws it once. The drawing itself is thrown away.
     pub fn draw(req: &AppPageRequest) -> AppPageExport {
+        if let Some(app) = &req.app {
+            return draw_small(&app.files, req);
+        }
         let files = Pinned {
             dir: PathBuf::from(&req.dir),
             names: req.files.iter().cloned().collect(),
@@ -106,7 +122,26 @@ mod draw {
             Err(text) => AppPageExport::Fault(text),
         }
     }
+
+    /// The same for an app made of files, with the words of a publish: one fault per line.
+    fn draw_small(files: &BTreeMap<String, String>, req: &AppPageRequest) -> AppPageExport {
+        let empty = serde_json::Value::Object(Default::default());
+        let data = req.data.as_ref().unwrap_or(&empty);
+        let drawn = app_files::read(files)
+            .and_then(|app| small_app::page_faults(files, &app, &req.manifest))
+            .and_then(|checked| small_app::drawn(&checked, data));
+        match drawn {
+            Ok(_) => AppPageExport::Ok,
+            Err(faults) => {
+                let lines: Vec<String> = faults.iter().map(ToString::to_string).collect();
+                AppPageExport::Fault(lines.join("\n"))
+            }
+        }
+    }
 }
+
+#[cfg(all(test, feature = "app-page"))]
+mod small_tests;
 
 #[cfg(all(test, feature = "app-page"))]
 mod tests {
@@ -132,6 +167,7 @@ mod tests {
                 "snapshot": "data/snapshot.json", "dataFolder": "data"
             }),
             data: Some(data),
+            app: None,
         }
     }
 

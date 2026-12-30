@@ -1299,6 +1299,44 @@ async fn restore_and_delete_are_in_the_audit_log() {
     }
 }
 
+/// team-apps TA-R21: the records of an app in its own place name no workspace.
+#[tokio::test]
+async fn the_audit_log_names_no_apps_own_place() {
+    let rig = Rig::new();
+    let ledger = Arc::new(vam_telemetry::PartitionedAuditLedger::new());
+    rig.store.set_audit_ledger(ledger.clone());
+    let place = {
+        let conn = rig.store.connection.lock().unwrap();
+        crate::app_place::make_place_in(&conn, "alice", &rig.page).unwrap()
+    };
+    rig.sql("UPDATE pages SET space_id = ?1", &[&place]);
+    rig.sql("UPDATE data_sets SET space_id = ?1", &[&place]);
+    rig.go_back(1).await.unwrap();
+    let page = rig.page.clone();
+    let deleting = rig
+        .changes
+        .delete(page, place, RemovalKind::Data, alice())
+        .await;
+    deleting.unwrap();
+    let key = vam_telemetry::tenant::TenantContext::partition_key(
+        vam_telemetry::current_tenant_id().as_str(),
+        crate::workflow::IDENTITY_AUDIT_PARTITION,
+    );
+    let restored = serde_json::json!({
+        "pageId": rig.page, "folder": FOLDER, "asAdmin": false, "restoredFrom": 1, "version": 3,
+    });
+    let deleted = serde_json::json!({
+        "pageId": rig.page, "folder": FOLDER, "asAdmin": false, "newestBefore": 3, "version": 4,
+        "appDeleted": false,
+    });
+    let records = ledger.read_partition(&key);
+    assert_eq!(records.len(), 2);
+    for (record, facts) in records.iter().zip([restored, deleted]) {
+        let digest = vam_storage::sha256_hex(facts.to_string().as_bytes());
+        assert_eq!(record.payload_digest, digest, "{facts}");
+    }
+}
+
 /// A delete that is finished after a cut says the same as one in one go, and leaves no file.
 #[tokio::test]
 async fn a_delete_finished_later_leaves_nothing_and_is_recorded_whole() {

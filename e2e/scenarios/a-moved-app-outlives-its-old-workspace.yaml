@@ -1,0 +1,81 @@
+# Proves: TA-R20
+id: a-moved-app-outlives-its-old-workspace
+title: A moved app outlives its old workspace
+description: >
+  The app is in a workspace of a shared App. The owner shares it, and the workspace is deleted with its app data. The app still opens, takes a press and has its history.
+tags: [workspace, apps]
+needs: process
+given:
+  - org-publisher
+  - agent-that-builds-apps
+  - shared-app-that-builds-apps
+  - org-member
+when:
+  - create-space: { label: Customer one, agent: agent-that-builds-apps, as: org-publisher }
+  - chat: { text: "e2e-step:build Write the snack app", agent: agent-that-builds-apps, as: org-publisher }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", agent: agent-that-builds-apps, as: org-publisher }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-publisher, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.spaceId, as: sp } }
+  - identity-request: { as: org-publisher, credential: key, path: "/v1/pages?kind=app&spaceId={{sp}}", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.title: Snack money } }
+  - identity-request: { as: org-publisher, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k1, body: { action: add, input: { title: Tea, cost: "10" } }, fields: { status: ok, durable: true } }
+  - space-of-app: { space: "{{sp}}", app: shared-app-that-builds-apps, ref: customer-1 }
+  - identity-request: { as: org-publisher, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, userIds: ["{org-member.userId}"] }, fields: { audience: users } }
+  - identity-request: { as: org-publisher, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.spaceId: { absent: true } } }
+  - identity-request: { as: shared-app-that-builds-apps, credential: app-key, method: delete, path: "/v1/apps/{{app:shared-app-that-builds-apps}}/spaces/{{sp}}?appData=delete", status: 200, fields: { deleted: true } }
+then:
+  - identity-request: { as: shared-app-that-builds-apps, credential: app-key, path: "/v1/apps/{{app:shared-app-that-builds-apps}}/spaces/{{sp}}", status: 404 }
+  - identity-request: { as: org-publisher, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, fields: { status: ok, page.clean.body: { contains: "Total: 10 rupees" } } }
+  - identity-request: { as: org-publisher, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k2, body: { action: add, input: { title: Nuts, cost: "5" } }, fields: { status: ok, durable: true, state.items.0.title: Tea, state.items.1.title: Nuts } }
+  - identity-request: { as: org-publisher, credential: key, path: "/v1/pages/{{pg}}/data", status: 200, fields: { state: safe, currentVersion: 4, versions.0.cause: press, versions.1.cause: press, versions.3.cause: new_app, versions.4: { absent: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/app_retention.rs
+  - vam:crates/vam-orchestrator/src/cleanup.rs
+  - vam:crates/vam-orchestrator/src/spaces.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: pending
+expectFail: { step: when.10, class: product }

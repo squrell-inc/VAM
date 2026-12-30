@@ -67,6 +67,25 @@ impl SqliteWorkflowStore {
         .is_some_and(|kind| kind == "shared")
     }
 
+    /// Whether the workspace `space_id` is a shared App's Space. Unlike
+    /// [`Self::is_shared_app_space`] it tells an error, for a caller that must give nothing when
+    /// the answer can't be read (FA-R128).
+    pub(crate) fn is_shared_app_workspace(
+        &self,
+        space_id: &str,
+    ) -> Result<bool, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let found = conn
+            .query_row(
+                "SELECT 1 FROM spaces s JOIN apps a ON a.app_id = s.app_id \
+                 WHERE s.space_id = ?1 AND a.kind = 'shared'",
+                params![space_id],
+                |_| Ok(()),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
     /// The Space of `(app, ref)`: found, or made when `may_create`. Returns the row and whether
     /// this call made it. One lock holds the lookup and the insert, so two racing calls with the
     /// same ref get one Space. A found Space is touched (`last_active_at`).
@@ -166,7 +185,7 @@ impl SqliteWorkflowStore {
         let (after_t, after_id) = after.unwrap_or((i64::MIN, String::new()));
         let mut stmt = conn.prepare(&format!(
             "SELECT {SPACE_COLUMNS} FROM spaces WHERE owner_user_id = ?1 AND app_id = ?2 \
-             AND hidden_for_job IS NULL AND (created_at, space_id) > (?3, ?4) ORDER BY created_at, space_id LIMIT ?5"
+             AND hidden_for_job IS NULL AND app_place_of IS NULL AND (created_at, space_id) > (?3, ?4) ORDER BY created_at, space_id LIMIT ?5"
         ))?;
         let rows = stmt
             .query_map(

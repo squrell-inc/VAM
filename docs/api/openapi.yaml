@@ -1355,6 +1355,77 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallError" }
+  /v1/pages/{id}/open:
+    post:
+      summary: Open an app, or keep it awake
+      description: |
+        For an app made of files (`app.blocks`). An open wakes the app's machine, takes one look at
+        the data with the files of the published version and answers with the page drawn again. It
+        saves only when tables, changes or a repair were missing. With `"stay": true` it only says
+        that the app is still in view: it never starts a machine or waits, and answers 204. The same
+        caller as for a press: scope `sessions:write`, only the owner of the Space; an App key is
+        refused (403). No `Idempotency-Key` is needed. A person may make 120 calls a minute on one
+        page, opens and stays together (20 at once), apart from the count of presses. An open goes
+        last in the Space's line, takes none of its waiting places and waits at most 15 s. An open
+        writes no call row. A failed open changes no saved picture. Errors have the shape of a
+        press.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AppOpenRequest" }
+      responses:
+        "200":
+          description: The open worked.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppOpenResult" }
+        "204": { description: "A stay (`stay: true`) was taken, also when there was no machine to keep awake." }
+        "400":
+          description: "`input_invalid` (with `field`): the body is not `{}`, `{\"stay\": false}` or `{\"stay\": true}`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "401": { description: Missing or invalid bearer token. }
+        "403":
+          description: "Missing `sessions:write`, or an App key; `owner_only`; `agent_not_runnable`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "404":
+          description: "`page_not_found`, or `not_an_app` (also an app with its own program)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "422":
+          description: |
+            `app_error` (the app's files or data were refused; `appCode`, `appMessage`),
+            `app_change_failed` (a change to the tables failed; `appCode`, `appMessage`),
+            `handler_exit` or `handler_bad_output`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "429":
+          description: "`rate_limited` or `app_busy` (the Space stayed busy for 15 s, or an agent run holds it with no machine). `Retry-After` is set."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "503":
+          description: "`node_full` (an open starts a machine only while fewer than 56 of the node's 64 places are taken), `machine_unavailable`, `app_data_unavailable` (with `reason`) or `storage_unavailable`. `Retry-After` is set on all but `app_data_unavailable`."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "504":
+          description: "`handler_timeout`: the look or the prepare took too long."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
   /v1/pages/{id}/audience:
     get:
       summary: Read who a page is shared with
@@ -13366,6 +13437,28 @@ components:
               type: object
               description: "Same shape as `version.clean` on the owner's page open: the lane 1 `CleanPage` (format, title, lang, css, body, assets, fonts, actions, warnings)."
               additionalProperties: true
+    AppOpenRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        stay: { type: boolean, description: "True: only keep the app's machine awake. Absent or false: open the app." }
+    AppOpenResult:
+      type: object
+      required: [status, coldStart, durationMs]
+      properties:
+        status: { type: string, enum: [ok] }
+        coldStart: { type: boolean, description: True when this open started the app's machine. }
+        durationMs: { type: integer }
+        page:
+          type: object
+          required: [version, clean]
+          description: "The app page drawn from what this open saw, as `page` of `AppCallResult`. Absent when the draw fails, takes over 5 s, finds the page deleted, or gives a `clean` over 1 MiB of JSON; then read the page with `GET /v1/pages/{pageId}`."
+          properties:
+            version: { type: integer, description: The page version the open looked with. }
+            clean:
+              type: object
+              description: "Same shape as `version.clean` on the owner's page open."
+              additionalProperties: true
     OutsideActionStartRequest:
       type: object
       required: [idempotency_key]
@@ -13419,8 +13512,8 @@ components:
         retryable: { type: boolean }
         errorCode: { type: string }
         field: { type: string, description: With `input_invalid`; empty when the body itself is wrong. }
-        appCode: { type: string, description: With `app_error`. }
-        appMessage: { type: string, description: With `app_error`; at most 1000 characters. }
+        appCode: { type: string, description: With `app_error` and `app_change_failed`. }
+        appMessage: { type: string, description: With `app_error` and `app_change_failed`; at most 1000 characters. }
         reason: { type: string, description: "With `app_data_unavailable`: `unreadable`, `newer_format`, `move_failed`, `overlap` (another app of the Space uses the same folder), `not_moved`, `deleting` or `missing` (the agent removed it from its machine; it comes back when its work ends)." }
         stderrTail: { type: string, description: With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. }
     PageAudience:
