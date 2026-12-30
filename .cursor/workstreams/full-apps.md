@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: full-apps
-current_phase: FA6
+current_phase: FA9
 design_docs:
   - design/full-apps-small-app.md
 specs: spec/features/full-apps/
@@ -44,7 +44,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 | [x] | FA2 Publish and press | FA1 | `2-publish-and-press.md`, approved 2026-12-29; #619, #623, #624 |
 | [x] | FA3 Tables that change | FA2 | `3-tables-that-change.md`, approved 2026-12-29; #625, #626 |
 | [x] | FA4 Agents test and use it | FA2; its part on changed tables FA3 | `4-agents-test-and-use.md`, approved 2026-12-29; #627 |
-| [ ] | FA5 Every agent | FA4 | `5-every-agent.md`, approved 2026-12-29 |
+| [x] | FA5 Every agent | FA4 | `5-every-agent.md`, approved 2026-12-29; #631, #633 |
 | [x] | FA6 Open and wake | FA2; FA3 for changed tables | `6-open-and-wake.md`, approved 2026-12-29; #628, #629 |
 | [x] | FA7 In Squrell App | FA6; FA5 for the permissions screen | `7-in-squrell-app.md` in Squrell-App and `7-typed-text.md` here (the page script), approved 2026-12-29 |
 | [ ] | FA8 The speed goals | FA7 | |
@@ -1727,3 +1727,4 @@ None touches a route, a message or a locked decision, so "changes" below is abou
 | 2026-12-30 | FA6 W3 to W5 | Opens in the line and the clock for stays; the route `POST /v1/pages/{id}/open` with the open itself; the contract, types and papers. FA-R150 to R163 and R165 to R169 met; FA-R152 and R156 are not shown on a microVM before the release PR. The ten new process scenarios passed and are active |
 | 2026-12-30 | FA6 | Verified: FA-R150 to R169 met. FA-R152 and R156 on a real machine wait for the microVM scenario in the release pull request. Merged with #628 and #629 |
 | 2026-12-30 | FA5 W5 | FA-5.16 to 5.20: `try_app` needs `run` only for an app with `page.json`; the run input `app_tools_only`, the sentences on the tools, the "Make" line and the file advice; two scenarios in place of one; papers. FA-R120 to R134 met. The eight tools measure 6,642 bytes. Not run: the rest of the orchestrator's tests, the other process scenarios, a microVM |
+| 2026-12-30 | FA5 | Verified: FA-R120 to R134 met; all 910 process scenarios passed. Links, files with two names and the core's list of calls are shown by unit tests until the microVM scenario of the release pull request. Merged with #631 and #633 |
