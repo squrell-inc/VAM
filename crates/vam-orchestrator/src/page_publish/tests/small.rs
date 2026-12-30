@@ -133,6 +133,124 @@ fn pinned(f: &Fixture) -> Vec<String> {
         .collect()
 }
 
+const RULES: &str = "Always show amounts in euros.";
+
+fn save_rules(f: &Fixture) {
+    f.store
+        .put_node_theme("admin", &crate::node_theme::Theme::default(), Some(RULES))
+        .unwrap();
+}
+
+/// A publish's `companyRules`.
+async fn told(f: &Fixture, call: &str) -> Option<String> {
+    let answer: Value = serde_json::from_str(&publish(f, call).await.unwrap()).unwrap();
+    assert!(answer["pageId"].is_string(), "{answer}");
+    answer["companyRules"].as_str().map(String::from)
+}
+
+fn rules_answer() -> String {
+    format!(
+        "Your company's rules for apps, written by an admin. If this app breaks one, change it \
+         and publish once more, unless the person asked for it. If not, do nothing.\n\n{RULES}"
+    )
+}
+
+#[tokio::test]
+async fn the_first_app_of_a_run_answers_the_companys_rules() {
+    let machine = guest_with_columns(columns());
+    let f = with_app(&machine, &[]);
+    save_rules(&f);
+    // A refused publish before it takes nothing from it.
+    assert!(f
+        .publish(
+            "c0",
+            vec![("path", s(ENTRY)), ("kind", s("app")), ("title", s(""))]
+        )
+        .await
+        .is_err());
+    assert_eq!(told(&f, "c1").await, Some(rules_answer()));
+    assert_eq!(told(&f, "c2").await, None);
+}
+
+#[tokio::test]
+async fn a_card_answers_no_rules_and_takes_nothing_from_the_app() {
+    let machine = guest_with_columns(columns());
+    let mut f = on(&machine);
+    let mut files = app_files(&[]);
+    files.push((
+        "cards/a/page.blocks".to_string(),
+        "root = Page(\"Snacks\", [Text(\"Twelve\")])\n",
+    ));
+    assert!(save(&mut f, Saved::Tree, &files, &[]));
+    save_rules(&f);
+    let card = vec![
+        ("path", s("cards/a/page.blocks")),
+        ("kind", s("card")),
+        ("title", s("Snacks")),
+    ];
+    let answer = f.publish("c1", card).await.unwrap();
+    assert!(!answer.contains("companyRules"), "{answer}");
+    assert_eq!(told(&f, "c2").await, Some(rules_answer()));
+}
+
+#[tokio::test]
+async fn an_old_app_answers_the_rules_once_too() {
+    let machine = guest_with_columns(columns());
+    let mut f = on(&machine);
+    let manifest = app_manifest().to_string();
+    let mut files = app_files(&[]);
+    files.push(("apps/old/page.json".to_string(), manifest.as_str()));
+    files.push(("apps/old/page.blocks".to_string(), APP_PAGE));
+    files.push(("apps/old/handler.py".to_string(), "print(1)"));
+    files.push((
+        "apps/old/snapshot.json".to_string(),
+        "{\"headline\":\"Ten\"}",
+    ));
+    assert!(save(&mut f, Saved::Tree, &files, &[]));
+    save_rules(&f);
+    let old = vec![
+        ("path", s("apps/old/page.json")),
+        ("kind", s("app")),
+        ("title", s("Old")),
+    ];
+    let answer: Value = serde_json::from_str(&f.publish("c1", old).await.unwrap()).unwrap();
+    assert_eq!(answer["companyRules"], json!(rules_answer()), "{answer}");
+    // Another app of the same run.
+    assert_eq!(told(&f, "c2").await, None);
+}
+
+#[tokio::test]
+async fn no_rules_are_answered_to_a_refresh_run_or_where_vam_cannot_tell() {
+    let machine = guest_with_columns(columns());
+    let sql = |f: &Fixture, statement: &str| {
+        f.store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch(statement)
+            .unwrap();
+    };
+    // No rules.
+    let f = with_app(&machine, &[]);
+    assert_eq!(told(&f, "c1").await, None);
+
+    let f = with_app(&machine, &[]);
+    save_rules(&f);
+    sql(&f, "UPDATE runs SET source = 'card_refresh:pin-1'");
+    assert_eq!(told(&f, "c1").await, None, "a refresh run");
+
+    let f = with_app(&machine, &[]);
+    save_rules(&f);
+    sql(&f, "UPDATE node_theme SET app_rules = x'ff'");
+    assert_eq!(told(&f, "c1").await, None, "rules that can't be read");
+
+    let f = with_app(&machine, &[]);
+    save_rules(&f);
+    // A source that is no text can't be read.
+    sql(&f, "UPDATE runs SET source = x'ff'");
+    assert_eq!(told(&f, "c1").await, None, "an unreadable source");
+}
+
 /// The words of a page check that an author of files never sees.
 fn has_no_old_word(text: &str) {
     for old in [

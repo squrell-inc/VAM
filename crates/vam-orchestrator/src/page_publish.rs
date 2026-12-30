@@ -1402,8 +1402,44 @@ fn is_card_refresh(store: &SqliteWorkflowStore, run_id: &str) -> bool {
     source.is_some_and(|source| source.starts_with(crate::card_refresh::SOURCE_PREFIX))
 }
 
+/// What the answer of the first publish of an app in a run says before the company's rules
+/// (full-apps FA-R206).
+const COMPANY_RULES: &str = "Your company's rules for apps, written by an admin. If this app \
+    breaks one, change it and publish once more, unless the person asked for it. If not, do nothing.";
+
+/// The `companyRules` part of the answer to the stored version of an app (FA-R206): only for the
+/// first one of the run, and never in a run that only refreshes a pinned page, which nobody
+/// watches and which must not change the app (AH-R308). Where VAM can't tell, there is none.
+fn company_rules(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    run_id: &str,
+    page_id: &str,
+    version: i64,
+) -> Option<String> {
+    let rules = crate::app_rules::for_session(store, session_id);
+    if rules.is_empty() {
+        return None;
+    }
+    // Not `is_card_refresh`: that one takes an unreadable source for no refresh.
+    let asked = store.run_source(run_id).and_then(|source| {
+        let refresh = crate::card_refresh::SOURCE_PREFIX;
+        Ok(!source.is_some_and(|source| source.starts_with(refresh))
+            && store.is_first_app_of_run(run_id, page_id, version)?)
+    });
+    match asked {
+        Ok(true) => Some(format!("{COMPANY_RULES}\n\n{rules}")),
+        Ok(false) => None,
+        Err(why) => {
+            tracing::warn!("{run_id}: the answer has no rules for apps: {why}");
+            None
+        }
+    }
+}
+
 /// Runs one call: `Ok` is the tool result text (`{"pageId","version","kind","title"}`, `"size"`
-/// for a card or an app that has one, and `"warnings"` when there are any).
+/// for a card or an app that has one, `"warnings"` when there are any, and `"companyRules"` as
+/// [`company_rules`] says).
 pub async fn run(
     store: &SqliteWorkflowStore,
     layout: Drive9Layout,
@@ -1695,6 +1731,12 @@ pub async fn run(
     }
     if !warnings.is_empty() {
         answer["warnings"] = json!(warnings);
+    }
+    if args.kind == "app" {
+        let (page_id, version) = (&published.page_id, published.version);
+        if let Some(rules) = company_rules(store, session_id, run_id, page_id, version) {
+            answer["companyRules"] = json!(rules);
+        }
     }
     Ok(answer.to_string())
 }

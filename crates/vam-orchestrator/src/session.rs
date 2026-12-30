@@ -1467,6 +1467,8 @@ pub fn initialize_session_schema(connection: &Connection) -> Result<(), Orchestr
         "brings_outside_words",
         "INTEGER NOT NULL DEFAULT 0",
     )?;
+    // full-apps FA-R207: the rules for apps that the session's guide was written with.
+    crate::spaces::add_column_if_missing(connection, "sessions", "app_rules_digest", "TEXT")?;
     Ok(())
 }
 
