@@ -1,0 +1,89 @@
+id: an-agent-books-many-rows-in-one-press
+title: An agent books many rows in one press
+description: >
+  An action takes a list of rows. The agent books three rows in one press, with the default for a field it left out. A list with a bad row is refused with the row and the field, and one row that breaks a rule of the table undoes all. An action in JavaScript gets the same list as objects.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-uses-apps
+when:
+  - chat: "e2e-step:build Write the app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Bookings } }
+  - chat: { text: "e2e-step:many Book three rows for Asha", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "Booked 3 lines" } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.html: { contains: "Lines: 3, total: 470" } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 400, idempotencyKey: r-bad, body: {"action": "book", "input": {"who": "Bilal", "lines": [{"what": "Bus", "amount": 5}, {"what": "Bun", "amount": "lots"}]}}, fields: { errorCode: input_invalid, field: lines, message: "row 2, amount: must be a number" } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 422, idempotencyKey: r-rule, body: {"action": "book", "input": {"who": "Bilal", "lines": [{"what": "Bus", "amount": 5}, {"what": "", "amount": 1}]}}, fields: { errorCode: app_error, appCode: refused } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: r-js, body: {"action": "book_twice", "input": {"who": "Chitra", "lines": [{"what": "Pen", "amount": 10}, {"what": "Pad"}]}}, fields: { status: ok, durable: true, result.message: "Booked 2 lines twice", state.total.line: "Lines: 7, total: 490" } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, lacks: "Bilal", fields: { version.html: { contains: "Lines: 7, total: 490" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/use_app.rs
+  - vam:crates/vam-orchestrator/src/app_call/core_press.rs
+  - vam:crates/vam-orchestrator/src/small_app.rs
+  - vam:crates/vam-spec/src/app_input.rs
+  - vam:crates/vam-spec/src/app_files/mod.rs
+  - vam:crates/vam-app/src/values.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/books/app.blocks
+          content: |
+            root = Page("Bookings", [Text(data.total.line), Table(data.items, [Col("Who", item.who), Col("What", item.what), Col("Amount", item.amount)], empty: "Nothing booked")])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/books/queries.sql
+            content: |
+              -- name: items :many
+              select who, what, amount from line order by id;
+
+              -- name: total :one
+              select 'Lines: ' || count(*) || ', total: ' || cast(coalesce(sum(amount), 0) as integer) as line from line;
+        - name: write_file
+          args:
+            path: apps/books/actions.sql
+            content: |
+              -- name: book (who: text, lines: list(what: text, amount: number = 0)) :free "Booked {lines} lines"
+              -- Books many rows at once
+              insert into line (who, what, amount) select :who, value ->> 'what', value ->> 'amount' from json_each(:lines);
+        - name: write_file
+          args:
+            path: apps/books/tables.sql
+            content: |
+              create table line (
+                id INTEGER primary key,
+                who TEXT not null,
+                what TEXT not null check (what <> ''),
+                amount REAL not null
+              );
+        - name: write_file
+          args:
+            path: apps/books/logic/book.js
+            content: |
+              // name: book_twice (who: text, lines: list(what: text, amount: number = 0)) :free "Booked twice"
+              function book_twice({ who, lines }) {
+                for (const line of lines.concat(lines)) {
+                  app.run('insert into line (who, what, amount) values (:who, :what, :amount)', { who, what: line.what, amount: line.amount });
+                }
+                return 'Booked ' + lines.length + ' lines twice';
+              }
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/books/app.blocks, kind: app, title: Bookings } } }
+  - when: { step: many, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: apps/books, button: book, values: { who: Asha, lines: [{ what: Taxi, amount: 450 }, { what: Tea, amount: 20 }, { what: Water }] } } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+  - when: { toolName: use_app }
+    reply: { text: Done. }
+status: active

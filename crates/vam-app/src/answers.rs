@@ -226,6 +226,7 @@ pub fn seen(conn: &mut Connection, app: &App, place: Option<&Shown>, run: &Run) 
         Ok(answer) => answer,
         Err(NoData::Gone) => failed(code::NOT_THERE, GONE_WORDS.to_string()),
         Err(NoData::TooMuch(fault)) => failed(code::TOO_MUCH_DATA, fault.to_string()),
+        Err(NoData::Late(_, words)) => failed(code::TOO_SLOW, words),
         Err(NoData::Failed(bad)) => match bad.error.as_ref() {
             // A damaged file, another writer and the time are not faults of the files.
             Some(e) if open::stopped(e).0.is_some() => sqlite(e),

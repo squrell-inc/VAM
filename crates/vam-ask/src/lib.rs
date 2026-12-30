@@ -40,6 +40,14 @@ impl Clock {
             .unwrap_or_else(PoisonError::into_inner) = end;
     }
 
+    /// The nearer end that holds now, to put it back after a nearer one still.
+    pub fn query_end(&self) -> Option<Instant> {
+        *self
+            .query_end
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Which limit is over since `extra` ago.
     pub fn late(&self, extra: Duration) -> Option<Stop> {
         let now = Instant::now();

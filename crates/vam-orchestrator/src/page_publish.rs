@@ -1099,8 +1099,9 @@ async fn prepare_small_app(
         Some(CheckFound::Wrong(lines)) => return Err(refused(&lines)),
         None => return Err(not_checked("the answer can't be used".to_string())),
     };
+    let shapes = small_app_rules::trusted_shapes(&app, &answered);
     let checked = guarded(CHECK_BUDGET * 5, move || {
-        check_small_page(files, &app, &columns, data, judged_at)
+        check_small_page(files, &app, &columns, &shapes, data, judged_at)
     })
     .await;
     let mut version = checked.unwrap_or_else(|()| Err(typed(CHECK_FAILED)))?;
@@ -1117,6 +1118,7 @@ fn check_small_page(
     files: Files,
     app: &App,
     columns: &BTreeMap<String, Vec<Column>>,
+    shapes: &BTreeMap<String, Value>,
     data: DataFolder,
     judged_at: Option<WidgetSize>,
 ) -> Result<Prepared, PublishError> {
@@ -1128,12 +1130,13 @@ fn check_small_page(
         ))
     };
     let max_secs = am::call_max_secs();
-    let (manifest, made) =
-        small_app_rules::made_page_json(app, columns, max_secs).map_err(|e| match e {
+    let (manifest, made) = small_app_rules::made_page_json(app, columns, shapes, max_secs)
+        .map_err(|e| match e {
             NotMade::TooBig => typed(TOO_BIG),
             NotMade::Broken(why) => broken(why),
         })?;
-    let page_json = small_app_rules::page_json(app, columns, max_secs);
+    let mut page_json = small_app_rules::page_json(app, columns, max_secs);
+    small_app_rules::shaped(&mut page_json, shapes);
     let checked =
         small_app_rules::page_faults(&files, app, &page_json).map_err(|faults| refused(&faults))?;
     am::check_publish_rules(&manifest, &checked.asking_actions).map_err(|e| broken(e.text()))?;
@@ -1146,7 +1149,7 @@ fn check_small_page(
     warnings.extend(
         risky
             .into_iter()
-            .map(|text| ("/actions.sql".to_string(), text)),
+            .map(|(file, text)| (format!("/{file}"), text)),
     );
     let fit = judged_at.and_then(|size| fit::warning(&fit::contents_of(&checked), size));
     warnings.extend(fit.map(|text| (FIT_PATH.to_string(), text)));

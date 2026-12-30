@@ -474,9 +474,23 @@ fn sentence(steps: &Steps) -> String {
 pub struct Held {
     /// What each trigger aborts with, and what the person is then told.
     marks: Vec<(String, String)>,
+    /// The lines that are held, and the tables and triggers of the data.
+    ruled: Vec<Steps>,
+    objects: Vec<Object>,
 }
 
 impl Held {
+    /// Why `sql`, a statement that is not in the files, such as one of logic, would go around
+    /// the steps that are on: a `replace` form that reaches a ruled table (FA-R284).
+    pub fn around(&self, sql: &str) -> Option<String> {
+        let replaced = writes(sql).into_iter().filter(|write| write.replace);
+        let table = replaced
+            .into_iter()
+            .find_map(|write| leads_to(&write.table, &self.objects, &self.ruled))?;
+        let (wrong, fix) = replaces(table);
+        Some(format!("{wrong}. {fix}"))
+    }
+
     /// The sentence for `error`, when it is one of these triggers that stopped the statement.
     /// Only they know the marks, so an app's own `raise` is never taken for one.
     pub fn refused(&self, error: &rusqlite::Error) -> Option<&str> {
@@ -520,5 +534,7 @@ pub fn hold(conn: &Connection, app: &App, action: &Action) -> Result<Held, NotHe
         conn.execute_batch(&trigger(at, steps, &mark))?;
         held.marks.push((mark, sentence(steps)));
     }
+    held.ruled.clone_from(&app.steps);
+    held.objects = objects(conn)?;
     Ok(held)
 }

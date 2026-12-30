@@ -19,6 +19,8 @@ pub(crate) const MAX_NAME_CHARS: usize = 80;
 pub struct Filled {
     /// By the name of the value, one for each that the action takes.
     pub values: BTreeMap<String, Bound>,
+    /// The same as JSON, as logic gets them: true and false stay what they are.
+    pub given: Map<String, Value>,
     /// The message with its `{name}`s filled in; empty when the action has none.
     pub message: String,
 }
@@ -42,8 +44,13 @@ pub(crate) fn take(defs: &[ValueDef], sent: &Map<String, Value>) -> Result<Taken
     for def in defs {
         let value = checked.get(&def.name).or(def.default.as_ref());
         let value = value.unwrap_or(&Value::Null);
-        bound.insert(def.name.clone(), to_bound(def, value)?);
-        used.insert(def.name.clone(), value.clone());
+        let (sql, json) = match (def.kind, value) {
+            (ValueKind::List, Value::Array(rows)) => list(def, rows)?,
+            (ValueKind::List, _) => (Bound::Null, Value::Null),
+            _ => (to_bound(def, value)?, value.clone()),
+        };
+        bound.insert(def.name.clone(), sql);
+        used.insert(def.name.clone(), json);
     }
     Ok(Taken {
         bound,
@@ -84,16 +91,59 @@ pub fn fill(action: &Action, sent: &Map<String, Value>) -> Result<Filled, String
         .values
         .iter()
         .map(|def| {
-            let written = taken.sent.get(&def.name).and(sent.get(&def.name));
-            let value = written.or(taken.used.get(&def.name));
-            (def.name.as_str(), words(value.unwrap_or(&Value::Null)))
+            let used = taken.used.get(&def.name);
+            let shown = if def.kind == ValueKind::List {
+                // A list reads as the number of its rows (FA-R296).
+                used.and_then(Value::as_array)
+                    .map_or(0, Vec::len)
+                    .to_string()
+            } else {
+                let written = taken.sent.get(&def.name).and(sent.get(&def.name));
+                words(written.or(used).unwrap_or(&Value::Null))
+            };
+            (def.name.as_str(), shown)
         })
         .collect();
     let template = action.message.as_deref().unwrap_or_default();
     Ok(Filled {
         values: taken.bound,
+        given: taken.used,
         message: filled(template, &shown),
     })
+}
+
+/// The checked `rows` of the list `def`, each with all its fields: as the JSON text that SQL
+/// reads with `json_each`, and as logic gets them.
+fn list(def: &ValueDef, rows: &[Value]) -> Result<(Bound, Value), InputError> {
+    let mut sql = Vec::with_capacity(rows.len());
+    let mut json = Vec::with_capacity(rows.len());
+    for (at, row) in rows.iter().enumerate() {
+        let mut for_sql = Map::new();
+        let mut for_logic = Map::new();
+        for field in &def.fields {
+            let value = row
+                .get(&field.name)
+                .or(field.default.as_ref())
+                .unwrap_or(&Value::Null);
+            // A number is real in SQL, as one that stands alone is.
+            let bound = to_bound(field, value).map_err(|why| InputError {
+                field: def.name.clone(),
+                message: format!("row {}, value `{}`: {}", at + 1, why.field, why.message),
+            })?;
+            let real = match bound {
+                Bound::Real(number) => Value::from(number),
+                _ => value.clone(),
+            };
+            for_sql.insert(field.name.clone(), real);
+            for_logic.insert(field.name.clone(), value.clone());
+        }
+        sql.push(Value::Object(for_sql));
+        json.push(Value::Object(for_logic));
+    }
+    Ok((
+        Bound::Text(Value::Array(sql).to_string()),
+        Value::Array(json),
+    ))
 }
 
 /// What SQLite is given for `value`, which is of the type of `def`, or null.
@@ -109,6 +159,8 @@ fn to_bound(def: &ValueDef, value: &Value) -> Result<Bound, InputError> {
         ValueKind::Integer => value.as_i64().map(Bound::Integer),
         ValueKind::Number => value.as_f64().map(Bound::Real),
         ValueKind::Boolean => value.as_bool().map(|on| Bound::Integer(i64::from(on))),
+        // Its rows are made in `list`.
+        ValueKind::List => None,
     }
     .ok_or_else(|| InputError {
         field: def.name.clone(),

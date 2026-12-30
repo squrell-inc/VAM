@@ -164,6 +164,11 @@ fn has_scheme(v: &str) -> bool {
     }
 }
 
+/// Whether an object of the schema may have fields that it does not name (`x-open`).
+fn is_open(node: &Value) -> bool {
+    node.get("x-open") == Some(&Value::Bool(true))
+}
+
 /// An input of type `list`: rows, which only an agent can send (UA-R8).
 fn is_list(field: &Value) -> bool {
     field.get("type").and_then(Value::as_str) == Some("list")
@@ -1281,7 +1286,9 @@ impl<'a> Checker<'a> {
                     .first()
                     .map(|o| format!("did you mean \"{o}\"? "))
                     .unwrap_or_default();
-                self.err(
+                let tell = if is_open(node) { Self::warn } else { Self::err };
+                tell(
+                    self,
                     Code::BadPath,
                     path,
                     (e.line, e.col),
@@ -1737,13 +1744,14 @@ impl<'a> Checker<'a> {
                         format!("did you mean {}? ", w.join("."))
                     })
                     .unwrap_or_default();
-                self.err(
-                    Code::BadPath,
-                    path,
-                    at,
-                    format!("{} has no field '{part}'", walked.join(".")),
-                    format!("{hint}fields: {fields}"),
-                );
+                let wrong = format!("{} has no field '{part}'", walked.join("."));
+                let fix = format!("{hint}fields: {fields}");
+                // The sample rows may not show every field of what reading logic gives.
+                if is_open(&node) {
+                    self.warn(Code::BadPath, path, at, wrong, fix);
+                    return Some(Value::Object(Default::default()));
+                }
+                self.err(Code::BadPath, path, at, wrong, fix);
                 return None;
             };
             let next = next.clone();
