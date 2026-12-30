@@ -4,7 +4,7 @@
 //! So every step goes from an open descriptor to a name inside it and never follows a link, and a
 //! file that the app itself could not read is left out.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CString, OsStr};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -16,6 +16,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use vam_spec::app_core::{Fault, MAX_APP_BYTES};
+use vam_spec::app_files;
 use vam_spec::app_manifest::{AppManifest, MAX_PINNED_BYTES, MAX_SNAPSHOT_BYTES};
 
 use super::Hold;
@@ -32,6 +34,8 @@ const MAX_DEPTH: usize = 100;
 const MAX_LEFT_OUT: usize = 5;
 /// How the folder of a copy is called: this, the process id, a number.
 const PREFIX: &str = "vam-try-app-";
+/// The data folder of an app made of files, which is none of its files.
+const SMALL_DATA: &str = "data";
 
 /// Why there is no copy.
 #[derive(Debug, PartialEq, Eq)]
@@ -165,6 +169,151 @@ impl AppFolder {
             .map_err(|e| e.to_string())?;
         Ok(bytes)
     }
+
+    /// The files of an app made of files as they are now (FA-R90): every plain file outside
+    /// `data/`, by name, with the bytes of those that an app may have. Any other stays empty, as
+    /// the reader judges it by its name. Links are left out. Names and sizes are judged before any
+    /// file is read.
+    #[allow(dead_code)] // W3 calls this and removes this line.
+    pub(super) fn small_files(&self) -> Result<BTreeMap<String, Vec<u8>>, Vec<Fault>> {
+        self.small_files_with(|| ())
+    }
+
+    /// [`Self::small_files`], with `listed` run between the sizes and the reading, where a test
+    /// changes the folder.
+    fn small_files_with(
+        &self,
+        listed: impl FnOnce(),
+    ) -> Result<BTreeMap<String, Vec<u8>>, Vec<Fault>> {
+        let mut found = Vec::new();
+        list(&self.0, "", &mut 0, 0, &mut found)?;
+        let sizes = |found: &[(String, u64)]| {
+            let sizes: Vec<(&str, u64)> = found.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+            app_files::too_large(&sizes).map_or(Ok(()), Err)
+        };
+        sizes(&found)?;
+        listed();
+
+        let mut files = BTreeMap::new();
+        let mut read = Vec::new();
+        // One byte more than fits, so that a file that grew since is seen.
+        let mut room = MAX_APP_BYTES + 1;
+        for (name, _) in found {
+            if !app_files::is_app_file(&name) {
+                files.insert(name, Vec::new());
+                continue;
+            }
+            match self.read_small(&name, room) {
+                Ok(Some(bytes)) => {
+                    room -= bytes.len();
+                    read.push((name.clone(), bytes.len() as u64));
+                    files.insert(name, bytes);
+                }
+                // Gone, or a link by now: the reader says what is missing.
+                Ok(None) => {}
+                Err(e) => return Err(unread(&name, format!("the file can't be read ({e})"))),
+            }
+        }
+        sizes(&read)?;
+        Ok(files)
+    }
+
+    /// One file of the app by its name inside the folder, at most `most` bytes. `None` when no
+    /// plain file that the app can read is there now. No link is followed.
+    fn read_small(&self, name: &str, most: usize) -> std::io::Result<Option<Vec<u8>>> {
+        let (folders, file) = name.rsplit_once('/').unwrap_or(("", name));
+        let mut dir = self.0.try_clone()?;
+        let step = |dir: &OwnedFd, name: &str, flags| match open_at(dir, OsStr::new(name), flags) {
+            Ok(opened) => Ok(Some(opened)),
+            Err(e) if not_there(&e) => Ok(None),
+            Err(e) => Err(e),
+        };
+        for folder in folders.split('/').filter(|f| !f.is_empty()) {
+            let Some(next) = step(&dir, folder, libc::O_DIRECTORY)? else {
+                return Ok(None);
+            };
+            dir = next;
+        }
+        let Some(file) = step(&dir, file, 0)? else {
+            return Ok(None);
+        };
+        let stat = stat_of(&file)?;
+        if !is(&stat, libc::S_IFREG) || !app_may_read(&stat) {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::from(file)
+            .take(most as u64)
+            .read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
+    }
+}
+
+/// Whether an open failed because no plain file or folder has the name: it is gone, a link, a
+/// socket, or no folder on the way.
+fn not_there(e: &std::io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::ENXIO)
+    )
+}
+
+/// A fault for what kept the files of an app from being read.
+fn unread(file: &str, wrong: String) -> Vec<Fault> {
+    vec![Fault {
+        file: file.to_string(),
+        line: None,
+        place: None,
+        wrong,
+        fix: "Keep only the app's own files in its folder.".to_string(),
+    }]
+}
+
+/// The plain files of `dir` and of its folders with their sizes, `data/` left out. Only folders
+/// are opened. `seen` counts every entry, so that the walk has an end.
+fn list(
+    dir: &OwnedFd,
+    relative: &str,
+    seen: &mut usize,
+    depth: usize,
+    found: &mut Vec<(String, u64)>,
+) -> Result<(), Vec<Fault>> {
+    let refused = |wrong: String| unread("app.blocks", wrong);
+    let failed = |e: std::io::Error| refused(format!("the app's files can't be listed ({e})"));
+    if depth > MAX_DEPTH {
+        return Err(refused(format!(
+            "its folders are nested more than {MAX_DEPTH} deep"
+        )));
+    }
+    let listed = std::fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd())).map_err(failed)?;
+    for entry in listed {
+        let name = entry.map_err(failed)?.file_name();
+        let inside = match relative {
+            "" => name.to_string_lossy().into_owned(),
+            _ => format!("{relative}/{}", name.to_string_lossy()),
+        };
+        // Gone since it was listed.
+        let Ok(stat) = stat_at(dir, &name) else {
+            continue;
+        };
+        if is(&stat, libc::S_IFDIR) && inside == SMALL_DATA {
+            continue;
+        }
+        *seen += 1;
+        if *seen > MAX_FILES {
+            return Err(refused(format!(
+                "the app folder holds more than {MAX_FILES} files"
+            )));
+        }
+        if is(&stat, libc::S_IFDIR) {
+            if let Ok(child) = open_at(dir, &name, libc::O_DIRECTORY) {
+                list(&child, &inside, seen, depth + 1, found)?;
+            }
+        } else if is(&stat, libc::S_IFREG) && app_may_read(&stat) {
+            found.push((inside, stat.st_size as u64));
+        }
+    }
+    Ok(())
 }
 
 /// The copies in use in this process: the sweep leaves them alone.
@@ -512,3 +661,6 @@ impl Walk<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

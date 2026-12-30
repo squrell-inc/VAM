@@ -985,7 +985,7 @@ The three scenarios of FA-R107 and `an-agent-that-may-not-run-commands-is-not-of
   change file, then a press; killed halfway (as `tests/program.rs`). One in `core_run/tests.rs`: vamd's `sample` is refused and nothing is made.
 
 **W2: the machine's side of the real data and the locks**
-- [ ] `FA-4.4` **The files as they are now** (R90). `try_app/copy.rs:131` `AppFolder` gets `small_files`: names and sizes first, links and `data/` left out, at most what
+- [x] `FA-4.4` **The files as they are now** (R90). `try_app/copy.rs:131` `AppFolder` gets `small_files`: names and sizes first, links and `data/` left out, at most what
   `app_files::too_large` lets through, then each file from its opened folder. Tests: a link, a folder in place of a file, 257 KB of which nothing is read, `page.json` in
   the folder, `screens/x.blocks` named, a folder with 10,001 files.
 - [ ] `FA-4.5` **The copy of the data** (R93, R98). `copy.rs`: `SmallCopy`, made by `AppCopy::empty` (`:236`), so the sweep, the name and the removal are today's. Only `app.db`, `-wal`,
