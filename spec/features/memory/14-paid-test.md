@@ -46,19 +46,19 @@ starts the next one, and stop at the cap with the results so far marked partial.
 at most 2.50 for the answers and 2.00 for the agents, and nothing starts that could pass 4.75.
 A partial part, or one with more than 5 of 100 calls failed, gives no pass. A search that fell back to words is a failed call.
 Proves: Unit: vam-memory-bench::answers::{it_stops_at_the_cap, an_unpriced_model_is_refused, a_partial_run_never_passes, a_fallback_to_words_is_a_failure}; Unproven: the total over all runs, added up by hand from each run's own number
-Status: pending
+Status: met in code; the paid run is open
 
 **ME-R701** WHEN the paid test runs THE SYSTEM SHALL read the key on GitHub only, through `bench.yml`: started by hand, the key
 in the environment of one step, the output searched for the key before it is shown. The list part gives models no tools.
 Proves: Unproven: a workflow rule, checked by review and by the run's own key scan
-Status: pending
+Status: met in code; the paid run is open
 
 ### The search by meaning
 
 **ME-R702** WHEN `vam-memory-bench answers` runs THE SYSTEM SHALL put both lists through the service's own `suggest` with a real
 embedding model, and print for each message the facts shown, the facts that fit, and the cosine of every fact, as numbers.
 Proves: Unit: vam-memory-bench::answers::{the_search_by_meaning_uses_the_embedder, scores_are_printed_for_every_fact}
-Status: pending
+Status: met in code; the paid run is open
 
 **ME-R703** WHEN the bar by meaning is set THE SYSTEM SHALL take it from the first list only: the lowest value in steps of 0.01
 at which at most 1 of the 20 messages that nothing fits gets a fact and at least 9 of 10 facts shown are right. It passes when,
@@ -66,7 +66,7 @@ at that value, at least 8 of the 20 others get a right fact and the second list 
 other facts, written before any score was seen) has: at most 1 of the 10 messages that nothing fits gets a fact, at least 8 of 10
 facts shown are right, and at least 4 of the 10 others get a right fact. If the second list fails, the bar is not changed to fit it: the result is "not good enough by meaning".
 Proves: Unit: vam-memory-bench::answers::{the_bar_is_the_lowest_that_passes, no_bar_is_said_when_none_passes}, vam-memory-bench::suggest::the_second_set_is_complete
-Status: pending
+Status: met in code; the paid run is open
 
 ### The answers
 
@@ -78,19 +78,19 @@ A model that is no part of the test then judges, blind, in both orders and witho
 the two helps the person more, and, where facts fit, for each answer whether it follows each fact. The judge gets the facts that
 fit, or, where nothing fits, the words "no saved fact matters here". A fact counts as followed when both orders say so.
 Proves: Unit: vam-memory-bench::answers::{the_note_is_vamds_own, the_judge_never_sees_which_had_the_note, both_orders_are_judged}
-Status: pending
+Status: met in code; the paid run is open
 
 **ME-R705** WHEN the answers are scored THE SYSTEM SHALL say "better" for a model only if, where a fact fits, the note's answers
 follow a share of the facts that is at least 20 percentage points higher and win more often than they lose; and "no worse" only if, where nothing fits, they lose at
 most 2 more of the 20 than they win. A pair whose two orders disagree is a tie. The test passes when Haiku
 and Opus are both better and no worse.
 Proves: Unit: vam-memory-bench::answers::{the_line_for_better, the_line_for_no_worse, orders_that_disagree_are_a_tie}
-Status: pending
+Status: met in code; the paid run is open
 
 **ME-R706** WHEN the result is written THE SYSTEM SHALL say the added input tokens per request, how long the embedding call took
 (half of the calls, and 19 of 20) and how many took longer than the second of ME-R407.
 Proves: Unit: vam-memory-bench::answers::the_wait_is_counted
-Status: pending
+Status: met in code; the paid run is open
 
 ### Whole runs
 
@@ -105,7 +105,7 @@ The result says for the Claude models how many thinking blocks were dropped (`th
 report it. Each job is one scenario: Given an agent that may use memory, When the person says the words above in one or two chats,
 Then the run succeeds, the receipt or the memory list shows the fact, and the answer or the file has the expected word.
 Proves: memory-job-saves-and-follows-a-preference, memory-job-corrects-a-fact, memory-job-looks-a-fact-up, memory-job-forgets-a-fact, memory-job-uses-tools-beside-the-note
-Status: pending
+Status: met on a microVM with a scripted model (bench run 52829860259); real models open
 
 **ME-R708** WHEN the jobs are judged THE SYSTEM SHALL call memory good enough for a release with the switch off when jobs 2, 3 and
 4 each pass at least 2 of 3 tries on Haiku, and no failed try was caused by VAM (an error, a lost or a wrong record) instead of the
