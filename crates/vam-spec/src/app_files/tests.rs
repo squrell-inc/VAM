@@ -158,7 +158,6 @@ fn a_file_that_an_app_does_not_have_is_refused_by_name() {
             "not the name of a change file",
             "changes/001-",
         ),
-        ("parts/a.blocks", "not in this part yet", "Remove it."),
         (
             "logic/A.js",
             "not the name of a file of logic",

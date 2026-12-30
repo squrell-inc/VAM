@@ -127,6 +127,9 @@ pub struct Issue {
     pub col: u32,
     pub message: String,
     pub fix: String,
+    /// The file of an app made of files that `line` is in, when it is not `app.blocks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 impl Issue {
@@ -151,6 +154,7 @@ impl Issue {
             col,
             message: message.into(),
             fix: fix.into(),
+            file: None,
         }
     }
 
