@@ -18,6 +18,7 @@ use crate::api::auth::ControlPlanePdp;
 use crate::api::{router, AppState};
 use crate::keys::default_scopes_for_role;
 use crate::manager::{ManagerCommand, SessionManager};
+use crate::page_share::{Audience, Level};
 use crate::pages::NewVersion;
 use crate::secrets::SecretsVault;
 use crate::spaces::{self, PlaceRequest, SubAgentOrigin};
@@ -404,6 +405,51 @@ async fn a_pin_of_a_moved_app_is_not_refreshed_by_an_agent() {
     assert!(body.contains("not_refreshable"), "{body}");
     assert!(api.asked.try_recv().is_err());
     let pin = old.store.get_pin(OWNER, &id).unwrap().unwrap();
+    assert_eq!(pin.refresh_state, "idle");
+    let times = old.store.refresh_run_times_since(&id, 0).unwrap();
+    assert!(times.is_empty(), "{times:?}");
+}
+
+/// Team-apps TA-R74: a colleague's refresh of a pin of a shared app answers 422 with a level and
+/// 404 without one, and starts no run and takes nothing.
+#[tokio::test]
+async fn a_colleagues_pin_of_a_shared_app_is_not_refreshed_by_an_agent() {
+    let old = Old::new();
+    old.turn();
+    let secret = "key-of-bob";
+    old.store
+        .create_user_with_role("bob", "bob", UserRole::Member)
+        .unwrap();
+    let scopes = default_scopes_for_role(UserRole::Member);
+    old.store
+        .create_api_key_owned(secret, "bob", secret, "User::\"bob\"", &scopes, "bob")
+        .unwrap();
+    let share = |audience: &str, people: &[String]| {
+        let mut to = Audience::without_levels(audience, people);
+        for (_, level) in &mut to.people {
+            *level = Some(Level::Use);
+        }
+        assert!(old.store.save_page_audience(OWNER, &old.page, &to).unwrap());
+    };
+    share("users", &["bob".to_string()]);
+    let mut api = Api::new(old.store.clone());
+    let pin = json!({"kind": "page", "pageId": old.page});
+    let (status, made) = api.call(secret, "POST", "/v1/pins", &pin).await;
+    assert_eq!(status, 201, "{made}");
+    let made: Value = serde_json::from_str(&made).unwrap();
+    let id = made["pinId"].as_str().unwrap().to_string();
+
+    let uri = format!("/v1/pins/{id}/refresh");
+    let (status, body) = api.call(secret, "POST", &uri, &Value::Null).await;
+    assert_eq!(status, 422, "{body}");
+    assert!(body.contains("not_refreshable"), "{body}");
+    share("owner", &[]);
+    let (status, body) = api.call(secret, "POST", &uri, &Value::Null).await;
+    assert_eq!(status, 404, "{body}");
+    assert!(body.contains("pin not found"), "{body}");
+
+    assert!(api.asked.try_recv().is_err());
+    let pin = old.store.get_pin("bob", &id).unwrap().unwrap();
     assert_eq!(pin.refresh_state, "idle");
     let times = old.store.refresh_run_times_since(&id, 0).unwrap();
     assert!(times.is_empty(), "{times:?}");

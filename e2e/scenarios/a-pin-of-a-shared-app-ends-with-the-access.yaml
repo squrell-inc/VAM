@@ -5,8 +5,7 @@ description: >
   A member pins a shared app in the sidebar and on the dashboard. The owner stops sharing and the pin stays, without the page. Shared again, the page is back at its place. Unpin works.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
 given:
   - org-admin
   - agent-that-builds-apps

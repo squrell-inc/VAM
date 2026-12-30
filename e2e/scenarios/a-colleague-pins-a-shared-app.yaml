@@ -5,8 +5,7 @@ description: >
   A member without a level gets 404 for a pin of the app. With "look" the pin is made and shows the title, owner and level, without workspace or path. The owner's pins are as before.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: then.2, class: product }
+status: active
 given:
   - org-admin
   - agent-that-builds-apps
