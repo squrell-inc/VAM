@@ -647,6 +647,38 @@ fn recursion_is_an_error_and_the_program_lives() {
     assert!(app().press_with("", &deep, json!({})).is_err());
 }
 
+/// A stack overflow can be caught (FA-R286); recursing again and again still ends by the time.
+#[test]
+fn a_caught_stack_overflow_in_a_loop_is_ended_by_the_time() {
+    assert_eq!(
+        app().said("function g() { g() } try { g() } catch (e) {} return 'caught'"),
+        "caught"
+    );
+    let got = ends("function g() { g() } while (true) { try { g() } catch (e) {} }");
+    assert!(matches!(got, Ended::TooSlow { .. }), "{got:?}");
+}
+
+/// The engine's stack limit holds well inside a thread of 1 MiB, half of what a test thread has:
+/// deep recursion is an error there too, also through `app` and its SQL.
+#[test]
+fn deep_recursion_fits_a_small_thread() {
+    let deep = || {
+        for body in [
+            "function g() { g() } g()",
+            "return JSON.parse('['.repeat(100000))",
+            "let a = []; for (let i = 0; i < 100000; i++) a = [a]; return JSON.stringify(a)",
+            "return eval('('.repeat(100000))",
+            "let p = {}; for (let i = 0; i < 100000; i++) p = new Proxy(p, {}); return p.a",
+            "function g() { app.all('select :a', { get a() { g(); return 1 } }) } g()",
+        ] {
+            let got = ends(body);
+            assert!(matches!(&got, Ended::Failed { .. }), "{body}: {got:?}");
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(1024 * 1024);
+    thread.spawn(deep).unwrap().join().unwrap();
+}
+
 #[test]
 fn a_nearer_end_that_holds_already_stays() {
     let mut app = app();

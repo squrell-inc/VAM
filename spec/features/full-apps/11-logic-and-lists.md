@@ -98,7 +98,7 @@ Status: pending (the rest is met by reading-logic-can-not-change-data and `sql_o
 Proves: unit tests: vam-app `tests/logic.rs` `there_is_the_language_and_app_and_nothing_else`; vam-app `tests/program.rs` `a_press_runs_logic_and_stops_it_when_it_does_not_end`
 Status: met
 
-**FA-R286** WHEN logic runs THE SYSTEM SHALL keep these limits: 32 MB of memory, 512 KB of stack, 1 second for each function with its SQL and 2 seconds for all reading logic of one place, all inside the time of FA-R16. When the 2 seconds are over, the running one and those that wait fail as `too_slow` (FA-R292). An endless loop, an endless recursion and too much memory end the function with an error, never the core. It can't go on by catching the error.
+**FA-R286** WHEN logic runs THE SYSTEM SHALL keep these limits: 32 MB of memory, 512 KB of stack, 1 second for each function with its SQL and 2 seconds for all reading logic of one place, all inside the time of FA-R16. When the 2 seconds are over, the running one and those that wait fail as `too_slow` (FA-R292). An endless loop, an endless recursion and too much memory end the function with an error, never the core. It can't go on after the time or the memory is over; a stack overflow is an ordinary error that can be caught.
 Proves: logic-without-end-is-stopped-and-nothing-changes; unit tests: vam-app `tests/logic.rs` `what_takes_too_long_is_ended`, `what_takes_too_much_memory_is_ended`, `recursion_is_an_error_and_the_program_lives`; vam-app `tests/reading.rs` `all_reading_logic_of_one_place_has_two_seconds`
 Status: met
 
@@ -215,4 +215,6 @@ Status: pending (no unit test that the engine stays off without logic; the aarch
 | 2026-12-30 | FA-R3, FA-R4 | B | coordinator 2026-12-30T19:24Z | | The type `list(…)` for values (FA-R295); names are kept apart over SQL and JavaScript (FA-R281) |
 | 2026-12-30 | FA-R16 | B | coordinator 2026-12-30T19:24Z | | Limits of logic inside today's times (FA-R286) |
 | 2026-12-30 | FA-R297 | B | coordinator for Roshan, 2026-12-30 | | x86_64 release, aarch64 build proven: the release builds `vam-app` for x86_64 only |
-| 2026-12-30 | FA-R295, FA-R296 | A | not yet (the plan's default) | | The words are those that old apps already use: a bad row reads "row 3, amount: …" with the field `lines`, and a form reads "only an agent can send rows" |
+| 2026-12-30 | FA-R295 | A | coordinator 2026-12-30 (a default of the approved plan) | | The words are those that old apps already use: a bad row reads "row 3, amount: …" with the field `lines` |
+| 2026-12-30 | FA-R296 | A | not yet | | A form reads "only an agent can send rows", the words that UA-R8 (agent-apps) asks for |
+| 2026-12-30 | FA-R286 | B | coordinator for Roshan, 2026-12-30 | | Only the time and the memory can't be caught; a stack overflow can |
