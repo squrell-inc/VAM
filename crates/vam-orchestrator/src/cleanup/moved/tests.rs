@@ -377,6 +377,34 @@ fn an_old_workspace_whose_removal_is_stopped_halfway_keeps_the_moved_app() {
     }
 }
 
+#[test]
+fn an_old_save_inside_a_background_copy_from_before_the_move_goes_after_30_days() {
+    const COPY: &str = "alice--copy";
+    let bench = Bench::new();
+    share(&bench);
+    let at = moved_at(&bench) - 1;
+    // A save of the copy that is not its HEAD.
+    let head = list_at(&bench, COPY, &files(&[(DATA, SECRET)]), at);
+    let old = list_at(&bench, COPY, &files(&[(DATA, b"IBAN in the copy")]), at);
+    let manifests =
+        ManifestManager::new(bench.layout.clone(), ChunkStore::new(bench.layout.clone()));
+    manifests.write_head(COPY, &head).unwrap();
+    bench.sql(&format!(
+        "INSERT INTO background_jobs (job_id, owner_user_id, agent_urn, main_space_id,
+             main_thread_id, parent_run_id, copy_space_id, copy_thread_id, run_id, title, state,
+             created_at)
+         VALUES ('bg_1', 'alice', 'a', '{SPACE}', 't', 'r', '{COPY}', 't', 'r2', 't', 'review',
+             {at})"
+    ));
+    bench.days(29);
+    assert!(has_list_in(&bench, COPY, &old));
+    bench.days(1);
+    assert!(!has_list_in(&bench, COPY, &old));
+    assert!(has_list_in(&bench, COPY, &head));
+    bench.days(2);
+    assert!(!bench.has_piece(b"IBAN in the copy"));
+}
+
 /// A background copy made before the move holds the app's data as long as it is there.
 #[test]
 fn a_copy_from_before_the_move_keeps_the_link_and_goes_with_the_workspace() {

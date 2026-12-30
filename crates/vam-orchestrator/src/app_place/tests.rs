@@ -363,6 +363,73 @@ async fn a_pin_of_a_moved_app_is_not_refreshed_by_an_agent() {
     assert!(times.is_empty(), "{times:?}");
 }
 
+const SCHEDULER: &str = "scheduler";
+
+/// A broker that may fire stored schedules and triggers.
+fn approve_scheduler(store: &SqliteWorkflowStore) {
+    let manifest = vam_spec::v1::CapabilityManifest {
+        broker_id: SCHEDULER.into(),
+        trust_tier: vam_spec::v1::TrustTier::FirstParty as i32,
+        tools: vec![vam_spec::v1::ToolExport {
+            tool_name: "schedule_create".into(),
+            ..Default::default()
+        }],
+        run_request_permission: Some(vam_spec::v1::RunRequestPermission {
+            grant_tools: vec!["schedule_create".into()],
+            loop_guarded_tools: vec!["schedule_create".into()],
+            surface: "schedule".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    store.upsert_hsp_broker_approval(&manifest).unwrap();
+}
+
+/// Fires a schedule that was stored with this place to run in. `Err` when the place is gone.
+fn fire_stored(store: &Arc<SqliteWorkflowStore>, space: &str, thread: &str) -> Result<(), String> {
+    use vam_spec::v1::DenyReason;
+    let constraints = crate::grants::GrantConstraints {
+        agent_urn: AGENT.into(),
+        space_id: space.into(),
+        thread_id: thread.into(),
+        message: "water".into(),
+        playbook_ref: None,
+        inputs: json!({}),
+        on_busy: "QUEUE".into(),
+    };
+    let (_, token) = store
+        .insert_grant_credential(&crate::credentials::GrantInsert {
+            name: "schedule".into(),
+            owner_user_id: OWNER.into(),
+            holder: format!("broker:{SCHEDULER}"),
+            target_kind: "space".into(),
+            target_id: space.into(),
+            constraints_json: serde_json::to_string(&constraints).unwrap(),
+            issued_via: "invoke".into(),
+            source_run_id: None,
+            tool_name: Some("schedule_create".into()),
+            scopes: vec!["runs:start".into()],
+            expires_at: 4_102_444_800,
+        })
+        .unwrap();
+    let state = crate::api::decide::tests::app(store.clone());
+    let request = vam_spec::v1::RequestRunTriggerRequest {
+        run_grant: token,
+        idempotency_key: spaces::mint_id("fire-"),
+        kind: 1,
+        ..Default::default()
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let answer = runtime.block_on(crate::gateway::fire(&state, SCHEDULER, None, request));
+    match DenyReason::try_from(answer.deny_reason) {
+        Ok(DenyReason::TargetGone) => Err(format!("{:?}", answer.error)),
+        _ => Ok(()),
+    }
+}
+
 #[test]
 fn every_way_in_by_function_is_not_found() {
     let old = Old::new();
@@ -384,6 +451,7 @@ fn every_way_in_by_function_is_not_found() {
             .thread_id
     };
 
+    approve_scheduler(store);
     type Way<'a> = (&'a str, Box<dyn Fn(&str) -> Result<(), String> + 'a>);
     fn done<T, E: std::fmt::Debug>(got: Result<T, E>) -> Result<(), String> {
         got.map(drop).map_err(|e| format!("{e:?}"))
@@ -525,6 +593,10 @@ fn every_way_in_by_function_is_not_found() {
         ),
         ("a schedule's or trigger's place", Box::new(grant)),
         (
+            "a stored schedule or trigger that fires",
+            Box::new(|s| fire_stored(store, s, thread)),
+        ),
+        (
             "bind_space_agent",
             Box::new(|s| done(store.bind_space_agent(OWNER, s, AGENT))),
         ),
@@ -550,12 +622,19 @@ fn every_way_in_by_function_is_not_found() {
         .unwrap()
         .is_some());
     old.turn();
+    let runs = || -> i64 {
+        let sql = "SELECT COUNT(*) FROM runs";
+        conn().query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let started = runs();
     for (what, way) in &ways {
         let unknown = spaces::mint_id(spaces::SPACE_PREFIX);
         let refused = way(&unknown).map_err(|e| e.replace(&unknown, "the-id"));
         let place = way(&old.space).map_err(|e| e.replace(&old.space, "the-id"));
         assert_eq!(place, refused, "{what}");
     }
+    assert!(fire_stored(store, &old.space, thread).is_err());
+    assert_eq!(runs(), started);
     // What says nothing for an unknown id says nothing for a place either, and changes nothing.
     assert!(store
         .find_child_thread(OWNER, AGENT, &child)
@@ -1186,6 +1265,71 @@ mod machine {
                 call.await.unwrap().unwrap();
             }
         }
+    }
+
+    /// TA-R12: the rate of a person's presses on one app is the same in a place.
+    #[tokio::test]
+    async fn presses_in_a_place_are_held_to_the_rate_of_any_app() {
+        let rig = rig();
+        let store = rig.node.store.clone();
+        let manifest = json!({
+            "v": 1, "format": "blocks/1", "page": "page.blocks",
+            "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+            "actions": { "add": {
+                "askFirst": false,
+                "input": { "by": { "type": "integer", "required": true } }
+            } }
+        });
+        let files = [("page.json".to_string(), manifest.to_string().into_bytes())];
+        let stored =
+            crate::page_publish::store_files(rig.node.wm.layout(), &rig.place, &files, 1).unwrap();
+        store
+            .publish_page_version(&NewVersion {
+                owner_user_id: APP_OWNER,
+                space_id: &rig.place,
+                path: "apps/bills/page.json",
+                kind: "app",
+                title: "bills",
+                size: None,
+                refresh_note: None,
+                agent_urn: AGENT,
+                agent_version: "1.0.0",
+                thread_id: "",
+                manifest_hash: &stored.manifest_hash,
+                source_manifest: None,
+                run_id: "run-2",
+                call_id: "",
+                bytes_total: stored.bytes_total,
+                asset_count: stored.asset_count,
+                clean_report: "[]",
+            })
+            .unwrap();
+        let press = async |key: String| {
+            let reply = app_call::handle(app_call::CallJob {
+                store: store.clone(),
+                manager: rig.manager.clone(),
+                page: store.get_page_any_owner(&rig.page).unwrap().unwrap(),
+                caller: APP_OWNER.into(),
+                key: Some(key),
+                action: "add".into(),
+                // Refused for its input after it is counted, so no machine is needed.
+                input: json!({}),
+            })
+            .await;
+            let code = reply.error_code().unwrap_or_default().to_string();
+            (reply.http_status, code)
+        };
+        for i in 0..10 {
+            let pressed = press(format!("press-{i}")).await;
+            assert_eq!(pressed, (400, "input_invalid".to_string()), "press {i}");
+        }
+        // One comes back every 2 s, so a slow machine may let a few more through.
+        let limited = (429, "rate_limited".to_string());
+        let mut refused = false;
+        for i in 10..20 {
+            refused = refused || press(format!("press-{i}")).await == limited;
+        }
+        assert!(refused);
     }
 
     /// TA-1.6 and table B: a snapshot of a machine in a place restores as one that doesn't exist.

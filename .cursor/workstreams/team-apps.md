@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: team-apps
-current_phase: 1
+current_phase: 2
 design_docs:
   - design/team-apps.md
 specs: spec/features/team-apps/
@@ -36,10 +36,12 @@ Do not re-litigate without editing this list. All are from the design, approved 
 
 ## Phases
 
-- [~] 1, the app's own place: spec approved 2026-12-30 (`1-own-place.md`). The parts about an open need FA6 in the lane.
+- [x] 1, the app's own place: built and verified 2026-12-30 (`1-own-place.md`).
 - [ ] 2 to 9: see section 8 of the design.
 
 The lane is not released before phase 5: until then no agent can change a shared app.
+
+**Next step:** write the spec of phase 2 (colleagues open and press), from section 8 of the design and the hand-offs of `1-own-place.md`.
 
 ## Phase 1 breakdown
 
@@ -301,3 +303,4 @@ R17: 1.17. R18: 1.19. R19: 1.18. R20: 1.20. R21: 1.5, 1.6. R22: 1.1, 1.4, 1.6. R
 |---|---|---|
 | 2026-12-30 | 1 | W1 to W5: the 17 scenarios and the `place-of-app` step; an app's own place; the move on the first share; deleting, old saves and the old workspace; the refusals of a publish from the old folder and of a pin refresh; the papers. W6 (copies and restore) is left. Scoreboard: 15 of the new scenarios green, 2 pending (W6); fix cycles and wall time not recorded |
 | 2026-12-30 | 1 | W6: the mark of an app's own place in its list, the restore that makes the place again, the papers. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |
+| 2026-12-30 | 1 | Verified, with the last review points: the report of a restore for an app in its own place, the missing tests and the spec changes found in the build. Pull requests 632 and 635; waves 3 to 6 are in one pull request. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |
