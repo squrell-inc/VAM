@@ -6313,6 +6313,7 @@ mod tests {
             deciding_rule: String::new(),
             always_offered: always,
             locked_reason: reason.to_string(),
+            for_app_calls: false,
         };
         store
             .record_session_tool_targets(
@@ -6417,6 +6418,7 @@ mod tests {
                         deciding_rule: String::new(),
                         always_offered: false,
                         locked_reason: stamped.to_string(),
+                        for_app_calls: false,
                     }],
                 )
                 .expect("rows");

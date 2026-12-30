@@ -1146,6 +1146,205 @@ Each has a default that the waves take unless the approver says otherwise. **1 t
 6. **Changes nothing an agent sees (FA-R92).** The spec gives `vam-doc` "names, files and lines"; the types of the reader can't be written as JSON (`app_files/mod.rs:38`). **Default: it gets the files' text and reads them with the
    same shared reader,** which finds the same names and lines; the columns come in the `schema` of the made `page.json`. Also `changes` is left out of the answer when none ran, as every other empty part.
 
+## FA5 breakdown
+
+Written 2026-12-30 against `feat/full-apps` `dc8a0cbe`. The contract is `spec/features/full-apps/5-every-agent.md` (FA-R120 to FA-R134); nothing here adds to it, except
+what "Open questions" names. All is read in code; nothing was tried. **Benchmark delta:** none; the added text is measured once (FA-5.18). Files without a crate are in
+`crates/vam-orchestrator/src/`; `sec` is `security.rs`. **Own settings**, **app call** and "names" are as in the spec. Each wave stands alone: its agent reads this head, "Rules for every
+wave", its own part, and the FA-R ids named there.
+
+**The idea in three steps.** (1) At the session's start each of the nine tools that no rule names gets a mark in its row (`session_tool_targets`). The row's decision stays that of own settings.
+(2) The offer reads the mark. (3) The check of a call reads the mark and the arguments: for an app call it goes on with a copy of the row that says "allow". So the platform's own policy
+does the rest, and every `forbid`, guard, gate and path limit after it still wins, because none of them is touched.
+
+### Scenario delta
+`needs: process`, `org-admin`. New ones land as `status: pending` with `expectFail: { step, class: product }`. "To-do" is the app in `an-agent-tests-an-app-made-of-files-with-made-up-data`.
+
+| Scenario | FA-R | Copy from | Red today, because | Written, green in |
+|---|---|---|---|---|
+| `an-agent-with-no-tool-rules-reaches-nothing-beyond-apps` | 123, 124, 134 | "not offered" from `an-agent-that-may-not-publish-is-not-offered-the-app-test`; calls with `alsoToolCalls` | no file tool is offered, and no refusal has the sentence | W1, W3 |
+| `a-rule-that-blocks-an-app-tool-still-wins` | 121 | same | `use_app` is not offered to that agent | W1, W3 |
+| `an-agent-that-asks-by-default-makes-an-app-without-a-card` | 122, 123 | to-do, the card of `an-ask-every-time-tool-asks-for-each-call` | the first write shows a card | W1, W3 |
+| `an-agent-with-no-tool-rules-makes-tests-and-uses-an-app` | 120, 122, 127, 130, 131, 134 | the guide of `an-agent-reads-the-guide-for-an-app-made-of-files` (with `read_file`, not `run`), to-do, the card of `an-agent-press-asks-where-the-app-is-marked` | at the start of PR 2: no `try_app` | W5, W5 |
+| `an-agent-that-may-not-run-commands-tests-only-apps-made-of-files` | 126 | replaces `...-is-not-offered-the-app-test`, same test agent; the old app of `a-broken-button-shows-its-error-in-the-app-test` | `try_app` is not offered | W5, W5 |
+
+New test agents: the spec's two, `agent-with-no-tool-rules` and `agent-that-asks-by-default`, and one the spec forgot, `agent-that-may-not-use-apps` (default `deny`, `use_app`: deny). The rule
+against `page_publish` is on `agent-that-tests-apps-but-may-not-publish`.
+
+**Existing scenarios that lean on a default** (found by a script over all test agents and their scenarios, 2026-12-30). Rules are added in W1; no expectation changes:
+
+| Test agent | New rules, all `deny` | Scenarios |
+|---|---|---|
+| `agent-that-tests-apps-but-may-not-publish` | `page_publish` | `an-agent-that-may-not-publish-is-not-offered-the-app-test` |
+| `agent-that-only-edits-files` | `page_publish`, `write_file` | `every-agent-starts-with-an-introduction`, `a-tool-description-names-only-tools-the-run-has` |
+| **`agent-that-remembers`: not in the spec** | the five file tools | `an-agent-without-file-or-shell-tools-reads-nothing-about-them` (its first system message must not name the workspace); 29 others use the agent and don't care |
+
+They depend on it in another way, so they are in the CI line but need no change: `answer-only-offers-just-read-tools` and `a-shared-app-and-a-background-job-get-no-use-app` (FA-R128, FA-R120),
+`a-plain-agents-capability-map-says-what-is-not-here` (`agent-plain` has no permissions at all, so it counts as old format and gets a "Make" line), `a-route-that-is-not-open-is-refused-with-the-open-routes`
+(route `make` opens for it). **May move by size:** the text of each call grows by about 7 KB, and eight scenarios count bytes: `compaction-keeps-an-early-correction`, `follow-up-after-compaction`, the two
+`a-cleared-...`, `a-result-summarized-by-compaction-...`, `the-helper-writes-the-compaction-summary`, `a-failing-helper-summary-...`, `too-many-images-wait-for-clearing`.
+
+### Waves
+One after the other in one worktree, each in a fresh agent.
+
+| Wave | Items | Model | Why | Needs | Size | Status |
+|---|---|---|---|---|---|---|
+| **PR 1** W1 | 5.1 to 5.3 | Sonnet medium | YAML after patterns, two fixed lines in the CLI | none | M, 450, mostly YAML | [x] |
+| W2 | 5.4 to 5.7 | Sonnet high | Which call is an app call: one wrong path form opens the workspace | W1 | M, 600 | [x] |
+| W3 | 5.8 to 5.12 | Sonnet high | The permission check of every tool call | W2 | M, 650 | [x] |
+| W4 | 5.13 to 5.15 | Sonnet high | Links, shared files and the core's locks in the machine | none | M, 450 | [x] |
+| **PR 2** W5 | 5.16 to 5.20 | Sonnet medium | One need moves, one run input after a pattern, texts, two scenarios, papers | PR 1 | M, 750 | [ ] |
+
+No Haiku wave: the mechanical parts (rules on test agents, papers) are smaller than what a fresh agent reads first.
+
+### Rules for every wave
+- All of "Rules for every wave" in "FA6 breakdown", but its last point (FA4). `wave` = one agent; the commands there are the same.
+- **FA6 (W2 to W5) is built at the same time, by someone else, on the same lane.** Both touch: `AGENTS.md:135` (one sentence at the end of the row), spec 2's table "Spec changes" (append), this tracker
+  (own section, own log rows), and `e2e/scenarios/` (own files only). FA6 alone changes `app_queue.rs`, `app_idle.rs`, `app_open.rs`, `app_use.rs`, `app_call*`, `small_app.rs` of vamd, `workflow.rs`, `api/page_calls.rs`,
+  `docs/api/openapi.yaml` and `crates/vam-e2e`. FA5 alone changes `security.rs`, `session_targets.rs`, `vam-spec`, `vam-security` and `vam-runtime`. FA5 needs one line in `lib.rs`. Nobody renames for the other.
+- Two builds in one target folder wait for each other. If FA6 has its own worktree, ask the lane owner before you start a long build. Pull the lane before each wave and each pull request.
+- **A name to keep apart:** `app_call.rs` is a press. FA5's module is `every_agent.rs`.
+
+### W1: scenarios, test agents, the two CLI lines (PR 1)
+- [x] `FA-5.1` **Test agents** (R120, R121): three new pieces in `e2e/world/`, after `agent-that-only-edits-files.yaml`; the rules of the second table above.
+- [x] `FA-5.2` **Three scenarios**, pending (R121 to R124, R134). In the first: `read_file notes.md`; `write_file` for `notes.md`, `apps/todo/handler.py`, `apps/todo/data/app.db`; `glob` without `path`; `page_publish` of a card and of a
+  `page.json`. Each refusal must hold a part of its own sentence (list in FA-5.7). `run`, `grep`, `view_page`, `todo_write` are not offered.
+- [x] `FA-5.3` **CLI** (R132). `crates/vam-cli/src/cmd/permissions.rs`: `render_tool` (`:547`) prints the line of `text` that starts "Allowed for apps", if there is one, and no other line of `text` (the table shows the rest already).
+  `render_effective` (`:639`) prints "Every agent may also make and use apps made of files, unless a rule names the tool." under the tool table, before `WEB`. Tests beside `:833`: both, and no line without the sentence.
+
+**Trap:** the scenario checker wants the first step that fails; run each once red against the base build and write the class down. **T1:** `cargo test -p vam-cli --lib -- permissions` (the tests are in the library); `cargo run -p vam-e2e -- check`.
+
+### W2: what an app call is, the mark, the views (PR 1)
+- [x] `FA-5.4` **The judge** (R122, R124, R125). New `every_agent.rs`: `is_app_call(tool, args)`, no store, no policy. File tools: `path` if it is a string, else `filepath`; `glob`: only `path`, only a string. The text is cut at `/`,
+  empty and `.` parts dropped, `..` or a null byte refused; a leading `/mnt/drive9/workspace` is dropped, any other absolute path must start with the parts `mnt, drive9, skills, vam-pages` (read and glob only). Read: first part `apps`; `glob`
+  also `apps` itself. Write: `apps/<name>/<rest>`, `small_app::app_name("apps/<name>/app.blocks")` and `app_files::is_app_file(rest)`. `page_publish`: `kind` is `app` and the path after `normalize_entry_path` (`page_publish.rs:281`, make it
+  `pub(crate)`) is `is_small_app`. `try_app`: `small_app::tested_app`. `load_skill`: `skill` is exactly `vam-pages`. `use_app`: always.
+- [x] `FA-5.5` **One reader for the path of a test** (R125, R126). The text part of `app_dir` (`vam-runtime/src/try_app/mod.rs:356`) moves to `vam_spec::small_app::tested_app`; the guest keeps its message. Its tests at `try_app/tests.rs:312` stay unchanged.
+- [x] `FA-5.6` **The mark** (R120, R121, R128, R129). `session_targets.rs`: field and column `for_app_calls` (`:125`, `COLUMNS` `:547`, `map_row`, the insert, `ALTER TABLE` after `:605`). Set in `assemble_session_targets` (`:894`) for a row of kind builtin
+  with one of the nine targets, if `every_agent::here` and, with permissions, no rule names it (the test of `keep_outbox_tool`, `:408`, becomes `every_agent::names`). Without permissions every one of the nine is marked. Offered at once: `advertised_tool_names` (`sec:1057`) and
+  `try_app_refusal` (`:1084`) ask `may_offer`, which looks at the row first and then at `row.as_app_call()`; old format: `nothing_permits` on both passes. `try_app` still needs `run` until PR 2.
+- [x] `FA-5.7` **Sentences and `explain`** (R123, R132). `every_agent::limit_sentence(tool)`: one fixed sentence for each of eight tools (`use_app` has none), the write one as in the spec. `permissions_view.rs:339` `explain_one_tool` adds "\n  Allowed for apps made of files: part of VAM." to
+  `text` if no rule names the tool; old format: unless the policy asks or forbids. `page_publish` and `use_app` get known to `explain` alone (question 5). Decision, `deciding` and `scopes` don't change.
+  The eight sentences, fixed in W1 (the scenarios hold parts of them):
+  - `read_file`: "Without a permission of its own, this agent may read only the files in apps/ and the app guide in /mnt/drive9/skills/vam-pages/."
+  - `glob`: "Without a permission of its own, this agent may search only apps/ and /mnt/drive9/skills/vam-pages/, and must give path."
+  - `write_file`: "Without a permission of its own, this agent may write only an app's files: app.blocks, queries.sql, actions.sql, tables.sql, sample.sql and changes/ in apps/<name>/."
+  - `edit_file`: "Without a permission of its own, this agent may edit only an app's files: app.blocks, queries.sql, actions.sql, tables.sql, sample.sql and changes/ in apps/<name>/."
+  - `delete_file`: "Without a permission of its own, this agent may delete only an app's files: app.blocks, queries.sql, actions.sql, tables.sql, sample.sql and changes/ in apps/<name>/."
+  - `page_publish`: "Without a permission of its own, this agent may publish only an app made of files: kind app with the path apps/<name>/app.blocks."
+  - `try_app`: "Without a permission of its own, this agent may test only an app made of files: apps/<name>/app.blocks."
+  - `load_skill`: "Without a permission of its own, this agent may load only the vam-pages skill."
+
+Tests: `every_agent`: a table with every row of R122, inside and outside, and **each way out in the list below**; the mark for defaults `deny`, `ask`, `allow`, `bySideEffect`, a `tools:*` rule, each naming rule, a shared App's run, a run in its Space, a background job, a session without a run, a skill's and an MCP tool of
+the same name; the exact list of offered tools of an agent with default `deny` (R134: the nine but `try_app`, and today's own).
+
+```rust
+// every_agent.rs
+pub(crate) const TOOLS: [&str; 9];      pub(crate) const RULE: &str = "apps are part of VAM";
+pub(crate) fn names(permissions: &AgentPermissions, tool: &str) -> bool;             // a rule's target is exactly builtin:<tool>
+pub(crate) fn here(store: &SqliteWorkflowStore, session_id: &str) -> bool;           // false: shared App's run or Space, no run, no known agent, or not readable
+pub(crate) fn is_app_call(tool: &str, args: &prost_types::Struct) -> bool;           pub(crate) fn limit_sentence(tool: &str) -> Option<&'static str>;
+// session_targets.rs. The copy: agent_rule Allow, deciding_scope "platform", deciding_rule RULE. Source and org rules stay
+impl SessionToolTarget { pub(crate) fn as_app_call(&self) -> SessionToolTarget; }
+// vam-security pdp.rs. True only for "no permit matched": no policy named and the text is the engine's constant for it
+impl DecisionOutcome { pub fn nothing_permits(&self) -> bool; }
+// vam-spec small_app.rs. The folder's parts and whether it is an app made of files; None for any other path
+pub fn tested_app(path: &str) -> Option<(Vec<String>, bool)>;
+```
+**Ways out to close, each a test here or in W3**
+1. `apps/../notes.md`, `apps2/x`, `Apps/x`, ` apps/x`, `/apps/x`, `workspace/apps/x` (a file tool: another folder), `/mnt/drive9/workspacex/apps/x`, `/mnt/drive9/skills/vam-pages2/x`, `/mnt/drive9/skills`. `normalize_cedar_path` (`sec:631`) passes the seventh.
+2. `path` empty or no string, `filepath` good; `glob` with only `filepath`, or with `path: 5`: the machine then searches the whole workspace (`primitives.rs:185`).
+3. `apps/app.blocks`, `apps/todo/x/app.blocks`, `APP.blocks`, `changes/1-a.sql`, `changes/001-a.sql/x`, `page.json`, `data/app.db`, `handler.py`.
+4. `kind: "App"`, `kind: card` with an app's path, a path that only `normalize_entry_path` makes good, `/mnt/drive9/workspace/apps/...` for `page_publish` (not taken there, taken by `try_app`).
+5. Saved choices, a mark after "Always deny", other people's Spaces, a background job, a resumed run, `run_step` with a bound `page_publish` (it comes through the same check, `host_tools.rs:1962`): W3.
+
+**T2:** `cargo test -p vam-orchestrator --lib -- every_agent session_targets permissions_view outbox security::`; `cargo test -p vam-spec --lib -- small_app`; `cargo test -p vam-security --lib -- pdp engine`; `cargo test -p vam-runtime --lib -- try_app`; `cargo check -p vam-orchestrator --tests`.
+
+### W3: the check of a call (PR 1)
+All in `handle_tool_intent_request_gated` (`sec:1289`), between `target_row` (`:1622`) and the record (`:2387`).
+
+- [x] `FA-5.8` **App call or not** (R121, R122, R127, R128). After `:1622`: the row (read for both modes) is marked, and `is_app_call` holds for `request.arguments`. Then the saved choice (FA-5.9). If nothing stands against it, `as_app_call()` takes the row's place for `entities` (`:1679`), so that
+  `ask_kind`, the evaluation, the shadow pass and `rule_asks` (`:2054`) all see "allow". Nothing after it changes: advanced `forbid`, guard, gates, path.
+- [x] `FA-5.9` **"Always deny"** (R121). New `choice_use::app_call_choice`: asks `consult` (`:162`) with `Ask::Plain` also where own settings deny. A "deny" is today's saved deny, with its text and record. A saved deny that may stand but can't be used now (paused, not checked, not counted, not readable: `deny_may_stand`, `:223`)
+  means own settings decide. A "deny for this run" counts too. An "allow" is not used up.
+- [x] `FA-5.10` **Old format** (R129). Where the row isn't used: both passes of the evaluation are `nothing_permits`, so the outcome is allow. `gate_use_app` then gets `rule_asks: false`. `evaluate_fs_path_limb` (`:1142`) gets the same: on `nothing_permits` for an app call the path is judged by `PERMISSIONS_PATH_LIMB_POLICY`
+  (`:375`) alone, so the 10 MiB limit and the ban on `/mnt/drive9/skills` stay.
+- [x] `FA-5.11` **Record and refusal** (R123, R133). An allowed app call is recorded with the copied row (scope `platform`, rule `RULE`); a refused or asked one names the org, source or policy that refused or asked, and with none of those, also the copied row. A refusal by own settings of a marked tool that is no app call gets `limit_sentence` at the end of `d.text` (`:2337`), and keeps its `fix`. Also when the call was refused in the old format.
+- [x] `FA-5.12` **An old app's folder** (R124; question 3). A write in `apps/<name>/` is no app call while an app with path `apps/<name>/page.json` is published in this Space.
+
+Tests, in the test part of `sec` (`setup`, `:6791`): each limit of R121 once per kind of app call; default `ask` shows no card for an app call and one for `notes.md`; `:ask` button, someone else's words and another version still ask with default `ask` and `deny`; "Always deny" with default `deny`, `ask`, paused, unreadable, on a draft
+run; the way outs of W2, point 5; the record of an app call and of the same tool with a rule; old format: no policy, one without the tools, a `forbid` on the tool, on the path, one that asks, one whose `forbid` has an evaluation error, 11 MiB. `try_app_is_not_offered_and_refused_...` (`:8442`) keeps its `run` half until PR 2.
+
+**Traps**
+1. **"Always" in the middle of a run writes a rule that names the tool**, but only into the row (`apply_agent_rule_to_session`, `session_targets.rs:839`). It must take the mark off too, or an "Always deny" on a draft would still let app calls through.
+2. **An error in Cedar looks like a missing permission:** `engine.rs:205` answers "deny" with no policy named. So `nothing_permits` needs the text as well as the empty list, and every other answer counts as a `forbid`.
+3. `consult` gives `Ok(None)` for "no choice" and for "choices don't count here". For an app call these differ, hence `deny_may_stand` after it.
+4. In permissions mode the row is the only place to act. Don't add a permit to the policy: the platform's second statement forbids a denied tool, whatever permits it (`platform_policy.rs:22`).
+5. `target_row_for` (`:903`) gives nothing in the old format, though the rows exist. Read the mark for both modes, and leave that function as it is for the entity.
+6. `is_shared_app_space` (`app_spaces.rs:52`) answers "no" when the database can't be read. `here` must ask in a way that tells an error, and an error is "nothing of FA5". `use_app::place` (`use_app.rs:103`) shows the order.
+7. `tests/legacy_permissions_tests.rs:737` lists what an old-format agent is offered, less `try_app`. Correct it by reading; it runs in the release PR.
+
+**T3:** `cargo test -p vam-orchestrator --lib -- security:: every_agent choice_use session_targets denials use_app page_publish outbox playbook`; `cargo check -p vam-orchestrator --tests`.
+
+### W4: the machine: links, shared files, the core's calls (PR 1)
+- [x] `FA-5.13` **No link on the way** (R125). `crates/vam-runtime/src/primitives.rs`: `no_link_in_apps(path)`, first thing in `read_file` (`:459`), `write_file` (`:623`), `edit_file` (`:798`), `delete_file` (`:840`) and `glob_search` (`:858`, its `path`). If the first part is `apps`, each part down to the first missing one is looked at with
+  `symlink_metadata`. "apps/todo/notes is a link. Use the real path". Before `missing_parent_dirs`, or folders are made behind the link. Tests: a linked file, folder and `apps`, for all five, and nothing made, changed or deleted.
+- [x] `FA-5.14` **A file with two names** (R124; question 2). `write_file` (both ways) and `edit_file` in `apps/`: if the file has more than one name (`nlink`), its content goes to a new file of the same mode and owner beside it, which then takes its name. Tests: with a hard link, for write, append and edit, the other name keeps its content.
+- [x] `FA-5.15` **The core's own list of calls** (FA-R42; question 1). `seccomp.rs`: `CoreFilter`, used at `core_run.rs:430` in place of `SocketFilter`. It refuses what that one does, and with `EPERM`: `kill`, `tkill`, `tgkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo`, `pidfd_open`, `pidfd_send_signal`; `fork`, `vfork`, and
+  `clone` without `CLONE_THREAD`; `setsid`, `setpgid`; the `chmod`, `chown`, `utime` and `setxattr` families; `unshare`, `setns`; `prlimit64` for another process; `bpf`, `perf_event_open`, `userfaultfd`, `keyctl`. `clone3` answers `ENOSYS`, so the C library takes `clone`. Tests in `core_run/tests.rs:236` with marks in
+  `stand_in.rs`: no signal to a process of the same user, no new process, no `chmod` of a file outside; a thread starts; and every existing test of `core_run` and `try_app` with the real `vam-app`.
+
+**Traps**
+1. The filter is set before the change of user and before the start of the program, so `setuid`, `setgid`, `setgroups` and `execve` must pass. That is safe: Landlock lets it start its own program only.
+2. SQLite calls `fchmod` on a new file when the umask took something away, and doesn't look at the answer. `EPERM` is fine there, killing the process is not.
+3. Numbers differ: aarch64 has no `fork`, `vfork`, `chmod`, `chown`, `utime`. Jumps in such a program are at most 255 long: build it from a list, and test the built program's length and targets.
+4. `delete_file` works on the resolved path today, so on a link it deletes what the link points to.
+
+**T4:** `cargo test -p vam-runtime --lib -- primitives seccomp core_run app_handler try_app`; `cargo check -p vam-runtime --target aarch64-unknown-linux-musl` if the target is there, else say so.
+
+### W5: the test tool, the texts, the papers (PR 2)
+- [ ] `FA-5.16` **`try_app` without `run`** (R126). `vam-spec/src/validation.rs:3792`: `TRY_APP_NEEDS` is `["page_publish"]`; the guest (`try_app/mod.rs:68`) follows by itself. `try_app_refusal` (`sec:1084`) gets the arguments: without `page_publish` as today; for a path that `tested_app` calls an old app, or can't read, and no `run`: "testing an app with
+  page.json runs its program, and this agent may not use run", before any card. An ask for `run` counts as may. Tests: `:8442` split in two; both kinds, `run` denied by a rule and by default; `try_app/tests.rs:220`.
+- [ ] `FA-5.17` **`app_tools_only`** (R131, R130). `every_agent::only_for_apps(store, agent, shared) -> Vec<String>`: those of the seven file, publish and skill tools that own settings deny and no rule names; old format by `permissions_view::legacy_cedar` (`:1056`) and `classify_tools`. A JSON list as text, written in `api/run_start.rs` before the map (`:951`), taken from
+  the caller at `:428`, named in `run_context.rs:56`. `capability_map.rs:89`: `page_publish_rule: bool` becomes `make: Make { No, Apps, All }`. Tests: a caller can't set it; it is in the stored spec, so a resumed run says the same; both forms of the line with each default; shared App.
+- [ ] `FA-5.18` **The guest's words** (R131). `vam-runtime/src/tool_words.rs:241` `settle` ends the texts with the three sentences; the names are kept for the task as `set_delegate_agents` does (`agent.rs:104`) and are empty without the input. `instruction.rs`: question 4. Measure: bytes of name, text and schema of the eight tools, in a test's output, and the number into the spec's
+  "Cost". Tests: each sentence and at most 120 characters, none without the input, none on a skill's tool of the same name; `vam-pages` is listed with both tools and not without one.
+- [ ] `FA-5.19` **Two scenarios**; the old one goes, and its name in specs `agent-apps/3-try-app.md` and `4-agents-test-and-use.md` is noted there as replaced (R120, R126, R127, R134).
+- [ ] `FA-5.20` **Papers.** `docs/src/content/docs/security/permissions.md` "Defaults" (`:60`) and its `proves`; `runtime/tools.md:93, 250, 468`; `AGENTS.md:135`; the head of `keep_outbox_tool`. `Status` in spec 5; the rows of its table "Spec changes" in the changed specs, and FA-R42 in spec 2. This tracker: items, waves, the log, "The core's locks" in Follow-ups goes.
+
+**Traps:** `settle` sets the text of 12 tools anew, and `write_file` is not one of them, so end its text from the candidate's and never twice. A warm machine serves one run after another: set the names also when the list is empty. An older machine ignores the input and still hides `try_app` without `run`: say so in the pull request.
+
+**T5:** `cargo test -p vam-orchestrator --lib -- every_agent capability_map run_start run_context security:: pages_skill`; `cargo test -p vam-runtime --lib -- try_app tool_words instruction skills agent::`; `cargo test -p vam-spec --lib -- validation small_app`; `cargo run -p vam-e2e -- check`.
+
+**Coverage.** R120: 5.6. R121: 5.6, 5.8, 5.9. R122: 5.4, 5.8. R123: 5.7, 5.11. R124: 5.4, 5.12, 5.14. R125: 5.4, 5.13. R126: 5.5, 5.16. R127: 5.8, 5.10. R128: 5.6. R129: 5.6, 5.10. R130: 5.17, 5.18. R131: 5.17, 5.18. R132: 5.3, 5.7. R133: 5.11. R134: 5.6, 5.19.
+
+### Reviews and runs
+**Approved** by the coordinator 2026-12-30 05:46Z, yes to all open questions. W2, W3 and W4 each get their own security review, right after the wave.
+**Reviews**, read-only, Sonnet high, and one per pull request against the spec. PR 1, in full: `every_agent.rs`, `session_targets.rs:1-545`, `sec:1289-2420`, `choice_use.rs`, `seccomp.rs`, `core_run.rs`, `primitives.rs:34-315` and the five tools; the reviewer tries each way out. PR 2: `try_app_refusal`, `run_start.rs:400-970`, `capability_map.rs`, `tool_words.rs`.
+
+**CI lines** (nothing runs on lane pull requests; the body also says what ran and what did not):
+- PR 1: `CI: scenarios=` the three of W1 and `an-agent-that-may-not-publish-is-not-offered-the-app-test,every-agent-starts-with-an-introduction,a-tool-description-names-only-tools-the-run-has,an-agent-without-file-or-shell-tools-reads-nothing-about-them,answer-only-offers-just-read-tools,a-shared-app-and-a-background-job-get-no-use-app,a-plain-agents-capability-map-says-what-is-not-here,always-deny-on-a-released-agent-blocks-later-calls,an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it`
+- PR 2: `CI: scenarios=` the two of W5, the three of W1 and `an-agent-that-may-not-publish-is-not-offered-the-pages-skill,an-agent-tests-an-app-made-of-files-with-made-up-data,a-broken-button-shows-its-error-in-the-app-test,the-capability-map-rides-in-the-per-run-block,an-agent-without-file-or-shell-tools-reads-nothing-about-them,compaction-keeps-an-early-correction lane=yes`
+
+**Once per pull request, by the lane owner:** as in "FA6 breakdown" (`check:gen` is not needed: no contract changes). **Once for the phase:** all process scenarios (899 files today), as the spec asks, on the finished PR 2; a new one of the kind above gets a rule on its test agent. **Not run until the release:** `vam-orchestrator`'s integration tests, a microVM. So FA-5.13 to
+FA-5.15 are shown by unit tests only until then.
+
+### Open questions
+A: no behaviour change. B: it changes behaviour or a text. Nothing here adds a route or touches a locked decision.
+
+1. **The core's list of calls (A; FA-R42 gets a dated row).** The tracker wants this decided here. *What a hostile author of SQL can reach:* by SQL alone, nothing: the authorizer, no `ATTACH`, no extensions. Only with a memory bug in SQLite does he run code, as the agent's user, with no network and no file but the app's data. From there he could end the agent's own processes and other presses in the same machine
+   (not VAM's runtime, which is root), start processes that outlive the request and fill the machine, change modes and times of the agent's files (Landlock doesn't cover that), and try the guest's kernel. Not: read other files, reach the host or another workspace. *Why now:* before FA5 every such author could run commands anyway; after it, an agent that reads mail and may do nothing else writes this SQL. *Size:* about 150 lines and 80 of tests, one file and one line. **Default: yes, in PR 1
+   (FA-5.15).** An allow list would be tighter, but breaks with each new C library; not now.
+2. **Two names for one file (A; the spec missed it, FA-R124).** On a host without reflinks, equal files of a workspace are one file in a microVM ("Follow-ups", reproduced 2026-12-29). An agent may read `apps/old/handler.py`, save the same text as `apps/x/queries.sql`, and edit that in a later run: the old app's program changes, and runs at the next press. Without any ill will, two apps begun from the guide's starter share files too. **Default: FA-5.14,
+   in the two tools.** The owner's fix, copy and never link (`workspace.rs:819`), is better and stays in Follow-ups.
+3. **An old app's folder (B, narrows FA-R124).** An old app runs in its live folder. If its program reads `actions.sql` or `queries.sql` there, an agent with FA5's rights alone could change what it runs. **Default: no writes there as app calls while the old app is published.** Nothing is lost: a small app can't be published beside a `page.json` (FA-R2).
+4. **The general rules on files (B, a text).** An agent that has the file tools only for apps would now read "Your workspace is ...", "Keep your plan in `PLAN.md`", "Put your work in the workspace", which it may not do (TU-R101 to TU-R112). **Default: `instruction.rs` leaves tools of `app_tools_only` out when it picks these lines,** so such an agent's text stays as today and shorter.
+5. **`explain` doesn't know `page_publish` and `use_app` (B, small; FA-R132 can't be met as it is).** `visible_tools` (`permissions_view.rs:800`) lists 12 tools without them, so the answer is 404. **Default: `explain` knows both; the list that Squrell App reads stays as it is.**
+6. **A paused "Always deny" (A, FA-R121 is unclear).** "Counts as today" could mean "not there". Today a paused one still makes a call ask. **Default: the strict reading: own settings decide,** so a default `deny` refuses and a default `ask` shows its card.
+7. **Who gets nothing besides shared Apps (A).** A session without a run, or whose agent isn't known (`brokers.rs:768`), can't be judged. **Default: nothing of FA5.**
+8. **Which file tools refuse links (A, FA-R125).** `grep` and `view_page` also read files. **Default: the five of the table;** the two follow own settings, as today.
+9. **Order (A).** The spec puts all scenarios into PR 2, but then PR 1 breaks three and shows nothing. **Default: three new ones and the rules on test agents in PR 1.** All process scenarios run once, at the end of PR 2.
+
 ## FA6 breakdown
 
 Written 2026-12-30 against `feat/full-apps` `a8349c2d`. The contract is `spec/features/full-apps/6-open-and-wake.md`; nothing here adds to it. All is read in
@@ -1531,5 +1730,9 @@ None touches a route, a message or a locked decision, so "changes" below is abou
 | 2026-12-30 | FA4 | Verified: FA-R90 to R107 met, except that FA-R97 (locks) waits for the microVM scenario in the release pull request. One pull request, #627, not two. Reviews: spec and security, no serious finding, all fixed. 14 of 14 scenarios |
 | 2026-12-30 | FA6 | Wave plan written and approved by the coordinator with six defaults, two of them as dated rows in spec 6. Building |
 | 2026-12-30 | FA6 W1 | FA-6.1 to 6.5: a hold for one alone, the app's machine is put away for a file, a version, a background job and queued work. The review asked that a writer also waits for a run that is starting: done, with tests. FA-R164 met |
+| 2026-12-30 | FA5 W1 | FA-5.1 to 5.3: three test agents and rules on three old ones, three scenarios (pending), `vam policy explain` prints the line about apps |
+| 2026-12-30 | FA5 W2 | FA-5.4 to 5.7: `every_agent.rs` (the judge, the mark's rule, the sentences), `tested_app` in `vam-spec`, the row's `for_app_calls`, the offer, `explain`. The check of a call does not read the mark yet (W3). Two tests of old behaviour changed for FA-R120 (`write_file` offered under default deny; `page_publish` no longer lost by a default). T2: orchestrator 288 (2 changed, then green), spec 23, security 1, runtime 76; check of tests, fmt and clippy clean. Scenarios: none turn green before W3; fix cycles 0 |
+| 2026-12-30 | FA5 W3 | FA-5.8 to 5.12: the check of a call reads the mark, a saved "Always deny" holds for app calls, old-format policies, the record and the refusal, the folder of a published old app. The security review's points and the pull request's spec review are mended: path rules and searches read one cleaned path, the record names what asked or refused, `explain` leaves its line out where the tool is refused outright. Lib tests `security:: every_agent permissions_view use_app` 256, fmt and clippy clean. The three scenarios of W1 are still pending |
+| 2026-12-30 | FA5 W4 | FA-5.13 to 5.15: the file tools follow no link in `apps/`, a file with two names gets its own copy before a write, the core has its own list of refused calls, which covers other processes and keys too. Shown by unit tests; no microVM |
 | 2026-12-30 | FA6 W3 to W5 | Opens in the line and the clock for stays; the route `POST /v1/pages/{id}/open` with the open itself; the contract, types and papers. FA-R150 to R163 and R165 to R169 met; FA-R152 and R156 are not shown on a microVM before the release PR. The ten new process scenarios passed and are active |
 | 2026-12-30 | FA6 | Verified: FA-R150 to R169 met. FA-R152 and R156 on a real machine wait for the microVM scenario in the release pull request. Merged with #628 and #629 |
