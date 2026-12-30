@@ -140,6 +140,7 @@ impl Machine {
                 data_folder,
                 action: "add".into(),
                 values: Map::new(),
+                by: None,
             },
         };
         let request = CoreRequest {
@@ -1160,6 +1161,7 @@ fn test_request(kind: Kind, copy: &TestCopy, marks: &str) -> CoreRequest {
             data_folder,
             action: "add".into(),
             values: Map::new(),
+            by: None,
         },
     };
     CoreRequest {

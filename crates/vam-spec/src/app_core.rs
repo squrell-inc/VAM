@@ -58,6 +58,8 @@ pub mod code {
     pub const TOO_SLOW: &str = "too_slow";
     pub const BUSY: &str = "busy";
     pub const CHANGE_FAILED: &str = "change_failed";
+    /// Logic ended a press with `app.stop`; the message is the app's own (FA-R288).
+    pub const STOPPED: &str = "stopped";
 }
 
 /// What the core says when a trial has no room for its copy of `bytes` (FA-R72).
@@ -106,7 +108,18 @@ pub enum CoreAsk {
         data_folder: String,
         action: String,
         values: Map<String, Value>,
+        /// Who presses, for `app.by` of logic (FA-R283). A request without it is an older one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<By>,
     },
+}
+
+/// Who presses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum By {
+    Person,
+    Agent,
 }
 
 /// What a check compares the new tables with (FA-R63).
@@ -275,7 +288,8 @@ mod tests {
             "limit_ms": 5,
         }))
         .unwrap();
-        assert!(matches!(request.ask, CoreAsk::Press { .. }));
+        // A press of a VAM that knows no `by` reads as before.
+        assert!(matches!(request.ask, CoreAsk::Press { by: None, .. }));
         assert_eq!(
             serde_json::to_value(CoreAsk::Check { old: None }).unwrap(),
             json!({"kind": "check"})
@@ -335,7 +349,9 @@ mod tests {
             data_folder: data_folder(),
             action: "a".into(),
             values: Map::new(),
+            by: Some(By::Person),
         };
+        assert_eq!(serde_json::to_value(&press).unwrap()["by"], json!("person"));
         let look = CoreAsk::Look {
             data_folder: data_folder(),
         };

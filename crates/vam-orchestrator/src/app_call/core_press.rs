@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use serde_json::{Map, Value};
-use vam_spec::app_core::{code, CoreAsk, CoreError, Needs};
+use vam_spec::app_core::{code, By, CoreAsk, CoreError, Needs};
 use vam_spec::app_files::Files;
 use vam_spec::app_output::{
     clip_chars, read_answer, read_core, HandlerAnswer, MAX_APP_CODE_CHARS, MAX_MESSAGE_CHARS,
@@ -94,6 +94,7 @@ pub(super) async fn request(
         data_folder: String::new(),
         action: ctx.action.clone(),
         values: ctx.input.clone(),
+        by: Some(if by_agent(ctx) { By::Agent } else { By::Person }),
     };
     let root = guest_workspace_root(&target.session_id);
     let cwd = app_folder_in(&root, &ctx.page.path);

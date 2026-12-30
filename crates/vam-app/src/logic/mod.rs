@@ -56,11 +56,7 @@ pub struct Logic<'a> {
 }
 
 /// Who presses (`app.by`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum By {
-    Person,
-    Agent,
-}
+pub use vam_spec::app_core::By;
 
 /// Why logic gives no result. In action logic nothing of it may then be saved.
 #[derive(Debug)]
@@ -306,18 +302,25 @@ fn call<'js>(
     values: Option<&Map<String, Json>>,
 ) -> Result<Json, Wrong> {
     sdk::install(ctx, host)?;
-    for file in logic.lib.iter().chain([&logic.file]) {
+    let evaluate = |file: &File<'_>| {
         // Strict mode is the default.
         let mut options = EvalOptions::default();
         options.filename = Some(file.name.to_string());
-        ctx.eval_with_options::<Value<'js>, _>(file.text, options)?;
+        ctx.eval_with_options::<Value<'js>, _>(file.text, options)
+    };
+    if let Some(lib) = &logic.lib {
+        evaluate(lib)?;
     }
+    // What has the name already, as a built-in or a helper of `lib.js`, is not the entry.
+    let before: Value<'js> = ctx.globals().get(logic.function)?;
+    evaluate(&logic.file)?;
     let Some(values) = values else {
         return Ok(Json::Null);
     };
     host.stage.set(Stage::Reading);
     let found: Value<'js> = ctx.globals().get(logic.function)?;
-    let Some(function) = found.into_function() else {
+    let new = found != before;
+    let Some(function) = found.into_function().filter(|_| new) else {
         let words = format!("there is no function `{}`", logic.function);
         return Err(Wrong::Words(words));
     };

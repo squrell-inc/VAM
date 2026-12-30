@@ -1,16 +1,18 @@
-//! A press (full-apps FA-R14, FA-R15): one action in one transaction, then the questions.
+//! A press (full-apps FA-R14, FA-R15): one action in one transaction, then the questions. The
+//! action is statements of SQL, or a function of `logic/` (FA-R287, FA-R288).
 
 use std::path::Path;
 use std::sync::Arc;
 
 use rusqlite::Connection;
 use serde_json::{Map, Value};
-use vam_spec::app_core::{code, CoreAnswer, CoreResult, Needs};
+use vam_spec::app_core::{code, By, CoreAnswer, CoreResult, Needs};
 use vam_spec::app_files::sql::Sql;
-use vam_spec::app_files::{Action, App};
+use vam_spec::app_files::{Action, App, LIB};
 use vam_spec::app_output::clip_chars;
 use vam_spec::near::nearest;
 
+use crate::logic::{self, Ended, File, Logic};
 use crate::rule::{self, List, Where};
 use crate::values::{self, Filled, MAX_NAME_CHARS};
 use crate::{answers, changes, open, prepare, rows, Run, Saved};
@@ -20,6 +22,7 @@ pub fn press(
     data_folder: &Path,
     name: &str,
     sent: &Map<String, Value>,
+    by: By,
     run: &Arc<Run>,
 ) -> CoreAnswer {
     // Nothing is opened, made or repaired for a press that can't run.
@@ -40,11 +43,18 @@ pub fn press(
         Ok([]) => {}
         Ok(_) => return answers::needs(Needs::Changes),
     }
-    if let Err(stopped) = save(&mut conn, action, &filled, run) {
-        return answers::stopped(stopped);
+    let saved = match &action.logic {
+        None => match save(&mut conn, action, &filled, run) {
+            Ok(()) => Ok(filled.message),
+            Err(stopped) => Err(answers::stopped(stopped)),
+        },
+        Some(file) => call(&mut conn, app, action, file, &filled, by, run),
+    };
+    match saved {
+        // Saved. Whatever happens now, the answer is `ok` (FA-R15).
+        Ok(message) => after(&mut conn, app, message, run),
+        Err(answer) => answer,
     }
-    // Saved. Whatever happens now, the answer is `ok` (FA-R15).
-    after(&mut conn, app, filled.message, run)
 }
 
 fn unknown(app: &App, name: &str) -> String {
@@ -82,6 +92,58 @@ fn save(
     // A commit that fails, as for a deferred foreign key, leaves the transaction open.
     open::roll_back(conn);
     done
+}
+
+/// Calls the function of `action` in `file` and commits what it did, only when it returns.
+/// Gives what the press says: the text of the function, or else the message of the header.
+fn call(
+    conn: &mut Connection,
+    app: &App,
+    action: &Action,
+    file: &str,
+    filled: &Filled,
+    by: By,
+    run: &Run,
+) -> Result<String, CoreAnswer> {
+    let script = |name: &str| {
+        app.scripts
+            .get_key_value(name)
+            .map(|(name, text)| File { name, text })
+    };
+    let entry = Logic {
+        lib: script(LIB),
+        // The reader names no file that is not there.
+        file: script(file).unwrap_or(File {
+            name: file,
+            text: "",
+        }),
+        function: &action.name,
+    };
+    let sql = |e: rusqlite::Error| answers::stopped(e.into());
+    conn.execute_batch("BEGIN IMMEDIATE").map_err(sql)?;
+    let done = logic::act(conn, run, &entry, &filled.given, by)
+        .map_err(ended)
+        .and_then(|said| {
+            let message = said.unwrap_or_else(|| filled.message.clone());
+            run.commit(conn, message.clone()).map_err(sql)?;
+            Ok(message)
+        });
+    // Whatever did not commit is undone, all of it.
+    open::roll_back(conn);
+    done
+}
+
+/// The answer of a press whose logic gave no result (FA-R288).
+fn ended(ended: Ended) -> CoreAnswer {
+    match ended {
+        Ended::Sql(stopped) => answers::stopped(stopped),
+        // The words of the app, as they are.
+        Ended::Stopped(message) => answers::failed(code::STOPPED, message),
+        Ended::TooSlow { .. } => answers::failed(code::TOO_SLOW, ended.words()),
+        Ended::Failed { .. } | Ended::Memory { .. } => {
+            answers::failed(code::REFUSED, ended.words())
+        }
+    }
 }
 
 /// Prepares, binds and runs one statement, and drops the rows that it gives.

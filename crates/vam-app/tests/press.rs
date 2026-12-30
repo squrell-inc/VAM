@@ -3,12 +3,12 @@
 mod common;
 
 use common::{
-    db, error, files, folder, names, press, press_ask, request, rows, state, wal_with_rows,
+    answer, db, error, files, folder, names, press, press_ask, request, rows, state, wal_with_rows,
     ACTIONS, TABLES,
 };
 use serde_json::{json, Value};
 use std::path::Path;
-use vam_spec::app_core::CoreAnswer;
+use vam_spec::app_core::{By, CoreAnswer, CoreAsk};
 
 /// A second table that the trials write to, with its rules.
 const RULED: &str = "\
@@ -301,4 +301,153 @@ fn a_press_waits_for_no_writer_longer_than_it_may() {
     );
     writer.execute_batch("rollback").unwrap();
     assert!(titles(&folder).is_empty());
+}
+
+// ---- an action in JavaScript (full-apps FA-R287, FA-R288) ------------------------------------
+
+/// Presses `go`, a function of `logic/go.js` with this header and body, on a new folder that has
+/// one row, with the rules of [`RULED`].
+fn logic_attempt(
+    header: &str,
+    text: &str,
+    values: Value,
+    by: Option<By>,
+) -> (tempfile::TempDir, std::path::PathBuf, CoreAnswer) {
+    let (dir, folder) = folder();
+    db(&folder, RULED);
+    db(&folder, "insert into todo (title) values ('old')");
+    let file = format!("// name: {header}\n{text}\n");
+    let mut ask = press_ask(&folder, "go", values);
+    if let CoreAsk::Press { by: who, .. } = &mut ask {
+        *who = by;
+    }
+    let own = [
+        ("tables.sql", RULED),
+        ("logic/lib.js", "function helper() { return 'lib'; }"),
+        ("logic/go.js", file.as_str()),
+    ];
+    let got = answer(&request(&own, ask));
+    (dir, folder, got)
+}
+
+/// A press of `go () :free "Done"` with this body.
+fn run_body(body: &str) -> (tempfile::TempDir, std::path::PathBuf, CoreAnswer) {
+    let text = format!(
+        "function go() {{\n  app.run(\"insert into todo (title) values ('new')\");\n  {body}\n}}"
+    );
+    logic_attempt("go :free \"Done\"", &text, json!({}), None)
+}
+
+#[test]
+fn logic_gets_the_checked_values_and_who_presses() {
+    let header = "go (t: text, i: integer, n: number, d: date, b: boolean, more: boolean = false, \
+                  big: integer, none: text = null) :free \"Done {t}\"";
+    let text = "function go(v) { return JSON.stringify([v, app.by]); }";
+    let values = json!({"t": "a", "i": "7", "n": "2.5", "d": "2026-01-31", "b": "true",
+                        "big": 9007199254740993_i64});
+    for (by, want) in [
+        (Some(By::Person), "person"),
+        (Some(By::Agent), "agent"),
+        // A request that says nothing is held to what an agent may.
+        (None, "agent"),
+    ] {
+        let (_dir, _folder, got) = logic_attempt(header, text, values.clone(), by);
+        let said: Value = serde_json::from_str(&got.result.unwrap().message).unwrap();
+        assert_eq!(
+            said,
+            json!([{"t": "a", "i": 7, "n": 2.5, "d": "2026-01-31", "b": true, "more": false,
+                    "big": "9007199254740993", "none": null}, want])
+        );
+    }
+}
+
+#[test]
+fn what_logic_returns_is_the_message_or_nothing_is_saved() {
+    for (body, message) in [
+        ("", "Done"),
+        ("return null;", "Done"),
+        ("return 'Added ' + helper();", "Added lib"),
+    ] {
+        let (_dir, folder, got) = run_body(body);
+        assert_eq!(got.result.as_ref().unwrap().message, message, "{body}");
+        assert_eq!(state(&got)["todos"].as_array().unwrap().len(), 2);
+        assert_eq!(titles(&folder), ["old", "new"], "{body}");
+    }
+    for body in [
+        "return 1;",
+        "return {};",
+        "return true;",
+        "return Promise.resolve();",
+    ] {
+        let (_dir, folder, got) = run_body(body);
+        assert_eq!(error(&got).0, "refused", "{body}");
+        assert_eq!(titles(&folder), ["old"], "{body}");
+    }
+}
+
+#[test]
+fn logic_that_ends_with_an_error_saves_nothing() {
+    for (body, code, words) in [
+        ("app.stop('Full. ');", "stopped", "Full. "),
+        (
+            "try { app.stop('Full'); } catch (e) {} return 'x';",
+            "stopped",
+            "Full",
+        ),
+        (
+            "null.f();",
+            "refused",
+            "logic/go.js, line 4: cannot read property 'f' of null. Nothing was changed.",
+        ),
+        // A rule of the tables is answered as for an action in SQL.
+        (
+            "app.run(\"insert into todo (title) values ('old')\");",
+            "refused",
+            "UNIQUE constraint failed: todo.title. Nothing was changed.",
+        ),
+        // It ends the transaction, so what is caught and written after it is not kept either.
+        (
+            "try { app.run(\"insert into todo (title) values ('stop')\"); } catch (e) {}\n\
+             try { app.run(\"insert into todo (title) values ('after')\"); } catch (e) {}",
+            "refused",
+            "no more today. Nothing was changed.",
+        ),
+        // It fails only at the commit.
+        (
+            "app.run('insert into late (list) values (9)');",
+            "refused",
+            "FOREIGN KEY constraint failed. Nothing was changed.",
+        ),
+        (
+            "for (;;) { try { while (true) {} } catch (e) {} }",
+            "too_slow",
+            "logic/go.js, function go: it took longer than it may",
+        ),
+        (
+            "const all = []; for (;;) all.push('x'.repeat(1e6));",
+            "refused",
+            "logic/go.js, function go: it used more memory than it may. Nothing was changed.",
+        ),
+    ] {
+        let (_dir, folder, got) = run_body(body);
+        assert_eq!(error(&got), (code, words), "{body}");
+        assert_eq!(titles(&folder), ["old"], "{body}");
+        assert_eq!(names(&folder), ["app.db"], "{body}");
+    }
+}
+
+#[test]
+fn a_header_whose_function_is_not_at_the_top_says_that_there_is_none() {
+    // The reader takes a header above a function inside another one.
+    for name in ["go", "helper", "escape"] {
+        let header = format!("{name} :free \"Done\"");
+        let text = format!("function {name}() {{}}");
+        let nested = format!("function outer() {{\n// name: {header}\n{text}\n}}");
+        let (_dir, folder) = folder();
+        let lib = "function helper() { return 'lib'; }";
+        let own = [("logic/lib.js", lib), ("logic/go.js", nested.as_str())];
+        let got = press(&folder, &own, name, json!({}));
+        let words = format!("logic/go.js: there is no function `{name}`. Nothing was changed.");
+        assert_eq!(error(&got), ("refused", words.as_str()));
+    }
 }

@@ -18,6 +18,8 @@ pub(crate) const MAX_NAME_CHARS: usize = 80;
 pub struct Filled {
     /// By the name of the value, one for each that the action takes.
     pub values: BTreeMap<String, Bound>,
+    /// The same as JSON, as logic gets them: true and false stay what they are.
+    pub given: Map<String, Value>,
     /// The message with its `{name}`s filled in; empty when the action has none.
     pub message: String,
 }
@@ -32,6 +34,7 @@ pub fn fill(action: &Action, sent: &Map<String, Value>) -> Result<Filled, String
         )
     })?;
     let mut values = BTreeMap::new();
+    let mut given = Map::new();
     let mut shown = HashMap::new();
     for def in &action.values {
         // The value that was sent, or the default. The message shows it as it was written there:
@@ -44,11 +47,13 @@ pub fn fill(action: &Action, sent: &Map<String, Value>) -> Result<Filled, String
             }
         };
         values.insert(def.name.clone(), bound(def, value)?);
+        given.insert(def.name.clone(), value.clone());
         shown.insert(def.name.as_str(), words(written.unwrap_or(value)));
     }
     let template = action.message.as_deref().unwrap_or_default();
     Ok(Filled {
         values,
+        given,
         message: filled(template, &shown),
     })
 }
