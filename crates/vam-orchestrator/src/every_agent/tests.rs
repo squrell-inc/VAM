@@ -596,9 +596,20 @@ fn an_agent_that_denies_by_default_is_offered_the_app_tools_and_nothing_else() {
     // `try_app` still needs `run`.
     added.remove("try_app");
     assert_eq!(with, without.union(&added).cloned().collect());
-    for tool in ["run", "grep", "view_page", "todo_write", "try_app"] {
-        assert!(!with.contains(tool), "{tool}");
-    }
+    // The whole offer. `post_message` and `show` are every agent's anyway.
+    assert_eq!(
+        with,
+        names_of(&[
+            "delete_file",
+            "edit_file",
+            "glob",
+            "load_skill",
+            "page_publish",
+            "read_file",
+            "use_app",
+            "write_file",
+        ])
+    );
     for tool in &added {
         assert!(!without.contains(tool), "{tool} is offered anyway");
     }
@@ -737,7 +748,63 @@ fn explain_keeps_the_decision_and_says_what_apps_add() {
     assert!(!explain(&store, "run").text.contains(LINE));
 }
 
+/// The line is left out where an app call would be refused with or without an approval.
+#[test]
+fn explain_says_nothing_of_apps_where_a_deny_or_a_forbid_refuses() {
+    const POLICY: &str = "urn:vam:policy:local.vam.dev/acme/advanced";
+    let advanced = |cedar: &str| {
+        let mut own = with_default(ToolDefault::Deny, &[]);
+        own.advanced = vec![vam_spec::v1::ResourceRef {
+            resource_id: Some(vam_spec::v1::ResourceId {
+                urn: POLICY.to_string(),
+            }),
+            ..Default::default()
+        }];
+        let store = setup(Some(own), release_ver());
+        store.put_policy(POLICY, cedar).expect("policy");
+        explain(&store, "write_file").text
+    };
+    let forbid = "forbid (principal, action == Action::\"ExecuteTool\", \
+         resource == Tool::\"write_file\")";
+    let refused = advanced(&format!("{forbid};"));
+    assert!(!refused.contains(LINE), "{refused}");
+    // One that an approval lifts, one of a path and one of another tool refuse nothing outright.
+    for cedar in [
+        format!("{forbid} unless {{ context has hitl_approved && context.hitl_approved }};"),
+        format!("{forbid} when {{ context has path && context.path like \"x*\" }};"),
+        forbid.replace("write_file", "run") + ";",
+    ] {
+        let text = advanced(&cedar);
+        assert!(text.ends_with(LINE), "{cedar}: {text}");
+    }
+
+    let w = denying(&[]);
+    let row = crate::session_targets::target_for(&w.store, SESSION, "write_file")
+        .expect("read")
+        .expect("row");
+    assert!(!refused_outright("", AGENT, &row));
+    for rule in [ScopeRule::Deny, ScopeRule::Ask] {
+        let org = crate::session_targets::SessionToolTarget {
+            org_rule: rule,
+            ..row.clone()
+        };
+        let source = crate::session_targets::SessionToolTarget {
+            source_rule: rule,
+            ..row.clone()
+        };
+        for row in [org, source] {
+            assert_eq!(
+                refused_outright("", AGENT, &row),
+                rule == ScopeRule::Deny,
+                "{rule:?}"
+            );
+        }
+    }
+}
+
 // ---- the check of a call -------------------------------------------------------------------
+
+use crate::permissions_view::refused_outright;
 
 use std::sync::Arc;
 
@@ -983,18 +1050,55 @@ fn a_rule_and_a_forbid_still_win() {
 }
 
 #[test]
-fn a_path_limit_and_a_guard_still_win() {
+fn a_path_limit_still_wins() {
     let w = denying(&[]);
     let big = "x".repeat(10 * 1024 * 1024 + 1);
-    denial(&send(
-        &w,
-        "write_file",
-        json!({ "path": BLOCKS, "content": big }),
-    ));
-    assert_eq!(last(&w).1, "path_limb");
+    let edit = json!({ "path": "apps/todo/queries.sql", "old_string": "a", "new_string": big });
+    for (tool, args) in [
+        ("write_file", json!({ "path": BLOCKS, "content": big })),
+        ("edit_file", edit),
+    ] {
+        denial(&send(&w, tool, args));
+        assert_eq!(last(&w).1, "path_limb", "{tool}");
+    }
     // An absolute path in another mount is no app call, and the limb would refuse it too.
     denial(&send(&w, "write_file", write_of("/etc/passwd")));
 
+    // A path that a policy forbids, for each tool that the path limit reads.
+    let forbid = |action: &str| {
+        format!(
+            "forbid (principal, action == Action::\"{action}\", resource) \
+             when {{ context has path && context.path like \"*/apps/*\" }};"
+        )
+    };
+    let both = format!("{} {}", forbid("ReadFile"), forbid("WriteFile"));
+    let w = with_policy(denying(&[]), &both);
+    for (tool, inside, _) in calls() {
+        if ![
+            "read_file",
+            "glob",
+            "write_file",
+            "edit_file",
+            "delete_file",
+        ]
+        .contains(&tool)
+        {
+            continue;
+        }
+        // `glob` of `apps` itself: what is in it is forbidden.
+        denial(&send(&w, tool, inside));
+        assert_eq!(last(&w).1, "path_limb", "{tool}");
+    }
+}
+
+#[test]
+fn a_guard_still_wins() {
+    let mut every: Vec<_> = calls()
+        .into_iter()
+        .map(|(tool, inside, _)| (tool, inside))
+        .collect();
+    every.push(("use_app", json!({})));
+    every.push(("try_app", json!({ "path": BLOCKS })));
     let store = setup(Some(with_default(ToolDefault::Deny, &[])), release_ver());
     store
         .init_playbook_run(
@@ -1011,7 +1115,7 @@ fn a_path_limit_and_a_guard_still_win() {
                     ..Default::default()
                 }],
                 guards: vec![vam_spec::v1::PlaybookGuard {
-                    tools: vec!["write_file".to_string()],
+                    tools: every.iter().map(|(tool, _)| tool.to_string()).collect(),
                     allowed_when: vec!["query:done".to_string()],
                     ..Default::default()
                 }],
@@ -1020,8 +1124,18 @@ fn a_path_limit_and_a_guard_still_win() {
         )
         .expect("playbook");
     let w = world_of(store);
-    assert_refused(&write_app(&w), "blocked until step `query` is `done`");
-    assert_eq!(last(&w).1, "playbook_guard");
+    for (tool, args) in every {
+        // `try_app` is refused for `run` before the guard is read.
+        if tool == "try_app" {
+            denial(&send(&w, tool, args));
+            continue;
+        }
+        assert_refused(
+            &send(&w, tool, args),
+            "blocked until step `query` is `done`",
+        );
+        assert_eq!(last(&w).1, "playbook_guard", "{tool}");
+    }
 }
 
 #[test]
@@ -1436,19 +1550,88 @@ fn a_path_forbid_holds_for_every_spelling() {
             denial(&send(&w, "read_file", json!({ "path": path })));
             assert_eq!(last(&w).1, "path_limb", "{format} {path}");
         }
-        for folder in [
-            "apps/todo",
-            "apps/todo/",
-            "apps/todo/.",
-            "./apps//todo",
-            "/mnt/drive9/workspace/apps/todo/",
-        ] {
+        for folder in FOLDER_SPELLINGS {
             denial(&send(&w, "glob", json!({ "path": folder, "pattern": "*" })));
             assert_eq!(last(&w).1, "path_limb", "{format} {folder}");
         }
         assert_runs(&send(&w, "write_file", write_of("apps/todo2/app.blocks")));
         assert_runs(&send(&w, "glob", json!({ "path": "apps", "pattern": "*" })));
     }
+}
+
+const FOLDER_SPELLINGS: [&str; 7] = [
+    "apps/todo",
+    "apps/todo/",
+    "apps/todo//",
+    "apps/todo/.",
+    "./apps//todo",
+    "/mnt/drive9/workspace/apps/todo",
+    "/mnt/drive9/workspace/apps/todo/",
+];
+
+const SEARCH_PERMITS: &str = "permit (principal, action == Action::\"ReadFile\", resource) \
+    when { context has path && context.path like \"/mnt/drive9/workspace/docs/*\" };";
+
+/// A permit on what a folder holds takes a search of it that names it with a trailing slash.
+#[test]
+fn a_search_keeps_the_trailing_slash_it_is_given() {
+    let w = old_world(&format!(
+        "{} {} {SEARCH_PERMITS}",
+        permit("glob"),
+        permit("grep")
+    ));
+    for tool in ["glob", "grep"] {
+        for folder in ["docs/", "./docs/", "docs//", "/mnt/drive9/workspace/docs/"] {
+            assert_runs(&send(&w, tool, json!({ "path": folder, "pattern": "a" })));
+        }
+        denial(&send(&w, tool, json!({ "path": "docs", "pattern": "a" })));
+    }
+}
+
+/// A forbid on a folder's contents, or on the folder by its name, holds for a search of it.
+#[test]
+fn a_search_forbid_holds_for_every_spelling_of_the_folder() {
+    for test in [
+        "context.path like \"/mnt/drive9/workspace/apps/todo/*\"",
+        "context.path == \"/mnt/drive9/workspace/apps/todo\"",
+    ] {
+        let forbid = format!(
+            "forbid (principal, action == Action::\"ReadFile\", resource) \
+             when {{ context has path && {test} }};"
+        );
+        let w = with_policy(defaulting(ToolDefault::Allow, &[]), &forbid);
+        for tool in ["glob", "grep"] {
+            for folder in FOLDER_SPELLINGS {
+                denial(&send(&w, tool, json!({ "path": folder, "pattern": "a" })));
+                assert_eq!(last(&w).1, "path_limb", "{test} {tool} {folder}");
+            }
+        }
+    }
+}
+
+/// The path of the `ExecuteTool` request has no `.` and no empty part either.
+#[test]
+fn a_forbid_on_the_tool_reads_the_cleaned_path() {
+    let forbid = "forbid (principal, action == Action::\"ExecuteTool\", resource) \
+        when { context has path && context.path == \"apps/todo/app.blocks\" };";
+    let w = with_policy(denying(&[]), forbid);
+    for path in [
+        BLOCKS,
+        "apps/./todo/app.blocks",
+        "./apps//todo/app.blocks",
+        "apps/todo/app.blocks/.",
+    ] {
+        for (tool, args) in [
+            ("read_file", json!({ "path": path })),
+            ("write_file", write_of(path)),
+        ] {
+            denial(&send(&w, tool, args));
+            assert_eq!(last(&w).1, "cedar_rule", "{tool} {path}");
+        }
+    }
+    let publish = json!({ "kind": "app", "path": "apps/./todo/app.blocks", "title": "t" });
+    denial(&send(&w, "page_publish", publish));
+    assert_runs(&send(&w, "write_file", write_of("apps/todo2/app.blocks")));
 }
 
 #[test]
@@ -1464,6 +1647,14 @@ fn an_approved_app_call_is_recorded_as_passed_on_the_approval() {
     );
     for (case, w) in [("org", org), ("forbid", with_policy(denying(&[]), gated))] {
         let asked = assert_asks(&write_app(&w));
+        let (disposition, _, scope, rule) = last(&w);
+        assert_eq!(disposition, "asked", "{case}");
+        if case == "org" {
+            assert_eq!((scope.as_str(), rule.as_str()), ("org", "ask"));
+        } else {
+            assert_eq!(scope, "policy", "{case}");
+            assert!(!rule.is_empty() && rule != RULE, "{rule}");
+        }
         publish(&w, &asked);
         approve(&w, &asked);
         assert_runs(&write_app(&w));
@@ -1497,4 +1688,18 @@ fn a_refused_app_call_names_what_refused_it() {
     let refused = denial(&write_app(&w));
     assert_eq!(refused.fix, None, "{}", refused.text);
     assert_eq!((last(&w).2, last(&w).3), ("org".into(), "no writes".into()));
+
+    // A gate: `try_app` needs `run`, which the default denies.
+    let w = denying(&[]);
+    denial(&send(&w, "try_app", json!({ "path": BLOCKS })));
+    let (disposition, by, scope, rule) = last(&w);
+    assert_eq!(
+        (
+            disposition.as_str(),
+            by.as_str(),
+            scope.as_str(),
+            rule.as_str()
+        ),
+        ("denied", "gate", "platform", RULE)
+    );
 }

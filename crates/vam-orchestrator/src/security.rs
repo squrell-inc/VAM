@@ -644,6 +644,25 @@ fn path_below(mount: &str, rest: &str) -> Option<String> {
     (!parts.is_empty()).then(|| format!("{mount}/{}", parts.join("/")))
 }
 
+/// `raw` without empty parts and `.`, for the path of the `ExecuteTool` request. A relative path
+/// stays relative. A folder that is searched keeps a given trailing slash.
+fn clean_path(raw: &str, searched: bool) -> String {
+    let parts: Vec<&str> = raw
+        .split('/')
+        .filter(|part| !matches!(*part, "" | "."))
+        .collect();
+    if parts.is_empty() {
+        return raw.to_string();
+    }
+    let root = if raw.starts_with('/') { "/" } else { "" };
+    let slash = if searched && raw.ends_with('/') {
+        "/"
+    } else {
+        ""
+    };
+    format!("{root}{}{slash}", parts.join("/"))
+}
+
 /// The path that Cedar is asked about. A mount itself stays as it is spelled.
 pub fn normalize_cedar_path(raw: &str) -> Result<String, String> {
     if raw.is_empty() {
@@ -704,7 +723,12 @@ fn resolve_fs_path_for_tool(tool_name: &str, args: &serde_json::Value) -> Result
         "todo_write" => Ok(TODO_FILE_CEDAR_PATH.to_string()),
         "glob" | "grep" => {
             if let Some(raw) = extract_raw_path_arg(args) {
-                normalize_cedar_path(&raw)
+                // A given trailing slash stays, so a rule on a folder's contents still matches.
+                let mut path = normalize_cedar_path(&raw)?;
+                if raw.ends_with('/') && !path.ends_with('/') {
+                    path.push('/');
+                }
+                Ok(path)
             } else {
                 Ok(format!("{WORKSPACE_MOUNT}/"))
             }
@@ -1246,15 +1270,23 @@ impl SessionSecurityContext {
         };
 
         let mut outcome = self.pdp.evaluate(&path_request);
-        // `glob` and `grep` search a folder: a `forbid` on what is in it also holds for the
-        // folder, however it is spelled.
-        if matches!(tool_name, "glob" | "grep") && !normalized_path.ends_with('/') {
-            let mut inside = path_request.clone();
-            inside.resource = format!("Path::\"{normalized_path}/\"");
-            inside.context.path = Some(format!("{normalized_path}/"));
-            let hit = self.pdp.evaluate(&inside);
-            if hit.is_denied() && !hit.nothing_permits() {
-                outcome = hit;
+        // `glob` and `grep` search a folder: a `forbid` on the folder or on what is in it holds
+        // however the folder is spelled, with a trailing slash or without.
+        if matches!(tool_name, "glob" | "grep") {
+            let other = match normalized_path.strip_suffix('/') {
+                Some(_) => Some(normalized_path.trim_end_matches('/'))
+                    .filter(|bare| ![WORKSPACE_MOUNT, SKILLS_MOUNT].contains(bare))
+                    .map(str::to_string),
+                None => Some(format!("{normalized_path}/")),
+            };
+            if let Some(other) = other {
+                let mut again = path_request.clone();
+                again.resource = format!("Path::\"{other}\"");
+                again.context.path = Some(other);
+                let hit = self.pdp.evaluate(&again);
+                if hit.is_denied() && !hit.nothing_permits() {
+                    outcome = hit;
+                }
             }
         }
         let missing = outcome.nothing_permits();
@@ -1637,7 +1669,14 @@ impl SessionSecurityContext {
             if let Some(serde_json::Value::String(ref p)) =
                 map.get("path").or_else(|| map.get("filepath"))
             {
-                eval_context.path = Some(p.clone());
+                // Only for a path of files: another tool's `path` may be anything.
+                let of_files = tool_name == crate::page_publish::TOOL
+                    || fs_path_limb_action(&tool_name).is_some();
+                eval_context.path = Some(if of_files {
+                    clean_path(p, matches!(tool_name.as_str(), "glob" | "grep"))
+                } else {
+                    p.clone()
+                });
             }
         }
 
@@ -1911,6 +1950,13 @@ impl SessionSecurityContext {
                 }
             });
         }
+        // The policies that refused the call without an approval: they are why it asks.
+        let asking = match &outcome {
+            DecisionOutcome::Deny {
+                matching_policies, ..
+            } => matching_policies.clone(),
+            _ => Vec::new(),
+        };
         if matches!(&outcome, DecisionOutcome::Deny { matching_policies, .. }
             if matching_policies.iter().any(|p| p == vam_security::app_limit::APP_LIMIT_POLICY_ID
                 || p == vam_security::app_limit::APP_SWITCH_POLICY_ID))
@@ -2487,30 +2533,37 @@ impl SessionSecurityContext {
             crate::egress::emit_ocsf(&ocsf_event);
         }
 
-        // An app call that Cedar refused: the agent's default had stepped aside, so the denial and
-        // the record name the org or the source that denies, else the policy that refused.
-        let refused_row = judged_row
+        // An app call that was asked or refused: the agent's default had stepped aside, so the
+        // denial and the record name what really asked or refused. A gate that refuses, or asks
+        // with no org, source or policy behind it, leaves the row as the call was judged.
+        let app_blamed = judged_row
             .as_ref()
-            .filter(|_| {
-                app_row.is_some()
-                    && outcome.is_denied()
-                    && decided_by == crate::run_facts::decided_by::CEDAR_RULE
-                    && used != Some(Decision::Deny)
-            })
+            .filter(|_| app_row.is_some() && !outcome.is_allowed() && used != Some(Decision::Deny))
             .zip(target_row.as_ref())
-            .map(|(judged, own)| {
-                let mut row = judged.clone();
-                let denies = |rule| rule == vam_security::ScopeRule::Deny;
-                if denies(own.org_rule) || denies(own.source_rule) {
-                    row.deciding_scope = own.deciding_scope.clone();
-                    row.deciding_rule = own.deciding_rule.clone();
-                } else {
-                    row.deciding_scope = "policy".to_string();
-                    row.deciding_rule = matching_policies.join(",");
+            .and_then(|(judged, own)| {
+                let by_gate = decided_by == crate::run_facts::decided_by::GATE;
+                let by_cedar = decided_by == crate::run_facts::decided_by::CEDAR_RULE;
+                let refused = outcome.is_denied() && by_cedar;
+                // An ask or a gate under own settings that allow is recorded as for any call.
+                let stepped_aside = own.agent_rule != vam_security::ScopeRule::Allow;
+                if !refused && !(stepped_aside && (by_gate || by_cedar)) {
+                    return None;
                 }
-                row
+                let mut row = judged.clone();
+                if outcome.is_denied() && by_gate {
+                    return Some(row);
+                }
+                let policies = if refused { &matching_policies } else { &asking };
+                if let Some((scope, rule)) = own.org_or_source_holds() {
+                    row.deciding_scope = scope;
+                    row.deciding_rule = rule;
+                } else if refused || !policies.is_empty() {
+                    row.deciding_scope = "policy".to_string();
+                    row.deciding_rule = policies.join(",");
+                }
+                Some(row)
             });
-        let blamed_row = refused_row.as_ref().or(target_row.as_ref());
+        let blamed_row = app_blamed.as_ref().or(target_row.as_ref());
 
         // The typed denial, built once from the final outcome: the event and the refusal carry
         // the same one. Evidence and explanation only; it cannot change the outcome.
@@ -2586,7 +2639,6 @@ impl SessionSecurityContext {
             denial_event.as_ref(),
         );
         // FA-R133: a call that only FA5 allowed is recorded as that, never as the agent's rule.
-        // A refused or asked one keeps its own row.
         let by_apps = app_row.filter(|_| {
             outcome.is_allowed()
                 && match target_row.as_ref() {

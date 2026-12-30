@@ -385,10 +385,65 @@ fn explain_one_tool(
     }
     let permissions = permissions.unwrap_or_default();
     let mut explanation = permission_tool_explanation(&loaded, &permissions, row, &source, urn)?;
-    if crate::every_agent::gets(row, Some(&permissions)) {
+    if crate::every_agent::gets(row, Some(&permissions))
+        && advanced_cedar(store, &loaded, &permissions)
+            .is_some_and(|advanced| !refused_outright(&advanced, urn, row))
+    {
         explanation.text.push_str(APP_CALLS_LINE);
     }
     Ok(explanation)
+}
+
+/// The agent's advanced policies as one text. `None`: one of them can't be read.
+fn advanced_cedar(
+    store: &SqliteWorkflowStore,
+    loaded: &LoadedAgent,
+    permissions: &AgentPermissions,
+) -> Option<String> {
+    let mut all = String::new();
+    for reference in &permissions.advanced {
+        let urn = &reference.resource_id.as_ref()?.urn;
+        let pinned = reference.version.as_ref().and_then(|version| {
+            store
+                .get_policy_at_version_visible(urn, version, &loaded.resolve_owner)
+                .ok()
+        });
+        let record = match pinned {
+            Some(record) => record,
+            None if loaded.mode == ResolveMode::Draft => store
+                .get_policy_visible(urn, &loaded.resolve_owner)
+                .or_else(|_| store.get_policy(urn))
+                .ok()?,
+            None => store.get_policy(urn).ok()?,
+        };
+        all = compose_policy(&all, &record.cedar);
+    }
+    Some(all)
+}
+
+/// Whether an app call of the tool is refused even with an approval: an org or source deny, or a
+/// `forbid` of an advanced policy that no approval lifts. What can't be evaluated refuses.
+pub(crate) fn refused_outright(
+    advanced: &str,
+    urn: &str,
+    row: &crate::session_targets::SessionToolTarget,
+) -> bool {
+    let cedar = vam_security::compose_platform_policy(advanced);
+    let Ok(pdp) = CedarPolicyEngine::from_default_schema(&cedar, PolicyMode::Enforce, 1) else {
+        return true;
+    };
+    !pdp.evaluate(&EvaluationRequest {
+        principal: format!("Agent::\"{urn}\""),
+        action: "Action::\"ExecuteTool\"".to_string(),
+        resource: format!("Tool::\"{}\"", row.tool_name),
+        context: EvaluationContext {
+            side_effect: Some(row.side_effect),
+            hitl_approved: Some(true),
+            ..Default::default()
+        },
+        entities: vec![row.as_app_call().entity()],
+    })
+    .is_allowed()
 }
 
 /// Whether the agent declares a policy in the old format that the catalog lacks, as a session
