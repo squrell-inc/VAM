@@ -110,7 +110,7 @@ Status: met
 
 **FA-R72** WHEN the guest starts a trial THE SYSTEM SHALL mark it `only_look` (FA-R41) and set the locks of FA-R42, with the data folder read-only and one more folder to write in: a fresh private one beside the workspace on the machine's data disk, made and removed as in UA-R90. It is not `/tmp`, which is the machine's memory. When the disk has no room, or the files are over 256 MiB, the publish is refused with "this machine has no room to try the change on a copy of the app's data (180 MB). Nothing was changed." (question 6). vamd adds "The old app stays." only when it refuses the publish.
 Proves: unit tests: vam-runtime `core_run::tests` `a_trial_writes_in_its_copy_folder_and_nowhere_else` (also a write into the data folder), `the_copy_folder_is_the_agents_alone_and_gone_after_a_crash_and_a_kill`, `a_dropped_trial_is_killed_and_its_copy_folder_removed`, `a_trial_without_a_folder_for_its_copy_is_told_of_none`, `nothing_is_saved_after_a_check_and_a_look` (also a trial); no room and a full disk: vam-app `tests/trial.rs`; vam-orchestrator `page_publish::tests::in_line::table::` `line_6_a_change_that_fails_refuses_only_new_changes` ("The old app stays." only when the publish is refused)
-Status: met
+Status: met by its unit tests; the real locks wait for `an-app-made-of-files-works-on-a-microvm` in the release pull request
 
 ### Publishing
 
@@ -148,8 +148,8 @@ Status: met
 ### Copies of an app
 
 **FA-R77** WHEN an app with `changes/` starts without data, as a copy of a template, a first publish, or an app whose data was deleted, THE SYSTEM SHALL make the tables from `tables.sql` alone and run no change file. A first publish may bring change files, for example in a copied folder; they are read (FA-R61) but not run. A copy of a template keeps them, and they are published files for its next publish (FA-R62). In a background job's copy the look and the trial use that copy's data and no prepare follows, as in FA-R38. The later publish in the main workspace tries the change on the real data.
-Proves: an-app-with-changed-tables-starts-anew-after-its-data-was-deleted; unit tests: vam-orchestrator `page_publish::tests::in_line::table::` `a_background_copy_tries_the_change_on_its_data_and_gets_no_prepare`; Unproven (unit test: vam-orchestrator a template with a change file, copied and published with a second one)
-Status: pending
+Proves: an-app-with-changed-tables-starts-anew-after-its-data-was-deleted; unit tests: vam-orchestrator `page_publish::tests::in_line::table::` `a_background_copy_tries_the_change_on_its_data_and_gets_no_prepare`; vam-orchestrator `page_publish::tests::small::a_copy_of_a_template_with_a_change_file_is_published_with_a_second_one`
+Status: met
 
 ## Tested
 

@@ -62,7 +62,7 @@ Status: met
 Proves: an-unpublished-edit-does-not-change-an-app-made-of-files; unit tests: vam-orchestrator `page_publish::tests::small::` `a_linked_file_counts_as_missing`, `an_app_over_256_kb_is_refused_before_it_is_read`, `a_file_in_data_is_neither_counted_nor_judged_nor_pinned`, `an_edit_and_a_new_file_of_the_same_step_are_not_published`
 Status: met
 
-**FA-R32** WHEN the folder is read THE SYSTEM SHALL first let the shared reader judge it in vamd, and then send a check to the machine of the agent's own run. Either one's faults refuse the publish as `page_refused:`, up to 20, one per line, as FA-R4 writes them. `changes/` and the folders under Out of scope get "not in this part yet", and `page.json` gets "VAM makes it". The check has no data folder, takes no place in the line and saves nothing. Without an answer nothing is stored: `page_not_saved: the app could not be checked; publish again in a few seconds`. vamd does not trust its answer: columns only for questions of the files, names as FA-R9 allows, at most 256 KB.
+**FA-R32** WHEN the folder is read THE SYSTEM SHALL first let the shared reader judge it in vamd, and then send a check, with the published tables (FA-R63), to the machine of the agent's own run. Either one's faults refuse the publish as `page_refused:`, up to 20, one per line, as FA-R4 writes them. `changes/` and the folders under Out of scope get "not in this part yet", and `page.json` gets "VAM makes it". The check has no data folder, takes no place in the line and saves nothing. Without an answer nothing is stored: `page_not_saved: the app could not be checked; publish again in a few seconds`. vamd does not trust its answer: columns only for questions of the files, names as FA-R9 allows, at most 256 KB.
 Proves: an-app-made-of-files-with-mistakes-is-not-published-and-each-has-a-fix (a missing file, `screens/`, `page.json`, a wrong column in SQL); unit tests: vam-orchestrator `page_publish::tests::small::` `the_reader_names_every_fault_of_the_files_before_the_machine_is_asked`, `a_good_app_is_checked_on_the_runs_machine_and_pinned_with_a_page_json`, `the_faults_of_the_machine_refuse_the_publish`, `without_an_answer_to_the_check_nothing_is_stored`, `an_answer_that_cant_be_believed_stores_nothing`; `small_app::tests::` `columns_are_believed_only_for_questions_of_the_files_and_with_good_names`, `a_check_tells_what_is_wrong_or_nothing`, `what_cant_be_used_is_no_answer`, `an_answer_without_the_columns_of_a_question_is_no_answer`
 Status: met
 
@@ -76,24 +76,13 @@ Status: met
 
 ### Publishing: the app's data
 
-**FA-R35** WHEN all checks passed THE SYSTEM SHALL wait for its place in the line, send a look with the new files on the app's own data, and go by the first line that fits:
+**FA-R35** WHEN all checks passed THE SYSTEM SHALL wait for its place in the line, send a look with the new files on the app's own data, and go by the table of FA-R73, which replaces the one here (FA3).
 
-| The app's data | The publish |
-|---|---|
-| Can't be read, is damaged, or needs a repair | Goes on, and the answer warns. If `tables.sql` changed, it is refused by FA-R36 |
-| No folder, or `needs: tables` | Goes on |
-| Has tables, and `tables.sql` changed | Refused by FA-R36, also when a question fails too |
-| `busy`, or no place in the line | `page_not_saved:` and "publish again in a few seconds" |
-| A question fails, gives too much or is too slow | Refused with the core's words (question 3) |
-| Anything else | Goes on |
-
-A refused publish leaves the old version. Whether the data can be read is asked of vamd first (DS-R229), because the machine then shows an empty folder. Data that the app has but the run's machine does not, because an agent removed it in its run (DS-R238), counts as data that can't be used.
+A refused publish leaves the old version. Whether the data can be read is asked of vamd first (DS-R229), because the machine then shows an empty folder. Data that the app has but the run's machine does not, because an agent removed it in its run (DS-R238), counts as data that can't be read.
 Proves: unit tests: vam-orchestrator `page_publish::tests::in_line::` `the_look_comes_after_the_check_and_before_the_version_is_stored`, `each_line_of_the_look_goes_on_or_leaves_the_old_version`, `data_that_vamd_cant_read_is_not_looked_at_and_not_prepared`, `a_full_line_refuses_the_publish_and_stores_nothing`, `the_rows_warning_of_an_app_goes_by_the_data_of_the_look`; `page_publish::in_the_line::tests::each_answer_of_a_look_says_one_thing_about_the_data`; vam-orchestrator `page_publish::tests::in_line::a_publish_on_a_machine_that_lost_the_data_warns_and_prepares_nothing`
 Status: met
 
-**FA-R36** WHEN an app is published again, its data has tables or VAM can't tell, and the statements of `tables.sql` differ from the published ones THE SYSTEM SHALL refuse: "tables.sql changed, but the app already has data. VAM can't change tables that hold data yet. Put the old tables back, or ask the owner to delete the app's data first." Comments and spaces may change, and without tables everything may. Data that is missing on the machine (FA-R35) counts as data that VAM can't tell of. FA3 replaces this rule (question 2).
-Proves: changed-tables-are-refused-while-an-app-made-of-files-has-data; unit tests: vam-orchestrator `page_publish::tests::in_line::` `other_tables_are_refused_while_the_app_has_data_or_vam_cant_tell`, `comments_and_spaces_of_the_tables_may_change`, `tables_cant_be_told_of_once_no_app_version_is_kept`, `an_app_published_as_a_document_in_between_can_be_published_as_an_app_again`; `page_publish::in_the_line::tests::only_comments_and_spaces_of_tables_may_change`; vam-orchestrator `page_publish::tests::in_line::` `a_publish_on_a_machine_that_lost_the_data_warns_and_prepares_nothing`, `after_the_owner_deleted_the_data_a_publish_makes_new_tables`
-Status: met
+**FA-R36** Gone (FA3). Changed tables are no longer refused as such: change files and a trial on a copy take its place (FA-R62 to FA-R64 and FA-R73, in `3-tables-that-change.md`).
 
 **FA-R37** WHEN the version is stored THE SYSTEM SHALL pin the files as they are, with a `page.json` that VAM makes:
 
@@ -111,7 +100,7 @@ The message of an action is not in it, because the core fills it in. The file pa
 Proves: an-agent-uses-an-app-made-of-files; unit tests: vam-spec `small_app::page_tests::` `page_json_says_what_the_files_say`, `each_type_of_value_and_of_column_keeps_its_meaning`, `a_node_with_a_shorter_maximum_gives_its_own`, `page_json_passes_the_checks_of_a_publish`; vam-orchestrator `page_publish::tests::small::` `a_good_app_is_checked_on_the_runs_machine_and_pinned_with_a_page_json`, `an_app_whose_page_json_would_be_too_big_is_refused`
 Status: met
 
-**FA-R38** WHEN the version is stored and the data set exists (DS-R243) THE SYSTEM SHALL, still in its place in the line, send one prepare that saves. So the tables and the picture exist, and the first open shows the whole screen before any press. The prepare is no press: it writes no press row and no receipt line. The history shows its save as an "agent edit" by this run (question 3), and only if something changed; so the permit to save now carries the cause, where today every save after a handler is a "press". If the prepare fails, the publish stands and the answer warns; the first press then makes the tables. A background job's copy has no data set, so it gets no prepare, and neither does a machine that the look found without the app's data.
+**FA-R38** WHEN the version is stored and the data set exists (DS-R243) THE SYSTEM SHALL, still in its place in the line, send one prepare that saves. So the tables and the picture exist, and the first open shows the whole screen before any press. The prepare is no press: it writes no press row and no receipt line. The history shows its save as an "agent edit" by this run (question 3), or as `tables_changed` when it ran changes (FA-R76), and only if something changed; so the permit to save now carries the cause, where today every save after a handler is a "press". If the prepare fails, the publish stands and the answer warns; the first press then makes the tables. A background job's copy has no data set, so it gets no prepare, and neither does a machine that the look found without the app's data.
 Proves: an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it (the screen before a press, the history); unit tests: vam-orchestrator `page_publish::tests::in_line::` `the_prepare_saves_the_tables_and_the_picture_as_an_agent_edit_of_the_run`, `a_prepare_that_changed_nothing_saves_nothing`, `a_failing_prepare_leaves_the_publish_standing_with_a_warning`, `vamd_stopped_between_the_version_and_the_prepare_leaves_a_press_to_make_the_tables`, `an_app_with_no_data_set_yet_gets_one_at_the_next_start_and_its_first_press_saves`, `a_copy_for_a_background_job_gets_no_prepare`, `the_publish_holds_the_line_until_its_save_so_a_press_keeps_its_own_permit`, `two_publishes_in_one_session_each_save_with_their_own_permit`, `a_publish_on_a_machine_that_lost_the_data_warns_and_prepares_nothing`; vam-orchestrator `page_publish::tests::in_line::an_unchanged_save_after_a_prepare_is_not_warned_of`
 Status: met
 
@@ -121,21 +110,21 @@ Status: met
 
 ### VAM and the machine
 
-**FA-R40** WHEN vamd asks the core for anything THE SYSTEM SHALL use `RunAppHandler` with the command `vam:app` and the request of FA-R6, filled with the files of the version, never those of the workspace. The guest starts its own `vam-app` for that command, in the order of FA-R18, and never a file of that name in the workspace. It works with the workspace's app folder missing or changed, makes a missing data folder, owned by the agent's user, for a prepare or press but not for a look, and refuses a link anywhere on the way to it. When vamd says that the app has data (the newest version of its data holds a non-empty `app.db`), the guest makes no folder and starts nothing unless the data folder holds a non-empty plain `app.db`, and answers FAILED_PRECONDITION (DS-R238).
+**FA-R40** WHEN vamd asks the core for anything THE SYSTEM SHALL use `RunAppHandler` with the command `vam:app` and the request of FA-R6, filled with the files of the version, never those of the workspace. The guest starts its own `vam-app` for that command, in the order of FA-R18, and never a file of that name in the workspace. It works with the workspace's app folder missing or changed, makes a missing data folder, owned by the agent's user, for a prepare or press but not for a look or a trial, and refuses a link anywhere on the way to it. When vamd says that the app has data (the newest version of its data holds a non-empty `app.db`), the guest makes no folder and starts nothing unless the data folder holds a non-empty plain `app.db`, and answers FAILED_PRECONDITION (DS-R238).
 Proves: an-unpublished-edit-does-not-change-an-app-made-of-files (the folder's files are broken, a press works); unit tests: vam-runtime `core_run::tests::` `only_the_guests_own_vam_app_is_started`, `a_missing_app_folder_is_made_for_a_prepare_and_a_press_only`, `a_link_on_the_way_to_the_data_folder_is_refused`, `a_link_above_the_workspace_is_the_machines_own`, `a_broken_request_is_refused_and_makes_nothing`, `an_app_with_data_is_not_started_without_its_database`; vam-orchestrator `app_call::tests::an_app_has_data_only_when_its_newest_version_holds_a_database`, `page_publish::tests::in_line::an_app_without_data_is_not_said_to_have_any_until_it_was_saved`; vam-orchestrator `page_publish::tests::in_line::presses::` `a_press_asks_the_core_with_the_published_files_and_answers_as_always`
 Status: met
 
-**FA-R41** WHEN a request is marked `only_look` (a check or a look) THE SYSTEM SHALL save nothing after it: no freeze, no checkpoint, no picture, no version, and vamd does not allow the save either. The mark is a new field of the message, false by default, so old apps don't notice it. So is the field that says that the app has data (FA-R40), and a request that the guest refuses for missing data is followed by no save and no checkpoint. A prepare and a press are not marked. A request over 64 KB goes in pieces, as answers do today, up to 2 MiB, and a shorter one in one frame as today.
+**FA-R41** WHEN a request is marked `only_look` (a check, a look or a trial) THE SYSTEM SHALL save nothing after it: no freeze, no checkpoint, no picture, no version, and vamd does not allow the save either. The mark is a new field of the message, false by default, so old apps don't notice it. So is the field that says that the app has data (FA-R40), and a request that the guest refuses for missing data is followed by no save and no checkpoint. A prepare and a press are not marked. A request over 64 KB goes in pieces, as answers do today, up to 2 MiB, and a shorter one in one frame as today.
 Proves: an-app-made-of-files-says-that-there-are-more-rows (its files are over 64 KB); unit tests: vam-runtime `app_handler::tests::` `a_request_in_one_frame_and_in_pieces_reads_the_same`, `a_request_in_pieces_holds_2_mib_of_input_and_no_more_than_that`, `a_request_that_breaks_off_or_changes_on_the_way_is_refused`; vam-orchestrator `driver::app_handler_client_tests::` `an_old_apps_request_is_byte_for_byte_as_before`, `a_request_goes_in_pieces_only_over_one_frame`, `a_request_over_2_mib_is_not_sent`; vam-runtime `core_run::tests::` `nothing_is_saved_after_a_check_and_a_look`, `a_mark_that_does_not_fit_the_kind_is_refused`; vam-orchestrator `page_publish::tests::in_line::a_save_asked_after_a_look_is_refused`; vam-orchestrator `page_publish::tests::in_line::a_save_asked_after_a_check_is_refused_unless_a_press_holds_the_line`
 Status: met
 
-**FA-R42** WHEN the guest starts the core THE SYSTEM SHALL give it the agent's user, no environment, 256 MiB of memory, no network and only the data folder, read-only for a look, and none for a check or for a look whose folder is missing, besides its own program and `/dev/urandom`. If a lock can't be set, the core does not start. It may write files up to 256 MiB, where a press today stops at 100 MiB. `app.db` itself stops at 255 MiB, because VAM saves at most 256 MiB after a press and the picture counts too (question 7). The guest kills it 1 s after its time is over, and vamd waits 10 s longer than that, as today.
+**FA-R42** WHEN the guest starts the core THE SYSTEM SHALL give it the agent's user, no environment, 256 MiB of memory, no network and only the data folder, read-only for a look, and none for a check or for a look whose folder is missing, besides its own program and `/dev/urandom`. A trial also gets a private folder to write in (FA-R72). If a lock can't be set, the core does not start. It may write files up to 256 MiB, where a press today stops at 100 MiB. `app.db` itself stops at 255 MiB, because VAM saves at most 256 MiB after a press and the picture counts too (question 7). The guest kills it 1 s after its time is over, and vamd waits 10 s longer than that, as today.
 Proves: an-app-made-of-files-works-on-a-microvm; unit tests: vam-runtime `core_run::tests::` (a static stand-in) `a_press_reaches_its_data_folder_and_nothing_else`, `a_look_only_reads_and_a_check_reaches_no_data`, `a_lock_that_cannot_be_set_is_an_error`, `a_core_that_cannot_be_started_is_machine_unavailable`, `a_core_that_hangs_is_killed_with_its_group_and_the_next_press_works`, `no_more_than_the_allowed_output_is_read`
 Status: pending (unit tests met; the microVM scenario runs in the release PR)
 
 ### Pressing
 
-**FA-R43** WHEN someone presses a button THE SYSTEM SHALL check owner, agent, action, values, size, rate and line as today, send one press, and answer in today's shape: `result.message`, `state`, `durable`, `page`. The core makes missing tables or a repair by itself, so no press needs a prepare before it. vamd says with the press whether the app has data (FA-R40), so that lost data is never made again empty. A press that changed the data adds one version to the history as today, cause "press", with `app.db` and the picture together, and one that changed nothing adds none.
+**FA-R43** WHEN someone presses a button THE SYSTEM SHALL check owner, agent, action, values, size, rate and line as today, send one press, and answer in today's shape: `result.message`, `state`, `durable`, `page`. The core makes missing tables or a repair by itself, so a press needs a prepare only when change files have not run (FA-R75). vamd says with the press whether the app has data (FA-R40), so that lost data is never made again empty. A press that changed the data adds one version to the history as today, cause "press", with `app.db` and the picture together, and one that changed nothing adds none.
 Proves: an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it; a-refused-press-of-an-app-made-of-files-changes-nothing; an-app-made-of-files-whose-data-folder-was-removed-keeps-its-data; unit tests: vam-orchestrator `page_publish::tests::in_line::presses::` `a_press_asks_the_core_with_the_published_files_and_answers_as_always`, `a_press_on_a_machine_that_lost_the_data_changes_nothing`; vam-orchestrator `page_publish::tests::in_line::presses::a_press_that_never_ran_leaves_no_save_open_and_a_lost_one_does`
 Status: met
 
@@ -143,7 +132,7 @@ Status: met
 
 | The core | The route |
 |---|---|
-| `refused`, `app_faults`, `damaged`, `too_much_data` | 422 `app_error`, with the core's code in `appCode` and its words in `appMessage` |
+| `refused`, `app_faults`, `damaged`, `too_much_data`, `change_failed` (FA-R75) | 422 `app_error`, with the core's code in `appCode` and its words in `appMessage` |
 | `too_slow`, or killed by the guest | 504 `handler_timeout` |
 | `busy` | 429 `app_busy` with `Retry-After` |
 | Ends with another code, or prints no answer | 422 `handler_exit` or `handler_bad_output` |
@@ -158,6 +147,7 @@ Status: met
 
 | Case | What happens |
 |---|---|
+| Change files have not run, also after going back | The press prepares first and then presses (FA-R75) |
 | The core or the machine dies before the save in SQLite | Nothing is kept. The next press repairs the file first |
 | The machine dies after it, before VAM saved | The answer is an error, and the data is that of the last version, as today |
 | VAM can't save | 200 with `durable: false`, and the next press tries again, as today |
@@ -203,7 +193,6 @@ stand-in is needed.
 | `an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it` | After the publish the page shows its empty lists and a total of 0. A press answers message, `state`, `page`, `durable: true`. Data page: "new app", "agent edit", "press" |
 | `an-app-made-of-files-with-mistakes-is-not-published-and-each-has-a-fix` | One publish per stage: files, SQL, page. Each answer has file, line and fix, and no app is listed until the last one is right |
 | `an-unpublished-edit-does-not-change-an-app-made-of-files` | The agent breaks `actions.sql` and stays live. The owner's press works, with the published words |
-| `changed-tables-are-refused-while-an-app-made-of-files-has-data` | A new column is refused, the old version works. After the owner deletes the data, the same publish works |
 | `a-refused-press-of-an-app-made-of-files-changes-nothing` | `raise` in a trigger: 422, `appCode` `refused`, no new version. Then a saved press whose screen is too large |
 | `a-new-question-shows-right-after-publishing-again` | Press, publish with one more question in a live run, open: its data is there |
 | `an-app-made-of-files-says-that-there-are-more-rows` | With `agent-that-builds-apps-with-shell`, which writes a `sample.sql` of 100 KB. One press makes 201 rows. The page says so, also after the machine sleeps |
@@ -263,6 +252,11 @@ stand-in is needed.
 | 2026-12-29 | FA-R44 | B | coordinator 2026-12-29 17:37Z | #623 | One more row: 503 `app_data_unavailable`, reason `missing`, for data that is missing on the machine |
 | 2026-12-29 | DS-R716 (data-sets) | B | coordinator 2026-12-29 19:22Z | #623 | A workspace made again at a node's restore gets no `page.json` of an app made of files (FA-R39) |
 | 2026-12-29 | TU-R201 (tool-use) | A | coordinator 2026-12-29 19:22Z | #623 | `page_publish`'s description also names `apps/<name>/app.blocks` (FA-R49) |
+| 2026-12-29 | FA-R32 | B | coordinator 2026-12-29 11:52Z | | The check also gets the published tables (FA-R63). From FA3, `full-apps/3-tables-that-change.md`. |
+| 2026-12-29 | FA-R35, FA-R36 | B | coordinator 2026-12-29 11:52Z | | The table is replaced, and changed tables are no longer refused as such (FA-R73). From FA3, `full-apps/3-tables-that-change.md`. |
+| 2026-12-29 | FA-R38 | B | coordinator 2026-12-29 11:52Z | | Its save has cause `tables_changed` when it ran changes (FA-R74, FA-R76). From FA3, `full-apps/3-tables-that-change.md`. |
+| 2026-12-29 | FA-R40, FA-R41, FA-R42 | B | coordinator 2026-12-29 11:52Z | | A trial is also marked `only_look`, makes no data folder, and gets a private folder to write in (FA-R70, FA-R72). From FA3, `full-apps/3-tables-that-change.md`. |
+| 2026-12-29 | FA-R43, FA-R44, FA-R45 | B | coordinator 2026-12-29 11:52Z | | A press on data with missing changes prepares and presses again; `change_failed` in the first row (FA-R75). From FA3, `full-apps/3-tables-that-change.md`. |
 
 ## Questions to the owner
 

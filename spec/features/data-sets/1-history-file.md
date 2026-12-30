@@ -126,7 +126,7 @@ Status: met
 Proves: history_file::tests::only_changed_blocks_are_stored; history_file::tests::the_size_of_the_pieces_read_does_not_matter
 Status: met
 
-**DS-R12** WHEN a version is added THE SYSTEM SHALL give it the newest number plus one, never a number used before, also after thinning, and record the caller's time (UTC, milliseconds), cause (press, failed press, agent edit, went back, moved in or new app), who, press id if any and app version if any, and the total size of its files.
+**DS-R12** WHEN a version is added THE SYSTEM SHALL give it the newest number plus one, never a number used before, also after thinning, and record the caller's time (UTC, milliseconds), cause (press, failed press, agent edit, went back, moved in, new app or tables changed), who, press id if any and app version if any, and the total size of its files.
 Proves: history_file::tests::a_version_keeps_its_whole_record; history_file::tests::numbers_only_go_up_also_after_thinning
 Status: met
 
@@ -247,3 +247,4 @@ A sixth cause, "new app"; a missing data folder refuses the save; the size cap m
 | 2026-12-25 | DS-R15 | A | approved with DS2's spec (2-data-moves-in.md, "Added to DS1's library") | the DS2 build | Added: a save asks its caller one last time before the version becomes final, and answers `GivenUp` on a no (`SaveRules.last_question`). |
 | 2026-12-25 | DS-R5 | A | approved with DS2's spec (2-data-moves-in.md, "Added to DS1's library") | the DS2 build | Added: a history can be set aside under another name, and whether one exists can be asked without opening it (`set_aside`, `exists`, `any`). |
 | 2026-12-25 | DS-R9 | A | approved with DS2's spec (2-data-moves-in.md, "Added to DS1's library") | the DS2 build | Added: a history can be made with no files and no folder to read (`DataInput::Empty`). New error kind `InputReplaced`: a link or a file stands where the folder should be. |
+| 2026-12-29 | DS-R12 | B | coordinator 2026-12-29 11:52Z | | A seventh stored cause, `tables_changed` (FA-R76). From FA3, `full-apps/3-tables-that-change.md`. |
