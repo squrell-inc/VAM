@@ -1504,6 +1504,17 @@ mod reserved {
         }
     }
 
+    /// FA-R388: the page script marks a new screen with it, so an agent's own HTML can't.
+    #[test]
+    fn the_opening_mark_is_not_for_agents() {
+        for attr in ["data-vam-opening", "DATA-VAM-OPENING=\"x\""] {
+            refused(&format!("<p {attr}>x</p>"), IssueKind::ReservedAttribute);
+            let html = doc("<p>x</p>").replacen("<html", &format!("<html {attr}"), 1);
+            // On the root no attribute of this kind is taken at all.
+            assert!(!errors(&page(&html)).is_empty(), "{attr}");
+        }
+    }
+
     #[test]
     fn names_near_the_reserved_ones_are_free() {
         refused("<p DATA-VAM-EVAL=\"x\">x</p>", IssueKind::ReservedAttribute);
