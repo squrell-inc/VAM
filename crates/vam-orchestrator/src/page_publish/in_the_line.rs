@@ -115,6 +115,7 @@ pub(super) async fn look(
         _ => {
             let look = CoreAsk::Look {
                 data_folder: String::new(),
+                at: None,
             };
             ask(at, files, look, has_data).await.0
         }
@@ -136,6 +137,7 @@ pub(super) async fn look(
         let trial = CoreAsk::Trial {
             data_folder: String::new(),
             copy_folder: String::new(),
+            at: None,
         };
         let (tried, ran) = ask(at, files, trial, has_data).await;
         runs.changes |= ran;

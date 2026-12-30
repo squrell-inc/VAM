@@ -186,7 +186,7 @@ pub fn check(
     for action in &app.actions {
         for sql in &action.statements {
             let at = At {
-                file: "actions.sql",
+                file: &action.file,
                 place: Some(Place::Action(action.name.clone())),
                 sql,
                 under: Where::Action,
@@ -276,7 +276,7 @@ fn step<'a>(conn: &mut Connection, batch: &mut Batch<'a>, at: At<'a>, failed: &m
 
 fn question_at(question: &Question) -> At<'_> {
     At {
-        file: "queries.sql",
+        file: &question.file,
         place: Some(Place::Question(question.name.clone())),
         sql: &question.sql,
         under: Where::Question,

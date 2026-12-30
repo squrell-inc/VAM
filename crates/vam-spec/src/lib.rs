@@ -8,10 +8,10 @@ pub mod app_files;
 pub mod app_input;
 pub mod app_manifest;
 pub mod app_output;
+pub mod app_place;
 pub mod app_press;
 pub mod apt_index;
 pub mod args_digest;
-#[cfg(feature = "blocks")]
 pub mod blocks;
 pub mod build_info;
 pub mod call_check;

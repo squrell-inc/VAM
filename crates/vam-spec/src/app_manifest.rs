@@ -15,6 +15,8 @@ use crate::app_input::MAX_LIST_ROWS;
 pub const MANIFEST_FILE: &str = "page.json";
 pub const FORMAT: &str = "blocks/1";
 pub const MAX_ACTIONS: usize = 32;
+/// The same for an app made of files, whose `handler.command` is `vam:app` (full-apps FA-R241).
+pub const MAX_SMALL_ACTIONS: usize = 64;
 pub const MAX_FIELDS: usize = 32;
 pub const MAX_COMMAND_ITEMS: usize = 16;
 pub const MAX_FIELD_MAX_LENGTH: u64 = 4000;
@@ -675,12 +677,17 @@ pub fn validate(manifest: &Value, call_max_secs: u64) -> Result<AppManifest, Man
         },
     };
 
+    let most = if command == [crate::small_app::COMMAND] {
+        MAX_SMALL_ACTIONS
+    } else {
+        MAX_ACTIONS
+    };
     let actions = match obj.get("actions") {
-        Some(Value::Object(a)) if !a.is_empty() && a.len() <= MAX_ACTIONS => a,
+        Some(Value::Object(a)) if !a.is_empty() && a.len() <= most => a,
         _ => {
             return Err(invalid(
                 "/actions",
-                "actions must be a map of 1 to 32 actions",
+                format!("actions must be a map of 1 to {most} actions"),
             ))
         }
     };
