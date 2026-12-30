@@ -1182,8 +1182,8 @@ One after the other in one worktree, each in a fresh agent.
 | **PR 1** W1 | 6.1 to 6.5 | Sonnet high | Order of line, save and files: a mistake loses an upload or starts two machines | none | M, 700 | [x] |
 | **PR 2** W2 | 6.6, 6.7 | Sonnet medium | One runner step, ten scenarios with one to copy each | PR 1 | M, 700, mostly YAML | [x] |
 | W3 | 6.8 to 6.11 | Sonnet high | Opens, presses, runs and the sweep cross in one line | W2 | M, 700 | [x] |
-| W4 | 6.12 to 6.15 | Sonnet high | New route; look, repair and save on a person's data | W3 | L, 1,000 | [ ] |
-| W5 | 6.16, 6.17 | Sonnet low | Contract text and papers after a pattern | W4 | S, 300 | [ ] |
+| W4 | 6.12 to 6.15 | Sonnet high | New route; look, repair and save on a person's data | W3 | L, 1,000 | [x] |
+| W5 | 6.16, 6.17 | Sonnet low | Contract text and papers after a pattern | W4 | S, 300 | [x] |
 
 No Haiku wave: the small mechanical parts cost less inside W5. W2 and W3 share no file, but they share the build folder, so not side by side.
 **Reviews**, read-only, Sonnet high, one per pull request against the spec. PR 1: `app_queue.rs`, `app_idle.rs` and the four callers in full. PR 2: `app_open.rs`,
@@ -1325,17 +1325,17 @@ pub(crate) async fn ask_within(target: &Target, page_path: &str, files: Files, a
 **T3:** `cargo test -p vam-orchestrator --lib -- app_queue app_idle app_use app_call small_app outside_action page_publish::tests::in_line`.
 
 ### W4: the route and the open (PR 2)
-- [ ] `FA-6.12` **The route** (R150, R151, R165, R168). `api/page_calls.rs`: `POST /v1/pages/{id}/open` beside `:24`, with `packed()`. The gate of a press
+- [x] `FA-6.12` **The route** (R150, R151, R165, R168). `api/page_calls.rs`: `POST /v1/pages/{id}/open` beside `:24`, with `packed()`. The gate of a press
   (`app_call.rs:335`) gives its first part, owner to agent, to a function that both use; the order and words of a press stay. A limiter of its own, 120 a minute and a
   burst of 20, for opens and stays together. A stay: gate, rate, `note_stay`, 204 without a body. Tests: R150, R151 and R168's lists; `/open` in the refused routes
   for App keys (`tests/apps_api.rs:608`, compiled only).
-- [ ] `FA-6.13` **An open** (R152, R156, R157, R158, R159, R162, R166, R169). New `app_open.rs`, in a task of its own so that it ends when the caller hangs up. Until 15 s are
+- [x] `FA-6.13` **An open** (R152, R156, R157, R158, R159, R162, R166, R169). New `app_open.rs`, in a task of its own so that it ends when the caller hangs up. Until 15 s are
   over: `open_turn`; page, Space and gate read again; is the data usable; `machine_for_open` (`Later`: give the turn back, 100 ms, again); is the data in the machine; `take_back`; one look
   with the files of `current_version`. Then `opened`, the turn back, the drawing (`app_call_page::with_page`), and `opened` again. No `page_app_calls` row anywhere. Tests in a new
   `page_publish/tests/in_line/opens.rs` on the `World` of `presses.rs`: R152, R158, R159 (a run's machine that starts), R162, R163 and R169's lists.
-- [ ] `FA-6.14` **What a look asks for** (R153). On `needs`: one `small_app::prepare` in the same turn, `Permit { who: "vam", press: None }`, cause `TablesChanged` for
+- [x] `FA-6.14` **What a look asks for** (R153). On `needs`: one `small_app::prepare` in the same turn, `Permit { who: "vam", press: None }`, cause `TablesChanged` for
   `Tables` and `Changes`, `AgentEdit` for `Repair`. Its `state` is the screen. A save that fails is logged, and the open answers. Tests: R153's list, one version at most.
-- [ ] `FA-6.15` **The answers** (R154, R155). The words of `core_press::not_run` (`:176`) and `not_prepared` (`:208`) go into functions that give a `Reply`, used by both; an open says
+- [x] `FA-6.15` **The answers** (R154, R155). The words of `core_press::not_run` (`:176`) and `not_prepared` (`:208`) go into functions that give a `Reply`, used by both; an open says
   `app_change_failed` for `change_failed`, a press stays `app_error`. Tests: each row of R155, a page that can't be drawn, a press's answers unchanged. `a-file-is-added-...` gets its
   open.
 
@@ -1365,10 +1365,10 @@ pub(crate) async fn open(job: OpenJob) -> Reply;       pub(crate) fn stay(store:
 vam-orchestrator --test apps_api`; `cargo run -p vam-e2e -- check`.
 
 ### W5: the contract and the papers (PR 2)
-- [ ] `FA-6.16` **The contract.** `docs/api/openapi.yaml`: the path after `/v1/pages/{id}/calls` (`:1274`), `AppOpenRequest` (`stay`, no other field), `AppOpenResult` (`status`, `coldStart`,
+- [x] `FA-6.16` **The contract.** `docs/api/openapi.yaml`: the path after `/v1/pages/{id}/calls` (`:1274`), `AppOpenRequest` (`stay`, no other field), `AppOpenResult` (`status`, `coldStart`,
   `durationMs`, `page` that may be missing; its shape is that in `AppCallResult`, `:13340`), 204 for a stay, the codes of FA-R155 with `Retry-After`; `appCode` and `appMessage` of
   `AppCallError` (`:13413`) also come with `app_change_failed`. The 409 of a file and of a version no longer come from an awake app: change their text if it says so. `npm run gen` in `sdk/typescript`.
-- [ ] `FA-6.17` **Papers.** The note of `VAMD_APP_IDLE_SECS`: under 120 an open app sleeps between two stays (`app_idle.rs:36, 44`, `design/pages-apps.md:91`). `AGENTS.md:135`. The head of
+- [x] `FA-6.17` **Papers.** The note of `VAMD_APP_IDLE_SECS`: under 120 an open app sleeps between two stays (`app_idle.rs:36, 44`, `design/pages-apps.md:91`). `AGENTS.md:135`. The head of
   `app_queue.rs`, `app_idle.rs`. `Status` in spec 6; its dated rows in the changed specs: AP-R17, 22, 23, 25, 26 (`page-apps/1`), DS-R220 (`data-sets`), FA-R39, 42, 44 (spec 2), FA-R69, 76
   (spec 3). This tracker: items, waves, the log row, "From FA6's build, for FA8" in Follow-ups.
 
@@ -1474,6 +1474,11 @@ None touches a route, a message or a locked decision, so "changes" below is abou
 - **Decide before any release: a page that was open before a publish.** A press sends no version, so a button that has since become `:ask` runs
   without asking. FA-R46 covers only a press that waited in the line; old apps do the same. Closing it needs the page's version in the press
   request.
+- **From FA6's build, for FA8** (spec 6, "Hand-offs"):
+  - Measure an open asleep and awake, a press during a wake, a message and an upload with the app open, and four apps at once.
+  - If a goal is missed: stop a look when a press comes, and end a machine that only looked without a new HEAD. The second also matters
+    for `VAMD_SUSPEND_BETWEEN_RUNS`.
+  - A machine's first check can take up to 21 s. It counts as starting the machine, not as part of the look.
 
 ## Progress log
 
@@ -1524,3 +1529,4 @@ None touches a route, a message or a locked decision, so "changes" below is abou
 | 2026-12-30 | FA4 | Verified: FA-R90 to R107 met, except that FA-R97 (locks) waits for the microVM scenario in the release pull request. One pull request, #627, not two. Reviews: spec and security, no serious finding, all fixed. 14 of 14 scenarios |
 | 2026-12-30 | FA6 | Wave plan written and approved by the coordinator with six defaults, two of them as dated rows in spec 6. Building |
 | 2026-12-30 | FA6 W1 | FA-6.1 to 6.5: a hold for one alone, the app's machine is put away for a file, a version, a background job and queued work. The review asked that a writer also waits for a run that is starting: done, with tests. FA-R164 met |
+| 2026-12-30 | FA6 W3 to W5 | Opens in the line and the clock for stays; the route `POST /v1/pages/{id}/open` with the open itself; the contract, types and papers. FA-R150 to R163 and R165 to R169 met; FA-R152 and R156 are not shown on a microVM before the release PR. The new scenarios are run by the lane owner |

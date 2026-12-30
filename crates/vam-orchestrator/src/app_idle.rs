@@ -38,7 +38,8 @@ use crate::session::LiveSession;
 use crate::ttl::IdleSession;
 use crate::workflow::SqliteWorkflowStore;
 
-/// `VAMD_APP_IDLE_SECS` default (design question 5).
+/// `VAMD_APP_IDLE_SECS` default (design question 5). An open app sends a stay every 2 minutes,
+/// so under 120 it sleeps between two stays.
 pub const DEFAULT_APP_IDLE_SECS: u64 = 300;
 /// How often the daemon looks for idle app sessions.
 pub const SWEEP_TICK: Duration = Duration::from_secs(10);
@@ -46,8 +47,8 @@ pub const SWEEP_TICK: Duration = Duration::from_secs(10);
 /// boot and the guest grace, with room.
 pub const RUN_START_WAIT: Duration = Duration::from_secs(90);
 
-/// `VAMD_APP_IDLE_SECS`: seconds an app session may sit with no call and no run. Unset, blank,
-/// zero or not a number gives 300.
+/// `VAMD_APP_IDLE_SECS`: seconds an app session may sit with no call, open or counted stay and
+/// no run. Unset, blank, zero or not a number gives 300.
 pub fn app_idle_secs() -> u64 {
     parse_idle_secs(std::env::var("VAMD_APP_IDLE_SECS").ok().as_deref())
 }

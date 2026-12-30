@@ -55,15 +55,15 @@ You open an app, VAM wakes its machine and shows the newest data, and the machin
 
 **FA-R150** WHEN someone calls the route THE SYSTEM SHALL let in whom a press lets in, for an open and for a stay: the owner of the app, with the same sign-in, while the workspace exists and its agent may still be used. App keys are refused. A page that is no small app, so also an old app, answers 404 `not_an_app`: its program has no look (question 1).
 Proves: only-the-owner-opens-an-app-and-an-old-app-says-so; Unproven (unit test: vam-orchestrator an agent that may no longer be used, a deleted workspace, an app key, a page that is no app)
-Status: pending
+Status: met
 
 **FA-R151** WHEN the body is read THE SYSTEM SHALL accept `{}`, `{"stay": false}` and `{"stay": true}`. Anything else is 400 `input_invalid`. An open needs no `Idempotency-Key`, because it can be sent again without harm.
 Proves: Unproven (unit test: vam-orchestrator no body, a list, `"stay": 1`, an unknown field)
-Status: pending
+Status: met
 
 **FA-R152** WHEN an app is opened THE SYSTEM SHALL wait for its place (FA-R159), read the page again, get the machine (FA-R161), and send one look with the files of the version that is published now. Then it gives its place back, and draws the page from the data of the look and the blocks of the version it looked at, also when a newer one was published since. `page.version` names it. The drawing is today's, with "There are more rows" (FA-R48). Nothing is saved after the look (FA-R41).
 Proves: opening-an-app-wakes-it-and-shows-the-newest-data; Unproven (unit test: vam-orchestrator a publish while the open waits, and one right after the look)
-Status: pending
+Status: met (the microVM scenario runs in the release PR)
 
 **FA-R153** WHEN the look answers `needs` THE SYSTEM SHALL, still in its place, send one prepare that saves. Its answer is the screen, so no second look follows. The history then gets one version, only if the data changed, and never with an agent or a press as its author:
 
@@ -75,11 +75,11 @@ Status: pending
 
 vamd gives the permit to save, with its cause, before it knows what the prepare did. So a repair that also runs missing changes is kept as `agent_edit` too. That needs a cut-off press and a failed change at the same time. If VAM can't save, the open is still answered, and the next press or the end of the machine tries again (DS-R226).
 Proves: opening-a-copy-of-an-app-makes-its-tables; opening-an-app-after-going-back-runs-the-change-again; Unproven (unit test: vam-orchestrator a repair, a repair without a change adds no version, a repair with a missing change, a failed save)
-Status: pending
+Status: met
 
 **FA-R154** WHEN the open worked THE SYSTEM SHALL answer 200 with `status` `ok`, `page` (`version` and `clean`, as after a press), `coldStart` (true if this open started the machine) and `durationMs`. It has no `state`, `callId` or `durable`. If the page can't be drawn or is too large, `page` is missing, as after a press (PL-R6), and VAM logs a warning.
 Proves: opening-an-app-wakes-it-and-shows-the-newest-data; Unproven (unit test: vam-orchestrator a page that can't be drawn)
-Status: pending
+Status: met
 
 **FA-R155** WHEN an open fails THE SYSTEM SHALL use the codes and shapes of a press:
 
@@ -98,33 +98,33 @@ Status: pending
 
 On a press `change_failed` stays `app_error` (FA-R75). A failed open changes no picture, so the page still opens with its last screen.
 Proves: opening-an-app-whose-change-fails-says-so-and-keeps-the-data; Unproven (unit test: vam-orchestrator each row)
-Status: pending
+Status: met
 
 **FA-R156** WHEN an open runs THE SYSTEM SHALL allow 5 s for the look, and for a prepare the limits of FA-R69: 5 s, or 10 s if it runs changes. A look that answers `needs` runs no question, so it takes almost no time. So the 5 s of the design hold for every open but the few that change tables, and one that needs a prepare may take a little more (question 4). vamd sends 10 s with each prepare, and the core itself stops at 5 s when no change is missing. Waiting for a place and starting the machine come before it, with the limits of a press. For the look of an open vamd waits 2 s longer than the guest and not 10, because the 10 are for saving.
 Proves: Unproven (unit test: vam-orchestrator a guest that never answers a look is given up after 8 s, a prepare after 21 s: 10, 1 for the guest and 10 for saving)
-Status: pending
+Status: met (the microVM scenario runs in the release PR)
 
 **FA-R157** WHEN an open worked without a prepare THE SYSTEM SHALL leave the picture as it is (question 5). So reading the page without the machine, as a dashboard does, shows the screen of the last save. It can be older than what the open showed in two cases: an agent's script changed the data, or a question depends on today's date. The next press mends that. An open never makes a new version only for the picture.
 Proves: opening-an-app-changes-nothing-and-leaves-no-trace
-Status: pending
+Status: met
 
 **FA-R158** WHEN an app is opened THE SYSTEM SHALL write no press row and no line on a receipt, also when it uses the machine of a live run and when it sends a prepare. It adds no version but that of FA-R153. A stay writes nothing at all.
 Proves: opening-an-app-changes-nothing-and-leaves-no-trace; opening-an-app-while-its-agent-works-uses-that-machine
-Status: pending
+Status: met
 
 ### Never in the way
 
 **FA-R159** WHEN an open needs its place THE SYSTEM SHALL let it go last (question 3): it starts only when nothing runs in the workspace's line and nobody waits there. It takes none of the 4 waiting places. After 15 s in all it answers 429 `app_busy`. While it waits for a run's machine to start or to go away, it gives its place back and tries again within the same 15 s. Opens don't share an answer: a second one runs after the first and finds the machine awake.
 Proves: Unproven (unit test: vam-orchestrator an open behind four presses runs last, 15 s, two opens at once, a press while an open waits for a run's machine)
-Status: pending
+Status: met
 
 **FA-R160** WHEN a press comes while an open has the place THE SYSTEM SHALL let it wait, on top of the 4, and start its 15 s only when the open is over. So no press is refused because of an open. It then uses the machine that the open woke. The same holds for all others in the line: an agent's press, a question to the data, a publish, going back. A press waits for the rest of the machine's start, which it would need anyway, and for the look.
 Proves: a-press-right-after-opening-waits-and-works; Unproven (unit test: vam-orchestrator five presses behind an open all run and the sixth is refused, an open of 40 s)
-Status: pending
+Status: met
 
 **FA-R161** WHEN an open finds no machine THE SYSTEM SHALL start the app's machine as a press does (AP-R22), but only while fewer than 56 of the node's 64 places are taken. Else it answers 503 `node_full`. A press may use all 64, as today. An app whose machine is awake opens also on a full node.
 Proves: Unproven (unit test: vam-orchestrator 55, 56 and 64 places taken, an open and a press; an awake machine at 64)
-Status: pending
+Status: met
 
 **FA-R162** WHEN an agent's run holds the workspace THE SYSTEM SHALL never stop, resume or delay it for an open:
 
@@ -135,11 +135,11 @@ Status: pending
 | Waits without a machine, for an approval or to go on | 429 `app_busy` at once. A stay answers 204 |
 
 Proves: opening-an-app-while-its-agent-works-uses-that-machine; Unproven (unit test: vam-orchestrator each row, and that a parked run stays parked)
-Status: pending
+Status: met
 
 **FA-R163** WHEN a run starts while the app is open THE SYSTEM SHALL let a running open finish, save, put the app's machine away and start the run, as after a press today (AP-R25). The run goes before all that wait. No stay holds it up.
 Proves: an-agent-starts-work-while-its-app-is-open; Unproven (unit test: vam-orchestrator a run start during a look, with an open and a press waiting)
-Status: pending
+Status: met
 
 **FA-R164** WHEN only the app's machine is awake in a workspace THE SYSTEM SHALL not treat the workspace as one where an agent works (question 2). Today it does, for up to 5 minutes after a press, and from now on for as long as the app is open. So:
 
@@ -158,19 +158,19 @@ Status: met
 
 **FA-R165** WHEN a stay comes THE SYSTEM SHALL check it as FA-R150 says, note the time if the app's machine of this workspace is awake, and answer 204. On a sleeping machine, a run's machine or one that is being put away it does nothing, and the answer is also 204. It never starts a machine, never waits, never goes into the line, and asks the machine nothing.
 Proves: an-open-app-stays-awake-and-sleeps-after-it-is-closed; Unproven (unit test: vam-orchestrator each of these machines, a stay while a press runs)
-Status: pending
+Status: met
 
 **FA-R166** WHEN VAM decides if the app's machine may sleep THE SYSTEM SHALL count presses, opens and stays as use, and end it 5 minutes after the last one, as today (`VAMD_APP_IDLE_SECS`, AP-R26). With a stay every 2 minutes it so sleeps 3 to 5 minutes after the app was closed, plus up to 10 s until VAM looks. An open is over when its answer is ready.
 Proves: an-open-app-stays-awake-and-sleeps-after-it-is-closed; Unproven (unit test: vam-orchestrator the newest of the three counts)
-Status: pending
+Status: met
 
 **FA-R167** WHEN the last press or open on the app's machine is more than 30 minutes ago THE SYSTEM SHALL no longer count stays (question 7). The machine then sleeps within 5 minutes, although the app is still in view. vamd counts this for each machine, in memory: a restart of vamd ends the app's machines anyway. The next open or press wakes it and starts the count anew.
 Proves: Unproven (unit test: vam-orchestrator with a set clock: stays at 29 and 31 minutes, a press and an open in between, two apps in one workspace)
-Status: pending
+Status: met
 
 **FA-R168** WHEN one person sends more than 120 calls of this route a minute for one page, or more than 20 at once, THE SYSTEM SHALL answer 429 `rate_limited` with `Retry-After`. Opens and stays count together. They don't count for the 30 presses, nor the presses for them.
 Proves: Unproven (unit test: vam-orchestrator 120 and 121, a press after 120 opens, an open after 30 presses)
-Status: pending
+Status: met
 
 ### When something changes meanwhile
 
@@ -187,7 +187,7 @@ Status: pending
 | The person closes the app during an open | VAM finishes it |
 
 Proves: opening-an-app-after-going-back-runs-the-change-again; Unproven (unit test: vam-orchestrator an app deleted while an open waits, a dropped connection, an agent taken away)
-Status: pending
+Status: met
 
 ## Tested
 
