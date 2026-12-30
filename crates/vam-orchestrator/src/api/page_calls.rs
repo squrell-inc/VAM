@@ -1,13 +1,16 @@
 //! `POST /v1/pages/{pageId}/calls` (AP-R8 to AP-R14, AP-R18 to AP-R20, AP-R48): one press of an
 //! app button. This file checks the scope, the body and the page; `app_call.rs` does the rest.
 //!
+//! `POST /v1/pages/{pageId}/open` (FA-R150, FA-R151): an open of an app, or a stay, with the
+//! same scope; `app_open.rs` does the rest.
+//!
 //! Scope `sessions:write` (a refusal is 403 from the one scope check). An App key is refused by
 //! the allowlist before it gets here. Errors carry the VamError shape plus `errorCode`.
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
 use serde_json::Value;
@@ -16,16 +19,23 @@ use crate::api::auth::AuthContext;
 use crate::api::error::ApiError;
 use crate::api::{ensure_ready, json_http_response, AppState};
 use crate::app_call::{self, CallJob};
+use crate::app_open::{self, OpenJob};
 use crate::error::OrchestratorError;
 use crate::page_calls::Reply;
+use crate::pages::PageRow;
 
 const SCOPE: &str = "sessions:write";
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/v1/pages/{id}/calls",
-        post(post_call).layer(super::pages::packed()),
-    )
+    Router::new()
+        .route(
+            "/v1/pages/{id}/calls",
+            post(post_call).layer(super::pages::packed()),
+        )
+        .route(
+            "/v1/pages/{id}/open",
+            post(post_open).layer(super::pages::packed()),
+        )
 }
 
 pub(super) fn reply_response(reply: Reply) -> Response {
@@ -59,6 +69,59 @@ fn call_key(headers: &HeaderMap) -> Result<Option<String>, Reply> {
             e.to_string(),
         )),
     }
+}
+
+/// Any owner's page: a caller who is not the owner is told so (403), not "not found".
+fn any_owners_page(state: &AppState, page_id: &str) -> Result<Option<PageRow>, ApiError> {
+    Ok(state.store.get_page_any_owner(page_id)?)
+}
+
+/// The `stay` of the body of an open (FA-R151): `{}`, `{"stay": false}` or `{"stay": true}`.
+/// `Err` is the field and the words of the 400.
+fn stay_of(body: &[u8]) -> Result<bool, (String, &'static str)> {
+    let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(body) else {
+        return Err((String::new(), "the body must be a JSON object"));
+    };
+    let stay = match fields.remove("stay") {
+        None => false,
+        Some(Value::Bool(stay)) => stay,
+        Some(_) => return Err(("stay".to_string(), "stay must be true or false")),
+    };
+    match fields.keys().next() {
+        Some(field) => Err((field.clone(), "the body has no field but stay")),
+        None => Ok(stay),
+    }
+}
+
+async fn post_open(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(page_id): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "CallApp", SCOPE)?;
+
+    let stay = match stay_of(&body) {
+        Ok(stay) => stay,
+        Err((field, words)) => return Ok(bad_request(&field, words)),
+    };
+    let Some(page) = any_owners_page(&state, &page_id)? else {
+        return Ok(reply_response(crate::page_data::page_not_found()));
+    };
+    let caller = auth.owner_user_id().to_string();
+    if stay {
+        let refused = app_open::stay(&state.store, &page, &caller, crate::spaces::now());
+        return Ok(refused.map_or_else(|| StatusCode::NO_CONTENT.into_response(), reply_response));
+    }
+    let reply = app_open::open(OpenJob {
+        store: state.store.clone(),
+        manager: state.manager.clone(),
+        page,
+        caller,
+    })
+    .await;
+    Ok(reply_response(reply))
 }
 
 async fn post_call(
@@ -99,14 +162,8 @@ async fn post_call(
         Err(reply) => return Ok(reply_response(reply)),
     };
 
-    // Any owner's page: a caller who is not the owner is told so (403), not "not found".
-    let Some(page) = state.store.get_page_any_owner(&page_id)? else {
-        return Ok(reply_response(Reply::error(
-            404,
-            "NotFound",
-            "page_not_found",
-            "page not found",
-        )));
+    let Some(page) = any_owners_page(&state, &page_id)? else {
+        return Ok(reply_response(crate::page_data::page_not_found()));
     };
     let reply = app_call::handle(CallJob {
         store: state.store.clone(),
@@ -119,4 +176,35 @@ async fn post_call(
     })
     .await;
     Ok(reply_response(reply))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// FA-R151.
+    #[test]
+    fn the_body_of_an_open_is_empty_or_says_stay() {
+        for (body, want) in [
+            (r#"{}"#, false),
+            (r#"{"stay": false}"#, false),
+            (r#"{"stay": true}"#, true),
+        ] {
+            assert_eq!(stay_of(body.as_bytes()), Ok(want), "{body}");
+        }
+        for (body, field) in [
+            ("", ""),
+            ("[]", ""),
+            ("null", ""),
+            ("not json", ""),
+            (r#"{"stay": 1}"#, "stay"),
+            (r#"{"stay": "true"}"#, "stay"),
+            (r#"{"stay": null}"#, "stay"),
+            (r#"{"action": "add"}"#, "action"),
+            (r#"{"stay": true, "more": 1}"#, "more"),
+        ] {
+            let got = stay_of(body.as_bytes()).map_err(|(field, _)| field);
+            assert_eq!(got, Err(field.to_string()), "{body}");
+        }
+    }
 }

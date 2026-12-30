@@ -268,6 +268,9 @@ pub enum Step {
     WaitPool(crate::engine::effects::WaitPool),
     /// `flood: { as, path, count, method, body }`: `count` quick requests (GET unless `method`) of `path` with one identity's key.
     Flood(Flood),
+    /// `together: { as, requests: [{ method, path, body, status, fields }], oneOf }`: 2 to 8
+    /// different requests sent at once, each judged; exactly one answer has the `oneOf` fields.
+    Together(crate::engine::steer::Together),
     /// `set-node: { allowedModels, defaultModel, defaultGateway, documentReaderModel }`: the node's model settings for this scenario
     /// (`PUT /v1/node/allowed-models`); the runner restores its own at the next scenario.
     SetNode(SetNode),
@@ -671,6 +674,7 @@ impl<'de> Deserialize<'de> for Step {
             "wait-suspended" => Step::WaitSuspended(val(v)?),
             "wait-pool" => Step::WaitPool(val(v)?),
             "flood" => Step::Flood(val(v)?),
+            "together" => Step::Together(val(v)?),
             "set-node" => Step::SetNode(val(v)?),
             "fire-trigger" => Step::FireTrigger(val(v)?),
             "revoke-grant" => Step::RevokeGrant(val(v)?),

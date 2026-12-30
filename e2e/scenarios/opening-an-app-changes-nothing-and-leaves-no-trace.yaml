@@ -1,0 +1,84 @@
+id: opening-an-app-changes-nothing-and-leaves-no-trace
+title: Opening an app changes nothing and leaves no trace
+description: >
+  After a press an agent changes the row by script and its run ends, which adds the agent's edit to the history. Opening the app shows the changed row. The data history is the same before and after the open, the receipt of the run before it has no line for an app call, and reading the page still shows the last saved screen.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps-with-shell
+when:
+  - chat: "e2e-step:build Write the snack app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Snack money } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: t1, body: { action: add, input: { title: Tea, cost: "12" } }, fields: { status: ok, durable: true } }
+  - chat: { text: "e2e-step:script Change the row", thread: continue }
+  - expect: { run: succeeded }
+  - sleep: { secs: 3 }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/data", status: 200, remember: { field: currentVersion, as: v }, fields: { state: safe, versions.0.cause: agent_edit, versions.0.by.kind: agent } }
+then:
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, contains: Coffee, fields: { status: ok, page.clean.body: { contains: "Total: 30 rupees" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/data", status: 200, fields: { state: safe, currentVersion: "{{v}}", versions.0.cause: agent_edit } }
+  - expect: { receipt: { fields: { receipt.appCalls.lines.0: { absent: true } } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, lacks: Coffee, fields: { version.html: { contains: "Total: 12 rupees" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/page_calls.rs
+  - vam:crates/vam-orchestrator/src/app_call.rs
+  - vam:crates/vam-orchestrator/src/app_queue.rs
+mock:
+  - when: { step: script, stepStart: true }
+    reply:
+      toolCall:
+        name: run
+        args:
+          command: |
+            python3 -c "import sqlite3; c = sqlite3.connect('apps/snacks/data/app.db'); c.execute('update snack set title = \'Coffee\', cost = 30'); c.commit()"
+  - when: { step: script }
+    reply: { text: Changed. }
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

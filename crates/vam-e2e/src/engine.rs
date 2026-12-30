@@ -3398,6 +3398,7 @@ impl Engine {
             Step::WaitSuspended(w) => self.wait_suspended(w),
             Step::WaitPool(w) => self.wait_pool(w),
             Step::Flood(f) => self.flood(f),
+            Step::Together(t) => self.together(t),
             Step::SetNode(n) => self.set_node(n),
             Step::FireTrigger(f) => self.fire_trigger(f),
             Step::NodeNotify(x) => self.node_notify(x),
