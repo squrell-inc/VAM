@@ -170,3 +170,62 @@ fn a_check_gives_the_shape_from_the_sample_rows_only() {
         }})
     );
 }
+
+/// A look at these files over empty tables.
+fn look_of(all: &[(&str, &str)]) -> CoreAnswer {
+    let (_dir, data) = folder();
+    let data_folder = data.to_str().unwrap().to_string();
+    let prepare = CoreAsk::Prepare {
+        data_folder: data_folder.clone(),
+        at: None,
+    };
+    let prepared = answer(&request(all, prepare));
+    if !prepared.ok {
+        return prepared;
+    }
+    answer(&request(
+        all,
+        CoreAsk::Look {
+            data_folder,
+            at: None,
+        },
+    ))
+}
+
+#[test]
+fn two_files_of_logic_may_use_one_helper_name() {
+    let one =
+        "function pick() { return 'a'; }\n// name: one :read\nfunction one() { return pick(); }\n";
+    let two =
+        "function pick() { return 'b'; }\n// name: two :read\nfunction two() { return pick(); }\n";
+    let got = look_of(&files(one, &[("logic/z.js", two)]));
+    let state = got.state.unwrap();
+    assert_eq!((&state["one"], &state["two"]), (&json!("a"), &json!("b")));
+}
+
+#[test]
+fn all_reading_logic_of_one_place_has_two_seconds() {
+    let busy = |name: &str| {
+        format!(
+            "// name: {name} :read\nfunction {name}() {{\n  const t = Date.now();\n  \
+             while (Date.now() - t < 800) {{}}\n  return 1;\n}}\n"
+        )
+    };
+    let text = [busy("first"), busy("second"), busy("third")].concat();
+    let got = look_of(&files(&text, &[]));
+    let error = got.error.unwrap();
+    assert_eq!(error.code, "too_slow");
+    assert!(
+        error.message.contains("function third"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn an_empty_list_names_no_field() {
+    let none = "// name: none :read\nfunction none() { return []; }\n";
+    let sample = ("sample.sql", "insert into todo (title) values ('a');");
+    let shapes = check(&files(none, &[sample])).core.unwrap().shapes;
+    assert_eq!(shapes["none"], json!({"type": "array", "items": {}}));
+}
