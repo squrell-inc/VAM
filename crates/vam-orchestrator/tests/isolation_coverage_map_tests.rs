@@ -845,3 +845,152 @@ async fn restore_of_a_snapshot_the_store_does_not_record_is_not_found() {
         }
     }
 }
+
+// --- Snapshot restore: the restored session is the caller's, under an unused id ---
+
+async fn status_of(rig: &RestoreRig, request: Request<Body>) -> (StatusCode, String) {
+    let resp = rig.app.clone().oneshot(request).await.unwrap();
+    let status = resp.status();
+    (status, response_body(resp).await)
+}
+
+#[tokio::test]
+async fn restored_session_belongs_to_the_caller() {
+    let rig = restore_rig();
+    let snapshot_id = bob_snapshot(&rig, "bob--ws", "owner").await;
+    let id = unique_id("new-owner");
+    let (status, body) = restore(&rig, &rig.bob, &snapshot_id, &id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let uri = format!("/v1/sessions/{id}");
+    let (status, body) = status_of(&rig, bearer_get(&uri, &rig.bob)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = status_of(&rig, bearer_get(&uri, &rig.alice)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    let snapshot = bearer_json(
+        "POST",
+        &format!("{uri}/snapshots"),
+        &rig.bob,
+        "snapshot-restored",
+        serde_json::json!({"snapshotId": {"urn": "snap-of-restored"}, "kind": 1}),
+    );
+    let (status, body) = status_of(&rig, snapshot).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let terminate = bearer_empty(
+        "POST",
+        &format!("{uri}/terminate"),
+        &rig.bob,
+        "terminate-restored",
+    );
+    let (status, body) = status_of(&rig, terminate).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn restore_into_a_session_id_in_use_is_a_conflict() {
+    use vam_orchestrator::session::ObservedState;
+
+    let rig = restore_rig();
+    let snapshot_id = bob_snapshot(&rig, "bob--ws", "taken").await;
+    let mut conflicts = Vec::new();
+    for (owner, state, name) in [
+        ("alice", ObservedState::Creating, "alice-creating"),
+        ("alice", ObservedState::Running, "alice-running"),
+        ("alice", ObservedState::Terminated, "alice-ended"),
+        ("bob", ObservedState::Creating, "bob-creating"),
+        ("bob", ObservedState::Failed, "bob-failed"),
+    ] {
+        let id = unique_id(name);
+        let workspace_id = format!("{owner}--held-{name}");
+        rig.store
+            .create_session_with_owner(
+                &id,
+                None,
+                &format!("vm-{id}"),
+                &workspace_id,
+                "default",
+                owner,
+            )
+            .unwrap();
+        if state == ObservedState::Running {
+            rig.store
+                .update_observed_state(&id, ObservedState::Booting)
+                .unwrap();
+        }
+        rig.store.update_observed_state(&id, state).unwrap();
+        let before = format!("{:?}", rig.store.load_session(&id).unwrap());
+
+        let (status, body) = restore(&rig, &rig.bob, &snapshot_id, &id).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{name}: {body}");
+        for detail in [workspace_id.as_str(), state.as_str(), "alice"] {
+            assert!(!body.replace(&id, "ID").contains(detail), "{name}: {body}");
+        }
+        conflicts.push(body.replace(&id, "ID"));
+        assert_eq!(
+            format!("{:?}", rig.store.load_session(&id).unwrap()),
+            before,
+            "{name}"
+        );
+        assert_eq!(rig.store.session_owner_user_id(&id).unwrap(), owner);
+
+        // Without the snapshot, a used id answers as an unused one does.
+        let (status, body) = restore(&rig, &rig.alice, &snapshot_id, &id).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{name}: {body}");
+    }
+    conflicts.dedup();
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+
+    // Only the VM id is taken: the insert itself is refused, with the same answer.
+    let id = unique_id("vm-held");
+    rig.store
+        .create_session_with_owner(
+            &unique_id("holder"),
+            None,
+            &format!("vm-{id}"),
+            "alice--held-vm",
+            "default",
+            "alice",
+        )
+        .unwrap();
+    let (status, body) = restore(&rig, &rig.bob, &snapshot_id, &id).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body.replace(&id, "ID"), conflicts[0]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_restores_under_one_id_make_one_session() {
+    let rig = restore_rig();
+    let snapshot_id = bob_snapshot(&rig, "bob--ws", "parallel").await;
+    let id = unique_id("new-parallel");
+    let (first, second) = tokio::join!(
+        restore(&rig, &rig.bob, &snapshot_id, &id),
+        restore(&rig, &rig.bob, &snapshot_id, &id)
+    );
+    let mut statuses = [first.0, second.0];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::OK, StatusCode::CONFLICT],
+        "{} / {}",
+        first.1,
+        second.1
+    );
+    rig.manager.terminate_session(id).await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_restore_leaves_no_session_creating() {
+    let rig = restore_rig();
+    let snapshot_id = bob_snapshot(&rig, "bob--ws", "boot-fail").await;
+    let id = unique_id("new-boot-fail");
+    // A file where the session's folder goes: the boot fails.
+    let sessions = rig.dir.path().join("drive9").join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(sessions.join(&id), b"").unwrap();
+
+    let (status, body) = restore(&rig, &rig.bob, &snapshot_id, &id).await;
+    assert!(status.is_server_error(), "{status}: {body}");
+    let record = rig.store.load_session(&id).unwrap();
+    assert_eq!(record.observed_state.as_str(), "FAILED");
+}

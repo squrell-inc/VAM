@@ -12688,6 +12688,13 @@ export interface paths {
                     };
                     content?: never;
                 };
+                /** @description The newSessionId is already in use. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
             };
         };
         delete?: never;

@@ -1586,7 +1586,7 @@ async fn restore_session(
         .as_ref()
         .map(|r| r.urn.clone())
         .ok_or_else(|| OrchestratorError::InvalidContract("snapshot_id required".into()))?;
-    state
+    let meta = state
         .store
         .load_snapshot_for_owner(&snapshot_id, auth.owner_user_id())?;
     let new_session_id = req
@@ -1595,11 +1595,46 @@ async fn restore_session(
         .map(|r| r.urn.clone())
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| format!("sess-restored-{}", uuid_like()));
-    state
-        .manager
-        .restore_session(snapshot_id, new_session_id.clone())
-        .await
-        .map_err(ApiError::from)?;
+    // The row is the caller's before anything starts; the boot adopts it. An id in use is
+    // refused, also when another request inserts it first.
+    let in_use = || OrchestratorError::Conflict("newSessionId is already in use".into());
+    match state.store.create_session_with_owner(
+        &new_session_id,
+        None,
+        &format!("vm-{new_session_id}"),
+        &meta.workspace_id,
+        "default",
+        auth.owner_user_id(),
+    ) {
+        Ok(None) => {}
+        Ok(Some(_)) => return Err(in_use().into()),
+        Err(OrchestratorError::Database(e))
+            if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) =>
+        {
+            return Err(in_use().into())
+        }
+        Err(e) => return Err(e.into()),
+    }
+    // Its own task: a failed boot is recorded even when the caller goes away.
+    let (store, manager, id) = (
+        state.store.clone(),
+        state.manager.clone(),
+        new_session_id.clone(),
+    );
+    tokio::spawn(async move {
+        let restored = manager.restore_session(snapshot_id, id.clone()).await;
+        let unstarted = restored.is_err()
+            && store.load_session(&id).is_ok_and(|r| {
+                use crate::session::ObservedState::{Booting, Creating};
+                matches!(r.observed_state, Creating | Booting)
+            });
+        if unstarted {
+            let _ = store.update_observed_state(&id, crate::session::ObservedState::Failed);
+        }
+        restored
+    })
+    .await
+    .map_err(|_| OrchestratorError::Core("Tokio task panic".to_string()))??;
     let record = state.store.load_session(&new_session_id)?;
     let resp = RestoreSessionResponse {
         session: Some(to_session_status(&state.store, &record)),

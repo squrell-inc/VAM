@@ -6582,6 +6582,8 @@ paths:
                 $ref: "#/components/schemas/RestoreSessionResponse"
         "404":
           description: The snapshot doesn't exist or isn't the caller's.
+        "409":
+          description: The newSessionId is already in use.
 
   /v1/people:
     get:
