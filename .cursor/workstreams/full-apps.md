@@ -1734,7 +1734,7 @@ export const lookChanged = ...;                           // today's isChanged. 
 
 ## FA10 breakdown
 
-Written 2026-12-30 against `feat/full-apps` `b2db45cd`. The contract is `spec/features/full-apps/10-screens.md` (W0 commits it). Read in code, not run. **Benchmark delta:** none (FA8).
+Written 2026-12-30 against `feat/full-apps` `b2db45cd`. The contract is `spec/features/full-apps/10-screens.md` (W0 commits it). Read in code, not run. **Benchmark delta:** none (FA8). **Plan approved 2026-12-30 by the coordinator,** with the defaults of its open questions.
 Files without a crate are in `crates/vam-orchestrator/src/`. Each wave is one fresh agent with a short brief; it reads "Rules for every wave", its items, and the FA-R ids named there.
 
 ### Scenario delta
@@ -1769,7 +1769,7 @@ screens `people` (search, `:page 2`), `person` (`id` without a default) and `not
 | Wave | Items | FA-R | Model | Why | Needs | Budget: lines, context | Status |
 |---|---|---|---|---|---|---|---|
 | **PR 1** W0 | 10.1, 10.2 | all 18 scenarios | Sonnet medium | YAML with patterns to copy, but each must be red for its reason | none | 1,200 YAML, 200K | [x] |
-| W1 | 10.3 to 10.7 | 240 to 242, 249 to 251 (reading), 254, 255 (rule), 263, 265 (reading) | Sonnet medium | One reader, many small rules, all in `vam-spec` | W0 | 1,200, 250K | [ ] |
+| W1 | 10.3 to 10.7 | 240 to 242, 249 to 251 (reading), 254, 255 (rule), 263, 265 (reading) | Sonnet medium | One reader, many small rules, all in `vam-spec` | W0 | 1,200, 250K | [x] |
 | W2 | 10.8 to 10.11 | 243 to 248, 253 (screens) | Sonnet medium | The page check over frame and screen | W1 | 1,000, 250K | [ ] |
 | W3 | 10.12 to 10.14 | 243, 244, 246, 248, 262 | Sonnet medium | Drawing after today's pieces | W2 | 800, 200K | [ ] |
 | W4 | 10.15 to 10.18 | 249 to 253, 259, 261 (core) | Sonnet high | Bound values from the page, and work after a commit | W1 | 1,000, 250K | [ ] |
@@ -1810,11 +1810,11 @@ Not run before the release: `vam-orchestrator`'s integration tests, a microVM.
 - [x] `FA-10.2` The 18 scenarios. 17 are run once, red at the step that the table names.
 
 ### W1: the reader (PR 1, `vam-spec`)
-- [ ] `FA-10.3` **One parser for both ends** (R249). `blocks/{lex,parse,model,issue}.rs` also build without the feature `blocks`; the rest of `blocks` stays behind it. `vam-app` must not pull `vam-page`.
-- [ ] `FA-10.4` **Files and limits** (R240, R241). `queries/` and `actions/`, names once over all files, each fault with its own file; 64 actions, 100 files, 40 screens. An old app keeps 32 and 40.
-- [ ] `FA-10.5` **Routes** (R242): the first statement of a screen, reserved names, the first screen from `Nav`.
-- [ ] `FA-10.6` **Questions and screens** (R248 to R251): which questions a screen and the frame name, `:value` in questions, `:page N`; the faults and warnings of each.
-- [ ] `FA-10.7` **What is pinned, and the rule of a place** (R254, R255), new `app_place.rs`; the line `-- moves:` as data (R263, R265). Until W6 a publish still refuses `screens/` with today's words (question 7).
+- [x] `FA-10.3` **One parser for both ends** (R249). `blocks/{lex,parse,model,issue}.rs` also build without the feature `blocks`; the rest of `blocks` stays behind it. `vam-app` must not pull `vam-page`.
+- [x] `FA-10.4` **Files and limits** (R240, R241). `queries/` and `actions/`, names once over all files, each fault with its own file; 64 actions, 100 files, 40 screens. An old app keeps 32 and 40.
+- [x] `FA-10.5` **Routes** (R242): the first statement of a screen, reserved names, the first screen from `Nav`.
+- [x] `FA-10.6` **Questions and screens** (R248 to R251): which questions a screen and the frame name, `:value` in questions, `:page N`; the faults and warnings of each.
+- [x] `FA-10.7` **What is pinned, and the rule of a place** (R254, R255), new `app_place.rs`; the line `-- moves:` as data (R263, R265). Until W6 a publish still refuses `screens/` with today's words (question 7).
 
 ### W2: the page check (PR 1, `vam-spec`)
 - [ ] `FA-10.8` **Frame and screen as one program** (R243), new `blocks/screens.rs`: names apart, lines that lead back to the file, today's limits for both together.
@@ -1857,7 +1857,7 @@ Not run before the release: `vam-orchestrator`'s integration tests, a microVM.
 R253: 10.11, 10.17, 10.22. R254: 10.7, 10.22. R255: 10.7, 10.24, 10.25. R256: 10.24. R257: 10.16, 10.24. R258: 10.25. R259: 10.16, 10.27. R260: 10.26. R261: 10.18, 10.21, 10.28. R262: 10.14. R263, 264: 10.19. R265: 10.7, 10.20. R266: 10.24, 10.25.
 
 ### Open questions
-None changes a route or a locked decision. A: no change of behaviour. B: it settles something that the spec leaves open or contradicts. **Not approved yet.**
+None changes a route or a locked decision. A: no change of behaviour. B: it settles something that the spec leaves open or contradicts. **Approved 2026-12-30 by the coordinator, with every default below.**
 
 1. **What does a menu entry send? (B, a message; FA15 needs it)** FA-R246 has no row for it, and an entry must differ from a `Go` to the same screen. **Default: `go_<screen>` with the one value `menu: "<screen>"`.** The page script sends a button's `name` and `value` already, and `menu` can't be a route value (FA-R242).
 2. **The guest can't tell "this is the first screen" from "the picture failed" (B, an internal message).** Without it, it would save another screen as the picture. **Default: one more field in the core's answer, `old_picture: true`: write nothing.**
