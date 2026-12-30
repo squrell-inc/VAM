@@ -53,7 +53,7 @@ mod tests;
 #[cfg(feature = "blocks")]
 pub(crate) use app::draw_app_issues;
 #[cfg(feature = "blocks")]
-pub use app::{check_app_page, draw_app_page};
+pub use app::{check_app_page, check_app_screen, draw_app_page};
 #[cfg(feature = "blocks")]
 pub use catalog::{
     catalog, catalog_digest, parse_catalog, Catalog, Component, PropSpec, PropType, CATALOG_JSON,
@@ -317,7 +317,10 @@ pub(crate) fn check_asking(
         opts.files,
     );
     // An app made of files may have more actions than one with its own `page.json`.
-    if opts.app.is_some() {
+    let made_of_files = manifest
+        .and_then(|m| m.pointer("/handler/command"))
+        .is_some_and(|c| *c == serde_json::json!([crate::small_app::COMMAND]));
+    if opts.app.is_some() || made_of_files {
         ck.lim.actions = crate::app_manifest::MAX_SMALL_ACTIONS;
     }
     ck.run();
@@ -357,9 +360,7 @@ pub(crate) fn check_asking(
         schema,
         actions: used,
         asking_actions: asking.clone(),
-        made_of_files: manifest
-            .and_then(|m| m.pointer("/handler/command"))
-            .is_some_and(|c| *c == serde_json::json!([crate::small_app::COMMAND])),
+        made_of_files,
         warnings: issues,
         warnings_omitted: omitted,
         catalog_digest: catalog_digest(),

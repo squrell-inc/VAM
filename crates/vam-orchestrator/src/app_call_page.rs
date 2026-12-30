@@ -174,6 +174,8 @@ pub async fn attach_page(job: &CallJob, reply: Reply) -> Reply {
             row.manifest_hash,
             page.path.clone(),
             data,
+            // A press is answered on the first screen.
+            None,
             node_theme(&store),
         )
         .await
