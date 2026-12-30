@@ -25,15 +25,6 @@ pub(super) fn moves(comment: &str) -> Option<&str> {
     comment.strip_prefix("--")?.trim().strip_prefix("moves:")
 }
 
-/// The number of each line of `source` that is a `-- moves:` line.
-pub fn moves_lines(source: &str) -> Vec<u32> {
-    let all = tokens(source).unwrap_or_default();
-    all.iter()
-        .filter(|t| t.kind == Kind::LineComment && moves(t.text).is_some())
-        .map(|t| t.line)
-        .collect()
-}
-
 /// The steps of `source`, and what is wrong with them: each with its line.
 pub(super) fn read(source: &str) -> (Vec<Steps>, Vec<(u32, Bad)>) {
     let mut steps: Vec<Steps> = Vec::new();
