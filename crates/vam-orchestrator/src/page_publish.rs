@@ -899,6 +899,8 @@ struct Small {
     warnings: Vec<(String, String)>,
     /// Where the warnings from the app's data belong in `warnings`.
     rows_at: usize,
+    /// The first screen of an app with screens, which the look's data is of.
+    first: Option<vam_spec::app_place::At>,
     /// The newest published version of the app, if one is kept (FA-R62, FA-R63).
     published: Option<small_app::Published>,
     /// The page as the check saw it: its id and version, `None` before a first publish.
@@ -918,9 +920,14 @@ impl Small {
             judged,
             mut warnings,
             rows_at,
+            first,
             ..
         } = self;
         if let Some(data) = looked.data.filter(|_| judged) {
+            let data = match &first {
+                Some(at) => vam_spec::blocks::with_here(&data, at),
+                None => data,
+            };
             let trial = Trial {
                 checked,
                 data,
@@ -1134,11 +1141,12 @@ fn check_small_page(
             NotMade::Broken(why) => broken(why),
         })?;
     let page_json = small_app_rules::page_json(app, columns, max_secs);
+    let first = vam_spec::app_place::first(&page_json);
     let checked =
         small_app_rules::page_faults(&files, app, &page_json).map_err(|faults| refused(&faults))?;
     am::check_publish_rules(&manifest, &checked.asking_actions).map_err(|e| broken(e.text()))?;
 
-    let mut warnings: Vec<(String, String)> = layout::warnings_in(&checked.program, "app.blocks")
+    let mut warnings: Vec<(String, String)> = layout::warnings_of(&checked, "app.blocks")
         .into_iter()
         .map(|text| (LAYOUT_PATH.to_string(), text))
         .collect();
@@ -1151,9 +1159,12 @@ fn check_small_page(
     let fit = judged_at.and_then(|size| fit::warning(&fit::contents(&checked.program), size));
     warnings.extend(fit.map(|text| (FIT_PATH.to_string(), text)));
     let rows_at = warnings.len();
+    let of_file = |file: &str, text: String| (format!("/{file}"), text);
+    let of_files = app.warnings.iter();
+    warnings.extend(of_files.map(|w| of_file(&w.file, w.to_string())));
     warnings.extend(checked.warnings.iter().map(|w| {
         let text = vam_spec::small_app::warning_line(w);
-        ("/app.blocks".to_string(), text)
+        of_file(w.file.as_deref().unwrap_or("app.blocks"), text)
     }));
 
     let mut pinned: Vec<(String, Vec<u8>)> = files
@@ -1168,6 +1179,7 @@ fn check_small_page(
         judged: judged_at.is_some(),
         warnings,
         rows_at,
+        first,
         published: None,
         seen: None,
     }));
@@ -1560,12 +1572,18 @@ pub async fn run(
 
     // Caps (PG-R12): the cleaner enforces the version's, this checks what is about to be stored,
     // and a new page must fit the Space.
-    // The change files of an app made of files don't count towards the files (FA-R60).
-    let changes = prepared.small.as_ref();
-    let changes = changes.map_or(0, |small| small_app::change_count(&small.files) as usize);
-    if prepared.asset_count - changes > MAX_ASSETS || prepared.asset_bytes > MAX_VERSION_BYTES {
+    // An app made of files may hold more files (FA-R241). Its change files don't count towards
+    // them (FA-R60), and neither does the `page.json` that VAM made.
+    let (files, most) = match &prepared.small {
+        Some(small) => {
+            let own = small.files.len() - small_app::change_count(&small.files) as usize;
+            (own, app_files::MAX_FILES)
+        }
+        None => (prepared.asset_count, MAX_ASSETS),
+    };
+    if files > most || prepared.asset_bytes > MAX_VERSION_BYTES {
         return Err(typed(format!(
-            "too_large: a version holds at most {MAX_ASSETS} files and {MAX_VERSION_BYTES} bytes"
+            "too_large: a version holds at most {most} files and {MAX_VERSION_BYTES} bytes"
         )));
     }
     let has_room = |data: Option<&DataFolder>, known: bool| {
