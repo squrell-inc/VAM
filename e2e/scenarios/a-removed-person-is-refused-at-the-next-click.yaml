@@ -5,8 +5,7 @@ description: >
   A member with use presses. The owner stops sharing: the member's read, check for news, open, stay and press answer 404, and so does the same press with its old key. Shared again, all rows are there.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
 given:
   - org-admin
   - agent-that-builds-apps

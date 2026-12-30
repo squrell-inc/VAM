@@ -5,8 +5,7 @@ description: >
   A person with change tries the versions, an older version, the audience, the data, going back, deleting and the template. Each is refused and the app is as before.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: then.14, class: product }
+status: active
 given:
   - org-admin
   - agent-that-builds-apps
