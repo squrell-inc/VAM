@@ -1,0 +1,168 @@
+# Proves: FA-R260
+id: an-old-page-can-not-press-a-button-that-now-asks
+title: An old page can not press a button that now asks
+description: >
+  Two apps are published again with a button that asks first. A press that names the version of the older page is refused and nothing runs, also for an app with its own handler. So is a button that is
+  gone, one that takes other values and a version that the page does not have. A press without a version works as before.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:build Write the snack app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: "org-admin", credential: "key", path: "/v1/pages?kind=app", status: 200, fields: { pages.0.title: "Snack money", pages.0.kind: "app" }, remember: { field: "pages.0.pageId", as: "pg" } }
+  - chat: "e2e-step:old Write the counter app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:oldpublish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: "org-admin", credential: "key", path: "/v1/pages?kind=app", status: 200, fields: { pages.0.pageId: { present: true } }, remember: { field: "pages.0.pageId", as: "old" } }
+  - chat: { text: "e2e-step:stricter Make the buttons ask", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:republish Publish it again", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:oldstricter Make the counter ask", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:oldrepublish Publish the counter again", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: "org-admin", credential: "key", path: "/v1/pages/{{pg}}/data", status: 200, remember: { field: "currentVersion", as: "v" }, fields: { state: "safe" } }
+then:
+  - identity-request: { as: "org-admin", credential: "key", method: "post", path: "/v1/pages/{{pg}}/calls", status: 400, idempotencyKey: "o1", body: { action: "add", input: { title: "Tea", cost: "12" }, version: 1 }, fields: { errorCode: "input_invalid", message: { contains: "this button now asks first; nothing was changed, press it again" } } }
+  - identity-request: { as: "org-admin", credential: "key", method: "post", path: "/v1/pages/{{pg}}/calls", status: 404, idempotencyKey: "o2", body: { action: "wipe", input: { title: "Tea" }, version: 1 }, fields: { errorCode: "action_not_found" } }
+  - identity-request: { as: "org-admin", credential: "key", method: "post", path: "/v1/pages/{{pg}}/calls", status: 400, idempotencyKey: "o3", body: { action: "tag", input: { title: "Cake" }, version: 1 }, fields: { errorCode: "input_invalid", field: "cost" } }
+  - identity-request: { as: "org-admin", credential: "key", method: "post", path: "/v1/pages/{{pg}}/calls", status: 400, idempotencyKey: "o4", body: { action: "add", input: { title: "Tea", cost: "12" }, version: 99 }, fields: { errorCode: "input_invalid", field: "version" } }
+  - identity-request: { as: "org-admin", credential: "key", method: "post", path: "/v1/pages/{{old}}/calls", status: 400, idempotencyKey: "o5", body: { action: "add", input: {  }, version: 1 }, fields: { errorCode: "input_invalid", message: { contains: "this button now asks first; nothing was changed, press it again" } } }
+  - identity-request: { as: "org-admin", credential: "key", path: "/v1/pages/{{pg}}/data", status: 200, fields: { currentVersion: "{{v}}" } }
+  - identity-request: { as: "org-admin", credential: "key", method: "post", path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: "o6", body: { action: "add", input: { title: "Tea", cost: "12" }, version: 2 }, fields: { status: "ok", result.message: "Added Tea", state.items.0.title: "Tea", state.items.1: { absent: true } } }
+  - identity-request: { as: "org-admin", credential: "key", method: "post", path: "/v1/pages/{{old}}/calls", status: 200, idempotencyKey: "o7", body: { action: "add", input: {  } }, fields: { status: "ok", result.message: "Added" } }
+guards:
+  - vam:crates/vam-orchestrator/src/app_call.rs
+  - vam:crates/vam-orchestrator/src/api/page_calls.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)]), Form("tag", [Input("title", "Tag", required: true)]), Form("wipe", [Input("title", "Wipe", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+              
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              insert into snack (title, cost) values (:title, :cost);
+              
+              -- name: tag (title: text) :free "Tagged {title}"
+              update snack set title = :title;
+              
+              -- name: wipe (title: text) :free "Wiped {title}"
+              delete from snack where title = :title;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { step: old, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": { "add": { "askFirst": false, "input": {} } },
+              "snapshot": "snapshot.json",
+              "schema": { "type": "object", "properties": { "count": { "type": "integer" } } }
+            }
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/counter/page.blocks
+            content: |
+              root = Page("Counter", [Text("Count"), Button("Add", "add")])
+        - name: write_file
+          args:
+            path: apps/counter/handler.py
+            content: |
+              import json, sys
+              
+              json.load(sys.stdin)
+              sys.stdout.write(json.dumps({"ok": True, "result": {"message": "Added"}, "state": {"count": 1}}))
+  - when: { step: oldpublish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/counter/page.json, kind: app, title: Counter } } }
+  - when: { step: stricter, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)], confirm: "Add it?"), Form("tag", [Input("title", "Tag", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :ask "Added {title}"
+              insert into snack (title, cost) values (:title, :cost);
+              
+              -- name: tag (title: text, cost: integer) :free "Tagged {title}"
+              update snack set title = :title, cost = :cost;
+  - when: { step: republish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { step: oldstricter, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/page.json
+          content: |
+            {
+              "v": 1,
+              "format": "blocks/1",
+              "page": "page.blocks",
+              "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+              "actions": { "add": { "askFirst": true, "input": {} } },
+              "snapshot": "snapshot.json",
+              "schema": { "type": "object", "properties": { "count": { "type": "integer" } } }
+            }
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/counter/page.blocks
+            content: |
+              root = Page("Counter", [Text("Count"), Button("Add", "add", confirm: "Add it?")])
+  - when: { step: oldrepublish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/counter/page.json, kind: app, title: Counter } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: pending
+expectFail: { step: then.0, class: product }
