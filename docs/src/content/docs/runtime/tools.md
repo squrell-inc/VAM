@@ -483,7 +483,16 @@ it (`app_not_here`). It takes `app`, `button`, `values` and `query`, and nothing
 | `app`, `query` | Asks the app's data with one SQL query, which only reads |
 
 `app` is the app's folder, the path of its `page.json` (`app.blocks` for an app made of files), its page id or its
-exact title. An app made of files works here like any app; a list of buttons that is too long names its `actions.sql`. The host checks a press against the
+exact title. An app made of files works here like any app; a list of buttons that is too long names its `actions.sql`.
+
+An app made of files can write what SQL can't say well as JavaScript in `logic/<name>.js`, with shared helpers in
+`logic/lib.js`. A function under `// name: add (title: text) :free` is a button like any other, and one under
+`// name: outlook (months: integer) :read` works out data for the page. The code gets `app.all`, `app.one`, `app.run`,
+`app.stop`, `app.by` and `app.today`, and nothing else: no files, network or packages. A press is saved only if the
+function returns. A value may also be a list of rows, such as `lines: list(what: text, amount: number = 0)`, which only
+an agent can send.
+
+The host checks a press against the
 published version first: a fault (`app_not_found`, `button_not_found`, `input_invalid`, `input_too_large`) is answered
 with no card and nothing run. A button that calls a connected tool is refused with `button_needs_tool`: the agent calls
 that tool itself.

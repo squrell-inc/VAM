@@ -27,7 +27,8 @@ fn the_process_that_panics() {
     ]
     .map(|(name, text)| (name.to_string(), text.to_string()))
     .into();
-    run.note_questions(&app_files::read(&files).unwrap().questions);
+    let app = app_files::read(&files).unwrap();
+    run.note_questions(&app.questions, &app.readings);
     let code = end::finish(&run, || -> CoreAnswer {
         if case == "saved" {
             let mut conn = rusqlite::Connection::open_in_memory().unwrap();
