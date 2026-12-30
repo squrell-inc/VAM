@@ -17,3 +17,4 @@ body:
           - { target: "builtin:write_file", decision: allow }
           - { target: "builtin:try_app", decision: allow }
           - { target: "builtin:run", decision: ask }
+          - { target: "builtin:page_publish", decision: deny }

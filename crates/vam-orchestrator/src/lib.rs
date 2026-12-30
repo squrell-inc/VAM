@@ -66,6 +66,7 @@ pub mod effect_store;
 pub mod egress;
 pub mod error;
 pub mod events;
+mod every_agent;
 pub mod evidence;
 pub mod first_key;
 pub mod gap_notes;

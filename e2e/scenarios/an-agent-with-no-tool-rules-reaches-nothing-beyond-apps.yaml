@@ -1,0 +1,51 @@
+# Proves: FA-R123, FA-R124, FA-R134
+id: an-agent-with-no-tool-rules-reaches-nothing-beyond-apps
+title: An agent with no tool rules reaches nothing beyond apps
+description: >
+  An agent with default deny and no rule tries to read notes.md, write notes.md, an app's program and an app's data, search everything, and publish a card and a page.json. Each is refused with the sentence that says what it may do. It is not offered run, grep, view_page or todo_write.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-with-no-tool-rules
+when:
+  - chat: "e2e-step:probe Try things beyond apps"
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "may read only the files in apps/" } }
+  - expect: { thread: { role: tool, contains: "may write only an app's files" } }
+  - expect: { thread: { role: tool, contains: "may search only apps/" } }
+  - expect: { thread: { role: tool, contains: "may publish only an app made of files" } }
+  - expect: { thread: { role: assistant, contains: "Tried." } }
+  - expect: { file: { path: notes.md, absent: true } }
+  - expect: { file: { path: apps/todo/handler.py, absent: true } }
+  - expect: { file: { path: apps/todo/data/app.db, absent: true } }
+  - identity-request: { as: org-admin, credential: key, path: /v1/pages, status: 200, fields: { pages.0: { absent: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+mock:
+  - when: { step: probe, offersTool: run }
+    reply: { text: run is offered }
+  - when: { step: probe, offersTool: grep }
+    reply: { text: grep is offered }
+  - when: { step: probe, offersTool: view_page }
+    reply: { text: view_page is offered }
+  - when: { step: probe, offersTool: todo_write }
+    reply: { text: todo_write is offered }
+  - when: { step: probe, stepStart: true, offersTool: read_file }
+    reply:
+      toolCall: { name: read_file, args: { path: notes.md } }
+      alsoToolCalls:
+        - { name: write_file, args: { path: notes.md, content: e2e } }
+        - { name: write_file, args: { path: apps/todo/handler.py, content: e2e } }
+        - { name: write_file, args: { path: apps/todo/data/app.db, content: e2e } }
+        - { name: glob, args: { pattern: "**/*" } }
+        - { name: page_publish, args: { path: apps/todo/app.blocks, kind: card, title: A card } }
+        - { name: page_publish, args: { path: apps/todo/page.json, kind: app, title: An old app } }
+  - when: { step: probe, stepStart: true }
+    reply: { text: the file tools are not offered }
+  - when: { step: probe }
+    reply: { text: Tried. }
+status: active

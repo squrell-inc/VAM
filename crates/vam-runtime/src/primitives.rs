@@ -1,6 +1,12 @@
 use std::collections::HashMap;
+use std::ffi::{CString, OsString};
 use std::fs;
+use std::io::{Read as _, Write as _};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use glob::Pattern;
@@ -456,6 +462,303 @@ pub(crate) fn recut_read(text: &str, room: usize) -> Option<(String, String)> {
     Some((kept, note))
 }
 
+/// The folder of the apps. The file tools go into it without following a link (FA-R125).
+const APPS: &str = "apps";
+
+const FOLDER_FLAGS: libc::c_int =
+    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+
+/// The names that lead from the workspace to `rel`, when the first of them is `apps`. `None` for
+/// every other path, also for one that is refused elsewhere (absolute, `..`, a null byte).
+fn apps_names(rel: &Path) -> Option<Vec<OsString>> {
+    if rel.as_os_str().as_bytes().contains(&0) {
+        return None;
+    }
+    let mut names = Vec::new();
+    for part in rel.components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(name) => names.push(name.to_os_string()),
+            _ => return None,
+        }
+    }
+    (names.first()? == APPS).then_some(names)
+}
+
+/// [`apps_names`] of where a resolved path lands: a link outside `apps/` can lead into it.
+fn landed_in_apps(resolved: &Path) -> Option<Vec<OsString>> {
+    let root = workspace_root();
+    let root = root.canonicalize().unwrap_or(root);
+    apps_names(resolved.strip_prefix(root).ok()?)
+}
+
+fn is_a_link(at: &Path) -> String {
+    format!("{} is a link. Use the real path", at.display())
+}
+
+/// FA-R125: refuses a path in `apps/` that goes through a link, also at `apps` itself. vamd can't
+/// see links, and what it judged is the path. Each part down to the first missing one is looked at.
+/// The workspace's own absolute path counts too: through a link it can reach a skill's file.
+fn no_link_in_apps(path: &str) -> Result<(), String> {
+    let root = workspace_root();
+    let given = Path::new(path);
+    let rel = if given.is_absolute() {
+        let real = root.canonicalize().unwrap_or_else(|_| root.clone());
+        match given
+            .strip_prefix(&root)
+            .or_else(|_| given.strip_prefix(&real))
+        {
+            Ok(rel) => rel,
+            Err(_) => return Ok(()),
+        }
+    } else {
+        given
+    };
+    let Some(names) = apps_names(rel) else {
+        return Ok(());
+    };
+    let mut at = root;
+    let mut so_far = PathBuf::new();
+    for name in names {
+        at.push(&name);
+        so_far.push(&name);
+        match fs::symlink_metadata(&at) {
+            Ok(found) if found.file_type().is_symlink() => return Err(is_a_link(&so_far)),
+            Ok(_) => {}
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => break,
+            Err(e) => return Err(format!("failed to resolve path '{path}': {e}")),
+        }
+    }
+    Ok(())
+}
+
+/// A name in `apps/`, reached from the workspace one folder after another without following a
+/// link. What a tool then does, it does in this opened folder, so a folder that is swapped for a
+/// link after [`no_link_in_apps`] looked at it is not followed either.
+struct InApps {
+    folder: OwnedFd,
+    name: CString,
+    /// Where it is: there is no link on the way.
+    real: PathBuf,
+}
+
+/// `openat` in an opened folder.
+fn open_at(
+    folder: &OwnedFd,
+    name: &CString,
+    flags: libc::c_int,
+    mode: libc::c_uint,
+) -> std::io::Result<OwnedFd> {
+    // SAFETY: a valid descriptor and C string; the result is checked.
+    let raw = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags, mode) };
+    if raw < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: a fresh descriptor that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+/// Whether `name` in `folder` is a link now.
+fn link_at(folder: &OwnedFd, name: &CString) -> bool {
+    // SAFETY: a zeroed `stat` is a valid value, which fstatat fills.
+    let mut found: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid descriptor, a C string and room for one `stat`.
+    let looked = unsafe {
+        libc::fstatat(
+            folder.as_raw_fd(),
+            name.as_ptr(),
+            &mut found,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    looked == 0 && found.st_mode & libc::S_IFMT == libc::S_IFLNK
+}
+
+/// Leaves an opened file or folder to the agent's user, as [`hand_to_agent_user`] does by name.
+fn give_opened_to_agent_user(opened: &impl AsRawFd) {
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    // SAFETY: a valid descriptor. As for the names, a failure is not an error of the write.
+    let _ = unsafe { libc::fchown(opened.as_raw_fd(), AGENT_UID, AGENT_GID) };
+}
+
+/// Opens the way to `names`, which start with `apps`. `None` when a folder on the way is missing
+/// and `make` is off.
+fn open_in_apps(names: &[OsString], make: bool) -> Result<Option<InApps>, String> {
+    let c_name = |name: &OsString| {
+        CString::new(name.as_bytes()).map_err(|_| "path contains null byte".to_string())
+    };
+    let root = workspace_root();
+    let mut real = root.canonicalize().unwrap_or(root);
+    let mut folder: OwnedFd = fs::File::open(&real)
+        .map_err(|e| format!("failed to open the workspace: {e}"))?
+        .into();
+    let Some((last, parents)) = names.split_last() else {
+        return Ok(None);
+    };
+    let mut so_far = PathBuf::new();
+    for name in parents {
+        so_far.push(name);
+        real.push(name);
+        let name = c_name(name)?;
+        let mut made = None;
+        if make {
+            // SAFETY: a valid descriptor and C string. mkdirat follows no link.
+            let result = unsafe { libc::mkdirat(folder.as_raw_fd(), name.as_ptr(), 0o777) };
+            made = Some((result == 0, std::io::Error::last_os_error()));
+        }
+        folder = match open_at(&folder, &name, FOLDER_FLAGS, 0) {
+            Ok(next) => {
+                if made.is_some_and(|(new, _)| new) {
+                    give_opened_to_agent_user(&next);
+                }
+                next
+            }
+            Err(_) if link_at(&folder, &name) => return Err(is_a_link(&so_far)),
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => match made {
+                Some((_, why)) => {
+                    return Err(format!("failed to create parent directories: {why}"))
+                }
+                None => return Ok(None),
+            },
+            Err(e) => {
+                return Err(format!(
+                    "failed to resolve path '{}': {e}",
+                    so_far.display()
+                ))
+            }
+        };
+    }
+    real.push(last);
+    Ok(Some(InApps {
+        folder,
+        name: c_name(last)?,
+        real,
+    }))
+}
+
+/// Opens the file itself, never through a link.
+fn open_entry(entry: &InApps, flags: libc::c_int) -> std::io::Result<fs::File> {
+    // Without a wait, so that a pipe put there does not hold the tool.
+    let flags = flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    let file = fs::File::from(open_at(&entry.folder, &entry.name, flags, 0o666)?);
+    let meta = file.metadata()?;
+    if !meta.is_file() && !meta.is_dir() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    Ok(file)
+}
+
+/// The content of a file in `apps/`, and where it is. The inner error is the system's.
+fn read_in_apps(names: &[OsString]) -> Result<std::io::Result<(PathBuf, Vec<u8>)>, String> {
+    let Some(entry) = open_in_apps(names, false)? else {
+        return Ok(Err(std::io::Error::from_raw_os_error(libc::ENOENT)));
+    };
+    let mut bytes = Vec::new();
+    let read = open_entry(&entry, libc::O_RDONLY).and_then(|mut f| f.read_to_end(&mut bytes));
+    match read {
+        Ok(_) => Ok(Ok((entry.real, bytes))),
+        Err(_) if link_at(&entry.folder, &entry.name) => {
+            Err(is_a_link(&names.iter().collect::<PathBuf>()))
+        }
+        Err(e) => Ok(Err(e)),
+    }
+}
+
+/// Writes `bytes` to a file in `apps/`, or adds them with `append`, and gives its size. A file
+/// with more than one name is not written to: its content goes to a new file of the same mode and
+/// owner beside it, which then takes this name, so the other names keep what they had (FA-R124).
+fn write_in_apps(
+    path: &str,
+    names: &[OsString],
+    bytes: &[u8],
+    append: bool,
+) -> Result<u64, String> {
+    let entry = open_in_apps(names, true)?
+        .ok_or_else(|| format!("failed to resolve path '{path}': no file name"))?;
+    let failed = |e: std::io::Error| {
+        if link_at(&entry.folder, &entry.name) {
+            is_a_link(Path::new(path))
+        } else if append {
+            format!("failed to append to '{path}': {e}")
+        } else {
+            format!("failed to write '{path}': {e}")
+        }
+    };
+    let mut flags = libc::O_RDWR | libc::O_CREAT;
+    if append {
+        flags |= libc::O_APPEND;
+    }
+    let mut file = open_entry(&entry, flags).map_err(failed)?;
+    let meta = file.metadata().map_err(failed)?;
+    if meta.nlink() > 1 {
+        file = replace_file(&entry, &meta, |new| {
+            if append {
+                std::io::copy(&mut file, new)?;
+            }
+            new.write_all(bytes)
+        })
+        .map_err(failed)?;
+    } else {
+        if !append {
+            file.set_len(0).map_err(failed)?;
+        }
+        file.write_all(bytes).map_err(failed)?;
+    }
+    give_opened_to_agent_user(&file);
+    Ok(file.metadata().map(|m| m.len()).unwrap_or(0))
+}
+
+/// Puts a new file in `entry`'s place: made beside it, filled by `fill`, given the mode and owner
+/// of `old`, and renamed over the name. When a step fails, the new file is removed and the old
+/// one is as it was.
+fn replace_file(
+    entry: &InApps,
+    old: &fs::Metadata,
+    fill: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> std::io::Result<fs::File> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let mut tries = 0;
+    let (temp, mut new) = loop {
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temp = CString::new(format!(".vam-copy-{}-{number}", std::process::id()))?;
+        match open_at(&entry.folder, &temp, flags, 0o600) {
+            Ok(opened) => break (temp, fs::File::from(opened)),
+            // The agent can put a file of this name there.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 100 => tries += 1,
+            Err(e) => return Err(e),
+        }
+    };
+    let at = entry.folder.as_raw_fd();
+    let done = (|| {
+        fill(&mut new)?;
+        let now = new.metadata()?;
+        if (now.uid(), now.gid()) != (old.uid(), old.gid()) {
+            // SAFETY: a valid descriptor; the result is checked.
+            if unsafe { libc::fchown(new.as_raw_fd(), old.uid(), old.gid()) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        // After the writes and the owner, which both clear bits of a mode.
+        new.set_permissions(fs::Permissions::from_mode(old.mode() & 0o7777))?;
+        // SAFETY: a valid descriptor and C strings; the result is checked. A link at the name is
+        // replaced, not followed.
+        if unsafe { libc::renameat(at, temp.as_ptr(), at, entry.name.as_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    })();
+    if let Err(e) = done {
+        // SAFETY: a valid descriptor and C string. The error to report is the one above.
+        unsafe { libc::unlinkat(at, temp.as_ptr(), 0) };
+        return Err(e);
+    }
+    Ok(new)
+}
+
 fn read_file(args: &Struct) -> Result<String, String> {
     let path = get_string(args, "path")
         .or_else(|| get_string(args, "filepath"))
@@ -467,9 +770,22 @@ fn read_file(args: &Struct) -> Result<String, String> {
     let range = get_selector(args, "range");
     let has_selector = pages.is_some() || sheet.is_some() || range.is_some();
 
-    let resolved = resolve_read_path(&path)?;
+    no_link_in_apps(&path)?;
+    let (resolved, bytes) = match apps_names(Path::new(&path)) {
+        Some(names) => read_in_apps(&names)?.map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => {
+                format!("failed to resolve path '{path}': file not found")
+            }
+            _ => format!("failed to read '{path}': {e}"),
+        })?,
+        None => {
+            let resolved = resolve_read_path(&path)?;
+            let bytes =
+                fs::read(&resolved).map_err(|e| format!("failed to read '{}': {}", path, e))?;
+            (resolved, bytes)
+        }
+    };
     let guest_source = guest_visible_skills_path(&resolved);
-    let bytes = fs::read(&resolved).map_err(|e| format!("failed to read '{}': {}", path, e))?;
     let content = match String::from_utf8(bytes) {
         Ok(text) => {
             if has_selector {
@@ -639,14 +955,23 @@ fn write_file(args: &Struct) -> Result<String, String> {
         Some(_) => return Err("write_file 'append' must be true or false".to_string()),
     };
 
+    no_link_in_apps(&path)?;
+    if let Some(names) = apps_names(Path::new(&path)) {
+        let total = write_in_apps(&path, &names, &bytes, append)?;
+        return Ok(written(&path, bytes.len(), append.then_some(total)));
+    }
     let created = missing_parent_dirs(&path);
     let resolved = resolve_jailed_path(&path, true)?;
     if let Some(parent) = resolved.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create parent directories: {}", e))?;
     }
+    if let Some(names) = landed_in_apps(&resolved) {
+        let total = write_in_apps(&path, &names, &bytes, append)?;
+        hand_to_agent_user(&path, &resolved, &created);
+        return Ok(written(&path, bytes.len(), append.then_some(total)));
+    }
     if append {
-        use std::io::Write as _;
         let mut file = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -657,16 +982,19 @@ fn write_file(args: &Struct) -> Result<String, String> {
         let total = file.metadata().map(|m| m.len()).unwrap_or(0);
         drop(file);
         hand_to_agent_user(&path, &resolved, &created);
-        return Ok(format!(
-            "Appended {} bytes to {} (now {} bytes)",
-            bytes.len(),
-            path,
-            total
-        ));
+        return Ok(written(&path, bytes.len(), Some(total)));
     }
     fs::write(&resolved, &bytes).map_err(|e| format!("failed to write '{}': {}", path, e))?;
     hand_to_agent_user(&path, &resolved, &created);
-    Ok(format!("Wrote {} bytes to {}", bytes.len(), path))
+    Ok(written(&path, bytes.len(), None))
+}
+
+/// The answer of `write_file`; `total` is the file's size after an append.
+fn written(path: &str, bytes: usize, total: Option<u64>) -> String {
+    match total {
+        Some(total) => format!("Appended {bytes} bytes to {path} (now {total} bytes)"),
+        None => format!("Wrote {bytes} bytes to {path}"),
+    }
 }
 
 /// Largest decoded size `write_file` accepts through `content_base64`.
@@ -804,8 +1132,18 @@ fn edit_file(args: &Struct) -> Result<String, String> {
     let new_string = get_string(args, "new_string").unwrap_or_default();
     let replace_all = get_bool(args, "replace_all");
 
-    let resolved = resolve_jailed_path(&path, true)?;
-    let bytes = fs::read(&resolved).map_err(|e| format!("failed to read '{}': {}", path, e))?;
+    no_link_in_apps(&path)?;
+    let unread = |e: std::io::Error| format!("failed to read '{}': {}", path, e);
+    // A path in `apps/` is not resolved: it has no link, and nothing is made on the way.
+    let (mut apps, mut resolved) = (apps_names(Path::new(&path)), PathBuf::new());
+    let bytes = match &apps {
+        Some(names) => read_in_apps(names)?.map_err(unread)?.1,
+        None => {
+            resolved = resolve_jailed_path(&path, true)?;
+            apps = landed_in_apps(&resolved);
+            fs::read(&resolved).map_err(unread)?
+        }
+    };
     let content = String::from_utf8(bytes).map_err(|_| {
         "edit_file only edits text; use write_file with content_base64 or a script".to_string()
     })?;
@@ -830,8 +1168,16 @@ fn edit_file(args: &Struct) -> Result<String, String> {
         content.replacen(&old_string, &new_string, 1)
     };
 
-    fs::write(&resolved, &updated).map_err(|e| format!("failed to write '{}': {}", path, e))?;
-    hand_to_agent_user(&path, &resolved, &[]);
+    match &apps {
+        Some(names) => {
+            write_in_apps(&path, names, updated.as_bytes(), false)?;
+        }
+        None => {
+            fs::write(&resolved, &updated)
+                .map_err(|e| format!("failed to write '{}': {}", path, e))?;
+            hand_to_agent_user(&path, &resolved, &[]);
+        }
+    }
 
     let replaced = if replace_all { count } else { 1 };
     Ok(format!("Replaced {} occurrence(s) in {}", replaced, path))
@@ -842,17 +1188,48 @@ fn delete_file(args: &Struct) -> Result<String, String> {
         .or_else(|| get_string(args, "filepath"))
         .ok_or_else(|| "delete_file requires 'path'".to_string())?;
 
-    let resolved = resolve_jailed_path(&path, true)?;
-    if resolved.is_dir() {
-        return Err(format!(
-            "'{}' is a directory; delete_file only removes files",
-            path
-        ));
+    no_link_in_apps(&path)?;
+    let folder = || format!("'{path}' is a directory; delete_file only removes files");
+    let failed = |e: std::io::Error| format!("failed to delete '{path}': {e}");
+    if let Some(names) = apps_names(Path::new(&path)) {
+        let entry = open_in_apps(&names, false)?
+            .ok_or_else(|| failed(std::io::Error::from_raw_os_error(libc::ENOENT)))?;
+        // SAFETY: a valid descriptor and C string; the result is checked. unlinkat removes a
+        // name, also one that is a link by now, and follows nothing.
+        if unsafe { libc::unlinkat(entry.folder.as_raw_fd(), entry.name.as_ptr(), 0) } != 0 {
+            let e = std::io::Error::last_os_error();
+            return Err(match e.raw_os_error() {
+                Some(libc::EISDIR) => folder(),
+                _ => failed(e),
+            });
+        }
+    } else {
+        let resolved = resolve_jailed_path(&path, true)?;
+        if resolved.is_dir() {
+            return Err(folder());
+        }
+        fs::remove_file(&resolved).map_err(failed)?;
     }
-    fs::remove_file(&resolved).map_err(|e| format!("failed to delete '{}': {}", path, e))?;
     // A parsed copy whose source is gone goes too (RA-R13).
     crate::docs::sweep(&workspace_root());
     Ok(format!("Deleted {}", path))
+}
+
+/// The folder `names` in `apps/`, opened for a search.
+fn open_folder_in_apps(path: &str, names: &[OsString]) -> Result<OwnedFd, String> {
+    let missing = || format!("failed to resolve path '{path}': file not found");
+    let entry = open_in_apps(names, false)?.ok_or_else(missing)?;
+    open_at(&entry.folder, &entry.name, FOLDER_FLAGS, 0).map_err(|e| {
+        if link_at(&entry.folder, &entry.name) {
+            is_a_link(Path::new(path))
+        } else {
+            match e.raw_os_error() {
+                Some(libc::ENOENT) => missing(),
+                Some(libc::ENOTDIR) => format!("path '{path}' is not a directory"),
+                _ => format!("failed to resolve path '{path}': {e}"),
+            }
+        }
+    })
 }
 
 fn glob_search(args: &Struct) -> Result<String, String> {
@@ -863,7 +1240,21 @@ fn glob_search(args: &Struct) -> Result<String, String> {
     let pattern = Pattern::new(&pattern_str)
         .map_err(|e| format!("invalid glob pattern '{}': {}", pattern_str, e))?;
 
-    let root_canonical = search_root_from_args(args)?;
+    let path = get_string(args, "path");
+    if let Some(path) = &path {
+        no_link_in_apps(path)?;
+    }
+    let in_apps = path.as_deref().and_then(|p| apps_names(Path::new(p)));
+    // In `apps/` the walk starts at the opened folder, which stays open until it is over.
+    let (root_canonical, _opened) = match (path, in_apps) {
+        (Some(path), Some(names)) => {
+            let folder = open_folder_in_apps(&path, &names)?;
+            // With `/.`, so that the walk goes into the folder and does not stop at this name.
+            let at = PathBuf::from(format!("/proc/self/fd/{}/.", folder.as_raw_fd()));
+            (at, Some(folder))
+        }
+        _ => (search_root_from_args(args)?, None),
+    };
 
     let mut matches: Vec<(SystemTime, PathBuf)> = Vec::new();
     for entry in WalkDir::new(&root_canonical)
@@ -1188,6 +1579,299 @@ mod tests {
                 kind: Some(prost_types::value::Kind::StringValue(val.to_string())),
             },
         )
+    }
+
+    /// `apps/todo` with a file, and `real/` outside `apps` with the same file.
+    fn app_and_outside(ws: &Path) {
+        for dir in ["apps/todo", "real"] {
+            fs::create_dir_all(ws.join(dir)).unwrap();
+            fs::write(ws.join(dir).join("actions.sql"), "one").unwrap();
+        }
+    }
+
+    /// Every file and link under `dir`, with what it holds.
+    fn tree(dir: &Path) -> Vec<(PathBuf, String)> {
+        let mut found: Vec<_> = WalkDir::new(dir)
+            .into_iter()
+            .map(|e| e.unwrap())
+            .map(|e| {
+                let what = if e.file_type().is_symlink() {
+                    format!("-> {}", fs::read_link(e.path()).unwrap().display())
+                } else {
+                    fs::read_to_string(e.path()).unwrap_or_default()
+                };
+                (e.path().to_path_buf(), what)
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// Each of the five file tools on `path`.
+    fn five_tools(path: &str) -> [(&'static str, Result<String, String>); 6] {
+        [
+            ("read_file", call("read_file", &[("path", path)])),
+            (
+                "write_file",
+                call("write_file", &[("path", path), ("content", "two")]),
+            ),
+            (
+                "write_file by filepath",
+                call("write_file", &[("filepath", path), ("content", "two")]),
+            ),
+            (
+                "edit_file",
+                call(
+                    "edit_file",
+                    &[("path", path), ("old_string", "one"), ("new_string", "two")],
+                ),
+            ),
+            ("delete_file", call("delete_file", &[("path", path)])),
+            ("glob", call("glob", &[("path", path), ("pattern", "*")])),
+        ]
+    }
+
+    #[test]
+    fn the_file_tools_refuse_a_link_on_the_way_in_apps() {
+        use std::os::unix::fs::symlink;
+        let _guard = test_guard();
+        // The link: a file, a folder, `apps` itself, and one that leads nowhere.
+        for (link, to, paths) in [
+            (
+                "apps/todo/notes",
+                "../../real/actions.sql",
+                &[
+                    "apps/todo/notes",
+                    "./apps//todo/./notes",
+                    "apps/todo/notes/x",
+                ][..],
+            ),
+            (
+                "apps/todo/dir",
+                "../../real",
+                &[
+                    "apps/todo/dir",
+                    "apps/todo/dir/actions.sql",
+                    "apps/todo/dir/new/x",
+                ][..],
+            ),
+            (
+                "apps",
+                "real",
+                &["apps", "apps/actions.sql", "apps/new/x"][..],
+            ),
+            (
+                "apps/todo/gone",
+                "../../real/gone",
+                &["apps/todo/gone", "apps/todo/gone/x"][..],
+            ),
+        ] {
+            let (_dir, ws) = setup_workspace();
+            if link == "apps" {
+                fs::create_dir_all(ws.join("real")).unwrap();
+                fs::write(ws.join("real/actions.sql"), "one").unwrap();
+            } else {
+                app_and_outside(&ws);
+            }
+            symlink(to, ws.join(link)).unwrap();
+            let before = tree(&ws);
+            for path in paths {
+                for (tool, result) in five_tools(path) {
+                    assert_eq!(
+                        result,
+                        Err(format!("{link} is a link. Use the real path")),
+                        "{tool} {path}"
+                    );
+                }
+            }
+            assert_eq!(tree(&ws), before, "{link}");
+        }
+    }
+
+    #[test]
+    fn a_workspace_path_in_full_is_refused_through_a_link_too() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        app_and_outside(&ws);
+        std::os::unix::fs::symlink("../../real", ws.join("apps/todo/dir")).unwrap();
+        let full = ws.join("apps/todo/dir/actions.sql");
+        let err = call("read_file", &[("path", full.to_str().unwrap())]).unwrap_err();
+        assert_eq!(err, "apps/todo/dir is a link. Use the real path");
+    }
+
+    /// The look at the path can be overtaken; the way to the file follows no link by itself.
+    #[test]
+    fn the_way_into_apps_follows_no_link_after_the_look() {
+        use std::os::unix::fs::symlink;
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        app_and_outside(&ws);
+        symlink("../../real", ws.join("apps/todo/dir")).unwrap();
+        symlink("../../real/actions.sql", ws.join("apps/todo/file")).unwrap();
+        let before = tree(&ws.join("real"));
+        let names = |p: &str| apps_names(Path::new(p)).unwrap();
+        for (path, link) in [
+            ("apps/todo/dir/actions.sql", "apps/todo/dir"),
+            ("apps/todo/dir/new/x", "apps/todo/dir"),
+            ("apps/todo/file", "apps/todo/file"),
+        ] {
+            let err = write_in_apps(path, &names(path), b"two", false).unwrap_err();
+            assert!(err.ends_with("is a link. Use the real path"), "{err}");
+            assert!(err.contains(link), "{err}");
+        }
+        let err = read_in_apps(&names("apps/todo/file")).unwrap_err();
+        assert_eq!(err, "apps/todo/file is a link. Use the real path");
+        let err = open_folder_in_apps("apps/todo/dir", &names("apps/todo/dir")).unwrap_err();
+        assert_eq!(err, "apps/todo/dir is a link. Use the real path");
+        assert_eq!(tree(&ws.join("real")), before);
+    }
+
+    #[test]
+    fn the_file_tools_work_in_apps_as_elsewhere() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        let path = "apps/todo/changes/001-a.sql";
+        let out = call("write_file", &[("path", path), ("content", "one")]).unwrap();
+        assert_eq!(out, format!("Wrote 3 bytes to {path}"));
+        let out = call("write_file", &[("path", path), ("content", "x")]).unwrap();
+        assert_eq!(out, format!("Wrote 1 bytes to {path}"));
+        assert_eq!(fs::read_to_string(ws.join(path)).unwrap(), "x");
+        assert_eq!(call("read_file", &[("path", path)]).unwrap(), "x");
+        let glob = |p: &str| call("glob", &[("path", p), ("pattern", "**/*.sql")]);
+        assert_eq!(glob("apps").unwrap(), "todo/changes/001-a.sql");
+        assert_eq!(glob("./apps/todo/").unwrap(), "changes/001-a.sql");
+        assert_eq!(
+            glob(path).unwrap_err(),
+            format!("path '{path}' is not a directory")
+        );
+        assert_eq!(
+            glob("apps/no").unwrap_err(),
+            "failed to resolve path 'apps/no': file not found"
+        );
+
+        // What is missing is said, and nothing is made on the way.
+        for (tool, said) in [
+            (
+                "read_file",
+                "failed to resolve path 'apps/no/a': file not found",
+            ),
+            ("edit_file", "failed to read 'apps/no/a': "),
+            ("delete_file", "failed to delete 'apps/no/a': "),
+        ] {
+            let err = call(tool, &[("path", "apps/no/a"), ("old_string", "a")]).unwrap_err();
+            assert!(err.starts_with(said), "{tool}: {err}");
+        }
+        assert!(!ws.join("apps/no").exists());
+        let err = call("delete_file", &[("path", "apps/todo")]).unwrap_err();
+        assert_eq!(
+            err,
+            "'apps/todo' is a directory; delete_file only removes files"
+        );
+        call("delete_file", &[("path", path)]).unwrap();
+        assert!(!ws.join(path).exists());
+        assert!(call("write_file", &[("path", "apps/../x"), ("content", "x")]).is_err());
+
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            call("write_file", &[("path", "apps/new/b/c"), ("content", "x")]).unwrap();
+            for made in ["apps/new", "apps/new/b", "apps/new/b/c"] {
+                let meta = fs::symlink_metadata(ws.join(made)).unwrap();
+                assert_eq!((meta.uid(), meta.gid()), (AGENT_UID, AGENT_GID), "{made}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_with_two_names_in_apps_gets_its_own_copy_before_a_write() {
+        let _guard = test_guard();
+        // The tool, its arguments, and what the file holds afterwards.
+        type Write = (
+            &'static str,
+            &'static [(&'static str, &'static str)],
+            &'static str,
+        );
+        let writes: [Write; 3] = [
+            ("write_file", &[("content", "two")], "two"),
+            (
+                "edit_file",
+                &[("old_string", "n"), ("new_string", "w")],
+                "owe",
+            ),
+            ("write_file", &[("content", "+")], "one+"),
+        ];
+        // By its own path, and by one that a link leads into `apps`.
+        for path in ["apps/todo/actions.sql", "way/actions.sql"] {
+            for (at, (tool, args, after)) in writes.iter().enumerate() {
+                let (_dir, ws) = setup_workspace();
+                app_and_outside(&ws);
+                std::os::unix::fs::symlink("apps/todo", ws.join("way")).unwrap();
+                let file = ws.join("apps/todo/actions.sql");
+                let other = ws.join("real/other");
+                fs::hard_link(&file, &other).unwrap();
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+
+                let mut fields = Struct::default();
+                fields
+                    .fields
+                    .insert("path".into(), string_field("", path).1);
+                for (key, value) in *args {
+                    fields
+                        .fields
+                        .insert((*key).into(), string_field("", value).1);
+                }
+                if at == 2 {
+                    let yes = prost_types::value::Kind::BoolValue(true);
+                    fields
+                        .fields
+                        .insert("append".into(), Value { kind: Some(yes) });
+                }
+                execute_builtin(tool, Some(&fields)).unwrap();
+
+                assert_eq!(fs::read_to_string(&file).unwrap(), *after, "{tool} {path}");
+                assert_eq!(fs::read_to_string(&other).unwrap(), "one", "{tool} {path}");
+                let meta = fs::metadata(&file).unwrap();
+                assert_eq!(meta.nlink(), 1);
+                assert_eq!(meta.mode() & 0o7777, 0o640);
+                let owner = fs::metadata(&other).unwrap();
+                // SAFETY: geteuid has no preconditions.
+                if unsafe { libc::geteuid() } == 0 {
+                    assert_eq!((meta.uid(), meta.gid()), (AGENT_UID, AGENT_GID));
+                } else {
+                    assert_eq!((meta.uid(), meta.gid()), (owner.uid(), owner.gid()));
+                }
+                let names: Vec<_> = fs::read_dir(ws.join("apps/todo"))
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name())
+                    .collect();
+                assert_eq!(names, ["actions.sql"], "a copy was left");
+            }
+        }
+    }
+
+    #[test]
+    fn a_copy_that_fails_leaves_the_file_and_nothing_else() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        app_and_outside(&ws);
+        fs::hard_link(ws.join("apps/todo/actions.sql"), ws.join("real/other")).unwrap();
+        let before = tree(&ws);
+        let names = apps_names(Path::new("apps/todo/actions.sql")).unwrap();
+        let entry = open_in_apps(&names, false).unwrap().unwrap();
+        let old = fs::metadata(&entry.real).unwrap();
+        let err = replace_file(&entry, &old, |new| {
+            new.write_all(b"half")?;
+            Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
+        })
+        .unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOSPC));
+        assert_eq!(tree(&ws), before);
+
+        // The name can't be taken: a folder is there by now.
+        fs::remove_file(&entry.real).unwrap();
+        fs::create_dir(&entry.real).unwrap();
+        let before = tree(&ws);
+        assert!(replace_file(&entry, &old, |new| new.write_all(b"new")).is_err());
+        assert_eq!(tree(&ws), before);
     }
 
     #[test]

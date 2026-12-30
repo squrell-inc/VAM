@@ -349,39 +349,15 @@ impl WantedPress {
     }
 }
 
-/// The app folder a `path` names, and whether it is an app made of files: `apps/<name>/app.blocks`
-/// is one, and a `page.json` is an app with its own logic. The permission check reads the text in the same way
-/// ([`vam_spec::validation::entry_path`]); it also takes the workspace's own mount.
+/// The app folder a `path` names, and whether it is an app made of files. The permission check
+/// reads the text with the same reader ([`vam_spec::small_app::tested_app`], FA-R125).
 fn app_dir(path: &str) -> Result<(Vec<String>, bool), String> {
-    let bad = || {
+    vam_spec::small_app::tested_app(path).ok_or_else(|| {
         format!(
             "try_app: path must name app.blocks or page.json inside the app folder, such as apps/todo/app.blocks or apps/todo/page.json, not `{}`",
             clip_chars(path, MAX_MESSAGE_CHARS)
         )
-    };
-    let relative = vam_spec::validation::entry_path(path);
-    let relative = relative
-        .strip_prefix(crate::landlock::DEFAULT_WORKSPACE_ROOT)
-        .and_then(|rest| rest.strip_prefix('/'))
-        .unwrap_or(relative);
-    if relative.starts_with('/') || relative.contains('\0') {
-        return Err(bad());
-    }
-    let mut names: Vec<String> = relative
-        .split('/')
-        .filter(|name| !matches!(*name, "" | "."))
-        .map(str::to_string)
-        .collect();
-    let small = vam_spec::small_app::is_small_app(&names.join("/"));
-    let file = names.pop();
-    if (!small && file.as_deref() != Some(app_manifest::MANIFEST_FILE))
-        || names.is_empty()
-        || names[0] == ".vam"
-        || names.iter().any(|name| name == "..")
-    {
-        return Err(bad());
-    }
-    Ok((names, small))
+    })
 }
 
 // ---- the app's own files ----------------------------------------------------------------------

@@ -278,7 +278,7 @@ pub fn parse_args(args: &prost_types::Struct) -> Result<Args, PublishError> {
 
 /// The workspace-relative entry path, or `page_not_found_in_workspace` when it leaves the
 /// workspace.
-fn normalize_entry_path(raw: &str) -> Result<String, PublishError> {
+pub(crate) fn normalize_entry_path(raw: &str) -> Result<String, PublishError> {
     let not_found = || {
         typed(format!(
             "page_not_found_in_workspace: `{raw}` is not a file in the workspace"
