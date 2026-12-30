@@ -907,6 +907,11 @@ pub(crate) async fn machine_for_open(need: &SessionNeed<'_>) -> Result<Target, N
         .live_session_on_workspace(need.space_id)
         .map_err(|_| NotNow::No(storage_unavailable()))?;
     let Some(live) = live else {
+        // A start waits while the daily move has the Space, and no open waits in its turn. The
+        // guard keeps the move away until the machine is up.
+        let Some(_start) = store.space_moves.try_begin_start(need.space_id) else {
+            return Err(NotNow::Later);
+        };
         if files_are_settling(store, &layout, need.space_id) {
             return Err(NotNow::Later);
         }
@@ -2803,6 +2808,22 @@ mod tests {
         opening.sql("UPDATE sessions SET observed_state = 'RUNNING'");
         opening.sql("UPDATE runs SET state = 'SUCCEEDED'");
         assert!(opening.later().await);
+    }
+
+    /// DS-R260: a start waits for the daily move, so an open does not start one then.
+    #[tokio::test(start_paused = true)]
+    async fn an_open_comes_back_while_the_daily_move_has_the_space() {
+        let opening = Opening::new();
+        let moves = opening.node.store.space_moves.clone();
+        let moving = moves.begin_move(SPACE).expect("a free Space");
+        assert!(opening.later().await);
+        let store = &opening.node.store;
+        assert!(store.live_session_on_workspace(SPACE).unwrap().is_none());
+        drop(moving);
+        assert!(opening.open().await.unwrap().cold_start);
+        // The start let go of the Space again.
+        opening.sql("UPDATE sessions SET observed_state = 'TERMINATED'");
+        assert!(moves.begin_move(SPACE).is_some());
     }
 
     #[tokio::test(start_paused = true)]
