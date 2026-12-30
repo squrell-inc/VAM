@@ -771,9 +771,9 @@ The other FA2 scenarios stay as they are. No world piece is missing: the mock wr
   `page_publish/tests/in_line/presses.rs`: one request for a normal press, a slow, a busy and a hanging prepare, a failed save, `needs` twice, an agent's press.
 
 **W8: copies and papers**
-- [ ] `FA-3.19` **Copies** (R77, R62). Tests only: a template with a change file, copied and published with a second one; beside `small.rs:617`.
-- [ ] `FA-3.20` **Texts.** `vam-runtime/src/tool_words.rs:95, 299` (and `skills.rs:2146`), `AGENTS.md:135`.
-- [ ] `FA-3.21` **Close.** `Proves` and `Status` in spec 3; the rows in specs 1, 2 and `data-sets`; FA-R36 marked gone; the release note's line on older VAMs; this tracker.
+- [x] `FA-3.19` **Copies** (R77, R62). Tests only: a template with a change file, copied and published with a second one; beside `small.rs:617`.
+- [x] `FA-3.20` **Texts.** `vam-runtime/src/tool_words.rs:95, 299` (and `skills.rs:2146`), `AGENTS.md:135`.
+- [x] `FA-3.21` **Close.** `Proves` and `Status` in spec 3; the rows in specs 1, 2 and `data-sets`; FA-R36 marked gone; the release note's line on older VAMs; this tracker.
 
 **Coverage.** R60, R61: 3.1. R62: 3.15, 3.19. R63: 3.6, 3.15. R64: 3.5. R65: 3.4, 3.8. R66: 3.7. R67: 3.8, 3.10, 3.12. R68: 3.8. R69: 3.2, 3.10. R70: 3.3, 3.11,
 3.13. R71: 3.9, 3.11. R72: 3.11 words, 3.13. R73: 3.16. R74: 3.17. R75: 3.18. R76: 3.14, 3.17, 3.18. R77: 3.6, 3.7, 3.16, 3.19.
@@ -792,7 +792,7 @@ One after the other, each in a fresh agent. A wave edits only the files in its r
 | W5 | 3.13, 3.14 | Sonnet high | The locks around code of an agent, a folder made as root | W4 | `vam-runtime` `core_run.rs`, `app_ask.rs`, `landlock.rs`; `history_file.rs`, `page_data/looking.rs`, openapi, SDK types | B, T5 | `CI: scenarios=an-agent-asks-an-apps-data-and-nothing-changes,an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it lane=yes` | [x] |
 | W6 | 3.15 to 3.17 | Sonnet high | Order of look, trial, version and save decides about data | W5 | `page_publish.rs`, `page_publish/in_the_line.rs`, `small_app.rs`, the old scenario | B, T6 | `CI: scenarios=` S6 | [x] |
 | W7 | 3.18 | Sonnet high | Three requests and two saves for one press | W6 | `app_call.rs`, `app_call/core_press.rs` | B, T7 | `CI: scenarios=` S7 | [x] |
-| W8 | 3.19 to 3.21 | Sonnet low | One test after a pattern, texts and papers | W7 | `tool_words.rs`, `skills.rs`, `AGENTS.md`, `spec/`, this tracker | B, T8 | `CI: scenarios=` the five new ones | [ ] |
+| W8 | 3.19 to 3.21 | Sonnet low | One test after a pattern, texts and papers | W7 | `tool_words.rs`, `skills.rs`, `AGENTS.md`, `spec/`, this tracker | B, T8 | `CI: scenarios=` the five new ones | [x] |
 
 No wave is for Haiku: the small mechanical parts (3.14, 3.20) cost less inside a wave than as an agent of their own.
 
@@ -967,6 +967,16 @@ failed change being undone whole on the real data: if a test shows otherwise, st
   - Kept data of a screen is `vam_spec::small_app::page_data(state, &core.more)`; use it for any `state` that open hands out.
   - `newest_call_state(page_id, only_version)` in `page_calls.rs`: a small app takes a `state` of the current version only (FA-R47).
   - `look`, `prepare` and `turn` in `page_publish/in_the_line.rs` show the order in the line; the core is never asked in the reading job.
+- **From FA3's build, for FA4:**
+  - Changes run only in the core. `CoreAsk::Trial` (`vam_spec::app_core`) tries them on a private copy and leaves `app.db` as it is;
+    `changes::run` in `vam-app` is the run itself. `try_app` can use either on its own copy.
+  - A change has 10 s (`CHANGE_LIMIT`), in a trial and in a prepare.
+  - The guide says: a new column comes last, a published change file can't change, keep columns that have values (spec 3, "Hand-offs").
+- **From FA3's build, for FA6:**
+  - `needs: changes` (`Needs::Changes`): send `small_app::prepare` with `Permit` cause `TablesChanged`, as `run_changes` in
+    `app_call/core_press.rs` does; `core.changes` names what ran.
+  - A saved prepare whose screen can't be given: the words are `small_app::saved_unseen(&core)`.
+  - `change_failed` becomes `app_change_failed`; settle open's 5 s against the 10 s of FA-R69.
 - **FA1: an app with some 10,000 tables** passes a check, but a prepare may run out of its 5 s. Nothing is lost.
 - **Not this lane, for the owner: two equal files can become one file in a microVM.** On a host without reflinks, such as plain ext4, the chunk
   cache is hard linked into the workspace tree (`vam-storage/src/workspace.rs:819`, `cache.rs:138`), and `mke2fs -d` keeps the link, so a write
@@ -977,7 +987,9 @@ failed change being undone whole on the real data: if a test shows otherwise, st
 - **Not this lane, small: a message sent within 400 ms of the last one is lost.** Squrell-App takes it as a double click and sends nothing, but
   the box is emptied already (`WorkspaceChatContext.tsx`, `sendMessage`). Found while mending an App home scenario; hardly possible by hand.
 - **For FA8, from FA7's build:** the app sends the open only after its read has answered, so the time to new data is both together.
-- **Before any release: FA3.** Until then a publish with changed tables is refused while the app has data (FA2 question 2).
+- **Before any release: FA3.** Done: built in waves W0 to W8 (FA-R36 is gone). Its reviews and pull requests are open.
+- **For the release note:** an older VAM calls a history with the cause `tables_changed` damaged. There is no way back to an older VAM
+  already, so the history's format number stays 1; the note says it again (spec 3, "Delivery").
 - **Decide before any release: room to try a change.** A microVM's disk starts with about 64 MiB free (read in code), so a change
   works on up to about 60 MiB of data, or 30 MiB if it rewrites every row. An app may hold 255 MiB (FA3 question 6).
 - **Decide before any release, together with that room: testing on a large app.** `try_app` copies at most 64 MiB of real data, because
@@ -1043,3 +1055,4 @@ failed change being undone whole on the real data: if a test shows otherwise, st
 | 2026-12-29 | FA3 W5 | FA-3.13, 3.14: `app_ask::CopyFolder` is shared and hands out its opened folder; for a trial `core_run.rs` fills `copy_folder` whatever vamd sent (empty without a folder, so the core says `no_room`), locks the data folder read-only and the copy folder to write (`CorePolicy.copy`), and removes it after success, a crash, a kill and a dropped request. `Cause::TablesChanged` ("tables_changed"), `by` for an agent and for `vam`, openapi and SDK types (the types also pick up three older comments of `openapi.yaml`). The real static `vam-app` tried once as root under the locks: a trial passed on plain, `-wal` and cut-off data with the data folder byte for byte as before and no copy left; a lost column and no folder answered `change_failed`; on 110 MB a new column passed, and an index over 500-character texts ran out of the core's memory, the same without the locks. For W6: a trial is `only_look`; with `has_data` and no `app.db` the guest answers code 9, not a trial. Ran: fmt, check of the workspace, clippy 1.97.0 for runtime, storage, orchestrator, e2e check, vam-runtime `core_run app_ask landlock` 38, vam-storage `history_file` 80 and `copy_format` 15, vam-orchestrator `page_data` 50, SDK gen and typecheck, the two scenarios of the wave 2 of 2. The four new trial tests of `core_run` fail when the guest is broken on purpose. Not run: the rest of the orchestrator's tests, a microVM, macOS and arm64; fix cycles 0 |
 | 2026-12-30 | FA3 W6 | FA-3.15 to 3.17: a publish compares with the published app (a published change file can't change, the check gets `old`, a publish that another came before says so), change files don't count towards the 40 files, the table of FA-R73 with its trial, and the one prepare saved as `tables_changed`. FA-R36's code and scenario are gone. `Looked` has `runs { changes, tried }`; `small_app` has `published`, `prepare` and `saved_unseen`. The reader's faults now come after those of the published files, so a removed middle file is told as FA-R62. A scenario's set-up mended: its `add` gives one more row a shop, so the dropped column has 2 values (`would lose them`; with 1 the core says `it`). FA-R60, R62, R63, R72 and R73 met; R74, R76 and R77 wait for W7 and W8. FA-R36 in spec 2 still names what is gone (W8). Ran: fmt, check of the workspace, clippy 1.97.0 for `vam-orchestrator`, e2e check (935), lib `page_publish small_app app_call` 215, S6 and the press scenario 6 of 6; 25 parts broken on purpose, a test failed for each. Not run: the rest of the orchestrator's tests, other crates' tests (unchanged), a microVM, macOS, arm64; fix cycles 0 on the code (one scenario set-up mended) |
 | 2026-12-30 | FA3 W7 | FA-3.18: a press that answers `needs: changes` gets one prepare that saves (`tables_changed`, by `vam`) and is then sent again with a permit of its own, an agent's press too. A failed prepare: the press does not run, `change_failed` is 422 `app_error` with "Go to newer data in the history, or delete the data.", and no words say that it may have been saved; an agent's row then names no machine, except for the app's own error. Asked again: 422 `handler_bad_output`. `NoAnswer::Bad` tells a core that ran and gave no usable answer (422 `handler_exit` or `handler_bad_output`) from a machine that was not reached. FA-R74, R75 and R76 met; R77 waits for W8, as do the rows of FA-R44 and R45 in spec 2. Ran: fmt, check of the workspace, clippy 1.97.0 for `vam-orchestrator`, e2e check (935), lib `page_publish small_app app_call use_app` 290, then `in_line::presses` 21 after one more test and a small change, S7 6 of 6 (the two new ones now active); two guards removed once and a test failed for each. Not run: the rest of the orchestrator's tests, other crates' tests (unchanged), a microVM, macOS, arm64; fix cycles 0 on the code (one stand-in mended in a new test) |
+| 2026-12-29 | FA3 W8 | FA-3.19 to 3.21: one test (a template with a change file, copied and published with a second one), the text of `page_publish` and `AGENTS.md` name `changes/`, spec 3's `Proves` and `Status` and the dated rows in specs 1, 2 and data-sets; FA-R36 marked gone. FA-R77 and FA-R62 met. Ran: fmt, clippy 1.97.0 for `vam-orchestrator` and `vam-runtime`, e2e check (935), `page_publish::tests::small` 19, vam-runtime `tool_words skills` 52; scenarios: none run here; not run: the rest of the tests, a microVM, macOS, arm64; fix cycles 0 |
