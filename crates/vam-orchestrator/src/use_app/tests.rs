@@ -469,6 +469,28 @@ fn an_app_is_found_by_folder_path_id_then_title() {
     }
 }
 
+/// FA-R103: an app made of files is also named by the path of its page.
+#[test]
+fn an_app_made_of_files_is_found_by_the_path_of_app_blocks() {
+    let w = desk(&[]);
+    let id = publish_app(&w, "apps/todo", "My list", &manifest(cash_actions()));
+    sql(
+        &w,
+        "UPDATE pages SET path = 'apps/todo/app.blocks' WHERE page_id = ?1",
+        [&id],
+    );
+    let place = place(&w.store, RUN).unwrap();
+    for name in [
+        "apps/todo/app.blocks",
+        "./apps/todo/app.blocks",
+        "/workspace/apps/todo/app.blocks",
+        "apps/todo",
+    ] {
+        let found = find(apps(&w.store, &place).unwrap(), name).map(|p| p.page_id);
+        assert_eq!(found.as_ref(), Ok(&id), "{name}");
+    }
+}
+
 #[tokio::test]
 async fn reading_an_app_gives_its_buttons_and_data_and_writes_no_row() {
     let w = desk(&[]);
