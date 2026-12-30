@@ -84,6 +84,7 @@ pub(crate) async fn prepare(
         let _allowed = gate.allow_save_while(&target.session_id, permit);
         let asked = CoreAsk::Prepare {
             data_folder: String::new(),
+            at: None,
         };
         ask(target, page_path, files, asked, has_data).await
     };
@@ -263,7 +264,7 @@ pub(crate) fn pinned_files(
 
 /// Whether `name`, a file of an app, is a change file.
 pub(crate) fn is_change(name: &str) -> bool {
-    app_files::is_app_file(name) && !app_files::NAMES.contains(&name)
+    app_files::is_change_file(name)
 }
 
 /// How many of `files` are change files.

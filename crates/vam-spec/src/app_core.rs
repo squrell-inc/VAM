@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 
 use crate::app_ask;
 use crate::app_files::Files;
+use crate::app_place::At;
 
 /// Most bytes of all files of an app together (FA-R2).
 pub const MAX_APP_BYTES: usize = 256 * 1024;
@@ -58,6 +59,10 @@ pub mod code {
     pub const TOO_SLOW: &str = "too_slow";
     pub const BUSY: &str = "busy";
     pub const CHANGE_FAILED: &str = "change_failed";
+    /// The record of the place is gone (FA-R257).
+    pub const NOT_THERE: &str = "not_there";
+    /// A press would change a column by a step that is not listed (FA-R263).
+    pub const STEP_NOT_ALLOWED: &str = "step_not_allowed";
 }
 
 /// What the core says when a trial has no room for its copy of `bytes` (FA-R72).
@@ -91,21 +96,31 @@ pub enum CoreAsk {
         /// A private folder for the copy; the machine fills it in (FA-R72).
         #[serde(default)]
         copy_folder: String,
+        /// The place to work out; none is the first screen (FA-R255).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<At>,
     },
     Look {
         data_folder: String,
+        /// The place to work out; none is the first screen (FA-R255).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<At>,
     },
     Prepare {
         data_folder: String,
+        /// The place to work out; none is the first screen (FA-R255).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<At>,
     },
     /// Makes a new `app.db` with the rows of `sample.sql`, for a test (FA-R94).
-    Sample {
-        data_folder: String,
-    },
+    Sample { data_folder: String },
     Press {
         data_folder: String,
         action: String,
         values: Map<String, Value>,
+        /// The place to work out; none is the first screen (FA-R255).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<At>,
     },
 }
 
@@ -142,8 +157,8 @@ impl CoreAsk {
     pub fn data_folder(&self) -> Option<&str> {
         match self {
             Self::Check { .. } => None,
-            Self::Look { data_folder }
-            | Self::Prepare { data_folder }
+            Self::Look { data_folder, .. }
+            | Self::Prepare { data_folder, .. }
             | Self::Sample { data_folder }
             | Self::Trial { data_folder, .. }
             | Self::Press { data_folder, .. } => Some(data_folder),
@@ -153,8 +168,8 @@ impl CoreAsk {
     pub fn data_folder_mut(&mut self) -> Option<&mut String> {
         match self {
             Self::Check { .. } => None,
-            Self::Look { data_folder }
-            | Self::Prepare { data_folder }
+            Self::Look { data_folder, .. }
+            | Self::Prepare { data_folder, .. }
             | Self::Sample { data_folder }
             | Self::Trial { data_folder, .. }
             | Self::Press { data_folder, .. } => Some(data_folder),
@@ -205,6 +220,29 @@ pub struct CorePart {
     /// The change files that ran (FA-R67).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<String>,
+    /// The place that was worked out (FA-R256).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<At>,
+    /// The record of the place is gone (FA-R259).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
+    /// The page of each question with `:page` (FA-R251).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub pages: BTreeMap<String, PageOf>,
+    /// The data of the first screen, to be saved as the app's picture (FA-R261).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Map<String, Value>>,
+    /// The saved picture stays as it is, since none could be made (FA-R261).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub old_picture: bool,
+}
+
+/// Which page of a question was given, the last one, and the rows of all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageOf {
+    pub page: u32,
+    pub last: u32,
+    pub total: u64,
 }
 
 /// Why a look did not look: it would have had to write (FA-R12).
@@ -294,6 +332,7 @@ mod tests {
                 CoreAsk::Trial {
                     data_folder: "/d".into(),
                     copy_folder: "/c".into(),
+                    at: None,
                 },
                 json!({"kind": "trial", "data_folder": "/d", "copy_folder": "/c"}),
             ),
@@ -316,6 +355,7 @@ mod tests {
             CoreAsk::Trial {
                 data_folder: "/d".into(),
                 copy_folder: String::new(),
+                at: None,
             }
         );
         let part = CorePart {
@@ -335,16 +375,20 @@ mod tests {
             data_folder: data_folder(),
             action: "a".into(),
             values: Map::new(),
+            at: None,
         };
         let look = CoreAsk::Look {
             data_folder: data_folder(),
+            at: None,
         };
         let prepare = CoreAsk::Prepare {
             data_folder: data_folder(),
+            at: None,
         };
         let trial = CoreAsk::Trial {
             data_folder: data_folder(),
             copy_folder: "/c".into(),
+            at: None,
         };
         let sample = CoreAsk::Sample {
             data_folder: data_folder(),

@@ -938,6 +938,21 @@
       if (table) sortTable(table, el);
     }
   }
+  /* A form that asks sends only by the button of its open question (FA-R320). Enter in a field, or another submit
+     button, opens the question instead. The browser reports Enter as a press of that button, so the focus tells them
+     apart. */
+  function askFirst(form, sub) {
+    const first = qs(form, '.vam-b-confirm');
+    if (!first) return false;
+    const near = isEl(sub) ? closest(sub, '.vam-b-confirm') : null;
+    const box = near && contains(form, near) ? near : first;
+    const on = activeOf(D);
+    const inField = isEl(on) && matches(on, 'input,select,textarea') && !contains(box, on);
+    if (box === near && !inField && (!showPopover || isOpen(box))) return false;
+    try { showPopover(box); } catch (e) { /* it is open already, or there are no pop-ups here */ }
+    focusEl(qs(box, '.vam-b-cancel') || box);
+    return true;
+  }
   function onSubmit(e) {
     const form = e.target;
     // PP-R76: a blocked form-action would otherwise blank the frame in WebView2. A dialog form
@@ -946,6 +961,7 @@
     const method = ((isEl(sub) && hasAttr(sub, 'formmethod') ? attr(sub, 'formmethod') : isEl(form) ? attr(form, 'method') : '') || '').toLowerCase();
     if (method !== 'dialog') preventDefault(e);
     if (isEl(form) && localName(form) === 'form' && hasAttr(form, 'data-vam-action')) {
+      if (askFirst(form, sub)) return;
       startAction(form, form);
       shutMenus();
     }

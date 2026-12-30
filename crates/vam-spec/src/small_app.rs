@@ -13,7 +13,7 @@ use crate::app_core::{
     code, CoreAnswer, CorePart, Fault, Place, LATE, MAX_ANSWER_BYTES, MAX_FAULTS, MAX_WRONG_CHARS,
     TOO_MUCH,
 };
-use crate::app_files::{self, Action, App, Files, Mark, Question, ValueKind};
+use crate::app_files::{self, Action, App, Files, Mark, Question, Screen, ValueDef, ValueKind};
 use crate::app_manifest::{
     self, is_risky_name, AppManifest, DEFAULT_TIMEOUT_SECS, FORMAT, MAX_MANIFEST_BYTES,
 };
@@ -56,7 +56,17 @@ pub struct ReadApp {
 /// Reads the files of an app, by name inside its folder, as the shared reader judges them. The
 /// error is one fault for each file that is not text, the first [`MAX_FAULTS`] by name. The caller asks
 /// [`app_files::too_large`] before it reads a file.
-pub fn read_app(raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
+///
+/// Publish and `try_app` both read through this, so both refuse what is not built yet (full-apps
+/// FA10): the files of `screens/` until its W6, and a `-- moves:` line until its W5. The same for
+/// `parts/` and own blocks (FA13) until its W7.
+pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
+    let screens: Vec<String> = raw
+        .keys()
+        .filter(|name| name.starts_with("screens/") || name.starts_with("parts/"))
+        .cloned()
+        .collect();
+    raw.retain(|name, _| !name.starts_with("screens/") && !name.starts_with("parts/"));
     let mut files = Files::new();
     let mut not_text = Vec::new();
     for (name, bytes) in raw {
@@ -77,12 +87,44 @@ pub fn read_app(raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
     if !not_text.is_empty() {
         return Err(not_text);
     }
-    let app = app_files::read(&files).map_err(|mut faults| {
+    let mut app = app_files::read(&files).map_err(|mut faults| {
         for fault in faults.iter_mut().filter(|f| f.wrong == app_files::MISSING) {
             fault.fix = WRITE_IT.to_string();
         }
         faults
     });
+    let not_yet = |file: String, line, fix: &str| Fault {
+        file,
+        line,
+        place: None,
+        wrong: "not in this part yet".to_string(),
+        fix: fix.to_string(),
+    };
+    let mut early: Vec<Fault> = screens
+        .into_iter()
+        .map(|file| not_yet(clip_chars(&file, MAX_WRONG_CHARS), None, "Remove it."))
+        .collect();
+    let moves = files
+        .get("tables.sql")
+        .map(|sql| app_files::moves_lines(sql));
+    early.extend(moves.into_iter().flatten().map(|line| {
+        let fix = "Remove the `-- moves:` line.";
+        not_yet("tables.sql".to_string(), Some(line), fix)
+    }));
+    let own = files
+        .get("app.blocks")
+        .and_then(|text| app_files::own_block_line(text));
+    early.extend(own.map(|line| {
+        let fix = "Write the pieces where they are used.";
+        not_yet("app.blocks".to_string(), Some(line), fix)
+    }));
+    if !early.is_empty() {
+        let mut faults = app.err().unwrap_or_default();
+        faults.extend(early);
+        faults.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
+        faults.truncate(MAX_FAULTS);
+        app = Err(faults);
+    }
     Ok(ReadApp { files, app })
 }
 
@@ -338,7 +380,7 @@ pub fn page_json(app: &App, columns: &BTreeMap<String, Vec<Column>>, timeout_sec
     if !app.notes.is_empty() {
         database["tables"] = table_notes(&app.notes);
     }
-    json!({
+    let mut made = json!({
         "v": 1,
         "format": FORMAT,
         "page": "app.blocks",
@@ -351,12 +393,32 @@ pub fn page_json(app: &App, columns: &BTreeMap<String, Vec<Column>>, timeout_sec
         "actions": actions,
         "schema": { "type": "object", "properties": questions },
         "database": database,
+    });
+    // An app without screens has neither (FA-R254).
+    if !app.screens.is_empty() {
+        let screens: Map<String, Value> = app
+            .screens
+            .iter()
+            .map(|screen| (screen.name.clone(), screen_entry(screen)))
+            .collect();
+        made["screens"] = Value::Object(screens);
+        if let Some(first) = &app.first {
+            made["first"] = json!(first);
+        }
+    }
+    made
+}
+
+fn screen_entry(screen: &Screen) -> Value {
+    json!({
+        "title": screen.title,
+        "values": input_fields(&screen.values),
+        "menu": screen.in_menu,
     })
 }
 
-fn action_entry(action: &Action) -> Value {
-    let input: Map<String, Value> = action
-        .values
+fn input_fields(values: &[ValueDef]) -> Map<String, Value> {
+    values
         .iter()
         .map(|value| {
             let kind = match value.kind {
@@ -370,7 +432,11 @@ fn action_entry(action: &Action) -> Value {
             }
             (value.name.clone(), field)
         })
-        .collect();
+        .collect()
+}
+
+fn action_entry(action: &Action) -> Value {
+    let input = input_fields(&action.values);
     let mut entry = json!({ "askFirst": action.mark == Mark::Ask, "input": input });
     if let Some(description) = &action.description {
         entry["description"] = json!(description);
@@ -449,7 +515,7 @@ pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checke
         .iter()
         .filter(|a| a.mark == Mark::Free && asking.contains(&a.name))
         .map(|a| Fault {
-            file: "actions.sql".into(),
+            file: a.file.clone(),
             line: Some(a.line),
             place: Some(Place::Action(a.name.clone())),
             wrong: "marked :free, but the page asks the person there (confirm, or tone danger)"
@@ -477,7 +543,7 @@ pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checke
 #[cfg(feature = "blocks")]
 fn screen_fault(issue: Issue) -> Fault {
     Fault {
-        file: SCREEN.into(),
+        file: issue.file.unwrap_or_else(|| SCREEN.into()),
         line: (issue.line > 0).then_some(issue.line),
         place: None,
         wrong: issue.message,
@@ -490,6 +556,7 @@ fn screen_fault(issue: Issue) -> Fault {
 #[cfg(feature = "blocks")]
 pub fn drawn(checked: &Checked, data: &Value) -> Result<CleanPage, Vec<Fault>> {
     draw_app_issues(checked, data, &Theme::default(), &NoFiles).map_err(|issues| {
+        let issues = checked.origins.resolve_all(issues);
         issues
             .into_iter()
             .take(MAX_FAULTS)
