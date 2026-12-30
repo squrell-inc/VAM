@@ -27,6 +27,12 @@ proves:
   - a-scheduled-run-skips-the-risky-step-and-says-so
   - the-agent-knows-what-was-always-allowed
   - a-paused-chat-lists-no-saved-choices
+  - an-agent-with-no-tool-rules-makes-tests-and-uses-an-app
+  - an-agent-with-no-tool-rules-reaches-nothing-beyond-apps
+  - a-rule-that-blocks-an-app-tool-still-wins
+  - an-agent-that-asks-by-default-makes-an-app-without-a-card
+  - an-agent-that-may-not-run-commands-tests-only-apps-made-of-files
+  - crates/vam-orchestrator/src/every_agent/tests.rs::a_run_is_told_which_tools_are_only_for_apps
   - crates/vam-orchestrator/tests/permissions_view_tests.rs
   - crates/vam-orchestrator/tests/permissions_api_tests.rs
   - crates/vam-orchestrator/tests/member_draft_agents_tests.rs
@@ -61,6 +67,18 @@ and per outbound host, and enforces that decision. The guest cannot change them.
 
 * Read-only tools are allowed. Mutable-external tools, including MCP tools with no stored class, ask
   (`permissions.rs:1-13`; test `j1_defaults_allow_read_only_ask_mutable_external_and_open_internet`).
+* **Apps made of files are part of VAM.** An agent with no rule that names one of `page_publish`, `try_app`,
+  `use_app`, `load_skill`, `read_file`, `write_file`, `edit_file`, `delete_file` and `glob` is offered it, whatever its
+  default says. Its default steps aside only for an app call: reading and searching `apps/` and the pages guide,
+  writing an app's own files, publishing and testing an app made of files, using an app, and loading `vam-pages`
+  (`crates/vam-orchestrator/src/every_agent.rs`). Any other call follows the agent's own rules and default, and a
+  refusal says what the tool may do without them. A rule that names the tool wins, and so does a `forbid`, a
+  playbook's guard, a path limit and a saved "Always deny". A shared App's run gets none of this. A test of an app
+  with `page.json` runs its program, so it also needs `run`. A record of an allowed app call has scope `platform` and
+  the rule "apps are part of VAM".
+* **Path rules see a cleaned path**: without empty parts and `.`, so `apps//x` and `./apps/x` are judged as `apps/x`.
+  A slash given at the end is kept for `glob` and `grep` only. So a `forbid` on a folder's contents, such as
+  `*/private/*`, also refuses `glob` and `grep` of that folder.
 * [`read_threads`](/runtime/tools/#earlier-threads), which reads the person's own earlier threads, is kept without a
   card under `default: deny`, `default: ask` and an old-format policy. To turn it off, add a rule
   `{ target: "builtin:read_threads", decision: deny }` to the agent (`ask` shows the approval card instead); an

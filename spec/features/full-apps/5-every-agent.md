@@ -57,12 +57,12 @@ None new or changed.
 ### Who gets it
 
 **FA-R120** WHEN a run's tools are put together THE SYSTEM SHALL offer `page_publish`, `try_app`, `use_app`, `load_skill`, `read_file`, `write_file`, `edit_file`, `delete_file` and `glob` to every agent that has no rule naming that tool as denied, whatever its default says. That holds for agents that exist, new ones and installed ones, from their next run, with nothing saved on the agent. Three limits of today stay: `use_app` only in the owner's own workspace and never in a background job (UA-R18), `try_app` only together with `page_publish` (UA-R41), and nothing for shared Apps (FA-R128).
-Proves: an-agent-with-no-tool-rules-makes-tests-and-uses-an-app; Unproven (unit test: vam-orchestrator defaults `deny`, `ask`, `allow` and `bySideEffect`, a `tools:*` rule, a background job)
-Status: pending
+Proves: an-agent-with-no-tool-rules-makes-tests-and-uses-an-app; unit tests: vam-orchestrator `every_agent/tests.rs`
+Status: met
 
 **FA-R121** WHEN something else limits a tool THE SYSTEM SHALL keep that limit, because only the agent's own default steps aside. A rule that names the tool wins: denied is denied, `ask` and `askEveryTime` show the card. A `forbid` in an advanced policy, a playbook's guard and the path limits also win. So does a saved "Always deny" for this agent and tool: it is read for every app call, not only where a rule asks as today, and if it can't be read, the call is decided by own settings. If an "Always deny" is paused, own settings decide.
-Proves: a-rule-that-blocks-an-app-tool-still-wins; Unproven (unit test: vam-orchestrator each limit, once per kind of app call; a saved "Always deny" with default `deny` and with default `ask`, one that is paused, one that can't be read)
-Status: pending
+Proves: a-rule-that-blocks-an-app-tool-still-wins; unit tests: vam-orchestrator `every_agent/tests.rs`
+Status: met
 
 ### What it covers
 
@@ -78,62 +78,62 @@ Status: pending
 | `load_skill` | Only `vam-pages` |
 
 vamd decides this for each call, from exactly the argument that the tool will use, when it checks the call. A tool that own settings allow anyway works as before, everywhere.
-Proves: an-agent-with-no-tool-rules-makes-tests-and-uses-an-app; an-agent-that-asks-by-default-makes-an-app-without-a-card; Unproven (unit test: vam-orchestrator each row, a call inside and one outside)
-Status: pending
+Proves: an-agent-with-no-tool-rules-makes-tests-and-uses-an-app; an-agent-that-asks-by-default-makes-an-app-without-a-card; unit tests: vam-orchestrator `every_agent/tests.rs`
+Status: met
 
 **FA-R123** WHEN a call is not an app call THE SYSTEM SHALL decide it by own settings, as today: with default `deny` it is refused, with `ask` it shows the card. The refusal keeps today's offer to allow the tool, and adds one sentence with the limit, such as "Without a permission of its own, this agent may write only an app's files: app.blocks, queries.sql, actions.sql, tables.sql, sample.sql and changes/ in apps/<name>/." For a write in the folder of a published old app the sentence is "Without a permission of its own, this agent may not change files in the folder of a published app with page.json."
-Proves: an-agent-with-no-tool-rules-reaches-nothing-beyond-apps; an-agent-that-asks-by-default-makes-an-app-without-a-card; Unproven (unit test: vam-orchestrator the sentence for each tool, the offer stays)
-Status: pending
+Proves: an-agent-with-no-tool-rules-reaches-nothing-beyond-apps; an-agent-that-asks-by-default-makes-an-app-without-a-card; unit tests: vam-orchestrator `every_agent/tests.rs`
+Status: met
 
-**FA-R124** WHEN an agent writes, edits or deletes a file as an app call THE SYSTEM SHALL allow only `apps/<name>/` with the names that the shared reader takes (FA-R2, FA-R60), with `<name>` as in FA-R30. `data/`, `page.json`, scripts and every other name are not app calls. So such an agent can't delete an app's data, and can't change the program of an old app, which would run at the next press (question 2). When a later part of the lane teaches the reader more files, they count here too, from the same list in `vam-spec`. While an app with the path `apps/<name>/page.json` is published in the workspace, no write in `apps/<name>/` is an app call, because that app's program could read the file. Inside `apps/`, `write_file` and `edit_file` give a file that has two names its own copy before they write, for every agent, so the other name keeps its content.
-Proves: an-agent-with-no-tool-rules-reaches-nothing-beyond-apps (`handler.py`, `data/app.db`); Unproven (unit test: vam-orchestrator each name, `apps/app.blocks`, a folder too deep, `APP.blocks`, the folder of a published old app; vam-runtime a file with two names, for write, append and edit)
-Status: pending
+**FA-R124** WHEN an agent writes, edits or deletes a file as an app call THE SYSTEM SHALL allow only `apps/<name>/` with the names that the shared reader takes (FA-R2, FA-R60), with `<name>` as in FA-R30. `data/`, `page.json`, scripts and every other name are not app calls. So such an agent can't delete an app's data, and can't change the program of an old app, which would run at the next press (question 2). When a later part of the lane teaches the reader more files, they count here too, from the same list in `vam-spec`. While an old app is published whose folder holds the file, such as one with the path `apps/<name>/page.json`, no write there is an app call, because that app's program could read the file. The apps of the run's workspace count, and for a background job also those of the job's main workspace. Inside `apps/`, `write_file` and `edit_file` give a file that has two names its own copy before they write, for every agent, so the other name keeps its content.
+Proves: an-agent-with-no-tool-rules-reaches-nothing-beyond-apps (`handler.py`, `data/app.db`); unit tests: vam-orchestrator `every_agent/tests.rs`; vam-runtime `primitives.rs`
+Status: met
 
 **FA-R125** WHEN a path is judged for an app call THE SYSTEM SHALL compare it part by part, after dropping `.` and empty parts, in the forms that the file tools accept today. A path with `..` is refused as today. Each tool's path is read as that tool reads it: `path`, or else `filepath`, for the four file tools; only `path` for `glob`, which ignores `filepath` and would search everything; and `page_publish` and `try_app` also take `workspace/apps/...`, which for a file tool is another folder and so no app call. The host can't see links, so the machine refuses, for every agent, a file tool's path in `apps/` that goes through a link, also at `apps` itself: "apps/todo/notes is a link. Use the real path". `glob` doesn't follow links, as today (question 3).
-Proves: Unproven (unit tests: vam-orchestrator `./apps`, `apps//x`, `apps/./x`, `/mnt/drive9/workspace/apps/x` (an app call, though the machine refuses it as today), `apps2/x`, `workspace/apps/x` for a file tool, `glob` with only `filepath`; vam-runtime a linked file, folder and `apps`, for read, write, edit, delete and glob)
-Status: pending
+Proves: unit tests: vam-orchestrator `every_agent/tests.rs`; vam-runtime `primitives.rs`
+Status: met
 
 **FA-R126** WHEN an agent has `try_app` THE SYSTEM SHALL test a small app also if the agent may not use `run`, by a rule or by its default, because the test starts only the core (FA-R97). A test of an old app runs its program, so it still needs `run`, and without it is refused before any card: "testing an app with page.json runs its program, and this agent may not use run". `try_app` is offered only with `page_publish`, as today; the need for `run` moves from the offer to the call. The guest's own check of the offer changes in the same way. This replaces FA-R101, and UA-R41 for small apps. The path is still checked as a file read.
-Proves: an-agent-that-may-not-run-commands-tests-only-apps-made-of-files; an-agent-that-may-not-publish-is-not-offered-the-app-test (existing); Unproven (unit tests: vam-orchestrator `run` denied by a rule and by default, both kinds of app; vam-runtime the offer without `run`)
-Status: pending
+Proves: an-agent-that-may-not-run-commands-tests-only-apps-made-of-files; an-agent-that-may-not-publish-is-not-offered-the-app-test (existing); unit tests: vam-orchestrator `every_agent/tests.rs`; vam-orchestrator `security.rs`; vam-runtime `try_app/tests.rs`
+Status: met
 
 **FA-R127** WHEN an agent uses an app as an app call THE SYSTEM SHALL keep every card of `use_app` itself: a button marked `:ask`, someone else's words in the chat, and an answer given for another version (UA-R25, UA-R29). Only the card that comes from the default `ask` goes away, for presses and for questions to the data (UA-R83).
-Proves: an-agent-with-no-tool-rules-makes-tests-and-uses-an-app (a `:free` press without a card, an `:ask` press with one); Unproven (unit test: vam-orchestrator default `ask`, someone else's words)
-Status: pending
+Proves: an-agent-with-no-tool-rules-makes-tests-and-uses-an-app (a `:free` press without a card, an `:ask` press with one); unit tests: vam-orchestrator `use_app/tests.rs`
+Status: met
 
 **FA-R128** WHEN a run belongs to a shared App, or works in its workspace, THE SYSTEM SHALL give nothing of FA5, not even the files. There, outsiders write to the agent, and `make` is off (UA-R42; question 9).
-Proves: Unproven (unit test: vam-orchestrator a shared App's run gets the tools of its own settings and no more)
-Status: pending
+Proves: unit tests: vam-orchestrator `every_agent/tests.rs`
+Status: met
 
 **FA-R129** WHEN an agent still has a policy in the old format THE SYSTEM SHALL give it the same, at both checks that a file call passes, the tool's and the path's. There, only a `forbid` that hits the call, or a tool that the policy asks for, counts as naming the tool; a missing permission doesn't (question 6).
-Proves: Unproven (unit test: vam-orchestrator an old policy without the tools, one with a `forbid` on the tool and one on the path, one that asks)
-Status: pending
+Proves: unit tests: vam-orchestrator `every_agent/tests.rs`
+Status: met
 
 ### What the agent is told
 
 **FA-R130** WHEN `page_publish` and `load_skill` are offered THE SYSTEM SHALL list the skill `vam-pages`, as HP-R10 says. So every agent finds the guide, and one with a rule against `page_publish` or `load_skill` doesn't (HP-R11). HP-R13 stays true: the skill itself still grants nothing.
-Proves: an-agent-with-no-tool-rules-makes-tests-and-uses-an-app; an-agent-that-may-not-publish-is-not-offered-the-pages-skill (existing)
-Status: pending
+Proves: an-agent-with-no-tool-rules-makes-tests-and-uses-an-app; an-agent-that-may-not-publish-is-not-offered-the-pages-skill (existing); unit tests: vam-runtime `skills.rs`
+Status: met
 
 **FA-R131** WHEN a tool is offered only because of FA5 THE SYSTEM SHALL say so in the tool's description, with one sentence at its end of at most 120 characters: "Here it works only on the files of apps, in apps/." for file tools, "Here it publishes only apps made of files (app.blocks)." for `page_publish`, and "Here it loads only `vam-pages`." for `load_skill`. For this, vamd writes the names of these tools into the run's inputs at the start, as `app_tools_only`, like `capability_map`: only the host can write it, and it grants nothing (question 5). The line of the capability map, "Make: ...", also appears without a rule: as "Make: apps with page_publish." if `page_publish` is offered only because of FA5, and in today's words if the default allows it or asks. The general advice on files in the system text leaves out the tools of `app_tools_only`, so an agent that has file tools only for apps isn't told to keep a plan or its work in files.
-Proves: an-agent-with-no-tool-rules-makes-tests-and-uses-an-app (the sentence is in the request); Unproven (unit tests: vam-orchestrator a caller can't set the input, both forms of the line, with each default; vam-runtime each sentence, none without the input, the system text without the advice on files)
-Status: pending
+Proves: an-agent-with-no-tool-rules-makes-tests-and-uses-an-app (the sentence is in the request); unit tests: vam-orchestrator `every_agent/tests.rs`; vam-orchestrator `capability_map.rs`; vam-runtime `tool_words.rs`, `instruction.rs`
+Status: met
 
 ### What people see
 
 **FA-R132** WHEN someone asks how a tool is decided (`explain`, `vam policy explain`) THE SYSTEM SHALL keep the decision of own settings and add to `text`, for a tool of FA-R120 that no rule names: "Allowed for apps made of files: part of VAM." `vam policy explain` prints `text`'s sentence too, which it leaves out today. `vam agent permissions get --effective` prints one fixed line under its table: "Every agent may also make and use apps made of files, unless a rule names the tool." `explain` also answers for `page_publish` and `use_app`, which it doesn't know today. The list that Squrell App reads gets no new tool and no new field, so its permissions screen still shows the default until the app says it too (question 7).
-Proves: Unproven (unit tests: vam-orchestrator `text` with and without a naming rule, `page_publish` and `use_app`; vam-cli both lines)
-Status: pending
+Proves: unit tests: vam-orchestrator `every_agent/tests.rs`; vam-cli `cmd/permissions.rs`
+Status: met
 
 **FA-R133** WHEN an app call was allowed by FA5 THE SYSTEM SHALL record it like every call, with scope `platform` and the rule "apps are part of VAM". So a record never says that the agent's own rule allowed it.
-Proves: Unproven (unit test: vam-orchestrator the decision record of an app call, and of the same tool with a rule)
-Status: pending
+Proves: unit tests: vam-orchestrator `every_agent/tests.rs`
+Status: met
 
 ### Nothing else changes
 
 **FA-R134** WHEN FA5 is built THE SYSTEM SHALL need no change in any listing, and no list of agents in code. A test installs an agent with default `deny` and no rule and finds the nine tools, and `run`, `grep`, `view_page` and `todo_write` stay denied.
-Proves: an-agent-with-no-tool-rules-makes-tests-and-uses-an-app; an-agent-with-no-tool-rules-reaches-nothing-beyond-apps (`run` is not offered); Unproven (unit test: vam-orchestrator the exact list)
-Status: pending
+Proves: an-agent-with-no-tool-rules-makes-tests-and-uses-an-app; an-agent-with-no-tool-rules-reaches-nothing-beyond-apps (`run` is not offered); unit tests: vam-orchestrator `every_agent/tests.rs`
+Status: met
 
 ## Scenarios
 
@@ -172,13 +172,13 @@ Found by reading. The build runs all process scenarios once, and handles any oth
 
 ## Cost
 
-Eight more tool descriptions go with each model call of an agent that had only `load_skill`: about 7 KB of text, or roughly 1,700 tokens, estimated from today's
-texts, not measured. Most models keep them in their cache. The build measures it on one listing and writes the number here.
+Eight more tool descriptions go with each model call of an agent that had only `load_skill`. Measured: 6,642 bytes of names, descriptions with the sentences of FA-R131 and input
+schemas (vam-runtime `the_size_of_the_eight_app_tools`), or roughly 1,700 tokens. Most models keep them in their cache.
 
 ## Delivery
 
-- Two pull requests into `feat/full-apps`: (1) the decision, its record and its views (FA-R120 to FA-R125, FA-R127 to FA-R129, FA-R132, FA-R133); (2) `try_app`, the texts and
-  the scenarios.
+- Two pull requests into `feat/full-apps`: (1) the decision, its record and its views (FA-R120 to FA-R125, FA-R127 to FA-R129, FA-R132, FA-R133), the machine's part (links, files with two names,
+  the core's list of refused calls) and three of the scenarios; (2) `try_app`, the texts and the other two scenarios.
 - **Order.** FA5 needs FA4 in the lane.
 - The session's tool row keeps the decision of own settings and gets a mark "for app calls". The offer reads the mark, and the check of a call
   (`security.rs`), which has the arguments, turns it into an allow. `resolve_tool` has no arguments, so the rule can't live there. The nearest pattern is
@@ -209,6 +209,7 @@ texts, not measured. Most models keep them in their cache. The build measures it
 | 2026-12-30 | FA-R124 | A | coordinator 2026-12-30 05:46Z | | A file with two names gets its own copy before a write in `apps/` |
 | 2026-12-30 | FA-R121 | A | coordinator 2026-12-30 05:46Z | | A paused "Always deny": own settings decide |
 | 2026-12-30 | Scenarios | A | coordinator 2026-12-30 05:46Z | | A fourth scenario that would break, and a third new test agent |
+| 2026-12-30 | FA-R124 | A | approval pending | | Said as built: any published old app whose folder holds the file, also in a background job's main workspace |
 
 ## Questions to the owner
 

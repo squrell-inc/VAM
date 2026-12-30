@@ -426,6 +426,8 @@ pub async fn start_run(
     crate::hook_context::remove_caller_value(&mut spec.inputs);
     // GN-R28: `capability_map` is the host's alone, dropped the same way.
     crate::capability_map::remove_caller_value(&mut spec.inputs);
+    // FA-R131: `app_tools_only` is the host's alone, dropped the same way.
+    crate::every_agent::remove_caller_value(&mut spec.inputs);
     // AA-R504: `risky_step_facts` is the host's alone, dropped the same way.
     crate::risky_step_facts::remove_caller_value(&mut spec.inputs);
 
@@ -946,6 +948,16 @@ pub async fn start_run(
     let agents_kind = offer.agents;
     spec.inputs = crate::memory_tool::insert_kinds(spec.inputs.clone(), offer);
 
+    // FA-R131: the tools this run has only for apps, so that their texts can say so.
+    let apps = crate::every_agent::for_run(
+        &state.store,
+        &spec,
+        &agent,
+        caller.owner_user_id.as_str(),
+        !spec.app_id.is_empty(),
+    );
+    spec.inputs = crate::every_agent::insert_app_only(spec.inputs.clone(), &apps.only);
+
     // The capability map (GN-R29): built once from the facts on hand, only when the lever is on.
     // `insert` drops any earlier value, so a lever that is off leaves no input.
     let harness = vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref())
@@ -953,7 +965,7 @@ pub async fn start_run(
     let map = harness.context.capability_map.then(|| {
         crate::capability_map::build(&crate::capability_map::Facts {
             propose_change: harness.human.propose_change,
-            page_publish_rule: crate::capability_map::page_publish_rule(agent.permissions.as_ref()),
+            make: apps.make,
             delegate_offered: crate::delegation::offers(agent.permissions.as_ref()),
             may_hand_off,
             agents: delegate_agents.len(),

@@ -102,6 +102,8 @@ async fn run_react_loop(
     let review_brief = crate::review::brief_from_inputs(inputs);
     // The agents `delegate_run` offers this task (a hint in its schema; the host decides).
     crate::skills::set_delegate_agents(crate::skills::delegate_agents_from_inputs(inputs));
+    // The tools this run has only for apps; their texts say so (FA-R131).
+    crate::tool_words::set_app_tools_only(crate::tool_words::app_tools_only_from_inputs(inputs));
     // Whether this task may ask its person for a secret or an account (CH-R100).
     let chores = crate::outbox::chores_from_inputs(inputs, harness.human.propose_change);
     crate::outbox::set_chores(chores);
@@ -4759,6 +4761,7 @@ pub(crate) fn filter_tools_by_advertised(
         &mut tools,
         &skills::current_delegate_agents(),
         &skills::current_mentioned_people(),
+        &crate::tool_words::current_app_tools_only(),
     );
     tools
 }

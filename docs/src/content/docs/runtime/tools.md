@@ -90,7 +90,7 @@ These run in the guest, against the workspace (`crates/vam-runtime/src/primitive
 | `todo_write` | keep the todo list in `.vam/agent/todos.json`; vamd mirrors it onto the thread's task board ([below](#todo_write-and-the-task-board)) |
 | `load_skill` | read a skill ([Agent loop](/runtime/agent/)) |
 | `find_tools` | find tools that are held back from the request ([below](#finding-tools-on-demand)); offered only when the run's `tools.deferred` switch is on |
-| `try_app` | press an app's buttons on a throwaway copy before publishing it ([below](#testing-an-app)); offered only beside `page_publish` and `run` |
+| `try_app` | press an app's buttons on a throwaway copy before publishing it ([below](#testing-an-app)); offered only beside `page_publish`; testing an app with `page.json` also needs `run` |
 | `choose_route` | pick how to help, with a one-line why ([below](#choose_route)); offered only when the run's `loop.triage` switch is on |
 
 The loop adds `task_complete` when a run asks for an explicit claim (`agent.rs:748`) and `start_playbook` while a
@@ -248,7 +248,9 @@ The answer is one JSON object:
 - `state`: the data at the end, or its first 16 KiB in `stateStart` with the full size in `stateBytes`.
 
 A test ends after 120 seconds, or 10 seconds before the step's own time does. The rule `builtin:try_app` decides the
-tool, and it doesn't ask because `run` asks. An agent that may not use `run` or `page_publish` never gets it.
+tool, and it doesn't ask because `run` asks. An agent that may not use `page_publish` never gets it. A test of an app
+made of files starts only the core, so it needs no `run`; a test of an app with `page.json` runs its program and is
+refused without it. For an agent with no rule on the tool, see [Permissions](/security/permissions/#defaults).
 
 ## `todo_write` and the task board
 
@@ -466,7 +468,8 @@ Proved by `a-scheduled-round-opens-a-thread-that-waits`, `an-answered-thread-giv
 ## Using apps
 
 A run in its owner's own workspace is offered `use_app`, a host tool for the page apps of that workspace, decided like
-any built-in by the agent's rule on `builtin:use_app` or its default. A shared App's run and a background job do not get
+any built-in by the agent's rule on `builtin:use_app`. With no rule it is offered and allowed whatever the default says
+([Permissions](/security/permissions/#defaults)); its own cards stay. A shared App's run and a background job do not get
 it (`app_not_here`). It takes `app`, `button`, `values` and `query`, and nothing else:
 
 | Call | What it does |
