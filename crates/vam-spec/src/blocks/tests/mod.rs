@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 mod ask;
 mod caps;
+mod charts;
 mod corpus;
 mod data;
 mod look;
