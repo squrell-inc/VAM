@@ -135,19 +135,23 @@ pub enum Mark {
 impl Action {
     /// The values as the field map that [`crate::app_input::check_input`] takes.
     pub fn input_fields(&self) -> Value {
-        let fields: Map<String, Value> = self
-            .values
-            .iter()
-            .map(|value| {
-                let def = json!({
-                    "type": value.kind.input_type(),
-                    "required": value.default.is_none(),
-                });
-                (value.name.clone(), def)
-            })
-            .collect();
-        Value::Object(fields)
+        input_fields(&self.values)
     }
+}
+
+/// [`Action::input_fields`] for any list of values, such as that of a screen's route.
+pub fn input_fields(values: &[ValueDef]) -> Value {
+    let fields: Map<String, Value> = values
+        .iter()
+        .map(|value| {
+            let def = json!({
+                "type": value.kind.input_type(),
+                "required": value.default.is_none(),
+            });
+            (value.name.clone(), def)
+        })
+        .collect();
+    Value::Object(fields)
 }
 
 /// Reads an app's files: all they say, or at most 20 faults, by file and line.
