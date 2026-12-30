@@ -1,9 +1,11 @@
 id: an-app-made-of-files-works-on-a-microvm
 title: An app made of files works on a microVM
 description: >
-  On a real microVM the agent publishes an app made of files and the owner presses it, with the program of the image and under its real locks. Then it publishes a change to the tables: both rows are still there.
+  On a real microVM the agent publishes an app made of files and the owner presses it, with the program of the image and under its real locks. Then it publishes a change to the tables: both rows are still there. Opening the app shows the newest rows, right after a press and again after the machine has slept.
 tags: [chat, apps]
 needs: firecracker
+nodeEnv:
+  VAMD_APP_IDLE_SECS: "5"
 given:
   - org-admin
   - agent-that-builds-apps
@@ -27,6 +29,10 @@ then:
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.html: { contains: "Nuts" } } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.html: { contains: "corner shop" } } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/data", status: 200, fields: { state: safe, currentVersion: 5, versions.0.cause: tables_changed, versions.0.by.kind: agent, versions.1.cause: press, versions.2.cause: press, versions.3.cause: agent_edit, versions.4.cause: new_app } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: v3, body: { action: add, input: { title: Milk, cost: "7" } }, fields: { status: ok, durable: true, state.total.line: "Total: 24 rupees" } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, contains: Milk, fields: { status: ok, coldStart: false, page.version: 2, page.clean.body: { contains: "Total: 24 rupees" } } }
+  - sleep: { secs: 25 }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, contains: "corner shop", fields: { status: ok, coldStart: true, page.version: 2, page.clean.body: { contains: "Total: 24 rupees" } } }
 guards:
   - vam:crates/vam-runtime/src/app_handler.rs
   - vam:crates/vam-runtime/src/landlock.rs
@@ -123,4 +129,4 @@ mock:
   - when: { toolName: page_publish }
     reply: { text: Published. }
 status: pending
-expectFail: { step: then.0, class: product }
+expectFail: { step: then.5, class: product }
