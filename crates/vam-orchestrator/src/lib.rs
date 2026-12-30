@@ -21,6 +21,7 @@ pub(crate) mod app_place;
 pub mod app_queue;
 pub mod app_quota;
 pub mod app_retention;
+pub mod app_rules;
 pub mod app_spaces;
 pub mod app_surface;
 pub mod app_use;

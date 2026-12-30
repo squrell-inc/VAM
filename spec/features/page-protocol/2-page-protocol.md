@@ -225,7 +225,7 @@ Proves: Unproven (unit test: vam-orchestrator theme tables)
 Status: met (VAM PR 348)
 
 **PP-R24** WHEN a caller with `node:read` sends `GET /v1/node/theme` THE SYSTEM SHALL answer
-`{tokens, logo?, locked, fonts, bundledFonts, updatedAt?}`, the VAM default when unset or unreadable (logged).
+`{tokens, logo?, locked, fonts, bundledFonts, updatedAt?}`, the VAM default when unset or unreadable (logged). (changed by FA-R200)
 Proves: an-org-admin-sets-the-theme-and-every-member-reads-it
 Contract: GET /v1/node/theme, 200, 401, 403
 Status: met (VAM PR 348)
@@ -438,6 +438,7 @@ Squrell-App `e2e/page-frame.spec.ts`, Desktop Web, vamd mocked:
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-29 | AL-R700 (app-look), PP-R24, PP-R25, PP-R26 (page-protocol) | B | coordinator 2026-12-29 12:30Z | #634 | The theme has one more field, `appRules`. Left out of a `PUT`, it stays (FA-R200 to FA-R202) |
 | 2026-12-08 | PP-R68 | A | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (PP-R77 also Roshan's conditional yes to design question 8, 09:05Z) | (none, docs) | Load method fixed to `blob:` from 1a. |
 | 2026-12-08 | PP-R76 (new) | B | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (PP-R77 also Roshan's conditional yes to design question 8, 09:05Z) | (none, docs) | Runtime prevents every form submit (1a: WebView2 blanks the frame otherwise). |
 | 2026-12-08 | PP-R77 (new) | B | coordinator, under Roshan's standing approval of 2026-12-08 07:23Z (PP-R77 also Roshan's conditional yes to design question 8, 09:05Z) | (none, docs) | macOS Tauri print command; removed from Out of scope. No HTTP route. |

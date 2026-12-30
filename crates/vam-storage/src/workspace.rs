@@ -668,6 +668,12 @@ impl WorkspaceManager {
         &self.chunk_store
     }
 
+    /// Not where [`Drive9Layout::no_template_path`] is there, or can't be looked for.
+    fn may_be_template(&self, session_id: &str) -> bool {
+        let marker = self.layout.no_template_path(session_id);
+        matches!(marker.try_exists(), Ok(false))
+    }
+
     fn install_template(
         &self,
         workspace_id: &str,
@@ -1198,7 +1204,10 @@ impl WorkspaceManager {
             }
         };
         // A used image holds the app data, which no template may (DS-R218).
-        if self.backend == Drive9Backend::Ext4Image && data.is_empty() {
+        if self.backend == Drive9Backend::Ext4Image
+            && data.is_empty()
+            && self.may_be_template(session_id)
+        {
             let _ = self.install_template(workspace_id, &manifest_hash, &skills_key, &image_path);
         }
 
@@ -1669,7 +1678,10 @@ impl WorkspaceManager {
             self.compose_head(session_id, workspace_id, prepared.base_manifest.as_deref())?;
         // A stop leaves the golden template alone: the live image holds the work
         // the stop rolled back, and a template must hold what HEAD holds.
-        if self.backend == Drive9Backend::Ext4Image && prepared.refresh_template {
+        if self.backend == Drive9Backend::Ext4Image
+            && prepared.refresh_template
+            && self.may_be_template(session_id)
+        {
             let materialized = self.layout.session_dir(session_id).join("materialized");
             let skills_dir = materialized.join("skills");
             let skills_key = if skills_dir.is_dir() {
@@ -2568,6 +2580,29 @@ mod tests {
             _guest_prefix: &str,
         ) -> Result<(), Drive9Error> {
             Ok(())
+        }
+    }
+
+    #[test]
+    fn a_marked_session_installs_no_template() {
+        let dir = tempdir().unwrap();
+        let manager = mock_manager(dir.path());
+        for (session, ws, marked) in [("s-own", "ws-a", false), ("s-kept", "ws-b", true)] {
+            manager
+                .materialize(session, ws, &small_profile(), None, None, None)
+                .unwrap();
+            if marked {
+                std::fs::write(manager.layout().no_template_path(session), "").unwrap();
+            }
+            let at = |head: &str| manager.layout().template_path(ws, head, "none").exists();
+            let head = manager.commit(session, ws).unwrap();
+            assert_eq!(at(&head), !marked, "commit, marked: {marked}");
+
+            std::fs::remove_dir_all(manager.layout().workspace_templates_dir(ws)).unwrap();
+            let prepared = manager.prepare_end(session, ws, EndBase::Live).unwrap();
+            assert!(prepared.refresh_template);
+            let head = manager.finish_end(session, ws, &prepared).unwrap();
+            assert_eq!(at(&head), !marked, "finish_end, marked: {marked}");
         }
     }
 
