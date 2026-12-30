@@ -3,9 +3,12 @@
 use crate::app_ask::Column;
 use crate::app_core::MAX_FAULTS;
 use crate::app_files::{read, App, Files};
-use crate::blocks::{catalog, Checked};
+use crate::app_place;
+use crate::blocks::{catalog, check_screen, render_at, CheckOptions, Checked, Kind, Theme};
 use crate::small_app::{page_faults, page_json, warning_line};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use vam_page::CleanPage;
 
 const FRAME: &str = "root = Page(\"Club\", [menu, Text(data.club.line), screen])\n\
     menu = Nav([people, notes], icons: {people: \"home\", notes: \"calendar\"})\n";
@@ -428,4 +431,123 @@ fn an_app_without_screens_has_none_of_it() {
     }
     let nav = catalog().unwrap().component("Nav").unwrap().signature();
     assert_eq!(nav, "Nav(screens)");
+}
+
+/// The place that `sent` names, drawn with the data.
+fn drawn_at(files: &Files, sent: Value, data: Value) -> CleanPage {
+    let app = read(files).unwrap();
+    let manifest = page_json(&app, &columns(), 30);
+    let at = app_place::check(&manifest, &sent).unwrap();
+    let screen = &files[&format!("screens/{}.blocks", at.screen)];
+    let opts = CheckOptions {
+        kind: Kind::App,
+        files: None,
+        app: Some(&app),
+    };
+    let checked = check_screen(&files["app.blocks"], screen, &at.screen, &manifest, &opts)
+        .0
+        .unwrap_or_else(|f| panic!("{:?}", f.issues));
+    render_at(
+        &checked,
+        &data,
+        Some(&at),
+        &Theme::default(),
+        &super::render::Files::default(),
+    )
+    .unwrap_or_else(|i| panic!("{i:?}"))
+}
+
+fn people_data(page: u32, last: u32) -> Value {
+    json!({
+        "club": {"line": "2 members"},
+        "people": [{"id": 1, "name": "Ada"}, {"id": null, "name": "Bo"}],
+        "_pages": {"people": {"page": page, "last": last, "total": 5}},
+    })
+}
+
+/// FA-R244, FA-R246, FA-R248
+#[test]
+fn a_screen_draws_its_menu_moves_and_pages() {
+    let page = drawn_at(
+        &club(),
+        json!({"screen": "people", "values": {"q": "a", "page": 2}}),
+        people_data(2, 3),
+    );
+    let body = &page.body;
+    assert!(body.contains("vam-b-shell") && !body.contains("data-vam-go"));
+    for part in [
+        r#"data-vam-action="go_people" name="menu" value="people""#,
+        r#"data-vam-action="go_notes" name="menu" value="notes""#,
+        r#"data-vam-action="go_person""#,
+        r#"name="id" value="1""#,
+        r#"name="id" value="""#,
+        "Page 2 of 3",
+        r#"name="page" value="1""#,
+        r#"name="page" value="3""#,
+        r#"name="q" value="a""#,
+    ] {
+        assert!(body.contains(part), "{part}: {body}");
+    }
+    assert_eq!(body.matches("aria-current").count(), 1);
+    assert!(page.css.contains(".vam-b-pages") && page.css.contains("[data-vam-widget]"));
+    if std::env::var("UPDATE_GOLDEN").is_ok_and(|v| v == "1") {
+        std::fs::write(golden(), pretty(&page)).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(golden()).unwrap(), pretty(&page));
+
+    // The ends have one button, and one page none.
+    let first = drawn_at(&club(), json!({"screen": "people"}), people_data(1, 3));
+    assert!(first.body.contains(">Next<") && !first.body.contains(">Back<"));
+    let last = drawn_at(&club(), json!({"screen": "people"}), people_data(3, 3));
+    assert!(!last.body.contains(">Next<") && last.body.contains(">Back<"));
+    let one = drawn_at(&club(), json!({"screen": "people"}), people_data(1, 1));
+    assert!(!one.body.contains("vam-b-pages"));
+}
+
+fn golden() -> std::path::PathBuf {
+    super::blocks_dir().join("golden/app-screens.page.json")
+}
+
+fn pretty(page: &CleanPage) -> String {
+    serde_json::to_string_pretty(page).unwrap() + "\n"
+}
+
+/// FA-R244, FA-R246: `Back` shows only when there is a way back, and one entry is no menu.
+#[test]
+fn back_and_a_menu_of_one() {
+    let data = json!({"club": {"line": "x"}, "person": {"id": 2, "name": "Bo"}});
+    let sent = json!({"screen": "person", "values": {"id": 2}, "menu": "people", "back": true});
+    let page = drawn_at(&club(), sent, data.clone());
+    assert!(page.body.contains(r#"data-vam-action="back""#));
+    assert!(page.body.contains("aria-current"));
+    let page = drawn_at(
+        &club(),
+        json!({"screen": "person", "values": {"id": 2}}),
+        data,
+    );
+    assert!(!page.body.contains(r#"data-vam-action="back""#));
+    assert!(!page.body.contains("aria-current"));
+
+    let mut files = club();
+    files.insert(
+        "app.blocks".into(),
+        FRAME
+            .replace("[people, notes]", "[people]")
+            .replace(", notes: \"calendar\"", ""),
+    );
+    let page = drawn_at(&files, json!({"screen": "people"}), people_data(1, 1));
+    assert!(!page.body.contains("vam-b-shell") && !page.body.contains("name=\"menu\""));
+}
+
+/// FA-R262, AL-R104: every piece with those of screens stays small.
+#[test]
+fn the_style_with_screens_stays_small() {
+    let mut files = club();
+    files.insert(
+        "app.blocks".into(),
+        "root = Page(\"T\", [menu, screen, Card([Stat(\"a\", 1), Badge(\"a\"), Progress(1), Icon(\"home\"), Banner(\"a\"), Avatar(\"Ada\"), KeyValue(\"a\", 1)], title: \"c\"), Tabs([Tab(\"a\", [Grid([Text(\"a\", span: 2)])])]), Section(\"s\", [Row([Link(\"a\", \"https://example.com/\")])]), Dialog(\"Open\", [Text(\"a\")]), Menu([Button(\"Go\", \"seed\")])])\nmenu = Nav([people, notes], counts: {people: 3})\n"
+            .into(),
+    );
+    let page = drawn_at(&files, json!({"screen": "people"}), people_data(1, 2));
+    assert!(page.css.len() <= 32 * 1024, "{}", page.css.len());
 }

@@ -304,6 +304,8 @@ pub fn check_screen(
     let mut schema = manifest.get("schema").cloned().unwrap_or_else(|| json!({}));
     let route = all.get(name).cloned().unwrap_or_default();
     schema["properties"]["here"] = here_schema(&route);
+    // The drawing needs the titles and values of the routes.
+    schema["screens"] = Value::Object(all.clone());
 
     let mut ck = Checker::new(
         &program.stmts,

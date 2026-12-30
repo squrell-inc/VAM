@@ -69,8 +69,8 @@ pub(crate) use parse::{parse_inner, MAX_APP_SOURCE_BYTES};
 pub use print::{print_css, PrintCssError, MAX_PRINT_CSS_BYTES};
 #[cfg(feature = "blocks")]
 pub use render::{
-    draw, draw_once, files_of_all_rows, render, render_with_print, CrowdedFilter, Drawn, Refused,
-    Theme, HOST_CSS,
+    draw, draw_once, files_of_all_rows, render, render_at, render_with_print, with_here,
+    CrowdedFilter, Drawn, Refused, Theme, HOST_CSS,
 };
 #[cfg(feature = "blocks")]
 pub use schema::infer_schema;
