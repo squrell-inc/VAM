@@ -205,7 +205,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/vam-assets
-          key: fc-assets-v2-standard-doc-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'scripts/release/build-guest.sh', 'scripts/base/**', 'scripts/images/**', 'Cargo.lock', 'crates/vam-runtime/**') }}
+          key: fc-assets-v2-standard-doc-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'scripts/release/build-guest.sh', 'scripts/base/**', 'scripts/images/**', 'Cargo.lock', 'crates/vam-ask/**', 'crates/vam-doc/**', 'crates/vam-page/**', 'crates/vam-runtime/**', 'crates/vam-security/**', 'crates/vam-spec/**', 'crates/vam-vsock/**', 'spec/jig/**', 'spec/page/**') }}
           restore-keys: fc-assets-v2-standard-doc-
       - name: Prepare assets
         env:
