@@ -34,6 +34,7 @@ As in the designs. Phases and their order are in the designs too.
 | ME3 | About you: a list that a person shares with all their agents, after a card, and pins only for agents that may use memory | VAM | verified 2026-12-28 (#598, #602, #603, #604), released with v0.1.0-rc.11 |
 | ME4 | Memories with your message: up to three saved facts that fit the person's message go to the model beside it, as data. Behind a switch that is off | VAM | verified 2026-12-29 (#606 to #612), not released |
 | ME5 | Memory routes: a person lists, changes and deletes what memory keeps about them. Spec: `spec/features/memory/13-memory-routes.md` | VAM | verified 2026-12-29 (#614, #618, #620, #621, #622), not released |
+| ME6 | The Memory screen: a person sees, corrects, pins, shares and deletes what memory keeps, and takes a saved fact back in the chat. Spec: Squrell-App `spec/features/memory/14-memory-screen.md` (ME-R600 to ME-R620) | Squrell-App | spec approved 2026-12-30, not built |
 
 ### Phase ME2: All eight listings may search and save memory
 
