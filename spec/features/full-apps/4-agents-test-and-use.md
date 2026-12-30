@@ -140,7 +140,7 @@ Status: met
 ### The tools
 
 **FA-R101** WHEN a run's tools are put together THE SYSTEM SHALL offer `try_app` by the rules of today: `page_publish` and `run` must be offered too (UA-R41), and `path` is checked as a file read (UA-R43). FA5 changes this for small apps.
-Proves: an-agent-that-may-not-run-commands-is-not-offered-the-app-test (existing); unit tests: vam-orchestrator `try_app_path_of_an_app_made_of_files_is_checked_as_a_file_read`
+Proves: an-agent-that-may-not-run-commands-tests-only-apps-made-of-files (FA-R126); unit tests: vam-orchestrator `try_app_path_of_an_app_made_of_files_is_checked_as_a_file_read`
 Status: met
 
 **FA-R102** WHEN `try_app` is offered THE SYSTEM SHALL describe the three words of `data` in at most 600 characters (a draft has 506), name `app.blocks` first and `page.json` second in the schema of `path`, and use a small app in its example. `sample` with an old app is a tool error: "sample needs an app with app.blocks".
@@ -253,6 +253,7 @@ before it publishes.
 | 2026-12-30 | FA-R93, FA-R95 | B | coordinator 2026-12-30 02:47Z | #627 | What a test says when the core gives no answer at the start (question 3) |
 | 2026-12-30 | FA-R93 | B | coordinator 2026-12-30 02:47Z | #627 | The words of `app_busy` after three tries to copy (question 4) |
 | 2026-12-30 | FA-R93 | A | coordinator 2026-12-30 05:01Z | #627 | clarification from the review: the words for data that the app can't read, for a time to copy that ends after a changed try, and for one that ends without |
+| 2026-12-29 | FA-R101 (full-apps) | B | coordinator 2026-12-29 12:18Z | | `try_app` no longer needs `run` for an app made of files (FA-R126). `an-agent-that-may-not-run-commands-is-not-offered-the-app-test` is replaced by `an-agent-that-may-not-run-commands-tests-only-apps-made-of-files` |
 
 ## Questions to the owner
 
