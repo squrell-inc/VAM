@@ -571,3 +571,20 @@ fn go_sends_a_value_called_label() {
     );
     assert!(page.body.contains(">Open<"), "{}", page.body);
 }
+
+/// FA-R320 on a screen: an `:ask` action without a `confirm` is still asked first.
+#[test]
+fn an_ask_action_on_a_screen_is_asked_first() {
+    let files = with(
+        "screens/person.blocks",
+        r#", confirm: "Delete this person?", tone: "danger""#,
+        "",
+    );
+    let page = drawn_at(
+        &files,
+        json!({"screen": "person", "values": {"id": 1}}),
+        json!({"club": {"line": "1 member"}, "person": {"id": 1, "name": "Ada"}}),
+    );
+    let question = r#"<p class="vam-b-confirm-text">Are you sure?</p>"#;
+    assert!(page.body.contains(question), "{}", page.body);
+}

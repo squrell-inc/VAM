@@ -1052,6 +1052,8 @@ fn bypass(src: &str) -> Checked {
     Checked {
         origins: Default::default(),
         made_of_files: false,
+        asked_first: vec![],
+        parts: Default::default(),
         program: crate::blocks::parse(src).unwrap(),
         kind: Kind::Card,
         schema: None,

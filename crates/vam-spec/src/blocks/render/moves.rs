@@ -208,7 +208,7 @@ impl<'a> R<'a> {
                 ));
             }
         }
-        let submit = self.submit(a, &label, sc);
+        let submit = self.submit(a, &format!("go_{screen}"), &label, sc);
         fill(
             t::BUTTON_FORM,
             &[
