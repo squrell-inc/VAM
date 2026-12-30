@@ -1,4 +1,4 @@
-//! The four tools, with the side effects the manifest declares. The `remember` description and
+//! The seven tools, with the side effects the manifest declares. The `remember` description and
 //! input schema are built from the rules in force (MB-R14); the others are fixed.
 
 use serde_json::json;
@@ -11,6 +11,9 @@ pub const REMEMBER: &str = "remember";
 pub const RECALL: &str = "recall";
 pub const INGEST: &str = "ingest";
 pub const ERASE: &str = "erase";
+pub const SUGGEST: &str = "suggest";
+pub const LIST: &str = "list";
+pub const CHANGE: &str = "change";
 
 const ADAPTER_ID: &str = "broker-memory";
 
@@ -152,14 +155,57 @@ fn erase_schema() -> serde_json::Value {
     json!({
         "type": "object",
         "properties": {
-            "before": {"type": "integer", "description": "Facts saved up to this time go, in Unix milliseconds."}
+            "before": {"type": "integer", "description": "Exactly one of `before`, `id` and `all`. A Space's facts saved up to this time go, in Unix milliseconds."},
+            "id": {"type": "string", "description": "One memory of the person."},
+            "all": {"type": "string", "enum": ["agent", "about_you"], "description": "One whole list of the person."}
         },
-        "required": ["before"],
         "additionalProperties": false
     })
 }
 
-/// The four tool specs, in manifest order.
+fn suggest_schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {"text": {"type": "string"}},
+        "required": ["text"],
+        "additionalProperties": false
+    })
+}
+
+fn change_schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": {"type": "string"},
+            "text": {"type": "string"},
+            "pinned": {"type": "boolean"},
+            "scope": {"type": "string", "enum": ["agent", "about_you"]}
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    })
+}
+
+fn list_schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "scope": {"type": "string", "enum": ["agent", "about_you"]},
+            "kind": {"type": "string", "enum": ["fact", "message"]},
+            "q": {"type": "string", "maxLength": 500},
+            "page_size": {"type": "integer", "minimum": 0},
+            "before": {
+                "type": "object",
+                "properties": {"at": {"type": "string"}, "id": {"type": "string"}},
+                "required": ["at", "id"],
+                "additionalProperties": false
+            }
+        },
+        "additionalProperties": false
+    })
+}
+
+/// The seven tool specs, in manifest order.
 pub fn tool_specs(rules: &Rules) -> Vec<ToolSpec> {
     vec![
         spec(
@@ -182,8 +228,26 @@ pub fn tool_specs(rules: &Rules) -> Vec<ToolSpec> {
         ),
         spec(
             ERASE,
-            "Erase the facts of a deleted Space. Only the host calls this.",
+            "Erase a deleted Space's facts, or a person's memories. Only the host calls this.",
             &erase_schema().to_string(),
+            SideEffectClass::MutableLocal,
+        ),
+        spec(
+            SUGGEST,
+            "Facts that fit a message. Only the host calls this.",
+            &suggest_schema().to_string(),
+            SideEffectClass::ReadOnly,
+        ),
+        spec(
+            LIST,
+            "What memory keeps about one person. Only the host calls this.",
+            &list_schema().to_string(),
+            SideEffectClass::ReadOnly,
+        ),
+        spec(
+            CHANGE,
+            "Change one of a person's facts. Only the host calls this.",
+            &change_schema().to_string(),
             SideEffectClass::MutableLocal,
         ),
     ]

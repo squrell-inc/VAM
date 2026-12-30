@@ -4,6 +4,22 @@ The benchmark harness for the `vam.memory` broker: LoCoMo and LongMemEval-S, `va
 library, in process) against mem0 OSS, one answer prompt and one judge per dataset for both. Never part
 of a release. Spec: `spec/features/memory/7-benchmark.md`.
 
+## The free test of `suggest`
+
+```bash
+cargo run -p vam-memory-bench -- suggest
+```
+
+It puts `bench/memory/suggest/set.json` through the broker's own `suggest`, by words only: no key, no network, no cost. `--set <file>` takes another list. The list has one invented person, with facts in both lists and 40 messages: 20 that a fact fits and 20 that none fits.
+
+For each message it prints what was shown, what should be, and the best word score of a right and of a wrong fact. The line to pass:
+
+* at most 1 of the 20 that nothing fits gets a fact;
+* at least 9 of 10 facts shown are right;
+* at least 8 of the 20 others get a right fact.
+
+It prints `pass` or `fail`, and a fail ends with an error. It says nothing about the match by meaning or about better answers.
+
 ## Operator note
 
 No model call happens until the owner approves a paid run. Every step before `run` is free and offline.

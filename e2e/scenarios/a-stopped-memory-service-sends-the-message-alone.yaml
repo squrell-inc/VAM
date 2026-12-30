@@ -1,0 +1,34 @@
+id: a-stopped-memory-service-sends-the-message-alone
+title: A memory service that is down sends the message alone
+description: >
+  A fact is saved and the memory broker then stops. A message sent with memory suggestions on still runs and succeeds without a note, and the run records that suggestions were unavailable.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: "e2e-step:s Please remember how I like client updates"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - expect: { event: memory.ingested, fields: { broker_id: vam.memory, outcome: ingested } }
+  - stop-broker: { broker: vam.memory }
+  - chat: { text: "e2e-step:z Write the update for the client with numbers", harness: { context: { suggestMemories: true } } }
+  - expect: { run: succeeded }
+then:
+  - expect: { event: memory.suggested, fields: { outcome: unavailable } }
+  - expect: { thread: { role: assistant, contains: "no note" } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/hsp_hooks.rs
+mock:
+  - when: { step: s, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "Client updates: short, numbers first", category: preference, scope: personal } } }
+  - when: { step: s }
+    reply: { text: Saved. }
+  - when: { step: z, anyContains: "[Harness note: saved facts" }
+    reply: { text: "note leaked" }
+  - when: { step: z }
+    reply: { text: "no note" }
+status: active

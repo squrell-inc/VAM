@@ -14,15 +14,18 @@ use vam_spec::v1::{
 };
 
 use crate::brief::{self, Brief};
+use crate::change::{self, ChangeCall};
 use crate::embed::{Embedder, Embedding, EmbeddingConfig, KEY_NAME};
-use crate::erase;
+use crate::erase::{self, EraseCall};
 use crate::error::ToolError;
 use crate::gate::Caller;
 use crate::ingest::{self, IngestCall};
+use crate::list;
 use crate::recall::{self, RecallCall};
 use crate::remember::{self, RememberCall};
 use crate::rules::Rules;
 use crate::store::{Asker, Store};
+use crate::suggest::{self, SuggestCall};
 use crate::tools;
 use crate::usage;
 
@@ -138,22 +141,29 @@ impl MemoryBroker {
             .as_ref()
             .map(struct_to_json)
             .unwrap_or_else(|| json!({}));
+        // `suggest` takes the lock itself, so that it can let go of it while it embeds.
+        if req.tool_name == tools::SUGGEST {
+            return self.suggest_once(req, &caller, &args);
+        }
         if self.at_work().contains(&caller.tenant) {
             return Err(ToolError::at_work());
         }
         let _one_at_a_time = self.one_at_a_time();
+        // `list` writes nothing (ME-R507), so it marks no run: the next other call does.
+        if req.tool_name == tools::LIST {
+            return list::list(&inner.store, &inner.rules, &caller, &args);
+        }
         self.mark_asked(&caller.tenant)?;
-        // The call's key (MEB-R6): borrowed from the request for this call only, held by nothing
-        // that outlives this frame, never logged, stored or returned.
-        let key = req
-            .resolved_secrets
-            .get(KEY_NAME)
-            .map(String::as_str)
-            .filter(|k| !k.is_empty());
-        let embedding = inner
-            .embedding
-            .as_ref()
-            .map(|(config, embedder)| Embedding::new(config, embedder.as_ref(), key));
+        // ME-R513: no embedder and no key, so there is no use to record for a run.
+        if req.tool_name == tools::CHANGE {
+            let call = ChangeCall {
+                caller: &caller,
+                args: &args,
+                idempotency_key: &req.idempotency_key,
+            };
+            return change::change(&inner.store, &inner.rules, &call);
+        }
+        let embedding = self.embedding_for(req);
         let embedding = embedding.as_ref();
         let mut out = match req.tool_name.as_str() {
             tools::REMEMBER => remember::remember_with(
@@ -189,13 +199,58 @@ impl MemoryBroker {
                 embedding,
             )
             .map(|answer| json!({ "result": answer })),
-            tools::ERASE => {
-                erase::erase(&inner.store, &caller, &args).map(|answer| json!({ "result": answer }))
-            }
+            tools::ERASE => erase::erase(
+                &inner.store,
+                &EraseCall {
+                    caller: &caller,
+                    args: &args,
+                    idempotency_key: &req.idempotency_key,
+                },
+            ),
             _ => Err(ToolError::bad_request("unknown tool")),
         }?;
         // MEB-R16: one entry per embedding request this call sent, on success and fallback alike.
         if let Some(e) = embedding {
+            usage::attach(&mut out, &e.usage());
+        }
+        Ok(out)
+    }
+
+    /// The embedding of one call, with the call's key (MEB-R6): borrowed from the request for this
+    /// call only, held by nothing that outlives it, never logged, stored or returned.
+    fn embedding_for<'a>(&'a self, req: &'a InvokeRequest) -> Option<Embedding<'a>> {
+        let key = req
+            .resolved_secrets
+            .get(KEY_NAME)
+            .map(String::as_str)
+            .filter(|k| !k.is_empty());
+        self.inner
+            .embedding
+            .as_ref()
+            .map(|(config, embedder)| Embedding::new(config, embedder.as_ref(), key))
+    }
+
+    fn suggest_once(
+        &self,
+        req: &InvokeRequest,
+        caller: &Caller,
+        args: &Value,
+    ) -> Result<Value, ToolError> {
+        let embedding = self.embedding_for(req);
+        let hold = || {
+            if self.at_work().contains(&caller.tenant) {
+                return Err(ToolError::at_work());
+            }
+            Ok(self.one_at_a_time())
+        };
+        let mut out = suggest::suggest_with(
+            &self.inner.store,
+            &self.inner.rules,
+            &SuggestCall { caller, args },
+            embedding.as_ref(),
+            hold,
+        )?;
+        if let Some(e) = &embedding {
             usage::attach(&mut out, &e.usage());
         }
         Ok(out)
@@ -423,7 +478,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_tools_answers_all_three() {
+    async fn list_tools_answers_all_seven() {
         let (b, _d) = broker();
         let r = b
             .list_tools(tonic::Request::new(ListToolsRequest::default()))
@@ -431,8 +486,58 @@ mod tests {
             .unwrap()
             .into_inner();
         let names: Vec<_> = r.tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["remember", "recall", "ingest", "erase"]);
+        assert_eq!(
+            names,
+            ["remember", "recall", "ingest", "erase", "suggest", "list", "change"]
+        );
         assert!(r.tools[0].description.contains("Allowed categories"));
+    }
+
+    #[test]
+    fn list_marks_no_run_and_waits_for_cleanup() {
+        let (b, _d) = broker();
+        b.run(&request(
+            "remember",
+            json!({"text": "Reply in German", "category": "preference", "scope": "personal"}),
+            "",
+        ))
+        .unwrap();
+        let waits = ("acme".to_string(), "u1".to_string(), "run1".to_string());
+        b.inner.asked.lock().unwrap().push(waits.clone());
+        let mut list = request("list", json!({}), "");
+        let ctx = list.caller_context.as_mut().unwrap();
+        ctx.space_id.clear();
+        ctx.thread_id.clear();
+        let out = b.run(&list).unwrap();
+        assert_eq!(out["memories"].as_array().unwrap().len(), 1, "{out}");
+        assert_eq!(*b.inner.asked.lock().unwrap(), [waits]);
+        b.at_work().insert("acme".into());
+        assert_eq!(b.run(&list).unwrap_err(), ToolError::at_work());
+    }
+
+    #[test]
+    fn change_marks_waiting_runs_and_waits_for_cleanup() {
+        let (b, _d) = broker();
+        let saved = b
+            .run(&request(
+                "remember",
+                json!({"text": "Reply in German", "category": "preference", "scope": "personal"}),
+                "",
+            ))
+            .unwrap();
+        let id = saved["result"].as_str().unwrap();
+        let id = id.split_whitespace().nth(1).unwrap();
+        let waits = ("acme".to_string(), "u1".to_string(), "run1".to_string());
+        b.inner.asked.lock().unwrap().push(waits);
+        let mut change = request("change", json!({"id": id, "text": "Reply in French"}), "");
+        let ctx = change.caller_context.as_mut().unwrap();
+        ctx.space_id.clear();
+        ctx.thread_id.clear();
+        let out = b.run(&change).unwrap();
+        assert_eq!(out["memory"]["text"], "Reply in French", "{out}");
+        assert!(b.inner.asked.lock().unwrap().is_empty());
+        b.at_work().insert("acme".into());
+        assert_eq!(b.run(&change).unwrap_err(), ToolError::at_work());
     }
 
     #[tokio::test]
@@ -654,6 +759,106 @@ mod tests {
             json!({"text": text, "category": "preference", "scope": "personal"}),
             "",
         )
+    }
+
+    /// The mock, which stops at a message with `waits` in it until the test lets it go.
+    struct Stops {
+        entered: std::sync::mpsc::Sender<()>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl Embedder for Stops {
+        fn embed(
+            &self,
+            key: Option<&str>,
+            texts: &[String],
+            limit: std::time::Duration,
+        ) -> Result<crate::embed::Embedded, crate::embed::EmbedFail> {
+            if texts.iter().any(|t| t.contains("waits")) {
+                self.entered.send(()).unwrap();
+                self.release.lock().unwrap().recv().unwrap();
+            }
+            crate::embed::MockEmbedder::new(64).embed(key, texts, limit)
+        }
+    }
+
+    #[test]
+    fn other_calls_go_on_while_suggest_waits() {
+        use std::sync::mpsc::channel;
+        let patience = std::time::Duration::from_secs(10);
+        let (entered, is_in) = channel();
+        let (release, held) = channel();
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = test_store(dir.path());
+        let stops = Stops {
+            entered,
+            release: Mutex::new(held),
+        };
+        let b = MemoryBroker::with_embedding(
+            store,
+            Rules::default(),
+            Some((config(64), Arc::new(stops))),
+        );
+        b.run(&with_key(save_req("Client updates hold numbers"), "k"))
+            .unwrap();
+
+        let waiting = {
+            let b = b.clone();
+            let ask = request(
+                "suggest",
+                json!({"text": "waits for client updates numbers"}),
+                "",
+            );
+            std::thread::spawn(move || b.run(&with_key(ask, "k")))
+        };
+        is_in.recv_timeout(patience).expect("suggest embeds");
+        let (done, other) = channel();
+        {
+            let b = b.clone();
+            std::thread::spawn(move || done.send(b.run(&save_req("Lunch is vegetarian"))));
+        }
+        let saved = other.recv_timeout(patience);
+        release.send(()).unwrap();
+        saved.expect("a save goes on while suggest waits").unwrap();
+        let out = waiting.join().unwrap().unwrap();
+        assert_eq!(out["facts"].as_array().unwrap().len(), 1, "{out}");
+        assert_eq!(out["usage"].as_array().unwrap().len(), 1, "{out}");
+    }
+
+    #[test]
+    fn suggest_refuses_when_cleanup_began_while_it_waited() {
+        use std::sync::mpsc::channel;
+        let patience = std::time::Duration::from_secs(10);
+        let (entered, is_in) = channel();
+        let (release, held) = channel();
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = test_store(dir.path());
+        let stops = Stops {
+            entered,
+            release: Mutex::new(held),
+        };
+        let b = MemoryBroker::with_embedding(
+            store,
+            Rules::default(),
+            Some((config(64), Arc::new(stops))),
+        );
+        b.run(&with_key(save_req("Client updates hold numbers"), "k"))
+            .unwrap();
+
+        let ask = request(
+            "suggest",
+            json!({"text": "waits for client updates numbers"}),
+            "",
+        );
+        let tenant = Caller::from_context(ask.caller_context.as_ref()).tenant;
+        let waiting = {
+            let b = b.clone();
+            std::thread::spawn(move || b.run(&with_key(ask, "k")))
+        };
+        is_in.recv_timeout(patience).expect("suggest embeds");
+        b.at_work().insert(tenant);
+        release.send(()).unwrap();
+        assert_eq!(waiting.join().unwrap().unwrap_err(), ToolError::at_work());
     }
 
     #[tokio::test]

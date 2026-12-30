@@ -1,0 +1,44 @@
+id: a-message-that-fits-nothing-gets-no-note
+title: A message that no saved fact fits gets no note
+description: >
+  One saved fact shares a single word with the later message and another is pinned. An earlier message with nearly the same words is kept. With memory suggestions on, the message gets no note and the run records that nothing fitted.
+tags: [chat]
+needs: process
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: "e2e-step:o Please remember when the garden is watered"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: "e2e-step:p Please remember how I plan parties, and keep it pinned"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: "e2e-step:e Last year we had to plan a garden party"
+  - expect: { run: succeeded }
+  - expect: { event: memory.ingested, fields: { broker_id: vam.memory, outcome: ingested } }
+  - chat: { text: "e2e-step:q Plan the garden party", harness: { context: { suggestMemories: true } } }
+  - expect: { run: succeeded }
+then:
+  - expect: { event: memory.suggested, fields: { outcome: none } }
+  - expect: { thread: { role: assistant, contains: "no note" } }
+guards:
+  - vam:brokers/vam-memory/src/broker.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+mock:
+  - when: { step: o, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "The garden is watered on Mondays", category: preference, scope: personal } } }
+  - when: { step: o }
+    reply: { text: Saved. }
+  - when: { step: p, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "Plan every garden party for Saturdays", category: preference, scope: personal, pin: true } } }
+  - when: { step: p }
+    reply: { text: Saved. }
+  - when: { step: e }
+    reply: { text: "noted" }
+  - when: { step: q, anyContains: "[Harness note: saved facts" }
+    reply: { text: "note leaked" }
+  - when: { step: q }
+    reply: { text: "no note" }
+status: active

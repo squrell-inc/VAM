@@ -24,6 +24,7 @@ pub mod marketplaces;
 pub mod mcp_connections;
 pub mod mcp_oauth;
 pub mod me;
+mod memories;
 pub mod models;
 pub mod node_copies;
 pub mod node_notify;
@@ -286,6 +287,7 @@ pub fn router(state: AppState) -> Router {
         .merge(page_actions::routes())
         .merge(page_templates::routes())
         .merge(pins::routes())
+        .merge(memories::routes())
         .merge(dashboards::routes())
         .merge(connectors::routes())
         .merge(marketplaces::routes())
@@ -350,7 +352,9 @@ pub fn router(state: AppState) -> Router {
             async move { crate::api::auth::bearer_auth_middleware(store, req, next).await }
         }))
         .layer(middleware::from_fn_with_state(limits, rate_limit::ip_layer))
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(memories::request_span))
+        // Outside of the sign-in check and the limits, so that their refusals get it too.
+        .layer(middleware::from_fn(memories::no_store))
         // Outside of everything that logs, counts or checks a sign-in.
         .layer(middleware::from_fn(voice_live::protocol_sign_in))
         .with_state(state)
@@ -3236,6 +3240,7 @@ async fn run_lifecycle(
     timer: Option<crate::timing::SharedPhaseTimer>,
     inbound_parent: Option<vam_telemetry::Traceparent>,
     pool_claim: Option<crate::warm_pool::PoolClaim>,
+    search: Option<crate::suggested_memories::Pending>,
 ) {
     let run_span = tracing::info_span!(
         "run",
@@ -3353,6 +3358,12 @@ async fn run_lifecycle(
         recorder
             .record_task_start(&user_prompt, &model, &agent_digest, false, source)
             .await;
+    }
+
+    // ME-R408: the memories are taken before the task goes to the machine, so their lines are
+    // stored before its first model request. A return above drops the search.
+    if let Some(search) = search {
+        search.take().await;
     }
 
     let dispatch_span =
@@ -8489,6 +8500,7 @@ mod thread_start_tests {
             None,
             None,
             None,
+            None,
         )
         .await;
         assert_eq!(store.get_run_state(RUN).unwrap(), "FAILED");
@@ -8778,7 +8790,7 @@ mod approval_card_tests {
 
 #[cfg(test)]
 #[path = "prepared_thread_tests.rs"]
-mod prepared_thread;
+pub(crate) mod prepared_thread;
 
 #[cfg(test)]
 mod suspend_end_tests;

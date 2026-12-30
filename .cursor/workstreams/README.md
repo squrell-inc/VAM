@@ -46,7 +46,7 @@ New tracker: copy `_template.md` to `<slug>.md` and add a row below. Team norms 
 | `chores` | Chores by card and key types for secrets (`design/chores.md`, specs in `spec/features/chores/`); branch `feat/chores` (VAM, Squrell-App, vam-marketplace) | shipped | KT1 to KT4 and CH1 to CH5 released to `main` 2026-12-29 with v0.1.0-rc.11; checklists out |
 | `app-repairs` | App repairs: the Share window for apps, the reason a page cannot open, the app guide (spec in `spec/features/app-repairs/`); branch `fix/app-repairs` (VAM and Squrell-App) | shipped | released to `main` 2026-12-26 with v0.1.0-rc.10; checklists out |
 | `private-marketplaces` | Private marketplaces: a private github.com repo read with an admin's read-only key, behind a node setting (`design/private-marketplaces.md`, specs in `spec/features/private-marketplaces/`); branch `feat/private-marketplaces` (VAM and Squrell-App) | shipped | PM1 released to `main` 2026-12-29 with v0.1.0-rc.11; checklists out |
-| `assistant` | Assistant: memory for every agent, the assistant's own sources and times, Teams (`design/memory-every-agent.md`, `design/own-assistant.md`, `design/teams-connector.md`); branch `feat/assistant` (VAM, Squrell-App, vam-marketplace) | active | ME1, ME3, TM1 and TM5, and the VAM parts of TM2 and TM3, released to `main` 2026-12-29 with v0.1.0-rc.11; ME4 next |
+| `assistant` | Assistant: memory for every agent, the assistant's own sources and times, Teams (`design/memory-every-agent.md`, `design/own-assistant.md`, `design/teams-connector.md`); branch `feat/assistant` (VAM, Squrell-App, vam-marketplace) | active | ME1, ME3, TM1 and TM5, and the VAM parts of TM2 and TM3, released to `main` 2026-12-29 with v0.1.0-rc.11; ME4 built, ME5 next |
 
 ## Backlog (no tracker)
 

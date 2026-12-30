@@ -1359,7 +1359,13 @@ pub(crate) fn build_openai_body_with(
             mark_openai_message(&mut messages[i], openai_part_marker(plan.static_ttl));
         }
         // A system message already turned into parts keeps its static marker.
-        let moving = messages
+        // Not on the host's notes at the end: they are not stored.
+        let notes = wire.trailing_notes.min(request.messages.len());
+        let end = positions
+            .get(request.messages.len() - notes)
+            .copied()
+            .unwrap_or(messages.len());
+        let moving = messages[..end]
             .iter()
             .rposition(|m| m["role"] != "tool" && has_text(m));
         if let Some(i) = moving {
@@ -1585,11 +1591,14 @@ fn build_anthropic_body_with(
         .context_hint
         .as_ref()
         .is_some_and(|h| h.lane == vam_spec::v1::context_hint::Lane::Note as i32);
-    let unstored_note = request
-        .messages
-        .last()
-        .filter(|m| note_lane && vam_spec::compaction::is_recitation_note(m))
-        .map(|m| m as *const vam_spec::v1::ChatMessage);
+    // The host's notes at the end are not stored either.
+    let by_lane = note_lane
+        && request
+            .messages
+            .last()
+            .is_some_and(vam_spec::compaction::is_recitation_note);
+    let tail = wire.trailing_notes.max(usize::from(by_lane));
+    let first_note = request.messages.len() - tail.min(request.messages.len());
     // (API message, block) of the last block that may carry the moving mark.
     let mut moving_target: Option<(usize, usize)> = None;
 
@@ -1645,7 +1654,7 @@ fn build_anthropic_body_with(
         .enumerate()
         .filter(|(_, m)| m.role != "system")
     {
-        let is_note = unstored_note.is_some_and(|p| std::ptr::eq(p, msg));
+        let is_note = msg_index >= first_note;
         let before = (
             messages.len(),
             messages
@@ -2373,6 +2382,7 @@ impl InferenceProvider for AnthropicProvider {
                     claude_effort: wire.plan.claude_effort.clone(),
                     ..Default::default()
                 },
+                trailing_notes: wire.trailing_notes,
                 ..Default::default()
             };
             build_anthropic_body_with(
@@ -3701,6 +3711,96 @@ data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usa
         assert!(last.last().unwrap()["cache_control"].is_object());
     }
 
+    /// `request` with the memory note and a todo note at its end, on the note lane.
+    fn with_two_notes(mut request: InferenceRequest) -> InferenceRequest {
+        request.messages.push(msg("user", "Remembered: tables."));
+        request
+            .messages
+            .push(vam_spec::compaction::recitation_note("1. read"));
+        request.context_hint = Some(vam_spec::v1::ContextHint {
+            lane: vam_spec::v1::context_hint::Lane::Note as i32,
+            ..Default::default()
+        });
+        request
+    }
+
+    fn noted(trailing_notes: usize) -> WireOptions {
+        WireOptions {
+            trailing_notes,
+            ..Default::default()
+        }
+    }
+
+    /// The text (or the result) of each block that carries a mark, system blocks left out.
+    fn marked_blocks(body: &serde_json::Value) -> Vec<String> {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|m| m["content"].as_array().unwrap())
+            .filter(|b| b.get("cache_control").is_some())
+            .map(|b| {
+                b["text"]
+                    .as_str()
+                    .or(b["tool_use_id"].as_str())
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_moving_mark_sits_before_both_notes() {
+        let plan = plan_for(&explicit_long());
+        let body = |request: &InferenceRequest, notes: usize| {
+            build_anthropic_body_with(request, "m", &plan, 0, &noted(notes))
+        };
+        let both = with_two_notes(two_turn_request());
+        let marked = body(&both, 2);
+        assert_eq!(marked_blocks(&marked), ["Continue."]);
+        // Before the notes the bytes are those of the request without them.
+        let last = |b: &serde_json::Value| {
+            b["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let plain = last(&body(&two_turn_request(), 0));
+        assert_eq!(last(&marked)[..plain.len()], plain[..]);
+        assert_eq!(last(&marked).len(), plain.len() + 2);
+
+        // One note, no lane.
+        let mut one = two_turn_request();
+        one.messages.push(msg("user", "Remembered: tables."));
+        assert_eq!(marked_blocks(&body(&one, 1)), ["Continue."]);
+        // A request that ends in tool results.
+        let mut after_tools = two_turn_request();
+        after_tools.messages.pop();
+        let marked = body(&with_two_notes(after_tools), 2);
+        assert_eq!(marked_blocks(&marked), ["toolu_2"]);
+    }
+
+    #[test]
+    fn the_openrouter_mark_sits_before_both_notes() {
+        let entry = openrouter_entry(CacheRetention::Short);
+        let plan = plan_for(&entry);
+        let body = build_openai_body_with(
+            &with_two_notes(two_turn_request()),
+            &entry,
+            &plan,
+            &noted(2),
+        );
+        let marked = marked_parts(&body);
+        assert_eq!(marked.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 5]);
+        // A plan note that stands alone, with no count, keeps the mark as before.
+        let mut board = two_turn_request();
+        board
+            .messages
+            .push(vam_spec::compaction::recitation_note("board"));
+        let marked = marked_parts(&build_openai_body(&board, &entry, &plan));
+        assert_eq!(marked.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 6]);
+    }
+
     #[test]
     fn moving_mark_skips_thinking_blocks() {
         let messages = vec![serde_json::json!({
@@ -4907,6 +5007,35 @@ data: [DONE]\n\n"
             "application/json",
             r#"{"error":{"message":"thinking.block_binding: unknown beta"}}"#,
         )
+    }
+
+    #[tokio::test]
+    async fn the_retry_without_thinking_keeps_the_mark_before_the_notes() {
+        let (port, mut reqs) = serve_raw(vec![binding_400(), anthropic_ok()]).await;
+        let mut entry = claude_entry("binding-notes", port);
+        entry.cache_mode = CacheMode::ExplicitBreakpoints;
+        let plan = plan_for(&entry);
+        let wire = WireOptions {
+            trailing_notes: 2,
+            ..claude_wire(vec![])
+        };
+        let provider = AnthropicProvider::new().with_retry_policy(fast_retry());
+        let mut rx = provider
+            .infer_with(
+                with_two_notes(two_turn_request()),
+                entry,
+                Some(SecretString::new("key".to_string())),
+                &plan,
+                &wire,
+            )
+            .await
+            .unwrap();
+        assert!(drain(&mut rx).await);
+        reqs.recv().await.unwrap();
+        let (_, retry) = reqs.recv().await.unwrap();
+        let retry: serde_json::Value = serde_json::from_slice(&retry).unwrap();
+        assert!(retry.get("thinking").is_none());
+        assert_eq!(marked_blocks(&retry), ["Continue."]);
     }
 
     #[tokio::test]

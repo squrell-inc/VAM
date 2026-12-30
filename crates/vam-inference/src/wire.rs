@@ -135,6 +135,8 @@ pub struct WireOptions {
     pub replay: Vec<(usize, Vec<serde_json::Value>)>,
     /// Where the provider leaves the reply it parsed.
     pub slot: ReplySlot,
+    /// Last messages the host marks as notes; the moving mark sits before them; 0: as before.
+    pub trailing_notes: usize,
 }
 
 pub fn plan_wire(entry: &ModelCatalogEntry, adapter: &Adapter, has_tools: bool) -> WirePlan {
