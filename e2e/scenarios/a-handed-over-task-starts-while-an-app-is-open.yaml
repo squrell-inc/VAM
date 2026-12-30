@@ -1,0 +1,89 @@
+id: a-handed-over-task-starts-while-an-app-is-open
+title: A task handed over to an agent starts while its app is open
+description: >
+  A press of the owner's app wakes the app's machine in the agent's Space. Another agent then hands a task to that agent. The task does not wait for the machine to sleep: it starts, runs and finishes, and the other agent's thread shows it as done.
+tags: [delegation, apps]
+needs: process
+given:
+  - org-admin
+  - { piece: agent-that-builds-apps, as: kid }
+  - { piece: agent-that-delegates-without-asking, as: boss }
+when:
+  - chat: { text: "e2e-step:build Write the snack app", agent: kid }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", agent: kid, thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Snack money } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: p1, body: {"action": "add", "input": {"title": "Tea", "cost": "12"}}, fields: { status: ok, durable: true, result.message: "Added Tea" } }
+  - chat: { text: "e2e-step:ask Ask {{name:kid}} for a quick check", agent: boss }
+  - expect: { run: succeeded }
+  - wait-run: { agent: kid, label: child }
+then:
+  - expect: { run: succeeded }
+  - expect: { of: 2, thread-info: { fields: { children.0.state: done } } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/inbox.rs
+  - vam:crates/vam-orchestrator/src/app_idle.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/delegation.rs
+mock:
+  - when: { contains: "<vam:report" }
+    reply: { text: "The job is done." }
+  - when: { step: ask, toolName: delegate_run }
+    reply: { text: "Handed over." }
+  - when: { step: ask, stepStart: true }
+    reply:
+      toolCall:
+        name: delegate_run
+        args:
+          agentUrn: "urn:vam:agent:local.vam.dev/e2e/{{last:kid-}}"
+          title: "Quick check"
+          message: "e2e-step:child Say done. mock-script:a-handed-over-task-starts-while-an-app-is-open"
+  - when: { step: child, stepStart: true }
+    reply: { text: done }
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: pending
+expectFail: { step: then.0, class: product }
