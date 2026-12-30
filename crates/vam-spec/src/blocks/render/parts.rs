@@ -19,20 +19,30 @@ impl<'a> R<'a> {
         if !self.shows(e, sc) || self.depth >= MAX_DEPTH {
             return String::new();
         }
+        let boxed = |body: &str| fill(t::PART, &[("cls", t::t(extra)), ("body", h(body))]);
+        if let Some(issue) = self.fills.spent(&part.filler) {
+            self.left_out(issue);
+            return boxed("");
+        }
         let mut args = Vec::with_capacity(part.params.len());
         for (i, name) in part.params.iter().enumerate() {
             let named = || call.named.iter().find(|n| &n.name == name);
             let given = call.pos.get(i).or_else(|| named().map(|n| &n.value));
             args.push(given.map_or(Value::Null, |x| self.val(x, sc)));
         }
-        let body = match self.fills.fill(&part.filler, &args) {
-            Ok(html) => self.sending(&html, &part.file),
+        let drawn = self.fills.fill(&part.filler, &args).and_then(|html| {
+            let body = self.sending(&html, &part.file);
+            self.fills.place(&part.filler, html.len(), &body)?;
+            Ok(body)
+        });
+        let body = match drawn {
+            Ok(body) => body,
             Err(issue) => {
                 self.left_out(issue);
                 String::new()
             }
         };
-        fill(t::PART, &[("cls", t::t(extra)), ("body", h(&body))])
+        boxed(&body)
     }
 
     /// VAM's line for the answer and its question, in each form and button of `html` that sends.
