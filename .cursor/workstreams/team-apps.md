@@ -352,7 +352,7 @@ One after the other in one worktree, each in a fresh agent.
 | W2 | 2.3 to 2.5 | Sonnet high | Security: who has which level | W1 | M, 700 | [x] |
 | W3 | 2.6 to 2.9 | Sonnet high | Security: each press and open is checked, also after a wait | W2 | L, 900 | [x] |
 | W4 | 2.10 to 2.12 | Sonnet medium | What a colleague reads, after an existing pattern, and the papers | W3 | M, 700 | [x] |
-| **PR 2** W5 | 2.13, 2.14 | Sonnet medium | One number, raised in few places | PR 1 | M, 500 | [ ] |
+| **PR 2** W5 | 2.13, 2.14 | Sonnet medium | One number, raised in few places | PR 1 | M, 500 | [x] |
 | W6 | 2.15, 2.16 | Sonnet high | Many people at once: a mistake shows old data or lets the line hang | W5 | M, 800 | [ ] |
 | W7 | 2.17 to 2.20 | Sonnet medium | One notice, two optional fields, the papers | W6 | M, 700 | [ ] |
 
@@ -439,9 +439,9 @@ integration tests, a microVM, many people on a real node (phase 9).
 **T4:** `cargo test -p vam-orchestrator --lib -- api::pages page_share pages::`; `npm run check:gen` and the tests in `sdk/typescript`. Scenarios: the CI line of PR 1.
 
 ### W5: anything new? (PR 2)
-- [ ] `TA-2.13` **`change_no`** (R54). The column; one function that raises it; called in `save_held` right after the history has the version, whatever fails after that (fact 4), in `go_back_locked` and
+- [x] `TA-2.13` **`change_no`** (R54). The column; one function that raises it; called in `save_held` right after the history has the version, whatever fails after that (fact 4), in `go_back_locked` and
   `carry_out`; all rows once in `run_startup_reconciliation`, before a request is served; the seconds of the restore in `restore/switch.rs`. Tests: each row of table C, and a stop between the save and the number.
-- [ ] `TA-2.14` **`?since=`** (R55). In `get_page`, right after the access check and before all else. Tests: bad values, with `version` and `dataVersion`, a document, an app without data (0), nothing written.
+- [x] `TA-2.14` **`?since=`** (R55). In `get_page`, right after the access check and before all else. Tests: bad values, with `version` and `dataVersion`, a document, an app without data (0), nothing written.
 
 **Traps**
 1. A delete finished after a stop finds the data already gone. The number has gone up at the start, so it need not again; it must have gone up in one of the two.
@@ -521,6 +521,12 @@ R59, R60: 2.17. R61: 2.13, 2.18, 2.19. All 22 have an item. TA-2.1 has no requir
 ### Found in W4
 - **Closed 2026-12-30** (the step now asks for `press`). `only-the-owner-manages-a-shared-app` stayed pending, red at `then.14`: it wants `versions.0.cause` `moved_in` after a press and then the share. The move adds no data version when there is a history, so the newest stays `press` (as `sharing-an-app-moves-it-and-keeps-its-data-and-history` shows). Everything else in it passes (tried with that one field left out). TA-R51 stays pending with it.
 - `GET /v1/pages/{id}` checks access once, before it draws. TA-R45 asks no second check for a read.
+
+### Found in W5
+- `?since=` asks `page_access` through `reach`, not `let_in`: every level may ask, and a refusal is the 404 of a missing page. A 204 has no body.
+- `change_no` is raised by `raise_change_no` (`data_sets.rs`) alone, forced to disk. W6 and W7 add no save path. A new way to write a history must call it.
+- A delete that fails after its history changed raises the number too (`carry_out`), as the history may be empty by then.
+- `openapi.yaml` has no `since` yet (W7, TA-2.20).
 
 ## Progress log
 

@@ -67,6 +67,14 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         );
         ",
     )?;
+    // Goes up with each change to the data, so that an open app can ask for news (team-apps
+    // TA-R54).
+    crate::spaces::add_column_if_missing(
+        connection,
+        "data_sets",
+        "change_no",
+        "INTEGER NOT NULL DEFAULT 1",
+    )?;
     connection.execute_batch(removals::SCHEMA)?;
     Ok(())
 }
@@ -403,6 +411,37 @@ impl SqliteWorkflowStore {
              WHERE data_set_id = ?1 AND (state <> ?2 OR state_reason IS NOT ?3)",
             params![id, state.as_str(), reason.map(Reason::as_str), now_ms()],
         )?;
+        Ok(())
+    }
+
+    /// The number of the newest change to an app's data, 0 for an app without any.
+    pub(crate) fn change_no(&self, page_id: &str) -> Result<i64, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        let sql = "SELECT change_no FROM data_sets WHERE page_id = ?1";
+        let number = conn.query_row(sql, [page_id], |r| r.get(0)).optional()?;
+        Ok(number.unwrap_or(0))
+    }
+
+    /// Counts one change to an app's data, after its history has it (team-apps TA-R54). The change
+    /// stands when this can't be written, also on the second try.
+    pub(crate) fn raise_change_no(&self, id: &str) {
+        let raise = || {
+            self.durably(|conn| {
+                conn.execute(
+                    "UPDATE data_sets SET change_no = change_no + 1 WHERE data_set_id = ?1",
+                    [id],
+                )
+            })
+        };
+        if let Err(e) = raise().or_else(|_| raise()) {
+            tracing::error!(page = id, "a change to an app's data was not counted: {e}");
+        }
+    }
+
+    /// One up for each app with data when VAM starts: a stop between a save and its number could
+    /// hide the change (team-apps TA-R54).
+    pub(crate) fn raise_every_change_no(&self) -> Result<(), OrchestratorError> {
+        self.durably(|conn| conn.execute("UPDATE data_sets SET change_no = change_no + 1", []))?;
         Ok(())
     }
 

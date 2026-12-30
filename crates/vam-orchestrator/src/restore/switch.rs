@@ -468,15 +468,17 @@ impl Rows<'_> {
         }
         tx.execute(
             "INSERT INTO data_sets (data_set_id, page_id, owner_user_id, space_id, folder, state,
-                state_since, created_at)
-             VALUES (?1, ?1, ?2, ?3, ?4, 'safe', ?5, ?6)",
+                state_since, created_at, change_no)
+             VALUES (?1, ?1, ?2, ?3, ?4, 'safe', ?5, ?6, ?7)",
             params![
                 page.page_id,
                 page.owner_user_id,
                 list.workspace.space_id,
                 list.data_set.folder,
                 now_ms(),
-                list.data_set.created_at
+                list.data_set.created_at,
+                // In seconds, which is above any count of changes (team-apps TA-R54).
+                self.now
             ],
         )?;
         tx.execute(
