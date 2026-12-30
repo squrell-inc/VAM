@@ -101,11 +101,11 @@ Status: met
 Proves: an-agent-with-no-tool-rules-makes-tests-and-uses-an-app (a `:free` press without a card, an `:ask` press with one); unit tests: vam-orchestrator `use_app/tests.rs`
 Status: met
 
-**FA-R128** WHEN a run belongs to a shared App, or works in its workspace, THE SYSTEM SHALL give nothing of FA5, not even the files. There, outsiders write to the agent, and `make` is off (UA-R42; question 9).
+**FA-R128** WHEN a run belongs to a shared App, or works in its workspace, THE SYSTEM SHALL give nothing of FA5, not even the files. There, outsiders write to the agent, and `make` is off (UA-R42; question 9). A session with no run or an unknown agent gets nothing.
 Proves: unit tests: vam-orchestrator `every_agent/tests.rs`
 Status: met
 
-**FA-R129** WHEN an agent still has a policy in the old format THE SYSTEM SHALL give it the same, at both checks that a file call passes, the tool's and the path's. There, only a `forbid` that hits the call, or a tool that the policy asks for, counts as naming the tool; a missing permission doesn't (question 6).
+**FA-R129** WHEN an agent still has a policy in the old format THE SYSTEM SHALL give it the same, at both checks that a file call passes, the tool's and the path's. There, only a `forbid` that hits the call, or a tool that the policy asks for, counts as naming the tool; a missing permission doesn't (question 6). An agent whose declared policy is missing gets nothing.
 Proves: unit tests: vam-orchestrator `every_agent/tests.rs`
 Status: met
 
@@ -210,6 +210,8 @@ schemas (vam-runtime `the_size_of_the_eight_app_tools`), or roughly 1,700 tokens
 | 2026-12-30 | FA-R121 | A | coordinator 2026-12-30 05:46Z | | A paused "Always deny": own settings decide |
 | 2026-12-30 | Scenarios | A | coordinator 2026-12-30 05:46Z | | A fourth scenario that would break, and a third new test agent |
 | 2026-12-30 | FA-R124 | A | coordinator 2026-12-30 05:46Z (wording of that answer) | | Said as built: any published old app whose folder holds the file, also in a background job's main workspace |
+| 2026-12-30 | FA-R128 | A | coordinator 2026-12-30 05:46Z (plan question 7), spec, strict reading | | A session with no run or an unknown agent gets nothing |
+| 2026-12-30 | FA-R129 | A | coordinator 2026-12-30 05:46Z (plan question 7), spec, strict reading | | An agent whose declared policy is missing gets nothing |
 
 ## Questions to the owner
 

@@ -1003,8 +1003,11 @@ fn a_test_of_an_app_made_of_files_needs_no_run() {
             .advertised_tool_names(&w.store)
             .contains(&"try_app".to_string()));
         assert_runs(&send(&w, "try_app", small.clone()));
-        for unread in [old.clone(), json!({ "path": "notes.md" }), json!({})] {
-            assert_refused(&send(&w, "try_app", unread), NEEDS_RUN);
+        assert_refused(&send(&w, "try_app", old.clone()), NEEDS_RUN);
+        assert_eq!(last(&w).1, "gate");
+        let limit = limit_sentence("try_app").expect("sentence");
+        for unread in [json!({ "path": "notes.md" }), json!({})] {
+            assert_refused(&send(&w, "try_app", unread), limit);
             assert_eq!(last(&w).1, "gate");
         }
     }

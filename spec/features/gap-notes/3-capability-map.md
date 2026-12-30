@@ -196,4 +196,4 @@ does. The lever is turned on with `chat: { harness: { context: { capabilityMap: 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-10 | GN-R30, R32, R33 | A | coordinator 2026-12-10 23:37Z | spec | Design section 4 lists "Can do with a fix" for missing connectors and secrets, "Make" when `page_publish` is offered, and "Not here" for run code and files. Those facts are not on hand at run start (catalog and skill cards are built at session boot; required secrets refuse the run). The first cut keeps only lines from facts on hand; the rest is follow-up GN3b. |
-| 2026-12-29 | GN-R30 | B | coordinator 2026-12-29 12:18Z | | The "Make" line also without a rule, as "Make: apps with page_publish." where only apps give the tool (FA-R131) |
+| 2026-12-29 | GN-R30 | B | coordinator 2026-12-29 12:18Z | | The "Make" line also without a rule, as "Make: apps with page_publish." where only apps give the tool; the full "Make" line also shows without a rule when the default or an old policy allows or asks (FA-R131) |
