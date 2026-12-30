@@ -206,6 +206,8 @@ call changed it) it is deleted, the run boots as today, and the receipt says `su
 A snapshot goes when its thread, its agent or the person's access to it is deleted or revoked, when its Space is
 erased, when a memory forget is answered for the person, and when it expires.
 
+A run whose rules for apps differ from the kept machine's boots its own machine. A run that wakes on its own parked machine keeps the guide it had.
+
 The default stays off until the memory erase hook (M12) lands.
 
 If the kill of the paused VM cannot confirm that the VMM is gone, no machine is kept (`suspend skipped: the

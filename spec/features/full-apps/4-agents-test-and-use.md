@@ -153,11 +153,11 @@ Status: met
 
 ### The guide and the starter app
 
-**FA-R104** WHEN vamd writes the skill `vam-pages` THE SYSTEM SHALL make `apps.md` the guide for small apps, and keep today's text for old apps, without changes, as `old-apps.md` (question 5). `apps.md` has 2 bytes left of its 8 KiB today, so both can't share it. Each stays within 8 KiB. `SKILLS.md`, within its 16 KiB, sends an agent to `apps.md` for every new app. `apps.md` sends it to `old-apps.md` only for an app folder that has a `page.json`, or for an app that needs a button that calls a connected tool or takes a list of rows: that whole app is then written in the old format. `recipes.md` gets one short note: write the buttons shown as JSON as headers in `actions.sql`; each list becomes a `:many` question, read as `data.<question>` with `item.<column>`; single values become columns of a `:one` question, read as `data.<question>.<column>`. `old-apps.md` goes with the old apps.
+**FA-R104** WHEN vamd writes the skill `vam-pages` THE SYSTEM SHALL make `apps.md` the guide for small apps, and keep today's text for old apps, without changes, as `old-apps.md` (question 5). `apps.md` has 2 bytes left of its 8 KiB today, so both can't share it. Each stays within 8 KiB. `SKILLS.md`, within its 16 KiB, sends an agent to `apps.md` for every new app. `apps.md` sends it to `old-apps.md` only for an app folder that has a `page.json`, or for an app that needs a button that calls a connected tool or takes a list of rows: that whole app is then written in the old format. `recipes.md` gets one short note: write the buttons shown as JSON as headers in `actions.sql`; each list becomes a `:many` question, read as `data.<question>` with `item.<column>`; single values become columns of a `:one` question, read as `data.<question>.<column>`. `old-apps.md` goes with the old apps. (changed by FA-R204)
 Proves: an-agent-reads-the-guide-for-an-app-made-of-files; unit tests: vam-orchestrator `pages_skill::tests::` `vam_pages_stays_within_its_size`, `seed_replaces_a_package_folder_named_vam_pages`, `each_link_of_the_skill_leads_to_a_file`
 Status: met
 
-**FA-R105** WHEN an agent reads `apps.md` THE SYSTEM SHALL tell it, in this order:
+**FA-R105** WHEN an agent reads `apps.md` THE SYSTEM SHALL tell it, in this order: (changed by FA-R204)
 
 | Part | What it says |
 |---|---|
@@ -239,6 +239,7 @@ before it publishes.
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-29 | FA-R104, FA-R105 (full-apps), HP-R7, HP-R8 (harness-pages) | B | coordinator 2026-12-29 12:30Z | | With rules, `apps.md` and `old-apps.md` begin with them, and the 8 KiB count without them (FA-R204, FA-R205) |
 | 2026-12-29 | FA-R6 (full-apps) | B | coordinator 2026-12-29 12:03Z | | One more kind of request, `sample`, which only a test sends (FA-R94) |
 | 2026-12-29 | FA-R34, FA-R37 (full-apps) | A | coordinator 2026-12-29 12:03Z | | The maker of `page.json` and the words of the faults live in `vam-spec` (FA-R91) |
 | 2026-12-29 | FA-R49 (full-apps) | B | coordinator 2026-12-29 12:03Z | | `try_app` now takes a small app (FA-R90) |

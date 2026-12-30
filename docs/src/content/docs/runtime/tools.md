@@ -238,6 +238,8 @@ under the locks of a real press, and it gets only the copy's data folder. A test
 that is fine doesn't promise a publish, because the machine has no published version. The `vam-pages` skill tells an
 agent how to write such an app (`apps.md`); `old-apps.md` is for the other kind.
 
+**Company rules for apps.** An admin's text (`appRules` in `/v1/node/theme`) stands at the top of `apps.md` and `old-apps.md`, under "Your company's rules for apps". The first successful publish of an app in a run also answers it, as `companyRules`, once per run. It is not added in a run that only refreshes a pinned card. A run of a shared App, a session in a shared App's workspace, and a session where the rules can't be read get neither. The rules guide the agent. They give no right and remove no check. Proved by `an-admin-writes-the-companys-rules-for-apps` and `every-agent-gets-the-companys-rules-with-the-guide`.
+
 The answer is one JSON object:
 
 - `page`: `ok`, the text of the fault, or `not_checked`.
