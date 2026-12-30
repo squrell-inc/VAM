@@ -28,20 +28,20 @@ FA15 is about Squrell App, and its spec is there. Only `spec/page/runtime.js`, `
 ## Requirements
 
 **FA-R385** WHEN `render` has `fresh` THE SYSTEM SHALL take the body as a new screen: forget what was typed, ticked, opened and filtered before, close pop-ups and panels, show the page at the height `fresh.scrollY`, and put the focus on the page itself and not on the control that was pressed. `fresh` is an object with only `scrollY`, a whole number from 0. A wrong one makes the message invalid, and the page stays. Without `fresh` nothing changes.
-Proves: Unproven (unit test: runtime.test.ts typed text, an open panel, a filter, a height beyond the end, wrong shapes; bridge.schema.json)
-Status: pending
+Proves: Squrell-App src/pageframe/runtime.test.ts "an update waits for the open box, a new screen closes it and keeps nothing", "shows the first screen at the height asked for, also beyond the end, with the focus on the page", "frees the press it answers and shows its message", "a wrong `fresh` leaves the page and the press as they are"; src/pageframe/bridge.test.ts "may say the body is a new screen: a height and nothing else"
+Status: met
 
 **FA-R386** WHEN a page is first shown, or drawn by a `render` with `fresh`, THE SYSTEM SHALL set `data-vam-opening` on `<html>` and take it off after 2 seconds, or before any later body is swapped in. An update never plays an opening again. It is not set in documents, decks and cards, nor when `init` has a `restore`, so not when the page is built again. Squrell App sends one also for a move whose screen it had to build anew.
-Proves: Unproven (unit test: runtime.test.ts first show, a move, an update after 1 second, a rebuild, a card)
-Status: pending
+Proves: Squrell-App src/pageframe/runtime.test.ts "marks the opening of the first show and of a new screen for 2 seconds", "an update takes the mark off before 2 seconds and plays no opening again", "marks no opening when the page is built again, but for a new screen after it", "marks no opening in documents, decks, cards and widgets"
+Status: met
 
 **FA-R387** WHEN moves are pressed THE SYSTEM SHALL send them as every action, one message for each click, also while another move waits. So nothing new goes from the page to the app.
-Proves: Unproven (unit test: runtime.test.ts three clicks on three menu entries)
-Status: pending
+Proves: Squrell-App src/pageframe/runtime.test.ts "sends one message for each click on a move, also while another waits"
+Status: met
 
 **FA-R388** WHEN `data-vam-opening` stands on a page THE SYSTEM SHALL have it as a name that agents can't write themselves: the page check refuses it in HTML from an agent.
-Proves: Unproven (unit test: vam-page)
-Status: pending
+Proves: vam-page tests::reserved::the_opening_mark_is_not_for_agents
+Status: met
 
 ## Spec changes
 
