@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use super::fault::Bad;
 use super::header::is_short_line;
 use super::sql::{tokens, Kind, Token};
+use super::steps::moves;
 use crate::app_ask::TableNotes;
 use crate::app_core::MAX_WRONG_CHARS;
 use crate::app_manifest::{MAX_DESCRIPTION_CHARS, MAX_NOTES_BYTES};
@@ -152,6 +153,13 @@ pub(super) fn read(source: &str) -> (TableNotes, Vec<(u32, Bad)>) {
     let mut column_notes: BTreeMap<usize, (Vec<&str>, u32)> = BTreeMap::new();
     for (i, token) in all.iter().enumerate() {
         match token.kind {
+            // A `-- moves:` line is a rule and no note; it keeps the lines around it together.
+            Kind::LineComment if moves(token.text).is_some() => {
+                if token.first_on_line && last + 1 == token.line {
+                    last = token.line;
+                }
+                continue;
+            }
             Kind::LineComment if token.first_on_line => {
                 if last + 1 != token.line {
                     above.clear();

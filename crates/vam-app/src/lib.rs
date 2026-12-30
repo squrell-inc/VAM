@@ -52,9 +52,10 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
         CoreAsk::Trial {
             data_folder,
             copy_folder,
+            ..
         } => trial::trial(&app, Path::new(data_folder), copy_folder, run),
-        CoreAsk::Look { data_folder } => look::look(&app, Path::new(data_folder), run),
-        CoreAsk::Prepare { data_folder } => {
+        CoreAsk::Look { data_folder, .. } => look::look(&app, Path::new(data_folder), run),
+        CoreAsk::Prepare { data_folder, .. } => {
             // With no change missing it has the time of a look; `changes::run` lifts that
             // (FA-R69).
             run.end_within(LOOK_LIMIT);
@@ -65,6 +66,7 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
             data_folder,
             action,
             values,
+            ..
         } => press::press(&app, Path::new(data_folder), action, values, run),
     }
 }

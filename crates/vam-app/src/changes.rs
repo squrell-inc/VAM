@@ -265,7 +265,7 @@ fn actions<'a>(conn: &mut Connection, batch: &mut Batch<'a>) -> Result<(), Box<C
             });
             if let Err(stopped) = prepared {
                 let at = At {
-                    file: "actions.sql",
+                    file: &action.file,
                     place: Some(Place::Action(action.name.clone())),
                     sql,
                     under: Where::Action,

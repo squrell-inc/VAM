@@ -66,7 +66,7 @@ pub fn columns(statement: &Statement<'_>) -> Result<Vec<Column>, BadColumns> {
 pub fn column_fault(question: &Question, bad: BadColumns) -> Failed {
     Failed {
         fault: Fault {
-            file: "queries.sql".to_string(),
+            file: question.file.clone(),
             line: Some(question.sql.line),
             place: Some(Place::Question(question.name.clone())),
             // The name is from the files and may be as long as they are.
@@ -84,16 +84,15 @@ pub fn question_fault<'a>(
     question: &'a Question,
     stopped: rule::Stopped,
 ) -> Failed {
-    let (name, line) = (&question.name, question.sql.line);
     // The words of a question that the clock ended are the same whoever ends it.
     if open::stopped(&stopped.error).0 == Some(code::TOO_SLOW) {
         return Failed {
-            fault: answers::question_fault(name, line, answers::LATE, answers::LATE_FIX),
+            fault: answers::question_fault(question, answers::LATE, answers::LATE_FIX),
             error: Some(stopped.error),
         };
     }
     let at = At {
-        file: "queries.sql",
+        file: &question.file,
         place: Some(Place::Question(question.name.clone())),
         sql: &question.sql,
         under: Where::Question,
@@ -143,15 +142,18 @@ impl<'a> Sizes<'a> {
 
     /// The fault of an answer that is too large (FA-R16).
     pub fn too_much(&self) -> Fault {
-        let (name, line) = self.largest.map_or(("", 1), |(_, question)| {
-            (question.name.as_str(), question.sql.line)
-        });
-        answers::question_fault(
-            name,
-            line,
-            TOO_MUCH,
-            "For this question choose fewer columns.",
-        )
+        const FIX: &str = "For this question choose fewer columns.";
+        // There is a largest one whenever the answer is too large.
+        match self.largest {
+            Some((_, question)) => answers::question_fault(question, TOO_MUCH, FIX),
+            None => Fault {
+                file: String::new(),
+                line: None,
+                place: None,
+                wrong: TOO_MUCH.to_string(),
+                fix: FIX.to_string(),
+            },
+        }
     }
 }
 
