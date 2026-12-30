@@ -11,15 +11,15 @@ use crate::app_call::{self, CallJob, MAY_BE_SAVED};
 use crate::manager::SessionManager;
 use crate::page_calls::{Begun, NewCall, Reply as Answer};
 
-const AGENT: &str = "urn:vam:agent:local.vam.dev/acme/app-agent";
+pub(super) const AGENT: &str = "urn:vam:agent:local.vam.dev/acme/app-agent";
 
 /// The one who owns the published page, and so the only one who may press it.
-fn owner(world: &World) -> String {
+pub(super) fn owner(world: &World) -> String {
     world.page(SNACKS).owner_user_id
 }
 
 /// The published app, a Space whose agent its owner may run, and the node's files for this test.
-async fn pressing() -> World {
+pub(super) async fn pressing() -> World {
     let world = published().await;
     let store = &world.chat.node.store;
     let owner = owner(&world);
@@ -56,7 +56,7 @@ async fn pressing() -> World {
     world
 }
 
-fn job(world: &World, key: &str, action: &str, input: Value) -> CallJob {
+pub(super) fn job(world: &World, key: &str, action: &str, input: Value) -> CallJob {
     let store = world.chat.node.store.clone();
     let factory: crate::VmmFactory = Arc::new(|_, _| Box::new(MockVmm::new()));
     // The run's machine is there, so no press asks for a new one.

@@ -16,7 +16,10 @@ use vam_storage::WorkspaceAgentVersion;
 use crate::api::auth::{require_idempotency_key, AuthContext};
 use crate::api::error::ApiError;
 use crate::api::{ensure_ready, inbox, AppState};
+use crate::app_idle::{put_app_away, PutAway, RUN_START_WAIT};
+use crate::app_queue::{queues, SpaceQueues};
 use crate::error::OrchestratorError;
+use crate::page_data::turn::{EndAppSession, Machines};
 use crate::space_upgrade::{is_newer, parse_version_label, while_no_run_starts};
 use crate::spaces::SpaceRow;
 
@@ -231,14 +234,27 @@ fn threads_starting_fresh(
     state.store.mark_threads_fresh_start(owner, space_id)
 }
 
-/// Moves a Space's pin to `request`'s target. Every check is here; the route and the CLI go
-/// through it. A Space that is not the caller's is "not found".
-fn set_space_agent_version(
+/// A move that passed every check.
+struct Checked {
+    urn: String,
+    current: String,
+    pin: WorkspaceAgentVersion,
+}
+
+impl Checked {
+    /// The Space is at the target already.
+    fn stays(&self) -> bool {
+        parse_version_label(&self.current)
+            .is_some_and(|c| c.matches(&self.pin) && c.label() == self.pin.label())
+    }
+}
+
+fn check_move(
     state: &AppState,
     auth: &AuthContext,
     space_id: &str,
     request: &Request,
-) -> Result<Change, OrchestratorError> {
+) -> Result<Checked, OrchestratorError> {
     let owner = auth.owner_user_id();
     let row = state.store.get_space(owner, space_id)?;
     let Some(urn) = row.agent_urn.clone().filter(|u| !u.is_empty()) else {
@@ -300,31 +316,81 @@ fn set_space_agent_version(
             latest: Some(view.latest_version).filter(|v| !v.is_empty()),
         });
     }
-    if parse_version_label(&current).is_some_and(|c| c.matches(&pin) && c.label() == pin.label()) {
-        return Ok(Change {
+    Ok(Checked { urn, current, pin })
+}
+
+/// Moves a Space's pin to `request`'s target. Every check is here; the route and the CLI go
+/// through it. A Space that is not the caller's is "not found".
+async fn set_space_agent_version<E: EndAppSession + Clone>(
+    state: &AppState,
+    auth: &AuthContext,
+    space_id: &str,
+    request: &Request,
+    queues: &SpaceQueues,
+    machines: &E,
+) -> Result<Change, OrchestratorError> {
+    let owner = auth.owner_user_id();
+    let mut next = check_move(state, auth, space_id, request)?;
+    let unchanged = |from: String| -> Result<Change, OrchestratorError> {
+        Ok(Change {
             row: state.store.get_space(owner, space_id)?,
-            from: current,
+            from,
             changed: false,
             threads_starting_fresh: Vec::new(),
-        });
+        })
+    };
+    if next.stays() {
+        return unchanged(next.current);
     }
+    let busy = |run_id: String| OrchestratorError::SpaceBusy {
+        space_id: space_id.to_string(),
+        run_id,
+    };
+    let refuse_if_held = || match inbox::holding_run(state, space_id)? {
+        Some(run_id) => Err(busy(run_id)),
+        None => Ok(()),
+    };
+    while_no_run_starts(space_id, refuse_if_held).map_err(|_| busy("starting".to_string()))??;
+    // The app's machine is put away first, and the Space stays held until the version is
+    // written (FA-R164).
+    let away = put_app_away(
+        &state.store,
+        queues,
+        machines,
+        space_id,
+        RUN_START_WAIT,
+        false,
+    )
+    .await
+    .map_err(|e| match e {
+        OrchestratorError::AgentRunning { run_id, .. } => busy(run_id),
+        e => e,
+    })?;
+    let _hold = match away {
+        PutAway::Free(hold) => hold,
+        PutAway::Working(live) | PutAway::Stuck(live) => {
+            let run_id = state.store.find_run_id_for_session(&live.session_id)?;
+            return Err(busy(run_id.unwrap_or_else(|| "unknown".to_string())));
+        }
+    };
+    // The checks again: the Space may have moved while this waited.
+    next = check_move(state, auth, space_id, request)?;
+    if next.stays() {
+        return unchanged(next.current);
+    }
+    let Checked { urn, current, pin } = next;
     // The busy check and the write run while no run start is in progress on the Space, and
     // a start waits for them: no run is admitted between the two.
+    // Outside the closure: a panic in it would poison the start guard of every test.
+    #[cfg(test)]
+    assert!(queues.held_alone(space_id), "written without the hold");
     let written = while_no_run_starts(space_id, || -> Result<SpaceRow, OrchestratorError> {
-        if let Some(run_id) = inbox::holding_run(state, space_id)? {
-            return Err(OrchestratorError::SpaceBusy {
-                space_id: space_id.to_string(),
-                run_id,
-            });
-        }
+        refuse_if_held()?;
         state
             .store
             .set_space_agent_version_row(owner, space_id, &current, &pin.label())
     })
-    .map_err(|_| OrchestratorError::SpaceBusy {
-        space_id: space_id.to_string(),
-        run_id: "starting".to_string(),
-    })??;
+    .map_err(|_| busy("starting".to_string()))??;
     let from_pin = parse_version_label(&current).unwrap_or_else(|| pin.clone());
     let fresh = threads_starting_fresh(
         state,
@@ -361,7 +427,7 @@ fn set_space_agent_version(
 
 /// Moves the caller's Space to `version`, as the route does: the fix of a withdrawn-version
 /// denial answered on its card (`api/change_requests.rs`). Needs the route's own scope.
-pub(super) fn move_space_to_version(
+pub(super) async fn move_space_to_version(
     state: &AppState,
     auth: &AuthContext,
     space: &str,
@@ -374,7 +440,16 @@ pub(super) fn move_space_to_version(
         rollback: false,
         agent_urn: None,
     };
-    set_space_agent_version(state, auth, &space_id, &request).map(|_| ())
+    set_space_agent_version(state, auth, &space_id, &request, queues(), &machines(state))
+        .await
+        .map(|_| ())
+}
+
+fn machines(state: &AppState) -> Machines {
+    Machines {
+        manager: state.manager.clone(),
+        layout: crate::manager::drive9_layout(),
+    }
 }
 
 /// Whether `space` is known not to sit at `version`: a move that failed after its write (while
@@ -433,7 +508,15 @@ async fn set_agent_version(
             threads_starting_fresh: Vec::new(),
         }
     } else {
-        let change = set_space_agent_version(&state, &auth, &space_id, &request)?;
+        let change = set_space_agent_version(
+            &state,
+            &auth,
+            &space_id,
+            &request,
+            queues(),
+            &machines(&state),
+        )
+        .await?;
         state
             .store
             .reserve_space_version_key(owner, &key, &space_id)?;
@@ -447,4 +530,171 @@ async fn set_agent_version(
         change.changed,
         json!(change.threads_starting_fresh),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_idle::made_up::Machines as MadeUp;
+    use crate::keys::{ApiKeyRecord, AuthSource, AuthenticatedKey};
+    use crate::session::ObservedState;
+    use crate::spaces::DefaultKind;
+    use crate::users::UserRole;
+    use crate::workflow::SqliteWorkflowStore;
+    use std::sync::{Arc, Mutex};
+    use vam_spec::v1::{AgentSpec, ResourceId};
+
+    const URN: &str = "urn:vam:agent:local.vam.dev/acme/snacks";
+
+    struct Rig {
+        state: AppState,
+        auth: AuthContext,
+        space: String,
+        queues: Arc<SpaceQueues>,
+        from: String,
+    }
+
+    /// A Space at the first release of an agent that has a later one, `9.0.0`.
+    fn rig() -> Rig {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        store.initialize_catalog_schema().unwrap();
+        store.create_user("u1", "u1").unwrap();
+        let spec = AgentSpec {
+            resource_id: Some(ResourceId { urn: URN.into() }),
+            display_name: "Snacks".into(),
+            description: "upgrade test".into(),
+            role: "assistant".into(),
+            instruction_source: Some(
+                vam_spec::v1::agent_spec::InstructionSource::SystemInstructions("x".into()),
+            ),
+            ..Default::default()
+        };
+        store.put_agent_with_owner(&spec, "u1").unwrap();
+        let from = store.latest_released_agent_version(URN).unwrap().unwrap();
+        let changed = AgentSpec {
+            description: "a later one".into(),
+            ..spec
+        };
+        store
+            .publish_agent_draft_with_owner(&changed, "u1")
+            .unwrap();
+        let next = vam_spec::v1::Version {
+            major: 9,
+            ..Default::default()
+        };
+        store.release_agent(URN, &next).unwrap();
+        let space = store
+            .default_space("u1", Some(URN), DefaultKind::Released, "Snacks")
+            .unwrap()
+            .space_id;
+        store
+            .backfill_space_agent_version("u1", &space, &from.label())
+            .unwrap();
+        let auth = AuthContext {
+            key: AuthenticatedKey {
+                record: ApiKeyRecord {
+                    principal: "User::\"u1\"".into(),
+                    scopes: vec![SCOPE.into()],
+                    owner_user_id: "u1".into(),
+                    ..Default::default()
+                },
+                source: AuthSource::ApiKey,
+                role: UserRole::Member,
+            },
+        };
+        Rig {
+            state: crate::api::decide::tests::app(store),
+            auth,
+            space,
+            queues: Arc::default(),
+            from: from.label(),
+        }
+    }
+
+    impl Rig {
+        fn app_awake(&self) {
+            self.state
+                .store
+                .create_app_session("s-app", "k", "vm", &self.space, "u1", 64)
+                .unwrap();
+        }
+
+        fn closing(&self) -> MadeUp {
+            let store = self.state.store.clone();
+            MadeUp::new(move |id| store.update_observed_state(id, ObservedState::Terminated))
+        }
+
+        fn version(&self) -> String {
+            let row = self.state.store.get_space("u1", &self.space).unwrap();
+            row.agent_version.unwrap()
+        }
+
+        async fn move_up(&self, machines: &MadeUp) -> Result<bool, OrchestratorError> {
+            let request = parse_request(r#"{"version":"9.0.0"}"#).unwrap();
+            set_space_agent_version(
+                &self.state,
+                &self.auth,
+                &self.space,
+                &request,
+                &self.queues,
+                machines,
+            )
+            .await
+            .map(|change| change.changed)
+        }
+    }
+
+    #[tokio::test]
+    async fn the_version_moves_while_the_app_is_awake_and_a_press_then_sees_it() {
+        let rig = rig();
+        rig.app_awake();
+        // A press that comes right after the machine is gone, before the version is written.
+        let press = Arc::new(Mutex::new(None));
+        let machines = {
+            let store = rig.state.store.clone();
+            let (queues, space, press) = (rig.queues.clone(), rig.space.clone(), press.clone());
+            MadeUp::new(move |id| {
+                store.update_observed_state(id, ObservedState::Terminated)?;
+                let (store, queues, space) = (store.clone(), queues.clone(), space.clone());
+                *press.lock().unwrap() = Some(tokio::spawn(async move {
+                    let _turn = queues.call_turn(&space).await.unwrap();
+                    store.get_space("u1", &space).unwrap().agent_version
+                }));
+                Ok(())
+            })
+        };
+        assert!(rig.move_up(&machines).await.unwrap());
+        assert_eq!(machines.ended(), ["s-app"]);
+        let press = press.lock().unwrap().take().expect("a press");
+        assert_eq!(press.await.unwrap().as_deref(), Some("9.0.0"));
+    }
+
+    #[tokio::test]
+    async fn a_machine_that_stays_or_a_run_keeps_the_version() {
+        let rig = rig();
+        rig.app_awake();
+        let refused = rig.move_up(&MadeUp::stuck()).await;
+        assert!(matches!(refused, Err(OrchestratorError::SpaceBusy { .. })));
+
+        let machines = rig.closing();
+        rig.state
+            .store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO runs (run_id, state, revision, session_id) \
+                 VALUES ('sys-1', 'PAUSED', 1, 's-app')",
+                [],
+            )
+            .unwrap();
+        let refused = rig.move_up(&machines).await;
+        assert!(matches!(
+            refused,
+            Err(OrchestratorError::SpaceBusy { run_id, .. }) if run_id == "sys-1"
+        ));
+        assert!(machines.ended().is_empty());
+        assert_eq!(rig.version(), rig.from);
+        assert!(!rig.queues.is_held(&rig.space));
+    }
 }

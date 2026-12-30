@@ -1,10 +1,11 @@
 //! A stand-in for a guest that is asked for the core, and the tests of the asking.
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use prost::Message;
 use serde_json::{json, Value};
@@ -238,6 +239,46 @@ async fn each_request_is_filled_in_after_one_short_check() {
         assert_eq!(seen.request.only_look, only_look);
         assert_eq!(seen.request.snapshot_path, picture);
     }
+}
+
+/// FA-R156.
+#[test]
+fn vamd_waits_after_the_guest_10_s_and_2_s_for_the_look_of_an_open() {
+    let look = CoreAsk::Look {
+        data_folder: String::new(),
+    };
+    let prepare = CoreAsk::Prepare {
+        data_folder: String::new(),
+    };
+    let waits = [
+        (look.clone(), OPEN_LOOK_GRACE, 8),
+        // The look of a publish, and a prepare: 10 are for saving.
+        (look, GUEST_GRACE, 16),
+        (prepare, GUEST_GRACE, 21),
+    ];
+    for (asked, grace, secs) in waits {
+        let (_, wait) = request(Path::new("/w"), files(1), asked, false, grace).unwrap();
+        assert_eq!(wait, Duration::from_secs(secs));
+    }
+}
+
+/// FA-R156.
+#[tokio::test]
+async fn a_guest_that_never_answers_the_look_of_an_open_is_given_up_after_8_s() {
+    let machine = guest(|core| match core.ask {
+        CoreAsk::Look { .. } => Reply::After(Box::pin(std::future::pending())),
+        _ => Reply::Says(json!({"ok": true})),
+    });
+    let target = machine.target();
+    greet(&target).await.unwrap();
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    let look = CoreAsk::Look {
+        data_folder: String::new(),
+    };
+    let got = ask_within(&target, page(), files(10), look, false, OPEN_LOOK_GRACE).await;
+    assert!(matches!(got, Err(NoAnswer::Hung(_))), "{got:?}");
+    assert_eq!(started.elapsed().as_secs(), 8);
 }
 
 #[tokio::test]

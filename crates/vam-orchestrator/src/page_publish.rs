@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use vam_page::{CleanOptions, CleanPage, FileSource, IssueKind, PageIssue, ReadError};
 use vam_spec::app_ask::Column;
-use vam_spec::app_core::{CoreAsk, Fault, OldTables, MAX_FAULTS};
+use vam_spec::app_core::{CoreAsk, OldTables, MAX_FAULTS};
 use vam_spec::app_files::{self, App, Files};
 use vam_spec::blocks::fit::{self, Contents};
 use vam_spec::blocks::layout;
@@ -52,6 +52,7 @@ use crate::pages::{NewVersion, PageRow, Published, MAX_PAGES_PER_SPACE};
 use crate::session::ToolCatalogEntry;
 use crate::small_app::{self, CheckFound, NoAnswer, CANT_RUN};
 use crate::workflow::SqliteWorkflowStore;
+use vam_spec::small_app::{self as small_app_rules, NotMade, ReadApp, NOT_CHECKED, TOO_BIG};
 
 mod in_the_line;
 
@@ -876,14 +877,6 @@ fn app_version(
 const PUBLISHED_MEANWHILE: &str = "page_not_saved: the app was published meanwhile; publish again";
 /// The most characters of a published change file that a refusal shows (FA-R62).
 const MAX_PUBLISHED_SHOWN: usize = 4000;
-/// The publish when the machine gave no answer to the check (FA-R32).
-const NOT_CHECKED: &str =
-    "page_not_saved: the app could not be checked; publish again in a few seconds";
-/// The publish of an app whose `page.json` would be over what its readers take.
-const TOO_BIG: &str =
-    "page_refused: the app has too many questions, columns and buttons. Use fewer.";
-/// The fix of a fault for a file that is not in the saved step (FA-R31).
-const WRITE_IT: &str = "Write it, then publish in a later step.";
 /// The app's data folder, in the app folder.
 const SMALL_DATA: &str = "data";
 
@@ -953,12 +946,8 @@ fn small_app_job(entry: &str) -> Job<SmallApp> {
 }
 
 /// `page_refused:` with each of `lines` on its own line.
-fn refused(lines: &[String]) -> PublishError {
-    typed(format!("page_refused: {}", lines.join("\n")))
-}
-
-fn refused_for(faults: &[Fault]) -> PublishError {
-    refused(&faults.iter().map(ToString::to_string).collect::<Vec<_>>())
+fn refused(lines: &[impl ToString]) -> PublishError {
+    typed(small_app_rules::refused(lines))
 }
 
 /// Reads the folder of an app made of files and lets the shared reader judge it (FA-R31,
@@ -983,7 +972,7 @@ fn read_small_app(entry: &str, files: &dyn PageFiles) -> Result<SmallApp, Publis
         .map(|(name, bytes)| (name.as_str(), *bytes))
         .collect();
     if let Some(faults) = app_files::too_large(&chosen) {
-        return Err(refused_for(&faults));
+        return Err(refused(&faults));
     }
 
     // Everything is asked for before any of it is judged: on an image that makes one pass.
@@ -998,37 +987,16 @@ fn read_small_app(entry: &str, files: &dyn PageFiles) -> Result<SmallApp, Publis
             }
         })
         .collect();
-    let mut texts = Files::new();
-    let mut not_text = Vec::new();
+    let mut raw = BTreeMap::new();
     for (name, read) in read {
         let bytes =
             read.map_err(|e| typed(format!("page_not_saved: `{name}`: {}", read_error_text(&e))))?;
-        match String::from_utf8(bytes) {
-            Ok(text) => {
-                texts.insert(name.to_string(), text);
-            }
-            Err(_) => not_text.push(Fault {
-                file: name.to_string(),
-                line: None,
-                place: None,
-                wrong: "the file is not UTF-8 text".to_string(),
-                fix: "Save it as plain text.".to_string(),
-            }),
-        }
+        raw.insert(name.to_string(), bytes);
     }
-    if !not_text.is_empty() {
-        return Err(refused_for(&not_text));
-    }
-
-    let app = app_files::read(&texts).map_err(|mut faults| {
-        for fault in faults.iter_mut().filter(|f| f.wrong == app_files::MISSING) {
-            fault.fix = WRITE_IT.to_string();
-        }
-        refused_for(&faults)
-    });
+    let ReadApp { files, app } = small_app_rules::read_app(raw).map_err(|f| refused(&f))?;
     Ok(SmallApp {
-        files: texts,
-        app,
+        files,
+        app: app.map_err(|faults| refused(&faults)),
         data,
     })
 }
@@ -1153,23 +1121,22 @@ fn check_small_page(
     judged_at: Option<WidgetSize>,
 ) -> Result<Prepared, PublishError> {
     use crate::app_manifest as am;
-    let page_json = vam_spec::small_app::page_json(app, columns, am::call_max_secs());
-    let made = serde_json::to_vec(&page_json)
-        .map_err(|e| fault(format!("page_not_saved: page.json was not made ({e})")))?;
-    if made.len() > am::MAX_MANIFEST_BYTES {
-        return Err(typed(TOO_BIG));
-    }
-    // The reader of the files keeps every rule of these two, so a break is VAM's own fault.
-    let broken = |e: am::ManifestError| {
+    // The reader of the files keeps every rule of `page.json`, so a break is VAM's own fault.
+    let broken = |why: String| {
         fault(format!(
-            "page_not_saved: the made page.json breaks a rule ({})",
-            e.text()
+            "page_not_saved: the made page.json breaks a rule ({why})"
         ))
     };
-    let manifest = am::validate(&page_json).map_err(broken)?;
-    let checked = vam_spec::small_app::page_faults(&files, app, &page_json)
-        .map_err(|faults| refused_for(&faults))?;
-    am::check_publish_rules(&manifest, &checked.asking_actions).map_err(broken)?;
+    let max_secs = am::call_max_secs();
+    let (manifest, made) =
+        small_app_rules::made_page_json(app, columns, max_secs).map_err(|e| match e {
+            NotMade::TooBig => typed(TOO_BIG),
+            NotMade::Broken(why) => broken(why),
+        })?;
+    let page_json = small_app_rules::page_json(app, columns, max_secs);
+    let checked =
+        small_app_rules::page_faults(&files, app, &page_json).map_err(|faults| refused(&faults))?;
+    am::check_publish_rules(&manifest, &checked.asking_actions).map_err(|e| broken(e.text()))?;
 
     let mut warnings: Vec<(String, String)> = layout::warnings_in(&checked.program, "app.blocks")
         .into_iter()
@@ -4516,6 +4483,7 @@ more = Card([Text("More")])
                 std::fs::write(dir.path().join(name), bytes).unwrap();
             }
             let tested = check(&AppPageRequest {
+                app: None,
                 dir: dir.path().to_string_lossy().into_owned(),
                 files: files.iter().map(|(name, _)| name.to_string()).collect(),
                 program: program.clone(),

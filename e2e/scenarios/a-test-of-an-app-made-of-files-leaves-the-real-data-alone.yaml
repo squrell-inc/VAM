@@ -1,0 +1,69 @@
+# Proves: FA-R93, FA-R96, FA-R97
+id: a-test-of-an-app-made-of-files-leaves-the-real-data-alone
+title: A test of an app made of files leaves the real data alone
+description: >
+  The owner presses Add once in a published app (count 1). The agent tests on a copy of the data and Add gives 2 there. The owner presses again and gets 2, not 3. The data history holds only the two presses, the agent's edit and the new app, and the receipt of the test has no app call.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-tests-apps
+when:
+  - chat: "e2e-step:build Write the app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Counter } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: r1, body: {"action": "add", "input": {}}, fields: { status: ok, durable: true, state.total.count: 1 } }
+  - chat: { text: "e2e-step:test Test the app", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "{\"button\":\"add\",\"result\":\"worked\",\"message\":\"Added\"}" } }
+  - expect: { thread: { role: tool, contains: "\"state\":{\"total\":{\"count\":2}}" } }
+  - expect: { receipt: { fields: { receipt.appCalls: { absent: true } } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: r2, body: {"action": "add", "input": {}}, fields: { status: ok, durable: true, state.total.count: 2 } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/data", status: 200, fields: { state: safe, currentVersion: 4, versions.0.cause: press, versions.1.cause: press, versions.2.cause: agent_edit, versions.3.cause: new_app, versions.4: { absent: true } } }
+guards:
+  - vam:crates/vam-runtime/src/try_app/mod.rs
+  - vam:crates/vam-runtime/src/try_app/copy.rs
+  - vam:crates/vam-runtime/src/core_run.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/counter/app.blocks
+          content: |
+            root = Page("Counter", [Stat("Count", number(data.total.count)), Button("Add", "add")])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/counter/queries.sql
+            content: |
+              -- name: total :one
+              select count(*) as count from tap;
+        - name: write_file
+          args:
+            path: apps/counter/actions.sql
+            content: |
+              -- name: add :free "Added"
+              -- Counts one
+              insert into tap default values;
+        - name: write_file
+          args:
+            path: apps/counter/tables.sql
+            content: |
+              -- one row per press
+              create table tap (id integer primary key);
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/counter/app.blocks, kind: app, title: Counter } } }
+  - when: { step: test, stepStart: true }
+    reply: { toolCall: { name: try_app, args: { path: apps/counter/app.blocks, data: copy, presses: [{ button: add, values: {} }] } } }
+  - when: { toolName: try_app }
+    reply: { text: Tested. }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

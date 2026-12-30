@@ -98,6 +98,10 @@ pub enum CoreAsk {
     Prepare {
         data_folder: String,
     },
+    /// Makes a new `app.db` with the rows of `sample.sql`, for a test (FA-R94).
+    Sample {
+        data_folder: String,
+    },
     Press {
         data_folder: String,
         action: String,
@@ -119,7 +123,7 @@ impl CoreAsk {
     /// at [`LOOK_LIMIT`]; the core sees to that.
     pub fn limit(&self) -> Duration {
         match self {
-            Self::Look { .. } => LOOK_LIMIT,
+            Self::Look { .. } | Self::Sample { .. } => LOOK_LIMIT,
             Self::Prepare { .. } | Self::Trial { .. } => CHANGE_LIMIT,
             Self::Check { .. } => CHECK_LIMIT,
             Self::Press { .. } => PRESS_LIMIT,
@@ -140,6 +144,7 @@ impl CoreAsk {
             Self::Check { .. } => None,
             Self::Look { data_folder }
             | Self::Prepare { data_folder }
+            | Self::Sample { data_folder }
             | Self::Trial { data_folder, .. }
             | Self::Press { data_folder, .. } => Some(data_folder),
         }
@@ -150,6 +155,7 @@ impl CoreAsk {
             Self::Check { .. } => None,
             Self::Look { data_folder }
             | Self::Prepare { data_folder }
+            | Self::Sample { data_folder }
             | Self::Trial { data_folder, .. }
             | Self::Press { data_folder, .. } => Some(data_folder),
         }
@@ -340,7 +346,15 @@ mod tests {
             data_folder: data_folder(),
             copy_folder: "/c".into(),
         };
+        let sample = CoreAsk::Sample {
+            data_folder: data_folder(),
+        };
+        assert_eq!(
+            serde_json::to_value(&sample).unwrap(),
+            json!({"kind": "sample", "data_folder": "/d"})
+        );
         for (mut ask, secs, only_looks, folder) in [
+            (sample, 5, false, Some("/d")),
             (CoreAsk::Check { old: None }, 10, true, None),
             (look, 5, true, Some("/d")),
             (trial, 10, true, Some("/d")),

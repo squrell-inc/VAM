@@ -19,8 +19,9 @@
 //! checkpoint into the reply's `durable`.
 //!
 //! A call that finds a run live in the Space goes into that run's session and is listed on the
-//! run's receipt ([`receipt_lines`], AP-R24). A run start and the idle sweep end an app session
-//! through the same turn (`app_idle`), so neither races a call.
+//! run's receipt ([`receipt_lines`], AP-R24). The idle sweep, a run start and what writes the
+//! workspace's files end an app session through the same turn (`app_idle`), so none of them
+//! races a call.
 //!
 //! The row never holds the input, only its hash and size. The call runs in its own task, so a
 //! caller that hangs up does not leave a `running` row behind.
@@ -53,7 +54,7 @@ use crate::small_app;
 use crate::workflow::SqliteWorkflowStore;
 
 mod core_press;
-pub(crate) use core_press::MAY_BE_SAVED;
+pub(crate) use core_press::{core_refusal, unanswered, BY_VAM, MAY_BE_SAVED};
 #[cfg(test)]
 pub(crate) mod test_layout;
 
@@ -334,36 +335,7 @@ async fn run_new(job: &CallJob, call_id: &str) -> Reply {
 /// is the answer (AP-R11 to AP-R14).
 async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
     let page = &job.page;
-    let owner = page.owner_user_id.clone();
-    if crate::owner::resolved_owner(&job.caller) != owner {
-        return Err(Reply::error(
-            403,
-            "PermissionDenied",
-            "owner_only",
-            "only the owner of the Space can call its app",
-        ));
-    }
-    if page.kind != "app" {
-        return Err(Reply::error(
-            404,
-            "NotFound",
-            "not_an_app",
-            "this page is not an app",
-        ));
-    }
-    let space = match job.store.get_space(&owner, &page.space_id) {
-        Ok(space) => space,
-        Err(OrchestratorError::NotFound(_)) => {
-            return Err(Reply::error(
-                404,
-                "NotFound",
-                "page_not_found",
-                "page not found",
-            ))
-        }
-        Err(_) => return Err(storage_unavailable()),
-    };
-    let agent = runnable_agent_of(&job.store, page, &space)?;
+    let (owner, agent) = may_press(&job.store, page, &job.caller, |page| page.kind == "app")?;
 
     let manifest = pinned_manifest(&job.store, page).await?;
     action_in(&manifest, &job.action)?;
@@ -390,6 +362,48 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
         by,
         started: Instant::now(),
     })
+}
+
+/// Who may press, open and keep awake an app (AP-R11 to AP-R13, FA-R150): its owner, while the
+/// page is what `is_app` takes, its Space exists and the Space's agent may still be run. Gives
+/// the owner and the agent. The first rule broken is the answer.
+pub(crate) fn may_press(
+    store: &SqliteWorkflowStore,
+    page: &PageRow,
+    caller: &str,
+    is_app: impl Fn(&PageRow) -> bool,
+) -> Result<(String, vam_spec::v1::AgentSpec), Reply> {
+    let owner = page.owner_user_id.clone();
+    if crate::owner::resolved_owner(caller) != owner {
+        return Err(Reply::error(
+            403,
+            "PermissionDenied",
+            "owner_only",
+            "only the owner of the Space can call its app",
+        ));
+    }
+    if !is_app(page) {
+        return Err(Reply::error(
+            404,
+            "NotFound",
+            "not_an_app",
+            "this page is not an app",
+        ));
+    }
+    let space = match store.get_space(&owner, &page.space_id) {
+        Ok(space) => space,
+        Err(OrchestratorError::NotFound(_)) => {
+            return Err(Reply::error(
+                404,
+                "NotFound",
+                "page_not_found",
+                "page not found",
+            ))
+        }
+        Err(_) => return Err(storage_unavailable()),
+    };
+    let agent = runnable_agent_of(store, page, &space)?;
+    Ok((owner, agent))
 }
 
 /// 404 `action_not_found` for a button the app does not have (AP-R14).
@@ -536,11 +550,11 @@ pub(crate) fn peek_rate(
         .map_err(rate_limited)
 }
 
-fn rate_key(user_id: &str, page_id: &str) -> String {
+pub(crate) fn rate_key(user_id: &str, page_id: &str) -> String {
     format!("{user_id}\u{0}{page_id}")
 }
 
-fn rate_limited(refusal: crate::api::rate_limit::Refusal) -> Reply {
+pub(crate) fn rate_limited(refusal: crate::api::rate_limit::Refusal) -> Reply {
     Reply::error(
         429,
         "ResourceExhausted",
@@ -643,7 +657,7 @@ async fn admit(job: &CallJob, mut ctx: CallContext) -> Reply {
     }
     let ctx = &ctx;
     let layout = node_layout();
-    if let Err(reply) = data_before_a_start(&job.store, &layout, ctx).await {
+    if let Err(reply) = data_before_a_start(&job.store, &layout, &ctx.page, &ctx.manifest).await {
         return refuse(&job.store, &ctx.call_id, reply);
     }
     let target = match ensure_session(job, ctx).await {
@@ -702,13 +716,13 @@ fn data_missing() -> Reply {
 
 /// Whether the app has data that the machine must have before its core is started (DS-R238).
 /// A history that can't be read refuses the press, as before (DS-R228).
-fn has_data(
+pub(crate) fn has_data(
     store: &SqliteWorkflowStore,
     layout: &vam_storage::Drive9Layout,
-    ctx: &CallContext,
+    page: &PageRow,
 ) -> Result<bool, Reply> {
     let set = store
-        .data_set_of_page(&ctx.page.page_id)
+        .data_set_of_page(&page.page_id)
         .map_err(|_| storage_unavailable())?;
     let Some(set) = set else {
         return Ok(false);
@@ -734,26 +748,27 @@ fn data_folder_of(page: &PageRow, manifest: &AppManifest) -> Option<String> {
 }
 
 /// Refuses a press on unreadable data before a machine is started for it.
-async fn data_before_a_start(
+pub(crate) async fn data_before_a_start(
     store: &Arc<SqliteWorkflowStore>,
     layout: &vam_storage::Drive9Layout,
-    ctx: &CallContext,
+    page: &PageRow,
+    manifest: &AppManifest,
 ) -> Result<(), Reply> {
     // The removal of its workspace may have failed while this call waited (DS-R444).
     if store
-        .space_is_going(&ctx.space_id)
+        .space_is_going(&page.space_id)
         .map_err(|_| storage_unavailable())?
     {
         return Err(data_blocked(PressBlock::Unavailable(DELETING)));
     }
-    if data_folder(ctx).is_none() {
+    if data_folder_of(page, manifest).is_none() {
         return Ok(());
     }
     let set = store
-        .data_set_of_page(&ctx.page.page_id)
+        .data_set_of_page(&page.page_id)
         .map_err(|_| storage_unavailable())?;
     let (store, layout) = (store.clone(), layout.clone());
-    let page_id = ctx.page.page_id.clone();
+    let page_id = page.page_id.clone();
     let block = tokio::task::spawn_blocking(move || {
         crate::data_sets::pressing::before_a_start(&store, &layout, &page_id, set.as_ref())
     });
@@ -844,6 +859,9 @@ pub(crate) struct SessionNeed<'a> {
     pub agent: &'a vam_spec::v1::AgentSpec,
     /// Names the session's run label (`app-call-<id>`, `outside-action-<id>`).
     pub label: String,
+    /// No machine is started while this many places of the node are taken: [`SESSION_CAP`],
+    /// and [`OPEN_CAP`] for an open.
+    pub cap: usize,
 }
 
 /// The machine the call runs on: a live app session of the Space, or a new one from the golden
@@ -857,6 +875,7 @@ pub async fn ensure_session(job: &CallJob, ctx: &CallContext) -> Result<Target, 
         owner: &ctx.owner,
         agent: &ctx.agent,
         label: format!("app-call-{}", ctx.call_id),
+        cap: SESSION_CAP,
     })
     .await
 }
@@ -869,21 +888,84 @@ pub(crate) async fn ensure_session_for(need: &SessionNeed<'_>) -> Result<Target,
     let live = settled_live_session(store, &layout, need.space_id, RUN_LET_GO).await?;
     if let Some(live) = live {
         if live.origin == "app" {
-            return if live.state == ObservedState::Running {
-                Ok(Target {
-                    session_id: live.session_id,
-                    vm_id: live.vm_id,
-                    cold_start: false,
-                })
-            } else {
-                Err(machine_unavailable("the app machine is not ready"))
-            };
+            return app_machine(live);
         }
         // A run is live in the Space: the call goes into that run's session (AP-R24).
         return join_run_session(store, need.space_id, live).await;
     }
+    start_if_free(need).await
+}
+
+/// The places of the node below which an open may still start a machine (FA-R161): a press may
+/// use all of [`SESSION_CAP`].
+pub(crate) const OPEN_CAP: usize = 56;
+
+/// Why an open got no machine.
+#[derive(Debug)]
+pub(crate) enum NotNow {
+    /// A run's machine is on its way up or away, or the daily move has the Space: give the turn
+    /// back and try again.
+    Later,
+    No(Reply),
+}
+
+/// The machine an open looks in (FA-R161, FA-R162). The caller holds the Space's turn as an
+/// open, with [`OPEN_CAP`] in `need`. Unlike [`ensure_session_for`] it waits for no run: what
+/// that would wait for is [`NotNow::Later`]. It never stops or resumes one.
+pub(crate) async fn machine_for_open(need: &SessionNeed<'_>) -> Result<Target, NotNow> {
+    let store = need.store;
+    let layout = node_layout();
+    let live = store
+        .live_session_on_workspace(need.space_id)
+        .map_err(|_| NotNow::No(storage_unavailable()))?;
+    let Some(live) = live else {
+        // A start waits while the daily move has the Space, and no open waits in its turn. The
+        // guard keeps the move away until the machine is up.
+        let Some(_start) = store.space_moves.try_begin_start(need.space_id) else {
+            return Err(NotNow::Later);
+        };
+        if files_are_settling(store, &layout, need.space_id) {
+            return Err(NotNow::Later);
+        }
+        return start_if_free(need).await.map_err(NotNow::No);
+    };
+    if live.origin == "app" {
+        return app_machine(live).map_err(NotNow::No);
+    }
+    if run_is_ending(store, &live.session_id) {
+        return Err(NotNow::Later);
+    }
+    match live.state {
+        ObservedState::Running => Ok(running(live)),
+        ObservedState::Creating | ObservedState::Booting | ObservedState::Terminating => {
+            Err(NotNow::Later)
+        }
+        _ => Err(NotNow::No(app_busy("the agent run's machine is not ready"))),
+    }
+}
+
+/// The machine of `live`, which runs.
+fn running(live: LiveSession) -> Target {
+    Target {
+        session_id: live.session_id,
+        vm_id: live.vm_id,
+        cold_start: false,
+    }
+}
+
+/// The app's own machine, if it runs.
+fn app_machine(live: LiveSession) -> Result<Target, Reply> {
+    if live.state == ObservedState::Running {
+        Ok(running(live))
+    } else {
+        Err(machine_unavailable("the app machine is not ready"))
+    }
+}
+
+/// Starts the app's machine in a Space with no live session, unless a run holds it.
+async fn start_if_free(need: &SessionNeed<'_>) -> Result<Target, Reply> {
     // A run waiting for its resume, or a parked run's reservation, holds the Space too.
-    match crate::api::inbox::holding_run_on(store, need.space_id) {
+    match crate::api::inbox::holding_run_on(need.store, need.space_id) {
         Ok(None) => {}
         Ok(Some(_)) => return Err(app_busy("an agent run holds this Space")),
         Err(_) => return Err(storage_unavailable()),
@@ -907,13 +989,7 @@ async fn join_run_session(
             return Err(app_busy("the agent run in this Space is ending"));
         }
         match live.state {
-            ObservedState::Running => {
-                return Ok(Target {
-                    session_id: live.session_id,
-                    vm_id: live.vm_id,
-                    cold_start: false,
-                })
-            }
+            ObservedState::Running => return Ok(running(live)),
             ObservedState::Creating | ObservedState::Booting if Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 live = match store.live_session_on_workspace(space_id) {
@@ -1004,7 +1080,7 @@ async fn start_session(need: &SessionNeed<'_>) -> Result<Target, Reply> {
         &vm_id,
         need.space_id,
         need.owner,
-        SESSION_CAP,
+        need.cap,
     ) {
         Ok(()) => {}
         Err(AppSessionError::NodeFull) => {
@@ -2042,7 +2118,7 @@ mod tests {
     }
 
     async fn before(node: &Node, ctx: &CallContext) -> Result<(), Reply> {
-        data_before_a_start(&node.store, node.wm.layout(), ctx).await
+        data_before_a_start(&node.store, node.wm.layout(), &ctx.page, &ctx.manifest).await
     }
 
     async fn inside(node: &Node, ctx: &CallContext) -> Result<(), Reply> {
@@ -2171,14 +2247,14 @@ mod tests {
         ] {
             let (node, page) = Node::with_bills(files);
             let call = call_of(&page, "bills", Some("data"));
-            let got = has_data(&node.store, node.wm.layout(), &call).unwrap();
+            let got = has_data(&node.store, node.wm.layout(), &call.page).unwrap();
             assert_eq!(got, want, "{files:?}");
         }
         // Data that can't be read refuses the press, as it always did (DS-R228).
         let (node, page) = Node::with_bills(&[("app.db", b"rows")]);
         node.damage(&page);
         let call = call_of(&page, "bills", Some("data"));
-        let reply = has_data(&node.store, node.wm.layout(), &call).expect_err("refused");
+        let reply = has_data(&node.store, node.wm.layout(), &call.page).expect_err("refused");
         assert_eq!(reply.body["reason"], "unreadable");
     }
 
@@ -2485,6 +2561,7 @@ mod tests {
             owner: "alice",
             agent: &agent,
             label: "app-call-pc_1".into(),
+            cap: SESSION_CAP,
         };
         crate::node_base::hold_for_test("vam/base:2");
         let reply = start_session(&need).await.err().unwrap();
@@ -2575,5 +2652,209 @@ mod tests {
         mark(SPACE);
         let call = call_of(&page, "bills", None);
         assert_eq!(refused(before(&node, &call).await), unavailable("deleting"));
+    }
+
+    // ---- a machine for an open (FA-R161, FA-R162) ----------------------------------------
+
+    use crate::manager::ManagerCommand;
+
+    /// A node with a manager whose machines are up as soon as they are asked for.
+    struct Opening {
+        node: Node,
+        manager: SessionManager,
+        agent: vam_spec::v1::AgentSpec,
+    }
+
+    impl Opening {
+        fn new() -> Self {
+            let (node, _) = Node::with_bills(&[("a", b"one")]);
+            test_layout::set(Some(node.wm.layout().clone()));
+            let role = crate::users::UserRole::Member;
+            let _ = node.store.create_user_with_role("u", "u", role);
+            let (manager, mut commands) = SessionManager::new(
+                node.store.clone(),
+                Arc::new(vam_core::CidAllocator::default()),
+                Arc::new(|_, _| Box::new(vam_core::MockVmm::new())),
+            );
+            let store = node.store.clone();
+            tokio::spawn(async move {
+                while let Some(command) = commands.recv().await {
+                    let ManagerCommand::CreateSession {
+                        session_id, reply, ..
+                    } = command
+                    else {
+                        panic!("an open only ever starts a machine");
+                    };
+                    for state in [ObservedState::Booting, ObservedState::Running] {
+                        store.update_observed_state(&session_id, state).unwrap();
+                    }
+                    let _ = reply.send(Ok(()));
+                }
+            });
+            Self {
+                node,
+                manager,
+                agent: Default::default(),
+            }
+        }
+
+        /// Each need names a session of its own, as a call's id does.
+        fn need(&self, cap: usize) -> SessionNeed<'_> {
+            SessionNeed {
+                store: &self.node.store,
+                manager: &self.manager,
+                space_id: SPACE,
+                owner: "u",
+                agent: &self.agent,
+                label: crate::spaces::mint_id("app-open-"),
+                cap,
+            }
+        }
+
+        async fn open(&self) -> Result<Target, NotNow> {
+            let started = tokio::time::Instant::now();
+            let got = machine_for_open(&self.need(OPEN_CAP)).await;
+            // It never waits (the clock stands still unless something sleeps).
+            assert_eq!(started.elapsed(), Duration::ZERO);
+            got
+        }
+
+        /// The open is told no, with this status and code.
+        async fn refused(&self) -> (u16, String) {
+            match self.open().await {
+                Err(NotNow::No(reply)) => (
+                    reply.http_status,
+                    reply.error_code().unwrap_or_default().to_string(),
+                ),
+                other => panic!("not refused: {:?}", other.map(|t| t.session_id)),
+            }
+        }
+
+        async fn later(&self) -> bool {
+            matches!(self.open().await, Err(NotNow::Later))
+        }
+
+        fn sql(&self, sql: &str) {
+            let conn = self.node.store.connection.lock().unwrap();
+            conn.execute(sql, []).unwrap();
+        }
+
+        /// Takes places of the node, in other workspaces, until `n` are taken.
+        fn take_places(&self, from: usize, n: usize) {
+            for i in from..n {
+                let id = format!("other-{i}");
+                self.node
+                    .store
+                    .create_app_session(&id, &id, &id, &id, "u", usize::MAX >> 1)
+                    .unwrap();
+            }
+        }
+    }
+
+    fn full() -> (u16, String) {
+        (503, "node_full".to_string())
+    }
+
+    fn busy() -> (u16, String) {
+        (429, "app_busy".to_string())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_starts_a_machine_below_56_places_and_a_press_below_64() {
+        let opening = Opening::new();
+        opening.take_places(0, 55);
+        let started = opening.open().await.expect("the 56th place");
+        assert!(started.cold_start);
+        opening.sql(&format!(
+            "UPDATE sessions SET observed_state = 'TERMINATED' WHERE session_id = '{}'",
+            started.session_id
+        ));
+        opening.take_places(55, 56);
+        assert_eq!(opening.refused().await, full());
+        let press = ensure_session_for(&opening.need(SESSION_CAP)).await;
+        let press = press.expect("a press may use all 64");
+        opening.sql(&format!(
+            "UPDATE sessions SET observed_state = 'TERMINATED' WHERE session_id = '{}'",
+            press.session_id
+        ));
+        opening.take_places(56, 64);
+        assert_eq!(opening.refused().await, full());
+        let press = ensure_session_for(&opening.need(SESSION_CAP)).await;
+        assert_eq!(press.err().unwrap().error_code(), Some("node_full"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_app_whose_machine_is_awake_opens_on_a_full_node() {
+        let opening = Opening::new();
+        let started = opening.open().await.unwrap();
+        opening.take_places(1, 64);
+        let again = opening.open().await.expect("no new place is needed");
+        assert_eq!(again.session_id, started.session_id);
+        assert_eq!(again.vm_id, started.vm_id);
+        assert!(!again.cold_start);
+        // Its machine is not ready: as for a press.
+        opening.sql(&format!(
+            "UPDATE sessions SET observed_state = 'CREATING' WHERE session_id = '{}'",
+            started.session_id
+        ));
+        let not_ready = (503, "machine_unavailable".to_string());
+        assert_eq!(opening.refused().await, not_ready);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_looks_in_a_runs_machine_or_comes_back_or_is_busy() {
+        let opening = Opening::new();
+        opening.node.add_session("run", Some("run-1"));
+        let target = opening.open().await.unwrap();
+        assert_eq!(
+            (target.session_id.as_str(), target.cold_start),
+            ("run", false)
+        );
+        for state in ["CREATING", "BOOTING", "TERMINATING"] {
+            opening.sql(&format!("UPDATE sessions SET observed_state = '{state}'"));
+            assert!(opening.later().await, "{state}");
+        }
+        opening.sql("UPDATE sessions SET observed_state = 'PAUSED'");
+        assert_eq!(opening.refused().await, busy());
+        // The run is over, and its machine goes away.
+        opening.sql("UPDATE sessions SET observed_state = 'RUNNING'");
+        opening.sql("UPDATE runs SET state = 'SUCCEEDED'");
+        assert!(opening.later().await);
+    }
+
+    /// DS-R260: a start waits for the daily move, so an open does not start one then.
+    #[tokio::test(start_paused = true)]
+    async fn an_open_comes_back_while_the_daily_move_has_the_space() {
+        let opening = Opening::new();
+        let moves = opening.node.store.space_moves.clone();
+        let moving = moves.begin_move(SPACE).expect("a free Space");
+        assert!(opening.later().await);
+        let store = &opening.node.store;
+        assert!(store.live_session_on_workspace(SPACE).unwrap().is_none());
+        drop(moving);
+        assert!(opening.open().await.unwrap().cold_start);
+        // The start let go of the Space again.
+        opening.sql("UPDATE sessions SET observed_state = 'TERMINATED'");
+        assert!(moves.begin_move(SPACE).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_comes_back_while_files_settle_and_leaves_a_parked_run_parked() {
+        let opening = Opening::new();
+        let store = &opening.node.store;
+        opening.node.wm.acquire_lock(SPACE, "sess-dead").unwrap();
+        store.session_ends.track("sess-dead");
+        store.session_ends.begin_finalize("sess-dead");
+        opening.sql("INSERT INTO runs (run_id, state, revision) VALUES ('parked', 'PAUSED', 1)");
+        store.reserve_workspace(SPACE, "parked", i64::MAX).unwrap();
+        assert!(opening.later().await, "the files are not written back");
+        opening.node.wm.release_lock(SPACE, "sess-dead").unwrap();
+        store.session_ends.finish_settle("sess-dead");
+        // The run waits without a machine: at once, and nothing of it is touched.
+        assert_eq!(opening.refused().await, busy());
+        assert_eq!(store.get_run_state("parked").unwrap(), "PAUSED");
+        let held = store.active_workspace_reservation(SPACE, 0).unwrap();
+        assert_eq!(held.unwrap().run_id, "parked");
+        assert!(store.live_session_on_workspace(SPACE).unwrap().is_none());
     }
 }

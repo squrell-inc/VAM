@@ -109,6 +109,20 @@ impl SpaceMoves {
         }
     }
 
+    /// [`Self::begin_start`] that never waits: `None` while the job has the Space.
+    pub(crate) fn try_begin_start(self: &Arc<Self>, space_id: &str) -> Option<StartGuard> {
+        let mut held = self.lock();
+        if held.moving.contains(space_id) {
+            return None;
+        }
+        *held.starting.entry(space_id.to_string()).or_default() += 1;
+        drop(held);
+        Some(StartGuard {
+            moves: Arc::clone(self),
+            space_id: space_id.to_string(),
+        })
+    }
+
     pub(crate) fn begin_move(self: &Arc<Self>, space_id: &str) -> Option<MoveGuard> {
         let mut held = self.lock();
         if held.starting.contains_key(space_id) || held.moving.contains(space_id) {
@@ -202,7 +216,10 @@ impl DailyJob<'_> {
         let Some(_turn) = self.queues.try_idle_turn(space_id) else {
             return Ok(false);
         };
+        // An app's machine that only waits for presses holds no run, and has the files all
+        // the same.
         if crate::api::inbox::holding_run_on(store, space_id)?.is_some()
+            || store.live_session_on_workspace(space_id)?.is_some()
             || crate::suspend::sleeps_in(store, space_id)?
         {
             return Ok(false);

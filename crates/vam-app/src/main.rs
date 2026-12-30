@@ -32,7 +32,10 @@ fn read_request() -> Option<CoreRequest> {
         }
     }
     // VAM makes the data folder, not the core: without it nothing can be written.
-    if let CoreAsk::Prepare { data_folder } | CoreAsk::Press { data_folder, .. } = &request.ask {
+    if let CoreAsk::Prepare { data_folder }
+    | CoreAsk::Sample { data_folder }
+    | CoreAsk::Press { data_folder, .. } = &request.ask
+    {
         if !Path::new(data_folder).is_dir() {
             return None;
         }

@@ -223,6 +223,7 @@ VAM `e2e/scenarios/` (process). The app is a small petty cash app: `add` is free
 | 2026-12-24 | UA-R22 | B | coordinator 2026-12-24 20:05Z | #544 | Reading an app also asks the machine for its tables (UA-R94 to UA-R96; design choice 2). The app's logic still does not run. From DS9, `agent-apps/6-ask-the-data.md`. |
 | 2026-12-24 | UA-R25 | B | coordinator 2026-12-24 20:05Z | #544 | Where the rule is "ask", the card for a question shows the query (UA-R83). From DS9, `agent-apps/6-ask-the-data.md`. |
 | 2026-12-24 | UA-R40 | A | coordinator 2026-12-24 20:05Z | #544 | The description may have 1,000 characters, not 700, and `apps.md` gets 400 more bytes (UA-R98). From DS9, `agent-apps/6-ask-the-data.md`. |
+| 2026-12-29 | UA-R40 | A | coordinator 2026-12-29 12:03Z | | Its text for `apps.md` now stands in `old-apps.md`. What holds for small apps too is also in the new `apps.md` (FA-R104, FA-R105, `full-apps/4-agents-test-and-use.md`) |
 
 ## Questions to the owner
 
