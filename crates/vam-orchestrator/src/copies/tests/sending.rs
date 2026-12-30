@@ -10,6 +10,7 @@ use vam_storage::history_file::copy::PieceLimits;
 use super::super::test_lab::{tree, CopiesLab, DAY};
 use super::super::{Code, Step};
 use super::{problem, ran, three_apps};
+use crate::data_sets::tests::SPACE;
 
 /// After every kind of change the numbers say that something waits, and after the round that
 /// nothing does, and then everything is on the storage (DS-R625).
@@ -466,4 +467,76 @@ fn the_agent_entry_has_exactly_these_fields() {
         "agent app dataSet files format history listId page set setSeq vamVersion workspace \
          writtenAt"
     );
+}
+
+// ---- a move into the app's own place (team-apps TA-R8) -----------------------------------------
+
+/// Shares the app, which moves it into its own place. Answers that place.
+fn move_out(lab: &CopiesLab, page: &str, watch: crate::app_move::Watch) -> String {
+    let changes = crate::page_data::turn::Changes {
+        store: lab.store.clone(),
+        layout: lab.layout.clone(),
+        queues: Box::leak(Box::default()),
+        machines: crate::app_idle::made_up::Machines::stuck(),
+    };
+    let row = lab.store.get_page_any_owner(page).unwrap().unwrap();
+    let shared = changes.share_watched(row, "org".into(), Vec::new(), watch);
+    lab.rt.block_on(shared).unwrap();
+    let row = lab.store.get_page_any_owner(page).unwrap().unwrap();
+    assert_ne!(row.space_id, SPACE);
+    row.space_id
+}
+
+/// The app's list on the storage names the place, and has its newest data.
+fn copied_from_its_place(lab: &CopiesLab, page: &str, place: &str, newest: &[u8]) {
+    let set = lab.current().name;
+    let opened = lab.open_with(&set, &lab.key);
+    let app = &opened.apps[page];
+    assert_eq!(app.list.workspace.space_id, place);
+    assert_eq!(app.list.page.audience, "org");
+    assert_eq!(app.newest()["a"], newest);
+    assert!(!app.files.is_empty());
+}
+
+#[test]
+fn a_round_before_or_after_a_move_copies_the_app_whole() {
+    for round_first in [true, false] {
+        let lab = CopiesLab::with_copies();
+        let page = lab.app("bills", &[("a", b"one")]);
+        if round_first {
+            lab.good_round();
+        }
+        let place = move_out(&lab, &page, std::sync::Arc::new(|_| true));
+        lab.good_round();
+        copied_from_its_place(&lab, &page, &place, b"one");
+        lab.save(&page, &[("a", b"two")]);
+        lab.good_round();
+        copied_from_its_place(&lab, &page, &place, b"two");
+    }
+}
+
+#[test]
+fn a_round_while_an_app_moves_copies_it_whole() {
+    let lab = CopiesLab::with_copies();
+    let page = lab.app("bills", &[("a", b"one")]);
+    let (there, reached) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (there, wait) = (std::sync::Mutex::new(there), std::sync::Mutex::new(wait));
+    let watch: crate::app_move::Watch = std::sync::Arc::new(move |step| {
+        if step == crate::app_move::MoveStep::Listed {
+            there.lock().unwrap().send(()).unwrap();
+            let limit = std::time::Duration::from_secs(30);
+            let _ = wait.lock().unwrap().recv_timeout(limit);
+        }
+        true
+    });
+    let place = std::thread::scope(|threads| {
+        let moving = threads.spawn(|| move_out(&lab, &page, watch));
+        reached.recv().unwrap();
+        lab.good_round();
+        go.send(()).unwrap();
+        moving.join().unwrap()
+    });
+    lab.good_round();
+    copied_from_its_place(&lab, &page, &place, b"one");
 }
