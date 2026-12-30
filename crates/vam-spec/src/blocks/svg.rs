@@ -13,10 +13,10 @@ pub(crate) const SVG_TAGS: &[&str] = &[
 /// Most points one chart draws; the rest are dropped and noted (BK-R93).
 pub(crate) const MAX_POINTS: usize = 200;
 
-/// Letter size as a part of the chart's box: in a box under 400 px, and in one from 640 px, where
+/// Letter size as a part of the chart's box: in a box under 390 px, and in one from 620 px, where
 /// every label shows. `blocks.css` has the same numbers, and two steps more (FA-R304).
-pub(super) const NARROW: f64 = 0.04;
-pub(super) const WIDE: f64 = 0.0156;
+pub(super) const NARROW: f64 = 0.041;
+pub(super) const WIDE: f64 = 0.0162;
 
 /// How wide the drawing of a chart is, for the share of the page's columns that its box has.
 pub(super) fn units(share: f64) -> f64 {
@@ -124,7 +124,7 @@ struct Mark {
 }
 
 /// The labels of one axis, so few that none is over another. `text(thin)` has every `thin`th,
-/// empty elsewhere, at `at(i)`. `size` is the room a label takes at 11 units. In a box from 640 px
+/// empty elsewhere, at `at(i)`. `size` is the room a label takes at 11 units. In a box from 620 px
 /// all of them show; in a smaller one every second may hide, unless `needed` says it says more.
 fn spread(
     w: f64,
@@ -390,8 +390,12 @@ impl Chart<'_> {
             let mut lines = vec![(None, fit(&name, room.0 / g - 18.0))];
             for (si, s) in self.series.iter().enumerate() {
                 if let Some(v) = s.get(ci).copied().flatten() {
-                    let row = format!("{} {}", clip(self.name(si), 20), self.fmt(v));
-                    lines.push((Some(si), fit(row.trim(), room.0 / g - 30.0)));
+                    // The name is cut to what the value leaves, so that the value stays whole.
+                    let max = room.0 / g - 30.0;
+                    let v = self.fmt(v);
+                    let left = max - width(&v) - glyph(' ') - 0.01;
+                    let row = format!("{} {v}", fit(&clip(self.name(si), 20), left));
+                    lines.push((Some(si), fit(row.trim(), max)));
                 }
             }
             if lines.len() == 1 {

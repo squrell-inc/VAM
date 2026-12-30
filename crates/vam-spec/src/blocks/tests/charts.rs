@@ -49,7 +49,7 @@ fn assert_cards_fit(body: &str) {
     let g = if body.contains("class=\"vam-b-pie\"") {
         h * 0.046 / 11.0
     } else {
-        w * 0.04 / 11.0
+        w * 0.041 / 11.0
     };
     let cards: Vec<&str> = body.split("class=\"vam-b-tip\" ").skip(1).collect();
     assert!(!cards.is_empty(), "{body}");
@@ -97,6 +97,29 @@ fn a_value_card_stays_inside_the_smallest_chart() {
     );
 }
 
+/// FA-R300: a long name is cut, never the value beside it.
+#[test]
+fn a_long_name_leaves_the_value_whole() {
+    let data = six(2, |i| format!("c{i}"));
+    let name = "\u{6771}".repeat(20);
+    let chart =
+        format!("Grid([BarChart(data.rows, \"m\", [\"a\"], names: [\"{name}\"])], cols: 4)");
+    let body = page(&chart, &data).body;
+    assert!(body.contains("\u{2026} 1,234,567</text>"), "{body}");
+}
+
+/// FA-R300: the n-th legend entry lights the n-th slice alone, and fades nothing without cards.
+#[test]
+fn the_legend_of_a_pie_lights_one_slice() {
+    let css = page("PieChart(data.rows, \"m\", \"a\")", &dated(&["a", "b"])).css;
+    // A card holds a `g` of its own, which a descendant selector would match too.
+    // The minifier writes the first one as `first-of-type`.
+    assert_eq!(count(&css, ".vam-b-pie>g:nth-of-type("), 11, "{css}");
+    assert!(css.contains(".vam-b-pie>g:first-of-type *"), "{css}");
+    assert!(!css.contains(".vam-b-pie g"), "{css}");
+    assert!(css.contains(":hover) .vam-b-slice:has(~g)"), "{css}");
+}
+
 /// FA-R302
 #[test]
 fn a_chart_over_40_categories_keeps_titles_and_has_no_cards() {
@@ -138,10 +161,7 @@ fn said(lang: &str, chart: &str, cats: &[&str]) -> (Vec<String>, Vec<String>) {
             })
             .collect()
     };
-    (
-        texts("text-anchor=\"middle\""),
-        texts("<text x=\"9\" y=\"17\""),
-    )
+    (texts("text-anchor=\"middle\""), texts(" y=\"17\""))
 }
 
 const LINE: &str = "LineChart(data.rows, \"m\", \"a\")";
@@ -187,6 +207,8 @@ fn months_and_days_are_written_in_the_pages_language() {
     assert_eq!(axis, ["Aug 2026", "Jul"]);
     let pie = page("PieChart(data.rows, \"m\", \"a\")", &dated(&["2026-07"])).body;
     assert!(pie.contains("</span>July 2026: 1</li>"), "{pie}");
+    // A screen reader hears what it heard before.
+    assert!(pie.contains("aria-label=\"2026-07\""), "{pie}");
 }
 
 /// Bytes of the rules that only the value cards bring.
@@ -221,6 +243,7 @@ fn value_cards_and_their_style_stay_in_budget() {
         &dated(&["a"]),
     );
     let added = card_style(&all.css);
+    println!("card style: {added} bytes");
     assert!(added > 0 && added <= 2 * 1024, "{added} bytes");
     // A page with no chart has none of it, also when its own HTML borrows a look.
     for src in [
