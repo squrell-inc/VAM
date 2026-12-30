@@ -176,6 +176,21 @@ impl SqliteWorkflowStore {
         .ok_or_else(|| OrchestratorError::NotFound("space not found".into()))
     }
 
+    /// Whether `path` is in the folder that a moved app came from, in `space_id` or in a
+    /// background job's copy of it (TA-R16). Not for an app that was deleted since.
+    pub(crate) fn moved_away(&self, space_id: &str, path: &str) -> Result<bool, OrchestratorError> {
+        let Some((folder, _)) = path.rsplit_once('/') else {
+            return Ok(false);
+        };
+        Ok(self.spaces_conn()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM app_copies c JOIN pages p ON p.page_id = c.page_id \
+             WHERE c.path = ?2 AND (c.space_id = ?1 OR c.space_id IN \
+             (SELECT main_space_id FROM background_jobs WHERE copy_space_id = ?1)))",
+            params![space_id, folder],
+            |r| r.get(0),
+        )?)
+    }
+
     /// The workspaces that an app moved out of.
     pub(crate) fn moved_from(&self) -> Result<Vec<String>, OrchestratorError> {
         let conn = self.spaces_conn()?;

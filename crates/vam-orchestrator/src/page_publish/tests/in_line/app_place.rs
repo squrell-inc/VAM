@@ -397,3 +397,72 @@ async fn a_press_that_waited_has_only_the_time_it_has_left() {
     assert!(waited < limit + Duration::from_secs(2), "{waited:?}");
     assert!(kept.lock().unwrap().is_some());
 }
+
+/// TA-R16: the folder that the app moved out of makes no second app, also from a background job's
+/// copy of its workspace, until the app is deleted.
+#[tokio::test]
+async fn the_old_folder_of_a_moved_app_publishes_no_app() {
+    let mut world = pressing().await;
+    let before = world.page(SNACKS);
+    let owner = owner(&world);
+    move_out(&world);
+    // The run that publishes is one of the old workspace.
+    sql(
+        &world,
+        &format!("UPDATE sessions SET workspace_id = '{SPACE}' WHERE session_id = '{SESSION}'"),
+    );
+    let link = |space: &str| crate::app_place::Link {
+        space_id: space.into(),
+        path: format!("apps/{SNACKS}"),
+        page_id: before.page_id.clone(),
+        base_version: 1,
+        made_at: 1,
+    };
+    let add = |world: &World, space: &str| {
+        let conn = world.chat.node.store.connection.lock().unwrap();
+        crate::app_place::add_link_in(&conn, &link(space)).unwrap();
+    };
+    let pages = |world: &World| {
+        let conn = world.chat.node.store.connection.lock().unwrap();
+        let sql = "SELECT COUNT(*) FROM pages";
+        conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    let words = "page_refused: this app is shared and lives in its own place; \
+                 publishing to it is not possible yet";
+
+    add(&world, SPACE);
+    assert_eq!(world.publish(SNACKS).await.unwrap_err(), words);
+    assert_eq!(pages(&world), 1);
+    assert_eq!(moved_page(&world, &before.page_id).current_version, 1);
+    // A page of another kind, and an app in another folder, publish as before.
+    let card = world.publish_as(SNACKS, "card").await;
+    assert_ne!(card.err().as_deref(), Some(words));
+    world.write_small("bills", TABLES);
+    world.publish("bills").await.unwrap();
+
+    // The run's workspace is a job's copy of the old one.
+    sql(
+        &world,
+        &format!(
+            "DELETE FROM app_copies;
+             INSERT INTO background_jobs (job_id, owner_user_id, agent_urn, main_space_id, \
+             main_thread_id, parent_run_id, copy_space_id, copy_thread_id, run_id, title, \
+             state, created_at) \
+             VALUES ('j', '{owner}', 'a', 'main', 't', 'p', '{SPACE}', 't', 'r', 't', \
+             'running', 0);"
+        ),
+    );
+    add(&world, "main");
+    assert_eq!(world.publish(SNACKS).await.unwrap_err(), words);
+
+    // The app is deleted: the link may still be there, and the folder is free.
+    let id = &before.page_id;
+    sql(
+        &world,
+        &format!(
+            "DELETE FROM pages WHERE page_id = '{id}';
+             DELETE FROM data_sets WHERE page_id = '{id}';"
+        ),
+    );
+    world.publish(SNACKS).await.unwrap();
+}
