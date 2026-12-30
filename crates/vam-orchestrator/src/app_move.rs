@@ -399,7 +399,7 @@ impl Move<'_> {
         if let Some(in_use) = in_use_in(tx, old).map_err(sql)? {
             return Err(Refusal::InUse(in_use));
         }
-        make_place_in(tx, place, &page.owner_user_id, id)?;
+        make_place_in(tx, place, &page.owner_user_id, id).map_err(sql)?;
         for table in ["pages", "data_sets"] {
             let update = format!("UPDATE {table} SET space_id = ?2 WHERE page_id = ?1");
             tx.execute(&update, params![id, place]).map_err(sql)?;

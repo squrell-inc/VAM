@@ -632,6 +632,7 @@ fn example() -> Example {
                 retention: Some(serde_json::json!({"idleDays": 30})),
             }),
             ref_key: Some("ref:5f2c".into()),
+            app_place: false,
         },
         agent: AgentFacts {
             urn: "urn:vam:agent:anna/sales-helper".into(),
@@ -1067,4 +1068,20 @@ fn a_version_of_changed_tables_comes_back_from_the_pieces() {
     let newest = back.open().newest().unwrap();
     assert_eq!(newest.facts, facts);
     assert_eq!(rows(&back.store), rows(&app.store));
+}
+
+/// TA-R24: a list says that a workspace is an app's own place, and any other list is as before.
+#[test]
+fn only_the_list_of_an_app_place_names_it() {
+    let mut list = example().app;
+    let plain = serde_json::to_value(&list.workspace).unwrap();
+    assert!(plain.get("appPlace").is_none(), "{plain}");
+    let before: WorkspaceFacts = serde_json::from_value(plain).unwrap();
+    assert!(!before.app_place);
+
+    list.workspace.app_place = true;
+    let marked = serde_json::to_value(&list.workspace).unwrap();
+    assert_eq!(marked["appPlace"], true);
+    let read: WorkspaceFacts = serde_json::from_value(marked).unwrap();
+    assert_eq!(read, list.workspace);
 }

@@ -74,6 +74,10 @@ pub struct WorkspaceFacts {
     pub app: Option<SharedApp>,
     /// The stored key under which a program finds the workspace. Already a checksum.
     pub ref_key: Option<String>,
+    /// The workspace is the app's own place, which has no agent and no App. Left out when it isn't,
+    /// so the list of any other app is as it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub app_place: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

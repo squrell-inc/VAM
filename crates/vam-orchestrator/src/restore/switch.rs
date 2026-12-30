@@ -18,6 +18,7 @@ use super::machine::{own_people, rows_of_people, sync_dir};
 use super::source::Set;
 use super::Step;
 use crate::agent_access::{AccessMode, Visibility};
+use crate::app_place::make_place_in;
 use crate::copies::records::{signed, to_json, AppWrite, SetWrite, Written};
 use crate::copies::restored::{AppNote, RestoreRow};
 use crate::copies::{random_name, restored};
@@ -109,10 +110,14 @@ fn remove_others(dir: &Path, keep: &BTreeSet<std::path::PathBuf>) -> io::Result<
     Ok(())
 }
 
-/// Makes each workspace's files from the published files of its apps (DS-R716).
+/// Makes each workspace's files from the published files of its apps (DS-R716). An app's own place
+/// gets none: it had only the lists of its versions (team-apps TA-R6).
 pub(super) fn make_workspaces(layout: &Drive9Layout, plan: &Plan<'_>) -> io::Result<()> {
     let mut spaces: BTreeMap<&str, Vec<ManifestFile>> = BTreeMap::new();
-    for (_, back) in plan.back() {
+    let in_workspaces = plan
+        .back()
+        .filter(|(_, back)| !back.list.workspace.app_place);
+    for (_, back) in in_workspaces {
         let space = back.list.workspace.space_id.as_str();
         let files = spaces.entry(space).or_default();
         let Some(stored) = &back.stored else { continue };
@@ -377,6 +382,12 @@ impl Rows<'_> {
 
     fn workspace(&self, list: &AppList, all: &[&AppList]) -> rusqlite::Result<()> {
         let space = &list.workspace;
+        // An app's own place is made as the move made it: no agent and no App, whatever the list
+        // says of the agent of the page (team-apps TA-R24).
+        if space.app_place {
+            let (id, owner) = (&space.space_id, &space.owner_user_id);
+            return make_place_in(self.tx, id, owner, &list.page.page_id);
+        }
         let created = all.iter().map(|list| list.page.created_at).min();
         // Only a workspace that a program or a person made by itself has a key or an App.
         let via = match (&space.app, &space.ref_key) {
