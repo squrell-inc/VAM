@@ -173,7 +173,7 @@ fn a_file_tool_is_judged_by_the_path_the_machine_uses() {
         assert!(!call(tool, json!({ "file_path": good })));
         assert!(!call(tool, json!({})));
     }
-    // `glob` ignores `filepath`, and without a `path` it searches everything.
+    // `glob` counts only with `path`, and without one it searches everything.
     for args in [
         json!({ "pattern": "apps/*" }),
         json!({ "filepath": "apps" }),
@@ -199,6 +199,7 @@ fn a_publish_is_an_app_call_only_for_an_app_made_of_files() {
         " apps/todo/app.blocks ",
         "apps//todo/./app.blocks",
         "apps\\todo\\app.blocks",
+        "/mnt/drive9/workspace/apps/todo/app.blocks",
     ] {
         assert!(publish(json!("app"), json!(path)), "{path}");
         let args = json!({ "kind": "app", "path": path, "title": "t" });
@@ -220,7 +221,7 @@ fn a_publish_is_an_app_call_only_for_an_app_made_of_files() {
         "apps/todo/APP.blocks",
         "apps/todo/app.blocks/../page.json",
         "/apps/todo/app.blocks",
-        "/mnt/drive9/workspace/apps/todo/app.blocks",
+        "/mnt/drive9/workspacefoo/apps/todo/app.blocks",
         "../apps/todo/app.blocks",
         "cards/a.blocks",
         "",
@@ -1660,12 +1661,22 @@ fn a_search_forbid_holds_for_every_spelling_of_the_folder() {
     }
 }
 
-/// The path of the `ExecuteTool` request has no `.` and no empty part either.
+/// The `ExecuteTool` request has one form of a path too: a file tool's full address, and
+/// `page_publish`'s as the tool reads it.
 #[test]
 fn a_forbid_on_the_tool_reads_the_cleaned_path() {
-    let forbid = "forbid (principal, action == Action::\"ExecuteTool\", resource) \
-        when { context has path && context.path == \"apps/todo/app.blocks\" };";
-    let w = with_policy(denying(&[]), forbid);
+    let forbid = |path: &str| {
+        format!(
+            "forbid (principal, action == Action::\"ExecuteTool\", resource) \
+             when {{ context has path && context.path == \"{path}\" }};"
+        )
+    };
+    let both = format!(
+        "{} {}",
+        forbid("/mnt/drive9/workspace/apps/todo/app.blocks"),
+        forbid(BLOCKS)
+    );
+    let w = with_policy(denying(&[]), &both);
     for path in [
         BLOCKS,
         "apps/./todo/app.blocks",
@@ -1680,8 +1691,15 @@ fn a_forbid_on_the_tool_reads_the_cleaned_path() {
             assert_eq!(last(&w).1, "cedar_rule", "{tool} {path}");
         }
     }
-    let publish = json!({ "kind": "app", "path": "apps/./todo/app.blocks", "title": "t" });
-    denial(&send(&w, "page_publish", publish));
+    for path in [
+        "apps/./todo/app.blocks",
+        "workspace/apps/todo/app.blocks",
+        "/mnt/drive9/workspace/apps/todo/app.blocks",
+    ] {
+        let publish = json!({ "kind": "app", "path": path, "title": "t" });
+        denial(&send(&w, "page_publish", publish));
+        assert_eq!(last(&w).1, "cedar_rule", "{path}");
+    }
     assert_runs(&send(&w, "write_file", write_of("apps/todo2/app.blocks")));
 }
 

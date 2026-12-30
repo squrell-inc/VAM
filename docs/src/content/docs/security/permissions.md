@@ -80,9 +80,14 @@ and per outbound host, and enforces that decision. The guest cannot change them.
   and `try_app` only with `page_publish`.
 * **Links and second names in `apps/`**, for every agent: the file tools refuse a path in `apps/` that goes through a
   link, and `write_file` and `edit_file` give a file with two names its own copy before they write.
-* **Path rules see a cleaned path**: without empty parts and `.`, so `apps//x` and `./apps/x` are judged as `apps/x`.
-  A slash given at the end is kept for `glob` and `grep` only. So a `forbid` on a folder's contents, such as
-  `*/private/*`, also refuses `glob` and `grep` of that folder.
+* **Path rules see one form of a path** (`crates/vam-spec/src/workspace_path.rs`, the rule the node and the
+  machine both read a path with). For a file tool (`read_file`, `view_page`, `write_file`, `edit_file`,
+  `delete_file`, `glob`, `grep`, `try_app`), `context.path` is the full address on both checks, the one on the tool
+  and the one on the file: `apps/x`, `./apps//x` and `/mnt/drive9/workspace/apps/x` are all judged as
+  `/mnt/drive9/workspace/apps/x`, so a rule on a file tool names the full address. The workspace and the skills
+  folder themselves end in a slash. `page_publish` is judged by the short path it reads (`apps/x`), and another
+  tool's `path` stays as sent. A slash given at the end is kept for `glob` and `grep` only. So a `forbid` on a
+  folder's contents, such as `*/private/*`, also refuses `glob` and `grep` of that folder.
 * [`read_threads`](/runtime/tools/#earlier-threads), which reads the person's own earlier threads, is kept without a
   card under `default: deny`, `default: ask` and an old-format policy. To turn it off, add a rule
   `{ target: "builtin:read_threads", decision: deny }` to the agent (`ask` shows the approval card instead); an

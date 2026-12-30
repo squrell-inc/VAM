@@ -50,31 +50,31 @@ Words used below. The **long address** is `/mnt/drive9/workspace`, alone or foll
 
 **BA-R100** WHEN a file tool gets a path THE SYSTEM SHALL turn it into a workspace path by one shared rule, used by the node and by the machine: the long address stands for the workspace, `path` and `filepath` are read alike, and `.` parts, doubled slashes and a trailing slash are dropped. The machine applies it before every use of the path, also where it hands new files to the agent's user. `try_app` keeps its own short forms (`workspace/x`, `/workspace/x`), read first as today.
 Proves: `vam-spec` unit test `workspace_path::one_rule_for_every_spelling` (new); `primitives::tests::a_new_file_is_handed_over_by_either_address` (new). Unproven on a real machine until BA2
-Status: pending
+Status: met
 
 **BA-R101** WHEN a file tool is called with the long address of a file or folder THE SYSTEM SHALL do exactly what it does for the short one.
 Proves: a-file-tool-accepts-the-workspace-address (new); an-agent-looks-at-a-picture and an-agent-tests-an-app-it-has-just-written (each gets one call with the long address)
-Status: pending
+Status: met
 
 **BA-R102** WHEN a path rule allows or denies a path THE SYSTEM SHALL decide the same for every spelling of it: short, long, with `.` parts or with doubled slashes. This holds for both checks of a file tool's call, the one on the tool and the one on the file: both see the full address. Other tools' `path` arguments are left as they are.
 Proves: `security::tests::a_path_rule_holds_for_every_spelling` (new, one case per check)
-Status: pending
+Status: met
 
 **BA-R103** WHEN a path holds `..` or a null byte, or is an absolute path that is neither the long address nor in the skills folder (in the machine, the folder it was given as its skills folder), such as `/mnt/drive9/workspace-old/a` or `/mnt/drive9`, THE SYSTEM SHALL refuse it on the node and in the machine.
 Proves: `vam-spec` unit test `workspace_path::everything_else_stays_refused` (new); a-file-tool-accepts-the-workspace-address (new, one refused path)
-Status: pending
+Status: met
 
 **BA-R104** WHEN a write by the long address names a protected file or a parsed document copy, or any call by it follows a link out of the workspace, THE SYSTEM SHALL refuse it as it refuses the short one.
 Proves: `primitives::tests::the_long_address_opens_nothing_protected` (new)
-Status: pending
+Status: met
 
 **BA-R105** WHEN `glob` or `grep` gets the bare long address as its folder THE SYSTEM SHALL search the whole workspace and answer with short paths. The node reads a root form as the folder with its trailing slash, so that the rules that allow its files allow it.
 Proves: a-file-tool-accepts-the-workspace-address (new)
-Status: pending
+Status: met
 
 **BA-R106** (Q1) WHEN `page_publish` gets the long address of a workspace file THE SYSTEM SHALL publish that file as if it had the short one.
 Proves: `page_publish::tests::the_long_address_names_the_same_file` (new)
-Status: pending
+Status: met
 
 ### B. Only allowed tools are named
 
@@ -102,7 +102,7 @@ Status: pending
 
 **BA-R140** WHEN `read_file` names a folder in the workspace, the workspace itself or the skills folder, by any spelling, THE SYSTEM SHALL answer `'<path>' is a folder, not a file. Use glob to list its files.` and SHALL NOT call it denied. For the skills folder it says `Use glob with this path to list its files.` A path that a rule denies stays denied.
 Proves: reading-a-folder-says-how-to-list-it (new, a folder, `.` and the bare long address); `security::tests::a_root_form_may_be_read_as_a_folder` (new, the skills folder too)
-Status: pending
+Status: met
 
 ## Spec changes
 

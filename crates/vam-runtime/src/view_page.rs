@@ -25,13 +25,6 @@ pub struct ViewResult {
     pub part: ImagePart,
 }
 
-fn arg_string(args: &Struct, key: &str) -> Option<String> {
-    match args.fields.get(key).and_then(|v| v.kind.as_ref()) {
-        Some(prost_types::value::Kind::StringValue(s)) => Some(s.clone()),
-        _ => None,
-    }
-}
-
 /// `page`, default 1: a number, or a string holding one.
 fn arg_page(args: &Struct, path: &str) -> Result<u32, String> {
     let bad = |what: &str| {
@@ -111,9 +104,9 @@ fn part_from_bytes(media_type: &str, data: Vec<u8>) -> Result<(ImagePart, u32, u
 
 /// Runs `view_page` with `live` image parts already in the context.
 pub fn run(args: &Struct, live: usize) -> Result<ViewResult, String> {
-    let path = arg_string(args, "path")
-        .or_else(|| arg_string(args, "filepath"))
-        .ok_or_else(|| "view_page requires 'path'".to_string())?;
+    let path =
+        crate::primitives::path_arg(args).ok_or_else(|| "view_page requires 'path'".to_string())?;
+    let path = crate::primitives::tool_path(&path)?;
     let page = arg_page(args, &path)?;
     if live >= MAX_IMAGES {
         return Err(IMAGE_LIMIT.to_string());
