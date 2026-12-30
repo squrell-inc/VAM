@@ -110,7 +110,7 @@ One after the other in one worktree, each in a fresh agent.
 | **PR 2** W3 | 1.9 to 1.15 | Sonnet high | Moves a person's data; stops, locks and waiting presses cross | PR 1 | L, 1,000 | [x] |
 | W4 | 1.16 to 1.20 | Sonnet high | Deletes files: a mistake loses data or leaves deleted data behind | W3 | L, 900 | [x] |
 | W5 | 1.21 to 1.23 | Sonnet medium | Two small refusals after a pattern, then papers | W4 | S, 400 | [x] |
-| **PR 3** W6 | 1.24 to 1.26 | Sonnet medium | One optional field and one branch in the restore | PR 2 | M, 400 | [ ] |
+| **PR 3** W6 | 1.24 to 1.26 | Sonnet medium | One optional field and one branch in the restore | PR 2 | M, 400 | [x] |
 
 No Haiku wave: the mechanical part is the papers, and it costs less inside W5. **Reviews**, read-only, Sonnet high, one per pull request against the spec. PR 1: who reaches a
 place. PR 2: the move and its stops, the second look after each hold, everything that deletes. PR 3: `restore/switch.rs`, and that other apps' lists keep their checksum.
@@ -256,15 +256,18 @@ workspace`. Scenarios: the three marked W4, and the existing ones about deleting
 **T5:** `cargo test -p vam-orchestrator --lib -- page_publish pin_refresh app_place`; `npm run check:gen` in `sdk/typescript`. Scenarios: the two marked W5.
 
 ### W6: copies and restore (PR 3)
-- [ ] `TA-1.24` **The mark** (R24). `vam-storage/src/copy_format/lists.rs:70` `WorkspaceFacts`: one optional field, `default` and left out when empty, so other apps' lists keep their checksum;
+- [x] `TA-1.24` **The mark** (R24). `vam-storage/src/copy_format/lists.rs:70` `WorkspaceFacts`: one optional field, `default` and left out when empty, so other apps' lists keep their checksum;
   the format number stays 1. `copies/facts.rs:164` sets it and names no agent for a place. Tests: a list with and without it, one from before; the round after the move sends a new list.
-- [ ] `TA-1.25` **The restore** (R24, R25). `restore/switch.rs:378` `workspace`: with the mark, a row as TA-1.3 makes it (agent and App empty, `app_place_of` set); without it, as today. Tests: after
+- [x] `TA-1.25` **The restore** (R24, R25). `restore/switch.rs:378` `workspace`: with the mark, a row as TA-1.3 makes it (agent and App empty, `app_place_of` set); without it, as today. Tests: after
   the restore and one more start still no agent and no App; a list from before the share makes the old workspace, audience `owner`.
-- [ ] `TA-1.26` **Papers** (R24). DS-R616's row in the data-sets spec, statuses, this tracker.
+- [x] `TA-1.26` **Papers** (R24). DS-R616's row in the data-sets spec, statuses, this tracker.
 
 **Traps**
 1. `workspace_in` takes the page's agent when the workspace has none; for a place that would bring an agent back.
 2. A restore brings no link (spec, notes): the clean-up must do without one.
+
+  Built so: the list's agent entry stays the page's agent, as for any app (DS-R618): the restored page keeps it, and an outside action needs it. The place's row has no agent. The restore also
+  writes no files into a place, which had only the lists of its versions.
 
 **T6:** `cargo test -p vam-storage --lib -- copy_format`; `cargo test -p vam-orchestrator --lib -- copies restore app_place`. Scenarios: the CI line of PR 3.
 
@@ -297,3 +300,4 @@ R17: 1.17. R18: 1.19. R19: 1.18. R20: 1.20. R21: 1.5, 1.6. R22: 1.1, 1.4, 1.6. R
 | Date | Phase | What landed (end with the scoreboard: scenarios green, red, fix cycles, wall time) |
 |---|---|---|
 | 2026-12-30 | 1 | W1 to W5: the 17 scenarios and the `place-of-app` step; an app's own place; the move on the first share; deleting, old saves and the old workspace; the refusals of a publish from the old folder and of a pin refresh; the papers. W6 (copies and restore) is left. Scoreboard: 15 of the new scenarios green, 2 pending (W6); fix cycles and wall time not recorded |
+| 2026-12-30 | 1 | W6: the mark of an app's own place in its list, the restore that makes the place again, the papers. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |

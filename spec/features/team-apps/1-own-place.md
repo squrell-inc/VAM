@@ -196,11 +196,11 @@ Status: met
 
 **TA-R24** WHEN VAM copies a moved app to the owner's storage and restores it on an empty machine THE SYSTEM SHALL bring the app back in its own place, hidden and without an agent, by a mark in the workspace part of the app's list (question 4).
 Proves: a-moved-app-comes-back-in-its-own-place-after-a-restore; Unproven (unit test: vam-storage a list with and without the mark; vam-orchestrator the next round after the move sends a new list, and the restored place still has no agent and no App after a restart)
-Status: pending
+Status: met
 
 **TA-R25** WHEN a machine is restored from a copy made before the first share THE SYSTEM SHALL bring the app back private, in its old workspace, with the data of that copy.
 Proves: a-copy-from-before-the-first-share-brings-the-app-back-private
-Status: pending
+Status: met
 
 ## Tables for TA-R21 and TA-R22
 
