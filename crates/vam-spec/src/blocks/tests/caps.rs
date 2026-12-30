@@ -813,8 +813,9 @@ mod catalog_digest {
     #[test]
     fn the_catalog_file_reads_as_40_components() {
         let c = crate::blocks::catalog().expect("catalog");
-        assert_eq!(c.components.len(), 40);
-        assert_eq!(c.components.iter().filter(|c| c.painted).count(), 35);
+        let all: Vec<_> = c.components.iter().filter(|c| !c.screens).collect();
+        assert_eq!(all.len(), 40);
+        assert_eq!(all.iter().filter(|c| c.painted).count(), 35);
         assert_eq!(c.formats.len(), 6);
     }
 }
@@ -899,6 +900,7 @@ mod catalog_additive {
             ty: crate::blocks::PropType::Bool,
             required: false,
             default: None,
+            screens: false,
         });
         assert_eq!(broken(&old, &c), None);
         // removing a token, a component, a prop; renaming; reordering; changing a slot or a default
