@@ -1190,7 +1190,7 @@ One after the other in one worktree, each in a fresh agent.
 | Wave | Items | Model | Why | Needs | Size | Status |
 |---|---|---|---|---|---|---|
 | **PR 1** W1 | 5.1 to 5.3 | Sonnet medium | YAML after patterns, two fixed lines in the CLI | none | M, 450, mostly YAML | [ ] |
-| W2 | 5.4 to 5.7 | Sonnet high | Which call is an app call: one wrong path form opens the workspace | W1 | M, 600 | [ ] |
+| W2 | 5.4 to 5.7 | Sonnet high | Which call is an app call: one wrong path form opens the workspace | W1 | M, 600 | [x] |
 | W3 | 5.8 to 5.12 | Sonnet high | The permission check of every tool call | W2 | M, 650 | [ ] |
 | W4 | 5.13 to 5.15 | Sonnet high | Links, shared files and the core's locks in the machine | none | M, 450 | [ ] |
 | **PR 2** W5 | 5.16 to 5.20 | Sonnet medium | One need moves, one run input after a pattern, texts, two scenarios, papers | PR 1 | M, 750 | [ ] |
@@ -1215,15 +1215,15 @@ No Haiku wave: the mechanical parts (rules on test agents, papers) are smaller t
 **Trap:** the scenario checker wants the first step that fails; run each once red against the base build and write the class down. **T1:** `cargo test -p vam-cli --lib -- permissions` (the tests are in the library); `cargo run -p vam-e2e -- check`.
 
 ### W2: what an app call is, the mark, the views (PR 1)
-- [ ] `FA-5.4` **The judge** (R122, R124, R125). New `every_agent.rs`: `is_app_call(tool, args)`, no store, no policy. File tools: `path` if it is a string, else `filepath`; `glob`: only `path`, only a string. The text is cut at `/`,
+- [x] `FA-5.4` **The judge** (R122, R124, R125). New `every_agent.rs`: `is_app_call(tool, args)`, no store, no policy. File tools: `path` if it is a string, else `filepath`; `glob`: only `path`, only a string. The text is cut at `/`,
   empty and `.` parts dropped, `..` or a null byte refused; a leading `/mnt/drive9/workspace` is dropped, any other absolute path must start with the parts `mnt, drive9, skills, vam-pages` (read and glob only). Read: first part `apps`; `glob`
   also `apps` itself. Write: `apps/<name>/<rest>`, `small_app::app_name("apps/<name>/app.blocks")` and `app_files::is_app_file(rest)`. `page_publish`: `kind` is `app` and the path after `normalize_entry_path` (`page_publish.rs:281`, make it
   `pub(crate)`) is `is_small_app`. `try_app`: `small_app::tested_app`. `load_skill`: `skill` is exactly `vam-pages`. `use_app`: always.
-- [ ] `FA-5.5` **One reader for the path of a test** (R125, R126). The text part of `app_dir` (`vam-runtime/src/try_app/mod.rs:356`) moves to `vam_spec::small_app::tested_app`; the guest keeps its message. Its tests at `try_app/tests.rs:312` stay unchanged.
-- [ ] `FA-5.6` **The mark** (R120, R121, R128, R129). `session_targets.rs`: field and column `for_app_calls` (`:125`, `COLUMNS` `:547`, `map_row`, the insert, `ALTER TABLE` after `:605`). Set in `assemble_session_targets` (`:894`) for a row of kind builtin
+- [x] `FA-5.5` **One reader for the path of a test** (R125, R126). The text part of `app_dir` (`vam-runtime/src/try_app/mod.rs:356`) moves to `vam_spec::small_app::tested_app`; the guest keeps its message. Its tests at `try_app/tests.rs:312` stay unchanged.
+- [x] `FA-5.6` **The mark** (R120, R121, R128, R129). `session_targets.rs`: field and column `for_app_calls` (`:125`, `COLUMNS` `:547`, `map_row`, the insert, `ALTER TABLE` after `:605`). Set in `assemble_session_targets` (`:894`) for a row of kind builtin
   with one of the nine targets, if `every_agent::here` and, with permissions, no rule names it (the test of `keep_outbox_tool`, `:408`, becomes `every_agent::names`). Without permissions every one of the nine is marked. Offered at once: `advertised_tool_names` (`sec:1057`) and
   `try_app_refusal` (`:1084`) ask `may_offer`, which looks at the row first and then at `row.as_app_call()`; old format: `nothing_permits` on both passes. `try_app` still needs `run` until PR 2.
-- [ ] `FA-5.7` **Sentences and `explain`** (R123, R132). `every_agent::limit_sentence(tool)`: one fixed sentence for each of eight tools (`use_app` has none), the write one as in the spec. `permissions_view.rs:339` `explain_one_tool` adds "\n  Allowed for apps made of files: part of VAM." to
+- [x] `FA-5.7` **Sentences and `explain`** (R123, R132). `every_agent::limit_sentence(tool)`: one fixed sentence for each of eight tools (`use_app` has none), the write one as in the spec. `permissions_view.rs:339` `explain_one_tool` adds "\n  Allowed for apps made of files: part of VAM." to
   `text` if no rule names the tool; old format: unless the policy asks or forbids. `page_publish` and `use_app` get known to `explain` alone (question 5). Decision, `deciding` and `scopes` don't change.
   The eight sentences, fixed in W1 (the scenarios hold parts of them):
   - `read_file`: "Without a permission of its own, this agent may read only the files in apps/ and the app guide in /mnt/drive9/skills/vam-pages/."
@@ -1723,3 +1723,4 @@ None touches a route, a message or a locked decision, so "changes" below is abou
 | 2026-12-30 | FA4 | Verified: FA-R90 to R107 met, except that FA-R97 (locks) waits for the microVM scenario in the release pull request. One pull request, #627, not two. Reviews: spec and security, no serious finding, all fixed. 14 of 14 scenarios |
 | 2026-12-30 | FA6 | Wave plan written and approved by the coordinator with six defaults, two of them as dated rows in spec 6. Building |
 | 2026-12-30 | FA6 W1 | FA-6.1 to 6.5: a hold for one alone, the app's machine is put away for a file, a version, a background job and queued work. The review asked that a writer also waits for a run that is starting: done, with tests. FA-R164 met |
+| 2026-12-30 | FA5 W2 | FA-5.4 to 5.7: `every_agent.rs` (the judge, the mark's rule, the sentences), `tested_app` in `vam-spec`, the row's `for_app_calls`, the offer, `explain`. The check of a call does not read the mark yet (W3). Two tests of old behaviour changed for FA-R120 (`write_file` offered under default deny; `page_publish` no longer lost by a default). T2: orchestrator 288 (2 changed, then green), spec 23, security 1, runtime 76; check of tests, fmt and clippy clean. Scenarios: none turn green before W3; fix cycles 0 |
