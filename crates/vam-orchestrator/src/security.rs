@@ -886,6 +886,7 @@ impl SessionSecurityContext {
     /// `Tool` entities for one request. Legacy sessions pass none. In
     /// permissions mode a tool with no row yields [`None`], which the caller
     /// must treat as a denial.
+    #[cfg(test)]
     fn entities_for(
         &self,
         store: &SqliteWorkflowStore,
@@ -1062,15 +1063,8 @@ impl SessionSecurityContext {
 
         let mut names: Vec<String> = catalog
             .into_iter()
-            .filter_map(|entry| {
-                // Fail closed: a tool with no row is not advertised.
-                let entities = self.entities_for(store, &entry.tool_name).ok()?;
-                if self.is_advertisable(&entry.tool_name, entry.side_effect, entities) {
-                    Some(entry.tool_name)
-                } else {
-                    None
-                }
-            })
+            .filter(|entry| self.may_offer(store, &entry.tool_name, entry.side_effect))
+            .map(|entry| entry.tool_name)
             .collect();
         // UA-R41: no app test without the tools it stands on, whatever its own rule says.
         if TRY_APP_NEEDS.iter().any(|t| !names.iter().any(|n| n == t)) {
@@ -1087,13 +1081,49 @@ impl SessionSecurityContext {
             let Ok(Some(entry)) = store.get_tool(&self.session_id, tool) else {
                 return true;
             };
-            !self
-                .entities_for(store, tool)
-                .is_ok_and(|entities| self.is_advertisable(tool, entry.side_effect, entities))
+            !self.may_offer(store, tool, entry.side_effect)
         })?;
         Some(format!(
             "{TRY_APP_TOOL} is not available to this agent, because it may not use {missing}"
         ))
+    }
+
+    /// Whether the run is offered `tool`: by own settings, or because its row is marked for app
+    /// calls (FA-R120), which every other rule and policy still limits. It offers only; the
+    /// call is checked on its own. Fail closed: a tool that can't be read is not offered.
+    fn may_offer(&self, store: &SqliteWorkflowStore, tool: &str, side_effect: i32) -> bool {
+        let Ok(row) = self.target_row_for(store, tool) else {
+            return false;
+        };
+        let entities = row.as_ref().map(|row| vec![row.entity()]);
+        if self.is_advertisable(tool, side_effect, entities.unwrap_or_default()) {
+            return true;
+        }
+        match row {
+            Some(row) => {
+                row.for_app_calls
+                    && self.is_advertisable(tool, side_effect, vec![row.as_app_call().entity()])
+            }
+            // Old format (FA-R129): the row only holds the mark, and the policy is asked.
+            None => {
+                let marked = crate::session_targets::target_for(store, &self.session_id, tool)
+                    .is_ok_and(|row| row.is_some_and(|row| row.for_app_calls));
+                marked
+                    && crate::every_agent::unpermitted(
+                        self.pdp.as_ref(),
+                        EvaluationRequest {
+                            principal: format!("Agent::\"{}\"", self.agent_urn),
+                            action: "Action::\"ExecuteTool\"".to_string(),
+                            resource: format!("Tool::\"{tool}\""),
+                            context: EvaluationContext {
+                                side_effect: Some(side_effect as i64),
+                                ..Default::default()
+                            },
+                            entities: Vec::new(),
+                        },
+                    )
+            }
+        }
     }
 
     fn is_advertisable(
@@ -8449,10 +8479,12 @@ pub(crate) mod permissions_mode_tests {
                 let base = [(other_target.as_str(), Allow), ("builtin:try_app", own)];
                 let mut by_rule = base.to_vec();
                 by_rule.push((missing_target.as_str(), Deny));
-                for permissions in [
-                    deny_default(&base),
-                    with_default(ToolDefault::Allow, &by_rule),
-                ] {
+                let mut cases = vec![with_default(ToolDefault::Allow, &by_rule)];
+                // A default no longer takes `page_publish` away (FA-R120).
+                if missing == "run" {
+                    cases.push(deny_default(&base));
+                }
+                for permissions in cases {
                     let store = setup(Some(permissions), draft_ver());
                     let ctx = context(&store);
                     assert!(!ctx

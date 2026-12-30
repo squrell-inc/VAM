@@ -242,6 +242,40 @@ pub fn is_small_app(page_path: &str) -> bool {
     app_name(page_path).is_some()
 }
 
+/// Where the workspace is mounted in an agent's machine.
+const WORKSPACE_ROOT: &str = "/mnt/drive9/workspace";
+
+/// The app folder a `path` of `try_app` names, as its parts, and whether it is an app made of
+/// files: `apps/<name>/app.blocks` is one, and a `page.json` is an app with its own logic. `None`
+/// for any other path. The test in the agent's machine and the permission check both read the
+/// path here (FA-R125, FA-R126); it takes what [`crate::validation::entry_path`] takes, and the
+/// workspace's own mount.
+pub fn tested_app(path: &str) -> Option<(Vec<String>, bool)> {
+    let relative = crate::validation::entry_path(path);
+    let relative = relative
+        .strip_prefix(WORKSPACE_ROOT)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(relative);
+    if relative.starts_with('/') || relative.contains('\0') {
+        return None;
+    }
+    let mut names: Vec<String> = relative
+        .split('/')
+        .filter(|name| !matches!(*name, "" | "."))
+        .map(str::to_string)
+        .collect();
+    let small = is_small_app(&names.join("/"));
+    let file = names.pop();
+    if (!small && file.as_deref() != Some(app_manifest::MANIFEST_FILE))
+        || names.is_empty()
+        || names[0] == ".vam"
+        || names.iter().any(|name| name == "..")
+    {
+        return None;
+    }
+    Some((names, small))
+}
+
 /// The data of a page as it is kept and drawn: `state` by question, and `_more` with the names of
 /// the questions that have more rows, when there are any (FA-R48).
 pub fn page_data(mut state: Map<String, Value>, more: &[String]) -> Value {
@@ -515,6 +549,49 @@ mod shared_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tested_path_names_an_app_folder_or_nothing() {
+        let folder = |names: &[&str], small| {
+            Some((
+                names.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+                small,
+            ))
+        };
+        for path in [
+            "apps/todo/app.blocks",
+            "./apps//todo/./app.blocks",
+            "workspace/apps/todo/app.blocks",
+            "/workspace/apps/todo/app.blocks",
+            "/mnt/drive9/workspace/apps/todo/app.blocks",
+            " apps/todo/app.blocks ",
+        ] {
+            assert_eq!(
+                super::tested_app(path),
+                folder(&["apps", "todo"], true),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            super::tested_app("apps/todo/page.json"),
+            folder(&["apps", "todo"], false)
+        );
+        for path in [
+            "apps/app.blocks",
+            "apps/todo/x/app.blocks",
+            "apps/todo/APP.blocks",
+            "apps/todo/../x/page.json",
+            "/apps/todo/app.blocks",
+            "page.json",
+            ".vam/page.json",
+            "apps/todo/page.json\0",
+        ] {
+            assert!(
+                super::tested_app(path).is_none_or(|(_, small)| !small),
+                "{path}"
+            );
+        }
+    }
+
     use serde_json::json;
 
     use super::*;
