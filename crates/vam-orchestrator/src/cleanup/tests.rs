@@ -914,8 +914,10 @@ fn old_disk_images_go_and_the_next_start_works() {
     let bench = Bench::new();
     let old = bench.image(SPACE, "0123");
     let current = bench.image(SPACE, &bench.head_hash().unwrap());
+    let earlier_name = current.with_file_name(format!("{}_none.ext4", bench.head_hash().unwrap()));
+    std::fs::write(&earlier_name, SECRET).unwrap();
     bench.pass();
-    assert!(!old.exists() && current.exists());
+    assert!(!old.exists() && !earlier_name.exists() && current.exists());
     bench.start(S, None);
     assert_eq!(bench.read(S, "apps/bills/data/a").unwrap(), SECRET);
 }
@@ -1087,6 +1089,16 @@ fn a_piece_used_again_between_the_passes_stays() {
     bench.clocks.go(DAY_MS);
     bench.pass();
     assert!(!bench.has_piece(SECRET));
+}
+
+#[test]
+fn the_cache_folder_of_earlier_versions_goes() {
+    let bench = Bench::new();
+    let earlier = bench.layout.cache_dir().join("files");
+    std::fs::create_dir_all(&earlier).unwrap();
+    std::fs::write(earlier.join("a"), SECRET).unwrap();
+    bench.pass();
+    assert!(!earlier.exists());
 }
 
 fn cached_file(bench: &Bench, bytes: &[u8]) -> PathBuf {
