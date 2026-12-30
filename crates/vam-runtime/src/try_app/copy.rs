@@ -199,7 +199,6 @@ impl AppFolder {
     /// `data/`, by name, with the bytes of those that an app may have. Any other stays empty, as
     /// the reader judges it by its name. Links are left out. Names and sizes are judged before any
     /// file is read.
-    #[allow(dead_code)] // W3 calls this and removes this line.
     pub(super) fn small_files(&self) -> Result<BTreeMap<String, Vec<u8>>, Vec<Fault>> {
         self.small_files_with(|| ())
     }
@@ -563,7 +562,6 @@ fn copy_bytes(source: OwnedFd, to: &Path, bytes: u64, stop_at: Instant) -> Resul
 /// The data of an app made of files in a folder of its own, for a test (FA-R93). Dropping it
 /// deletes it.
 #[derive(Debug)]
-#[allow(dead_code)] // W3 reads the two fields and removes this line.
 pub(super) struct SmallCopy {
     /// The copy's data folder, opened: the lock of the core is set on it.
     pub(super) folder: OwnedFd,
@@ -585,7 +583,6 @@ impl SmallCopy {
     /// Makes the data folder of a test: with `with_data` it holds the app's database as it is at
     /// one moment, else nothing. `hold` keeps real presses waiting, so it is given back as soon as
     /// the files are read.
-    #[allow(dead_code)] // W3 calls this and removes this line.
     pub(super) fn make(
         app: &AppFolder,
         with_data: bool,

@@ -2,8 +2,7 @@
 
 use serde::Serialize;
 use serde_json::Value;
-use vam_spec::app_manifest::AppManifest;
-use vam_spec::app_output::{clip_chars, MAX_MESSAGE_CHARS};
+use vam_spec::app_output::{clip_chars, MAX_APP_MESSAGE_CHARS, MAX_MESSAGE_CHARS};
 
 use super::{PageCheck, WantedPress};
 
@@ -20,6 +19,9 @@ const MAX_NAME_CHARS: usize = vam_spec::app_manifest::MAX_NAME_CHARS;
 const TEXTS_LEFT_OUT: &str =
     "some error output and messages are left out to keep this answer short; press fewer buttons to see them";
 const STATE_CUT: &str = "the data is too long to show whole, and the copy it was in is deleted";
+/// Most names of change files an answer keeps when it is too long.
+const MAX_CHANGES_KEPT: usize = 5;
+const CHANGES_CUT: &str = "only the first 5 change files are named, to keep this answer short";
 const OUT_OF_TIME: &str = "the test's time ran out before the first press";
 
 /// One press as the answer shows it.
@@ -81,6 +83,13 @@ impl Press {
         self
     }
 
+    /// The words of the core about what went wrong: they name the fix, so more of them is kept
+    /// (FA-R95).
+    pub(super) fn core_message(mut self, message: &str) -> Self {
+        self.message = Some(short(message, MAX_APP_MESSAGE_CHARS)).filter(|m| !m.is_empty());
+        self
+    }
+
     /// A text of VAM's own that must be whole to be of use.
     pub(super) fn long_message(mut self, message: &str) -> Self {
         self.message = Some(message.to_string());
@@ -109,6 +118,8 @@ pub(super) struct Report {
     /// The data after the last press that worked, else what the test started with.
     pub(super) state: Option<Value>,
     pub(super) left_out: Vec<String>,
+    /// The change files that ran on the copy (FA-R100).
+    pub(super) changes: Vec<String>,
     notes: Vec<&'static str>,
     /// The last `page` the answer gives, so that a press repeats none.
     last_page: String,
@@ -127,6 +138,8 @@ struct Answer<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     state_bytes: Option<usize>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    changes: &'a [String],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
     left_out: &'a [String],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     notes: &'a [&'static str],
@@ -141,13 +154,15 @@ fn page_text(page: PageCheck) -> String {
 }
 
 impl Report {
-    pub(super) fn new(manifest: &AppManifest) -> Self {
+    /// `actions` are the app's buttons.
+    pub(super) fn new(actions: Vec<String>) -> Self {
         let mut report = Self {
-            actions: manifest.actions.clone(),
+            actions,
             page: String::new(),
             presses: Vec::new(),
             state: None,
             left_out: Vec::new(),
+            changes: Vec::new(),
             notes: Vec::new(),
             last_page: String::new(),
         };
@@ -185,8 +200,8 @@ impl Report {
     }
 
     pub(super) fn text(mut self) -> String {
-        for left_out in &mut self.left_out {
-            *left_out = short(left_out, MAX_MESSAGE_CHARS);
+        for name in self.left_out.iter_mut().chain(&mut self.changes) {
+            *name = short(name, MAX_MESSAGE_CHARS);
         }
         let state = self.state.take().unwrap_or(Value::Null);
         let whole = state.to_string();
@@ -220,12 +235,14 @@ impl Report {
             state: None,
             state_start: None,
             state_bytes: None,
+            changes: &self.changes,
             left_out: &self.left_out,
             notes: &self.notes,
         }
     }
 
-    /// Drops error output, then texts, from the last press back, until the rest fits.
+    /// Drops error output, then texts, from the last press back, until the rest fits; at the end
+    /// the names of change files.
     fn fit(&mut self) {
         // Every button counts as not pressed here: the longest that the list can be.
         let fits = |report: &Self| {
@@ -254,6 +271,10 @@ impl Report {
                     return;
                 }
             }
+        }
+        if self.changes.len() > MAX_CHANGES_KEPT {
+            self.changes.truncate(MAX_CHANGES_KEPT);
+            self.notes.push(CHANGES_CUT);
         }
     }
 }
