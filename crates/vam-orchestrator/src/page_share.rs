@@ -650,9 +650,11 @@ mod tests {
     #[test]
     fn the_shared_list_and_the_check_agree() {
         use Level::{Look, Use};
+        // Audience, the company's level, bob's row (and its level), and whether the app moved.
+        type Kind = (&'static str, Option<Level>, Option<Option<Level>>, bool);
         let store = store_with(&["alice", "bob", "carol"]);
         let mut ids = Vec::new();
-        let kinds: [(&str, Option<Level>, Option<Option<Level>>, bool); 9] = [
+        let kinds: [Kind; 9] = [
             ("users", None, Some(Some(Use)), true),
             ("users", None, None, true),
             ("org", Some(Look), None, true),
