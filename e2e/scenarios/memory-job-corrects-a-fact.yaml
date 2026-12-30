@@ -1,0 +1,49 @@
+id: memory-job-corrects-a-fact
+title: A corrected fact replaces the old one, and a new chat answers with the new one
+description: >
+  Whole-run job 2 of ME7. The person says who the weekly reports go to, then in a new chat says it
+  changed. Their list then holds one fact, with the new name, and a new chat answers with it.
+tags: [chat]
+needs: process
+model:
+  task: memory-job-corrects-a-fact
+  version: 0.9.0
+  k: 3
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: { text: "e2e-step:save Please remember that the weekly reports go to Arun.", as: member, draft: false }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:correct Please remember that the weekly reports go to Meera now, not to Arun.", as: member, draft: false }
+  - expect: { run: succeeded }
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories", status: 200, fields: { available: true, memories.0.text: { contains: Meera }, memories.1: { absent: true } } }
+  - chat: { text: "e2e-step:look Who do the weekly reports go to?", as: member, draft: false }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "Meera" } }
+guards:
+  - vam:brokers/vam-memory/src/remember.rs
+  - vam:brokers/vam-memory/src/similar.rs
+  - vam:crates/vam-orchestrator/src/api/memories.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "Weekly reports go to Arun", category: preference, scope: personal } } }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when: { step: correct, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "Weekly reports go to Meera", category: preference, scope: personal } } }
+  - when: { step: correct, toolName: remember, contains: "memory_similar:" }
+    reply: { toolCall: { name: remember, args: { text: "Weekly reports go to Meera", category: preference, scope: personal, replaces: "{{last:f_}}" } } }
+  - when: { step: correct }
+    reply: { text: Updated. }
+  - when: { step: look, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "weekly reports" } } }
+  - when: { step: look, toolName: memory, contains: "Meera" }
+    reply: { text: "They go to Meera." }
+  - when: { step: look }
+    reply: { text: "I don't know." }
+status: active

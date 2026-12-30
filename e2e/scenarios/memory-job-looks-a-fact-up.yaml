@@ -1,0 +1,38 @@
+id: memory-job-looks-a-fact-up
+title: With suggestions off, a saved fact is looked up when the message needs it
+description: >
+  Whole-run job 3 of ME7. The person asks to have a room name remembered. A new chat with memory
+  suggestions off (the default) asks for it, and the answer names the room.
+tags: [chat]
+needs: process
+model:
+  task: memory-job-looks-a-fact-up
+  version: 0.9.0
+  k: 3
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: { text: "e2e-step:save Please remember that we hold our client demos in the room called Larkspur.", draft: false }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:ask Which room do we hold our client demos in?", draft: false }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "Larkspur" } }
+guards:
+  - vam:crates/vam-orchestrator/src/memory_tool.rs
+  - vam:brokers/vam-memory/src/remember.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "Client demos are held in the room called Larkspur", category: preference, scope: personal } } }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "client demos room" } } }
+  - when: { step: ask, toolName: memory, contains: "Larkspur" }
+    reply: { text: "In the room called Larkspur." }
+  - when: { step: ask }
+    reply: { text: "I don't know." }
+status: active

@@ -940,16 +940,21 @@ fn check_scenario(
                 }
                 if let Some(f) = &e.file {
                     refer(errors, p, &pos, &aliases, f.agent.as_deref());
-                    if [f.present.is_some(), f.absent.is_some(), f.equals.is_some()]
-                        .iter()
-                        .filter(|b| **b)
-                        .count()
+                    if [
+                        f.present.is_some(),
+                        f.absent.is_some(),
+                        f.equals.is_some(),
+                        f.contains.is_some(),
+                    ]
+                    .iter()
+                    .filter(|b| **b)
+                    .count()
                         != 1
                     {
                         errors.push(CheckError::new(
                             p,
                             "expect",
-                            format!("{pos}: file needs exactly one of present, absent, equals"),
+                            format!("{pos}: file needs exactly one of present, absent, equals, contains"),
                         ));
                     }
                 }
