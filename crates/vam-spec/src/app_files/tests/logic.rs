@@ -103,7 +103,7 @@ fn logic_may_stand_for_the_queries_and_the_actions() {
 
 #[test]
 fn actions_of_both_kinds_count_together() {
-    let entries: String = (0..MAX_ACTIONS - 2)
+    let entries: String = (0..MAX_SMALL_ACTIONS - 2)
         .map(|i| format!("// name: a{i} :free\nfunction a{i}() {{}}\n"))
         .collect();
     says("logic/a.js", &entries, &["at most", "actions"]);

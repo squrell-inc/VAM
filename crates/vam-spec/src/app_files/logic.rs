@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use super::fault::{Bad, Faults};
 use super::{header, Action, App, Files, Reading};
 use crate::app_core::Place;
-use crate::app_manifest::{MAX_ACTIONS, MAX_DESCRIPTION_CHARS};
+use crate::app_manifest::{MAX_DESCRIPTION_CHARS, MAX_SMALL_ACTIONS};
 
 const FOLDER: &str = "logic/";
 /// The file of the helpers, which has no entry.
@@ -352,9 +352,9 @@ pub(super) fn read(files: &Files, app: &mut App, faults: &mut Faults) {
                              with `go_`.",
                         )));
                     }
-                    if app.actions.len() == MAX_ACTIONS {
+                    if app.actions.len() == MAX_SMALL_ACTIONS {
                         faults.push(at(Bad::new(
-                            format!("an app has at most {MAX_ACTIONS} actions"),
+                            format!("an app has at most {MAX_SMALL_ACTIONS} actions"),
                             "Remove some, or join two into one.",
                         )));
                     }
@@ -367,6 +367,7 @@ pub(super) fn read(files: &Files, app: &mut App, faults: &mut Faults) {
                         statements: Vec::new(),
                         logic: Some(file.clone()),
                         line: head.line,
+                        file: file.clone(),
                     });
                 }
                 header::Entry::Reading(values) => {

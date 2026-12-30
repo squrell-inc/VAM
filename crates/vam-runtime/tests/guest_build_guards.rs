@@ -80,7 +80,7 @@ fn machine_wide_actions_live_only_in_the_pid1_init() {
         if file.ends_with("guest_init/pid1.rs") {
             continue;
         }
-        let text = std::fs::read_to_string(&file).unwrap();
+        let text = without_allowed(&file, &std::fs::read_to_string(&file).unwrap());
         for f in forbidden {
             assert!(
                 !text.contains(f),
@@ -89,6 +89,37 @@ fn machine_wide_actions_live_only_in_the_pid1_init() {
             );
         }
     }
+}
+
+/// The one line outside pid1.rs that may name a forbidden thing. It only lets the core of an app
+/// read the device (`ACCESS_FS_READ_FILE` in a Landlock rule): it writes nothing, so it does not
+/// reseed or change anything for the machine.
+const READ_ONLY_URANDOM: &str = "add_file(c\"/dev/urandom\", ACCESS_FS_READ_FILE)?;";
+
+/// `text` of `file` without that line: the first such line of `src/landlock.rs` only.
+fn without_allowed(file: &Path, text: &str) -> String {
+    let mut allowed = file.ends_with("src/landlock.rs");
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| {
+            let skip = allowed && line.trim() == READ_ONLY_URANDOM;
+            allowed &= !skip;
+            !skip
+        })
+        .collect();
+    lines.join("\n")
+}
+
+#[test]
+fn the_exception_is_one_line_of_one_file() {
+    let landlock = Path::new("x/src/landlock.rs");
+    let line = format!("    {READ_ONLY_URANDOM}\n");
+    let left = |file: &Path, text: &str| without_allowed(file, text).contains("/dev/urandom\"");
+    assert!(!left(landlock, &line));
+    assert!(left(Path::new("x/src/other.rs"), &line));
+    assert!(left(landlock, &line.repeat(2)));
+    assert!(left(landlock, &line.replace("READ_FILE", "WRITE_FILE")));
+    assert!(left(landlock, &line.replace('\n', " // and more\n")));
 }
 
 #[test]

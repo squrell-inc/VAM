@@ -55,6 +55,7 @@ fn press(files: &Files, folder: &std::path::Path, action: &str, values: Value) -
             action: action.to_string(),
             values: values.as_object().unwrap().clone(),
             by: None,
+            at: None,
         },
     )
 }
@@ -98,6 +99,7 @@ fn the_starter_app_publishes_draws_and_takes_each_button() {
         &files,
         CoreAsk::Prepare {
             data_folder: at(&empty),
+            at: None,
         },
     ));
     assert_eq!(first, json!({"todos": [], "totals": {"open": 0}}));
@@ -158,6 +160,7 @@ fn change(old: &Files, new: &Files, changes: u32, folder: &std::path::Path, file
         new,
         CoreAsk::Prepare {
             data_folder: at(folder),
+            at: None,
         },
     );
     assert_eq!(got.core.unwrap().changes, [file]);
@@ -232,6 +235,7 @@ fn the_guides_change_file_and_a_table_made_anew_lose_no_row() {
         files: kept,
         ask: CoreAsk::Prepare {
             data_folder: at(&folder),
+            at: None,
         },
         limit_ms: 30_000,
     });

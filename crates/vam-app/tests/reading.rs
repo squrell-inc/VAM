@@ -26,11 +26,18 @@ fn look(logic: &str, rows: &str) -> CoreAnswer {
     let data_folder = data.to_str().unwrap().to_string();
     let prepare = CoreAsk::Prepare {
         data_folder: data_folder.clone(),
+        at: None,
     };
     let all = files(logic, &[]);
     assert!(answer(&request(&all, prepare)).ok);
     db(&data, rows);
-    answer(&request(&all, CoreAsk::Look { data_folder }))
+    answer(&request(
+        &all,
+        CoreAsk::Look {
+            data_folder,
+            at: None,
+        },
+    ))
 }
 
 #[test]
@@ -57,7 +64,10 @@ fn a_failing_function_in_a_look_names_file_and_line() {
     let bad = "// name: bad :read\nfunction bad() {\n  const x = null;\n  return x.y;\n}\n";
     let (_dir, data) = folder();
     let data_folder = data.to_str().unwrap().to_string();
-    let prepare = CoreAsk::Prepare { data_folder };
+    let prepare = CoreAsk::Prepare {
+        data_folder,
+        at: None,
+    };
     let got = answer(&request(&files(bad, &[]), prepare));
     let said = faults(&got)[0].clone();
     assert!(
@@ -77,6 +87,7 @@ fn a_press_that_is_saved_stays_saved_when_reading_logic_fails() {
         action: "add".into(),
         values: json!({"title": "Milk"}).as_object().unwrap().clone(),
         by: None,
+        at: None,
     };
     let got = answer(&request(&files(bad, &[]), press));
     assert!(got.ok && got.state.is_none(), "{got:?}");
@@ -89,7 +100,10 @@ fn reading_logic_that_runs_on_fails_as_too_slow() {
     let slow = "// name: slow :read\nfunction slow() { while (true) {} }\n";
     let (_dir, data) = folder();
     let data_folder = data.to_str().unwrap().to_string();
-    let prepare = CoreAsk::Prepare { data_folder };
+    let prepare = CoreAsk::Prepare {
+        data_folder,
+        at: None,
+    };
     let got = answer(&request(&files(slow, &[]), prepare));
     let error = got.error.unwrap();
     assert_eq!(error.code, "too_slow");

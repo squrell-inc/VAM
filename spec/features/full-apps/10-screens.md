@@ -22,7 +22,7 @@ changed_requirements: [FA-R2, FA-R3, FA-R5, FA-R6, FA-R7, FA-R16, FA-R43, FA-R46
 id_range: FA10 uses FA-R240 to FA-R266 (FA-R267 to FA-R279 stay free)
 depends_on_specs:
   - full-apps/1-the-core.md, 2-publish-and-press.md, 3-tables-that-change.md, 6-open-and-wake.md
-  - app-look/2-look-and-pieces.md (AL-R210 to AL-R215)
+  - app-look/2-look-and-layout.md (AL-R210 to AL-R215)
 locked_decisions_relied_on:
   - Squrell App keeps where you are. VAM and the core remember no place.
   - What runs is the published version. The machine sends back only data, and VAM draws the page.
@@ -183,7 +183,7 @@ Status: pending
 Proves: the-saved-picture-stays-the-first-screen; Unproven (unit test: vam-app a first screen that fails; vam-runtime the picture written and not sent on, both parts at their limit)
 Status: pending
 
-**FA-R262** WHEN an app with screens is shown in a widget THE SYSTEM SHALL show its first screen without `Nav`, `Back` and pop-ups, as AL-R230 does today, a `Go` as its label in plain text, a move's form and `Pages` not at all. A widget that uses none of the new pieces gets no new style.
+**FA-R262** WHEN an app with screens is shown in a widget THE SYSTEM SHALL show its first screen without `Nav`, `Back` and pop-ups, as AL-R220 does today, a `Go` as its label in plain text, a move's form and `Pages` not at all. A widget that uses none of the new pieces gets no new style.
 Proves: Unproven (unit test: vam-spec the widget of an app with screens; the byte sizes of AL-R102 stay)
 Status: pending
 
@@ -242,7 +242,7 @@ All run as process tests with the real core. On a real machine: FA8.
 
 - The shared reader does the splitting (`vam-spec/src/app_files`), so VAM and the core read a screen the same way.
 - Starting point: the playground's `app.rs`, `store.rs` and `apps/harbour` on `claude/project-thread-ofsxjd`. It keeps trails in the core; here they are gone.
-- Update `docs/api/openapi.yaml` and its made types, `AGENTS.md`, `page_publish`'s text, and `blocks/grammar.md` with its catalog.
+- Update `docs/api/openapi.yaml` and its made types, `AGENTS.md`, `page_publish`'s text, and the new `spec/page/blocks/screens.md` with its catalog.
 - FA16's guide teaches screens. Until then the guide keeps saying one screen, so no agent on the lane writes half a CRM.
 
 ## Hand-offs

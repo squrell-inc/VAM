@@ -90,7 +90,7 @@ impl Run {
     pub fn note_questions(&self, questions: &[Question], readings: &[Reading]) {
         let named = questions
             .iter()
-            .map(|q| (q.name.clone(), "queries.sql".to_string(), q.sql.line))
+            .map(|q| (q.name.clone(), q.file.clone(), q.sql.line))
             .chain(
                 readings
                     .iter()
@@ -204,11 +204,8 @@ impl Run {
         let named = questions
             .iter()
             .find(|(name, ..)| question.is_none_or(|wanted| wanted == name));
-        let fault = named.map(|(name, file, line)| {
-            let mut fault = answers::question_fault(name, *line, wrong, fix);
-            fault.file.clone_from(file);
-            fault
-        });
+        let fault =
+            named.map(|(name, file, line)| answers::fault_of(file, name, *line, wrong, fix));
         match what {
             Saved::Press(message) => answers::saved_without_data(message.clone(), fault),
             Saved::Changes(files) => answers::changed_without_data(files.clone(), fault),
@@ -266,6 +263,8 @@ mod tests {
         let question = |name: &str, line| Question {
             name: name.into(),
             many: true,
+            page: None,
+            file: "queries.sql".into(),
             sql: Sql {
                 text: "select 1".into(),
                 line,
