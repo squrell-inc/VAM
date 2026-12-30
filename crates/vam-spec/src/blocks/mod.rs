@@ -31,6 +31,8 @@ mod issue;
 pub mod layout;
 mod lex;
 mod model;
+pub(crate) mod origin;
+pub(crate) mod own;
 mod parse;
 #[cfg(feature = "blocks")]
 mod print;
@@ -59,9 +61,11 @@ pub use catalog::{
 #[cfg(feature = "blocks")]
 pub use check::{Limits, MAX_CHOICES};
 pub use issue::{Code, Failed, Issue, Severity, MAX_ISSUES};
-pub use model::{Call, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};
+pub use model::{Call, Define, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};
 pub use parse::parse;
-pub(crate) use parse::{parse_inner, MAX_APP_SOURCE_BYTES};
+pub(crate) use parse::{
+    parse_blocks, parse_inner, parse_inner_in, valid_name, MAX_APP_SOURCE_BYTES,
+};
 #[cfg(feature = "blocks")]
 pub use print::{print_css, PrintCssError, MAX_PRINT_CSS_BYTES};
 #[cfg(feature = "blocks")]
@@ -151,6 +155,8 @@ pub struct Checked {
     pub warnings_omitted: usize,
     /// SHA-256 of the catalog file, for lane 2 to store per page version.
     pub catalog_digest: String,
+    /// Where the lines of `program` lead (full-apps FA-R314).
+    pub origins: origin::Origins,
 }
 
 #[cfg(feature = "blocks")]
@@ -236,7 +242,12 @@ pub(crate) fn check_asking(
         ));
         return fail(issues);
     }
-    let prog = match parse(program) {
+    let own = opts.app.filter(|app| !app.blocks.is_empty());
+    let read = match own {
+        Some(_) => parse_blocks(program).map(|(program, _)| program),
+        None => parse(program),
+    };
+    let mut prog = match read {
         Ok(p) => p,
         Err(pe) => {
             issues.push(Issue::new(
@@ -251,6 +262,49 @@ pub(crate) fn check_asking(
             return fail(issues);
         }
     };
+    let mut origins = origin::Origins::default();
+    if let Some(app) = own {
+        let mut blocks = Vec::new();
+        for block in &app.blocks {
+            let (name, at) = (block.name.as_str(), block.file.clone());
+            let piece = cat.component(name).is_some() || cat.aliases.contains_key(name);
+            let (severity, code, message, fix) = if piece {
+                (
+                    Severity::Error,
+                    Code::DuplicateName,
+                    format!("`{name}` is the name of a piece of VAM"),
+                    "give the own block another name",
+                )
+            } else if !block.used {
+                (
+                    Severity::Warning,
+                    Code::Unused,
+                    format!("the own block `{name}` is not used"),
+                    "use it, or remove it",
+                )
+            } else {
+                blocks.push(block);
+                continue;
+            };
+            let mut issue = Issue::new(severity, code, "/", block.line, 0, message, fix);
+            issue.file = Some(at);
+            issues.push(issue);
+            if !piece {
+                blocks.push(block);
+            }
+        }
+        let screens = app.screens.iter().map(|s| s.name.as_str()).collect();
+        match own::expand(&blocks, &screens, &[("app.blocks", &prog)]) {
+            Ok(mut done) => {
+                origins = done.origins;
+                prog = done.programs.pop().unwrap_or(prog);
+            }
+            Err(wrong) => {
+                issues.extend(wrong);
+                return fail(issues);
+            }
+        }
+    }
     let mut ck = check::Checker::new(
         &prog.stmts,
         cat,
@@ -264,9 +318,10 @@ pub(crate) fn check_asking(
         ck.lim.actions = crate::app_manifest::MAX_SMALL_ACTIONS;
     }
     ck.run();
+    let found = origins.resolve_all(std::mem::take(&mut ck.issues));
     let used = ck.used_actions.clone();
     let asking = std::mem::take(&mut ck.asking_actions);
-    issues.extend(std::mem::take(&mut ck.issues));
+    issues.extend(found);
     if schema.is_none() {
         match opts.kind {
             Kind::App => issues.push(top(
@@ -305,6 +360,7 @@ pub(crate) fn check_asking(
         warnings: issues,
         warnings_omitted: omitted,
         catalog_digest: catalog_digest(),
+        origins,
     };
     (Ok(checked), asking)
 }
