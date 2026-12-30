@@ -522,6 +522,13 @@ R59, R60: 2.17. R61: 2.13, 2.18, 2.19. All 22 have an item. TA-2.1 has no requir
 - **Closed 2026-12-30** (the step now asks for `press`). `only-the-owner-manages-a-shared-app` stayed pending, red at `then.14`: it wants `versions.0.cause` `moved_in` after a press and then the share. The move adds no data version when there is a history, so the newest stays `press` (as `sharing-an-app-moves-it-and-keeps-its-data-and-history` shows). Everything else in it passes (tried with that one field left out). TA-R51 stays pending with it.
 - `GET /v1/pages/{id}` checks access once, before it draws. TA-R45 asks no second check for a read.
 
+## Phase 3 (VAM) breakdown
+
+The contract is `spec/features/team-apps/3-pins-of-shared-apps.md` (TA-R70 to TA-R74). One small pull request.
+
+- [x] W1, code: a colleague pins a shared app; two scenarios.
+- [x] W2, docs: `openapi.yaml` and its types, the spec changes, statuses, this tracker.
+
 ## Progress log
 
 | Date | Phase | What landed (end with the scoreboard: scenarios green, red, fix cycles, wall time) |
@@ -529,3 +536,4 @@ R59, R60: 2.17. R61: 2.13, 2.18, 2.19. All 22 have an item. TA-2.1 has no requir
 | 2026-12-30 | 1 | W1 to W5: the 17 scenarios and the `place-of-app` step; an app's own place; the move on the first share; deleting, old saves and the old workspace; the refusals of a publish from the old folder and of a pin refresh; the papers. W6 (copies and restore) is left. Scoreboard: 15 of the new scenarios green, 2 pending (W6); fix cycles and wall time not recorded |
 | 2026-12-30 | 1 | W6: the mark of an app's own place in its list, the restore that makes the place again, the papers. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |
 | 2026-12-30 | 1 | Verified, with the last review points: the report of a restore for an app in its own place, the missing tests and the spec changes found in the build. Pull requests 632 and 635; waves 3 to 6 are in one pull request. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |
+| 2026-12-30 | 3 (VAM) | W1 and W2: pins of shared apps and the papers. Scoreboard: the 2 new scenarios are no longer pending, their run is not recorded here; fix cycles and wall time not recorded |
