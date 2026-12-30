@@ -97,7 +97,7 @@ fn the_files_are_those_of_the_app_as_they_are_now() {
     std::fs::write(m.folder.join("data/app.db"), "rows").unwrap();
     std::fs::create_dir(m.folder.join("changes")).unwrap();
     std::fs::write(m.folder.join("changes/001-due.sql"), "alter").unwrap();
-    let files = m.app().small_files().unwrap();
+    let files = m.app().small_files(soon()).unwrap();
     assert_eq!(
         names_of(&files),
         [
@@ -114,7 +114,7 @@ fn the_files_are_those_of_the_app_as_they_are_now() {
     }
     // Written in the same turn: the next call sees it.
     std::fs::write(m.folder.join("app.blocks"), "root = Page(\"New\", [])").unwrap();
-    let files = m.app().small_files().unwrap();
+    let files = m.app().small_files(soon()).unwrap();
     assert_eq!(files["app.blocks"], b"root = Page(\"New\", [])");
 }
 
@@ -127,7 +127,7 @@ fn a_link_is_left_out_and_never_followed() {
     std::fs::create_dir(&outside).unwrap();
     std::fs::write(outside.join("001-a.sql"), "secret").unwrap();
     symlink(&outside, m.folder.join("changes")).unwrap();
-    let files = m.app().small_files().unwrap();
+    let files = m.app().small_files(soon()).unwrap();
     assert_eq!(
         names_of(&files),
         ["actions.sql", "queries.sql", "sample.sql", "tables.sql"]
@@ -140,7 +140,7 @@ fn a_folder_in_place_of_a_file_is_a_missing_file() {
     let m = Machine::new();
     std::fs::remove_file(m.folder.join("tables.sql")).unwrap();
     std::fs::create_dir(m.folder.join("tables.sql")).unwrap();
-    let files = m.app().small_files().unwrap();
+    let files = m.app().small_files(soon()).unwrap();
     assert!(!files.contains_key("tables.sql"));
     assert!(faults(files).contains("tables.sql: the file is missing"));
 }
@@ -150,7 +150,10 @@ fn files_over_256_kb_are_refused_and_none_is_read() {
     let m = Machine::new();
     m.sized("tables.sql", 257 * 1024);
     let mut read = false;
-    let refused = m.app().small_files_with(|| read = true).unwrap_err();
+    let refused = m
+        .app()
+        .small_files_with(soon(), || read = true)
+        .unwrap_err();
     assert!(!read);
     let refused = lines(refused);
     assert!(refused.contains("tables.sql: the files are"), "{refused}");
@@ -158,7 +161,7 @@ fn files_over_256_kb_are_refused_and_none_is_read() {
 
     // A file with holes is judged by its full size.
     m.sized("tables.sql", 1 << 40);
-    assert!(m.app().small_files_with(|| panic!("read")).is_err());
+    assert!(m.app().small_files_with(soon(), || panic!("read")).is_err());
 }
 
 #[test]
@@ -169,7 +172,7 @@ fn files_that_an_app_has_none_of_are_named_and_not_read() {
     std::fs::write(m.folder.join("screens/x.blocks"), "x").unwrap();
     // Not an app's file, so its size does not count and nothing of it is read.
     m.sized("photo.raw", 1 << 40);
-    let files = m.app().small_files().unwrap();
+    let files = m.app().small_files(soon()).unwrap();
     assert!(files["page.json"].is_empty() && files["photo.raw"].is_empty());
     let said = faults(files);
     assert!(said.contains("page.json: VAM makes it"), "{said}");
@@ -189,8 +192,41 @@ fn a_folder_with_10_001_files_is_refused() {
     for i in FILES.len()..10_001 {
         std::fs::write(m.folder.join(i.to_string()), "").unwrap();
     }
-    let said = lines(m.app().small_files().unwrap_err());
+    let said = lines(m.app().small_files(soon()).unwrap_err());
     assert!(said.contains("more than 10000 files"), "{said}");
+}
+
+#[test]
+fn a_path_over_300_bytes_is_refused_with_its_name_cut() {
+    let m = Machine::new();
+    let name = "n".repeat(200);
+    std::fs::create_dir(m.folder.join(&name)).unwrap();
+    std::fs::write(m.folder.join(&name).join(&name), "").unwrap();
+    let faults = m.app().small_files(soon()).unwrap_err();
+    assert_eq!(faults.len(), 1);
+    assert_eq!(
+        faults[0].file,
+        format!("{}...", "n".repeat(SHOWN_PATH_CHARS))
+    );
+    assert_eq!(faults[0].wrong, "its path is over 300 bytes");
+}
+
+#[test]
+fn the_listing_stops_at_its_time_and_counts_names_that_are_gone() {
+    let m = Machine::new();
+    let said = lines(m.app().small_files(Instant::now()).unwrap_err());
+    assert!(said.contains("not listed in the test's time"), "{said}");
+
+    // Each name is gone before it is looked at, with room for one more name.
+    let mut listing = Listing {
+        stop_at: soon(),
+        seen: MAX_FILES - 1,
+        found: Vec::new(),
+        named: &mut |name| std::fs::remove_file(m.folder.join(name)).unwrap(),
+    };
+    let said = lines(listing.folder(&m.app().0, "", 0).unwrap_err());
+    assert!(said.contains("more than 10000 files"), "{said}");
+    assert!(listing.found.is_empty());
 }
 
 #[test]
@@ -200,7 +236,7 @@ fn a_file_swapped_for_a_link_after_its_size_is_not_followed() {
     std::fs::write(m.folder.join("changes/001-a.sql"), "alter").unwrap();
     let files = m
         .app()
-        .small_files_with(|| {
+        .small_files_with(soon(), || {
             m.link("sample.sql");
             std::fs::rename(m.folder.join("changes"), m.base.join("moved")).unwrap();
             symlink(m.base.join("moved"), m.folder.join("changes")).unwrap();
@@ -217,7 +253,7 @@ fn a_file_that_grows_before_it_is_read_is_refused() {
     let m = Machine::new();
     let refused = m
         .app()
-        .small_files_with(|| m.sized("sample.sql", 1 << 30))
+        .small_files_with(soon(), || m.sized("sample.sql", 1 << 30))
         .unwrap_err();
     let said = lines(refused);
     assert!(
@@ -235,7 +271,7 @@ fn a_file_the_app_could_not_read_is_not_read() {
     std::fs::set_permissions(&m.secret, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::remove_file(m.folder.join("sample.sql")).unwrap();
     std::fs::hard_link(&m.secret, m.folder.join("sample.sql")).unwrap();
-    let files = m.app().small_files().unwrap();
+    let files = m.app().small_files(soon()).unwrap();
     assert!(!files.contains_key("sample.sql"));
 }
 
@@ -272,7 +308,7 @@ impl Machine {
             with_data,
             &self.scratch(),
             soon(),
-            hold(),
+            Some(hold()),
             meanwhile,
         )
     }
@@ -339,7 +375,7 @@ fn only_the_database_and_its_helpers_are_copied_for_the_agents_user() {
     symlink(m.scratch(), &scratch).unwrap();
     let files = files_of();
     let held = files.try_hold(true).unwrap();
-    let copy = SmallCopy::make(&m.app(), true, &scratch, soon(), held).unwrap();
+    let copy = SmallCopy::make(&m.app(), true, &scratch, soon(), Some(held)).unwrap();
     assert!(files.try_hold(false).is_some(), "presses still wait");
 
     let names: Vec<_> = copied(&copy).into_iter().collect();
@@ -479,6 +515,30 @@ fn a_writer_that_never_stops_ends_the_copy() {
 }
 
 #[test]
+fn time_that_ends_after_a_changed_try_says_the_data_kept_changing() {
+    let m = Machine::new().with_data("app.db", "rows");
+    let stop_at = Instant::now() + Duration::from_millis(500);
+    let mut tries = 0;
+    let stop = SmallCopy::make_with(
+        &m.app(),
+        true,
+        &m.scratch(),
+        stop_at,
+        Some(hold()),
+        &mut |step| {
+            if step == Step::Copied {
+                tries += 1;
+                std::fs::write(m.data("app.db"), "other rows").unwrap();
+                std::thread::sleep(Duration::from_millis(600));
+            }
+        },
+    )
+    .unwrap_err();
+    assert_eq!((stop, tries), (CopyStop::KeptChanging, 1));
+    m.nothing_left();
+}
+
+#[test]
 fn a_link_a_folder_or_a_second_name_is_damaged_data() {
     for name in ["app.db", "app.db-wal", "app.db-journal"] {
         let m = Machine::new().with_data("app.db", "rows");
@@ -517,18 +577,18 @@ fn a_data_folder_that_is_a_link_or_a_file_is_not_followed() {
 }
 
 #[test]
-fn a_database_the_app_could_not_read_is_not_copied() {
-    if !running_as_root() {
-        return;
+fn a_database_the_app_could_not_read_is_damaged_data() {
+    let m = Machine::new().with_data("app.db", "rows");
+    let database = m.data("app.db");
+    std::fs::set_permissions(&database, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if running_as_root() {
+        std::os::unix::fs::chown(&database, Some(AGENT_UID), Some(AGENT_GID)).unwrap();
     }
-    // Moved there, not linked: one name, and still not the agent's to read.
-    let m = Machine::new();
-    std::fs::set_permissions(&m.secret, std::fs::Permissions::from_mode(0o600)).unwrap();
-    std::fs::rename(&m.secret, m.data("app.db")).unwrap();
     let stop = m.copy().unwrap_err();
-    assert!(
-        matches!(&stop, CopyStop::Failed(why) if why.starts_with("app.db")),
-        "{stop:?}"
+    assert_eq!(stop, CopyStop::Unreadable("app.db"));
+    assert_eq!(
+        stop.text(Duration::ZERO),
+        "damaged: app.db can't be read; no button was pressed"
     );
     m.nothing_left();
 }
@@ -576,7 +636,7 @@ fn data_over_64_mib_is_refused_by_its_size() {
 fn a_copy_stops_when_its_time_is_over() {
     let m = Machine::new().with_data("app.db", "rows");
     let past = Instant::now();
-    let stop = SmallCopy::make(&m.app(), true, &m.scratch(), past, hold()).unwrap_err();
+    let stop = SmallCopy::make(&m.app(), true, &m.scratch(), past, Some(hold())).unwrap_err();
     assert_eq!(stop, CopyStop::OutOfTime);
     m.nothing_left();
 }

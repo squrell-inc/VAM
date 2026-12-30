@@ -151,7 +151,12 @@ async fn each_word_of_data_starts_the_copy_in_its_own_way() {
 
 #[tokio::test]
 async fn the_answer_has_the_data_the_presses_left_and_the_buttons_not_pressed() {
-    let Some(app) = Small::new() else { return };
+    let Some(mut app) = Small::new() else { return };
+    // The child says by its answer whether it got the data that the press left.
+    app.app = app.app.with_reader(
+        "case \"$(cat)\" in\n*'\"count\":2'*) echo '{\"fault\":\"drawn with 2\"}';;\n\
+         *) echo '\"ok\"';;\nesac",
+    );
     let more = r#"{"ok":true,"state":{"total":{"count":1}},"core":{"more":["total"]}}"#;
     let pressed = r#"{"ok":true,"result":{"message":"Added"},"state":{"total":{"count":2}},"core":{"more":["total"]}}"#;
     app.marks(&[("check", CHECK), ("prepare", more), ("press:add", pressed)]);
@@ -161,14 +166,14 @@ async fn the_answer_has_the_data_the_presses_left_and_the_buttons_not_pressed() 
         json!({"total": {"count": 1}, "_more": ["total"]})
     );
     let answer = app.call("copy", &["add", "gone"]).await.unwrap();
-    assert_eq!(answer["page"], "not_checked");
+    assert_eq!(answer["page"], "ok");
     assert_eq!(
         answer["state"],
         json!({"total": {"count": 2}, "_more": ["total"]})
     );
     assert_eq!(
         answer["presses"][0],
-        json!({"button": "add", "result": "worked", "message": "Added"})
+        json!({"button": "add", "result": "worked", "message": "Added", "page": "drawn with 2"})
     );
     assert_eq!(answer["presses"][1]["result"], "no_such_button");
     let names = answer["presses"][1]["message"].as_str().unwrap();
@@ -503,6 +508,64 @@ async fn the_page_is_drawn_from_the_files_and_its_fault_is_given() {
     assert_eq!(page.chars().count(), 1000);
     // A fault of the page stops no press.
     assert_eq!(answer["presses"][0]["button"], "add");
+}
+
+#[tokio::test]
+async fn the_error_of_a_test_is_cut_as_a_whole() {
+    let Some(app) = Small::new() else { return };
+    let long = "w".repeat(1000);
+    let fault = json!({"file": "queries.sql", "line": 2, "place": {"question": "total"},
+        "wrong": long, "fix": long});
+    let answer = json!({"ok": false, "core": {"faults": vec![fault; 20]}}).to_string();
+    app.marks(&[("check", &answer)]);
+    let text = app.refused("copy").await;
+    assert!(
+        text.starts_with("page_refused: queries.sql, line 2"),
+        "{text}"
+    );
+    assert_eq!(text.chars().count(), 16 * 1024);
+}
+
+#[tokio::test]
+async fn data_that_is_not_copied_in_time_is_said_of_the_data() {
+    let Some(mut app) = Small::new() else { return };
+    app.app.limits.copy = Duration::ZERO;
+    assert_eq!(
+        app.refused("copy").await,
+        "data_too_large: the app's data could not be copied in 0 seconds; test with data \
+         `sample` or `empty`"
+    );
+}
+
+/// The core ends a prepare without changes before the time that the request had (FA-R69).
+#[tokio::test]
+async fn a_request_that_the_core_ended_itself_is_not_cut_by_the_test() {
+    let Some(mut app) = Small::new() else { return };
+    app.app.limits.total = Duration::from_secs(8);
+    let late = no("too_slow", "it took longer than it may");
+    app.marks(&[("check", CHECK), ("prepare", &late)]);
+    assert_eq!(
+        app.refused("copy").await,
+        "too_slow: it took longer than it may; no button was pressed"
+    );
+}
+
+#[tokio::test]
+async fn only_a_test_that_reads_data_waits_for_a_real_press() {
+    let Some(mut app) = Small::new() else { return };
+    app.app.limits.busy = Duration::from_millis(200);
+    app.app
+        .write("sample.sql", "insert into todo (title) values ('a');\n");
+    app.marks(&[("check", CHECK), ("prepare", START), ("sample", START)]);
+    let _press = app.app.files.press().await;
+    for data in ["empty", "sample"] {
+        app.call(data, &[]).await.unwrap();
+    }
+    let busy = app.refused("copy").await;
+    assert!(busy.starts_with("app_busy: a button"), "{busy}");
+    // Nothing to copy, so nothing to wait for.
+    std::fs::remove_file(app.app.folder.join("data/app.db")).unwrap();
+    app.call("copy", &[]).await.unwrap();
 }
 
 #[test]

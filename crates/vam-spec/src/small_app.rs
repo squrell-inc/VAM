@@ -9,18 +9,20 @@ use std::collections::{BTreeMap, HashSet};
 use serde_json::{json, Map, Value};
 
 use crate::app_ask::{Column, TableNotes};
-use crate::app_core::{code, CoreAnswer, CorePart, Fault, Place, LATE, MAX_ANSWER_BYTES, TOO_MUCH};
+use crate::app_core::{
+    code, CoreAnswer, CorePart, Fault, Place, LATE, MAX_ANSWER_BYTES, MAX_FAULTS, MAX_WRONG_CHARS,
+    TOO_MUCH,
+};
 use crate::app_files::{self, Action, App, Files, Mark, Question, ValueKind};
 use crate::app_manifest::{
     self, is_risky_name, AppManifest, DEFAULT_TIMEOUT_SECS, FORMAT, MAX_MANIFEST_BYTES,
 };
 use crate::app_output::{clip_chars, read_core, MAX_APP_MESSAGE_CHARS};
-use crate::v1::RunAppHandlerResponse;
 #[cfg(feature = "blocks")]
-use crate::{
-    app_core::MAX_FAULTS,
-    blocks::{check_asking, draw_app_issues, CheckOptions, Checked, Issue, Kind, Severity, Theme},
+use crate::blocks::{
+    check_asking, draw_app_issues, CheckOptions, Checked, Issue, Kind, Severity, Theme,
 };
+use crate::v1::RunAppHandlerResponse;
 #[cfg(feature = "blocks")]
 use vam_page::{CleanPage, FileSource, ReadError};
 
@@ -52,7 +54,7 @@ pub struct ReadApp {
 }
 
 /// Reads the files of an app, by name inside its folder, as the shared reader judges them. The
-/// error is one fault for each file that is not text. The caller asks
+/// error is one fault for each file that is not text, the first [`MAX_FAULTS`] by name. The caller asks
 /// [`app_files::too_large`] before it reads a file.
 pub fn read_app(raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
     let mut files = Files::new();
@@ -62,13 +64,14 @@ pub fn read_app(raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
             Ok(text) => {
                 files.insert(name, text);
             }
-            Err(_) => not_text.push(Fault {
-                file: name,
+            Err(_) if not_text.len() < MAX_FAULTS => not_text.push(Fault {
+                file: clip_chars(&name, MAX_WRONG_CHARS),
                 line: None,
                 place: None,
                 wrong: "the file is not UTF-8 text".to_string(),
                 fix: "Save it as plain text.".to_string(),
             }),
+            Err(_) => {}
         }
     }
     if !not_text.is_empty() {

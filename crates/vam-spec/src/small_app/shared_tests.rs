@@ -71,6 +71,18 @@ fn a_file_that_is_not_text_and_one_that_is_missing_are_told() {
 }
 
 #[test]
+fn no_more_faults_are_made_of_files_that_are_not_text_than_the_reader_keeps() {
+    let mut files: BTreeMap<String, Vec<u8>> =
+        (0..100).map(|i| (format!("{i:03}"), vec![0xff])).collect();
+    files.insert("0".repeat(5000), vec![0xff]);
+    let faults = read_app(files).unwrap_err();
+    assert_eq!(faults.len(), crate::app_core::MAX_FAULTS);
+    assert_eq!(faults[0].file, "000");
+    assert_eq!(faults[1].file.len(), crate::app_core::MAX_WRONG_CHARS);
+    assert_eq!(faults[19].file, "018");
+}
+
+#[test]
 fn a_page_json_over_256_kb_is_not_made() {
     let app = read_app(raw()).unwrap().app.unwrap();
     assert_eq!(
