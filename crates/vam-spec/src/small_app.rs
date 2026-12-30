@@ -1,20 +1,24 @@
 //! The rules and words of an app made of files that both ends need (full-apps FA-R30, FA-R44):
 //! which page is one, the command that starts its core, and what a saved press says when its
 //! screen could not be updated. Also what a publish makes of its files: the `page.json` that is
-//! pinned with them (FA-R37) and the faults of the screen (FA-R34).
+//! pinned with them (FA-R37) and the faults of the screen (FA-R34). vamd and the test in the
+//! agent's machine read the files, ask the core and word the faults with these (FA-R91).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{json, Map, Value};
 
 use crate::app_ask::{Column, TableNotes};
-use crate::app_core::{CorePart, Place, LATE, TOO_MUCH};
-use crate::app_files::{Action, App, Mark, Question, ValueKind};
-use crate::app_manifest::{is_risky_name, DEFAULT_TIMEOUT_SECS, FORMAT};
+use crate::app_core::{code, CoreAnswer, CorePart, Fault, Place, LATE, MAX_ANSWER_BYTES, TOO_MUCH};
+use crate::app_files::{self, Action, App, Files, Mark, Question, ValueKind};
+use crate::app_manifest::{
+    self, is_risky_name, AppManifest, DEFAULT_TIMEOUT_SECS, FORMAT, MAX_MANIFEST_BYTES,
+};
+use crate::app_output::{clip_chars, read_core, MAX_APP_MESSAGE_CHARS};
+use crate::v1::RunAppHandlerResponse;
 #[cfg(feature = "blocks")]
 use crate::{
-    app_core::{Fault, MAX_FAULTS},
-    app_files::Files,
+    app_core::MAX_FAULTS,
     blocks::{check_asking, CheckOptions, Checked, Issue, Kind, Severity},
 };
 #[cfg(feature = "blocks")]
@@ -26,6 +30,194 @@ const SCREEN: &str = "app.blocks";
 /// The `handler.command` of such an app. No file on the path has this name, so an old runtime
 /// can't start it by chance (FA-R33).
 pub const COMMAND: &str = "vam:app";
+
+/// What a publish, a press and a test say on a machine that can't start the core (FA-R33).
+pub const CANT_RUN: &str = "this node can't run apps made of files yet. The node needs \
+     the new image. Your files are fine.";
+/// What a publish and a test say when the core gave no answer to the check (FA-R32).
+pub const NOT_CHECKED: &str =
+    "page_not_saved: the app could not be checked; publish again in a few seconds";
+/// What is said of an app whose `page.json` would be over what its readers take.
+pub const TOO_BIG: &str =
+    "page_refused: the app has too many questions, columns and buttons. Use fewer.";
+/// The fix of a fault for a file that is not in the saved step (FA-R31).
+const WRITE_IT: &str = "Write it, then publish in a later step.";
+
+/// The files of an app made of files, and what they say.
+#[derive(Debug, Clone)]
+pub struct ReadApp {
+    pub files: Files,
+    /// Or the reader's faults: a publish tells those of the published change files first.
+    pub app: Result<App, Vec<Fault>>,
+}
+
+/// Reads the files of an app, by name inside its folder, as the shared reader judges them. The
+/// error is one fault for each file that is not text. The caller asks
+/// [`app_files::too_large`] before it reads a file.
+pub fn read_app(raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
+    let mut files = Files::new();
+    let mut not_text = Vec::new();
+    for (name, bytes) in raw {
+        match String::from_utf8(bytes) {
+            Ok(text) => {
+                files.insert(name, text);
+            }
+            Err(_) => not_text.push(Fault {
+                file: name,
+                line: None,
+                place: None,
+                wrong: "the file is not UTF-8 text".to_string(),
+                fix: "Save it as plain text.".to_string(),
+            }),
+        }
+    }
+    if !not_text.is_empty() {
+        return Err(not_text);
+    }
+    let app = app_files::read(&files).map_err(|mut faults| {
+        for fault in faults.iter_mut().filter(|f| f.wrong == app_files::MISSING) {
+            fault.fix = WRITE_IT.to_string();
+        }
+        faults
+    });
+    Ok(ReadApp { files, app })
+}
+
+/// `page_refused:` with each of `faults` on its own line.
+pub fn refused(faults: &[impl ToString]) -> String {
+    let lines: Vec<String> = faults.iter().map(ToString::to_string).collect();
+    format!("page_refused: {}", lines.join("\n"))
+}
+
+/// An answer of the core. `answer.core` is moved into `core`, cut to its limits.
+#[derive(Debug, Clone)]
+pub struct Answered {
+    pub answer: CoreAnswer,
+    pub core: CorePart,
+}
+
+/// Why a run of the core gave no answer that can be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadAnswer {
+    /// It did not end in time.
+    Late,
+    /// It failed, with this exit code.
+    Exited(i32),
+    Unusable(&'static str),
+}
+
+/// What the machine says the core printed. The machine is not trusted, so it is bounded.
+pub fn answered(response: &RunAppHandlerResponse) -> Result<Answered, BadAnswer> {
+    if response.timed_out {
+        return Err(BadAnswer::Late);
+    }
+    if response.exit_code != 0 {
+        return Err(BadAnswer::Exited(response.exit_code));
+    }
+    if response.stdout_truncated || response.stdout.len() > MAX_ANSWER_BYTES {
+        return Err(BadAnswer::Unusable("the answer is over 256 KB"));
+    }
+    let mut answer: CoreAnswer = serde_json::from_slice(&response.stdout)
+        .map_err(|_| BadAnswer::Unusable("the answer can't be read"))?;
+    answer.core = None;
+    if let Some(error) = &mut answer.error {
+        error.message = clip_chars(&error.message, MAX_APP_MESSAGE_CHARS);
+    }
+    Ok(Answered {
+        answer,
+        core: read_core(response).unwrap_or_default(),
+    })
+}
+
+/// What the answer of a check says about an app.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CheckFound {
+    /// The columns of each question.
+    Columns(BTreeMap<String, Vec<Column>>),
+    /// What is wrong with the files, one line each.
+    Wrong(Vec<String>),
+}
+
+/// What the answer of a check says about `app`, or `None` when it says nothing that can be
+/// used: then nothing is known of the files.
+pub fn judge_check(app: &App, answered: &Answered) -> Option<CheckFound> {
+    let faults = &answered.core.faults;
+    if !faults.is_empty() {
+        let lines = faults.iter().map(ToString::to_string).collect();
+        return Some(CheckFound::Wrong(lines));
+    }
+    if answered.answer.ok {
+        return trusted_columns(app, &answered.core).map(CheckFound::Columns);
+    }
+    let error = answered.answer.error.as_ref()?;
+    // A check opens no file, so this says nothing about the app.
+    if error.code == code::BUSY {
+        return None;
+    }
+    Some(CheckFound::Wrong(vec![error.message.clone()]))
+}
+
+/// The columns of the answer, if they can be true: of all questions of the files, as the core
+/// gives them, and of no other, with names that a page can use, and at most 256 KB (FA-R32).
+fn trusted_columns(app: &App, core: &CorePart) -> Option<BTreeMap<String, Vec<Column>>> {
+    let good_name = |name: &str| {
+        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    if app
+        .questions
+        .iter()
+        .any(|q| !core.columns.contains_key(&q.name))
+    {
+        return None;
+    }
+    for (question, columns) in &core.columns {
+        if !app.questions.iter().any(|q| q.name == *question) {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        if !columns
+            .iter()
+            .all(|c| good_name(&c.name) && seen.insert(c.name.as_str()))
+        {
+            return None;
+        }
+    }
+    let bytes = serde_json::to_vec(&core.columns).ok()?.len();
+    (bytes <= MAX_ANSWER_BYTES).then(|| core.columns.clone())
+}
+
+/// The words of what is saved and whose screen can't be given (FA-R44).
+pub fn saved_unseen(core: &CorePart) -> String {
+    unseen(core).map_or_else(
+        || "Saved, but the screen could not be updated".to_string(),
+        |(question, why)| saved_but(&question, why),
+    )
+}
+
+/// Why no `page.json` was made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotMade {
+    /// It would be over what its readers take: [`TOO_BIG`].
+    TooBig,
+    /// It breaks a rule of `page.json`, which the reader of the files keeps: VAM's own fault.
+    Broken(String),
+}
+
+/// [`page_json`] as it is pinned: its bytes, measured and checked by the rules of `page.json`.
+pub fn made_page_json(
+    app: &App,
+    columns: &BTreeMap<String, Vec<Column>>,
+    max_secs: u64,
+) -> Result<(AppManifest, Vec<u8>), NotMade> {
+    let made = page_json(app, columns, max_secs);
+    let bytes = serde_json::to_vec(&made).map_err(|e| NotMade::Broken(e.to_string()))?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(NotMade::TooBig);
+    }
+    let manifest =
+        app_manifest::validate(&made, max_secs).map_err(|e| NotMade::Broken(e.text()))?;
+    Ok((manifest, bytes))
+}
 
 /// The key of the page's data that names the questions with more rows than it holds (FA-R48).
 /// A question starts with a letter, so no question has this name.
@@ -236,13 +428,7 @@ pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checke
                 .issues
                 .into_iter()
                 .filter(|issue| issue.severity == Severity::Error)
-                .map(|issue| Fault {
-                    file: SCREEN.into(),
-                    line: (issue.line > 0).then_some(issue.line),
-                    place: None,
-                    wrong: issue.message,
-                    fix: sentence(issue.fix),
-                }),
+                .map(screen_fault),
         ),
     }
     faults.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
@@ -250,17 +436,22 @@ pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checke
     Err(faults)
 }
 
+/// An issue of the page check or of the drawing, as a fault of `app.blocks`.
+#[cfg(feature = "blocks")]
+fn screen_fault(issue: Issue) -> Fault {
+    Fault {
+        file: SCREEN.into(),
+        line: (issue.line > 0).then_some(issue.line),
+        place: None,
+        wrong: issue.message,
+        fix: sentence(issue.fix),
+    }
+}
+
 /// A warning of [`page_faults`] as a publish shows it: `app.blocks, line 2: what. Fix.`
 #[cfg(feature = "blocks")]
 pub fn warning_line(warning: &Issue) -> String {
-    Fault {
-        file: SCREEN.into(),
-        line: (warning.line > 0).then_some(warning.line),
-        place: None,
-        wrong: warning.message.clone(),
-        fix: sentence(warning.fix.clone()),
-    }
-    .to_string()
+    screen_fault(warning.clone()).to_string()
 }
 
 /// `text` with a capital first letter, when it starts with a plain word: a fault puts it after a
@@ -303,13 +494,14 @@ impl FileSource for NoFiles {
 
 #[cfg(all(test, feature = "blocks"))]
 mod page_tests;
+#[cfg(test)]
+mod shared_tests;
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::app_core::Fault;
 
     #[test]
     fn only_apps_name_app_blocks_is_an_app_made_of_files() {
