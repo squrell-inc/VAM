@@ -58,14 +58,14 @@ pub struct ReadApp {
 /// [`app_files::too_large`] before it reads a file.
 ///
 /// Publish and `try_app` both read through this, so both refuse what is not built yet (full-apps
-/// FA10): the files of `screens/` until its W6.
+/// FA10): the files of `screens/` until its W6, and `parts/` and own blocks (FA13) until its W7.
 pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
     let screens: Vec<String> = raw
         .keys()
-        .filter(|name| name.starts_with("screens/"))
+        .filter(|name| name.starts_with("screens/") || name.starts_with("parts/"))
         .cloned()
         .collect();
-    raw.retain(|name, _| !name.starts_with("screens/"));
+    raw.retain(|name, _| !name.starts_with("screens/") && !name.starts_with("parts/"));
     let mut files = Files::new();
     let mut not_text = Vec::new();
     for (name, bytes) in raw {
@@ -92,16 +92,24 @@ pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault
         }
         faults
     });
-    let early: Vec<Fault> = screens
+    let not_yet = |file: String, line, fix: &str| Fault {
+        file,
+        line,
+        place: None,
+        wrong: "not in this part yet".to_string(),
+        fix: fix.to_string(),
+    };
+    let mut early: Vec<Fault> = screens
         .into_iter()
-        .map(|file| Fault {
-            file: clip_chars(&file, MAX_WRONG_CHARS),
-            line: None,
-            place: None,
-            wrong: "not in this part yet".to_string(),
-            fix: "Remove it.".to_string(),
-        })
+        .map(|file| not_yet(clip_chars(&file, MAX_WRONG_CHARS), None, "Remove it."))
         .collect();
+    let own = files
+        .get("app.blocks")
+        .and_then(|text| app_files::own_block_line(text));
+    early.extend(own.map(|line| {
+        let fix = "Write the pieces where they are used.";
+        not_yet("app.blocks".to_string(), Some(line), fix)
+    }));
     if !early.is_empty() {
         let mut faults = app.err().unwrap_or_default();
         faults.extend(early);
@@ -557,6 +565,7 @@ fn screen_fault(issue: Issue) -> Fault {
 #[cfg(feature = "blocks")]
 pub fn drawn(checked: &Checked, data: &Value) -> Result<CleanPage, Vec<Fault>> {
     draw_app_issues(checked, data, &Theme::default(), &NoFiles).map_err(|issues| {
+        let issues = checked.origins.resolve_all(issues);
         issues
             .into_iter()
             .take(MAX_FAULTS)

@@ -5,6 +5,7 @@ mod fault;
 mod folders;
 mod header;
 mod notes;
+mod parts;
 mod screens;
 pub mod sql;
 mod statement;
@@ -20,6 +21,7 @@ use crate::app_manifest::{MAX_DESCRIPTION_CHARS, MAX_SMALL_ACTIONS};
 use fault::{near, Bad, Faults};
 pub use folders::{screen_name, MAX_FILES, MAX_SCREENS};
 pub use header::slots;
+pub use parts::{own_block_line, Body, OwnBlock, MAX_OWN_BLOCKS, MAX_PARAMS};
 pub use screens::{questions_of, screen_source, Screen};
 pub use sql::Sql;
 use statement::Of;
@@ -60,6 +62,8 @@ pub struct App {
     pub steps: Vec<Steps>,
     /// What is worth saying of files without faults.
     pub warnings: Vec<Fault>,
+    /// The own blocks, of `parts/`, the screens and the frame (FA-R310).
+    pub blocks: Vec<OwnBlock>,
 }
 
 /// One change file: what turns the tables of the version before into newer ones.
@@ -196,6 +200,7 @@ pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
             app.changes.push(change(name, source, &mut faults));
         }
     }
+    parts::read(files, &mut app, &mut faults);
     screens::read(files, &mut app, &mut faults);
     if faults.found() == 0 {
         Ok(app)
@@ -307,7 +312,7 @@ fn check_names<'a>(names: impl Iterator<Item = &'a str>, faults: &mut Faults) {
             )
         } else if let Some(bad) = folders::wrong_name(name) {
             bad
-        } else if ["parts", "logic", "design"].contains(&first) || name == "look.json" {
+        } else if ["logic", "design"].contains(&first) || name == "look.json" {
             Bad::new("not in this part yet", "Remove it.")
         } else {
             Bad::new(
