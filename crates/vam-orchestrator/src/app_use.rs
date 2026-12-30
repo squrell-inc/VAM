@@ -35,7 +35,6 @@ impl AppUse {
     }
 
     /// An open used this session's machine.
-    #[allow(dead_code)] // The open calls it (FA-6.13).
     pub(crate) fn opened(&self, session_id: &str, now: i64) {
         let mut sessions = self.lock();
         let used = sessions.entry(session_id.to_string()).or_default();
@@ -68,7 +67,6 @@ impl SqliteWorkflowStore {
     /// is awake there and its last press or open, else its start, is at most
     /// [`STAYS_COUNT_FOR_SECS`] ago (FA-R167). True: it counted. It never starts a machine and
     /// never waits.
-    #[allow(dead_code)] // The route calls it (FA-6.12).
     pub(crate) fn note_stay(&self, space_id: &str, now: i64) -> Result<bool, OrchestratorError> {
         let machine: Option<(String, i64, Option<i64>)> = {
             let conn = self.spaces_conn()?;

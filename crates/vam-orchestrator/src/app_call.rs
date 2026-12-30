@@ -54,7 +54,7 @@ use crate::small_app;
 use crate::workflow::SqliteWorkflowStore;
 
 mod core_press;
-pub(crate) use core_press::MAY_BE_SAVED;
+pub(crate) use core_press::{core_refusal, unanswered, BY_VAM, MAY_BE_SAVED};
 #[cfg(test)]
 pub(crate) mod test_layout;
 
@@ -898,14 +898,13 @@ pub(crate) async fn ensure_session_for(need: &SessionNeed<'_>) -> Result<Target,
 
 /// The places of the node below which an open may still start a machine (FA-R161): a press may
 /// use all of [`SESSION_CAP`].
-#[allow(dead_code)] // The open gives it to `machine_for_open` (FA-6.13).
 pub(crate) const OPEN_CAP: usize = 56;
 
 /// Why an open got no machine.
-#[allow(dead_code)] // The open reads it (FA-6.13).
 #[derive(Debug)]
 pub(crate) enum NotNow {
-    /// A run's machine is on its way up or away: give the turn back and try again.
+    /// A run's machine is on its way up or away, or the daily move has the Space: give the turn
+    /// back and try again.
     Later,
     No(Reply),
 }
@@ -913,7 +912,6 @@ pub(crate) enum NotNow {
 /// The machine an open looks in (FA-R161, FA-R162). The caller holds the Space's turn as an
 /// open, with [`OPEN_CAP`] in `need`. Unlike [`ensure_session_for`] it waits for no run: what
 /// that would wait for is [`NotNow::Later`]. It never stops or resumes one.
-#[allow(dead_code)] // The open calls it (FA-6.13).
 pub(crate) async fn machine_for_open(need: &SessionNeed<'_>) -> Result<Target, NotNow> {
     let store = need.store;
     let layout = node_layout();

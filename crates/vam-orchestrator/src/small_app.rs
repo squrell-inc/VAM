@@ -111,7 +111,6 @@ pub(crate) fn saved_unseen(core: &CorePart) -> String {
 
 /// How long after the guest vamd waits for the look of an open (FA-R156): a look saves nothing,
 /// which is what [`GUEST_GRACE`] is for.
-#[allow(dead_code)] // The open gives it to `ask_within` (FA-6.13).
 pub(crate) const OPEN_LOOK_GRACE: Duration = Duration::from_secs(2);
 
 /// Asks the core on `target` about the app of the page at `page_path`, with the files of a
