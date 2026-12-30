@@ -109,7 +109,7 @@ Proves: a-test-of-an-app-made-of-files-leaves-the-real-data-alone; unit tests: v
 Status: met
 
 **FA-R97** WHEN the machine starts the core for a test THE SYSTEM SHALL set the locks of FA-R42, but with the file limit of FA-R98, and with the copy's data folder as the only one it can write in or read, and none for the check. So a test never runs code or opens a path that the agent chose: only SQL, inside the core. FA5 rests on this. If a lock can't be set, the answer is `machine_unavailable`. Without a `vam-app` in the machine it is the text of FA-R33.
-Proves: a-test-of-an-app-made-of-files-leaves-the-real-data-alone; an-app-made-of-files-works-on-a-microvm (FA2's, changed); Unproven (unit test: vam-runtime a stand-in program tries the real `app.db`, the workspace, `/tmp` beside the copy, the network and the environment; no program)
+Proves: a-test-of-an-app-made-of-files-leaves-the-real-data-alone; an-app-made-of-files-works-on-a-microvm (FA2's, changed); unit tests: vam-runtime `core_run::tests::` `the_core_of_a_test_reaches_the_copy_and_nothing_else`, `a_check_in_a_test_reaches_no_data`, `a_test_without_its_lock_or_its_program_starts_no_core`
 Status: pending
 
 **FA-R98** WHEN a test runs THE SYSTEM SHALL keep these limits:
@@ -129,8 +129,8 @@ Status: met
 ### The test: changed tables
 
 **FA-R99** WHEN an agent reads `apps.md` THE SYSTEM SHALL tell it in one line that a fine test doesn't promise a publish, because the machine doesn't have the published version. Only `page_publish` judges these: a published change file that was edited or removed (FA-R62), whether the old tables plus the changes give exactly the new ones (FA-R63), a change that needs more than half of the trial's 10 s (FA-R69), and the title, size and layout. Files that the test read but no saved step has yet are missing at publishing, as FA-R31 says.
-Proves: a-change-to-the-tables-is-tested-on-a-copy-of-the-data (an edited file passes the test and is refused at publishing); Unproven (unit test: vam-orchestrator the line in the guide)
-Status: pending
+Proves: a-change-to-the-tables-is-tested-on-a-copy-of-the-data (an edited file passes the test and is refused at publishing); unit tests: vam-orchestrator `pages_skill::tests::the_guide_for_apps_made_of_files_says_each_part_in_order`
+Status: met
 
 **FA-R100** WHEN a test with `copy` finds missing changes THE SYSTEM SHALL run them on the copy, because its first request is a prepare (FA-R67), with all checks of FA-R71 against lost data. The answer has `changes`, the names of the files that ran. `change_failed` ends the test as FA-R93 says, with file, line and reason. A question that fails on the data after the changes ran ends it the same way, with "app_faults" and the core's fault. With `empty` and `sample` no change file runs (FA-R77).
 **This requirement needs FA3** (see Delivery). Until FA3 is in the lane, the shared reader refuses `changes/` in a test as at publishing.
@@ -140,22 +140,22 @@ Status: met
 ### The tools
 
 **FA-R101** WHEN a run's tools are put together THE SYSTEM SHALL offer `try_app` by the rules of today: `page_publish` and `run` must be offered too (UA-R41), and `path` is checked as a file read (UA-R43). FA5 changes this for small apps.
-Proves: an-agent-that-may-not-run-commands-is-not-offered-the-app-test (existing); Unproven (unit test: vam-orchestrator a path rule on `apps/todo/app.blocks`)
-Status: pending
+Proves: an-agent-that-may-not-run-commands-is-not-offered-the-app-test (existing); unit tests: vam-orchestrator `try_app_path_of_an_app_made_of_files_is_checked_as_a_file_read`
+Status: met
 
 **FA-R102** WHEN `try_app` is offered THE SYSTEM SHALL describe the three words of `data` in at most 600 characters (a draft has 506), name `app.blocks` first and `page.json` second in the schema of `path`, and use a small app in its example. `sample` with an old app is a tool error: "sample needs an app with app.blocks".
-Proves: Unproven (unit tests: vam-runtime the length, the example, `sample` with `page.json`)
-Status: pending
+Proves: unit tests: vam-runtime `try_app::tests::` `the_description_is_short`, `the_texts_name_an_app_made_of_files_first_and_the_three_words_of_data`, `a_path_names_an_app_made_of_files_or_an_old_one`
+Status: met
 
 **FA-R103** WHEN an agent uses a small app with `use_app` THE SYSTEM SHALL work as FA-R49 says. FA4 adds no behaviour. Read in code: `use_app` finds an app by its folder or stored path, so `apps/todo/app.blocks` works too, and its description names no file.
-Proves: an-agent-uses-an-app-made-of-files (FA2); Unproven (unit test: vam-orchestrator an app named by `apps/todo/app.blocks`)
-Status: pending
+Proves: an-agent-uses-an-app-made-of-files (FA2); unit tests: vam-orchestrator `use_app::tests::an_app_made_of_files_is_found_by_the_path_of_app_blocks`
+Status: met
 
 ### The guide and the starter app
 
 **FA-R104** WHEN vamd writes the skill `vam-pages` THE SYSTEM SHALL make `apps.md` the guide for small apps, and keep today's text for old apps, without changes, as `old-apps.md` (question 5). `apps.md` has 2 bytes left of its 8 KiB today, so both can't share it. Each stays within 8 KiB. `SKILLS.md`, within its 16 KiB, sends an agent to `apps.md` for every new app. `apps.md` sends it to `old-apps.md` only for an app folder that has a `page.json`, or for an app that needs a button that calls a connected tool or takes a list of rows: that whole app is then written in the old format. `recipes.md` gets one short note: write the buttons shown as JSON as headers in `actions.sql`; each list becomes a `:many` question, read as `data.<question>` with `item.<column>`; single values become columns of a `:one` question, read as `data.<question>.<column>`. `old-apps.md` goes with the old apps.
-Proves: an-agent-reads-the-guide-for-an-app-made-of-files; Unproven (unit test: vam-orchestrator the sizes, the five files after a seed, the links between them)
-Status: pending
+Proves: an-agent-reads-the-guide-for-an-app-made-of-files; unit tests: vam-orchestrator `pages_skill::tests::` `vam_pages_stays_within_its_size`, `seed_replaces_a_package_folder_named_vam_pages`, `each_link_of_the_skill_leads_to_a_file`
+Status: met
 
 **FA-R105** WHEN an agent reads `apps.md` THE SYSTEM SHALL tell it, in this order:
 
@@ -170,12 +170,12 @@ Status: pending
 | The example | The starter app, whole |
 
 Measured: a draft with the starter app is 5.6 KB. It lacks only three lines: on `page.json` in the Blocks guide, on `warnings`, and on what only a publish judges.
-Proves: Unproven (unit test: vam-orchestrator each row, no step that writes or deletes in `data/`)
-Status: pending
+Proves: unit tests: vam-orchestrator `pages_skill::tests::the_guide_for_apps_made_of_files_says_each_part_in_order`
+Status: met
 
 **FA-R106** WHEN VAM is built THE SYSTEM SHALL take the starter app, a to-do app with all five files, from real files in the repo beside the guide, and put them into `apps.md` as they are. An agent gets it by reading the guide, and writes its own files from it. There is no tool or command that copies it (question 5). At most 2 KB (a draft has 1.5 KB). One test runs it through all that a publish and a press do: the reader, the real core's check, `page.json`, the page check without a fault or warning, the drawing with no data and with the sample rows, and each button. The same test runs the guide's change file, and its way to make a table anew, on the starter app with rows, and no row is lost.
-Proves: Unproven (unit test: vam-app the starter app from the reader to the last button; with FA3, both changes)
-Status: pending
+Proves: unit tests: vam-app `tests/starter.rs` `the_starter_app_publishes_draws_and_takes_each_button`, `the_guides_change_file_and_a_table_made_anew_lose_no_row`; vam-orchestrator `pages_skill::tests::the_guide_holds_the_starter_app_whole`
+Status: met
 
 ### Old apps
 
