@@ -1768,7 +1768,7 @@ screens `people` (search, `:page 2`), `person` (`id` without a default) and `not
 
 | Wave | Items | FA-R | Model | Why | Needs | Budget: lines, context | Status |
 |---|---|---|---|---|---|---|---|
-| **PR 1** W0 | 10.1, 10.2 | all 18 scenarios | Sonnet medium | YAML with patterns to copy, but each must be red for its reason | none | 1,200 YAML, 200K | [ ] |
+| **PR 1** W0 | 10.1, 10.2 | all 18 scenarios | Sonnet medium | YAML with patterns to copy, but each must be red for its reason | none | 1,200 YAML, 200K | [x] |
 | W1 | 10.3 to 10.7 | 240 to 242, 249 to 251 (reading), 254, 255 (rule), 263, 265 (reading) | Sonnet medium | One reader, many small rules, all in `vam-spec` | W0 | 1,200, 250K | [ ] |
 | W2 | 10.8 to 10.11 | 243 to 248, 253 (screens) | Sonnet medium | The page check over frame and screen | W1 | 1,000, 250K | [ ] |
 | W3 | 10.12 to 10.14 | 243, 244, 246, 248, 262 | Sonnet medium | Drawing after today's pieces | W2 | 800, 200K | [ ] |
@@ -1807,7 +1807,7 @@ Not run before the release: `vam-orchestrator`'s integration tests, a microVM.
 
 ### W0: the contract and the scenarios (PR 1)
 - [x] `FA-10.1` The approved spec as `spec/features/full-apps/10-screens.md`, its `@@` fields filled, and its three wrong references mended (question 8).
-- [ ] `FA-10.2` The 18 scenarios. 17 are run once, red at the step that the table names.
+- [x] `FA-10.2` The 18 scenarios. 17 are run once, red at the step that the table names.
 
 ### W1: the reader (PR 1, `vam-spec`)
 - [ ] `FA-10.3` **One parser for both ends** (R249). `blocks/{lex,parse,model,issue}.rs` also build without the feature `blocks`; the rest of `blocks` stays behind it. `vam-app` must not pull `vam-page`.
