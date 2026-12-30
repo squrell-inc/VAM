@@ -391,6 +391,19 @@ fn explain_one_tool(
     Ok(explanation)
 }
 
+/// Whether the agent declares a policy in the old format that the catalog lacks, as a session
+/// start would find it. FA5 gives nothing then. What can't be read counts as missing.
+fn declared_policy_missing(store: &SqliteWorkflowStore, loaded: &LoadedAgent) -> bool {
+    let Some(urn) = capability_policy_urn(&loaded.spec) else {
+        return false;
+    };
+    let own_draft = loaded.mode == ResolveMode::Draft
+        && store
+            .get_policy_visible(&urn, &loaded.resolve_owner)
+            .is_ok();
+    !own_draft && store.get_policy(&urn).is_err()
+}
+
 /// What `explain` adds for a tool that every agent has for apps (FA-R132). The decision it
 /// shows stays that of own settings.
 const APP_CALLS_LINE: &str = "\n  Allowed for apps made of files: part of VAM.";
@@ -518,7 +531,10 @@ fn legacy_tool_explanation(
         scope.decision,
         scope.rule
     );
-    if crate::every_agent::gets(row, None) && old_format_leaves_apps(&cedar, urn, row)? {
+    if crate::every_agent::gets(row, None)
+        && !declared_policy_missing(store, loaded)
+        && old_format_leaves_apps(&cedar, urn, row)?
+    {
         text.push_str(APP_CALLS_LINE);
     }
     Ok(PermissionExplanation {

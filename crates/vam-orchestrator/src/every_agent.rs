@@ -12,6 +12,7 @@ use vam_spec::permissions::Target;
 use vam_spec::v1::AgentPermissions;
 
 use crate::error::OrchestratorError;
+use crate::security::PolicyResolutionKind;
 use crate::session_targets::{SessionToolTarget, SourceKind};
 use crate::workflow::SqliteWorkflowStore;
 
@@ -56,17 +57,106 @@ pub(crate) fn gets(row: &SessionToolTarget, permissions: Option<&AgentPermission
         && !permissions.is_some_and(|p| names(p, &row.tool_name))
 }
 
-/// Old format (FA-R129): whether the policy says nothing of this request, also once it is
-/// approved. A `forbid` that hits, a tool that the policy asks for and an evaluation error all
-/// say something.
+/// Old format (FA-R129): whether the policy says nothing of this request, neither without an
+/// approval nor with one. A `forbid` that hits, a tool that the policy asks for and an
+/// evaluation error all say something.
 pub(crate) fn unpermitted(pdp: &dyn PolicyDecisionPoint, mut request: EvaluationRequest) -> bool {
+    request.context.hitl_approved = None;
     let first = pdp.evaluate(&request).nothing_permits();
     request.context.hitl_approved = Some(true);
     first && pdp.evaluate(&request).nothing_permits()
 }
 
-/// Whether the session gets any of this: it has a run of a known agent, and that run neither
-/// belongs to a shared App nor works in one's workspace (FA-R128). What can't be read answers no.
+/// The session's marked row of `tool`, and whether this call of it is an app call (FA-R122,
+/// FA-R124). `None`: the tool gets nothing of FA5 here. What can't be read gives nothing.
+pub(crate) fn judge(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    tool: &str,
+    args: Option<&prost_types::Struct>,
+) -> Option<(SessionToolTarget, bool)> {
+    let row = crate::session_targets::target_for(store, session_id, tool)
+        .ok()
+        .flatten()
+        .filter(|row| row.for_app_calls)?;
+    if !here(store, session_id) {
+        return None;
+    }
+    let none = prost_types::Struct::default();
+    let args = args.unwrap_or(&none);
+    let app_call = is_app_call(tool, args) && outside_old_apps(store, session_id, tool, args);
+    Some((row, app_call))
+}
+
+/// Whether no published old app's folder holds the file that a write names (FA-R124): the old
+/// app's program runs there and could read it. Any other tool writes no file.
+fn outside_old_apps(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    tool: &str,
+    args: &prost_types::Struct,
+) -> bool {
+    if !matches!(tool, "write_file" | "edit_file" | "delete_file") {
+        return true;
+    }
+    let Some(Named::Workspace(parts)) = file_path(args).and_then(named) else {
+        return false;
+    };
+    in_an_old_app(store, session_id, &parts.join("/")).is_ok_and(|held| !held)
+}
+
+/// Whether the folder of an old app, published in a workspace of the session, holds `file`.
+fn in_an_old_app(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    file: &str,
+) -> Result<bool, OrchestratorError> {
+    for space_id in workspaces(store, session_id)? {
+        for (_, page, _) in store.app_pages_in_space(&space_id)? {
+            if vam_spec::small_app::is_small_app(&page) {
+                continue;
+            }
+            let folder = page.rsplit_once('/').map_or("", |(folder, _)| folder);
+            let inside = |rest: &str| rest.starts_with('/');
+            if folder.is_empty() || file.strip_prefix(folder).is_some_and(inside) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The workspaces a write of the session can reach: the one it holds, the Space its run names,
+/// and for a background job's copy the job's main one.
+fn workspaces(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+) -> Result<Vec<String>, OrchestratorError> {
+    let held = store.session_workspace_id(session_id)?;
+    let named = crate::policy_legacy::load_session_agent(store, session_id, None)?
+        .run_spec
+        .map(|spec| spec.space_id.trim().to_string())
+        .filter(|space_id| !space_id.is_empty() && *space_id != held);
+    let mut all: Vec<String> = std::iter::once(held).chain(named).collect();
+    let connection = store
+        .connection
+        .lock()
+        .map_err(|_| OrchestratorError::StorageUnavailable)?;
+    let mut main_of =
+        connection.prepare("SELECT main_space_id FROM background_jobs WHERE copy_space_id = ?1")?;
+    let mut mains = Vec::new();
+    for space_id in &all {
+        for main in main_of.query_map([space_id], |row| row.get::<_, String>(0))? {
+            mains.push(main?);
+        }
+    }
+    all.append(&mut mains);
+    Ok(all)
+}
+
+/// Whether the session gets any of this: it has a run of a known agent, that run neither
+/// belongs to a shared App nor works in one's workspace (FA-R128), and a policy in the old
+/// format that the agent declares is there to be asked. What can't be read answers no.
 pub(crate) fn here(store: &SqliteWorkflowStore, session_id: &str) -> bool {
     judged_here(store, session_id).unwrap_or(false)
 }
@@ -78,9 +168,18 @@ fn judged_here(store: &SqliteWorkflowStore, session_id: &str) -> Result<bool, Or
     if agent_urn.is_none_or(|urn| urn.is_empty()) || store.run_shared_app_id(&run_id)?.is_some() {
         return Ok(false);
     }
-    let session = crate::policy_legacy::load_session_agent(store, session_id, None)?;
-    if session.agent.is_none() {
+    let mut session = crate::policy_legacy::load_session_agent(store, session_id, None)?;
+    let Some(agent) = session.agent.as_ref() else {
         return Ok(false);
+    };
+    // A declared policy that the catalog lacks may forbid the very tools.
+    if agent.permissions.is_none() {
+        session.quiet = true;
+        let policy =
+            crate::policy_legacy::resolve_legacy_policy_of(store, session_id, None, &session)?;
+        if policy.kind == PolicyResolutionKind::DeclaredButMissing {
+            return Ok(false);
+        }
     }
     // The workspace the session holds, and the Space the run names.
     let held = store.session_workspace_id(session_id)?;
@@ -95,8 +194,6 @@ fn judged_here(store: &SqliteWorkflowStore, session_id: &str) -> Result<bool, Or
 
 /// Whether this call of `tool` is one of those FA-R122 lists. Each argument is read as the code
 /// that runs the call reads it.
-// The check of a call reads it (FA-5.8).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn is_app_call(tool: &str, args: &prost_types::Struct) -> bool {
     match tool {
         "read_file" => file_path(args).is_some_and(|path| is_read_in_apps(path, false)),
@@ -185,17 +282,18 @@ fn is_app_source(path: &str) -> bool {
         && vam_spec::app_files::is_app_file(&rest.join("/"))
 }
 
-/// `page_publish` of an app made of files, with the path as the tool itself reads it.
+/// `page_publish` of an app made of files, with the path as the tool itself reads it. A path
+/// with `..` is none, though the tool would resolve it (FA-R125).
 fn publishes_an_app(args: &prost_types::Struct) -> bool {
+    let up = |part: &str| part.trim() == "..";
     string(args, "kind") == Some("app")
         && string(args, "path")
+            .filter(|raw| !raw.split(['/', '\\']).any(up))
             .and_then(|raw| crate::page_publish::normalize_entry_path(raw).ok())
             .is_some_and(|path| vam_spec::small_app::is_small_app(&path))
 }
 
 /// What a refusal by own settings adds for `tool` (FA-R123). `use_app` has no limit of its own.
-// The check of a call reads it (FA-5.11).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn limit_sentence(tool: &str) -> Option<&'static str> {
     Some(match tool {
         "read_file" => "Without a permission of its own, this agent may read only the files in apps/ and the app guide in /mnt/drive9/skills/vam-pages/.",
