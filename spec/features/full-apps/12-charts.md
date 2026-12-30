@@ -100,6 +100,6 @@ Nothing new can come in from an agent: there is no new word in blocks, so no new
 |---|---|---|---|---|---|
 | 2026-12-30 | AL-R102, AL-R104 | B | coordinator 2026-12-30T19:24Z | | Up to 2 KB more style for a page with a chart (FA-R305) |
 | 2026-12-30 | FA-R300 | A | build | | Clarified: the axis shortens numbers (`1.2K`), the value card writes them in full with the same locale's separators. Was: "written as the axis writes numbers" |
-| 2026-12-30 | FA-R300 | B | build; the coordinator has not confirmed it | | Legend entries from the thirteenth light no slice and fade none: each needs a style rule of its own, and 28 more do not fit in the 2 KB of FA-R305. A slice under the mouse works for all 40 |
+| 2026-12-30 | FA-R300 | B | coordinator 2026-12-30T20:11Z, for Roshan | | Legend entries from the thirteenth light no slice and fade none: each needs a style rule of its own, and 28 more do not fit in the 2 KB of FA-R305. A slice under the mouse works for all 40 |
 | 2026-12-30 | FA-R301 | A | build | | A series name is cut shorter than 20 characters where its value needs the room, so that the value stays whole |
 | 2026-12-30 | FA-R304 | A | build | | Clarified: below 280 pixels the small-box style applies too. Was: "Below 280 pixels it stays as today" |
