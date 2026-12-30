@@ -309,6 +309,52 @@ async fn every_route_answers_for_a_place_as_for_no_workspace() {
     );
 }
 
+/// Table B and TA-R22: a snapshot of a machine in a place restores as one that doesn't exist,
+/// for the app's owner too, and leaves no session row.
+#[tokio::test]
+async fn a_snapshot_of_a_place_is_not_found() {
+    let old = Old::new();
+    let mut api = Api::new(old.store.clone());
+    let meta = crate::manager::SnapshotMetadata {
+        snapshot_id: "snap-place".into(),
+        session_id: old.session.clone(),
+        workspace_id: old.space.clone(),
+        parent_snapshot_id: None,
+        kind: crate::manager::SnapshotKind::Cold,
+        drive9_manifest_hash: "mh".into(),
+        guest_cid: None,
+        tap_name: None,
+        netns: None,
+        fc_version: None,
+        created_at: 1,
+    };
+    old.store.record_snapshot(&meta).unwrap();
+    let load = |id: &str| {
+        let loaded = old.store.load_snapshot_for_owner(id, OWNER);
+        loaded
+            .map(|m| m.snapshot_id)
+            .map_err(|e| format!("{e:?}").replace(id, "the-id"))
+    };
+    // Before the turn the owner has it, so it is refused for no other reason.
+    assert_eq!(load("snap-place"), Ok("snap-place".into()));
+    old.turn();
+    assert!(load("snap-none").is_err());
+    assert_eq!(load("snap-place"), load("snap-none"));
+
+    for key in [KEY, OPERATOR] {
+        let mut answers = Vec::new();
+        for id in ["snap-place", "snap-none"] {
+            let body = json!({"snapshotId": {"urn": id}, "newSessionId": {"urn": "sess-restored"}});
+            let (status, body) = api.call(key, "POST", "/v1/sessions/restore", &body).await;
+            answers.push((status, body.replace(id, "the-id")));
+        }
+        assert_eq!(answers[0], answers[1]);
+        assert_eq!(answers[0].0, 404, "{}", answers[0].1);
+    }
+    assert!(old.store.load_session("sess-restored").is_err());
+    assert!(api.asked.try_recv().is_err(), "something was started");
+}
+
 /// Table B, the list of a workspace's pages: empty, as for an id that doesn't exist. The page
 /// itself has no `spaceId` (TA-R14).
 #[tokio::test]
@@ -1330,48 +1376,5 @@ mod machine {
             refused = refused || press(format!("press-{i}")).await == limited;
         }
         assert!(refused);
-    }
-
-    /// TA-1.6 and table B: a snapshot of a machine in a place restores as one that doesn't exist.
-    #[tokio::test]
-    async fn a_snapshot_of_a_place_is_not_found() {
-        let rig = rig();
-        let dir = tempfile::tempdir().unwrap();
-        let before = std::env::var_os("VAM_SNAPSHOT_ROOT");
-        std::env::set_var("VAM_SNAPSHOT_ROOT", dir.path());
-        let meta = crate::manager::SnapshotMetadata {
-            snapshot_id: "snap-place".into(),
-            session_id: "sess-app-x".into(),
-            workspace_id: rig.place.clone(),
-            parent_snapshot_id: None,
-            kind: crate::manager::SnapshotKind::Cold,
-            drive9_manifest_hash: "mh".into(),
-            guest_cid: None,
-            tap_name: None,
-            netns: None,
-            fc_version: None,
-            created_at: 1,
-        };
-        std::fs::create_dir_all(dir.path().join("snap-place")).unwrap();
-        std::fs::write(
-            dir.path().join("snap-place/meta.json"),
-            serde_json::to_vec(&meta).unwrap(),
-        )
-        .unwrap();
-        let restore = async |snapshot: &str| {
-            let done = rig
-                .manager
-                .restore_session(snapshot.into(), "sess-restored".into())
-                .await;
-            format!("{:?}", done.unwrap_err()).replace(snapshot, "the-id")
-        };
-        let place = restore("snap-place").await;
-        let unknown = restore("snap-none").await;
-        match before {
-            Some(root) => std::env::set_var("VAM_SNAPSHOT_ROOT", root),
-            None => std::env::remove_var("VAM_SNAPSHOT_ROOT"),
-        }
-        assert_eq!(place, unknown);
-        assert!(rig.node.store.load_session("sess-restored").is_err());
     }
 }
