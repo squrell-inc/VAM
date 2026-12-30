@@ -1028,6 +1028,7 @@ fn check_scenario(
                     ));
                 }
             }
+            Step::PlaceOfApp(a) => lint(errors, p, "place-of-app", &a.as_),
             Step::CopiesKey(k) => {
                 lint(errors, p, "copies-key", &k.as_);
                 copies_keys.insert(k.as_.clone());

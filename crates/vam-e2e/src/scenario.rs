@@ -242,6 +242,9 @@ pub enum Step {
     /// `space-of-app: { space, app, ref }`: stops vamd, makes a personal Space the shared App's
     /// Space of that ref, starts vamd.
     SpaceOfApp(crate::engine::cleanup::SpaceOfApp),
+    /// `place-of-app: { page, as }`: reads the `spaceId` of the app's own place from the node's
+    /// database and keeps it as `{{<as>}}`. No column or no such place is `product`.
+    PlaceOfApp(crate::engine::cleanup::PlaceOfApp),
     /// `copies-key: { as }`: the runner makes a recovery key for copies of app data and stores its
     /// check code; `{{<as>}}` is the public half.
     CopiesKey(crate::engine::copies::CopiesKey),
@@ -664,6 +667,7 @@ impl<'de> Deserialize<'de> for Step {
             "node-files-lack" => Step::NodeFilesLack(val(v)?),
             "broker-files-lack" => Step::BrokerFilesLack(val(v)?),
             "space-of-app" => Step::SpaceOfApp(val(v)?),
+            "place-of-app" => Step::PlaceOfApp(val(v)?),
             "copies-key" => Step::CopiesKey(val(v)?),
             "copies-settings" => Step::CopiesSettings(val(v)?),
             "copies-storage" => Step::CopiesStorage(val(v)?),
