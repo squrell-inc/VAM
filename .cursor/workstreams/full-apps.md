@@ -967,7 +967,7 @@ The three scenarios of FA-R107 and `an-agent-that-may-not-run-commands-is-not-of
 ### Items
 
 **W0**
-- [ ] `FA-4.0` **Scenarios.** The five new ones, and the microVM one grown. Run the five once and note the red step. Traps 10 and 11.
+- [x] `FA-4.0` **Scenarios.** The five new ones, and the microVM one grown. Run the five once and note the red step. Traps 10 and 11.
 
 **W1: what both sides share, and the core's `sample`**
 - [x] `FA-4.1` **One maker and one wording** (R91). To `vam-spec/src/small_app.rs`, unchanged in what they say: `CANT_RUN`, `Answered`, `CheckFound`, `judge_check`,
@@ -1011,15 +1011,15 @@ The three scenarios of FA-R107 and `an-agent-that-may-not-run-commands-is-not-of
   `not_checked`, 1,000 characters, the 16 KiB with 40 long refusals and 200 change files, `_more` in `state`, the copy gone after success, error, timeout and stop.
 
 **W4: the guide, the starter app, the texts**
-- [ ] `FA-4.10` **The guide** (R104, R105, R99). `skills/vam-pages/`: today's `apps.md` moves unchanged to `old-apps.md` (`git mv`); new `apps.head.md` from the draft; `SKILLS.head.md:93-101`,
+- [x] `FA-4.10` **The guide** (R104, R105, R99). `skills/vam-pages/`: today's `apps.md` moves unchanged to `old-apps.md` (`git mv`); new `apps.head.md` from the draft; `SKILLS.head.md:93-101`,
   `recipes.md:13-14` and its note. `pages_skill.rs`: `APPS_MD` is put together from the head and the starter's files, `OLD_APPS_MD`, `seed`. Today's tests of `APPS_MD` go to `OLD_APPS_MD`
   (trap 8). New tests: each row of R105, the line of R99 with its five things, no step that writes in `data/`, sizes, the five files after a seed, each link leads to a file.
   The draft names only the comparison of files in its line on publishing; R99 has more.
-- [ ] `FA-4.11` **The starter app** (R106). `skills/vam-pages/starter/` with the five files of the draft (1,541 bytes). One test, `vam-app/tests/starter.rs`: reader, check, `page.json`, page
+- [x] `FA-4.11` **The starter app** (R106). `skills/vam-pages/starter/` with the five files of the draft (1,541 bytes). One test, `vam-app/tests/starter.rs`: reader, check, `page.json`, page
   without fault, warning or layout warning, drawn empty and with the sample rows, each button; the guide's change file and a table made anew, on rows, none lost. Trap 9.
-- [ ] `FA-4.12` **Tool texts** (R102, R101, R103). `DESCRIPTION` (`mod.rs:42`, at most 600 bytes), the words of `path` in the schema (`app.blocks` first), `tool_examples.rs:25`. Tests: length, example, one
+- [x] `FA-4.12` **Tool texts** (R102, R101, R103). `DESCRIPTION` (`mod.rs:42`, at most 600 bytes), the words of `path` in the schema (`app.blocks` first), `tool_examples.rs:25`. Tests: length, example, one
   path rule on `apps/todo/app.blocks` beside `security.rs:8474`, one app named by `apps/todo/app.blocks` beside `use_app/tests.rs:434`.
-- [ ] `FA-4.13` **Close.** `docs/.../runtime/tools.md:93, 220-245`, `AGENTS.md:135`; `Proves` and `Status` in spec 4; the dated rows of its "Spec changes" in full-apps 1 and 2, `agent-apps`,
+- [x] `FA-4.13` **Close.** `docs/.../runtime/tools.md:93, 220-245`, `AGENTS.md:135`; `Proves` and `Status` in spec 4; the dated rows of its "Spec changes" in full-apps 1 and 2, `agent-apps`,
   `app-look`, `harness-pages`; this tracker.
 
 **Coverage.** R90: 4.4, 4.7. R91: 4.1, 4.8. R92: 4.2, 4.9. R93: 4.5, 4.8. R94: 4.3, 4.8. R95: 4.8, 4.9. R96: 4.9, 4.5. R97: 4.6. R98: 4.5, 4.6, 4.8. R99: 4.10. R100: 4.8, 4.9. R101: 4.12.
@@ -1031,11 +1031,11 @@ One after the other, each in a fresh agent. A wave edits only the files in its r
 
 | Wave | Items | Model | Why | Needs | Size | Owns | Checks | CI | Status |
 |---|---|---|---|---|---|---|---|---|---|
-| W0 | 4.0 | Sonnet low | Each has a scenario to copy | none | S | `e2e/scenarios/` | T0 | `CI: none` (red run noted) | [ ] |
-| W1 | 4.1 to 4.3 | Sonnet medium | Moves words without changing them; the kind only makes a new file | W0 | M | `vam-spec` `small_app.rs`, `app_core.rs`, `blocks/`; `vam-doc/src/app_page.rs`; `vam-app/`; vamd `small_app.rs`, `page_publish.rs`; one arm in `core_run.rs` | B, T1 | `CI: scenarios=` S1 | [ ] |
-| W2 | 4.4 to 4.6 | Sonnet high | Reads the person's data as root, and sets the locks around an agent's SQL | W1 | M | `vam-runtime` `core_run.rs`, `core_run/`, `try_app/copy.rs` and its tests | B, T2 | `CI: scenarios=` S1 | [ ] |
-| W3 | 4.7 to 4.9 | Sonnet medium | Joins finished parts by a table of the spec | W2 | L | `vam-runtime` `try_app/mod.rs`, `small.rs`, `report.rs`, tests | B, T3 | `CI: scenarios=` S3 | [ ] |
-| W4 | 4.10 to 4.13 | Sonnet medium | An agent learns the format from this text; a draft is there | W3 | M | `skills/vam-pages/`, `pages_skill.rs`, `vam-app/tests/starter.rs` and `Cargo.toml`, `tool_examples.rs`, the texts in `mod.rs`, docs, `spec/`, this tracker | B, T4 | `CI: scenarios=` S4 | [ ] |
+| W0 | 4.0 | Sonnet low | Each has a scenario to copy | none | S | `e2e/scenarios/` | T0 | `CI: none` (red run noted) | [x] |
+| W1 | 4.1 to 4.3 | Sonnet medium | Moves words without changing them; the kind only makes a new file | W0 | M | `vam-spec` `small_app.rs`, `app_core.rs`, `blocks/`; `vam-doc/src/app_page.rs`; `vam-app/`; vamd `small_app.rs`, `page_publish.rs`; one arm in `core_run.rs` | B, T1 | `CI: scenarios=` S1 | [x] |
+| W2 | 4.4 to 4.6 | Sonnet high | Reads the person's data as root, and sets the locks around an agent's SQL | W1 | M | `vam-runtime` `core_run.rs`, `core_run/`, `try_app/copy.rs` and its tests | B, T2 | `CI: scenarios=` S1 | [x] |
+| W3 | 4.7 to 4.9 | Sonnet medium | Joins finished parts by a table of the spec | W2 | L | `vam-runtime` `try_app/mod.rs`, `small.rs`, `report.rs`, tests | B, T3 | `CI: scenarios=` S3 | [x] |
+| W4 | 4.10 to 4.13 | Sonnet medium | An agent learns the format from this text; a draft is there | W3 | M | `skills/vam-pages/`, `pages_skill.rs`, `vam-app/tests/starter.rs` and `Cargo.toml`, `tool_examples.rs`, the texts in `mod.rs`, docs, `spec/`, this tracker | B, T4 | `CI: scenarios=` S4 | [x] |
 
 No wave is for Haiku: the small mechanical parts (moving `apps.md`, the papers) cost less inside W4 than as an agent of their own.
 
@@ -1171,6 +1171,11 @@ Each has a default that the waves take unless the approver says otherwise. **1 t
   - Kept data of a screen is `vam_spec::small_app::page_data(state, &core.more)`; use it for any `state` that open hands out.
   - `newest_call_state(page_id, only_version)` in `page_calls.rs`: a small app takes a `state` of the current version only (FA-R47).
   - `look`, `prepare` and `turn` in `page_publish/in_the_line.rs` show the order in the line; the core is never asked in the reading job.
+- **From FA4's build, for FA5 and FA9:**
+  - The guide is `skills/vam-pages/apps.head.md` and the files of `starter/`, joined in `pages_skill.rs` (`APPS_MD`); about 1.6 of its 8 KiB are free. A test
+    there holds the order of its parts, and `vam-app/tests/starter.rs` runs the starter app and its two table changes. `old-apps.md` is at its limit.
+  - `try_app` is still offered only beside `run` (`TRY_APP_NEEDS`), and it takes a small app under the locks of a press (FA-R97). The guide already says
+    what to do without it.
 - **From FA3's build, for FA4:**
   - Changes run only in the core. `CoreAsk::Trial` (`vam_spec::app_core`) tries them on a private copy and leaves `app.db` as it is;
     `changes::run` in `vam-app` is the run itself. `try_app` can use either on its own copy.

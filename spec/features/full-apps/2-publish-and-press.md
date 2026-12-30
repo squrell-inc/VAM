@@ -257,6 +257,8 @@ stand-in is needed.
 | 2026-12-29 | FA-R38 | B | coordinator 2026-12-29 11:52Z | | Its save has cause `tables_changed` when it ran changes (FA-R74, FA-R76). From FA3, `full-apps/3-tables-that-change.md`. |
 | 2026-12-29 | FA-R40, FA-R41, FA-R42 | B | coordinator 2026-12-29 11:52Z | | A trial is also marked `only_look`, makes no data folder, and gets a private folder to write in (FA-R70, FA-R72). From FA3, `full-apps/3-tables-that-change.md`. |
 | 2026-12-29 | FA-R43, FA-R44, FA-R45 | B | coordinator 2026-12-29 11:52Z | | A press on data with missing changes prepares and presses again; `change_failed` in the first row (FA-R75). From FA3, `full-apps/3-tables-that-change.md`. |
+| 2026-12-29 | FA-R34, FA-R37 (full-apps) | A | coordinator 2026-12-29 12:03Z | | The maker of `page.json` and the words of the faults live in `vam-spec` (FA-R91) |
+| 2026-12-29 | FA-R49 (full-apps) | B | coordinator 2026-12-29 12:03Z | | `try_app` now takes a small app (FA-R90) |
 
 ## Questions to the owner
 
