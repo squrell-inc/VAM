@@ -68,6 +68,8 @@ pub fn finish(run: &Run, make: impl FnOnce() -> CoreAnswer) -> u8 {
     };
     let answer = match (made, phase) {
         (Ok(answer), _) => answer,
+        // All but the picture was done.
+        (Err(_), Phase::Finished(answer)) => *answer,
         (Err(_), Phase::Saved { what, question }) => run.saved(
             &what,
             question.as_deref(),

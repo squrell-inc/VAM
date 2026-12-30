@@ -91,8 +91,8 @@ Proves: logic-in-javascript-is-an-action-like-any-other; logic-can-stop-a-press-
 Status: met
 
 **FA-R284** WHEN logic uses SQL THE SYSTEM SHALL hold it to the rules of an action (FA-R10), and in reading logic to those of a question: the data is read only, SQLite is set to query only, and `app.run` is an error. The allowed steps of a table (FA-R263) hold too, and because the check can't see SQL in JavaScript, `app.run` refuses every `replace` form of FA-R265 on such a table when it runs.
-Proves: reading-logic-can-not-change-data; Unproven (unit test: vam-app `pragma`, `attach`, `begin`, a temporary table, each form of `replace` on a table with steps, a write by `with … insert` in `app.all`)
-Status: pending (the rest is met by reading-logic-can-not-change-data and `sql_of_logic_is_held_to_the_rules`; `replace` on a table with steps waits for the second pull request)
+Proves: reading-logic-can-not-change-data; unit tests: vam-app `tests/logic.rs` `sql_of_logic_is_held_to_the_rules`; vam-app `tests/steps.rs` `a_step_of_logic_is_held`, `replace_of_logic_is_refused_on_a_table_with_steps`, `data_that_goes_around_the_rule_takes_no_press_of_logic`
+Status: met
 
 **FA-R285** THE SYSTEM SHALL give logic no files, network, timers, processes, `import` or `require`. Of the engine it links only the language itself, not its `std` and `os` modules. The core's locks stay as they are, and logic runs inside them.
 Proves: unit tests: vam-app `tests/logic.rs` `there_is_the_language_and_app_and_nothing_else`; vam-app `tests/program.rs` `a_press_runs_logic_and_stops_it_when_it_does_not_end`

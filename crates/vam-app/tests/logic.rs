@@ -62,7 +62,14 @@ impl App {
     ) -> Result<Option<String>, Ended> {
         self.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
         let logic = logic(lib, text);
-        let done = logic::act(&mut self.conn, &self.run, &logic, &map(values), By::Agent);
+        let done = logic::act(
+            &mut self.conn,
+            &self.run,
+            &logic,
+            &map(values),
+            By::Agent,
+            Default::default(),
+        );
         if done.is_ok() {
             self.conn.execute_batch("COMMIT").unwrap();
         } else {

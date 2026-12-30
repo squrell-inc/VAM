@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use vam_storage::app_data_state::saved_folder;
 use vam_storage::{
     lists_of, names_in, ChunkStore, HeadLock, ManifestFile, ManifestManager, MerkleManifest,
+    TEMPLATE_SUFFIX,
 };
 
 use super::items::{self, Kind};
@@ -484,7 +485,7 @@ impl Cleaner<'_> {
 
     // ---- disk images, disk copies and set-aside histories --------------------------------------
 
-    /// Removes disk images that weren't made for today's HEAD, or all of them (DS-R420).
+    /// Removes disk images that no start would use for today's HEAD, or all of them (DS-R420).
     fn clean_images(
         &self,
         space_id: &str,
@@ -495,7 +496,8 @@ impl Cleaner<'_> {
         let dir = self.layout.workspace_templates_dir(space_id);
         let of_head = format!("{head}_");
         for name in names_in(&dir).map_err(unreadable_list)? {
-            if all || !name.starts_with(&of_head) {
+            let usable = name.starts_with(&of_head) && name.ends_with(TEMPLATE_SUFFIX);
+            if all || !usable {
                 done.bytes += remove_file(&dir.join(name))?.unwrap_or(0);
                 done.removed("disk_images", 1);
                 (self.watch)(Step::ImageRemoved);

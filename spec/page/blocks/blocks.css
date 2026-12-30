@@ -378,6 +378,14 @@ summary.vam-b-section-title { cursor: pointer; }
 :root[data-vam-widget] .vam-b-opener { pointer-events: none; }
 :root[data-vam-widget] .vam-b-opener::after { content: none; }
 
+/* Moves between the screens of an app (FA-R246). In a row a move looks like a link. A widget has no Back, no move's
+ * form and no pages, and a move is its label (FA-R262). */
+.vam-b-actions > .vam-b-go > .vam-b-btn { padding-inline: 0; border-color: transparent; background: none; color: var(--b-link); text-decoration: underline; }
+.vam-b-pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; }
+.vam-b-pageof { color: var(--b-soft); font-size: 0.8125rem; }
+:root[data-vam-widget] .vam-b-form.vam-b-go, :root[data-vam-widget] .vam-b-goback, :root[data-vam-widget] .vam-b-pages { display: none; }
+:root[data-vam-widget] .vam-b-bform.vam-b-go > .vam-b-btn { min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: none; pointer-events: none; }
+
 /* The menu of an app and its screens. In a widget and on paper there is no menu: the screens stand under the
  * title, and on paper each one after the first starts on a new sheet (AL-R220, R223). */
 .vam-b-page:has(.vam-b-shell) { display: block; max-width: none; }

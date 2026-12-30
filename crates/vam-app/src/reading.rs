@@ -87,6 +87,8 @@ pub(crate) fn fault(reading: &Reading, ended: &Ended) -> Fault {
             words.clone()
         }
         Ended::Stopped(message) => format!("reading logic can't use app.stop: {message}"),
+        // Reading logic changes no column.
+        Ended::Step(sentence) => sentence.clone(),
         Ended::TooSlow { .. } => {
             fix = "Make the function do less work.";
             LATE.to_string()

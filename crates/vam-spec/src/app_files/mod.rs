@@ -28,7 +28,7 @@ pub use parts::{own_block_line, Body, OwnBlock, MAX_OWN_BLOCKS, MAX_PARAMS};
 pub use screens::{questions_of, screen_source, Screen};
 pub use sql::Sql;
 use statement::Of;
-pub use steps::{moves_lines, Steps};
+pub use steps::Steps;
 
 /// The files of an app: name inside the app folder, and text.
 pub type Files = BTreeMap<String, String>;
@@ -190,13 +190,17 @@ pub enum Mark {
 impl Action {
     /// The values as the field map that [`crate::app_input::check_input`] takes.
     pub fn input_fields(&self) -> Value {
-        let fields: Map<String, Value> = self
-            .values
-            .iter()
-            .map(|value| (value.name.clone(), value.input_field()))
-            .collect();
-        Value::Object(fields)
+        input_fields(&self.values)
     }
+}
+
+/// [`Action::input_fields`] for any list of values, such as that of a screen's route.
+pub fn input_fields(values: &[ValueDef]) -> Value {
+    let fields: Map<String, Value> = values
+        .iter()
+        .map(|value| (value.name.clone(), value.input_field()))
+        .collect();
+    Value::Object(fields)
 }
 
 /// Reads an app's files: all they say, or at most 20 faults, by file and line.

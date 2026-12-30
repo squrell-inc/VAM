@@ -21,6 +21,7 @@ use serde_json::{Map, Value as Json};
 use vam_spec::app_core::{MAX_QUESTION_ROWS, MAX_WRONG_CHARS};
 use vam_spec::app_output::{clip_chars, MAX_MESSAGE_CHARS};
 
+use crate::steps::Held;
 use crate::{rule, Run};
 use limits::{Counted, FUNCTION_TIME, MAX_RETURN_BYTES, MAX_RETURN_DEPTH, STACK_BYTES};
 use sdk::{End, Host, Stage};
@@ -63,9 +64,11 @@ pub use vam_spec::app_core::By;
 pub enum Ended {
     /// `app.stop`, with its message.
     Stopped(String),
-    /// An error of SQL that is answered as for an action in SQL: a rule of the tables, a step
-    /// that is not allowed, a busy or damaged file.
+    /// An error of SQL that is answered as for an action in SQL: a rule of the tables, a busy
+    /// or damaged file.
     Sql(rule::Stopped),
+    /// A change of a column by no allowed step (FA-R263), with the sentence of its line.
+    Step(String),
     /// Any other error, with the place where it is known.
     Failed {
         file: String,
@@ -86,7 +89,7 @@ impl Ended {
     /// The words for the person or agent.
     pub fn words(&self) -> String {
         match self {
-            Ended::Stopped(message) => message.clone(),
+            Ended::Stopped(message) | Ended::Step(message) => message.clone(),
             Ended::Sql(stopped) => stopped.refused.as_ref().map_or_else(
                 || crate::open::stopped(&stopped.error).1,
                 |refused| clip_chars(&refused.words, MAX_WRONG_CHARS),
@@ -111,7 +114,7 @@ pub(crate) fn late_words(file: &str, function: &str) -> String {
 }
 
 /// Runs action logic with the checked `values`, inside the transaction that is open on `conn`.
-/// It commits nothing. Gives the text that the function returns, `None` for nothing (FA-R287).
+/// It commits nothing. `held` are the allowed steps that are on for this press. Gives the text that the function returns, `None` for nothing (FA-R287).
 ///
 /// On an error the caller rolls back.
 pub fn act(
@@ -120,8 +123,9 @@ pub fn act(
     logic: &Logic<'_>,
     values: &Map<String, Json>,
     by: By,
+    held: Held,
 ) -> Result<Option<String>, Ended> {
-    let got = timed(conn, run, logic, Some(by), Some(values))?;
+    let got = timed(conn, run, logic, Some(by), Some(values), held)?;
     Ok(got.as_str().map(String::from))
 }
 
@@ -134,13 +138,13 @@ pub fn read(
     logic: &Logic<'_>,
     values: &Map<String, Json>,
 ) -> Result<Json, Ended> {
-    timed(conn, run, logic, None, Some(values))
+    timed(conn, run, logic, None, Some(values), Held::default())
 }
 
 /// Loads the files as a run does and calls nothing, for the check. It fails when the function is
 /// not there; with no name it looks for none.
 pub fn load(conn: &mut Connection, run: &Run, logic: &Logic<'_>) -> Result<(), Ended> {
-    timed(conn, run, logic, None, None).map(drop)
+    timed(conn, run, logic, None, None, Held::default()).map(drop)
 }
 
 fn failed(logic: &Logic<'_>, words: &str) -> Ended {
@@ -172,6 +176,7 @@ fn timed(
     logic: &Logic<'_>,
     by: Option<By>,
     values: Option<&Map<String, Json>>,
+    held: Held,
 ) -> Result<Json, Ended> {
     if run.clock.late(Default::default()).is_some() {
         return Err(too_slow(logic));
@@ -182,7 +187,7 @@ fn timed(
     run.clock
         .set_query_end(Some(before.map_or(own, |end| end.min(own))));
     run.running_logic(Some((logic.file.name, logic.function)));
-    let done = locked(conn, run, logic, by, values);
+    let done = locked(conn, run, logic, by, values, held);
     run.running_logic(None);
     run.clock.set_query_end(before);
     done
@@ -194,6 +199,7 @@ fn locked(
     logic: &Logic<'_>,
     by: Option<By>,
     values: Option<&Map<String, Json>>,
+    held: Held,
 ) -> Result<Json, Ended> {
     let sql = |e: rusqlite::Error| Ended::Sql(e.into());
     // Action logic writes inside the press; without one, each write would be saved by itself.
@@ -210,7 +216,7 @@ fn locked(
     if by.is_none() {
         conn.execute_batch("PRAGMA query_only = ON").map_err(sql)?;
     }
-    let done = hosted(conn, run, logic, by, values, today);
+    let done = hosted(conn, run, logic, values, today, (by, held));
     if by.is_none() && !only {
         conn.execute_batch("PRAGMA query_only = OFF").map_err(sql)?;
     }
@@ -225,9 +231,9 @@ fn hosted(
     conn: &mut Connection,
     run: &Run,
     logic: &Logic<'_>,
-    by: Option<By>,
     values: Option<&Map<String, Json>>,
     today: String,
+    (by, held): (Option<By>, Held),
 ) -> Result<Json, Ended> {
     let stand_in = Connection::open_in_memory().map_err(|e| Ended::Sql(e.into()))?;
     let over_memory: Rc<Cell<bool>> = Rc::default();
@@ -235,6 +241,7 @@ fn hosted(
         std::mem::replace(conn, stand_in),
         run.clock.clone(),
         by,
+        held,
         today,
         over_memory.clone(),
     ));
@@ -455,8 +462,8 @@ fn raised<'js>(ctx: &Ctx<'js>, logic: &Logic<'_>, host: &Host, error: &Error) ->
     let mark = property("vamSql").and_then(|mark| mark.as_int());
     if let Some(mark) = mark {
         let last = host.last_sql.borrow_mut().take();
-        if let Some((_, stopped)) = last.filter(|(own, _)| *own == mark) {
-            return Ended::Sql(stopped);
+        if let Some((_, ended)) = last.filter(|(own, _)| *own == mark) {
+            return ended;
         }
     }
     let words = text(property("message"))

@@ -113,6 +113,8 @@ pub struct PropSpec {
     pub ty: PropType,
     pub required: bool,
     pub default: Option<serde_json::Value>,
+    /// Only in an app with screens (full-apps FA-R243).
+    pub screens: bool,
 }
 
 /// Where a component may stand (grammar.md section 8, `not_allowed_here`).
@@ -149,6 +151,8 @@ pub struct Component {
     pub positional: Vec<String>,
     /// Common props (`when`, `span`) are not listed here; see [`Catalog::common`].
     pub props: Vec<PropSpec>,
+    /// Only in an app with screens.
+    pub screens: bool,
 }
 
 impl Component {
@@ -161,7 +165,7 @@ impl Component {
         let opt: Vec<String> = self
             .props
             .iter()
-            .filter(|p| !self.positional.contains(&p.name))
+            .filter(|p| !p.screens && !self.positional.contains(&p.name))
             .map(|p| format!("{}:", p.name))
             .collect();
         let mut parts = self.positional.clone();
@@ -218,6 +222,8 @@ struct RawProp {
     required: bool,
     #[serde(default)]
     default: Option<serde_json::Value>,
+    #[serde(default)]
+    screens: bool,
 }
 
 #[derive(Deserialize)]
@@ -231,6 +237,8 @@ struct RawComponent {
     placement: Option<String>,
     positional: Vec<String>,
     props: Vec<RawProp>,
+    #[serde(default)]
+    screens: bool,
 }
 
 #[derive(Deserialize)]
@@ -272,6 +280,7 @@ fn prop(r: RawProp) -> Result<PropSpec, String> {
         name: r.name,
         required: r.required,
         default: r.default,
+        screens: r.screens,
     })
 }
 
@@ -310,6 +319,7 @@ pub fn parse_catalog(json: &str) -> Result<Catalog, String> {
             placement,
             positional: c.positional,
             props,
+            screens: c.screens,
         });
     }
     let mut formats = Vec::new();
