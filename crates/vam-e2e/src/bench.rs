@@ -569,9 +569,9 @@ pub fn rows_asked(
             let mut prompt = crate::usage::PromptSize::default();
             ts.iter().for_each(|t| prompt.merge(&t.measure.prompt));
             row["promptPerCall"] = prompt.per_call();
-            // Only when the gateway reported any (ME-R707).
+            // For a Claude model always, so that zero shows; else only when reported (ME-R707).
             let dropped: u64 = ts.iter().map(|t| t.measure.thinking_dropped).sum();
-            if dropped > 0 {
+            if dropped > 0 || model.starts_with("anthropic/") || model.starts_with("claude-") {
                 row["thinkingDropped"] = json!(dropped);
             }
             if let Some(v) = &variant {
@@ -1272,6 +1272,15 @@ mod tests {
         t.variant = Some(v.into());
         t.grid_pinned = pinned;
         t
+    }
+
+    #[test]
+    fn a_claude_row_shows_zero_thinking_dropped() {
+        let row =
+            |m: &str| rows(&[trial("a", m, true, Some(1), 1)], &ModelCatalog::new())[0].clone();
+        assert_eq!(row("anthropic/claude-haiku-5.5")["thinkingDropped"], 0);
+        assert_eq!(row("claude-opus-5.5")["thinkingDropped"], 0);
+        assert!(row("zai/glm-5.3-flash")["thinkingDropped"].is_null());
     }
 
     #[test]

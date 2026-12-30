@@ -543,15 +543,17 @@ jobs:
             done
           fi
           rc=0
-          target/debug/vam-memory-bench answers "${args[@]}" > "$OUT/answers.log" 2>&1 || rc=$?
+          # Cut off inside the job's 60 minutes, so that the lines said so far are still scanned and shown.
+          timeout -k 30 50m target/debug/vam-memory-bench answers "${args[@]}" > "$OUT/answers.log" 2>&1 || rc=$?
           # Nothing is shown or kept before the exact-key scan and the key-pattern scan passed.
           if ! printf '%s' "$VAM_BENCH_API_KEY" | scripts/ci/bench-key-scan.sh "$OUT"; then rm -rf "$OUT"; exit 1; fi
           krc=0; grep -rlEI -f scripts/ci/key-pattern.txt "$OUT" || krc=$?
           if [ "$krc" != 1 ]; then echo "::error::the key pattern scan did not pass"; rm -rf "$OUT"; exit 1; fi
+          echo "SCANNED=true" >> "$GITHUB_ENV"
           cat "$OUT/answers.log"
           exit "$rc"
       - name: Upload results
-        if: ${{ !cancelled() && !inputs.mock }}
+        if: ${{ !cancelled() && !inputs.mock && env.SCANNED == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: memory-answers-${{ github.run_id }}

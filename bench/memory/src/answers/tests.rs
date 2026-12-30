@@ -69,7 +69,8 @@ fn run_with(embedder: &dyn Embedder, cap: f64, chat: &dyn Converse) -> Outcome {
         embedder,
         key: "k",
     };
-    evaluate(
+    let lines = Mutex::new(Vec::new());
+    let result = evaluate(
         &first(),
         &list("suggest/set-2.json"),
         &models(),
@@ -77,8 +78,18 @@ fn run_with(embedder: &dyn Embedder, cap: f64, chat: &dyn Converse) -> Outcome {
         cap,
         &meaning,
         chat,
+        &|line| lines.lock().unwrap().push(line.to_string()),
     )
-    .unwrap()
+    .unwrap();
+    Outcome {
+        lines: lines.into_inner().unwrap(),
+        result,
+    }
+}
+
+struct Outcome {
+    lines: Vec<String>,
+    result: Value,
 }
 
 fn searched(embedder: &dyn Embedder, budget: &Budget) -> Search {
@@ -169,8 +180,8 @@ fn a_fallback_to_words_is_a_failure() {
     assert!(found.messages[0].cosines.is_empty());
     assert!(!found.messages[1].fell_back);
     let s = budget.lock();
-    assert_eq!(s.failed, 1);
-    assert_eq!(s.calls, first().facts.len() + 40);
+    assert_eq!(s.failed, [1, 0]);
+    assert_eq!(s.calls, [first().facts.len() + 40, 0]);
 }
 
 #[test]
@@ -339,7 +350,26 @@ fn the_judge_never_sees_which_had_the_note() {
     let judge = (JUDGE, price(JUDGE).unwrap());
     let budget = Budget::new(1.0);
     let pair = a_pair(&["Lunch is vegetarian"]);
-    judge_once(&model, &budget, judge, &pair, ("one", "two"), true).unwrap();
+    for note_is_a in [true, false] {
+        judge_once(&model, &budget, judge, &pair, ("one", "two"), note_is_a).unwrap();
+    }
+    // The two orders differ only in which text is A: nothing else says which had the note.
+    let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let keep = seen.clone();
+    let model = ScriptedChat::new(move |_, prompt| {
+        keep.lock().unwrap().push(prompt.to_string());
+        chat(r#"{"better":"tie","a_follows":[true],"b_follows":[true]}"#)
+    });
+    for note_is_a in [true, false] {
+        judge_once(&model, &budget, judge, &pair, ("one", "two"), note_is_a).unwrap();
+    }
+    let seen = seen.lock().unwrap();
+    let swapped = seen[0]
+        .replace("\none\n", "\n#\n")
+        .replace("\ntwo\n", "\none\n")
+        .replace("\n#\n", "\ntwo\n");
+    assert_ne!(seen[0], seen[1]);
+    assert_eq!(swapped, seen[1]);
     assert!(judge_prompt("m", &[], "a", "b").contains("no saved fact matters here"));
 }
 
@@ -362,6 +392,7 @@ fn both_orders_are_judged() {
         &models(),
         judge,
         vec![a_pair(&["f"])],
+        &|_| {},
     );
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 2);
@@ -379,7 +410,7 @@ fn both_orders_are_judged() {
     let pair = a_pair(&["f"]);
     assert!(judge_once(&broken, &budget, judge, &pair, ("a", "b"), true).is_none());
     let s = budget.lock();
-    assert_eq!((broken.calls(), s.failed, s.calls), (2, 1, 1));
+    assert_eq!((broken.calls(), s.failed, s.calls), (2, [0, 1], [0, 1]));
 }
 
 fn verdict(better: Side, note: bool, plain: bool) -> Verdict {
@@ -393,7 +424,11 @@ fn verdict(better: Side, note: bool, plain: bool) -> Verdict {
 #[test]
 fn the_line_for_better() {
     let score = |note_only: usize, wins: usize, losses: usize| {
-        let mut s = ModelScore::default();
+        let mut s = ModelScore {
+            fit_planned: 20,
+            none_planned: 20,
+            ..Default::default()
+        };
         for i in 0..20 {
             let better = if i < wins {
                 Side::Note
@@ -415,7 +450,11 @@ fn the_line_for_better() {
 #[test]
 fn the_line_for_no_worse() {
     let score = |wins: usize, losses: usize| {
-        let mut s = ModelScore::default();
+        let mut s = ModelScore {
+            fit_planned: 20,
+            none_planned: 20,
+            ..Default::default()
+        };
         for i in 0..20 {
             let better = if i < wins {
                 Side::Note
@@ -474,4 +513,126 @@ fn the_wait_is_counted() {
     let out = run_with(&MockEmbedder::new(64), 2.0, &scripted());
     assert_eq!(out.result["wait"]["calls"], 60);
     assert!(out.result["scores"][0]["added_input_tokens"].is_number());
+}
+
+#[test]
+fn each_part_has_its_own_five_in_a_hundred() {
+    let budget = Budget::new(1.0);
+    for i in 0..100 {
+        budget.count(Part::Search, i >= 5);
+        budget.count(Part::Answers, i >= 6);
+    }
+    assert!(budget.sound(Part::Search), "5 of 100 is within");
+    assert!(!budget.sound(Part::Answers), "6 of 100 is not");
+    // Many good calls of the other part hide nothing.
+    for _ in 0..1000 {
+        budget.count(Part::Search, true);
+    }
+    assert!(!budget.sound(Part::Answers));
+}
+
+#[test]
+fn failed_searches_do_not_hide_among_the_answers() {
+    let out = run_with(&FailsSome(MockEmbedder::new(64)), 2.0, &scripted());
+    assert_eq!(out.result["failed_calls"], 1);
+    // Every embedding of a message fails: the answers part stays clean, the search does not pass.
+    struct FailsMessages(MockEmbedder, Vec<String>);
+    impl Embedder for FailsMessages {
+        fn embed(
+            &self,
+            key: Option<&str>,
+            texts: &[String],
+            limit: Duration,
+        ) -> Result<Embedded, EmbedFail> {
+            if self.1.contains(&texts[0]) {
+                return Err(EmbedFail::new(Reason::Timeout, true, key, "slow"));
+            }
+            self.0.embed(key, texts, limit)
+        }
+    }
+    let some = first()
+        .messages
+        .iter()
+        .take(10)
+        .map(|m| m.text.clone())
+        .collect();
+    let out = run_with(
+        &FailsMessages(MockEmbedder::new(64), some),
+        2.0,
+        &scripted(),
+    );
+    assert_eq!(out.result["pass"]["search"], false);
+}
+
+#[test]
+fn a_line_needs_its_pairs_judged() {
+    let score = |fit: usize, none: usize| {
+        let mut s = ModelScore {
+            fit_planned: 100,
+            none_planned: 20,
+            ..Default::default()
+        };
+        for _ in 0..fit {
+            s.add(true, &verdict(Side::Note, true, false));
+        }
+        for _ in 0..none {
+            s.add(false, &verdict(Side::Tie, false, false));
+        }
+        (s.is_better(), s.is_no_worse())
+    };
+    assert_eq!(score(95, 19), (true, true));
+    assert_eq!(score(94, 18), (false, false));
+}
+
+#[test]
+fn a_failed_embedding_is_charged_at_its_worst() {
+    let text = vec!["x".repeat(1000)];
+    let worst = 1000.0 * EMBEDDING_USD_PER_M / 1e6;
+    let fails = FailsSome(MockEmbedder::new(64));
+    let budget = Budget::new(1.0);
+    let watched = Watched {
+        inner: &fails,
+        dims: 64,
+        budget: &budget,
+        seen: Mutex::new(Vec::new()),
+    };
+    let bad = vec![format!("Write this{}", "x".repeat(990))];
+    assert!(watched
+        .embed(Some("k"), &bad, Duration::from_secs(1))
+        .is_err());
+    assert!((budget.lock().usd - worst).abs() < 1e-12);
+    // No room for the worst case: the request is not sent.
+    let small = Budget::new(worst / 2.0);
+    let watched = Watched {
+        inner: &fails,
+        dims: 64,
+        budget: &small,
+        seen: Mutex::new(Vec::new()),
+    };
+    assert!(watched
+        .embed(Some("k"), &text, Duration::from_secs(1))
+        .is_err());
+    assert!(small.partial() && watched.take().is_empty());
+}
+
+#[test]
+fn a_pass_names_haiku_and_opus() {
+    let score = |model: &str, ok: bool| ModelScore {
+        model: model.into(),
+        better: ok,
+        no_worse: ok,
+        ..Default::default()
+    };
+    assert_eq!(
+        answers_pass(&[score(HAIKU, true), score(OPUS, true)]),
+        Some(true)
+    );
+    assert_eq!(
+        answers_pass(&[score(HAIKU, true), score(OPUS, false)]),
+        Some(false)
+    );
+    assert_eq!(
+        answers_pass(&[score(HAIKU, true), score("other", true)]),
+        None
+    );
 }
