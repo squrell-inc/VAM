@@ -123,7 +123,7 @@ fi
 GUEST_CRATES="vam-app vam-ask vam-doc vam-page vam-runtime vam-security vam-spec vam-vsock"
 guest_src=(spec/jig spec/page Cargo.lock)
 for c in $GUEST_CRATES; do guest_src+=("crates/$c"); done
-want="$(cat scripts/build-rootfs.sh scripts/release/build-guest.sh | sha256sum | cut -d' ' -f1)-$(git ls-files "${guest_src[@]}" | xargs cat | sha256sum | cut -d' ' -f1)-$(git ls-files scripts/base scripts/images | xargs cat | sha256sum | cut -d' ' -f1)-${VAM_BASE}-${VAM_EXTRA_IMAGES}-doc${VAM_ASSETS_DOC:-0}"
+want="$(cat scripts/build-rootfs.sh scripts/release/build-guest.sh | sha256sum | cut -d' ' -f1)-$(git ls-files "${guest_src[@]}" | xargs cat | sha256sum | cut -d' ' -f1)-$(git ls-files scripts/base scripts/images | xargs cat | sha256sum | cut -d' ' -f1)-${VAM_BASE}-${VAM_EXTRA_IMAGES}-doc${VAM_ASSETS_DOC:-0}-apps1"
 if [ -f "$ROOTFS" ] && [ -f "$BASE_MANIFEST" ] && [ "$(cat "$STAMP" 2>/dev/null)" = "$want" ]; then
   echo "rootfs up to date"
   # A cached assets folder also holds images that earlier lane runs built (`vam image build`
@@ -146,11 +146,11 @@ else
   skip_bun=0; [ "$VAM_BASE" = minimal ] && skip_bun=1
   guest_bin="$(scripts/release/build-guest.sh)"
   case "$VAM_BASE" in python|node) std_base=standard ;; *) std_base="$VAM_BASE" ;; esac
-  doc_env=()
+  # The programs behind an app's data and apps made of files, as `vam node init` puts them in.
+  doc_env=("VAM_ASK_PATH=$(scripts/release/build-reader.sh ask --out "$assets/reader" | tail -n 1)"
+    "VAM_APP_PATH=$(scripts/release/build-reader.sh app --out "$assets/reader" | tail -n 1)")
   if [ "${VAM_ASSETS_DOC:-0}" = 1 ] && [ "$std_base" = standard ]; then
-    doc_env=("VAM_DOC_PATH=$(scripts/release/build-reader.sh doc --out "$assets/reader" | tail -n 1)"
-      "VAM_ASK_PATH=$(scripts/release/build-reader.sh ask --out "$assets/reader" | tail -n 1)"
-      "VAM_APP_PATH=$(scripts/release/build-reader.sh app --out "$assets/reader" | tail -n 1)")
+    doc_env+=("VAM_DOC_PATH=$(scripts/release/build-reader.sh doc --out "$assets/reader" | tail -n 1)")
   fi
   env "${doc_env[@]}" VAM_ROOTFS_OUT="$ROOTFS" VAM_BASE="$std_base" VAM_IMAGE="$VAM_DEFAULT_IMAGE" VAM_ROOTFS_SKIP_BUN="$skip_bun" scripts/build-rootfs.sh --runtime "$guest_bin" --no-doc
   # Extra images: one folder each (rootfs.ext4 and rootfs.base.json), the layout `vam node init
