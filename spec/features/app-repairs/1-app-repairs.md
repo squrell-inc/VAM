@@ -176,6 +176,7 @@ not silently open the app: the owner has to choose people again.
 | 2026-12-24 | PG-R23, PG-R46, PG-R47 (artifacts-dashboard) | B | Roshan 2026-12-24 09:45Z | #519 | The owner's 503 on `GET /v1/pages/{id}` gains the optional `reason` (AR-R4 to AR-R8). Same row to add there. |
 | 2026-12-24 | HP-R6 (harness-pages) | A | Roshan 2026-12-24 09:45Z | #519 | The example gains a `schema`, and the guide gains `effects` (AR-R13 to AR-R15). Same row to add there. |
 | 2026-12-30 | AR-R3 | B | Roshan 2026-12-30 04:20Z | | Sharing a small app moves it first, and an old app is refused (TA-R1, TA-R3). From `team-apps/1-own-place.md`. |
+| 2026-12-30 | AR-R1, AR-R2 | B | coordinator for Roshan 2026-12-30 19:18Z | | Only for an app in the old format now. Its text starts "This app is in the old format. Ask an agent to build it again, then you can share it." in place of "Apps can't be shared with people yet."; the rest of each text stays. A small app gets the Share window with levels (TA-R75). From team-apps/3-in-squrell-app.md in Squrell-App. |
 
 ## Questions to the owner
 
