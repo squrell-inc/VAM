@@ -19,9 +19,10 @@ pub const MAX_ROWS: usize = 10_000;
 /// The most text that the rows of one call may be as JSON. What the engine makes of it takes
 /// several times as much, inside its own memory.
 pub const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
-/// The most that reading logic may return as JSON. VAM's values of it lie outside the engine's
-/// memory and take many times as much; an answer holds 256 KB anyway.
-pub const MAX_RETURN_BYTES: usize = 2 * 1024 * 1024;
+/// The most that reading logic may return as JSON, its list at the top already cut. VAM's values
+/// of it lie outside the engine's memory and take over a hundred times as much; an answer holds
+/// 256 KB anyway.
+pub const MAX_RETURN_BYTES: usize = 512 * 1024;
 /// The most values that one call takes beside its SQL, and the most bytes of all of them.
 pub const MAX_PARAMS: usize = 1_000;
 pub const MAX_PARAM_BYTES: usize = 4 * 1024 * 1024;

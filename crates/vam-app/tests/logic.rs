@@ -688,3 +688,51 @@ fn the_watchdog_names_the_file_and_the_function() {
         format!("{FILE}, function f: it took longer than it may")
     );
 }
+
+/// Near the stack limit an `app.run` that saved its row does not then fail (FA-R288).
+#[test]
+fn a_run_that_saves_does_not_fail_near_the_stack_limit() {
+    // Frames of other sizes, so that the limit is met at another step of the call.
+    for pad in 0..24 {
+        let extra: String = (0..pad).map(|i| format!("let a{i} = {i}; ")).collect();
+        let text = format!(
+            "function f() {{
+                let ok = 0;
+                function g() {{
+                    {extra}
+                    try {{ app.run(\"insert into log(what) values ('x')\"); ok++ }}
+                    catch (e) {{ throw e }}
+                    g()
+                }}
+                try {{ g() }} catch (e) {{}}
+                return String(ok)
+            }}"
+        );
+        let mut app = app();
+        let ok: i64 = app
+            .press_with("", &text, json!({}))
+            .unwrap()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let saved: i64 = app
+            .conn
+            .query_row("select count(*) from log", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(saved, ok, "{pad}");
+    }
+}
+
+#[test]
+fn what_reading_logic_returns_can_not_fill_the_memory_of_the_program() {
+    let body = "let o = {'':{'':{'':{'':0}}}}; return { a: Array(90000).fill(o) }";
+    let got = app().read(body);
+    assert!(matches!(got, Err(Ended::Memory { .. })));
+    // A long list at the top is cut before its size counts (FA-R290).
+    let body =
+        "return Array.from({ length: 5000 }, (_, i) => ['\"],[{', '\\\\', i, 'x'.repeat(200)])";
+    let got = app().read(body).unwrap();
+    let list = got.as_array().unwrap();
+    assert_eq!(list.len(), 201);
+    assert_eq!(list[200][2], 200);
+}

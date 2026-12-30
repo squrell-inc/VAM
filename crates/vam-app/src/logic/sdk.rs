@@ -54,6 +54,8 @@ pub(super) enum End {
     Stopped(String),
     /// An error of SQL that ended the transaction.
     Sql(rule::Stopped),
+    /// A row was saved and its call could not say so.
+    Lost,
 }
 
 /// What the functions of `app` share.
@@ -292,12 +294,25 @@ impl Host {
         let (sql, params) = self.asked(ctx, args)?;
         let done = self.in_savepoint(&sql, &params);
         match done {
-            // The id of the last new row.
-            Ok(Some(id)) if id.unsigned_abs() > 1 << 53 => ctx.json_parse(format!("\"{id}\"")),
-            Ok(Some(id)) => ctx.json_parse(id.to_string()),
+            Ok(Some(id)) => self.new_id(ctx, id),
             Ok(None) => Ok(Value::new_null(ctx.clone())),
             Err(fail) => self.fail(ctx, fail),
         }
+    }
+
+    /// The id of the last new row. Its statement is released, so no code may now see an error
+    /// (FA-R288). A number is made as it is, which can't fail; should the text of a very large id
+    /// fail, the press ends.
+    fn new_id<'js>(&self, ctx: &Ctx<'js>, id: i64) -> Result<Value<'js>> {
+        if id.unsigned_abs() <= convert::EXACT {
+            return Ok(match i32::try_from(id) {
+                Ok(small) => Value::new_int(ctx.clone(), small),
+                Err(_) => Value::new_float(ctx.clone(), id as f64),
+            });
+        }
+        rquickjs::String::from_str(ctx.clone(), &id.to_string())
+            .map(rquickjs::String::into_value)
+            .inspect_err(|_| self.end_with(End::Lost))
     }
 
     fn in_savepoint(
@@ -360,8 +375,11 @@ impl Host {
         let Some(message) = args.first().and_then(|message| message.as_string()) else {
             return throw(ctx, "app.stop takes a text");
         };
+        // Noted before the message is read, which may fail on a full stack. `open` has seen that
+        // nothing ended the function before.
+        self.end_with(End::Stopped(String::new()));
         let message = clip_chars(&message.to_string_lossy()?, MAX_MESSAGE_CHARS);
-        self.end_with(End::Stopped(message.clone()));
+        *self.end.borrow_mut() = Some(End::Stopped(message.clone()));
         throw(ctx, &message)
     }
 

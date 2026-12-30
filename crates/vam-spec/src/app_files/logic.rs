@@ -49,11 +49,30 @@ fn line_end(source: &str, from: usize) -> usize {
     source[from..].find('\n').map_or(source.len(), |n| from + n)
 }
 
+/// Where a scan of a quoted text or of a regular expression can stand, beside its byte.
+const IN_DOUBLE: u8 = 1;
+const IN_SINGLE: u8 = 2;
+const IN_REGEX: u8 = 4;
+const IN_CLASS: u8 = 8;
+
+/// Notes that a scan stands at `at` in `state`; `false` when one stood there before. What a scan
+/// that closed went over is never come to again, so the earlier one found no end, and neither
+/// would this one. So a long line that closes nothing is read once, not once for each start.
+fn first_time(seen: &mut [u8], at: usize, state: u8) -> bool {
+    let first = seen[at] & state == 0;
+    seen[at] |= state;
+    first
+}
+
 /// The byte after the quoted text that starts at `from`; `None` when the line ends first.
-fn quoted(bytes: &[u8], from: usize) -> Option<usize> {
+fn quoted(bytes: &[u8], from: usize, seen: &mut [u8]) -> Option<usize> {
     let quote = bytes[from];
+    let state = if quote == b'"' { IN_DOUBLE } else { IN_SINGLE };
     let mut at = from + 1;
     while let Some(&byte) = bytes.get(at) {
+        if !first_time(seen, at, state) {
+            return None;
+        }
         match byte {
             b'\\' if bytes.get(at + 1..at + 3) == Some(b"\r\n") => at += 3,
             b'\\' => at += 2,
@@ -66,10 +85,14 @@ fn quoted(bytes: &[u8], from: usize) -> Option<usize> {
 }
 
 /// The byte after the regular expression that starts at `from`; `None` when it is not one.
-fn regex(bytes: &[u8], from: usize) -> Option<usize> {
+fn regex(bytes: &[u8], from: usize, seen: &mut [u8]) -> Option<usize> {
     let mut at = from + 1;
     let mut class = false;
     while let Some(&byte) = bytes.get(at) {
+        let state = if class { IN_CLASS } else { IN_REGEX };
+        if !first_time(seen, at, state) {
+            return None;
+        }
         match byte {
             b'\\' => at += 1,
             b'\n' => return None,
@@ -112,6 +135,7 @@ fn heads(source: &str) -> Vec<Head<'_>> {
     let (mut at, mut line, mut counted) = (0, 1u32, 0);
     // Where the last code before `at` ends, for `/`.
     let mut code_end = 0;
+    let mut seen = vec![0; bytes.len()];
     while at < bytes.len() {
         let byte = bytes[at];
         if template {
@@ -154,12 +178,12 @@ fn heads(source: &str) -> Vec<Head<'_>> {
                 continue;
             }
             b'/' if starts_regex(&source[..code_end]) => {
-                at = regex(bytes, at).unwrap_or(at + 1);
+                at = regex(bytes, at, &mut seen).unwrap_or(at + 1);
                 code_end = at;
                 continue;
             }
             b'"' | b'\'' => {
-                at = quoted(bytes, at).unwrap_or(at + 1);
+                at = quoted(bytes, at, &mut seen).unwrap_or(at + 1);
                 code_end = at;
                 continue;
             }
