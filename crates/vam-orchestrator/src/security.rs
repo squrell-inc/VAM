@@ -2567,6 +2567,8 @@ impl SessionSecurityContext {
 
         // The typed denial, built once from the final outcome: the event and the refusal carry
         // the same one. Evidence and explanation only; it cannot change the outcome.
+        // The limit that the refusal adds, if it adds one.
+        let mut said = None;
         let denial: Option<vam_spec::v1::Denial> = matches!(outcome, DecisionOutcome::Deny { .. })
             .then(|| {
                 let (scope, _) = deciding_of(
@@ -2623,6 +2625,7 @@ impl SessionSecurityContext {
                     limit.filter(|_| by_own_settings && used != Some(Decision::Deny))
                 {
                     d.text = format!("{} {limit}", d.text);
+                    said = Some(limit);
                 }
                 d
             });
@@ -2858,6 +2861,14 @@ impl SessionSecurityContext {
             DecisionOutcome::Deny {
                 diagnostic_message, ..
             } => {
+                // The model reads this message and never the denial's text, so the limit
+                // goes in both (FA-R123).
+                let diagnostic_message = match said {
+                    Some(limit) => {
+                        format!("{}. {limit}", diagnostic_message.trim_end_matches('.'))
+                    }
+                    None => diagnostic_message,
+                };
                 ToolIntentResponse {
                     disposition: Disposition::Denied as i32,
                     approval_request_id: None,

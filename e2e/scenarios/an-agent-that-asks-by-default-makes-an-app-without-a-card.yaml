@@ -58,7 +58,9 @@ mock:
                 id integer primary key,
                 title text not null
               );
-        - { name: page_publish, args: { path: apps/todo/app.blocks, kind: app, title: To-do } }
+  # A publish reads the saved files, so it is a later step than the writes.
+  - when: { step: build, toolName: write_file }
+    reply: { toolCall: { name: page_publish, args: { path: apps/todo/app.blocks, kind: app, title: To-do } } }
   - when: { toolName: write_file }
     reply: { text: Written. }
   - when: { toolName: page_publish }

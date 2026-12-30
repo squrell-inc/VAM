@@ -851,7 +851,7 @@ fn send(w: &World, tool: &str, args: Value) -> ToolIntentResponse {
             tool_name: tool.to_string(),
             arguments: Some(vam_spec::harness::json_to_struct(&args).expect("an object")),
             arguments_digest: None,
-            script_digest: (!entry.digest.is_empty()).then(|| vam_spec::v1::Digest {
+            script_digest: (!entry.digest.is_empty()).then_some(vam_spec::v1::Digest {
                 algorithm: 1,
                 hex_hash: entry.digest,
             }),
@@ -955,11 +955,17 @@ fn a_default_deny_runs_app_calls_and_refuses_the_rest_with_the_limit() {
         assert_recorded_as_apps(&w);
 
         let today = denial(&send(&before, tool, outside.clone()));
-        let now = denial(&send(&w, tool, outside));
+        let now = denial(&send(&w, tool, outside.clone()));
         let limit = limit_sentence(tool).expect(tool);
         assert_eq!(now.text, format!("{} {limit}", today.text), "{tool}");
         assert_eq!(now.fix, today.fix, "{tool}");
         assert!(now.fix.is_some(), "{tool}: the offer to allow stays");
+        // The model reads the status message, not the denial's text.
+        let said = send(&w, tool, outside.clone())
+            .error
+            .expect("error")
+            .message;
+        assert!(said.ends_with(limit), "{tool}: {said}");
         assert_ne!(last(&w).3, RULE, "{tool}");
         denial(&send(&before, tool, inside));
     }
@@ -1167,6 +1173,7 @@ fn a_saved_always_deny_is_read_for_every_app_call() {
 }
 
 /// Each way a choice can't be used now.
+#[allow(clippy::type_complexity)]
 fn unusable() -> [(&'static str, fn(&World)); 3] {
     [
         ("paused", flag),

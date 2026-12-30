@@ -8,17 +8,24 @@ needs: process
 given:
   - org-admin
   - { piece: agent-that-uses-apps, as: publisher }
-  - { piece: agent-that-tests-apps-but-may-not-publish, as: no-publish }
   - { piece: agent-that-may-not-use-apps, as: no-use }
 when:
+  - create-space: { label: Plants, agent: publisher }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/spaces?pageSize=1000", status: 200, remember: { field: spaces.name=Plants.spaceId, as: plants } }
   - chat: { text: "e2e-step:build Write the plant list", agent: publisher }
   - expect: { run: succeeded }
   - chat: { text: "e2e-step:publish Publish it", agent: publisher, thread: continue }
   - expect: { run: succeeded }
-  - chat: { text: "e2e-step:no-publish Read the plant list", agent: no-publish }
+  # Apps belong to a workspace and a workspace to one agent, so the same agent gets the rule, in a release.
+  - edit-agent-draft: { piece: publisher, set: { permissions: { tools: { default: deny, rules: [{ target: "builtin:read_file", decision: allow }, { target: "builtin:write_file", decision: allow }, { target: "builtin:try_app", decision: allow }, { target: "builtin:run", decision: ask }, { target: "builtin:page_publish", decision: deny }] } } } }
+  - release-agent: { piece: publisher, version: 1.1.0 }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/spaces/{{plants}}/agent-version", status: 200, body: { version: latest }, fields: { agentVersion: 1.1.0 } }
+  - chat: { text: "e2e-step:no-publish Read the plant list", agent: publisher }
   - expect: { run: succeeded }
 then:
   - expect: { thread: { role: tool, contains: "Water the ferns" } }
+  # The chats above go to the publisher's workspace, which takes no other agent.
+  - create-space: { label: Other, agent: no-use }
   - chat: { text: "e2e-step:no-use Which tools do you have?", agent: no-use }
   - expect: { run: succeeded }
   - expect: { thread: { role: assistant, contains: "only use_app is missing" } }
@@ -44,6 +51,22 @@ mock:
             content: |
               -- name: plants :many
               select 'Water the ferns' as job;
+        - name: write_file
+          args:
+            path: apps/plants/actions.sql
+            content: |
+              -- name: add (title: text) :free "Added {title}"
+              -- Adds one job
+              insert into job (title) values (:title);
+        - name: write_file
+          args:
+            path: apps/plants/tables.sql
+            content: |
+              -- One row per job
+              create table job (
+                id integer primary key,
+                title text not null
+              );
   - when: { step: publish, stepStart: true }
     reply: { toolCall: { name: page_publish, args: { path: apps/plants/app.blocks, kind: app, title: Plants } } }
   - when: { step: no-publish, stepStart: true, systemContains: "**vam-pages** (`vam-pages`)" }
