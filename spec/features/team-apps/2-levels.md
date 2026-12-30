@@ -117,11 +117,11 @@ Status: met
 
 **TA-R43** WHEN anyone but the owner uses an app on any route THE SYSTEM SHALL read the level fresh from the store, and give one only if the app is in its own place, the person is active and no App key is used: the stored level of a named person under `users` or `org`, or `orgLevel` under `org`, whichever is higher.
 Proves: the-whole-company-has-a-level-and-named-people-a-higher-one; Unproven (unit test: vam-orchestrator a row and an `org` of phase 1 without a level stay closed, an app in a workspace with a stored audience, the seeded `operator` and `local`, an App key)
-Status: pending
+Status: met
 
 **TA-R44** WHEN sharing with the whole company is switched off THE SYSTEM SHALL stop counting `orgLevel` from the next check on and keep it stored, while named people keep their own level, also in an app with `org` (question 3).
 Proves: the-whole-company-has-a-level-and-named-people-a-higher-one
-Status: pending
+Status: met
 
 **TA-R45** WHEN a level changes or access ends while something of that person is under way THE SYSTEM SHALL do this:
 
@@ -135,12 +135,12 @@ Status: pending
 
 Proves: a-removed-person-is-refused-at-the-next-click; Unproven (unit test: vam-orchestrator each row, also with sharing switched off or the person deactivated while a press waits)
 Contract: `POST /v1/pages/{id}/calls`, `/open`, 403, 404
-Status: pending
+Status: met
 
 **TA-R46** WHEN someone without access names a page of any kind on a route of table A THE SYSTEM SHALL answer the 404 of a page that doesn't exist, before it looks at the kind of page, a stored answer or anything else of it, and keep no press row (question 2).
 Proves: someone-without-access-cannot-tell-that-an-app-exists; a-removed-person-is-refused-at-the-next-click (the key of an earlier press gives no old answer)
 Contract: `POST /v1/pages/{id}/calls`, `/open`, `/actions/{name}/start`, `PUT /v1/pages/{id}/template`, 404
-Status: pending
+Status: met
 
 ### What a colleague can do
 
@@ -167,7 +167,7 @@ Status: met
 **TA-R51** WHEN a colleague of any level uses a route that table A keeps for the owner THE SYSTEM SHALL refuse it with the answer in that table and change nothing, except where the table lets an admin do it.
 Proves: only-the-owner-manages-a-shared-app
 Contract: none changed
-Status: pending
+Status: met
 
 **TA-R52** WHEN a person sends `GET /v1/pages?shared=true` THE SYSTEM SHALL list the apps on which they have a level now, by name or through the whole company (question 6), each as table B shows a page, with `level`, newest first and with today's paging and `kind`, while the list without the parameter still has only the caller's own pages.
 Proves: an-app-shared-with-you-is-in-your-list; Unproven (unit test: vam-orchestrator paging when apps without access lie between, own apps are left out)

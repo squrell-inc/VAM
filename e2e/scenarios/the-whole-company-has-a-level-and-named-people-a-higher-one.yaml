@@ -5,8 +5,7 @@ description: >
   The app is shared with the whole org with look and with one person with use. Another member opens and cannot press, the named one presses. With org sharing switched off the other member gets 404 and the named one still presses. Switched on again, the other member opens.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: then.5, class: product }
+status: active
 given:
   - org-admin
   - agent-that-builds-apps
