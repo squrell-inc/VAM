@@ -3,6 +3,7 @@
 
 mod fault;
 mod header;
+mod logic;
 mod notes;
 pub mod sql;
 mod statement;
@@ -16,6 +17,7 @@ use crate::app_core::{Fault, Place, MAX_APP_BYTES};
 use crate::app_manifest::{MAX_ACTIONS, MAX_DESCRIPTION_CHARS};
 use fault::{near, Bad, Faults};
 pub use header::slots;
+pub use logic::LIB;
 pub use sql::Sql;
 use statement::Of;
 
@@ -44,6 +46,23 @@ pub struct App {
     pub notes: TableNotes,
     /// The change files, by number.
     pub changes: Vec<Change>,
+    /// The files of `logic/`, [`LIB`] too: name and text.
+    pub scripts: Files,
+    /// The reading logic, by file and line.
+    pub readings: Vec<Reading>,
+}
+
+/// One reading logic: a function of `logic/` that works out data for a screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reading {
+    pub name: String,
+    /// Without defaults.
+    pub values: Vec<ValueDef>,
+    pub description: Option<String>,
+    /// The file of the function, a key of [`App::scripts`].
+    pub file: String,
+    /// The line of its header.
+    pub line: u32,
 }
 
 /// One change file: what turns the tables of the version before into newer ones.
@@ -69,8 +88,11 @@ pub struct Action {
     pub mark: Mark,
     pub message: Option<String>,
     pub description: Option<String>,
+    /// Empty for an action in JavaScript.
     pub statements: Vec<Sql>,
-    /// The line of its header in `actions.sql`.
+    /// The file of the function of an action in JavaScript, a key of [`App::scripts`].
+    pub logic: Option<String>,
+    /// The line of its header, in `actions.sql` or in the file of `logic`.
     pub line: u32,
 }
 
@@ -140,12 +162,6 @@ pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
     }
     let mut faults = Faults::default();
     check_names(files.keys().map(String::as_str), &mut faults);
-    for name in NAMES.iter().filter(|name| **name != SAMPLE) {
-        if !files.contains_key(*name) {
-            let missing = Bad::new(MISSING, format!("Add {name}."));
-            faults.push(missing.at(name, None, None));
-        }
-    }
     let mut app = App::default();
     if let Some(source) = files.get(QUERIES) {
         app.questions = questions(source, &mut faults);
@@ -158,6 +174,21 @@ pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
     }
     if let Some(source) = files.get(SAMPLE) {
         app.sample = statements(SAMPLE, source, Of::Sample, &mut faults);
+    }
+    let before = faults.found();
+    logic::read(files, &mut app, &mut faults);
+    // Logic may stand for `queries.sql` or `actions.sql`. A fault in it may be what hides that.
+    let logic_wrong = faults.found() > before;
+    for name in NAMES.iter().filter(|name| **name != SAMPLE) {
+        let in_logic = match *name {
+            QUERIES => !app.readings.is_empty() || logic_wrong,
+            ACTIONS => app.actions.iter().any(|a| a.logic.is_some()) || logic_wrong,
+            _ => false,
+        };
+        if !files.contains_key(*name) && !in_logic {
+            let missing = Bad::new(MISSING, format!("Add {name}."));
+            faults.push(missing.at(name, None, None));
+        }
     }
     // The names come in order, and so do the numbers of three digits.
     for (name, source) in files {
@@ -185,9 +216,15 @@ fn change_name(name: &str) -> Option<(u32, &str)> {
     (number > 0).then_some((number, slug))
 }
 
-/// Whether an app may have a file of this name: one of [`NAMES`], or a change file.
+/// Whether an app may have a file of this name: one of [`NAMES`], a change file, or a file of
+/// `logic/`.
 pub fn is_app_file(name: &str) -> bool {
-    NAMES.contains(&name) || change_name(name).is_some()
+    NAMES.contains(&name) || is_change_file(name) || logic::is_logic_name(name)
+}
+
+/// Whether `name` is the name of a change file.
+pub fn is_change_file(name: &str) -> bool {
+    change_name(name).is_some()
 }
 
 /// The faults of files that are too large together, and those of their names. It goes by the
@@ -267,7 +304,13 @@ fn check_names<'a>(names: impl Iterator<Item = &'a str>, faults: &mut Faults) {
                      a-z, 0-9 and -."
                 ),
             )
-        } else if ["screens", "parts", "logic", "design"].contains(&first) || name == "look.json" {
+        } else if first == "logic" {
+            Bad::new(
+                "not the name of a file of logic",
+                "Name it like logic/people.js: a small letter, then at most 31 small letters, \
+                 digits and _.",
+            )
+        } else if ["screens", "parts", "design"].contains(&first) || name == "look.json" {
             Bad::new("not in this part yet", "Remove it.")
         } else {
             Bad::new(
@@ -634,6 +677,7 @@ fn action(entry: Entry, faults: &mut Faults) -> Option<Action> {
         message: head.message,
         description,
         statements: entry.statements,
+        logic: None,
         line: entry.line,
     })
 }

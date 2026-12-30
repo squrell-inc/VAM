@@ -71,6 +71,39 @@ pub(super) struct Head {
     pub message: Option<String>,
 }
 
+/// What a header of `logic/` says.
+pub(super) enum Entry {
+    Action(Head),
+    /// Reading logic, with its values.
+    Reading(Vec<ValueDef>),
+}
+
+/// What follows the name in a header of `logic/`: that of an action, or values and `:read`.
+pub(super) fn logic(rest: &str) -> Result<Entry, Bad> {
+    let mut values = Vec::new();
+    let after = match rest.strip_prefix('(') {
+        Some(list) => value_list(list.trim_start(), &mut values)?,
+        None => rest,
+    };
+    let (mark, tail) = word(after, &['"']);
+    match mark {
+        ":free" | ":ask" => action(rest).map(Entry::Action),
+        ":read" if !tail.is_empty() => Err(Bad::new(
+            "reading logic has no message and only the mark `:read`",
+            "Write it like `// name: outlook (months: integer) :read`.",
+        )),
+        ":read" if values.iter().any(|value| value.default.is_some()) => Err(Bad::new(
+            "reading logic has no defaults",
+            "Leave the `=` out. A screen gives every value.",
+        )),
+        ":read" => Ok(Entry::Reading(values)),
+        _ => Err(Bad::new(
+            "the entry has no mark that it may have",
+            "Write `:free`, `:ask` or `:read` after the values.",
+        )),
+    }
+}
+
 pub(super) fn action(mut rest: &str) -> Result<Head, Bad> {
     let mut values = Vec::new();
     if let Some(list) = rest.strip_prefix('(') {

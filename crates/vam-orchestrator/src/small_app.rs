@@ -263,7 +263,7 @@ pub(crate) fn pinned_files(
 
 /// Whether `name`, a file of an app, is a change file.
 pub(crate) fn is_change(name: &str) -> bool {
-    app_files::is_app_file(name) && !app_files::NAMES.contains(&name)
+    app_files::is_change_file(name)
 }
 
 /// How many of `files` are change files.
