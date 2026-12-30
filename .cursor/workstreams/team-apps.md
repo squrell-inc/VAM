@@ -349,7 +349,7 @@ One after the other in one worktree, each in a fresh agent.
 | Wave | Items | Model, effort | Why | Depends on | Size | Status |
 |---|---|---|---|---|---|---|
 | **PR 1** W1 | 2.1, 2.2 | Sonnet medium | One small merge with a check to prove; 11 scenarios after a pattern | none | M, 900, mostly YAML | [x] |
-| W2 | 2.3 to 2.5 | Sonnet high | Security: who has which level | W1 | M, 700 | [ ] |
+| W2 | 2.3 to 2.5 | Sonnet high | Security: who has which level | W1 | M, 700 | [x] |
 | W3 | 2.6 to 2.9 | Sonnet high | Security: each press and open is checked, also after a wait | W2 | L, 900 | [ ] |
 | W4 | 2.10 to 2.12 | Sonnet medium | What a colleague reads, after an existing pattern, and the papers | W3 | M, 700 | [ ] |
 | **PR 2** W5 | 2.13, 2.14 | Sonnet medium | One number, raised in few places | PR 1 | M, 500 | [ ] |
@@ -394,11 +394,11 @@ integration tests, a microVM, many people on a real node (phase 9).
 **T1:** `cargo test -p vam-orchestrator --lib -- session app_place snapshot`; `cargo run -p vam-e2e -- check`. Scenarios: the 11, once, red at the named step.
 
 ### W2: levels (PR 1)
-- [ ] `TA-2.3` **Stored levels** (R40, R42, R43). The two columns with `add_column_if_missing`; `set_page_audience_in` takes people with an optional level and an `orgLevel`, and writes named rows for `org` too
+- [x] `TA-2.3` **Stored levels** (R40, R42, R43). The two columns with `add_column_if_missing`; `set_page_audience_in` takes people with an optional level and an `orgLevel`, and writes named rows for `org` too
   when the page is an app. `share` (`app_move.rs`) carries them through both ways. Tests: a database of phase 1 opens and gives nobody a level; the move and a later change store the same.
-- [ ] `TA-2.4` **The check** (R43, R44, R53). `page_access`: for an app, only in a place, the higher of the named level and `orgLevel`; `orgLevel` only while the switch is on; the owner's closed
+- [x] `TA-2.4` **The check** (R43, R44, R53). `page_access`: for an app, only in a place, the higher of the named level and `orgLevel`; `orgLevel` only while the switch is on; the owner's closed
   account doesn't matter for an app in a place. Tests: a table with a row for each case of R43 and R44.
-- [ ] `TA-2.5` **The audience route** (R40, R41, R42). `parse_audience` gets the page: `people` and `orgLevel` for an app, `userIds` for all others, unknown fields refused for an app only. The order of R41. `audience_body` with
+- [x] `TA-2.5` **The audience route** (R40, R41, R42). `parse_audience` gets the page: `people` and `orgLevel` for an app, `userIds` for all others, unknown fields refused for an app only. The order of R41. `audience_body` with
   levels. Tests: each row of the body table, each pair of refusals in order, 50 and 51 people. The bodies of the TA1 scenarios.
 
 **Traps**
@@ -504,6 +504,11 @@ integration tests, a microVM, many people on a real node (phase 9).
 ### Coverage
 R40, R41: 2.3, 2.5. R42: 2.3, 2.5. R43: 2.4. R44: 2.4. R45: 2.8. R46: 2.6, 2.9. R47, R48: 2.7. R49: 2.6. R50, R51: 2.10. R52: 2.11. R53: 2.4, 2.11. R54: 2.13. R55: 2.14. R56, R57: 2.16. R58: 2.15.
 R59, R60: 2.17. R61: 2.13, 2.18, 2.19. All 22 have an item. TA-2.1 has no requirement of this phase: it brings in PR 630 and keeps TA-R22.
+
+### Found in W2
+- `level_not_allowed` is answered for every app body with a known `audience` and `orgLevel` `change`, whatever else is wrong in it.
+- A person named before the levels has no `level` in the audience answer, and an `org` app from then has no `orgLevel`: both are optional in `openapi.yaml` (W4).
+- Until W7 a copy holds no level and names nobody beside `org`, so a restored shared app is open to its owner alone.
 
 ## Progress log
 
