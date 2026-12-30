@@ -4,7 +4,7 @@ code: FA
 lane: feat/full-apps
 phase: FA15 (size M), the part in VAM
 title: The page script shows a new screen
-status: approved
+status: verified
 approved_by: "the coordinator, who chose the recommended answers for Roshan under his message of 2026-12-30 19:08Z"
 approved_at: 2026-12-30T19:27Z
 spec_page: https://claude.ai/artifact/SDLz7u12LKRxiaMUkgjxfj
