@@ -5,8 +5,7 @@ description: >
   A member's list of shared apps is empty. After the share it has the app with its title, owner and level. The list without shared does not have it. A new level shows, and after the removal the list is empty.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: then.1, class: product }
+status: active
 given:
   - org-admin
   - agent-that-builds-apps
