@@ -2285,6 +2285,10 @@ async fn handle_create_session(
         return Err(err);
     }
 
+    // A machine in an app's own place gets nothing of the owner's workspaces, so no files of the
+    // owner's connectors (team-apps, "Safety").
+    let in_place = store.is_app_place(&workspace_id)?;
+
     reclaim_stale_workspace_lock(&store, &workspace_id, &session_id);
     let mut workspace_lease = WorkspaceLeaseGuard::new(
         workspace_manager.clone(),
@@ -2324,12 +2328,14 @@ async fn handle_create_session(
         let web_enabled = crate::web_admission::session_web_enabled(&store, &session_id, None);
         crate::hsp_store::seed_hsp_skills(&overlay_root, &store, web_enabled)?;
         crate::pages_skill::seed_or_log(&overlay_root);
-        crate::mcp_registry::seed_mcp_skills(
-            &overlay_root,
-            &store,
-            &session_id,
-            &mcp_session_owner,
-        )?;
+        if !in_place {
+            crate::mcp_registry::seed_mcp_skills(
+                &overlay_root,
+                &store,
+                &session_id,
+                &mcp_session_owner,
+            )?;
+        }
 
         if let Some(agent_urn) = store.find_agent_urn_for_session(&session_id)? {
             let session_owner = store
@@ -2534,6 +2540,9 @@ async fn handle_create_session(
             let mcp_plan = vam_storage::with_skills_writable(&skills_dir, || {
                 crate::hsp_store::seed_hsp_skills(&skills_dir, &store_catalog, web_enabled)?;
                 crate::pages_skill::seed_or_log(&skills_dir);
+                if in_place {
+                    return Ok(Vec::new());
+                }
                 crate::mcp_registry::seed_mcp_skills(
                     &skills_dir,
                     &store_catalog,

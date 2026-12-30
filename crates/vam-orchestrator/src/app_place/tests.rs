@@ -934,6 +934,82 @@ mod machine {
         })
     }
 
+    /// The names of the skill folders of a machine that are those of connectors, as staged and
+    /// as the guest gets them.
+    fn connector_skills(rig: &Rig, session: &str) -> Vec<String> {
+        let dir = rig.node.wm.layout().session_dir(session);
+        let mut found = Vec::new();
+        for folder in ["catalog-skills", "materialized/skills"] {
+            let Ok(entries) = std::fs::read_dir(dir.join(folder)) else {
+                continue;
+            };
+            let names = entries.map(|e| e.unwrap().file_name().into_string().unwrap());
+            found.extend(
+                names
+                    .filter(|name| name.starts_with("mcp-"))
+                    .map(|name| format!("{folder}/{name}")),
+            );
+        }
+        found.sort();
+        found
+    }
+
+    /// TA-R12, "Safety": a machine in a place gets no file of the owner's connectors. A machine
+    /// of the owner anywhere else gets them as before.
+    #[tokio::test]
+    async fn a_machine_in_a_place_has_no_files_of_the_owners_connectors() {
+        let rig = rig();
+        let store = rig.node.store.clone();
+        let tool = crate::mcp_client::McpTool {
+            name: "create_ticket".into(),
+            input_schema: json!({ "type": "object" }),
+            ..Default::default()
+        };
+        store
+            .upsert_mcp_connection(
+                crate::secrets::SecretScope::User,
+                APP_OWNER,
+                "tickets",
+                "https://mcp.example.com/v1",
+                "tickets/auth-header",
+                &[],
+                &[tool],
+                crate::mcp_registry::McpAuthMode::Static,
+                None,
+            )
+            .unwrap();
+        let session = rig.open("app-open-1", OPEN_CAP).await.expect("a machine");
+        assert_eq!(connector_skills(&rig, &session), Vec::<String>::new());
+        rig.end(&session);
+
+        let _guests = guests_of(store, SPACE.to_string());
+        let (_, agent) = {
+            let page = rig.node.store.get_page_any_owner(&rig.page).unwrap();
+            let app = |p: &crate::pages::PageRow| p.kind == "app";
+            may_press(&rig.node.store, &page.unwrap(), APP_OWNER, app).unwrap()
+        };
+        let need = SessionNeed {
+            store: &rig.node.store,
+            manager: &rig.manager,
+            space_id: SPACE,
+            owner: APP_OWNER,
+            agent: &agent,
+            label: "app-open-2".to_string(),
+            cap: OPEN_CAP,
+        };
+        let other = match machine_for_open(&need).await {
+            Ok(target) => target.session_id,
+            Err(_) => panic!("a machine outside the place"),
+        };
+        assert_eq!(
+            connector_skills(&rig, &other),
+            [
+                "catalog-skills/mcp-tickets",
+                "materialized/skills/mcp-tickets"
+            ]
+        );
+    }
+
     impl Rig {
         /// The machine an open gets, by the gate that a press and an open pass.
         async fn open(&self, label: &str, cap: usize) -> Result<String, (u16, String)> {
@@ -971,6 +1047,9 @@ mod machine {
     async fn a_machine_in_a_place_has_the_nodes_image_and_size_the_apps_folder_and_no_agent() {
         let rig = rig();
         let store = rig.node.store.clone();
+        // What `vamd` recorded once on a node that has been upgraded since: an agent version from
+        // before images boots it, and a place doesn't.
+        store.record_legacy_default_image("vam/node:1").unwrap();
         let session = rig.open("app-open-1", OPEN_CAP).await.expect("a machine");
         let row = store.load_session(&session).unwrap();
         assert_eq!(row.workspace_id, rig.place);
