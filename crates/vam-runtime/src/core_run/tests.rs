@@ -1,5 +1,6 @@
 use std::os::fd::BorrowedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Map, Value};
@@ -187,6 +188,7 @@ fn state_of(out: &RunAppHandlerResponse) -> Value {
     Value::Object(answer.state.unwrap())
 }
 
+const EPERM: &str = "1";
 const EACCES: &str = "13";
 const EFBIG: &str = "27";
 
@@ -291,6 +293,8 @@ async fn a_press_reaches_its_data_folder_and_nothing_else() {
         ("tmp", EACCES.into()),
         ("urandom", "ok".into()),
         ("other program", EACCES.into()),
+        ("new process", EPERM.into()),
+        ("thread", "ok".into()),
         ("300 MiB of memory", "refused".into()),
         ("data folder", real.to_str().unwrap().into()),
         ("list data", "ok".into()),
@@ -621,7 +625,7 @@ async fn a_core_that_hangs_is_killed_with_its_group_and_the_next_press_works() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(gone(&child), "the child of the core is still running");
+    assert!(gone(&child), "the core is still running");
 
     let found = m.probe(Kind::Press, "").await;
     assert_eq!(found["write data"], "ok");
@@ -642,6 +646,94 @@ async fn no_more_than_the_allowed_output_is_read() {
     }
 }
 
+/// FA-R42: code of a hostile author in the core can't reach a process of the same user, start
+/// one, or change the mode of a file that Landlock keeps it from writing.
+#[tokio::test]
+async fn the_core_signals_nothing_starts_nothing_and_changes_no_mode() {
+    let Some(m) = machine().map(Machine::with_data) else {
+        return;
+    };
+    let (uid, gid) = agent();
+    let mut other = std::process::Command::new("sleep");
+    other.arg("60").uid(uid).gid(gid);
+    let mut other = other.spawn().unwrap();
+    let victim = i64::from(other.id());
+    // A file of the agent's user outside the app.
+    let outside = m.root.join("notes.md");
+    std::fs::write(&outside, "mine").unwrap();
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::os::unix::fs::chown(&outside, Some(uid), Some(gid)).unwrap();
+
+    let kill = i64::from(libc::SIGKILL);
+    let refused: &[(&str, libc::c_long, &[i64])] = &[
+        ("kill", libc::SYS_kill, &[victim, kill]),
+        ("kill all", libc::SYS_kill, &[victim, 0]),
+        ("tkill", libc::SYS_tkill, &[victim, kill]),
+        ("tgkill", libc::SYS_tgkill, &[victim, victim, kill]),
+        ("sigqueue", libc::SYS_rt_sigqueueinfo, &[victim, 0]),
+        ("tgsigqueue", libc::SYS_rt_tgsigqueueinfo, &[victim, victim]),
+        ("pidfd_open", libc::SYS_pidfd_open, &[victim]),
+        ("pidfd_signal", libc::SYS_pidfd_send_signal, &[-1, kill]),
+        // F_SETOWN, F_SETOWN_EX, FIOSETOWN and SIOCSPGRP on its own output.
+        ("owner", libc::SYS_fcntl, &[1, 8, victim]),
+        ("owner_ex", libc::SYS_fcntl, &[1, 15, 0]),
+        ("fioowner", libc::SYS_ioctl, &[1, 0x8901, 0]),
+        ("siocpgrp", libc::SYS_ioctl, &[1, 0x8902, 0]),
+        ("clone", libc::SYS_clone, &[libc::SIGCHLD as i64]),
+        ("setsid", libc::SYS_setsid, &[]),
+        ("setpgid", libc::SYS_setpgid, &[0, 0]),
+        ("socketpair", libc::SYS_socketpair, &[1, 1]),
+        ("setpriority", libc::SYS_setpriority, &[0, victim, 19]),
+        ("ioprio_set", libc::SYS_ioprio_set, &[1, victim, 3 << 13]),
+        ("setscheduler", libc::SYS_sched_setscheduler, &[victim, 5]),
+        ("setparam", libc::SYS_sched_setparam, &[victim]),
+        ("setattr", libc::SYS_sched_setattr, &[victim]),
+        ("setaffinity", libc::SYS_sched_setaffinity, &[victim]),
+        ("fchmod", libc::SYS_fchmod, &[1, 0o777]),
+        ("fchown", libc::SYS_fchown, &[1, -1, -1]),
+        ("utimensat", libc::SYS_utimensat, &[1]),
+        ("fsetxattr", libc::SYS_fsetxattr, &[-1]),
+        ("unshare", libc::SYS_unshare, &[0]),
+        ("setns", libc::SYS_setns, &[-1]),
+        ("prlimit", libc::SYS_prlimit64, &[victim, 7, 0, 0]),
+        ("bpf", libc::SYS_bpf, &[-1]),
+        ("perf", libc::SYS_perf_event_open, &[0]),
+        ("userfaultfd", libc::SYS_userfaultfd, &[0]),
+        ("keyctl", libc::SYS_keyctl, &[-1]),
+        ("add_key", libc::SYS_add_key, &[0]),
+        ("request_key", libc::SYS_request_key, &[0]),
+        // `file_setattr`, which `libc` lacks.
+        ("file_setattr", 469, &[-1]),
+    ];
+    let mut marks: String = refused
+        .iter()
+        .map(|(name, number, args)| {
+            let name = name.replace(' ', "_");
+            let args: String = args.iter().map(|a| format!(" {a}")).collect();
+            format!("!!{name} {number}{args}##")
+        })
+        .collect();
+    marks.push_str(&format!("!!clone3 {}##", libc::SYS_clone3));
+    marks.push_str(&format!("!!own_limit {} 0 7##", libc::SYS_prlimit64));
+    marks.push_str(&format!("^^{}##", outside.display()));
+    let found = m.probe(Kind::Press, &marks).await;
+
+    for (name, ..) in refused {
+        let name = name.replace(' ', "_");
+        assert_eq!(found[&name], EPERM, "{name}: {found:#}");
+    }
+    assert_eq!(found["clone3"], libc::ENOSYS.to_string().as_str());
+    assert_eq!(found["own_limit"], "ok");
+    assert_eq!(found["new process"], EPERM);
+    assert_eq!(found["thread"], "ok");
+    assert_eq!(found[format!("chmod {}", outside.display())], EPERM);
+    let mode = std::fs::metadata(&outside).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o644);
+    assert!(other.try_wait().unwrap().is_none(), "the process was ended");
+    other.kill().unwrap();
+    other.wait().unwrap();
+}
+
 /// How `run` starts under the core's locks for `program`: `None` when it did, else the error.
 fn start_under(
     run: &Path,
@@ -650,7 +742,6 @@ fn start_under(
     program: &Path,
 ) -> Option<i32> {
     use std::os::fd::AsFd;
-    use std::os::unix::process::CommandExt;
     let fd = data.map(|(file, writable)| (file.as_fd().as_raw_fd(), writable));
     let copy = copy.map(|file| file.as_fd().as_raw_fd());
     let program = program.to_path_buf();
@@ -974,7 +1065,7 @@ async fn a_dropped_trial_is_killed_and_its_copy_folder_removed() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(gone(&child), "the child of the core is still running");
+    assert!(gone(&child), "the core is still running");
 }
 
 /// Only a full disk leaves a trial without a folder, and the core then says that there is no room
