@@ -10,8 +10,8 @@ use serde_json::{json, Map, Value};
 
 use crate::app_ask::{Column, TableNotes};
 use crate::app_core::{
-    code, CoreAnswer, CorePart, Fault, Place, LATE, MAX_ANSWER_BYTES, MAX_FAULTS, MAX_WRONG_CHARS,
-    TOO_MUCH,
+    code, CoreAnswer, CorePart, Fault, PageOf, Place, LATE, MAX_ANSWER_BYTES, MAX_FAULTS,
+    MAX_WRONG_CHARS, TOO_MUCH,
 };
 use crate::app_files::{self, Action, App, Files, Mark, Question, Screen, ValueDef, ValueKind};
 use crate::app_manifest::{
@@ -58,8 +58,7 @@ pub struct ReadApp {
 /// [`app_files::too_large`] before it reads a file.
 ///
 /// Publish and `try_app` both read through this, so both refuse what is not built yet (full-apps
-/// FA10): the files of `screens/` until its W6, and a `-- moves:` line until its W5. The same for
-/// `parts/` and own blocks (FA13) until its W7.
+/// FA10): the files of `screens/` until its W6, and `parts/` and own blocks (FA13) until its W7.
 pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
     let screens: Vec<String> = raw
         .keys()
@@ -104,13 +103,6 @@ pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault
         .into_iter()
         .map(|file| not_yet(clip_chars(&file, MAX_WRONG_CHARS), None, "Remove it."))
         .collect();
-    let moves = files
-        .get("tables.sql")
-        .map(|sql| app_files::moves_lines(sql));
-    early.extend(moves.into_iter().flatten().map(|line| {
-        let fix = "Remove the `-- moves:` line.";
-        not_yet("tables.sql".to_string(), Some(line), fix)
-    }));
     let own = files
         .get("app.blocks")
         .and_then(|text| app_files::own_block_line(text));
@@ -267,6 +259,8 @@ pub fn made_page_json(
 /// The key of the page's data that names the questions with more rows than it holds (FA-R48).
 /// A question starts with a letter, so no question has this name.
 pub const MORE: &str = "_more";
+/// The key of the pages of the questions with `:page` in a page's data (FA-R251).
+pub const PAGES: &str = "_pages";
 
 /// The name of the app whose page is at `page_path`: `Some("todo")` for `apps/todo/app.blocks`,
 /// and nothing for any other path (FA-R30).
@@ -320,9 +314,16 @@ pub fn tested_app(path: &str) -> Option<(Vec<String>, bool)> {
 
 /// The data of a page as it is kept and drawn: `state` by question, and `_more` with the names of
 /// the questions that have more rows, when there are any (FA-R48).
-pub fn page_data(mut state: Map<String, Value>, more: &[String]) -> Value {
+pub fn page_data(
+    mut state: Map<String, Value>,
+    more: &[String],
+    pages: &BTreeMap<String, PageOf>,
+) -> Value {
     if !more.is_empty() {
         state.insert(MORE.to_string(), json!(more));
+    }
+    if !pages.is_empty() {
+        state.insert(PAGES.to_string(), json!(pages));
     }
     Value::Object(state)
 }
@@ -507,22 +508,13 @@ pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checke
         files: Some(&NoFiles),
         app: Some(app),
     };
+    if !app.screens.is_empty() {
+        return screens::page_faults(files, app, page_json, &opts);
+    }
     let schema = page_json.get("schema").cloned();
     let (checked, asking) = check_asking(program, Some(page_json), schema, &opts);
 
-    let marks = app
-        .actions
-        .iter()
-        .filter(|a| a.mark == Mark::Free && asking.contains(&a.name))
-        .map(|a| Fault {
-            file: a.file.clone(),
-            line: Some(a.line),
-            place: Some(Place::Action(a.name.clone())),
-            wrong: "marked :free, but the page asks the person there (confirm, or tone danger)"
-                .into(),
-            fix: "Write :ask, or take the confirm and the tone off.".into(),
-        });
-    let mut faults: Vec<Fault> = marks.collect();
+    let mut faults = mark_faults(app, &asking);
     match checked {
         Ok(checked) if faults.is_empty() => return Ok(checked),
         Ok(_) => {}
@@ -539,7 +531,24 @@ pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checke
     Err(faults)
 }
 
-/// An issue of the page check or of the drawing, as a fault of `app.blocks`.
+/// The actions marked `:free` that the page asks about.
+#[cfg(feature = "blocks")]
+fn mark_faults(app: &App, asking: &[String]) -> Vec<Fault> {
+    app.actions
+        .iter()
+        .filter(|a| a.mark == Mark::Free && asking.contains(&a.name))
+        .map(|a| Fault {
+            file: a.file.clone(),
+            line: Some(a.line),
+            place: Some(Place::Action(a.name.clone())),
+            wrong: "marked :free, but the page asks the person there (confirm, or tone danger)"
+                .into(),
+            fix: "Write :ask, or take the confirm and the tone off.".into(),
+        })
+        .collect()
+}
+
+/// An issue of the page check or of the drawing, as a fault of its file.
 #[cfg(feature = "blocks")]
 fn screen_fault(issue: Issue) -> Fault {
     Fault {
@@ -613,6 +622,8 @@ impl FileSource for NoFiles {
 mod ask_tests;
 #[cfg(all(test, feature = "blocks"))]
 mod page_tests;
+#[cfg(feature = "blocks")]
+mod screens;
 /// The host-only run input with the names of the tools that are offered only for apps, as a
 /// JSON list (FA-R131). The host writes it, the guest reads it, and it grants nothing.
 pub const APP_TOOLS_ONLY_INPUT: &str = "app_tools_only";
@@ -706,9 +717,9 @@ mod tests {
         let Value::Object(map) = state.clone() else {
             unreachable!()
         };
-        assert_eq!(page_data(map.clone(), &[]), state);
+        assert_eq!(page_data(map.clone(), &[], &Default::default()), state);
         assert_eq!(
-            page_data(map, &["todos".into()]),
+            page_data(map, &["todos".into()], &Default::default()),
             json!({"todos": [{"id": 1}], "total": null, "_more": ["todos"]})
         );
     }

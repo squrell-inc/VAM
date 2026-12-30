@@ -8,10 +8,10 @@ use vam_ask::Clock;
 use vam_spec::app_core::CoreAnswer;
 use vam_spec::app_files::Question;
 
-use crate::{answers, open};
+use crate::{answers, open, place};
 
 /// How far a request has come.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Phase {
     Working,
     /// Something is saved. `question` is the one that runs now.
@@ -19,6 +19,8 @@ pub enum Phase {
         what: Saved,
         question: Option<String>,
     },
+    /// The answer is finished and kept, while the picture that it can do without is worked out.
+    Finished(Box<CoreAnswer>),
     Answered,
 }
 
@@ -138,6 +140,15 @@ impl Run {
         }
     }
 
+    /// Keeps `answer`, which is finished, while more is worked out that it can do without
+    /// (FA-R261): from here on the watchdog gives it. Nothing more is committed after this.
+    pub(crate) fn keep(&self, answer: &CoreAnswer) {
+        let mut phase = self.lock();
+        if *phase != Phase::Answered {
+            *phase = Phase::Finished(Box::new(answer.clone()));
+        }
+    }
+
     /// Takes the one answer of the request: gives the phase to the first that asks, and `None`
     /// after that.
     pub fn claim(&self) -> Option<Phase> {
@@ -158,6 +169,10 @@ impl Run {
             Phase::Saved { what, question } => {
                 let question = question.as_deref();
                 self.saved(what, question, answers::LATE, answers::LATE_FIX)
+            }
+            Phase::Finished(answer) => {
+                eprintln!("{}", place::NO_PICTURE);
+                (**answer).clone()
             }
             Phase::Answered => return,
         };

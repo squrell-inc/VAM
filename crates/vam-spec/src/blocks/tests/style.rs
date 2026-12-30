@@ -298,8 +298,10 @@ fn the_table_knows_every_piece_and_every_class() {
             assert!(known.contains(class.as_str()), "no piece brings {class}");
         }
     }
-    let tried: HashSet<&str> = PIECES.iter().map(|(name, _)| *name).collect();
-    for c in catalog().unwrap().components.iter().filter(|c| c.painted) {
+    let mut tried: HashSet<&str> = PIECES.iter().map(|(name, _)| *name).collect();
+    // These need an app with screens: `screens.rs` draws them.
+    tried.extend(["Go", "Back", "Pages"]);
+    for c in cat.components.iter().filter(|c| c.painted) {
         let field = ["Input", "Number", "Date", "Select", "Toggle"].contains(&c.name.as_str());
         assert!(field || tried.contains(c.name.as_str()), "{}", c.name);
     }

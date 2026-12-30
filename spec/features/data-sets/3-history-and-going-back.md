@@ -428,7 +428,7 @@ Docs in the same phase: `orchestrator/notifications.md`, `orchestrator/api.md`, 
 
 ## Hand-off
 
-- **DS4:** a delete leaves these for the daily cleanup: old manifests and chunks, `cache/files/`, `kept/`, `templates/`, `snapshots/`, turn copies and background
+- **DS4:** a delete leaves these for the daily cleanup: old manifests and chunks, `cache/files_v2/`, `kept/`, `templates/`, `snapshots/`, turn copies and background
   copies. It finds them by the marks in `data_removals`. When it deletes a workspace with two
   overlapping apps, it deletes the newer one first.
 - **DS5:** build on the route shapes above. Turn the buttons off when `dataVersion` is used; VAM doesn't. Add `app_data.not_saved` to the

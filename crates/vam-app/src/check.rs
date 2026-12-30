@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rusqlite::config::DbConfig;
+use rusqlite::types::Value as Bound;
 use rusqlite::{Connection, Statement};
 use vam_ask::Clock;
 use vam_spec::app_ask::Column;
@@ -14,13 +15,13 @@ use vam_spec::app_core::{
     code, Fault, OldTables, Place, MAX_FAULTS, MAX_QUESTION_ROWS, MAX_WRONG_CHARS,
 };
 use vam_spec::app_files::sql::Sql;
-use vam_spec::app_files::{self, App, Question, ValueDef};
+use vam_spec::app_files::{self, App, Question, ValueDef, ValueKind};
 use vam_spec::app_output::clip_chars;
 
 use crate::fault::{self, At, Batch};
 use crate::rows::{self, Sizes};
 use crate::rule::{self, List, Step, Where};
-use crate::{changes, compare, open};
+use crate::{changes, compare, open, steps, values};
 
 /// The columns of each question, by its name.
 pub type Columns = BTreeMap<String, Vec<Column>>;
@@ -165,22 +166,28 @@ pub fn check(
     if !failed.first.is_empty() {
         return Ok(Err(failed.first));
     }
+    for fault in steps::faults(&conn, app)? {
+        failed.add(fault);
+    }
     if let Some(old) = old {
         compare_old(&conn, &mut batch, old, clock, &mut failed)?;
     }
 
+    let today: String = conn.query_row("SELECT date('now')", [], |row| row.get(0))?;
     let mut columns = Columns::new();
     let mut sizes = Sizes::default();
     let mut sound = Vec::new();
     for question in &app.questions {
-        if let Some(found) = prepare_question(&mut conn, &mut batch, question, &mut failed) {
+        let uses = uses(app, question, &today);
+        let found = prepare_question(&mut conn, &mut batch, question, &uses.defs, &mut failed);
+        if let Some(found) = found {
             sizes.add(question, rows::json_size(&found));
             if sizes.over() {
                 columns.clear();
             } else {
                 columns.insert(question.name.clone(), found);
             }
-            sound.push(question);
+            sound.push((question, uses.runs));
         }
     }
     for action in &app.actions {
@@ -283,16 +290,68 @@ fn question_at(question: &Question) -> At<'_> {
     }
 }
 
+/// The values that a question is run with in a check (FA-R253).
+struct Uses {
+    /// All that it may name.
+    defs: Vec<ValueDef>,
+    /// Once for each screen that uses it, with that screen's values; alike ones once.
+    runs: Vec<BTreeMap<String, Bound>>,
+}
+
+/// What a check gives for a value without a default: zero, nothing or today.
+fn stand_in(kind: ValueKind, today: &str) -> Bound {
+    match kind {
+        ValueKind::Text => Bound::Text(String::new()),
+        ValueKind::Date => Bound::Text(today.to_string()),
+        ValueKind::Integer | ValueKind::Boolean => Bound::Integer(0),
+        ValueKind::Number => Bound::Real(0.0),
+    }
+}
+
+fn uses(app: &App, question: &Question, today: &str) -> Uses {
+    let mut uses = Uses {
+        defs: Vec::new(),
+        runs: Vec::new(),
+    };
+    let screens = app.screens.iter();
+    for screen in screens.filter(|screen| screen.questions.contains(&question.name)) {
+        // With nothing sent, the values are the defaults; each without one gets its stand-in.
+        let given: Vec<ValueDef> = screen
+            .values
+            .iter()
+            .filter(|value| value.default.is_some())
+            .cloned()
+            .collect();
+        let mut bound = values::take(&given, &Default::default())
+            .map(|taken| taken.bound)
+            .unwrap_or_default();
+        for value in &screen.values {
+            bound
+                .entry(value.name.clone())
+                .or_insert_with(|| stand_in(value.kind, today));
+        }
+        uses.defs.extend(screen.values.iter().cloned());
+        if !uses.runs.contains(&bound) {
+            uses.runs.push(bound);
+        }
+    }
+    if uses.runs.is_empty() {
+        uses.runs.push(BTreeMap::new());
+    }
+    uses
+}
+
 /// The columns of a question, or `None` with its fault noted.
 fn prepare_question<'a>(
     conn: &mut Connection,
     batch: &mut Batch<'a>,
     question: &'a Question,
+    values: &[ValueDef],
     failed: &mut Failures,
 ) -> Option<Vec<Column>> {
     let prepared = batch.list.under(conn, Where::Question, |conn| {
         let statement = conn.prepare(&question.sql.text)?;
-        Ok((unknown_param(&statement, &[]), rows::columns(&statement)))
+        Ok((unknown_param(&statement, values), rows::columns(&statement)))
     });
     match prepared {
         Ok((Some(name), _)) => failed.add(param_fault(question_at(question), &name)),
@@ -304,31 +363,36 @@ fn prepare_question<'a>(
 }
 
 /// Runs each question as a look would: of `:many` up to one row more than it may give, the first
-/// of `:one`.
+/// of `:one`, and all of one with `:page`, whose rows a look counts.
 fn run_questions<'a>(
     conn: &mut Connection,
     batch: &mut Batch<'a>,
-    questions: &[&'a Question],
+    questions: &[(&'a Question, Vec<BTreeMap<String, Bound>>)],
     failed: &mut Failures,
 ) {
-    for question in questions {
-        let done = batch.list.under(conn, Where::Question, |conn| {
-            let mut statement = conn.prepare(&question.sql.text)?;
-            let mut rows = statement.raw_query();
-            let most = if question.many {
-                MAX_QUESTION_ROWS + 1
-            } else {
-                1
-            };
-            for _ in 0..most {
-                if rows.next()?.is_none() {
-                    break;
+    for (question, runs) in questions {
+        for bound in runs {
+            let done = batch.list.under(conn, Where::Question, |conn| {
+                let mut statement = conn.prepare(&question.sql.text)?;
+                values::bind(&mut statement, bound)?;
+                let mut rows = statement.raw_query();
+                let most = match (question.page, question.many) {
+                    (Some(_), _) => usize::MAX,
+                    (None, true) => MAX_QUESTION_ROWS + 1,
+                    (None, false) => 1,
+                };
+                for _ in 0..most {
+                    if rows.next()?.is_none() {
+                        break;
+                    }
                 }
+                Ok(())
+            });
+            if let Err(stopped) = done {
+                failed.stopped(conn, batch, question_at(question), stopped);
+                // One fault of a question is enough: the next screen would say it again.
+                break;
             }
-            Ok(())
-        });
-        if let Err(stopped) = done {
-            failed.stopped(conn, batch, question_at(question), stopped);
         }
     }
 }

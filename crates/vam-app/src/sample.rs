@@ -7,12 +7,13 @@ use std::sync::Arc;
 use vam_spec::app_core::{code, CoreAnswer};
 use vam_spec::app_files::App;
 
+use crate::place::Place;
 use crate::{answers, open, prepare, Run};
 
 /// `app.db` and the helper files that SQLite may keep beside it.
 const DATA_FILES: [&str; 4] = ["app.db", "app.db-journal", "app.db-wal", "app.db-shm"];
 
-pub fn sample(app: &App, data_folder: &Path, run: &Arc<Run>) -> CoreAnswer {
+pub fn sample(app: &App, data_folder: &Path, place: Option<&Place>, run: &Arc<Run>) -> CoreAnswer {
     // Made-up rows never mix with real ones: whatever has one of the names counts, also an empty
     // file or a link.
     for name in DATA_FILES {
@@ -37,7 +38,7 @@ pub fn sample(app: &App, data_folder: &Path, run: &Arc<Run>) -> CoreAnswer {
         return *answer;
     }
     match open::to_read(&conn) {
-        Ok(()) => answers::seen(&mut conn, app, run),
+        Ok(()) => answers::seen(&mut conn, app, place, run),
         Err(e) => answers::sqlite(&e),
     }
 }

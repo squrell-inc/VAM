@@ -12,6 +12,7 @@ use vam_spec::app_core::{code, no_room, CoreAnswer, CoreError, Needs, MAX_DATABA
 use vam_spec::app_files::App;
 
 use crate::open::{self, Found};
+use crate::place::{self, Place};
 use crate::{answers, changes, Run};
 
 /// The files of the data that are copied.
@@ -22,22 +23,31 @@ const FULL: &str = "database or disk is full";
 /// what it had, and what goes around both.
 const MOST_WRITTEN: u64 = MAX_DATABASE_BYTES + (16 << 20);
 
-pub fn trial(app: &App, data_folder: &Path, copy_folder: &str, run: &Arc<Run>) -> CoreAnswer {
+pub fn trial(
+    app: &App,
+    data_folder: &Path,
+    copy_folder: &str,
+    place: Option<&Place>,
+    run: &Arc<Run>,
+) -> CoreAnswer {
     let (mut conn, files) = match changed_copy(app, data_folder, copy_folder, run) {
         Ok(done) => done,
         Err(answer) => return *answer,
     };
     // The questions, with the rest of the trial's time.
     let mut answer = match open::to_read(&conn) {
-        Ok(()) => answers::seen(&mut conn, app, run),
+        Ok(()) => answers::seen(&mut conn, app, place, run),
         Err(e) => answers::sqlite(&e),
     };
     // They were run to see that they work: the data is that of a copy, and none of it is given.
     answer.state = None;
     if let Some(core) = &mut answer.core {
         core.more.clear();
+        core.pages.clear();
     }
-    answers::with_changes(answer, files)
+    let answer = answers::with_changes(answer, files);
+    // The first screen is tried too; the guest writes nothing of a trial.
+    place::with_picture(&mut conn, app, run, place, answer)
 }
 
 /// Copies the data, repairs the copy and runs the missing changes on it. Gives the copy and the
