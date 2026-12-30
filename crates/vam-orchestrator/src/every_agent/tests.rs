@@ -592,9 +592,7 @@ fn an_agent_that_denies_by_default_is_offered_the_app_tools_and_nothing_else() {
     let store = session(Some(with_default(ToolDefault::Deny, &[])));
     let with = offered(&store);
     let without = offered_without_marks(&store);
-    let mut added = all_nine();
-    // `try_app` still needs `run`.
-    added.remove("try_app");
+    let added = all_nine();
     assert_eq!(with, without.union(&added).cloned().collect());
     // The whole offer. `post_message` and `show` are every agent's anyway.
     assert_eq!(
@@ -606,6 +604,7 @@ fn an_agent_that_denies_by_default_is_offered_the_app_tools_and_nothing_else() {
             "load_skill",
             "page_publish",
             "read_file",
+            "try_app",
             "use_app",
             "write_file",
         ])
@@ -668,7 +667,6 @@ fn an_old_format_policy_hides_a_tool_only_when_it_forbids_or_asks() {
     let nothing =
         r#"permit (principal, action == Action::"ExecuteTool", resource == Tool::"run");"#;
     let mut expected = all_nine();
-    expected.remove("try_app");
     expected.insert("run".to_string());
     let all = names(nothing);
     assert!(expected.is_subset(&all), "{all:?}");
@@ -871,7 +869,7 @@ fn write_app(w: &World) -> ToolIntentResponse {
 }
 
 /// Each tool with a call that is an app call and one that is not. `use_app` has only the first
-/// and its gate is tested in `use_app`; `try_app` also needs `run` until PR 2.
+/// and its gate is tested in `use_app`.
 fn calls() -> Vec<(&'static str, Value, Value)> {
     vec![
         (
@@ -899,6 +897,11 @@ fn calls() -> Vec<(&'static str, Value, Value)> {
             "page_publish",
             json!({ "kind": "app", "path": BLOCKS, "title": "t" }),
             json!({ "kind": "app", "path": "apps/x/../todo/app.blocks", "title": "t" }),
+        ),
+        (
+            "try_app",
+            json!({ "path": BLOCKS }),
+            json!({ "path": "apps/todo/page.json" }),
         ),
         (
             "load_skill",
@@ -953,6 +956,11 @@ fn a_default_deny_runs_app_calls_and_refuses_the_rest_with_the_limit() {
     for (tool, inside, outside) in calls() {
         assert_runs(&send(&w, tool, inside.clone()));
         assert_recorded_as_apps(&w);
+        // An old app's test needs `run`, and says so instead of the limit (FA-R126).
+        if tool == "try_app" {
+            assert_refused(&send(&w, tool, outside), NEEDS_RUN);
+            continue;
+        }
 
         let today = denial(&send(&before, tool, outside.clone()));
         let now = denial(&send(&w, tool, outside.clone()));
@@ -974,6 +982,40 @@ fn a_default_deny_runs_app_calls_and_refuses_the_rest_with_the_limit() {
         "read_file",
         json!({ "path": "/mnt/drive9/skills/vam-pages/SKILLS.md" }),
     ));
+}
+
+const NEEDS_RUN: &str =
+    "testing an app with page.json runs its program, and this agent may not use run";
+
+/// FA-R126, FA-R123: a test of a small app starts only the core; an old app's needs `run`.
+#[test]
+fn a_test_of_an_app_made_of_files_needs_no_run() {
+    let small = json!({ "path": BLOCKS });
+    let old = json!({ "path": "apps/todo/page.json" });
+    let by_rule = [("builtin:run", PermissionDecision::Deny)];
+    for w in [
+        denying(&[]),
+        defaulting(ToolDefault::Allow, &by_rule),
+        defaulting(ToolDefault::Ask, &by_rule),
+    ] {
+        assert!(w
+            .ctx
+            .advertised_tool_names(&w.store)
+            .contains(&"try_app".to_string()));
+        assert_runs(&send(&w, "try_app", small.clone()));
+        assert_refused(&send(&w, "try_app", old.clone()), NEEDS_RUN);
+        assert_eq!(last(&w).1, "gate");
+        let limit = limit_sentence("try_app").expect("sentence");
+        for unread in [json!({ "path": "notes.md" }), json!({})] {
+            assert_refused(&send(&w, "try_app", unread), limit);
+            assert_eq!(last(&w).1, "gate");
+        }
+    }
+    // With `run` and no default, an old app's test is beyond apps.
+    let w = denying(&[("builtin:run", PermissionDecision::Allow)]);
+    let refused = denial(&send(&w, "try_app", old));
+    let limit = limit_sentence("try_app").expect("sentence");
+    assert!(refused.text.ends_with(limit), "{}", refused.text);
 }
 
 #[test]
@@ -1009,7 +1051,14 @@ fn kinds() -> Vec<(&'static str, Value)> {
     let mut kinds: Vec<_> = calls()
         .into_iter()
         .filter(|(tool, ..)| {
-            ["read_file", "write_file", "page_publish", "load_skill"].contains(tool)
+            [
+                "read_file",
+                "write_file",
+                "page_publish",
+                "try_app",
+                "load_skill",
+            ]
+            .contains(tool)
         })
         .map(|(tool, inside, _)| (tool, inside))
         .collect();
@@ -1086,6 +1135,7 @@ fn a_path_limit_still_wins() {
             "write_file",
             "edit_file",
             "delete_file",
+            "try_app",
         ]
         .contains(&tool)
         {
@@ -1104,7 +1154,6 @@ fn a_guard_still_wins() {
         .map(|(tool, inside, _)| (tool, inside))
         .collect();
     every.push(("use_app", json!({})));
-    every.push(("try_app", json!({ "path": BLOCKS })));
     let store = setup(Some(with_default(ToolDefault::Deny, &[])), release_ver());
     store
         .init_playbook_run(
@@ -1131,11 +1180,6 @@ fn a_guard_still_wins() {
         .expect("playbook");
     let w = world_of(store);
     for (tool, args) in every {
-        // `try_app` is refused for `run` before the guard is read.
-        if tool == "try_app" {
-            denial(&send(&w, tool, args));
-            continue;
-        }
         assert_refused(
             &send(&w, tool, args),
             "blocked until step `query` is `done`",
@@ -1696,8 +1740,8 @@ fn a_refused_app_call_names_what_refused_it() {
     assert_eq!(refused.fix, None, "{}", refused.text);
     assert_eq!((last(&w).2, last(&w).3), ("org".into(), "no writes".into()));
 
-    // A gate: `try_app` needs `run`, which the default denies.
-    let w = denying(&[]);
+    // A gate: `try_app` needs `page_publish`, which a rule denies.
+    let w = denying(&[("builtin:page_publish", PermissionDecision::Deny)]);
     denial(&send(&w, "try_app", json!({ "path": BLOCKS })));
     let (disposition, by, scope, rule) = last(&w);
     assert_eq!(
@@ -1708,5 +1752,158 @@ fn a_refused_app_call_names_what_refused_it() {
             rule.as_str()
         ),
         ("denied", "gate", "platform", RULE)
+    );
+}
+
+// ---- what a run is told (FA-R131) --------------------------------------------------------
+
+fn told(permissions: Option<AgentPermissions>, shared: bool) -> ForRun {
+    let store = SqliteWorkflowStore::in_memory().expect("store");
+    store.initialize_catalog_schema().expect("catalog");
+    let agent = vam_spec::v1::AgentSpec {
+        permissions,
+        ..Default::default()
+    };
+    for_run(
+        &store,
+        &vam_spec::v1::RunSpec::default(),
+        &agent,
+        LOCAL_USER_ID,
+        shared,
+    )
+}
+
+#[test]
+fn a_run_is_told_which_tools_are_only_for_apps() {
+    use PermissionDecision::{Allow, Ask, Deny};
+    let seven = [
+        "page_publish",
+        "load_skill",
+        "read_file",
+        "write_file",
+        "edit_file",
+        "delete_file",
+        "glob",
+    ];
+    let denied = told(Some(with_default(ToolDefault::Deny, &[])), false);
+    assert_eq!(denied.only, seven);
+    assert_eq!(denied.make, Make::Apps);
+    for default in [
+        ToolDefault::Allow,
+        ToolDefault::Ask,
+        ToolDefault::BySideEffect,
+    ] {
+        let open = told(Some(with_default(default, &[])), false);
+        assert_eq!((open.only.len(), open.make), (0, Make::All), "{default:?}");
+    }
+    // A tool that a rule names is never on the list.
+    for (rule, make) in [(Allow, Make::All), (Ask, Make::All), (Deny, Make::No)] {
+        let rules = [("builtin:page_publish", rule), (WRITE_RULE, Deny)];
+        let named = told(Some(with_default(ToolDefault::Deny, &rules)), false);
+        assert_eq!(named.make, make, "{rule:?}");
+        assert_eq!(
+            named.only,
+            [
+                "load_skill",
+                "read_file",
+                "edit_file",
+                "delete_file",
+                "glob"
+            ]
+        );
+    }
+    // A shared App gets nothing, and its map says what it said before.
+    for (default, rule, make) in [
+        (ToolDefault::Deny, None, Make::No),
+        (ToolDefault::Allow, None, Make::No),
+        (ToolDefault::Deny, Some(Allow), Make::All),
+    ] {
+        let rules: Vec<_> = rule
+            .map(|r| ("builtin:page_publish", r))
+            .into_iter()
+            .collect();
+        let shared = told(Some(with_default(default, &rules)), true);
+        assert_eq!((shared.only.len(), shared.make), (0, make));
+    }
+}
+
+#[test]
+fn an_old_format_run_is_told_by_its_policy() {
+    // No policy of its own: the built-in one permits the file tools and not `page_publish`.
+    let plain = told(None, false);
+    assert_eq!(plain.only, ["page_publish"]);
+    assert_eq!(plain.make, Make::Apps);
+    // A declared policy that the catalog lacks gives nothing.
+    let store = SqliteWorkflowStore::in_memory().expect("store");
+    store.initialize_catalog_schema().expect("catalog");
+    let agent = vam_spec::v1::AgentSpec {
+        capability_policy: Some(vam_spec::v1::CapabilityPolicyRef {
+            policy_ref: Some(vam_spec::v1::ResourceRef {
+                resource_id: Some(vam_spec::v1::ResourceId {
+                    urn: "urn:vam:policy:local.vam.dev/acme/gone".to_string(),
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let spec = vam_spec::v1::RunSpec::default();
+    let gone = for_run(&store, &spec, &agent, LOCAL_USER_ID, false);
+    assert_eq!((gone.only.len(), gone.make), (0, Make::No));
+
+    let by = |cedar: &str| {
+        let pdp = CedarPolicyEngine::from_default_schema(cedar, PolicyMode::Enforce, 1)
+            .expect("compiles");
+        by_policy(&pdp, AGENT, "page_publish")
+    };
+    let tool = "resource == Tool::\"page_publish\"";
+    let any = "permit (principal, action, resource);";
+    assert_eq!(by(&permit("read_file")), Own::Nothing);
+    assert_eq!(by(any), Own::Gives);
+    let asks = format!(
+        "permit (principal, action, {tool}) \
+         when {{ context has hitl_approved && context.hitl_approved }};"
+    );
+    assert_eq!(by(&asks), Own::Gives);
+    assert_eq!(
+        by(&format!("{any} forbid (principal, action, {tool});")),
+        Own::Other
+    );
+}
+
+#[test]
+fn the_names_in_a_run_are_the_hosts_alone() {
+    let caller = vam_spec::harness::json_to_struct(&json!({
+        "prompt": "go",
+        "app_tools_only": "[\"run\"]",
+    }));
+    let mut inputs = caller.clone();
+    remove_caller_value(&mut inputs);
+    assert!(!inputs
+        .expect("inputs")
+        .fields
+        .contains_key("app_tools_only"));
+    let written = insert_app_only(caller.clone(), &[]).expect("inputs");
+    assert!(!written.fields.contains_key("app_tools_only"));
+    // The names are in the stored spec, so a resumed run says the same.
+    let written = insert_app_only(caller, &["glob".to_string()]).expect("inputs");
+    let spec = json!({ "inputs": vam_spec::harness::struct_to_json(&written) });
+    let run = "urn:vam:run:local.vam.dev/acme/run-a";
+    let store = SqliteWorkflowStore::in_memory().expect("store");
+    store
+        .persist_run_spec(
+            run,
+            &spec.to_string(),
+            None,
+            "urn:vam:agent:test",
+            None,
+            "User::\"tester\"",
+        )
+        .expect("persist");
+    let resumed = crate::api::stored_resume_inputs(&store, run);
+    assert_eq!(
+        resumed.fields.get("app_tools_only"),
+        written.fields.get("app_tools_only")
     );
 }

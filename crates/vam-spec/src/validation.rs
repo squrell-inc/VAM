@@ -3788,8 +3788,9 @@ pub fn is_tool_name(value: &str) -> bool {
 pub const TRY_APP_TOOL: &str = "try_app";
 
 /// The tools a run must also be offered to get [`TRY_APP_TOOL`] (UA-R41): a test is a step
-/// before publishing, and it runs the app's own code.
-pub const TRY_APP_NEEDS: [&str; 2] = ["page_publish", "run"];
+/// before publishing. A test of an old app runs its program, so that call also needs `run`,
+/// which the permission check asks for (full-apps FA-R126).
+pub const TRY_APP_NEEDS: [&str; 1] = ["page_publish"];
 
 /// The `path` of `page_publish` and `try_app` as written from the workspace: agents also write it
 /// as `./x`, `workspace/x` or `/workspace/x`. The permission check of `try_app` and the tool

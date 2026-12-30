@@ -440,6 +440,9 @@ const OUTBOX_DEFAULT_RULE: &str = "conversation tool (host default)";
 /// cannot keep them: the agent decision becomes `allow` here unless the agent has a
 /// rule naming this exact tool. A `tools:*` rule is a default, not a naming rule.
 /// The org and source decisions are untouched, so an org deny still wins.
+///
+/// The tools for apps are not kept this way: their rows only get a mark ([`crate::every_agent`]),
+/// because only a call's arguments say whether it is for an app.
 fn keep_outbox_tool(
     scoped: &mut ScopedTool,
     permissions: &AgentPermissions,
