@@ -445,6 +445,24 @@ fn saved_deny_pauses_too() {
 }
 
 #[test]
+fn words_from_a_shared_app_ask_past_a_saved_allow() {
+    let w = asking();
+    save(&w, WRITE, "allow");
+    assert_runs(&write(&w, FILE_A));
+    crate::whose_words::pause_for_outside_words(
+        &w.store,
+        SESSION,
+        crate::whose_words::Cause::AppWords(None),
+    )
+    .unwrap();
+    let asked = assert_asks(&write(&w, FILE_A));
+    assert_eq!(
+        card_reason(&w, &asked),
+        "this chat holds words from a shared app: asks every time, a new chat starts clean"
+    );
+}
+
+#[test]
 fn agent_allow_rule_ignores_a_saved_deny() {
     let w = world(&[(WRITE, Allow)]);
     save(&w, WRITE, "deny");
