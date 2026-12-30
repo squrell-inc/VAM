@@ -22,7 +22,7 @@ use super::{
     action_in, app_busy, app_folder_in, by_agent, data_missing, end, error_verdict,
     guest_workspace_root, has_data, input_for, interpret, machine_unavailable, node_layout,
     off_the_runtime, pinned_manifest, storage_unavailable, worked, CallContext, CallJob, Target,
-    Verdict,
+    Verdict, GUEST_GRACE,
 };
 use crate::app_data::Permit;
 use crate::data_sets::saving::Why;
@@ -98,7 +98,7 @@ pub(super) async fn request(
     let root = guest_workspace_root(&target.session_id);
     let cwd = app_folder_in(&root, &ctx.page.path);
     let (request, wait) =
-        small_app::request(&cwd, files.clone(), ask, has_data).map_err(not_greeted)?;
+        small_app::request(&cwd, files.clone(), ask, has_data, GUEST_GRACE).map_err(not_greeted)?;
     Ok((request, wait, Again { files, has_data }))
 }
 
