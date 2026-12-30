@@ -191,6 +191,10 @@ VAM `e2e/scenarios/` (process):
 | 2026-12-24 | HH-R45 (harness-hardening) | B | coordinator 2026-12-24 19:53Z | | `make` off also refuses `try_app` (UA-R42; design section 5). Same row to add there. |
 | 2026-12-24 | UA-R13 (agent-apps) | A | coordinator 2026-12-24 19:53Z | | `by` with kind `agent` is also sent by a test (UA-R50), so by UA2 or UA3, whichever comes first. |
 | 2026-12-29 | UA-R44 | A | coordinator 2026-12-29 11:36Z | #623 | `try_app` takes only `page.json` until FA4; an app made of files is refused (FA-R49). From FA2, `full-apps/2-publish-and-press.md`. |
+| 2026-12-29 | UA-R44, UA-R46 (agent-apps) | B | coordinator 2026-12-29 12:03Z | | `path` may be `app.blocks`, `data` may be `sample`; of a small app's data only `app.db` and its helper files are copied (FA-R90, FA-R93) |
+| 2026-12-29 | UA-R45, UA-R48, UA-R50 (agent-apps) | B | coordinator 2026-12-29 12:03Z | | For small apps: the files are read, not copied; `page_refused:` in place of `manifest_invalid`; the core under its own locks, with no `by` or `callId` (FA-R90, FA-R91, FA-R97) |
+| 2026-12-29 | UA-R49, UA-R51, UA-R53, UA-R54 (agent-apps) | B | coordinator 2026-12-29 12:03Z | | For small apps: the core's codes, with up to 1,000 characters; all faults of FA-R34, for which `vam-doc` gets names, lines and columns; `changes` in the answer (FA-R92, FA-R95, FA-R96) |
+| 2026-12-29 | UA-R56 | A | coordinator 2026-12-29 12:03Z | | Its text for `apps.md` now stands in `old-apps.md`. What holds for small apps too is also in the new `apps.md` (FA-R104, FA-R105, `full-apps/4-agents-test-and-use.md`) |
 
 ## Questions to the owner
 

@@ -8470,6 +8470,27 @@ pub(crate) mod permissions_mode_tests {
         }
     }
 
+    /// FA-R101: the path of an app made of files goes by the same rule.
+    #[test]
+    fn try_app_path_of_an_app_made_of_files_is_checked_as_a_file_read() {
+        let rules = ["page_publish", "run", "try_app"]
+            .map(|tool| (format!("builtin:{tool}"), PermissionDecision::Allow));
+        let rules: Vec<_> = rules.iter().map(|(t, d)| (t.as_str(), *d)).collect();
+        let args = serde_json::json!({"path": "/workspace/apps/todo/app.blocks"});
+        let read = resolve_fs_path_for_tool(TRY_APP_TOOL, &args).unwrap();
+        assert_eq!(read, format!("{WORKSPACE_MOUNT}/apps/todo/app.blocks"));
+        let args = serde_json::json!({"path": "apps/todo/app.blocks"});
+        assert_eq!(Ok(read), resolve_fs_path_for_tool("read_file", &args));
+        let store = setup(Some(deny_default(&rules)), draft_ver());
+        let ctx = context(&store);
+        let allowed = try_app_call(&ctx, &store, "apps/todo/app.blocks");
+        assert_eq!(allowed.disposition, Disposition::Authorized as i32);
+        for path in ["../secret/app.blocks", "/etc/apps/todo/app.blocks"] {
+            let answer = try_app_call(&ctx, &store, path);
+            assert_eq!(answer.disposition, Disposition::Denied as i32, "{path}");
+        }
+    }
+
     #[test]
     fn try_app_path_is_checked_as_a_file_read() {
         let args = serde_json::json!({"path": APP_PATH});

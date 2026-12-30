@@ -45,6 +45,39 @@ fn text(value: &str) -> String {
     out + "\""
 }
 
+/// A JSON string's text, as far as the marks need it.
+fn unescaped(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some(next) => out.push(next),
+                None => {}
+            },
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The answer that the files give for this request, so that a test can say what the core says:
+/// `ANSWER check {..}##`, `ANSWER prepare {..}##`, `ANSWER press:add {..}##` or for any button
+/// `ANSWER press {..}##`. In place of the JSON, `SLEEP` never answers and `EXIT 7` ends with 7.
+fn given(input: &str) -> Option<String> {
+    let value = |name: &str| marked(input, &format!("\"{name}\":\""), "\"").first().copied();
+    let kind = value("kind")?;
+    let action = value("action").map(|action| format!("{kind}:{action}"));
+    action
+        .into_iter()
+        .chain([kind.to_string()])
+        .find_map(|key| {
+            let found = marked(input, &format!("ANSWER {key} "), "##");
+            found.first().map(|answer| unescaped(answer))
+        })
+}
+
 /// Writes one byte as the last of a file of `mib` MiB.
 fn grow(file: &str, mib: u64) -> Result<(), Error> {
     let mut file = File::create(file)?;
@@ -60,6 +93,16 @@ fn main() {
     let copy = marked(&input, "\"copy_folder\":\"", "\"").first().copied();
     let in_copy = copy.filter(|folder| !folder.is_empty());
 
+    if let Some(answer) = given(&input) {
+        if answer == "SLEEP" {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+        if let Some(code) = answer.strip_prefix("EXIT ") {
+            std::process::exit(code.parse().unwrap());
+        }
+        print!("{answer}");
+        return;
+    }
     if input.contains("SLEEP") {
         std::thread::sleep(std::time::Duration::from_secs(60));
     }

@@ -378,6 +378,7 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
                 Reply::Says(answer)
             }))
         }
+        CoreAsk::Sample { .. } => unreachable!("vamd sends no sample"),
         CoreAsk::Prepare { data_folder } => {
             machine.asked.push("prepare");
             let prepares = machine.prepares.clone();

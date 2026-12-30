@@ -1,15 +1,17 @@
 id: an-app-made-of-files-works-on-a-microvm
 title: An app made of files works on a microVM
 description: >
-  On a real microVM the agent publishes an app made of files and the owner presses it, with the program of the image and under its real locks. Then it publishes a change to the tables: both rows are still there.
+  On a real microVM the agent tests an app made of files on its sample rows, publishes an app made of files and the owner presses it, with the program of the image and under its real locks. Then it publishes a change to the tables: both rows are still there.
 tags: [chat, apps]
 needs: firecracker
 given:
   - org-admin
-  - agent-that-builds-apps
+  - agent-that-tests-apps
 when:
-  - chat: "e2e-step:build Write the snack app"
+  - chat: "e2e-step:build Write the snack app and test it"
   - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "\"title\":\"Chips\"" } }
+  - expect: { thread: { role: tool, contains: "{\"button\":\"add\",\"result\":\"worked\",\"message\":\"Added Juice\"}" } }
   - chat: { text: "e2e-step:publish Publish it", thread: continue }
   - expect: { run: succeeded }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Snack money } }
@@ -70,6 +72,12 @@ mock:
                 title TEXT not null,
                 cost INTEGER not null check (cost > 0) -- whole rupees
               );
+        - name: write_file
+          args:
+            path: apps/snacks/sample.sql
+            content: |
+              insert into snack (title, cost) values ('Chips', 20);
+        - {"name": "try_app", "args": {"path": "apps/snacks/app.blocks", "data": "sample", "presses": [{"button": "add", "values": {"title": "Juice", "cost": 9}}]}}
   - when: { step: publish, stepStart: true }
     reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
   - when: { step: change, stepStart: true }
@@ -118,9 +126,11 @@ mock:
               delete from snack where id = :id;
   - when: { step: again, stepStart: true }
     reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { toolName: try_app }
+    reply: { text: Tested. }
   - when: { toolName: write_file }
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
 status: pending
-expectFail: { step: then.0, class: product }
+expectFail: { step: when.2, class: product }
