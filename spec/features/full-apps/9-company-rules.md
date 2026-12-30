@@ -4,7 +4,8 @@ code: FA
 lane: feat/full-apps
 phase: FA9 (size S), the part in VAM
 title: The company's own rules for apps, written by an admin and given to every agent
-status: approved
+status: verified
+verified: "2026-12-30: unit tests and the process scenarios; still open: a real microVM with machines kept between runs, and a real model"
 approved_by: "the coordinator, under Roshan's delegation of 2026-12-29 10:59Z: yes to all eight questions of both parts, by name"
 approved_at: 2026-12-29T12:30Z
 spec_page: https://claude.ai/artifact/KVXWrrBGLFibEc4sG8fzk9
@@ -56,19 +57,19 @@ No new one. `GET` and `PUT /v1/node/theme` get the field `appRules`.
 **FA-R200** WHEN an admin sends `appRules` in `PUT /v1/node/theme` THE SYSTEM SHALL save it together with the theme, all or nothing, and answer it in every `GET` that follows. `GET` always has `appRules`, `""` when there are none, so an app can tell that the node knows the field. Who may read and write stays as it is: everyone with `node:read` reads, so the rules are no place for secrets.
 Proves: an-admin-writes-the-companys-rules-for-apps
 Contract: `docs/api/openapi.yaml`, `PutNodeThemeRequest`, `NodeTheme` (required there)
-Status: pending
+Status: met
 
 **FA-R201** WHEN a `PUT` leaves `appRules` out THE SYSTEM SHALL keep the saved rules, also when the stored theme can't be read. So a client that doesn't send the field never removes them. Read in code: the Squrell App of today, which doesn't know the field, sends back what it read. That leaves the rules as they are too, unless an admin changed them while another one had such an old Look screen open: then the older text comes back (question 6). An empty text, or one with only spaces, removes them. Every other field that is left out is unset, as today (AL-R700).
 Proves: an-admin-writes-the-companys-rules-for-apps; Unproven (unit test: vam-orchestrator a stored theme that can't be read)
-Status: pending
+Status: met
 
 **FA-R202** WHEN `appRules` arrives THE SYSTEM SHALL turn all line ends into `\n` and drop empty lines and spaces at both ends, and then refuse the whole `PUT` with 400, naming `appRules` and changing nothing, if it is no text (`null` too), has more than 4,096 bytes in UTF-8, or holds a control character other than a line end or a tab. The limit of 96 KiB for the whole body stays: the largest logo and the longest rules fit.
 Proves: a-theme-that-breaks-the-rules-is-refused (existing, one more case: a number); Unproven (unit test: vam-orchestrator 4,096 and 4,097 bytes, also with letters of 3 bytes, `\r\n`, NUL, the largest logo with it)
-Status: pending
+Status: met
 
 **FA-R203** WHEN the rules change THE SYSTEM SHALL name `appRules` among the changed fields in the audit record, and never write the text there or in a log. The text is no part of the theme that pages are drawn with, and no answer about a page has it.
 Proves: Unproven (unit test: vam-orchestrator the record's `changed`, a page's answer with rules saved)
-Status: pending
+Status: met
 
 ### Giving them to agents
 
@@ -86,27 +87,28 @@ that breaks a rule, name the rule and ask once. Then do what the person says.
 
 Without rules, both files are as FA-R104 has them, byte for byte. The limit of 8 KiB (HP-R7) counts each file without the rules.
 Proves: every-agent-gets-the-companys-rules-with-the-guide; Unproven (unit test: vam-orchestrator both files with and without rules, rules with `#`, a code fence and empty lines)
-Status: pending
+Status: met
 
 **FA-R205** WHEN an agent loads `vam-pages` THE SYSTEM SHALL tell it in `SKILLS.md`, under "Making an app", to read `apps.md` also before it changes an app, because the company's rules stand at its top if there are any. The sentence is fixed, and `SKILLS.md` stays within its 16 KiB (13.8 KB today).
 Proves: every-agent-gets-the-companys-rules-with-the-guide; Unproven (unit test: vam-orchestrator the sentence, the size)
-Status: pending
+Status: met
 
 **FA-R206** WHEN `page_publish` succeeds for an app, small or old, for the first time in a run, and there are rules, THE SYSTEM SHALL add `companyRules` to its answer, but never in a run that only refreshes a pinned page (AH-R308), because nobody watches it and it must not change the app. The part reads: "Your company's rules for apps, written by an admin. If this app breaks one, change it and publish once more, unless the person asked for it. If not, do nothing.", an empty line, and the text. It comes once per run; after a restart of vamd it may come again. This reaches an agent that didn't read the guide: one that has it from an earlier message of the thread, with older rules, one that skips it, and one with a guide of its own (question 1).
 Proves: every-agent-gets-the-companys-rules-with-the-guide; Unproven (unit test: vam-orchestrator the second publish, a refused publish before it, a card, a refresh run, no rules)
-Status: pending
+Status: met
 
 **FA-R207** WHEN the rules change THE SYSTEM SHALL use the new text for every session that starts after that, and for every answer of FA-R206. A session that runs keeps the guide it has. A run that waited for an approval and starts a new machine gets the new guide. No agent, listing or app is changed.
+With `VAMD_SUSPEND_BETWEEN_RUNS` (off by default), a machine kept from an earlier run is left aside when its guide has other rules.
 Proves: every-agent-gets-the-companys-rules-with-the-guide (a new message after a change); Unproven (unit test: vam-orchestrator both places that write the skill in one session start get the same text)
-Status: pending
+Status: met
 
 **FA-R208** WHEN a run belongs to a shared App, works in its workspace, or VAM can't tell, THE SYSTEM SHALL leave the rules out of the guide and out of every answer. There, outsiders write to the agent and could ask for the text, and making pages is off (UA-R42, FA-R128). All other runs get them the same way, also background and scheduled ones, whatever the agent's tool rules say. FA9 changes no permission: who may not load the guide or publish today still may not.
 Proves: Unproven (unit test: vam-orchestrator a shared App's run, a personal run, a lookup that fails)
-Status: pending
+Status: met
 
 **FA-R209** WHEN the rules can't be read THE SYSTEM SHALL go on without them, in the guide and in the answer, and log that they were missing. A session or a publish never fails because of them.
 Proves: Unproven (unit test: vam-orchestrator a store that fails, at both places)
-Status: pending
+Status: met
 
 ## Scenarios
 
@@ -144,9 +146,10 @@ it puts the default theme back with a `PUT`, and one without the field now keeps
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
-| 2026-12-29 | AL-R700 (app-look), PP-R24, PP-R25, PP-R26 (page-protocol) | B | coordinator 2026-12-29 12:30Z | | The theme has one more field, `appRules`. Left out of a `PUT`, it stays (FA-R200 to FA-R202) |
-| 2026-12-29 | FA-R104, FA-R105 (full-apps), HP-R7, HP-R8 (harness-pages) | B | coordinator 2026-12-29 12:30Z | | With rules, `apps.md` and `old-apps.md` begin with them, and the 8 KiB count without them (FA-R204, FA-R205) |
-| 2026-12-29 | PG-R20 (artifacts-dashboard) | B | coordinator 2026-12-29 12:30Z | | The first publish of an app in a run also answers `companyRules` (FA-R206) |
+| 2026-12-29 | AL-R700 (app-look), PP-R24, PP-R25, PP-R26 (page-protocol) | B | coordinator 2026-12-29 12:30Z | #634 | The theme has one more field, `appRules`. Left out of a `PUT`, it stays (FA-R200 to FA-R202) |
+| 2026-12-29 | FA-R104, FA-R105 (full-apps), HP-R7, HP-R8 (harness-pages) | B | coordinator 2026-12-29 12:30Z | #634 | With rules, `apps.md` and `old-apps.md` begin with them, and the 8 KiB count without them (FA-R204, FA-R205) |
+| 2026-12-29 | PG-R20 (artifacts-dashboard) | B | coordinator 2026-12-29 12:30Z | #634 | The first publish of an app in a run also answers `companyRules` (FA-R206) |
+| 2026-12-30 | FA-R207 | A | coordinator 2026-12-30 10:55Z | #634 | A known limit of kept machines was written down, and the case was closed while building |
 
 ## Questions to the owner
 
