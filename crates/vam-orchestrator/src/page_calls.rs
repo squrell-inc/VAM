@@ -378,6 +378,20 @@ impl SqliteWorkflowStore {
         Ok(())
     }
 
+    /// Puts a running call into the workspace that its app moved to while it waited.
+    pub(crate) fn move_app_call_to_space(
+        &self,
+        call_id: &str,
+        space_id: &str,
+    ) -> Result<(), OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        conn.execute(
+            "UPDATE page_app_calls SET space_id = ?2 WHERE call_id = ?1 AND status = 'running'",
+            params![call_id, space_id],
+        )?;
+        Ok(())
+    }
+
     /// The row a caller made with this key on this page.
     pub fn app_call_by_key(
         &self,

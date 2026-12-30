@@ -75,6 +75,8 @@ pub(crate) struct Seen {
 enum NotSeen {
     /// Give the place back and try again.
     Later,
+    /// The app is in this workspace now: go on in its line.
+    Moved(String),
     No(Reply),
 }
 
@@ -164,16 +166,19 @@ fn check_open_rate(
 pub(crate) async fn looked(job: &OpenJob) -> Result<Seen, Reply> {
     let until = tokio::time::Instant::now() + OPEN_WAIT;
     let busy = || busy_reply(Busy::Timeout);
+    let mut space = job.page.space_id.clone();
     loop {
         let turn = queues()
-            .open_turn(&job.page.space_id, until)
+            .open_turn(&space, until)
             .await
             .map_err(busy_reply)?;
-        let seen = in_the_turn(job).await;
+        let seen = in_the_turn(job, &space).await;
         drop(turn);
         match seen {
             Ok(seen) => return Ok(seen),
             Err(NotSeen::No(reply)) => return Err(reply),
+            // The app moved: on in its new line, within the same time (team-apps TA-R9).
+            Err(NotSeen::Moved(to)) => space = to,
             Err(NotSeen::Later) => {
                 let again = tokio::time::Instant::now() + AGAIN_AFTER;
                 tokio::time::sleep_until(again.min(until)).await;
@@ -186,13 +191,16 @@ pub(crate) async fn looked(job: &OpenJob) -> Result<Seen, Reply> {
     }
 }
 
-/// What an open does in its place in the line. All is read again: it may have waited.
-async fn in_the_turn(job: &OpenJob) -> Result<Seen, NotSeen> {
+/// What an open does in its place in the line of `space`. All is read again: it may have waited.
+async fn in_the_turn(job: &OpenJob, space: &str) -> Result<Seen, NotSeen> {
     let store = &job.store;
     let page = store
         .get_page_any_owner(&job.page.page_id)
         .map_err(|_| app_call::storage_unavailable())?
         .ok_or_else(crate::page_data::page_not_found)?;
+    if page.space_id != space {
+        return Err(NotSeen::Moved(page.space_id));
+    }
     let (owner, agent) = may_press(store, &page, &job.caller, opens)?;
     let manifest = pinned_manifest(store, &page).await?;
     let layout = node_layout();

@@ -568,7 +568,8 @@ impl Moved {
             .unwrap()
             .space_id;
         let page = publish(&store, &space, "snacks");
-        let place = make_place_in(&store.connection.lock().unwrap(), OWNER, &page).unwrap();
+        let place = new_place_id();
+        make_place_in(&store.connection.lock().unwrap(), &place, OWNER, &page).unwrap();
         sql(
             &store,
             &format!("UPDATE pages SET space_id = '{place}' WHERE page_id = '{page}'"),
@@ -764,9 +765,10 @@ fn an_old_database_opens_twice_and_an_app_has_one_place() {
     let store = open();
     let (place, link) = {
         let conn = store.connection.lock().unwrap();
-        let place = make_place_in(&conn, OWNER, "pg_1").unwrap();
-        assert!(make_place_in(&conn, OWNER, "pg_1").is_err());
-        assert!(make_place_in(&conn, OWNER, "pg_2").is_ok());
+        let place = new_place_id();
+        make_place_in(&conn, &place, OWNER, "pg_1").unwrap();
+        assert!(make_place_in(&conn, &new_place_id(), OWNER, "pg_1").is_err());
+        assert!(make_place_in(&conn, &new_place_id(), OWNER, "pg_2").is_ok());
         let link = Link {
             space_id: "sp_old".into(),
             path: "apps/snacks".into(),
@@ -872,7 +874,8 @@ mod machine {
         store.initialize_catalog_schema().unwrap();
         let _ = store.create_user_with_role(APP_OWNER, APP_OWNER, UserRole::Publisher);
         let page = publish_app(&store, node.wm.layout(), SPACE, "bills", None);
-        let place = make_place_in(&store.connection.lock().unwrap(), APP_OWNER, &page).unwrap();
+        let place = new_place_id();
+        make_place_in(&store.connection.lock().unwrap(), &place, APP_OWNER, &page).unwrap();
         sql(
             &store,
             &format!("UPDATE pages SET space_id = '{place}' WHERE page_id = '{page}'"),

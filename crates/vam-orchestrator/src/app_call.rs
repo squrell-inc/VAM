@@ -39,7 +39,7 @@ use vam_storage::app_data_state::{read_session_data, HeldSet, SessionData};
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_manifest::{self, AppManifest};
 use crate::app_place::Home;
-use crate::app_queue::{queues, Busy, Turn};
+use crate::app_queue::{queues, Busy, Turn, HEAD_WAIT};
 use crate::data_sets::pressing::{unreadable_word, PressBlock, DELETING};
 use crate::data_sets::reading;
 use crate::driver::AppHandlerCallError;
@@ -442,6 +442,16 @@ fn input_for(
     })
 }
 
+/// What an agent is told whose press or question is for an app that has moved into its own place.
+pub(crate) fn app_has_moved() -> Reply {
+    Reply::error(
+        409,
+        "FailedPrecondition",
+        "app_changed",
+        "the app is shared and lives in its own place now; an agent can't use it yet",
+    )
+}
+
 /// The agent of the page's Space, when the page's owner may still run it. For an agent's press:
 /// it does not reach an app's own place.
 pub(crate) fn runnable_agent(
@@ -450,7 +460,11 @@ pub(crate) fn runnable_agent(
 ) -> Result<vam_spec::v1::AgentSpec, Reply> {
     let space = store
         .get_space(&page.owner_user_id, &page.space_id)
-        .map_err(|_| storage_unavailable())?;
+        .map_err(|_| match store.is_app_place(&page.space_id) {
+            // Moved since VAM read the page (team-apps, phase 4).
+            Ok(true) => app_has_moved(),
+            _ => storage_unavailable(),
+        })?;
     let home = Home {
         space,
         is_place: false,
@@ -651,12 +665,10 @@ pub struct Target {
 }
 
 async fn admit(job: &CallJob, mut ctx: CallContext) -> Reply {
-    let _turn: Turn = match queues().call_turn(&ctx.space_id).await {
+    let _turn: Turn = match turn_where_the_app_is(job, &mut ctx).await {
         Ok(turn) => turn,
-        Err(busy) => {
-            // Never ran: a refusal. The row keeps its key, so a retry replays this answer.
-            return refuse(&job.store, &ctx.call_id, busy_reply(busy));
-        }
+        // Never ran: a refusal. The row keeps its key, so a retry replays this answer.
+        Err(reply) => return refuse(&job.store, &ctx.call_id, reply),
     };
     // The app may have been deleted while this call waited (DS-R320).
     match job.store.get_page_any_owner(&ctx.page.page_id) {
@@ -693,6 +705,41 @@ async fn admit(job: &CallJob, mut ctx: CallContext) -> Reply {
         return refuse(&job.store, &ctx.call_id, reply);
     }
     forward(&job.store, ctx, &target).await
+}
+
+/// The turn of the workspace that the app is in once the press has it. A press that waited while
+/// the app moved goes on in the new place's line with what is left of its time, and its row goes
+/// with it (team-apps TA-R9).
+async fn turn_where_the_app_is(job: &CallJob, ctx: &mut CallContext) -> Result<Turn, Reply> {
+    let began = tokio::time::Instant::now();
+    let mut turn = queues()
+        .call_turn(&ctx.space_id)
+        .await
+        .map_err(busy_reply)?;
+    loop {
+        // A page that is gone is told by the caller.
+        let now = job
+            .store
+            .get_page_any_owner(&ctx.page.page_id)
+            .map_err(|_| storage_unavailable())?;
+        let Some(now) = now.filter(|now| now.space_id != ctx.space_id) else {
+            return Ok(turn);
+        };
+        drop(turn);
+        // In its place the app needs no agent, and its machine is its own (TA-R11).
+        let (_, agent) = may_press(&job.store, &now, &job.caller, |page| page.kind == "app")?;
+        job.store
+            .move_app_call_to_space(&ctx.call_id, &now.space_id)
+            .map_err(|_| storage_unavailable())?;
+        ctx.agent = agent;
+        ctx.space_id.clone_from(&now.space_id);
+        ctx.page.space_id = now.space_id;
+        let left = HEAD_WAIT.saturating_sub(began.elapsed());
+        turn = tokio::time::timeout(left, queues().call_turn(&ctx.space_id))
+            .await
+            .unwrap_or(Err(Busy::Timeout))
+            .map_err(busy_reply)?;
+    }
 }
 
 /// The `app_busy` answer of a press that did not get the Space's turn (AP-R17).
