@@ -42,7 +42,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 
 The lane is not released before phase 5: until then no agent can change a shared app.
 
-**Next step:** Roshan's yes to "Phase 2 breakdown", then W1.
+**Next step:** W1 of "Phase 2 breakdown".
 
 ## Phase 1 breakdown
 
@@ -300,7 +300,7 @@ R17: 1.17. R18: 1.19. R19: 1.18. R20: 1.20. R21: 1.5, 1.6. R22: 1.1, 1.4, 1.6. R
 
 ## Phase 2 breakdown
 
-**Waits for Roshan's approval.** Written 2026-12-30 against `62c41fdb`. The contract is `spec/features/team-apps/2-levels.md`; nothing here adds to it. All is read in code; nothing was
+**Approved by Roshan 2026-12-30 18:58Z**, with two pull requests (question 1). Written 2026-12-30 against `62c41fdb`. The contract is `spec/features/team-apps/2-levels.md`; nothing here adds to it. All is read in code; nothing was
 built or run for this plan. **Benchmark delta:** none. Files without a crate are in `crates/vam-orchestrator/src/`. A wave's agent reads this head, "Decided for all waves", its own
 part, "Rules for every wave" of phase 1, and in the spec the TA-R ids named there with tables A to D.
 
@@ -490,7 +490,7 @@ integration tests, a microVM, many people on a real node (phase 9).
 ### Open questions
 | No | Question | Default | Changes behaviour, a route, a code, a format or a decision? |
 |---|---|---|---|
-| 1 | Two pull requests in place of the three in the spec's "Delivery"? | Yes: one full test run less, and the security part still stands alone | No, only the delivery |
+| 1 | Two pull requests in place of the three in the spec's "Delivery"? | Yes: one full test run less, and the security part still stands alone | No, only the delivery. Roshan 2026-12-30 18:58Z: yes |
 
 ### Coverage
 R40, R41: 2.3, 2.5. R42: 2.3, 2.5. R43: 2.4. R44: 2.4. R45: 2.8. R46: 2.6, 2.9. R47, R48: 2.7. R49: 2.6. R50, R51: 2.10. R52: 2.11. R53: 2.4, 2.11. R54: 2.13. R55: 2.14. R56, R57: 2.16. R58: 2.15.
