@@ -119,7 +119,7 @@ Status: met
 
 **TA-R8** WHEN another change to the app or its workspace comes during a move THE SYSTEM SHALL do one after the other, so that a delete, going back, a run start, an upload, a copy round, a clean-up, the deletion of the workspace or a second share sees the app either before the move or after it.
 Proves: Unproven (unit test: vam-orchestrator each pair in both orders, and a caller that hangs up during the move)
-Status: pending
+Status: met
 
 **TA-R9** WHEN a press or an open waited in the old line during a move THE SYSTEM SHALL carry it out once, in the new place, with the time it has left.
 Proves: Unproven (unit test: vam-orchestrator a press and an open held in the line across the step; the old workspace starts no machine and the press is in the history once)
@@ -152,7 +152,7 @@ Status: met
 
 **TA-R15** WHEN the owner deletes a moved app THE SYSTEM SHALL delete it with its data and history as today, and then its own place and the link of the old folder, also if VAM stops halfway.
 Proves: deleting-a-moved-app-leaves-nothing-on-the-disk; Unproven (unit test: vam-orchestrator stopped at each step)
-Status: pending
+Status: met
 
 ### The old workspace
 
@@ -162,19 +162,19 @@ Status: pending
 
 **TA-R17** WHEN a run starts in the old workspace after the move THE SYSTEM SHALL give it the app's files without the app's data, also when it starts from a save made before the move, and treat a file it writes under the old `data/` as an ordinary file that never reaches the app.
 Proves: an-agent-in-the-old-workspace-cannot-change-a-moved-app; Unproven (unit test: vam-orchestrator a start from each kind of save made before the move)
-Status: pending
+Status: met
 
 **TA-R18** WHEN saves of the old workspace or of its background copies from before the move hold the app's data THE SYSTEM SHALL find them by the link in `app_copies` and remove them as it does for an app that is still there: after 30 days if the history is sound, and in the next clean-up once the owner deletes the data or the app.
 Proves: deleting-a-moved-app-leaves-nothing-on-the-disk; Unproven (unit test: vam-orchestrator 30 days, a damaged history, a save made after the move stays, another app at the same path)
-Status: pending
+Status: met
 
 **TA-R19** WHEN a background job copied the workspace before the move and comes back after it THE SYSTEM SHALL leave the app's data out of the review and of what is applied, as before the move.
 Proves: Unproven (unit test: vam-orchestrator a copy made before the move, reviewed and applied after it; the existing scenario applying-a-background-job-leaves-app-data-alone covers an app that didn't move)
-Status: pending
+Status: met
 
 **TA-R20** WHEN the old workspace is deleted or emptied, by a person or because it was idle, THE SYSTEM SHALL keep the moved app with all its data, history and versions, and remove only the workspace's own files and the app's pointers to old chats, and the link of the old folder once no save with the app's old data is left (TA-R18).
 Proves: a-moved-app-outlives-its-old-workspace; Unproven (unit test: vam-orchestrator emptied by a person, emptied because it was idle, and a background copy that outlives the workspace)
-Status: pending
+Status: met
 
 ### Nobody sees or uses the place
 

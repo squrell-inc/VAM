@@ -108,7 +108,7 @@ One after the other in one worktree, each in a fresh agent.
 | **PR 1** W1 | 1.1, 1.2 | Sonnet medium | One runner step; 17 scenarios with one to copy each | none | M, 900, mostly YAML | [ ] |
 | W2 | 1.3 to 1.8 | Sonnet high | Security: decides who can reach a place | W1 | M, 900 | [x] |
 | **PR 2** W3 | 1.9 to 1.15 | Sonnet high | Moves a person's data; stops, locks and waiting presses cross | PR 1 | L, 1,000 | [x] |
-| W4 | 1.16 to 1.20 | Sonnet high | Deletes files: a mistake loses data or leaves deleted data behind | W3 | L, 900 | [ ] |
+| W4 | 1.16 to 1.20 | Sonnet high | Deletes files: a mistake loses data or leaves deleted data behind | W3 | L, 900 | [x] |
 | W5 | 1.21 to 1.23 | Sonnet medium | Two small refusals after a pattern, then papers | W4 | S, 400 | [ ] |
 | **PR 3** W6 | 1.24 to 1.26 | Sonnet medium | One optional field and one branch in the restore | PR 2 | M, 400 | [ ] |
 
@@ -220,17 +220,19 @@ requests delegation background::tests run_start copies::tests`. Scenarios: the C
 Scenarios: the ten marked W3.
 
 ### W4: the old workspace, deleting and cleaning (PR 2)
-- [ ] `TA-1.16` **Deleting a moved app** (R15). `carry_out` (`page_data.rs:591`) works on the place as it is. After its last step: the place's row, sessions and folder. The link stays until TA-1.19
+- [x] `TA-1.16` **Deleting a moved app** (R15). `carry_out` (`page_data.rs:591`) works on the place as it is. After its last step: the place's row, sessions and folder. The link stays until TA-1.19
   lets it go (question 1). The clean-up finds a place whose page is gone, so a stop at any step, and an app without data, end the same way. Tests: a stop at each `Step`.
-- [ ] `TA-1.17` **A start from an old save** (R17). `folders_outside_head` stays as it is for new saves. For a **base** list from before the move, the linked `data` folder is left out too:
+- [x] `TA-1.17` **A start from an old save** (R17). `folders_outside_head` stays as it is for new saves. For a **base** list from before the move, the linked `data` folder is left out too:
   a turn's save, a snapshot, and HEAD put back from a snapshot (`manager.rs` `restore_head_from_snapshot_if_missing_at`; `vam-storage/src/workspace.rs:150, 1844`). Finished marks older than
   the link no longer count for its folder (fact 9). Tests: each kind of save; a `data/app.db` written after the move is kept and never reaches the app.
-- [ ] `TA-1.18` **Background jobs** (R19). `hidden_folders` (`data_sets/copying.rs:66`) also names linked folders whose `made_at` is not before the job's copy. Tests: a copy from before the move,
+- [x] `TA-1.18` **Background jobs** (R19). `hidden_folders` (`data_sets/copying.rs:66`) also names linked folders whose `made_at` is not before the job's copy. Tests: a copy from before the move,
   reviewed and applied after it; one made after it keeps its own `data/` files.
-- [ ] `TA-1.19` **Old saves** (R18). `cleanup.rs:249` `spaces()` adds linked workspaces and their background copies; `cleanup/copies.rs:208` `apps()` adds the linked app, only for lists
+- [x] `TA-1.19` **Old saves** (R18). `cleanup.rs:249` `spaces()` adds linked workspaces and their background copies; `cleanup/copies.rs:208` `apps()` adds the linked app, only for lists
   from before the move. Sound history: 30 days. Data or app deleted since: the next pass. The link goes when its app is gone or no such save is left, and never before.
   Tests: 30 days, a damaged history, a save after the move, another app at the same path, a deleted app.
-- [ ] `TA-1.20` **The old workspace goes** (R20). `app_retention.rs:199, 215` and `removing.rs` work by `space_id`, so the app stays; also clear the moved page's `origin_thread_id` and
+  Built so: a link goes only once no such save is left **and** the app is gone or the old workspace is deleted or emptied. While both live it stays, because TA-R16 and phase 5 find
+  the old folder by it. A move is written in a later second than the one its link names, so no save from after it counts as one from before.
+- [x] `TA-1.20` **The old workspace goes** (R20). `app_retention.rs:199, 215` and `removing.rs` work by `space_id`, so the app stays; also clear the moved page's `origin_thread_id` and
   `refresh_thread_id` through the link. Links go after trees and copies. Tests: by a person, idle, a background copy that outlives it, a stop halfway, then open and press.
 
 **Traps**
