@@ -16,3 +16,8 @@ body:
         rules:
           - { target: "builtin:remember", decision: allow }
           - { target: "builtin:memory", decision: allow }
+          - { target: "builtin:read_file", decision: deny }
+          - { target: "builtin:write_file", decision: deny }
+          - { target: "builtin:edit_file", decision: deny }
+          - { target: "builtin:delete_file", decision: deny }
+          - { target: "builtin:glob", decision: deny }

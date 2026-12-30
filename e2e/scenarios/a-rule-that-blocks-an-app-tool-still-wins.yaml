@@ -1,0 +1,94 @@
+# Proves: FA-R121
+id: a-rule-that-blocks-an-app-tool-still-wins
+title: A rule that blocks an app tool still wins
+description: >
+  One agent has a rule against page_publish: it is offered no publishing, no app test and no pages guide, and still reads an app with use_app. Another has a rule against use_app: that tool is missing and publishing is offered.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - { piece: agent-that-uses-apps, as: publisher }
+  - { piece: agent-that-may-not-use-apps, as: no-use }
+when:
+  - create-space: { label: Plants, agent: publisher }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/spaces?pageSize=1000", status: 200, remember: { field: spaces.name=Plants.spaceId, as: plants } }
+  - chat: { text: "e2e-step:build Write the plant list", agent: publisher }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", agent: publisher, thread: continue }
+  - expect: { run: succeeded }
+  # Apps belong to a workspace and a workspace to one agent, so the same agent gets the rule, in a release.
+  - edit-agent-draft: { piece: publisher, set: { permissions: { tools: { default: deny, rules: [{ target: "builtin:read_file", decision: allow }, { target: "builtin:write_file", decision: allow }, { target: "builtin:try_app", decision: allow }, { target: "builtin:run", decision: ask }, { target: "builtin:page_publish", decision: deny }] } } } }
+  - release-agent: { piece: publisher, version: 1.1.0 }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/spaces/{{plants}}/agent-version", status: 200, body: { version: latest }, fields: { agentVersion: 1.1.0 } }
+  - chat: { text: "e2e-step:no-publish Read the plant list", agent: publisher }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "Water the ferns" } }
+  # The chats above go to the publisher's workspace, which takes no other agent.
+  - create-space: { label: Other, agent: no-use }
+  - chat: { text: "e2e-step:no-use Which tools do you have?", agent: no-use }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "only use_app is missing" } }
+guards:
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/use_app.rs
+  - vam:crates/vam-runtime/src/skills.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/plants/app.blocks
+          content: |
+            root = Page("Plants", [Table(data.plants, [Col("Job", item.job)], empty: "Nothing to do")])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/plants/queries.sql
+            content: |
+              -- name: plants :many
+              select 'Water the ferns' as job;
+        - name: write_file
+          args:
+            path: apps/plants/actions.sql
+            content: |
+              -- name: add (title: text) :free "Added {title}"
+              -- Adds one job
+              insert into job (title) values (:title);
+        - name: write_file
+          args:
+            path: apps/plants/tables.sql
+            content: |
+              -- One row per job
+              create table job (
+                id integer primary key,
+                title text not null
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/plants/app.blocks, kind: app, title: Plants } } }
+  - when: { step: no-publish, stepStart: true, systemContains: "**vam-pages** (`vam-pages`)" }
+    reply: { text: the pages guide is listed }
+  - when: { step: no-publish, stepStart: true, offersTool: page_publish }
+    reply: { text: publishing is still offered }
+  - when: { step: no-publish, stepStart: true, offersTool: try_app }
+    reply: { text: the app test is still offered }
+  - when: { step: no-publish, stepStart: true, offersTool: use_app }
+    reply: { toolCall: { name: use_app, args: { app: apps/plants } } }
+  - when: { step: no-publish, stepStart: true }
+    reply: { text: use_app is missing }
+  - when: { step: no-use, offersTool: use_app }
+    reply: { text: use_app is still offered }
+  - when: { step: no-use, offersTool: page_publish }
+    reply: { text: only use_app is missing }
+  - when: { step: no-use }
+    reply: { text: publishing is missing }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+  - when: { toolName: use_app }
+    reply: { text: Done. }
+status: active

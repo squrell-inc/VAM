@@ -544,6 +544,10 @@ fn render_explain(value: &Value) -> String {
         .to_string()
 }
 
+const APPS_LINE_START: &str = "Allowed for apps";
+const APPS_NOTE: &str =
+    "Every agent may also make and use apps made of files, unless a rule names the tool.";
+
 fn render_tool(value: &Value) -> String {
     let name = value.get("toolName").and_then(Value::as_str).unwrap_or("-");
     let target = value.get("target").and_then(Value::as_str).unwrap_or("-");
@@ -567,6 +571,15 @@ fn render_tool(value: &Value) -> String {
         for row in rows {
             lines.push(render_scope_row(row, deciding_scope));
         }
+    }
+    // The table shows the rest of `text`; this sentence is in no row.
+    let text = value.get("text").and_then(Value::as_str).unwrap_or("");
+    if let Some(line) = text
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with(APPS_LINE_START))
+    {
+        lines.push(format!("  {line}"));
     }
     lines.join("\n")
 }
@@ -655,6 +668,7 @@ fn render_effective(value: &Value) -> String {
         let label = effective_label(tool);
         out.push_str(&format!("{name:<22} {decision:<8} {source:<22} {label}\n"));
     }
+    out.push_str(&format!("\n{APPS_NOTE}\n"));
     if let Some(web) = value.get("web").filter(|item| !item.is_null()) {
         let on = web.get("enabled").and_then(Value::as_bool) == Some(true);
         out.push_str(&format!("\nWEB  {}\n", if on { "on" } else { "off" }));
@@ -830,6 +844,40 @@ ASK   jira_create_issue  (skill:jira/create_issue)
     }
 
     #[test]
+    fn explain_tool_prints_the_apps_sentence_and_no_other_line_of_text() {
+        let mut value: Value = serde_json::from_str(TOOL_EXPLAIN).unwrap();
+        value["text"] = Value::String(
+            "Asks first.\n  Allowed for apps made of files: part of VAM.\nMore words.".into(),
+        );
+        assert_eq!(
+            render_explain(&value),
+            format!("{TOOL_GOLDEN}\n  Allowed for apps made of files: part of VAM.")
+        );
+    }
+
+    #[test]
+    fn explain_tool_without_the_apps_sentence_prints_no_line_of_text() {
+        let mut value: Value = serde_json::from_str(TOOL_EXPLAIN).unwrap();
+        value["text"] = Value::String("Asks first.\nMore words.".into());
+        assert_eq!(render_explain(&value), TOOL_GOLDEN);
+    }
+
+    #[test]
+    fn effective_prints_the_apps_line_under_the_tool_table_and_before_web() {
+        let value: Value = serde_json::from_str(
+            r#"{"version":"draft","tools":[{"toolName":"run","source":"builtin","decision":"deny"}],"web":{"enabled":true}}"#,
+        )
+        .unwrap();
+        let rendered = render_effective(&value);
+        let row = rendered.find("run ").expect("tool row");
+        let note = rendered
+            .find("Every agent may also make and use apps made of files, unless a rule names the tool.")
+            .expect("apps line");
+        let web = rendered.find("WEB  on").expect("web");
+        assert!(row < note && note < web, "{rendered}");
+    }
+
+    #[test]
     fn effective_table_shows_an_mcp_tool_as_ask_with_the_default_label() {
         let value: Value = serde_json::from_str(
             r#"{
@@ -851,7 +899,9 @@ ASK   jira_create_issue  (skill:jira/create_issue)
 version  draft
 
 TOOL                   DECISION SOURCE                 LABEL
-linear_create_issue    ASK      mcp linear.example     default (unspecified)";
+linear_create_issue    ASK      mcp linear.example     default (unspecified)
+
+Every agent may also make and use apps made of files, unless a rule names the tool.";
         assert_eq!(rendered, expected);
         assert!(rendered.contains("ASK"), "{rendered}");
         assert!(rendered.contains("default (unspecified)"), "{rendered}");

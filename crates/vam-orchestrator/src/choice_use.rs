@@ -217,6 +217,33 @@ pub(crate) fn consult(
     Ok(run.map(chosen))
 }
 
+/// What a saved "Always deny" says of an app call (FA-R121).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AppChoice {
+    /// No deny stands.
+    NoDeny,
+    /// This one refuses the call.
+    Denied(Chosen),
+    /// A deny may stand and can't be used now: own settings decide.
+    OwnSettings,
+}
+
+/// A saved "Always deny" is read for every app call, not only where the agent's rule asks. A
+/// saved allow is not used up. `row` is the tool's row as own settings have it.
+pub(crate) fn app_call_choice(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    lease: Option<&ExecutionLease>,
+    row: &SessionToolTarget,
+) -> AppChoice {
+    match consult(store, session_id, lease, Some(row), Ask::Plain) {
+        Ok(Some(chosen)) if chosen.decision == Decision::Deny => AppChoice::Denied(chosen),
+        // Also "no answer" when choices don't count here, where a deny may still stand.
+        Ok(_) if !deny_may_stand(store, session_id, &row.target, None) => AppChoice::NoDeny,
+        _ => AppChoice::OwnSettings,
+    }
+}
+
 /// Whether a saved "Always deny" of `target`, other than the choice `made_over`, may stand for
 /// the session's run. It reads a choice with no proof of whose words drive the run, so it only
 /// says yes or no, and a yes only ever makes a call stricter. What cannot be read is a yes.
