@@ -104,16 +104,12 @@ async fn run_with(
         }
     };
 
-    // 3. Where a trial may copy the data to, whatever vamd sent (FA-R72). Without a folder the
-    // field stays empty, and the core says that there is no room. Declared before the core is
+    // 3. Where a trial may copy the data to, whatever vamd sent (FA-R72). Only a full disk leaves
+    // the field empty, and then the core says that there is no room. Declared before the core is
     // started, so it is removed after the core is killed.
     let copy = match &mut request.ask {
         CoreAsk::Trial { copy_folder, .. } => {
-            let copy = CopyFolder::new(workspace_root)
-                .inspect_err(|e| {
-                    eprintln!("[guest-agent] no folder for a copy of an app's data: {e}")
-                })
-                .ok();
+            let copy = unless_full(CopyFolder::new(workspace_root))?;
             let path = copy.as_ref().and_then(|copy| copy.path.to_str());
             *copy_folder = path.unwrap_or_default().to_string();
             copy
@@ -164,6 +160,21 @@ async fn run_with(
         }
     }
     Ok(response(run, written, error))
+}
+
+/// `None` when the disk has no room for the folder. Anything else that keeps it from being made
+/// is a fault of the machine (FA-R73).
+fn unless_full<T>(made: std::io::Result<T>) -> Result<Option<T>, AppHandlerError> {
+    match made {
+        Ok(folder) => Ok(Some(folder)),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT)) => {
+            eprintln!("[guest-agent] no room for a copy of an app's data: {e}");
+            Ok(None)
+        }
+        Err(e) => Err(unavailable(&format!(
+            "no folder for a copy of the app's data: {e}"
+        ))),
+    }
 }
 
 fn broken(why: &str) -> AppHandlerError {

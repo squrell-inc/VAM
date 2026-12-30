@@ -1210,8 +1210,11 @@ pub(crate) async fn forward(
     if unsent_press {
         let _ = store.set_agent_press_session(&ctx.call_id, None);
     }
-    // Nothing was pressed by an answer that asks for changes, so nothing of a press is unsaved.
-    if answer.is_ok() && !older(&answer) {
+    // Nothing was pressed by an answer that asks for changes, so nothing of a press is unsaved,
+    // and no save is wanted for it.
+    if older(&answer) {
+        store.app_data.take_back(&target.session_id);
+    } else if answer.is_ok() {
         note_a_press_nobody_saved(store, ctx, target);
     }
     let verdict = match answer {

@@ -801,6 +801,8 @@ async fn a_core_that_asks_for_changes_again_is_bad_output() {
     assert_eq!(world.asked(), ["press", "prepare", "press"]);
     assert_eq!(world.row("twice").status, "failed");
     assert!(world.data_is_safe());
+    // A late checkpoint must not count as this press.
+    assert!(world.save_is_refused().await);
 
     // The words of a failed change are cut before what VAM adds to them.
     let long = json!({"ok": false,
