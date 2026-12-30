@@ -523,6 +523,22 @@ async fn a_mark_that_does_not_fit_the_kind_is_refused() {
 }
 
 #[tokio::test]
+async fn a_sample_that_vamd_sends_is_refused_and_makes_nothing() {
+    let Some(m) = machine() else {
+        return;
+    };
+    let mut request = m.request(Kind::Prepare, "");
+    let text = String::from_utf8(request.stdin).unwrap();
+    request.stdin = text
+        .replace(r#""kind":"prepare""#, r#""kind":"sample""#)
+        .into_bytes();
+    let err = m.run(&request).await.unwrap_err();
+    assert_eq!(err.code(), 3, "{err}");
+    assert!(err.to_string().contains("sample"), "{err}");
+    assert!(names(&m.root).is_empty());
+}
+
+#[tokio::test]
 async fn a_broken_request_is_refused_and_makes_nothing() {
     let Some(m) = machine() else {
         return;

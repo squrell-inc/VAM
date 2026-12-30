@@ -978,7 +978,7 @@ The three scenarios of FA-R107 and `an-agent-that-may-not-run-commands-is-not-of
 - [x] `FA-4.2` **The page of an app made of files in `vam-doc`** (R92). `vam-doc/src/app_page.rs:14` gets `app` (Interfaces), `draw` (`:96`) then takes `page_faults` and a
   new `small_app::drawn`, which gives the faults of the drawing as `app.blocks, line N: ...` (trap 1). Without `app` all stays as it is. Tests in `app_page.rs`: a wrong
   column, `:free` with `confirm`, 201 rows with `_more`, a fault of the drawing without the words `page.json`, `page.blocks` or `snapshot`, an old request as before.
-- [ ] `FA-4.3` **The kind `sample`** (R94, R6). `app_core.rs:82` `CoreAsk::Sample` with its arms (`:117-160`; 5 s, writes); `vam-app/src/lib.rs:49`, `main.rs:35` (the folder must be
+- [x] `FA-4.3` **The kind `sample`** (R94, R6). `app_core.rs:82` `CoreAsk::Sample` with its arms (`:117-160`; 5 s, writes); `vam-app/src/lib.rs:49`, `main.rs:35` (the folder must be
   there); new `vam-app/src/sample.rs`; `prepare.rs:68` `make` takes the sample rows, runs them after the tables under `Where::Sample` and before the number and the one
   commit. Refuses when `app.db`, `-journal`, `-wal` or `-shm` is there, also empty or a link. `core_run.rs:70` refuses the kind when vamd sends it. Tests in a new
   `vam-app/tests/sample.rs`: a file that is there, also with 0 bytes, stays as it was; a row that sets off a trigger; a row that fails leaves no table; an app with a

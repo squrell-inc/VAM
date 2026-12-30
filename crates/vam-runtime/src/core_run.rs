@@ -67,6 +67,10 @@ async fn run_with(
 ) -> Result<RunAppHandlerResponse, AppHandlerError> {
     // 1. Refuse what does not fit, before anything is made or started.
     let mut request = read_request(req)?;
+    // Made-up data is for a test of an app, which vamd never asks for (FA-R94).
+    if matches!(request.ask, CoreAsk::Sample { .. }) {
+        return Err(broken("sample is for the test of an app only"));
+    }
     let writes = !request.ask.only_looks();
     // A check and a look are marked, a prepare and a press are not (FA-R41).
     if req.only_look == writes {

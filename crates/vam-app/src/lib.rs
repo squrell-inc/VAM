@@ -16,6 +16,7 @@ pub mod press;
 pub mod rows;
 pub mod rule;
 pub mod run;
+pub mod sample;
 pub mod trial;
 pub mod values;
 
@@ -59,6 +60,7 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
             run.end_within(LOOK_LIMIT);
             prepare::prepare(&app, Path::new(data_folder), run)
         }
+        CoreAsk::Sample { data_folder } => sample::sample(&app, Path::new(data_folder), run),
         CoreAsk::Press {
             data_folder,
             action,
