@@ -108,6 +108,8 @@ impl ValueKind {
 pub enum Mark {
     Free,
     Ask,
+    /// Only the owner and approvers press it (TA-R170).
+    Approvers,
 }
 
 impl Action {

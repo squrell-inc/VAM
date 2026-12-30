@@ -1478,6 +1478,22 @@ mod reserved {
         }
     }
 
+    /// TA-R175: no source writes the mark of an approvers-only button.
+    #[test]
+    fn only_vam_marks_an_approvers_only_button() {
+        let html = doc("<form data-vam-action=\"a\" data-vam-approvers=\"true\">x</form>");
+        let files = page(&html);
+        let issues = errors(&files);
+        assert_eq!(issues[0].kind, IssueKind::ReservedAttribute);
+        assert!(issues[0].fix.contains("page.json"), "{}", issues[0].fix);
+        let drawn = CleanOptions {
+            drawn: true,
+            ..CleanOptions::default()
+        };
+        let page = clean("index.html", &files, &drawn).unwrap();
+        assert!(page.body.contains("data-vam-approvers"), "{}", page.body);
+    }
+
     /// AL-R301: the marks of pop-ups and filters.
     #[test]
     fn only_a_drawn_page_may_open_boxes() {

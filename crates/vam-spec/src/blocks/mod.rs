@@ -108,6 +108,9 @@ pub struct Checked {
     /// The ones the page asks the person about: a `Form` or `Button` that uses the action, a row
     /// button included, has a `confirm` or the tone "danger".
     pub asking_actions: Vec<String>,
+    /// The ones that `page.json` keeps for approvers: the drawn page marks their buttons
+    /// (TA-R175).
+    pub approver_actions: Vec<String>,
     /// The `page.json` starts the core of an app made of files, so the data may name lists that
     /// are cut (FA-R48). The data of other pages is theirs alone.
     pub made_of_files: bool,
@@ -258,6 +261,14 @@ pub(crate) fn check_asking(
         schema,
         actions: used,
         asking_actions: asking.clone(),
+        approver_actions: manifest
+            .and_then(|m| m.get("actions"))
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter(|(_, def)| crate::app_manifest::approvers_only(def))
+            .map(|(name, _)| name.clone())
+            .collect(),
         made_of_files: manifest
             .and_then(|m| m.pointer("/handler/command"))
             .is_some_and(|c| *c == serde_json::json!([crate::small_app::COMMAND])),

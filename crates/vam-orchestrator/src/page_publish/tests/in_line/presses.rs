@@ -962,3 +962,46 @@ async fn a_key_sent_again_never_runs_the_press_twice() {
     assert_eq!(second.body, first.body);
     assert_eq!(world.asked(), Vec::<&str>::new());
 }
+
+// ---- the mark of an approvers-only button (TA-R175) -----------------------------------------
+
+#[tokio::test]
+async fn the_page_of_a_press_an_open_and_a_read_marks_an_approvers_only_button() {
+    let mut world = pressing().await;
+    world.write_small(SNACKS, TABLES);
+    let actions = ACTIONS.replace(":free", ":approvers");
+    world
+        .chat
+        .write("apps/snacks/actions.sql", actions.as_bytes());
+    assert_eq!(world.publish(SNACKS).await.unwrap()["version"], 2);
+    let marked = "data-vam-action=\"add\" data-vam-approvers=\"true\"";
+
+    let pressed = press(&world, "marked").await;
+    let body = pressed.body["page"]["clean"]["body"].as_str().unwrap();
+    assert!(body.contains(marked), "{body}");
+
+    let job = job(&world, "unused", "add", json!({}));
+    let opened = crate::app_open::open(crate::app_open::OpenJob {
+        store: job.store,
+        manager: job.manager,
+        page: job.page,
+        caller: job.caller,
+    })
+    .await;
+    let body = opened.body["page"]["clean"]["body"].as_str().unwrap();
+    assert!(body.contains(marked), "{body}");
+
+    let page = world.page(SNACKS);
+    let version = world.chat.node.store.get_page_version(&page.page_id, 2);
+    let read = crate::page_publish::read_app_rendered_guarded(
+        world.chat.node.wm.layout().clone(),
+        page.space_id.clone(),
+        version.unwrap().unwrap().manifest_hash,
+        page.path.clone(),
+        AppData::Call(state()),
+        Default::default(),
+    )
+    .await;
+    let body = read.ok().and_then(Result::ok).unwrap().clean["body"].to_string();
+    assert!(body.contains("data-vam-approvers"), "{body}");
+}
