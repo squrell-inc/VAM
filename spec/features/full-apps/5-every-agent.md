@@ -4,7 +4,7 @@ code: FA
 lane: feat/full-apps
 phase: FA5 (size S)
 title: Every agent, now and later, can make, test and use apps with no setting
-status: approved
+status: verified
 approved_by: "the coordinator, under Roshan's delegation of 2026-12-29 10:59Z: yes to all nine questions, by name"
 approved_at: 2026-12-29T12:18Z
 spec_page: https://claude.ai/artifact/QZr7kxXk5JBBkfjVArm4ow
