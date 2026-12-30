@@ -121,7 +121,12 @@ async fn the_changes_of_one_audience_take_effect_in_the_order_they_came() {
         for audience in ["org", "owner", "org", "owner"] {
             let (changes, page) = (rig.changes.clone(), rig.row());
             sent.push(tokio::spawn(async move {
-                changes.share(page, audience.into(), Vec::new()).await
+                changes
+                    .share(
+                        page,
+                        crate::page_share::Audience::without_levels(audience, &[]),
+                    )
+                    .await
             }));
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -189,7 +194,11 @@ async fn a_confirmed_outside_action_that_waited_across_the_move_is_refused() {
     };
     let (watch, reached, go) = held_at(MoveStep::Listed);
     let users = vec!["bob".to_string()];
-    let share = changes.share_watched(rig.row(), "users".into(), users, watch);
+    let share = changes.share_watched(
+        rig.row(),
+        crate::page_share::Audience::without_levels("users", &users),
+        watch,
+    );
     let args = json!({});
     let action = async {
         arrives(reached).await;

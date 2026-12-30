@@ -31,7 +31,7 @@ use crate::page_data::turn::{
 };
 use crate::page_data::{Changer, Refusal};
 use crate::page_publish::{delete_manifest, manifest_file_name, MANIFEST_PREFIX};
-use crate::page_share::set_page_audience_in;
+use crate::page_share::{set_page_audience_in, Audience};
 use crate::pages::PageRow;
 use crate::workflow::SqliteWorkflowStore;
 
@@ -85,21 +85,14 @@ impl<E: EndAppSession + Clone> Changes<E> {
     /// its own place in the same step (TA-R1). Once it is there, and for `owner`, only the
     /// audience changes (TA-R10). A change that comes while a move runs takes effect after it, so
     /// the move never overwrites it (TA-R8). The change goes on when the caller hangs up.
-    pub(crate) async fn share(
-        &self,
-        page: PageRow,
-        audience: String,
-        users: Vec<String>,
-    ) -> Result<(), Refusal> {
-        self.share_watched(page, audience, users, Arc::new(|_| true))
-            .await
+    pub(crate) async fn share(&self, page: PageRow, to: Audience) -> Result<(), Refusal> {
+        self.share_watched(page, to, Arc::new(|_| true)).await
     }
 
     pub(crate) async fn share_watched(
         &self,
         page: PageRow,
-        audience: String,
-        users: Vec<String>,
+        to: Audience,
         watch: Watch,
     ) -> Result<(), Refusal> {
         let me = self.clone();
@@ -110,14 +103,11 @@ impl<E: EndAppSession + Clone> Changes<E> {
             let now = me.store.get_page_any_owner(&page.page_id)?;
             let now = now.ok_or(Refusal::NotFound)?;
             let moves = now.kind == "app"
-                && audience != "owner"
+                && to.audience != "owner"
                 && !me.store.is_app_place(&now.space_id)?;
             if !moves {
                 let owner = &now.owner_user_id;
-                return match me
-                    .store
-                    .set_page_audience(owner, &now.page_id, &audience, &users)?
-                {
+                return match me.store.save_page_audience(owner, &now.page_id, &to)? {
                     true => Ok(()),
                     false => Err(Refusal::NotFound),
                 };
@@ -135,7 +125,7 @@ impl<E: EndAppSession + Clone> Changes<E> {
                     layout: &me.layout,
                     watch: &watch,
                 };
-                moving.carry_out(&now, &audience, &users)
+                moving.carry_out(&now, &to)
             })
             .await
         })
@@ -184,7 +174,7 @@ impl Move<'_> {
         }
     }
 
-    fn carry_out(&self, page: &PageRow, audience: &str, users: &[String]) -> Result<(), Refusal> {
+    fn carry_out(&self, page: &PageRow, to: &Audience) -> Result<(), Refusal> {
         self.reached(MoveStep::Held)?;
         if self.store.is_degraded() {
             return Err(Refusal::Storage);
@@ -226,9 +216,10 @@ impl Move<'_> {
             base_version: page.current_version,
             made_at,
         };
-        let slept = self.store.data_set_locks.with(old, || {
-            self.write_step(page, &place, &link, &kept, audience, users)
-        })?;
+        let slept = self
+            .store
+            .data_set_locks
+            .with(old, || self.write_step(page, &place, &link, &kept, to))?;
         if (self.watch)(MoveStep::Moved) {
             for dir in &slept {
                 crate::suspend::remove_taken(dir);
@@ -328,13 +319,12 @@ impl Move<'_> {
         place: &str,
         link: &Link,
         kept: &[(i64, String)],
-        audience: &str,
-        users: &[String],
+        to: &Audience,
     ) -> Result<Vec<PathBuf>, Refusal> {
         let written = match (self.watch)(MoveStep::Commit) {
             true => self.store.durably(|conn| {
                 let tx = conn.transaction()?;
-                let done = self.in_the_step(&tx, page, place, link, kept, audience, users);
+                let done = self.in_the_step(&tx, page, place, link, kept, to);
                 if done.is_ok() {
                     tx.commit()?;
                 }
@@ -369,8 +359,7 @@ impl Move<'_> {
         place: &str,
         link: &Link,
         kept: &[(i64, String)],
-        audience: &str,
-        users: &[String],
+        to: &Audience,
     ) -> Result<Vec<PathBuf>, Refusal> {
         let sql = |e: rusqlite::Error| Refusal::from(OrchestratorError::from(e));
         let (id, old) = (page.page_id.as_str(), page.space_id.as_str());
@@ -422,7 +411,7 @@ impl Move<'_> {
             tx.execute(&update, params![id, place]).map_err(sql)?;
         }
         add_link_in(tx, link)?;
-        if !set_page_audience_in(tx, &page.owner_user_id, id, audience, users)? {
+        if !set_page_audience_in(tx, &page.owner_user_id, id, to)? {
             return Err(Refusal::NotFound);
         }
         Ok(crate::suspend::take_rows_of_space(tx, old)?)

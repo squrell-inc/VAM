@@ -36,7 +36,7 @@ use crate::error::OrchestratorError;
 use crate::page_calls::Reply;
 use crate::page_data::{looking, page_not_found, Refusal};
 use crate::page_publish::{self, DrawError};
-use crate::page_share::{self, Access, Caller};
+use crate::page_share::{self, Access, Audience, Caller, Level};
 use crate::pages::{PageFilter, PageRow, VersionRow};
 
 const SCOPE: &str = "runs:write";
@@ -252,7 +252,7 @@ async fn get_page(
     }
     let (page, viewer) = match reach(&state, &auth, &id)? {
         Access::Owner(page) => (page, false),
-        Access::Viewer(page) => (page, true),
+        Access::Viewer(page, _) => (page, true),
     };
     let version = version_query(&extra, page.current_version)?;
     // A viewer reads the current version only (SL-R11).
@@ -490,7 +490,7 @@ async fn get_asset(
     state.pdp.authorize(&auth, "GetPageAsset", SCOPE)?;
     let (page, viewer) = match reach(&state, &auth, &id)? {
         Access::Owner(page) => (page, false),
-        Access::Viewer(page) => (page, true),
+        Access::Viewer(page, _) => (page, true),
     };
     // An app page has no assets route (the files of an app version are in the page body).
     if page.kind == "app" {
@@ -655,7 +655,15 @@ fn audience_body(state: &AppState, page: &PageRow) -> Result<Value, ApiError> {
         people.sort_by_key(|p| (label(p).to_lowercase(), p.username.to_lowercase()));
         people
             .iter()
-            .map(|p| json!({ "userId": p.user_id, "label": label(p), "username": p.username }))
+            .map(|p| {
+                let mut person =
+                    json!({ "userId": p.user_id, "label": label(p), "username": p.username });
+                // Only an app has levels, and a person named before them has none.
+                if let Some(level) = p.level.filter(|_| page.kind == "app") {
+                    person["level"] = json!(level.as_str());
+                }
+                person
+            })
             .collect()
     };
     let now = page_share::now_secs();
@@ -674,13 +682,19 @@ fn audience_body(state: &AppState, page: &PageRow) -> Result<Value, ApiError> {
             })
         })
         .collect();
-    Ok(json!({
+    let mut body = json!({
         "audience": page.audience,
         "users": users,
         "orgSharing": state.store.node_org_sharing()?,
         "shareUrl": share_url(state, &page.page_id)?,
         "readers": readers,
-    }))
+    });
+    if page.kind == "app" && page.audience == "org" {
+        if let Some(level) = state.store.page_org_level(&page.page_id)? {
+            body["orgLevel"] = json!(level.as_str());
+        }
+    }
+    Ok(body)
 }
 
 fn audience_invalid(msg: &str) -> ApiError {
@@ -701,8 +715,9 @@ async fn get_audience(
     ))
 }
 
-/// The audience and named ids a PUT body asks for, or why it is refused (SL-R21).
-fn parse_audience(body: &[u8]) -> Result<(String, Vec<String>), ApiError> {
+/// The audience a PUT body asks for, or why it is refused (SL-R21). The body of an app names
+/// levels (team-apps TA-R40); that of any other page has `userIds` as before (TA-R42).
+fn parse_audience(app: bool, body: &[u8]) -> Result<Audience, ApiError> {
     let v: Value = serde_json::from_slice(body)
         .map_err(|_| audience_invalid("the body must be a JSON object"))?;
     let audience = v
@@ -710,6 +725,9 @@ fn parse_audience(body: &[u8]) -> Result<(String, Vec<String>), ApiError> {
         .and_then(Value::as_str)
         .filter(|a| page_share::AUDIENCES.contains(a))
         .ok_or_else(|| audience_invalid("audience must be owner, users or org"))?;
+    if app {
+        return parse_app_audience(audience, &v);
+    }
     let mut ids: Vec<String> = Vec::new();
     if audience == "users" {
         let listed = v
@@ -729,7 +747,76 @@ fn parse_audience(body: &[u8]) -> Result<(String, Vec<String>), ApiError> {
             }
         }
     }
-    Ok((audience.to_string(), ids))
+    Ok(Audience::without_levels(audience, &ids))
+}
+
+/// The body for an app: `orgLevel` with `org` only, `people` with `users` or `org`, and no other
+/// field anywhere. A field that is `null` is there, not left out.
+fn parse_app_audience(audience: &str, v: &Value) -> Result<Audience, ApiError> {
+    let org_level = v.get("orgLevel");
+    if org_level.and_then(Value::as_str) == Some(Level::Change.as_str()) {
+        return Err(bad(
+            "level_not_allowed: the whole company can be given look or use, not change",
+        ));
+    }
+    let only = |v: &Value, fields: &[&str]| {
+        v.as_object()
+            .is_some_and(|o| o.keys().all(|k| fields.contains(&k.as_str())))
+    };
+    if !only(v, &["audience", "orgLevel", "people"]) {
+        return Err(audience_invalid(
+            "the body of an app takes audience, orgLevel and people only",
+        ));
+    }
+    let org_level = match org_level {
+        None if audience != "org" => None,
+        Some(word) if audience == "org" => {
+            let level = word.as_str().and_then(Level::parse);
+            Some(level.ok_or_else(|| audience_invalid("orgLevel must be look or use"))?)
+        }
+        _ => {
+            return Err(audience_invalid(
+                "orgLevel is required for org, and only there",
+            ))
+        }
+    };
+    let listed: &[Value] = match v.get("people") {
+        None if audience != "users" => &[],
+        Some(people) if audience != "owner" => people
+            .as_array()
+            .ok_or_else(|| audience_invalid("people must be a list"))?,
+        None => return Err(audience_invalid("people is required for users")),
+        Some(_) => return Err(audience_invalid("people is not for owner")),
+    };
+    // Bounded before the walk, so a huge list costs nothing.
+    let fewest = usize::from(audience == "users");
+    if listed.len() < fewest || listed.len() > page_share::MAX_AUDIENCE_USERS {
+        return Err(audience_invalid(
+            "people must hold 1 to 50 people, or 0 to 50 with org",
+        ));
+    }
+    let mut people: Vec<(String, Option<Level>)> = Vec::new();
+    for person in listed {
+        let id = person.get("userId").and_then(Value::as_str);
+        let level = person
+            .get("level")
+            .and_then(Value::as_str)
+            .and_then(Level::parse);
+        let (Some(id), Some(level), true) = (id, level, only(person, &["userId", "level"])) else {
+            return Err(audience_invalid(
+                "each person takes a userId and a level of look, use or change",
+            ));
+        };
+        if people.iter().any(|(seen, _)| seen == id) {
+            return Err(audience_invalid("a person is named twice"));
+        }
+        people.push((id.to_string(), Some(level)));
+    }
+    Ok(Audience {
+        audience: audience.to_string(),
+        org_level,
+        people,
+    })
 }
 
 async fn put_audience(
@@ -742,9 +829,9 @@ async fn put_audience(
     state.pdp.authorize(&auth, "PutPageAudience", SCOPE)?;
     // The owner gate comes before the body is read: a stranger learns nothing from a 400.
     let page = owned(&state, &auth, &id)?;
-    let (audience, ids) = parse_audience(&body)?;
+    let to = parse_audience(page.kind == "app", &body)?;
     // SL-R22: the switch is off, so the whole org cannot be chosen. A stored `org` stays as is.
-    if audience == "org" && !state.store.node_org_sharing()? {
+    if to.audience == "org" && !state.store.node_org_sharing()? {
         return Err(OrchestratorError::PermissionDenied(
             "org_sharing_off: whole-org sharing is switched off for this node".to_string(),
         )
@@ -752,12 +839,12 @@ async fn put_audience(
     }
     if let Some(problem) = state
         .store
-        .audience_user_problem(&page.owner_user_id, &ids)?
+        .audience_user_problem(&page.owner_user_id, &to.user_ids())?
     {
         return Err(audience_invalid(&problem));
     }
     // Team-apps TA-R3: an old app stays where it is, and private.
-    if page.kind == "app" && audience != "owner" && !is_small_app(&page.path) {
+    if page.kind == "app" && to.audience != "owner" && !is_small_app(&page.path) {
         let message =
             "this app must be rebuilt first: it was made in the old format, which can't be shared";
         let reply = Reply::error(400, "InvalidArgument", "old_format", message);
@@ -765,9 +852,7 @@ async fn put_audience(
     }
     // Sharing moves a small app into its own place (TA-R1); else only the audience changes. The
     // changes of one page go one after the other (TA-R8).
-    let changed = crate::api::page_data::changes(&state)
-        .share(page, audience, ids)
-        .await;
+    let changed = crate::api::page_data::changes(&state).share(page, to).await;
     match changed {
         Ok(()) => {}
         Err(crate::page_data::Refusal::NotFound) => return Err(missing()),
@@ -788,9 +873,13 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::api::tests::{Api, ADMIN, MEMBER};
     use crate::data_sets::test_node::Node;
     use crate::data_sets::tests::files;
     use crate::page_clean::guarded;
+    use crate::pages::NewVersion;
+    use crate::users::UserRole;
+    use crate::workflow::SqliteWorkflowStore;
 
     async fn late() -> Result<Result<page_publish::StoredVersion, DrawError>, ()> {
         guarded(Duration::from_millis(20), || {
@@ -813,6 +902,235 @@ mod tests {
         // A document or a deck is only read: no drawing, so no reason.
         let read = opened("pg_1", 1, "readable", false, late().await);
         assert_eq!(read.unwrap_err(), None);
+    }
+
+    /// The people named in a body, `u0` to `u<n - 1>`, each with `use`.
+    fn listed(n: usize) -> Vec<Value> {
+        (0..n)
+            .map(|i| json!({ "userId": format!("u{i}"), "level": "use" }))
+            .collect()
+    }
+
+    fn parsed(app: bool, body: &Value) -> Result<Audience, String> {
+        parse_audience(app, body.to_string().as_bytes()).map_err(|e| {
+            assert_eq!(e.status, StatusCode::BAD_REQUEST);
+            e.message.split(':').next().unwrap().to_string()
+        })
+    }
+
+    /// Team-apps TA-R40, TA-R41: each row of the body table of an app.
+    #[test]
+    fn the_body_of_an_app_names_levels() {
+        let bob = |level: &str| json!({ "userId": "bob", "level": level });
+        let ok = |body: Value| parsed(true, &body).unwrap();
+        assert_eq!(ok(json!({ "audience": "owner" })).people, vec![]);
+        let users = ok(json!({ "audience": "users",
+            "people": [bob("look"), { "userId": "cat", "level": "change" }] }));
+        assert_eq!(users.org_level, None);
+        assert_eq!(
+            users.people,
+            vec![
+                ("bob".to_string(), Some(Level::Look)),
+                ("cat".to_string(), Some(Level::Change))
+            ]
+        );
+        for level in ["look", "use"] {
+            let org = ok(json!({ "audience": "org", "orgLevel": level }));
+            assert_eq!((org.org_level, org.people), (Level::parse(level), vec![]));
+            let org = ok(json!({ "audience": "org", "orgLevel": level, "people": [] }));
+            assert_eq!(org.people, vec![]);
+        }
+        let org = ok(json!({ "audience": "org", "orgLevel": "use", "people": [bob("use")] }));
+        assert_eq!(org.people.len(), 1);
+        for audience in ["users", "org"] {
+            let body = |n: usize| match audience {
+                "org" => json!({ "audience": audience, "orgLevel": "look", "people": listed(n) }),
+                _ => json!({ "audience": audience, "people": listed(n) }),
+            };
+            assert_eq!(ok(body(50)).people.len(), 50);
+            assert_eq!(parsed(true, &body(51)), Err("audience_invalid".into()));
+        }
+
+        let not_change = json!({ "audience": "org", "orgLevel": "change" });
+        assert_eq!(parsed(true, &not_change), Err("level_not_allowed".into()));
+        for wrong in [
+            json!([]),
+            json!({}),
+            json!({ "audience": "everyone" }),
+            json!({ "audience": "owner", "orgLevel": null }),
+            json!({ "audience": "owner", "orgLevel": "look" }),
+            json!({ "audience": "owner", "people": [] }),
+            json!({ "audience": "owner", "people": null }),
+            json!({ "audience": "owner", "userIds": [] }),
+            json!({ "audience": "users" }),
+            json!({ "audience": "users", "people": [] }),
+            json!({ "audience": "users", "people": null }),
+            json!({ "audience": "users", "people": {} }),
+            json!({ "audience": "users", "userIds": ["bob"] }),
+            json!({ "audience": "users", "people": [bob("use")], "userIds": ["bob"] }),
+            json!({ "audience": "users", "people": [bob("use")], "orgLevel": "use" }),
+            json!({ "audience": "users", "people": [bob("use")], "orgLevel": null }),
+            json!({ "audience": "users", "people": ["bob"] }),
+            json!({ "audience": "users", "people": [["bob", "use"]] }),
+            json!({ "audience": "users", "people": [{ "userId": "bob" }] }),
+            json!({ "audience": "users", "people": [{ "level": "use" }] }),
+            json!({ "audience": "users", "people": [{ "userId": 1, "level": "use" }] }),
+            json!({ "audience": "users", "people": [bob("approver")] }),
+            json!({ "audience": "users", "people": [bob("Use")] }),
+            json!({ "audience": "users",
+                "people": [{ "userId": "bob", "level": "use", "approver": true }] }),
+            json!({ "audience": "users", "people": [bob("use"), bob("look")] }),
+            json!({ "audience": "org" }),
+            json!({ "audience": "org", "orgLevel": null }),
+            json!({ "audience": "org", "orgLevel": "approver" }),
+            json!({ "audience": "org", "orgLevel": "look", "people": null }),
+        ] {
+            assert_eq!(
+                parsed(true, &wrong),
+                Err("audience_invalid".into()),
+                "{wrong}"
+            );
+        }
+    }
+
+    /// Team-apps TA-R42: any other page takes `userIds` as before, and no level.
+    #[test]
+    fn the_body_of_another_page_is_as_before() {
+        let body = json!({ "audience": "users", "userIds": ["bob", "bob"],
+            "orgLevel": "change", "people": 1 });
+        let to = parsed(false, &body).unwrap();
+        assert_eq!(to, Audience::without_levels("users", &["bob".to_string()]));
+        let org = parsed(false, &json!({ "audience": "org" })).unwrap();
+        assert_eq!(org, Audience::without_levels("org", &[]));
+        let people = json!({ "audience": "users", "people": listed(1) });
+        assert_eq!(parsed(false, &people), Err("audience_invalid".into()));
+    }
+
+    /// A page of `ada`, and for a small app its own place.
+    fn page_of_ada(store: &SqliteWorkflowStore, path: &str, kind: &str) -> String {
+        let id = store
+            .publish_page_version(&NewVersion {
+                owner_user_id: "ada",
+                space_id: "sp_work",
+                path,
+                kind,
+                title: "Snacks",
+                size: None,
+                refresh_note: None,
+                agent_urn: "urn:vam:agent:x",
+                agent_version: "1.0.0",
+                thread_id: "th_1",
+                manifest_hash: "h1",
+                source_manifest: None,
+                run_id: "run-1",
+                call_id: path,
+                bytes_total: 1,
+                asset_count: 0,
+                clean_report: "[]",
+            })
+            .unwrap()
+            .page_id;
+        if is_small_app(path) {
+            let conn = store.pages_conn().unwrap();
+            let place = format!("sp_of_{id}");
+            crate::app_place::make_place_in(&conn, &place, "ada", &id).unwrap();
+            conn.execute(
+                "UPDATE pages SET space_id = ?2 WHERE page_id = ?1",
+                [&id, &place],
+            )
+            .unwrap();
+        }
+        id
+    }
+
+    /// Team-apps TA-R40 to TA-R42 on the route: the answer holds the levels as stored, and of
+    /// two faults the first of the order is answered and nothing changes.
+    #[tokio::test]
+    async fn the_audience_route_stores_levels_and_refuses_in_order() {
+        let api = Api::new();
+        for i in 0..50 {
+            let id = format!("u{i}");
+            api.store
+                .create_user_with_role(&id, &id, UserRole::Member)
+                .unwrap();
+        }
+        let app = page_of_ada(&api.store, "apps/snacks/app.blocks", "app");
+        let old = page_of_ada(&api.store, "apps/old/page.json", "app");
+        let doc = page_of_ada(&api.store, "report.html", "document");
+        let uri = |page: &str| format!("/v1/pages/{page}/audience");
+        let (app, old, doc) = (uri(&app), uri(&old), uri(&doc));
+        let put = |uri: &str, body: Value| {
+            let (api, uri) = (&api, uri.to_string());
+            async move { api.call(MEMBER, "PUT", &uri, &body).await }
+        };
+        let get = |uri: &str| {
+            let (api, uri) = (&api, uri.to_string());
+            async move { api.call(MEMBER, "GET", &uri, &Value::Null).await.1 }
+        };
+
+        let (status, body) = put(&app, json!({ "audience": "users", "people": listed(50) })).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["users"].as_array().unwrap().len(), 50);
+        assert_eq!(body["users"][0]["level"], "use");
+        assert!(body.get("orgLevel").is_none());
+        let company = json!({ "audience": "org", "orgLevel": "look",
+            "people": [{ "userId": "u1", "level": "change" }] });
+        let (status, body) = put(&app, company.clone()).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["orgLevel"], "look");
+        assert_eq!(body["users"].as_array().unwrap().len(), 1);
+        assert_eq!(body["users"][0]["level"], "change");
+        let kept = get(&app).await;
+        assert_eq!(kept, body);
+
+        let ghost = json!({ "audience": "org", "orgLevel": "look",
+            "people": [{ "userId": "usr_none", "level": "use" }] });
+        let change = json!({ "audience": "org", "orgLevel": "change" });
+        let no_level = json!({ "audience": "org", "userIds": [] });
+        let refused = |answer: (u16, Value), status: u16, code: &str| {
+            assert_eq!(answer.0, status, "{}", answer.1);
+            assert!(answer.1.to_string().contains(code), "{code}: {}", answer.1);
+        };
+        // Not the owner comes before the body.
+        let other = api.call(ADMIN, "PUT", &app, &change).await;
+        refused(other, 404, "not found");
+        // A person who can't be named comes before the old format.
+        refused(put(&old, ghost.clone()).await, 400, "audience_invalid");
+        let company_of_old = json!({ "audience": "org", "orgLevel": "use" });
+        refused(put(&old, company_of_old.clone()).await, 400, "old_format");
+        // The app's rules for the body come before the old format too.
+        let before = json!({ "audience": "users", "userIds": ["u1"] });
+        refused(put(&old, before).await, 400, "audience_invalid");
+
+        api.store.put_node_org_sharing(false).unwrap();
+        // The body comes before the switch.
+        refused(put(&app, change).await, 400, "level_not_allowed");
+        refused(put(&app, no_level).await, 400, "audience_invalid");
+        // The switch comes before the people and the old format.
+        refused(put(&app, ghost).await, 403, "org_sharing_off");
+        refused(put(&old, company_of_old).await, 403, "org_sharing_off");
+        // Nothing changed, and what is stored is told with the switch off too.
+        let now = get(&app).await;
+        assert_eq!(
+            (&now["audience"], &now["orgLevel"], &now["users"]),
+            (&kept["audience"], &kept["orgLevel"], &kept["users"])
+        );
+
+        // Named before there were levels: none is told.
+        api.store
+            .set_page_audience("ada", &app_id(&app), "users", &["u2".to_string()])
+            .unwrap();
+        let now = get(&app).await;
+        assert_eq!(now["users"][0]["userId"], "u2");
+        assert!(now["users"][0].get("level").is_none());
+
+        let (status, body) = put(&doc, json!({ "audience": "users", "userIds": ["u1"] })).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(body["users"][0].get("level").is_none());
+    }
+
+    fn app_id(uri: &str) -> String {
+        uri.split('/').nth(3).unwrap().to_string()
     }
 
     /// DS-R312. The answers as `GET /v1/pages/{id}?dataVersion=` gives them.
