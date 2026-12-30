@@ -486,8 +486,8 @@ fn picture(run: &Captured) -> Option<Vec<u8>> {
     }
     let answer: CoreAnswer = serde_json::from_slice(&run.stdout).ok()?;
     let state = answer.state.filter(|_| answer.ok)?;
-    let more = answer.core.map(|core| core.more).unwrap_or_default();
-    let data = vam_spec::small_app::page_data(state, &more);
+    let core = answer.core.unwrap_or_default();
+    let data = vam_spec::small_app::page_data(state, &core.more, &core.pages);
     let mut bytes = serde_json::to_vec_pretty(&data).ok()?;
     bytes.push(b'\n');
     Some(bytes)

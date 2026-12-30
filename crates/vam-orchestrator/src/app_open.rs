@@ -331,7 +331,7 @@ async fn prepare(
 /// The data of an answer, as a page keeps and draws it.
 fn screen(answered: Answered) -> Option<Value> {
     let state = answered.answer.state?;
-    Some(page_data(state, &answered.core.more))
+    Some(page_data(state, &answered.core.more, &answered.core.pages))
 }
 
 fn asks_for_a_prepare(error: Option<&CoreError>) -> bool {

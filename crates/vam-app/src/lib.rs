@@ -11,12 +11,14 @@ pub mod end;
 pub mod fault;
 pub mod look;
 pub mod open;
+pub mod place;
 pub mod prepare;
 pub mod press;
 pub mod rows;
 pub mod rule;
 pub mod run;
 pub mod sample;
+pub mod steps;
 pub mod trial;
 pub mod values;
 
@@ -28,6 +30,7 @@ use vam_spec::app_core::{
     code, CoreAnswer, CoreAsk, CorePart, CoreRequest, OldTables, LOOK_LIMIT, MAX_ANSWER_BYTES,
 };
 use vam_spec::app_files::{self, App};
+use vam_spec::app_place::At;
 
 pub use run::{Phase, Run, Saved};
 
@@ -52,22 +55,43 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
         CoreAsk::Trial {
             data_folder,
             copy_folder,
-            ..
-        } => trial::trial(&app, Path::new(data_folder), copy_folder, run),
-        CoreAsk::Look { data_folder, .. } => look::look(&app, Path::new(data_folder), run),
-        CoreAsk::Prepare { data_folder, .. } => {
+            at,
+        } => placed(&app, at.as_ref(), |place| {
+            trial::trial(&app, Path::new(data_folder), copy_folder, place, run)
+        }),
+        CoreAsk::Look { data_folder, at } => placed(&app, at.as_ref(), |place| {
+            look::look(&app, Path::new(data_folder), place, run)
+        }),
+        CoreAsk::Prepare { data_folder, at } => placed(&app, at.as_ref(), |place| {
             // With no change missing it has the time of a look; `changes::run` lifts that
             // (FA-R69).
             run.end_within(LOOK_LIMIT);
-            prepare::prepare(&app, Path::new(data_folder), run)
-        }
-        CoreAsk::Sample { data_folder } => sample::sample(&app, Path::new(data_folder), run),
+            prepare::prepare(&app, Path::new(data_folder), place, run)
+        }),
+        CoreAsk::Sample { data_folder } => placed(&app, None, |place| {
+            sample::sample(&app, Path::new(data_folder), place, run)
+        }),
         CoreAsk::Press {
             data_folder,
             action,
             values,
-            ..
-        } => press::press(&app, Path::new(data_folder), action, values, run),
+            at,
+        } => placed(&app, at.as_ref(), |place| {
+            press::press(&app, Path::new(data_folder), action, values, place, run)
+        }),
+    }
+}
+
+/// Answers with the place that `at` names. One that the files don't know is refused before
+/// anything is opened.
+fn placed(
+    app: &App,
+    at: Option<&At>,
+    then: impl FnOnce(Option<&place::Place>) -> CoreAnswer,
+) -> CoreAnswer {
+    match place::resolve(app, at) {
+        Ok(place) => then(place.as_ref()),
+        Err(words) => answers::failed(code::REFUSED, words),
     }
 }
 
