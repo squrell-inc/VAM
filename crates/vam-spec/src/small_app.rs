@@ -58,7 +58,7 @@ pub struct ReadApp {
 /// [`app_files::too_large`] before it reads a file.
 ///
 /// Publish and `try_app` both read through this, so both refuse what is not built yet (full-apps
-/// FA10): the files of `screens/` until its W6, and a `-- moves:` line until its W5.
+/// FA10): the files of `screens/` until its W6.
 pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
     let screens: Vec<String> = raw
         .keys()
@@ -92,24 +92,16 @@ pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault
         }
         faults
     });
-    let not_yet = |file: String, line, fix: &str| Fault {
-        file,
-        line,
-        place: None,
-        wrong: "not in this part yet".to_string(),
-        fix: fix.to_string(),
-    };
-    let mut early: Vec<Fault> = screens
+    let early: Vec<Fault> = screens
         .into_iter()
-        .map(|file| not_yet(clip_chars(&file, MAX_WRONG_CHARS), None, "Remove it."))
+        .map(|file| Fault {
+            file: clip_chars(&file, MAX_WRONG_CHARS),
+            line: None,
+            place: None,
+            wrong: "not in this part yet".to_string(),
+            fix: "Remove it.".to_string(),
+        })
         .collect();
-    let moves = files
-        .get("tables.sql")
-        .map(|sql| app_files::moves_lines(sql));
-    early.extend(moves.into_iter().flatten().map(|line| {
-        let fix = "Remove the `-- moves:` line.";
-        not_yet("tables.sql".to_string(), Some(line), fix)
-    }));
     if !early.is_empty() {
         let mut faults = app.err().unwrap_or_default();
         faults.extend(early);

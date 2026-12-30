@@ -23,7 +23,7 @@ pub use header::slots;
 pub use screens::{questions_of, screen_source, Screen};
 pub use sql::Sql;
 use statement::Of;
-pub use steps::{moves_lines, Steps};
+pub use steps::Steps;
 
 /// The files of an app: name inside the app folder, and text.
 pub type Files = BTreeMap<String, String>;
