@@ -65,13 +65,33 @@ fn machine() -> Option<Machine> {
 enum Kind {
     Check,
     Look,
+    Trial,
     Prepare,
     Press,
 }
 
-const ALL: [Kind; 4] = [Kind::Check, Kind::Look, Kind::Prepare, Kind::Press];
+const ALL: [Kind; 5] = [
+    Kind::Check,
+    Kind::Look,
+    Kind::Trial,
+    Kind::Prepare,
+    Kind::Press,
+];
+
+/// What a vamd might send as the folder for a trial's copy: the guest takes no notice of it.
+const SENT_COPY_FOLDER: &str = "/etc";
 
 impl Machine {
+    /// Where the guest keeps the folders for copies: beside the workspace.
+    fn disk(&self) -> &Path {
+        self.root.parent().unwrap()
+    }
+
+    /// The folders for copies that there are now.
+    fn copies(&self) -> Vec<String> {
+        names(&self.disk().join(".vam"))
+    }
+
     fn app(&self) -> PathBuf {
         self.root.join("apps/todo")
     }
@@ -100,6 +120,10 @@ impl Machine {
         let ask = match kind {
             Kind::Check => CoreAsk::Check { old: None },
             Kind::Look => CoreAsk::Look { data_folder },
+            Kind::Trial => CoreAsk::Trial {
+                data_folder,
+                copy_folder: SENT_COPY_FOLDER.into(),
+            },
             Kind::Prepare => CoreAsk::Prepare { data_folder },
             Kind::Press => CoreAsk::Press {
                 data_folder,
@@ -123,7 +147,7 @@ impl Machine {
                 nanos: 0,
             }),
             snapshot_path: PICTURE.into(),
-            only_look: matches!(kind, Kind::Check | Kind::Look),
+            only_look: matches!(kind, Kind::Check | Kind::Look | Kind::Trial),
             ..Default::default()
         }
     }
@@ -307,7 +331,7 @@ async fn a_missing_app_folder_is_made_for_a_prepare_and_a_press_only() {
         };
         let out = m.run(&m.request(kind, "")).await.unwrap();
         assert_eq!(out.exit_code, 0, "{kind:?}");
-        if matches!(kind, Kind::Check | Kind::Look) {
+        if matches!(kind, Kind::Check | Kind::Look | Kind::Trial) {
             assert!(names(&m.root).is_empty(), "{kind:?} made something");
             // The short check before a long request names the workspace itself.
             let mut at_root = m.request(Kind::Check, "");
@@ -404,7 +428,7 @@ async fn a_link_on_the_way_to_the_data_folder_is_refused() {
         std::fs::rename(&at, &aside).unwrap();
         std::os::unix::fs::symlink(&aside, &at).unwrap();
         let before = names(&aside);
-        for kind in [Kind::Look, Kind::Prepare, Kind::Press] {
+        for kind in [Kind::Look, Kind::Trial, Kind::Prepare, Kind::Press] {
             let err = m.run(&m.request(kind, "")).await.unwrap_err();
             assert_eq!(err.code(), 3, "{level} {kind:?}: {err}");
         }
@@ -484,6 +508,7 @@ async fn a_mark_that_does_not_fit_the_kind_is_refused() {
         let err = m.run(&request).await.unwrap_err();
         assert_eq!(err.code(), 3, "{kind:?}: {err}");
         assert!(names(&m.root).is_empty(), "{kind:?}");
+        assert!(!m.disk().join(".vam").exists(), "{kind:?}");
     }
     // An app with its own program has no such mark: what it writes is saved.
     let dir = tempfile::tempdir().unwrap();
@@ -592,10 +617,16 @@ async fn no_more_than_the_allowed_output_is_read() {
 }
 
 /// How `run` starts under the core's locks for `program`: `None` when it did, else the error.
-fn start_under(run: &Path, data: Option<(&std::fs::File, bool)>, program: &Path) -> Option<i32> {
+fn start_under(
+    run: &Path,
+    data: Option<(&std::fs::File, bool)>,
+    copy: Option<&std::fs::File>,
+    program: &Path,
+) -> Option<i32> {
     use std::os::fd::AsFd;
     use std::os::unix::process::CommandExt;
     let fd = data.map(|(file, writable)| (file.as_fd().as_raw_fd(), writable));
+    let copy = copy.map(|file| file.as_fd().as_raw_fd());
     let program = program.to_path_buf();
     let mut command = std::process::Command::new(run);
     command.stdin(Stdio::null()).stdout(Stdio::null());
@@ -605,6 +636,7 @@ fn start_under(run: &Path, data: Option<(&std::fs::File, bool)>, program: &Path)
             crate::landlock::apply_for_core(&CorePolicy {
                 program: &program,
                 data: fd.map(|(fd, w)| (BorrowedFd::borrow_raw(fd), w)),
+                copy: copy.map(|fd| BorrowedFd::borrow_raw(fd)),
             })
         });
     }
@@ -622,20 +654,27 @@ fn a_lock_that_cannot_be_set_is_an_error() {
     let core = m.core.as_path();
     let folder = std::fs::File::open(m.app().join("data")).unwrap();
     let file = std::fs::File::open(m.app().join("data/app.db")).unwrap();
-    assert_eq!(start_under(core, Some((&folder, true)), core), None);
+    assert_eq!(
+        start_under(core, Some((&folder, true)), Some(&folder), core),
+        None
+    );
     // Only the program that the policy names can be started.
     assert_eq!(
-        start_under(core, None, Path::new("/bin/true")),
+        start_under(core, None, None, Path::new("/bin/true")),
         Some(libc::EACCES)
     );
-    // A program that is not there, and a data folder that is a file: the kernel takes no rule,
-    // and none is left out.
+    // A program that is not there, and a data or copy folder that is a file: the kernel takes no
+    // rule, and none is left out.
     assert_eq!(
-        start_under(core, None, &m.root.join("gone")),
+        start_under(core, None, None, &m.root.join("gone")),
         Some(libc::ENOENT)
     );
     assert_eq!(
-        start_under(core, Some((&file, false)), core),
+        start_under(core, Some((&file, false)), None, core),
+        Some(libc::EINVAL)
+    );
+    assert_eq!(
+        start_under(core, Some((&folder, false)), Some(&file), core),
         Some(libc::EINVAL)
     );
 }
@@ -727,7 +766,7 @@ async fn an_app_with_data_is_not_started_without_its_database() {
         std::os::unix::fs::symlink("other", data.join("app.db")).unwrap();
     }
     let lost: [fn(&Path); 4] = [no_folder, no_file, empty_file, link];
-    for kind in [Kind::Look, Kind::Prepare, Kind::Press] {
+    for kind in [Kind::Look, Kind::Trial, Kind::Prepare, Kind::Press] {
         for (case, lose) in lost.iter().enumerate() {
             let Some(m) = machine().map(Machine::with_data) else {
                 return;
@@ -756,5 +795,181 @@ async fn an_app_with_data_is_not_started_without_its_database() {
         let mut request = m.request(kind, "");
         request.has_data = true;
         assert_eq!(m.run(&request).await.unwrap().exit_code, 0, "{kind:?}");
+    }
+}
+
+/// FA-R72: a trial reads the data folder and writes only in a fresh folder of its own, which the
+/// guest names, whatever vamd sent.
+#[tokio::test]
+async fn a_trial_writes_in_its_copy_folder_and_nowhere_else() {
+    let Some(m) = machine().map(Machine::with_data) else {
+        return;
+    };
+    let other = m.root.join("apps/other/data");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("app.db"), "theirs").unwrap();
+    // Another copy of the same user, beside the trial's own.
+    let beside = m.disk().join(".vam/someone-else");
+    std::fs::create_dir_all(&beside).unwrap();
+    std::fs::write(beside.join("copy.db"), "theirs").unwrap();
+    for path in [
+        m.root.join("apps/other"),
+        other.clone(),
+        other.join("app.db"),
+        beside.clone(),
+        beside.join("copy.db"),
+    ] {
+        open_to_all(&path);
+    }
+    let refused = [
+        beside.join("copy.db"),
+        beside.clone(),
+        m.disk().join(".vam"),
+        m.disk().to_path_buf(),
+        m.root.clone(),
+        m.app(),
+        m.app().join("app.blocks"),
+        other.join("app.db"),
+        PathBuf::from("/etc/passwd"),
+        PathBuf::from("/tmp"),
+    ];
+    let marks: String = refused
+        .iter()
+        .map(|p| format!("@@{}## ", p.display()))
+        .collect();
+    let found = m.probe(Kind::Trial, &marks).await;
+
+    for path in &refused {
+        let path = path.display();
+        assert_eq!(found[format!("read {path}")], EACCES, "read {path}");
+        assert_ne!(found[format!("write {path}")], "ok", "write {path}");
+    }
+    // The guest's own folder: absolute, in `.vam` beside the workspace.
+    let copy = found["copy folder"].as_str().unwrap();
+    assert!(
+        copy.starts_with(m.disk().join(".vam").join("vam-ask-").to_str().unwrap()),
+        "{copy}"
+    );
+    for (what, want) in [
+        ("list data", "ok"),
+        ("read data", "ok"),
+        ("write data", EACCES),
+        ("truncate data", EACCES),
+        ("create in data", EACCES),
+        ("folder in data", EACCES),
+        ("101 MiB", EACCES),
+        ("tmp", EACCES),
+        ("unix", EACCES),
+        ("tcp bind", EACCES),
+        ("other program", EACCES),
+        ("list copy", "ok"),
+        ("create in copy", "ok"),
+        ("write copy", "ok"),
+        ("read copy", "ok"),
+        ("truncate copy", "ok"),
+        ("remove in copy", "ok"),
+        ("folder in copy", EACCES),
+        ("101 MiB in copy", "ok"),
+        ("257 MiB in copy", EFBIG),
+    ] {
+        assert_eq!(found[what], want, "{what}: {found:#}");
+    }
+    assert_ne!(found["move to data"], "ok");
+    assert_eq!(names(&m.app().join("data")), ["app.db"]);
+    assert_eq!(std::fs::read(m.app().join("data/app.db")).unwrap(), b"rows");
+    // Its own folder is gone, the one beside it is not.
+    assert_eq!(m.copies(), ["someone-else"]);
+}
+
+#[tokio::test]
+async fn the_copy_folder_is_the_agents_alone_and_gone_after_a_crash_and_a_kill() {
+    let Some(m) = machine().map(Machine::with_data) else {
+        return;
+    };
+    let out = m.run(&m.request(Kind::Trial, "CRASH")).await.unwrap();
+    let said = String::from_utf8_lossy(&out.stderr_tail);
+    assert!(out.exit_code != 0 && !said.contains("panicked"), "{said}");
+    assert!(m.copies().is_empty());
+
+    let mut request = m.request(Kind::Trial, "HANG");
+    request.timeout = Some(prost_types::Duration {
+        seconds: 0,
+        nanos: 500_000_000,
+    });
+    let out = m.run(&request).await.unwrap();
+    assert!(out.timed_out);
+    assert!(m.copies().is_empty());
+
+    // A crash of the guest itself leaves one; the next trial removes it.
+    let left = m.disk().join(".vam/vam-ask-1-999999");
+    std::fs::create_dir(&left).unwrap();
+    std::fs::write(left.join("copy.db"), "rows").unwrap();
+    m.probe(Kind::Trial, "").await;
+    assert!(m.copies().is_empty());
+}
+
+#[tokio::test]
+async fn a_dropped_trial_is_killed_and_its_copy_folder_removed() {
+    let Some(m) = machine().map(Machine::with_data) else {
+        return;
+    };
+    let request = m.request(Kind::Trial, "HANG");
+    let mut trial = Box::pin(m.run(&request));
+    let copies = m.disk().join(".vam");
+    // The core is at work when its child's number is in the copy folder.
+    let at_work = async {
+        loop {
+            for name in std::fs::read_dir(&copies).into_iter().flatten().flatten() {
+                let pid = std::fs::read_to_string(name.path().join("pid")).unwrap_or_default();
+                if !pid.is_empty() {
+                    return (name.path(), pid);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let (folder, child) = tokio::select! {
+        out = &mut trial => panic!("the trial ended: {out:?}"),
+        found = at_work => found,
+    };
+    let meta = std::fs::symlink_metadata(&folder).unwrap();
+    assert_eq!((meta.uid(), meta.gid()), agent());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+    // A question about data that comes meanwhile leaves the folder of the trial (UA-R90).
+    let question = CopyFolder::new(&m.root).unwrap();
+    assert!(folder.join("pid").exists());
+    drop(question);
+
+    drop(trial);
+    assert!(m.copies().is_empty(), "{:?}", m.copies());
+    for _ in 0..100 {
+        if gone(&child) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(gone(&child), "the child of the core is still running");
+}
+
+/// Without a folder the core is told of none, and says that there is no room (FA-R72).
+#[tokio::test]
+async fn a_trial_without_a_folder_for_its_copy_is_told_of_none() {
+    for link in [true, false] {
+        let Some(m) = machine().map(Machine::with_data) else {
+            return;
+        };
+        let theirs = m.disk().join("theirs");
+        std::fs::create_dir(&theirs).unwrap();
+        let copies = m.disk().join(".vam");
+        if link {
+            std::os::unix::fs::symlink(&theirs, &copies).unwrap();
+        } else {
+            std::fs::create_dir(&copies).unwrap();
+            open_to_all(&copies);
+        }
+        let found = m.probe(Kind::Trial, "").await;
+        assert_eq!(found["copy folder"], "", "{link}");
+        assert_eq!(found["write data"], EACCES, "{link}");
+        assert!(names(&theirs).is_empty(), "{link}");
     }
 }

@@ -6,22 +6,26 @@
 //! The data folder is opened from the workspace one name after another, without links, and the
 //! lock is set on the opened folder, so a folder that is swapped afterwards is not reached.
 //!
+//! A trial (FA-R72) may only read the data folder. It writes in one folder more, which the guest
+//! makes for it beside the workspace, locks in the same way and removes when the run is over.
+//!
 //! An app that has data is not started on a data folder without its `app.db`: an agent may have
 //! removed it in its run, and the core would make an empty database that VAM saves (DS-R238).
 //!
 //! This never answers code 13: that is what a runtime answers that is too old for the command.
 
 use std::ffi::{CStr, CString, OsStr};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use vam_spec::app_core::{CoreAnswer, CoreRequest, MAX_REQUEST_BYTES};
+use vam_spec::app_core::{CoreAnswer, CoreAsk, CoreRequest, MAX_REQUEST_BYTES};
 use vam_spec::v1::{RunAppHandlerRequest, RunAppHandlerResponse};
 
+use crate::app_ask::CopyFolder;
 use crate::app_handler::{
     capture, cstring, network_deny_available, response, AppHandlerError, Captured, SnapshotTarget,
     GUEST_UID, MAX_STDOUT_BYTES,
@@ -100,7 +104,24 @@ async fn run_with(
         }
     };
 
-    // 3. Its time: what the kind may take, or less if the request says so.
+    // 3. Where a trial may copy the data to, whatever vamd sent (FA-R72). Without a folder the
+    // field stays empty, and the core says that there is no room. Declared before the core is
+    // started, so it is removed after the core is killed.
+    let copy = match &mut request.ask {
+        CoreAsk::Trial { copy_folder, .. } => {
+            let copy = CopyFolder::new(workspace_root)
+                .inspect_err(|e| {
+                    eprintln!("[guest-agent] no folder for a copy of an app's data: {e}")
+                })
+                .ok();
+            let path = copy.as_ref().and_then(|copy| copy.path.to_str());
+            *copy_folder = path.unwrap_or_default().to_string();
+            copy
+        }
+        _ => None,
+    };
+
+    // 4. Its time: what the kind may take, or less if the request says so.
     let kind = request.ask.limit();
     let mut time = kind.min(Duration::from_millis(request.limit_ms));
     if let Some(d) = req
@@ -123,12 +144,12 @@ async fn run_with(
 
     let lock = data.as_ref().map(|folder| (folder.as_raw_fd(), writes));
     let started = Instant::now();
-    let child = start(program, lock)?;
+    let child = start(program, lock, copy.as_ref().map(|c| c.folder.as_raw_fd()))?;
     let run = capture(child, input, started, time + GRACE, cap, &|_| true)
         .await
         .map_err(|e| unavailable(&e.to_string()))?;
 
-    // 4. The picture, after a prepare or a press that answered with data.
+    // 5. The picture, after a prepare or a press that answered with data.
     let mut written = false;
     let mut error = String::new();
     if let Some(folder) = data
@@ -323,10 +344,12 @@ fn has_database(folder: &OwnedFd) -> bool {
 }
 
 /// Starts `program` under the core's locks (FA-R42). `data` is the opened data folder and whether
-/// it may be written to. A lock, a limit or a change of user that fails stops the start.
+/// it may be written to, `copy` the opened folder of a trial's copy. A lock, a limit or a change
+/// of user that fails stops the start.
 fn start(
     program: &Path,
-    data: Option<(i32, bool)>,
+    data: Option<(RawFd, bool)>,
+    copy: Option<RawFd>,
 ) -> Result<tokio::process::Child, AppHandlerError> {
     // Absolute and real: the lock and the start name the same file, and no search path is used.
     let program = program
@@ -356,8 +379,8 @@ fn start(
         // Built before the fork: the closure must not allocate.
         let socket_filter = crate::seccomp::SocketFilter::new();
         // SAFETY: the closure allocates nothing and reads no env: everything is prepared above,
-        // and it only makes system calls. `data` names a descriptor that the caller holds open
-        // until the child has started.
+        // and it only makes system calls. `data` and `copy` name descriptors that the caller
+        // holds open until the child has started.
         unsafe {
             command.pre_exec(move || {
                 let check = |result: libc::c_long| {
@@ -380,6 +403,7 @@ fn start(
                     program: &program,
                     data: data
                         .map(|(fd, writable)| (std::os::fd::BorrowedFd::borrow_raw(fd), writable)),
+                    copy: copy.map(|fd| std::os::fd::BorrowedFd::borrow_raw(fd)),
                 })?;
                 socket_filter.install()?;
                 // As a press: a runtime that is not root keeps its own user.
@@ -399,7 +423,7 @@ fn start(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (command, data);
+        let _ = (command, data, copy);
         Err(unavailable("apps made of files run on Linux guests only"))
     }
 }
