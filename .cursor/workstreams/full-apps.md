@@ -1623,8 +1623,6 @@ None touches a route, a message or a locked decision, so "changes" below is abou
     there holds the order of its parts, and `vam-app/tests/starter.rs` runs the starter app and its two table changes. `old-apps.md` is at its limit.
   - `try_app` is still offered only beside `run` (`TRY_APP_NEEDS`), and it takes a small app under the locks of a press (FA-R97). The guide already says
     what to do without it.
-- **Not this lane, small: a path rule on `glob` can be passed by.** The host checks `filepath`, which the machine ignores: it then searches the whole
-  workspace (`security.rs`, `primitives.rs` `glob_search`). App calls are safe, they need `path`. Found in FA5's review.
 - **From FA3's build, for FA4:**
   - Changes run only in the core. `CoreAsk::Trial` (`vam_spec::app_core`) tries them on a private copy and leaves `app.db` as it is;
     `changes::run` in `vam-app` is the run itself. `try_app` can use either on its own copy.
