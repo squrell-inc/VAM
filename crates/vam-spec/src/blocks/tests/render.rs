@@ -568,9 +568,11 @@ mod charts {
             "root = Page(\"T\", [BarChart(data.rows, \"m\", \"a\")])\n",
             &pts(4),
         );
-        assert_eq!(count(&s, "<rect"), 4, "{s}");
+        assert_eq!(count(&s, "class=\"vam-b-bar "), 4, "{s}");
         assert!(!s.contains("<script") && !s.contains("href") && !s.contains("onload"));
-        assert!(s.contains("<title>m0: 1.5</title>"));
+        // The value card says it, so no second box pops up.
+        assert!(!s.contains("<title>"), "{s}");
+        assert!(s.contains("<text x=\"9\" y=\"17\">m0</text>"), "{s}");
         assert!(s.contains("vam-b-bar vam-b-s0"));
     }
 
@@ -585,7 +587,7 @@ mod charts {
             ", stacked: true, horizontal: true",
         ] {
             let b = ok(&two.replace("%S", extra), &d).body;
-            assert_eq!(count(&b, "<rect"), 10, "{extra}");
+            assert_eq!(count(&b, "class=\"vam-b-bar "), 10, "{extra}");
             assert!(
                 b.contains("vam-b-legend") && b.contains("vam-b-s1"),
                 "{extra}"
@@ -601,7 +603,8 @@ mod charts {
             &d,
         );
         assert_eq!(count(&b, "vam-b-line "), 2);
-        assert_eq!(count(&b, "<circle"), 12);
+        assert_eq!(count(&b, "vam-b-dot "), 12);
+        assert_eq!(count(&b, "class=\"vam-b-guide\""), 6);
         assert_eq!(count(&b, "vam-b-area"), 0);
         let b = svg_of("root = Page(\"T\", [LineChart(data.rows, \"m\", \"a\", area: true, height: \"large\")])\n", &d);
         assert_eq!(count(&b, "vam-b-area"), 1);
@@ -611,7 +614,7 @@ mod charts {
             "root = Page(\"T\", [LineChart(data.rows, \"m\", \"a\")])\n",
             &pts(1),
         );
-        assert_eq!(count(&b, "<circle"), 1);
+        assert_eq!(count(&b, "vam-b-dot "), 1);
         assert_eq!(count(&b, "vam-b-line "), 0);
     }
 
@@ -623,8 +626,9 @@ mod charts {
             &d,
         )
         .body;
-        assert_eq!(count(&pie, "<circle"), 2, "{pie}");
-        assert!(pie.contains("a: 3 (75%)"), "{pie}");
+        assert_eq!(count(&pie, "class=\"vam-b-slice "), 2, "{pie}");
+        assert_eq!(count(&pie, "class=\"vam-b-wedge "), 2, "{pie}");
+        assert!(pie.contains(">3 (75%)</text>"), "{pie}");
         assert!(pie.contains("vam-b-legend"));
         let donut = ok(
             "root = Page(\"T\", [PieChart(data.rows, \"l\", \"v\", donut: true)])\n",
@@ -670,7 +674,7 @@ mod charts {
             "root = Page(\"T\", [BarChart(data.rows, \"m\", \"a\"), ])\n",
             &d,
         );
-        assert_eq!(count(&b, "<rect"), 1);
+        assert_eq!(count(&b, "class=\"vam-b-bar "), 1);
         let b = body("root = Page(\"T\", [BarChart(data.rows, \"note\", \"amount\")])\n");
         assert!(b.contains("<svg"));
         let b = ok(
@@ -1554,7 +1558,7 @@ mod golden {
     fn card_chart_has_a_badge_two_stats_one_dash_and_four_bars() {
         let p = check_golden("card-chart");
         assert_eq!(p.title, "Weekly sales");
-        assert_eq!(count(&p.body, "<rect"), 4);
+        assert_eq!(count(&p.body, "class=\"vam-b-bar "), 4);
         assert_eq!(count(&p.body, "data-tone=\"success\""), 1);
         assert!(
             p.body.find("data-block=\"Badge\"").unwrap()

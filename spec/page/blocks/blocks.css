@@ -273,6 +273,37 @@ summary.vam-b-section-title { cursor: pointer; }
 .vam-b-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px var(--b-mid); font-size: 0.8125rem; }
 .vam-b-legend li { min-width: 0; }
 .vam-b-key { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: calc(var(--b-round) / 4); background: var(--b-s); }
+/* The value card of a category, under the mouse or a finger. None of it is on paper. */
+.vam-b-hit { fill: transparent; }
+.vam-b-wedge { fill: var(--b-s); opacity: 0; }
+.vam-b-guide { stroke: var(--b-soft); }
+.vam-b-guide, .vam-b-tip { visibility: hidden; pointer-events: none; }
+.vam-b-tip > rect { fill: var(--b-raised); stroke: var(--b-edge); }
+.vam-b-tip > text { fill: var(--b-ink); font-size: 11px; }
+.vam-b-tip > circle { fill: var(--b-s); }
+@media screen {
+  .vam-b-at:hover > .vam-b-hit { fill: var(--b-hover); }
+  .vam-b-at:hover > * { visibility: visible; opacity: 1; }
+  /* A pie's other slices fade. Its legend answers too, for the first twelve. */
+  .vam-b-chart:has(.vam-b-at:hover) .vam-b-pie > .vam-b-slice,
+  .vam-b-chart:has(li:nth-child(-n+12):hover) .vam-b-pie > .vam-b-slice { opacity: 0.35; }
+  .vam-b-chart:has(li:nth-child(1):hover) .vam-b-pie > g:nth-of-type(1) > *,
+  .vam-b-chart:has(li:nth-child(2):hover) .vam-b-pie > g:nth-of-type(2) > *,
+  .vam-b-chart:has(li:nth-child(3):hover) .vam-b-pie > g:nth-of-type(3) > *,
+  .vam-b-chart:has(li:nth-child(4):hover) .vam-b-pie > g:nth-of-type(4) > *,
+  .vam-b-chart:has(li:nth-child(5):hover) .vam-b-pie > g:nth-of-type(5) > *,
+  .vam-b-chart:has(li:nth-child(6):hover) .vam-b-pie > g:nth-of-type(6) > *,
+  .vam-b-chart:has(li:nth-child(7):hover) .vam-b-pie > g:nth-of-type(7) > *,
+  .vam-b-chart:has(li:nth-child(8):hover) .vam-b-pie > g:nth-of-type(8) > *,
+  .vam-b-chart:has(li:nth-child(9):hover) .vam-b-pie > g:nth-of-type(9) > *,
+  .vam-b-chart:has(li:nth-child(10):hover) .vam-b-pie > g:nth-of-type(10) > *,
+  .vam-b-chart:has(li:nth-child(11):hover) .vam-b-pie > g:nth-of-type(11) > *,
+  .vam-b-chart:has(li:nth-child(12):hover) .vam-b-pie > g:nth-of-type(12) > * { visibility: visible; opacity: 1; }
+}
+/* iOS only gives a finger the hover of what looks pressable. */
+@media (hover: none) {
+  .vam-b-at, .vam-b-chart:has(.vam-b-at) li { cursor: pointer; }
+}
 
 .vam-b-html { display: block; }
 

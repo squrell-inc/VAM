@@ -324,6 +324,7 @@ fn the_style_uses_only_known_features() {
         ":first-child",
         ":last-child",
         ":nth-child",
+        ":nth-of-type",
         ":checked",
         ":hover",
         ":active",
