@@ -756,29 +756,25 @@ async fn put_audience(
     {
         return Err(audience_invalid(&problem));
     }
-    let shares_app = page.kind == "app" && audience != "owner";
     // Team-apps TA-R3: an old app stays where it is, and private.
-    if shares_app && !is_small_app(&page.path) {
+    if page.kind == "app" && audience != "owner" && !is_small_app(&page.path) {
         let message =
             "this app must be rebuilt first: it was made in the old format, which can't be shared";
         let reply = Reply::error(400, "InvalidArgument", "old_format", message);
         return Ok(reply_response(reply));
     }
-    // Sharing moves a small app into its own place (TA-R1). Once it is there, and for `owner`,
-    // only the audience changes (TA-R10).
-    if shares_app && !state.store.is_app_place(&page.space_id)? {
-        let moved = crate::api::page_data::changes(&state)
-            .share(page, audience, ids)
-            .await;
-        if let Err(refusal) = moved {
+    // Sharing moves a small app into its own place (TA-R1); else only the audience changes. The
+    // changes of one page go one after the other (TA-R8).
+    let changed = crate::api::page_data::changes(&state)
+        .share(page, audience, ids)
+        .await;
+    match changed {
+        Ok(()) => {}
+        Err(crate::page_data::Refusal::NotFound) => return Err(missing()),
+        Err(refusal) => {
             let reply = crate::app_move::refused(&state.store, auth.owner_user_id(), &refusal);
             return Ok(reply_response(reply));
         }
-    } else if !state
-        .store
-        .set_page_audience(&page.owner_user_id, &page.page_id, &audience, &ids)?
-    {
-        return Err(missing());
     }
     let page = owned(&state, &auth, &id)?;
     Ok(json_http_response(

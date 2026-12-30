@@ -417,6 +417,8 @@ pub struct SqliteWorkflowStore {
     pub(crate) data_set_locks: crate::data_sets::SpaceLocks,
     /// Keeps the daily move of app data and the starts of machines apart (DS-R260).
     pub(crate) space_moves: std::sync::Arc<crate::data_sets::daily::SpaceMoves>,
+    /// The order of the audience changes of each page (team-apps TA-R8).
+    pub(crate) audience_order: crate::app_move::AudienceOrder,
     /// The apps whose move into a history failed since vamd started (DS-R305).
     pub(crate) failed_moves: std::sync::Mutex<std::collections::HashSet<String>>,
     /// The requests to the storage for copies of app data go one after the other (DS-R606).
@@ -687,6 +689,7 @@ impl SqliteWorkflowStore {
             degraded: Default::default(),
             data_set_locks: Default::default(),
             space_moves: Default::default(),
+            audience_order: Default::default(),
             failed_moves: Default::default(),
             copies_line: Default::default(),
             removals_wait: Default::default(),
