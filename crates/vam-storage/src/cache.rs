@@ -9,7 +9,6 @@ use std::sync::Mutex;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloneStrategy {
     Reflink,
-    Hardlink,
     Copy,
 }
 
@@ -77,41 +76,15 @@ impl CacheManager {
             }
         }
 
-        // 2. Try Hardlink
-        let _ = fs::remove_file(&probe_dst);
-        if fs::hard_link(&probe_src, &probe_dst).is_ok() {
-            let _ = fs::remove_file(&probe_src);
-            let _ = fs::remove_file(&probe_dst);
-            return CloneStrategy::Hardlink;
-        }
-
-        // 3. Fallback to Copy
+        // 2. Fallback to Copy
         let _ = fs::remove_file(&probe_src);
         let _ = fs::remove_file(&probe_dst);
         CloneStrategy::Copy
     }
 
-    /// Clone/link a file from source to target based on the chosen strategy.
+    /// Clones `src` to `dst`: reflink when available, otherwise copy. `dst` is always its own
+    /// file.
     pub fn clone_file(&self, src: &Path, dst: &Path) -> Result<(), Drive9Error> {
-        self.clone_file_with_strategy(src, dst, self.strategy)
-    }
-
-    /// Clone a writable ext4 image: reflink when available, otherwise copy.
-    /// Hardlinks are never used — two sessions must not share one inode.
-    pub fn clone_image(&self, src: &Path, dst: &Path) -> Result<(), Drive9Error> {
-        let strategy = match self.strategy {
-            CloneStrategy::Reflink => CloneStrategy::Reflink,
-            CloneStrategy::Hardlink | CloneStrategy::Copy => CloneStrategy::Copy,
-        };
-        self.clone_file_with_strategy(src, dst, strategy)
-    }
-
-    fn clone_file_with_strategy(
-        &self,
-        src: &Path,
-        dst: &Path,
-        strategy: CloneStrategy,
-    ) -> Result<(), Drive9Error> {
         if let Some(parent) = dst.parent() {
             crate::error::io_at(fs::create_dir_all(parent), "clone.create_parent", parent)?;
         }
@@ -119,7 +92,7 @@ impl CacheManager {
             crate::error::io_at(fs::remove_file(dst), "clone.remove_existing", dst)?;
         }
 
-        match strategy {
+        match self.strategy {
             CloneStrategy::Reflink => {
                 let src_str = src.to_str().ok_or_else(|| {
                     Drive9Error::Io(std::io::Error::new(
@@ -140,15 +113,6 @@ impl CacheManager {
                     crate::error::io_at(
                         crate::sparse::copy_sparse(src, dst),
                         "clone.copy_after_reflink_failed",
-                        dst,
-                    )?;
-                }
-            }
-            CloneStrategy::Hardlink => {
-                if fs::hard_link(src, dst).is_err() {
-                    crate::error::io_at(
-                        crate::sparse::copy_sparse(src, dst),
-                        "clone.copy_after_hardlink_failed",
                         dst,
                     )?;
                 }
@@ -285,20 +249,18 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn test_clone_image_never_hardlinks() {
+    fn test_clone_file_never_links() {
         let dir = tempdir().unwrap();
         let config = Drive9Config::new(dir.path());
         let layout = config.layout();
         let chunk_store = ChunkStore::new(layout.clone());
-        let manager =
-            CacheManager::with_strategy_for_test(layout, chunk_store, CloneStrategy::Hardlink)
-                .unwrap();
+        let manager = CacheManager::new(layout, chunk_store).unwrap();
 
         let src = dir.path().join("src.ext4");
         let dst = dir.path().join("dst.ext4");
         fs::write(&src, b"mock ext4 image bytes").unwrap();
 
-        manager.clone_image(&src, &dst).unwrap();
+        manager.clone_file(&src, &dst).unwrap();
         assert!(dst.exists());
 
         #[cfg(unix)]
@@ -306,10 +268,7 @@ mod tests {
             use std::os::unix::fs::MetadataExt;
             let src_ino = fs::metadata(&src).unwrap().ino();
             let dst_ino = fs::metadata(&dst).unwrap().ino();
-            assert_ne!(
-                src_ino, dst_ino,
-                "clone_image must not hardlink writable images"
-            );
+            assert_ne!(src_ino, dst_ino, "a clone is its own file");
         }
     }
 
