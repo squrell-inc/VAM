@@ -381,6 +381,7 @@ async fn press(
         data_folder: data_folder.to_string(),
         action: wanted.button.clone(),
         values,
+        person: Some(core.setting.person.to_string()).filter(|name| !name.is_empty()),
     };
     let ran = core.ask(ask, Some(copy)).await?;
     Ok(judge(press.ran(), &ran))

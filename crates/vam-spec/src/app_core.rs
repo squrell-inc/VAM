@@ -106,6 +106,10 @@ pub enum CoreAsk {
         data_folder: String,
         action: String,
         values: Map<String, Value>,
+        /// Who pressed, as `:person` in the action is filled in (TA-R179). The host sets it from
+        /// its own records; never one of the `values`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person: Option<String>,
     },
 }
 
@@ -332,6 +336,7 @@ mod tests {
     fn each_kind_has_its_time_and_says_whether_it_only_looks() {
         let data_folder = || "/d".to_string();
         let press = CoreAsk::Press {
+            person: None,
             data_folder: data_folder(),
             action: "a".into(),
             values: Map::new(),

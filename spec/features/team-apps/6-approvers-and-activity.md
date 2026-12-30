@@ -92,7 +92,7 @@ Status: pending
 
 **TA-R174** WHEN `try_app` tests an approvers-only button THE SYSTEM SHALL run it like any other: it is a test on a copy.
 Proves: an-agent-never-presses-an-approvers-only-button (the test before the publish)
-Status: pending
+Status: met
 
 **TA-R175** WHEN VAM draws a button whose action is approvers only THE SYSTEM SHALL mark it in the page that it sends out, the same for everybody, so that an app window can grey it, and take that mark from no page source.
 Proves: Unproven (unit test: vam-page a source that writes the mark itself; vam-orchestrator the drawn page of an open, a press and a read)
@@ -119,15 +119,15 @@ Status: pending
 
 **TA-R179** WHEN an action's SQL uses `:person` THE SYSTEM SHALL fill in the person who pressed as `Asha Rao (asha)`, the name others see and the login name, or only `asha` without one, taken from VAM's own records at its turn (question 1). For an agent's press it is the agent's person. It works in every small app.
 Proves: a-button-saves-who-pressed-it; Unproven (unit test: vam-app it is a text value; vam-orchestrator a person who took somebody else's display name, an agent's press)
-Status: pending
+Status: met
 
 **TA-R180** WHEN an app declares a value named `person`, uses `:person` in a question, a table file or a change, or a press sends a value `person` THE SYSTEM SHALL refuse: the first two as faults with file and line, the last with 400 `input_invalid`. `:person` in an action isn't a value that must be declared.
 Proves: a-button-saves-who-pressed-it (a press that sends it); Unproven (unit test: vam-spec each fault)
-Status: pending
+Status: met
 
 **TA-R181** WHEN `try_app` tests such a button THE SYSTEM SHALL fill in the person of the run.
 Proves: a-button-saves-who-pressed-it (the test before the publish)
-Status: pending
+Status: met
 
 ### Typed values
 

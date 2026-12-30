@@ -1235,3 +1235,63 @@ fn published_tables_are_cut_and_compared_without_comments() {
         assert!(!same_statements(old, other), "{other}");
     }
 }
+
+/// TA-R179, TA-R180: `:person` is an action's and needs no declaration; nothing else may name it.
+#[test]
+fn person_is_who_pressed_and_only_an_action_has_it() {
+    good(ACTIONS, "-- name: a :free\nselect :person");
+    good(
+        ACTIONS,
+        "-- name: a (x: text) :approvers\nselect :x, :person, :person",
+    );
+    for (file, text, line, wrong) in [
+        (
+            ACTIONS,
+            "-- name: a (person: text) :free\nselect :person",
+            1,
+            "kept free",
+        ),
+        (
+            ACTIONS,
+            "-- name: a (person: text) :free\nselect 1",
+            1,
+            "kept free",
+        ),
+        (
+            ACTIONS,
+            "-- name: a :free \"By {person}\"\nselect :person",
+            1,
+            "not a value",
+        ),
+        (
+            QUERIES,
+            "-- name: a :one\nselect :person as p",
+            2,
+            "only for a button",
+        ),
+        (
+            TABLES,
+            "create table t (x default (:person))",
+            1,
+            "only for a button",
+        ),
+        (
+            SAMPLE,
+            "insert into todo (title) values (:person)",
+            1,
+            "only for a button",
+        ),
+    ] {
+        let faults = faults(file, text);
+        assert_eq!(faults.len(), 1, "{text:?}: {faults:?}");
+        assert_eq!(faults[0].file, file, "{text:?}");
+        assert_eq!(faults[0].line, Some(line), "{text:?}");
+        assert!(faults[0].wrong.contains(wrong), "{text:?}: {faults:?}");
+    }
+    let change = one("changes/001-a.sql", "update todo set title = :person");
+    assert!(change.contains("only for a button"), "{change}");
+    for other in [":Person", "@person", "$person"] {
+        let said = one(ACTIONS, &format!("-- name: a :free\nselect {other}"));
+        assert!(said.contains(&format!("`{other}`")), "{said}");
+    }
+}

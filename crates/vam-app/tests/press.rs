@@ -3,12 +3,12 @@
 mod common;
 
 use common::{
-    db, error, files, folder, names, press, press_ask, request, rows, state, wal_with_rows,
+    answer, db, error, files, folder, names, press, press_ask, request, rows, state, wal_with_rows,
     ACTIONS, TABLES,
 };
 use serde_json::{json, Value};
 use std::path::Path;
-use vam_spec::app_core::CoreAnswer;
+use vam_spec::app_core::{CoreAnswer, CoreAsk};
 
 /// A second table that the trials write to, with its rules.
 const RULED: &str = "\
@@ -301,4 +301,29 @@ fn a_press_waits_for_no_writer_longer_than_it_may() {
     );
     writer.execute_batch("rollback").unwrap();
     assert!(titles(&folder).is_empty());
+}
+
+/// TA-R179, TA-R180: `:person` is what the host says and nothing else, and only text.
+#[test]
+fn a_press_fills_in_who_pressed() {
+    let (_dir, folder) = folder();
+    let own = [(
+        "actions.sql",
+        "-- name: add :free\ninsert into todo (title) values (:person);\n",
+    )];
+    let mut ask = press_ask(&folder, "add", json!({}));
+    let name = "Robert'); drop table todo;-- (rob)";
+    if let CoreAsk::Press { person, .. } = &mut ask {
+        *person = Some(name.to_string());
+    }
+    let got = answer(&request(&own, ask));
+    assert!(got.ok, "{got:?}");
+    assert_eq!(titles(&folder), [json!(name)]);
+    // Without the name nothing is saved, and never a null.
+    let without = press(&folder, &own, "add", json!({}));
+    assert!(!without.ok, "{without:?}");
+    // A value of this name is not one of the action's.
+    let sent = press(&folder, &own, "add", json!({"person": "Somebody"}));
+    assert_eq!(error(&sent).0, "refused");
+    assert_eq!(titles(&folder), [json!(name)]);
 }
