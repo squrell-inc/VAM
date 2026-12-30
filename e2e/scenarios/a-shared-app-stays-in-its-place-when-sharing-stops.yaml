@@ -5,6 +5,7 @@ description: >
   The owner shares an app, presses, stops sharing, presses, and shares it again while a run waits in the old workspace. Every answer is 200 and all rows are there.
 tags: [workspace, apps]
 needs: process
+status: active
 given:
   - org-admin
   - agent-that-builds-apps-with-shell-and-asks
@@ -80,5 +81,3 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.6, class: product }

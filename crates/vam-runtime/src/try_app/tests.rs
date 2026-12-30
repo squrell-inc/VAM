@@ -217,14 +217,15 @@ fn button(name: &str) -> Value {
 // ---- who gets it and the arguments (UA-R41, UA-R44, UA-R57) -----------------------------------
 
 #[test]
-fn it_is_offered_only_beside_page_publish_and_run() {
+fn it_is_offered_only_beside_page_publish() {
     let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
     let all = names(&["run", "try_app", "page_publish"]);
     assert_eq!(allowed_for(all.clone()), all);
     let alone = names(&["run", "try_app"]);
     assert_eq!(allowed_for(alone), names(&["run"]));
+    // FA-R126: `run` is asked at the call, and only for an old app.
     let no_run = names(&["page_publish", "try_app"]);
-    assert_eq!(allowed_for(no_run), names(&["page_publish"]));
+    assert_eq!(allowed_for(no_run.clone()), no_run);
 }
 
 #[test]

@@ -1,0 +1,25 @@
+# Proves: FA-R200, FA-R201
+id: an-admin-writes-the-companys-rules-for-apps
+title: An admin writes the company's rules for apps
+description: >
+  A node without rules answers an empty text. An admin saves rules and a member reads them; the member may not write them. A later theme with another look that leaves the rules out keeps them, and an empty text removes them.
+tags: [permissions]
+needs: process
+given:
+  - { piece: org-administrator, as: admin }
+  - { piece: org-member, as: member }
+when:
+  - identity-request: { as: admin, credential: key, path: /v1/node/theme, status: 200, fields: { appRules: "" } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/theme, status: 200, body: { appRules: "Always show amounts in euros." }, fields: { appRules: "Always show amounts in euros." } }
+then:
+  - identity-request: { as: member, credential: key, path: /v1/node/theme, status: 200, fields: { appRules: "Always show amounts in euros." } }
+  - identity-request: { as: member, credential: key, method: put, path: /v1/node/theme, status: 403, body: { appRules: "Show no amounts." } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/theme, status: 200, body: { look: paper }, fields: { look: paper, appRules: "Always show amounts in euros." } }
+  - identity-request: { as: member, credential: key, path: /v1/node/theme, status: 200, fields: { look: paper, appRules: "Always show amounts in euros." } }
+  - identity-request: { as: admin, credential: key, method: put, path: /v1/node/theme, status: 200, body: { appRules: "" }, fields: { appRules: "" } }
+  - identity-request: { as: member, credential: key, path: /v1/node/theme, status: 200, fields: { appRules: "" } }
+guards:
+  - vam:crates/vam-orchestrator/src/app_rules.rs
+  - vam:crates/vam-orchestrator/src/node_theme.rs
+  - vam:crates/vam-orchestrator/src/api/node_theme.rs
+status: active

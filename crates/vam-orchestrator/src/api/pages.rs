@@ -21,6 +21,7 @@ use axum::Router;
 use serde_json::{json, Value};
 use tower_http::compression::predicate::SizeAbove;
 use tower_http::compression::CompressionLayer;
+use vam_spec::small_app::is_small_app;
 use vam_spec::v1::VamErrorCode;
 use vam_spec::widget_size::WidgetSize;
 
@@ -32,6 +33,7 @@ use crate::api::paging::{self, PageQuery};
 use crate::api::{ensure_ready, json_http_response, AppState};
 use crate::data_sets::removals::{Asker, RemovalKind};
 use crate::error::OrchestratorError;
+use crate::page_calls::Reply;
 use crate::page_data::{looking, page_not_found, Refusal};
 use crate::page_publish::{self, DrawError};
 use crate::page_share::{self, Access, Caller};
@@ -574,9 +576,7 @@ async fn delete_page(
 }
 
 fn refuse(status: u16, vam_code: &str, error_code: &str, message: &str) -> Response {
-    reply_response(crate::page_calls::Reply::error(
-        status, vam_code, error_code, message,
-    ))
+    reply_response(Reply::error(status, vam_code, error_code, message))
 }
 
 /// `PUT /v1/pages/{id}/template {scope: "org"}` (AP-R39): the owner shares an app page as an org
@@ -756,11 +756,25 @@ async fn put_audience(
     {
         return Err(audience_invalid(&problem));
     }
-    if !state
-        .store
-        .set_page_audience(&page.owner_user_id, &page.page_id, &audience, &ids)?
-    {
-        return Err(missing());
+    // Team-apps TA-R3: an old app stays where it is, and private.
+    if page.kind == "app" && audience != "owner" && !is_small_app(&page.path) {
+        let message =
+            "this app must be rebuilt first: it was made in the old format, which can't be shared";
+        let reply = Reply::error(400, "InvalidArgument", "old_format", message);
+        return Ok(reply_response(reply));
+    }
+    // Sharing moves a small app into its own place (TA-R1); else only the audience changes. The
+    // changes of one page go one after the other (TA-R8).
+    let changed = crate::api::page_data::changes(&state)
+        .share(page, audience, ids)
+        .await;
+    match changed {
+        Ok(()) => {}
+        Err(crate::page_data::Refusal::NotFound) => return Err(missing()),
+        Err(refusal) => {
+            let reply = crate::app_move::refused(&state.store, auth.owner_user_id(), &refusal);
+            return Ok(reply_response(reply));
+        }
     }
     let page = owned(&state, &auth, &id)?;
     Ok(json_http_response(

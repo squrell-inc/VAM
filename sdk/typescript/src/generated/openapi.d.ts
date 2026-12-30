@@ -1611,7 +1611,9 @@ export interface paths {
         /**
          * List the caller's pages
          * @description The pages the caller owns, most recently updated first. Another member's page is never
-         *     listed, and neither is a page shared with the caller. Filter by `spaceId` and `kind`. Scope `runs:write`; an App key is refused (403).
+         *     listed, and neither is a page shared with the caller. Filter by `spaceId` and `kind`. An app
+         *     that moved into its own place (`PUT /v1/pages/{id}/audience`) is listed with no `spaceId`,
+         *     and no `spaceId` filter finds it. Scope `runs:write`; an App key is refused (403).
          *
          */
         get: {
@@ -2916,6 +2918,12 @@ export interface paths {
          *     `org` is refused with 403 `org_sharing_off` while the node's `orgSharing` switch is off.
          *     Scope `runs:write`; an App key is refused (403).
          *
+         *     The first `users` or `org` for an app made of files moves it out of its workspace into a
+         *     place of its own, with its data, history, versions and address, and answers once that is
+         *     done. From then on only the audience changes. Until a later release only the owner can
+         *     open and use the app, whatever the audience says. An app in the older format can't be
+         *     shared (`old_format`). A refused request changes nothing.
+         *
          */
         put: {
             parameters: {
@@ -2941,12 +2949,14 @@ export interface paths {
                         "application/json": components["schemas"]["PageAudience"];
                     };
                 };
-                /** @description `audience_invalid`: an unknown audience, `users` without 1 to 50 `userIds`, or an id that is unknown, deactivated, the owner's own, a seeded row or a `marketplace:` row. Nothing is changed. */
+                /** @description `audience_invalid`: an unknown audience, `users` without 1 to 50 `userIds`, or an id that is unknown, deactivated, the owner's own, a seeded row or a `marketplace:` row. Or `errorCode` `old_format`: `users` or `org` for an app in the older format, which must be rebuilt first. Nothing is changed. */
                 400: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
                 };
                 /** @description Missing or invalid bearer token. */
                 401: {
@@ -2968,6 +2978,25 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content?: never;
+                };
+                /** @description Only for the share that moves an app. `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`runId` names it when known); or `app_busy` (`retryable`, `Retry-After`): the workspace wasn't free after 15 s, for example because of a long press. */
+                409: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description Only for the share that moves an app. `app_data_not_saved` with `reason`: the app's last changes can't be saved; `app_data_unavailable` with `reason`: the history can't be read, or a delete of the data was cut off and isn't finished; or `storage_unavailable`: a published version can't be read or copied, or VAM's own store fails. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
                 };
             };
         };
@@ -3991,7 +4020,8 @@ export interface paths {
          *     when it published (or posted a new card), `failed` with a short `refresh.error` when it
          *     failed, was stopped or ended without either. Scope `runs:write`.
          *
-         *     Checks, in order: the pin is the caller's (404), it is not the Inbox (422), the
+         *     Checks, in order: the pin is the caller's (404), it is not the Inbox and not an app that
+         *     moved into its own place when it was shared (422 `not_refreshable`), the
          *     `Idempotency-Key` was not seen for this pin (it returns the first `{runId}`), the pin is
          *     not already running (409), the per-card hourly cap (429), then the Space is free (409).
          *     Every refusal starts nothing. `Idempotency-Key` is optional; without one each call is a
@@ -4102,7 +4132,7 @@ export interface paths {
                         "application/json": components["schemas"]["PinError"];
                     };
                 };
-                /** @description `not_refreshable`: the Inbox tile has nothing to refresh. */
+                /** @description `not_refreshable`: the Inbox tile has nothing to refresh, or the pinned app moved into its own place, where no agent can refresh it. */
                 422: {
                     headers: {
                         [name: string]: unknown;
@@ -4336,7 +4366,8 @@ export interface paths {
         /**
          * Read the org theme
          * @description The theme pages are drawn with: closed colour, font and size tokens, an optional logo,
-         *     the locked list, `locale` and `currency` (defaults `en`, `EUR`), the uploaded brand
+         *     the locked list, `locale` and `currency` (defaults `en`, `EUR`), the company's rules for
+         *     apps (`appRules`, `""` when there are none), the uploaded brand
          *     fonts, and the bundled font families. The VAM default theme (no `updatedAt`) until an
          *     org admin stores one, and when the stored row cannot be read. Requires `node:read`.
          *
@@ -4379,6 +4410,7 @@ export interface paths {
          * Set the org theme
          * @description Stores the whole theme and answers as GET does. Requires `users:admin`.
          *     Idempotency-Key is required. Every rule is checked before anything is stored.
+         *     `appRules` alone stays as saved when it is left out.
          *
          */
         put: {
@@ -4409,7 +4441,7 @@ export interface paths {
                         "application/json": components["schemas"]["NodeTheme"];
                     };
                 };
-                /** @description `InvalidArgument` (InvalidContract). An unknown token name, a colour that is not `#RRGGBB`, text on surface or brandText on brand under 4.5:1 contrast, a font token that names a font that is neither bundled nor uploaded, a logo over 64 KiB or not a `data:` PNG, JPEG, WebP, GIF, AVIF or SVG, `locked` naming anything but `logo` or `brand`, a bad `locale` or `currency`, a body over 96 KiB, or a missing Idempotency-Key. */
+                /** @description `InvalidArgument` (InvalidContract). An unknown token name, a colour that is not `#RRGGBB`, text on surface or brandText on brand under 4.5:1 contrast, a font token that names a font that is neither bundled nor uploaded, a logo over 64 KiB or not a `data:` PNG, JPEG, WebP, GIF, AVIF or SVG, `locked` naming anything but `logo` or `brand`, a bad `locale` or `currency`, an `appRules` that is no text, over 4,096 bytes or with a control character, a body over 96 KiB, or a missing Idempotency-Key. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -18361,6 +18393,13 @@ export interface components {
              * @enum {string}
              */
             motion: "normal" | "calm" | "none";
+            /** @description The company's rules for apps. Left out, the saved rules stay. An empty text, or one
+             *     of only spaces, removes them. Line ends become `\n` and white space at both ends is
+             *     dropped; then at most 4,096 bytes of UTF-8 fit, with no control character other than
+             *     a line end or a tab. Everyone with `node:read` reads them, so they are no place for
+             *     secrets.
+             *      */
+            appRules?: string;
         };
         NodeTheme: {
             tokens: components["schemas"]["ThemeTokens"];
@@ -18375,6 +18414,8 @@ export interface components {
             look?: "clean" | "paper" | "soft" | "slate" | "bold";
             /** @enum {string} */
             motion: "normal" | "calm" | "none";
+            /** @description The company's rules for apps, `""` when there are none. */
+            appRules: string;
             fonts: components["schemas"]["ThemeFont"][];
             /** @description The bundled font families. */
             bundledFonts: string[];
@@ -18389,7 +18430,7 @@ export interface components {
             title: string;
             /** @enum {string|null} */
             size?: "s" | "m" | "l" | null;
-            /** @description The owner's Space. Left out when a viewer reads the page. */
+            /** @description The owner's Space. Left out when a viewer reads the page, and for an app that moved into its own place when it was first shared. */
             spaceId?: string;
             /** @description The workspace path it was published from. Left out when a viewer reads the page. */
             path?: string;
@@ -18628,7 +18669,7 @@ export interface components {
         };
         PageDataError: components["schemas"]["ApiError"] & {
             /** @enum {string} */
-            errorCode: "input_invalid" | "page_not_found" | "data_version_gone" | "app_in_use" | "app_busy" | "app_data_unavailable" | "app_data_not_saved" | "storage_unavailable";
+            errorCode: "input_invalid" | "page_not_found" | "data_version_gone" | "app_in_use" | "app_busy" | "app_data_unavailable" | "app_data_not_saved" | "storage_unavailable" | "old_format";
             /** @description With `input_invalid`. */
             field?: string;
             /** @description With `app_data_unavailable` and `app_data_not_saved`. */

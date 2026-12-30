@@ -188,7 +188,7 @@ one line feed, and the JSON as it is stored. **The check code** is 32 bytes. As 
   "files": { "pageVersion": 7, "piece": { "name": "<piece>", "bytes": 0, "sha256": "" } } }
 ```
 
-Numbers for times are VAM's own, as in its tables. `workspace.app` may be null. `refKey` is the stored key of `space_create_keys` (already a checksum) or null, `retention` is `apps.retention_json`, `orgSharing` the node's setting for sharing with the whole company. `needs` holds names only. `bytes` and `sha256` are of the locked file.
+Numbers for times are VAM's own, as in its tables. `workspace.app` may be null. `refKey` is the stored key of `space_create_keys` (already a checksum) or null, `retention` is `apps.retention_json`, `orgSharing` the node's setting for sharing with the whole company. `needs` holds names only. `bytes` and `sha256` are of the locked file. `workspace` of an app's own place also has `"appPlace": true` (team-apps TA-R24), which every other list leaves out.
 
 **The take-over note** is JSON: `format`, `set`, `by` (the new set), `at`, `mac`: hex HMAC-SHA256 with the check code over `vam-taken-over-1`, set, by and at, joined by single line feeds, with none at the end.
 
@@ -548,3 +548,4 @@ Docs in the same phase: a new page "Copies elsewhere" (setting up, the key, turn
 | 2026-12-25 | DS-R620 | A (wording) | none needed | the build's PR | Found by the kill test: after a save that follows a thinning, the list no longer names the old versions, but the pieces still hold their rows. The text now says what "When deleted data has left the copies" promises |
 | 2026-12-25 | DS-R604, R615, R627, R630, R635, R639 | A (wording) | none needed | the build's PR | Found by the spec review: a file that the storage refuses to delete is its app's own problem, pieces of a vanished list may be the newest bytes there are, and a delete that a person asked for doesn't wait for a full disk or a big app. The answer to a repeated request key stays as it was for all other secrets |
 | 2026-12-25 | DS-R631 | B | the coordinator, 09:49Z, for Roshan | the fix's PR | Found by DS8 on a real node: after a delete on both machines `list_changed` stayed for good, turned the state to `stopped` after an hour and advised to start over, though nothing was wrong |
+| 2026-12-30 | DS-R616 | B | Roshan 2026-12-30 04:20Z | the build's PR | The list has the mark of an app's own place, so that a restore makes it again without an agent (team-apps TA-R24) |

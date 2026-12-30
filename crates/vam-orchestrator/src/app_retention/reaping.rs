@@ -11,6 +11,7 @@ use super::removing::{Removed, Remover, Stopped, Why};
 use super::{Retention, DEACTIVATION_GRACE_SECS};
 use crate::app_queue::SpaceQueues;
 use crate::data_sets::removals::{Asker, SpaceMark};
+use crate::data_sets::{histories, State, HISTORY_WAIT};
 use crate::error::OrchestratorError;
 use crate::page_data::turn::{finish_where_free, hold_if_free};
 use crate::workflow::SqliteWorkflowStore;
@@ -134,6 +135,15 @@ pub fn reap(
         if store.space_is_going(space)? || !store.is_still_idle(&candidate)? {
             continue;
         }
+        // As for an app that is still there and can't be read (DS-R437).
+        if !moved_apps_are_sound(store, layout, space)? {
+            tracing::warn!(
+                space_id = space,
+                "an idle workspace stays: it may hold the only good copy of a moved app's data"
+            );
+            store.leave_alone_until(space, Some(now + LEAVE_ALONE_SECS));
+            continue;
+        }
         let asker = Asker {
             user_id: REAPER.to_string(),
             as_admin: false,
@@ -172,6 +182,36 @@ pub fn reap(
         }
     }
     Ok(done)
+}
+
+/// Whether every app that moved out of the workspace has a history to rely on. While one has
+/// not, the old saves here may be all that is left of its data (team-apps TA-R18).
+fn moved_apps_are_sound(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    space_id: &str,
+) -> Result<bool, OrchestratorError> {
+    for link in store.links_of_space(space_id)? {
+        let id = link.page_id.as_str();
+        // A delete that is not finished may still be taken back.
+        if store.started_removal(id)?.is_some() {
+            return Ok(false);
+        }
+        // Somebody deleted the data or the app: nothing of it is wanted.
+        if store.data_deleted_since(id, link.made_at)? {
+            continue;
+        }
+        let Some(set) = store.data_set_of_page(id)? else {
+            continue;
+        };
+        let checked = histories(layout)
+            .open(id, HISTORY_WAIT)
+            .and_then(|mut history| history.check_newest());
+        if set.state == State::Unreadable || checked.is_err() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 impl SqliteWorkflowStore {

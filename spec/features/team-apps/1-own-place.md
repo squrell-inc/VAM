@@ -4,7 +4,7 @@ code: TA
 lane: feat/team-apps
 phase: 1 (size L)
 title: The app's own place, an app moves without loss and works there for its owner
-status: approved
+status: verified
 approved_by: "Roshan, on the card with the six choices, all by name"
 approved_at: 2026-12-30T04:20Z
 spec_page: https://claude.ai/artifact/G22WR7ZFYaurnfzEkGYFgq
@@ -85,122 +85,122 @@ All of them exist on other page routes, with the same meaning.
 **TA-R1** WHEN the owner sends `PUT /v1/pages/{id}/audience` with `users` or `org` for a small app that is still in a workspace THE SYSTEM SHALL move the app into its own place, store the audience in the same step, and answer 200 with today's body only after the step is forced to disk.
 Proves: sharing-an-app-moves-it-and-keeps-its-data-and-history
 Contract: `PUT /v1/pages/{id}/audience`
-Status: pending
+Status: met
 
 **TA-R2** WHEN anyone but the owner reads, opens or presses an app THE SYSTEM SHALL answer as for an app that isn't shared, whatever audience is stored, until phase 2.
 Proves: a-shared-app-is-not-open-to-colleagues-yet
 Contract: none changed (`GET /v1/pages/{id}` 404, `/calls` and `/open` 403 `owner_only`)
-Status: pending
+Status: met
 
 **TA-R3** WHEN the owner sends `users` or `org` for an old app THE SYSTEM SHALL answer 400 `old_format`, say that the app must be rebuilt first, and change nothing, while `owner` still works.
 Proves: an-old-app-cannot-be-shared
 Contract: `PUT /v1/pages/{id}/audience`, 400
-Status: pending
+Status: met
 
 **TA-R4** WHEN a run in the workspace is going, waits for an answer, is paused, or is just ending THE SYSTEM SHALL refuse the move with 409 `app_in_use` and "Share it when the agent is done", and change nothing.
 Proves: an-app-is-not-shared-while-its-agent-works; Unproven (unit test: vam-orchestrator each kind of run, and a run that begins between the look and the step)
 Contract: `PUT /v1/pages/{id}/audience`, 409
-Status: pending
+Status: met
 
 **TA-R5** WHEN one of the cases of `app_busy` or of the three 503 codes in the table above comes up THE SYSTEM SHALL refuse the move with the code of that row and leave the app, its data and its audience as they were.
 Proves: Unproven (unit test: vam-orchestrator each row, also with a delete that was cut off; a scenario can't break a disk at the right moment)
 Contract: `PUT /v1/pages/{id}/audience`, 409 and 503
-Status: pending
+Status: met
 
 ### The move
 
 **TA-R6** WHEN an app moves THE SYSTEM SHALL, in this order, hold the workspace, put its app's machine away and save the data, force copies of the file lists of all kept versions to disk in the new place, and then in one database commit make the place with an empty agent and no App, give it the page and the data set, link the old folder in `app_copies`, store the audience and remove the old workspace's sleeping machines.
 Proves: sharing-an-app-moves-it-and-keeps-its-data-and-history; Unproven (unit test: vam-orchestrator 20 versions, a version that shares pieces with another app, no table but these is changed, and the place still has no agent and no App after a restart)
-Status: pending
+Status: met
 
 **TA-R7** WHEN VAM is stopped at any moment of a move THE SYSTEM SHALL have the app whole in exactly one of the two places after its next start, still private if it is the old one, remove the lists that the other place has left, and let the owner share it again.
 Proves: Unproven (unit test: vam-orchestrator stopped before the lists, between two lists, after the last list, right after the step and halfway through the removal of the old lists; at each point every version of the data and the page is read)
-Status: pending
+Status: met
 
 **TA-R8** WHEN another change to the app or its workspace comes during a move THE SYSTEM SHALL do one after the other, so that a delete, going back, a run start, an upload, a copy round, a clean-up, the deletion of the workspace or a second share sees the app either before the move or after it.
 Proves: Unproven (unit test: vam-orchestrator each pair in both orders, and a caller that hangs up during the move)
-Status: pending
+Status: met
 
 **TA-R9** WHEN a press or an open waited in the old line during a move THE SYSTEM SHALL carry it out once, in the new place, with the time it has left.
 Proves: Unproven (unit test: vam-orchestrator a press and an open held in the line across the step; the old workspace starts no machine and the press is in the history once)
-Status: pending
+Status: met
 
 ### In its own place
 
 **TA-R10** WHEN the owner of a moved app sends `owner`, `users` or `org` THE SYSTEM SHALL change only the audience, also while agents work in the old workspace, and leave the app in its own place.
 Proves: a-shared-app-stays-in-its-place-when-sharing-stops
 Contract: `PUT /v1/pages/{id}/audience`
-Status: pending
+Status: met
 
 **TA-R11** WHEN the owner opens, stays in or presses a moved app THE SYSTEM SHALL do it in the app's own place without looking for an agent, so that it works while an agent is busy in the old workspace and after the agent that built the app is gone.
 Proves: a-moved-app-works-while-its-old-workspace-is-busy; a-moved-app-works-without-the-agent-that-built-it
 Contract: none changed (`agent_not_runnable` can't come for a moved app)
-Status: pending
+Status: met
 
 **TA-R12** WHEN a machine starts in an app's own place THE SYSTEM SHALL start it from the node's own image in the default size, with no agent, internet, secret or example files, under today's limits for an app's machine: 64 places, 56 for an open, asleep after 5 minutes, 30 presses a minute, and 4 waiting in a line of its own.
 Proves: a-moved-app-works-without-the-agent-that-built-it; Unproven (unit test: vam-orchestrator the start of the machine, the limits, and that a full line of the old workspace doesn't matter)
-Status: pending
+Status: met
 
 **TA-R13** WHEN the owner reads a moved app, its versions, its data history or its address, goes back in the data, deletes the data, pins or unpins it, or shares it as a template THE SYSTEM SHALL answer as before the move, with the same page id, version numbers, history and pins; a copy of the template runs the agent that the page names.
 Proves: sharing-an-app-moves-it-and-keeps-its-data-and-history; the-owner-goes-back-in-the-data-of-a-moved-app; Unproven (unit test: vam-orchestrator pins and a copy of a template)
-Status: pending
+Status: met
 
 **TA-R14** WHEN the owner's page answers show a moved app THE SYSTEM SHALL leave out `spaceId`, as for a viewer, keep `path`, and not list the app under the old workspace's `spaceId` (question 1).
 Proves: an-apps-own-place-is-in-no-list
 Contract: `GET /v1/pages`, `GET /v1/pages/{id}`; schema `Page`, `spaceId`
-Status: pending
+Status: met
 
 **TA-R15** WHEN the owner deletes a moved app THE SYSTEM SHALL delete it with its data and history as today, and then its own place and the link of the old folder, also if VAM stops halfway.
 Proves: deleting-a-moved-app-leaves-nothing-on-the-disk; Unproven (unit test: vam-orchestrator stopped at each step)
-Status: pending
+Status: met
 
 ### The old workspace
 
 **TA-R16** WHEN an agent publishes an app from the old folder of a moved app THE SYSTEM SHALL refuse it with `page_refused:` and "this app is shared and lives in its own place; publishing to it is not possible yet", store nothing, and never make a second app for that folder (question 3).
 Proves: publishing-from-the-old-folder-of-a-moved-app-is-refused
-Status: pending
+Status: met
 
 **TA-R17** WHEN a run starts in the old workspace after the move THE SYSTEM SHALL give it the app's files without the app's data, also when it starts from a save made before the move, and treat a file it writes under the old `data/` as an ordinary file that never reaches the app.
 Proves: an-agent-in-the-old-workspace-cannot-change-a-moved-app; Unproven (unit test: vam-orchestrator a start from each kind of save made before the move)
-Status: pending
+Status: met
 
 **TA-R18** WHEN saves of the old workspace or of its background copies from before the move hold the app's data THE SYSTEM SHALL find them by the link in `app_copies` and remove them as it does for an app that is still there: after 30 days if the history is sound, and in the next clean-up once the owner deletes the data or the app.
 Proves: deleting-a-moved-app-leaves-nothing-on-the-disk; Unproven (unit test: vam-orchestrator 30 days, a damaged history, a save made after the move stays, another app at the same path)
-Status: pending
+Status: met
 
 **TA-R19** WHEN a background job copied the workspace before the move and comes back after it THE SYSTEM SHALL leave the app's data out of the review and of what is applied, as before the move.
 Proves: Unproven (unit test: vam-orchestrator a copy made before the move, reviewed and applied after it; the existing scenario applying-a-background-job-leaves-app-data-alone covers an app that didn't move)
-Status: pending
+Status: met
 
 **TA-R20** WHEN the old workspace is deleted or emptied, by a person or because it was idle, THE SYSTEM SHALL keep the moved app with all its data, history and versions, and remove only the workspace's own files and the app's pointers to old chats, and the link of the old folder once no save with the app's old data is left (TA-R18).
 Proves: a-moved-app-outlives-its-old-workspace; Unproven (unit test: vam-orchestrator emptied by a person, emptied because it was idle, and a background copy that outlives the workspace)
-Status: pending
+Status: met
 
 ### Nobody sees or uses the place
 
 **TA-R21** WHEN VAM lists or names workspaces, sessions, or where a page belongs THE SYSTEM SHALL leave out an app's own place, in every place of table A.
 Proves: an-apps-own-place-is-in-no-list; Unproven (unit test: vam-orchestrator each row of table A)
-Status: pending
+Status: met
 
 **TA-R22** WHEN a request, a tool or a stored job names an app's own place to read it, change it or start work in it THE SYSTEM SHALL answer as for a workspace that doesn't exist and start nothing, in every place of table B.
 Proves: no-work-can-start-in-an-apps-own-place; Unproven (unit test: vam-orchestrator each row of table B)
 Contract: none changed (the 404 of each route)
-Status: pending
+Status: met
 
 **TA-R23** WHEN the owner refreshes a pin of a moved app THE SYSTEM SHALL answer 422 `not_refreshable` and start no run (question 3).
 Proves: a-pin-of-a-moved-app-stays-and-is-not-refreshed-by-an-agent
 Contract: `POST /v1/pins/{pin_id}/refresh`, 422 (exists)
-Status: pending
+Status: met
 
 ### Copies and restore
 
 **TA-R24** WHEN VAM copies a moved app to the owner's storage and restores it on an empty machine THE SYSTEM SHALL bring the app back in its own place, hidden and without an agent, by a mark in the workspace part of the app's list (question 4).
 Proves: a-moved-app-comes-back-in-its-own-place-after-a-restore; Unproven (unit test: vam-storage a list with and without the mark; vam-orchestrator the next round after the move sends a new list, and the restored place still has no agent and no App after a restart)
-Status: pending
+Status: met
 
 **TA-R25** WHEN a machine is restored from a copy made before the first share THE SYSTEM SHALL bring the app back private, in its old workspace, with the data of that copy.
 Proves: a-copy-from-before-the-first-share-brings-the-app-back-private
-Status: pending
+Status: met
 
 ## Tables for TA-R21 and TA-R22
 
@@ -302,6 +302,7 @@ Existing scenarios that must stay green: `applying-a-background-job-leaves-app-d
 - **Phase 2:** the order of the errors stays: owner, body, `org_sharing_off`, `old_format`, then the move.
 - **Phase 3:** `spaceId` is missing for the owner too, so "Fix this", "Change this" and the chat beside the app need another source. The words for `app_in_use` and `old_format`. The delete window of a workspace says that unpublished edits are lost.
 - **Phase 5:** the owner's old folder has its row in `app_copies`, with the version of the move as `base_version`. It replaces the refusal of TA-R16.
+- **Phase 5:** an app restored without its published files can be opened again only when publishing to a shared app works. A restore brings no link, so the old folder can then publish an app of its own.
 
 ## Spec changes
 
@@ -314,6 +315,10 @@ Existing scenarios that must stay green: `applying-a-background-job-leaves-app-d
 | 2026-12-30 | DB-R17 (artifacts-dashboard) | B | Roshan 2026-12-30 04:20Z | | A pin of a moved app starts no run (TA-R23) |
 | 2026-12-30 | DS-R251, DS-R326, DS-R417 (data-sets) | B | Roshan 2026-12-30 04:20Z | | The old workspace and its copies are also searched for the data of an app that moved out (TA-R18) |
 | 2026-12-30 | DS-R616 (data-sets) | B | Roshan 2026-12-30 04:20Z | | The list has the mark of an app's own place (TA-R24) |
+| 2026-12-30 | TA-R18, TA-R20 | A | | | Found in the build: idle deletion keeps the old workspace while the moved app's history is unsound or a delete of it is unfinished. A person's delete goes ahead without an extra warning (Roshan 2026-12-30 08:44Z) |
+| 2026-12-30 | TA-R8, TA-R9 | A | | | Found in the build: an agent's press that meets a move answers 409 `app_changed`, and an outside action confirmed after a move ends `page_gone` |
+| 2026-12-30 | TA-R5 | A | | | Found in the build: 503 `app_data_unavailable` also has the reasons `not_moved`, `move_failed` and `overlap` |
+| 2026-12-30 | TA-R21 | A | | | Found in the build: the audit events of an app's data leave out `workspaceId` for a place |
 
 The build adds the same row to the other spec, in the pull request that makes the change.
 

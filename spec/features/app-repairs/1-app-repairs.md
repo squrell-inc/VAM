@@ -175,6 +175,7 @@ not silently open the app: the owner has to choose people again.
 | 2026-12-24 | SL-R32, SL-R33 (share-links) | B | Roshan 2026-12-24 09:45Z | Squrell-App #131 | For an app the Share window says apps cannot be shared yet (AR-R1, AR-R2). Same row to add in the share-links spec. |
 | 2026-12-24 | PG-R23, PG-R46, PG-R47 (artifacts-dashboard) | B | Roshan 2026-12-24 09:45Z | #519 | The owner's 503 on `GET /v1/pages/{id}` gains the optional `reason` (AR-R4 to AR-R8). Same row to add there. |
 | 2026-12-24 | HP-R6 (harness-pages) | A | Roshan 2026-12-24 09:45Z | #519 | The example gains a `schema`, and the guide gains `effects` (AR-R13 to AR-R15). Same row to add there. |
+| 2026-12-30 | AR-R3 | B | Roshan 2026-12-30 04:20Z | | Sharing a small app moves it first, and an old app is refused (TA-R1, TA-R3). From `team-apps/1-own-place.md`. |
 
 ## Questions to the owner
 

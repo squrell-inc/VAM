@@ -29,11 +29,16 @@ const NOTE: &str = "This app has data, but VAM can't read it right now.\n\
 /// Tells the workspace manager which folders are app data, so that no saved file list holds them
 /// (DS-R235). Every way into a session's files calls it first.
 pub fn bind(store: &Arc<SqliteWorkflowStore>, wm: &WorkspaceManager) {
-    let store = Arc::downgrade(store);
+    let gone = || vam_storage::Drive9Error::Layout("the register is not there".to_string());
+    let weak = Arc::downgrade(store);
     wm.set_data_folders(Arc::new(move |space_id| {
-        let gone = || vam_storage::Drive9Error::Layout("the register is not there".to_string());
-        let store = store.upgrade().ok_or_else(gone)?;
+        let store = weak.upgrade().ok_or_else(gone)?;
         store.folders_outside_head(space_id).map_err(|_| gone())
+    }));
+    let weak = Arc::downgrade(store);
+    wm.set_moved_folders(Arc::new(move |space_id| {
+        let store = weak.upgrade().ok_or_else(gone)?;
+        store.moved_data_folders(space_id).map_err(|_| gone())
     }));
 }
 

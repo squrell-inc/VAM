@@ -5,6 +5,7 @@ description: >
   A member shares their app and presses it in its own place. Their workspaces, sessions and me are as before the move, and the app has no workspace and is not listed under the old one.
 tags: [workspace, apps]
 needs: process
+status: active
 given:
   - org-admin
   - agent-that-builds-apps
@@ -80,5 +81,3 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.10, class: product }
