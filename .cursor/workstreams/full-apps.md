@@ -55,7 +55,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 | [x] | FA9 Company rules | FA4 | `9-company-rules.md` here and in Squrell-App (the Look screen), approved 2026-12-29 |
 | [ ] | FA10 Screens | | `10-screens.md` |
 | [ ] | FA11 Logic and lists | | `11-logic-and-lists.md` |
-| [ ] | FA12 Charts | | `12-charts.md` |
+| [x] | FA12 Charts | | `12-charts.md`, approved 2026-12-30. Unproven: Safari, Firefox, a real touch screen, boxes under 250 px; the browser checks were throwaway Chromium scripts |
 | [ ] | FA13 Own blocks | FA10 | `13-own-blocks.md` |
 | [ ] | FA14 Design | FA12, FA13 | `14-design.md` |
 | [ ] | FA15 Screens in Squrell App | FA10's spec | `15-screens.md` in Squrell-App, `15-new-screen.md` here (the page script) |
