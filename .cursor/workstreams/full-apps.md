@@ -1740,14 +1740,15 @@ W6 (`app.go`, route values) waits for FA10's reader, places and steps in the cor
 | | Wave | FA-R |
 |---|---|---|
 | [x] | W0 Scenarios, pending | all nine |
-| [ ] | W1 Engine, `app`, limits, then a security review | 282 to 286, 297 |
-| [ ] | W2 The reader | 280, 281 |
-| [ ] | W3 Action logic in a press, then a security review | 283, 287, 288 |
-| [ ] | W4 Lists as values | 295, 296 |
-| [ ] | W5 Reading logic and the check | 290, 292 to 294 |
+| [x] | W1 Engine, `app`, limits, then a security review | 282 to 286, 297 |
+| [x] | W2 The reader | 280, 281 |
+| [x] | W3 Action logic in a press, then a security review | 283, 287, 288 |
+| [x] | W4 Lists as values | 295, 296 |
+| [x] | W5 Reading logic and the check | 290, 292 to 294 |
 | [ ] | W6 After FA10: `app.go`, route values, steps, then a security review | 289, 291, rest of 284 and 290 |
-| [ ] | W7 Papers | |
+| [x] | W7 Papers | |
 
+W1 to W5 and W7 are in the first pull request; W6 is the second.
 Scenarios of W0: nine pending, each run red at its step, class product. Screen scenarios (`a-screen-shows-what-reading-logic-works-out`,
 `logic-opens-the-new-record`) use FA10's grammar, which is not built: check them red again after FA10 lands. They turn green after
 W3 (four of them), W4 (the many rows one), W5 (the reading and the mistake ones) and W6 (the two with screens).
