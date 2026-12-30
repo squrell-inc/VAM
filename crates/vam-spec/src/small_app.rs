@@ -13,7 +13,7 @@ use crate::app_core::{
     code, CoreAnswer, CorePart, Fault, Place, LATE, MAX_ANSWER_BYTES, MAX_FAULTS, MAX_WRONG_CHARS,
     TOO_MUCH,
 };
-use crate::app_files::{self, Action, App, Files, Mark, Question, ValueKind};
+use crate::app_files::{self, Action, App, Files, Mark, Question, ValueDef, ValueKind};
 use crate::app_manifest::{
     self, is_risky_name, AppManifest, DEFAULT_TIMEOUT_SECS, FORMAT, MAX_MANIFEST_BYTES,
 };
@@ -358,24 +358,28 @@ fn action_entry(action: &Action) -> Value {
     let input: Map<String, Value> = action
         .values
         .iter()
-        .map(|value| {
-            let kind = match value.kind {
-                ValueKind::Text => "string",
-                kind => kind.input_type(),
-            };
-            let mut field = json!({ "type": kind });
-            match &value.default {
-                None => field["required"] = json!(true),
-                Some(default) => field["default"] = default.clone(),
-            }
-            (value.name.clone(), field)
-        })
+        .map(|value| (value.name.clone(), page_field(value)))
         .collect();
     let mut entry = json!({ "askFirst": action.mark == Mark::Ask, "input": input });
     if let Some(description) = &action.description {
         entry["description"] = json!(description);
     }
     entry
+}
+
+/// One value of an action as `page.json` holds it.
+fn page_field(value: &ValueDef) -> Value {
+    let kind = match value.kind {
+        ValueKind::Text => "string",
+        kind => kind.input_type(),
+    };
+    let mut field = json!({ "type": kind });
+    match &value.default {
+        None => field["required"] = json!(true),
+        Some(default) => field["default"] = default.clone(),
+    }
+    value.add_rows(&mut field, page_field);
+    field
 }
 
 /// The schema of a question's data: a list of rows, or one row or null. Without known columns

@@ -17,6 +17,9 @@ const TYPES: [(&str, ValueKind); 5] = [
     ("boolean", ValueKind::Boolean),
 ];
 
+/// The most fields of a row of a list (FA-R295).
+const MAX_ROW_FIELDS: usize = 16;
+
 /// `[a-z][a-z0-9_]{0,39}`.
 fn is_name(name: &str) -> bool {
     name.len() <= 40
@@ -82,7 +85,7 @@ pub(super) enum Entry {
 pub(super) fn logic(rest: &str) -> Result<Entry, Bad> {
     let mut values = Vec::new();
     let after = match rest.strip_prefix('(') {
-        Some(list) => value_list(list.trim_start(), &mut values)?,
+        Some(list) => value_list(list.trim_start(), &mut values, false)?,
         None => rest,
     };
     let (mark, tail) = word(after, &['"']);
@@ -96,6 +99,10 @@ pub(super) fn logic(rest: &str) -> Result<Entry, Bad> {
             "reading logic has no defaults",
             "Leave the `=` out. A screen gives every value.",
         )),
+        ":read" if values.iter().any(|value| value.kind == ValueKind::List) => Err(Bad::new(
+            "reading logic takes no list",
+            "A screen gives only simple values.",
+        )),
         ":read" => Ok(Entry::Reading(values)),
         _ => Err(Bad::new(
             "the entry has no mark that it may have",
@@ -107,7 +114,7 @@ pub(super) fn logic(rest: &str) -> Result<Entry, Bad> {
 pub(super) fn action(mut rest: &str) -> Result<Head, Bad> {
     let mut values = Vec::new();
     if let Some(list) = rest.strip_prefix('(') {
-        rest = value_list(list.trim_start(), &mut values)?;
+        rest = value_list(list.trim_start(), &mut values, false)?;
     }
     let mut marks = Vec::new();
     while rest.starts_with(':') {
@@ -210,8 +217,13 @@ fn check_message(message: &str, values: &[ValueDef]) -> Result<(), Bad> {
     }
 }
 
-/// Reads `name: type = default, ...)` into `values`, and gives back what follows the `)`.
-fn value_list<'a>(mut rest: &'a str, values: &mut Vec<ValueDef>) -> Result<&'a str, Bad> {
+/// Reads `name: type = default, ...)` into `values`, and gives back what follows the `)`. `row`:
+/// they are the fields of a list.
+fn value_list<'a>(
+    mut rest: &'a str,
+    values: &mut Vec<ValueDef>,
+    row: bool,
+) -> Result<&'a str, Bad> {
     const HOW: &str = "Write the values like `(title: text, due: date = null)`.";
     if let Some(after) = rest.strip_prefix(')') {
         return Ok(after.trim_start());
@@ -225,17 +237,24 @@ fn value_list<'a>(mut rest: &'a str, values: &mut Vec<ValueDef>) -> Result<&'a s
         let Some(after) = after.strip_prefix(':') else {
             return Err(Bad::new(format!("the value `{name}` has no type"), HOW));
         };
-        let (kind, after) = word(after.trim_start(), &[',', ')', '=']);
-        let Some(&(_, kind)) = TYPES.iter().find(|(known, _)| *known == kind) else {
-            return Err(Bad::new(
-                format!("`{kind}` is not a type of a value"),
-                match near(kind, TYPES.iter().map(|(known, _)| *known)) {
-                    Some(known) => format!("Did you mean {known}?"),
-                    None => "Use text, integer, number, date or boolean.".to_string(),
-                },
-            ));
+        let (kind, after) = word(after.trim_start(), &['(', ',', ')', '=']);
+        let mut fields = Vec::new();
+        let kind = if kind == "list" {
+            rest = list_fields(name, after, &mut fields, row)?;
+            ValueKind::List
+        } else {
+            let Some(&(_, kind)) = TYPES.iter().find(|(known, _)| *known == kind) else {
+                return Err(Bad::new(
+                    format!("`{kind}` is not a type of a value"),
+                    match near(kind, TYPES.iter().map(|(known, _)| *known)) {
+                        Some(known) => format!("Did you mean {known}?"),
+                        None => "Use text, integer, number, date or boolean.".to_string(),
+                    },
+                ));
+            };
+            rest = after;
+            kind
         };
-        rest = after;
         let mut default = None;
         if let Some(after) = rest.strip_prefix('=') {
             let (value, after) = read_default(after.trim_start(), name, kind)?;
@@ -248,9 +267,14 @@ fn value_list<'a>(mut rest: &'a str, values: &mut Vec<ValueDef>) -> Result<&'a s
                 "Give each value its own name.",
             ));
         }
-        if values.len() == MAX_FIELDS {
+        let (max, of) = if row {
+            (MAX_ROW_FIELDS, "a row of a list has")
+        } else {
+            (MAX_FIELDS, "an action takes")
+        };
+        if values.len() == max {
             return Err(Bad::new(
-                format!("an action takes at most {MAX_FIELDS} values"),
+                format!("{of} at most {max} values"),
                 "Split it into two actions.",
             ));
         }
@@ -258,6 +282,7 @@ fn value_list<'a>(mut rest: &'a str, values: &mut Vec<ValueDef>) -> Result<&'a s
             name: name.to_string(),
             kind,
             default,
+            fields,
         });
         if let Some(after) = rest.strip_prefix(',') {
             rest = after.trim_start();
@@ -267,6 +292,33 @@ fn value_list<'a>(mut rest: &'a str, values: &mut Vec<ValueDef>) -> Result<&'a s
             return Err(Bad::new("the list of values is not closed", HOW));
         }
     }
+}
+
+/// Reads the `(name: type, ...)` of the list `name`, and gives back what follows its `)`.
+fn list_fields<'a>(
+    name: &str,
+    after: &'a str,
+    fields: &mut Vec<ValueDef>,
+    row: bool,
+) -> Result<&'a str, Bad> {
+    const HOW: &str = "Write a list like `lines: list(what: text, amount: number = 0)`.";
+    if row {
+        return Err(Bad::new(
+            format!("the list `{name}` is inside a list"),
+            "A row holds only simple values.",
+        ));
+    }
+    let Some(inner) = after.strip_prefix('(') else {
+        return Err(Bad::new(
+            format!("the list `{name}` does not say what a row holds"),
+            HOW,
+        ));
+    };
+    let rest = value_list(inner.trim_start(), fields, true)?;
+    if fields.is_empty() {
+        return Err(Bad::new(format!("the list `{name}` has no fields"), HOW));
+    }
+    Ok(rest)
 }
 
 /// The JSON after `=`: `null` or a value of exactly the type of `kind`.
@@ -295,13 +347,18 @@ fn read_default<'a>(text: &'a str, name: &str, kind: ValueKind) -> Result<(Value
             "a date that exists, such as \"2026-01-31\"",
         ),
         ValueKind::Boolean => (value.is_boolean(), "true or false"),
+        // Null only.
+        ValueKind::List => (false, "null"),
     };
     if fits || value.is_null() {
         Ok((value, rest))
     } else {
         Err(Bad::new(
             format!("the default of `{name}` is not {wanted}"),
-            format!("Write {wanted}, or null."),
+            match kind {
+                ValueKind::List => "Write `= null`, or leave the default out.".to_string(),
+                _ => format!("Write {wanted}, or null."),
+            },
         ))
     }
 }

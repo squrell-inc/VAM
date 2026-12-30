@@ -39,16 +39,28 @@ pub fn fill(action: &Action, sent: &Map<String, Value>) -> Result<Filled, String
     for def in &action.values {
         // The value that was sent, or the default. The message shows it as it was written there:
         // the check may have made a number of a text.
-        let (value, written) = match checked.get(&def.name) {
+        let (value, sent_as) = match checked.get(&def.name) {
             Some(value) => (value, sent.get(&def.name)),
             None => {
                 let default = def.default.as_ref().unwrap_or(&Value::Null);
                 (default, Some(default))
             }
         };
-        values.insert(def.name.clone(), bound(def, value)?);
-        given.insert(def.name.clone(), value.clone());
-        shown.insert(def.name.as_str(), words(written.unwrap_or(value)));
+        let (sql, json, mut written) = match (def.kind, value) {
+            (ValueKind::List, Value::Array(rows)) => {
+                let (sql, json) = list(def, rows)?;
+                let count = rows.len().to_string();
+                (Bound::Text(sql), json, count)
+            }
+            (ValueKind::List, _) => (Bound::Null, Value::Null, "0".to_string()),
+            _ => (bound(def, value)?, value.clone(), String::new()),
+        };
+        if def.kind != ValueKind::List {
+            written = words(sent_as.unwrap_or(value));
+        }
+        values.insert(def.name.clone(), sql);
+        given.insert(def.name.clone(), json);
+        shown.insert(def.name.as_str(), written);
     }
     let template = action.message.as_deref().unwrap_or_default();
     Ok(Filled {
@@ -56,6 +68,35 @@ pub fn fill(action: &Action, sent: &Map<String, Value>) -> Result<Filled, String
         given,
         message: filled(template, &shown),
     })
+}
+
+/// The checked `rows` of the list `def`, each with all its fields: as the JSON text that SQL
+/// reads with `json_each`, and as logic gets them.
+fn list(def: &ValueDef, rows: &[Value]) -> Result<(String, Value), String> {
+    let mut sql = Vec::with_capacity(rows.len());
+    let mut json = Vec::with_capacity(rows.len());
+    for (at, row) in rows.iter().enumerate() {
+        let mut for_sql = Map::new();
+        let mut for_logic = Map::new();
+        for field in &def.fields {
+            let value = row
+                .get(&field.name)
+                .or(field.default.as_ref())
+                .unwrap_or(&Value::Null);
+            // A number is real in SQL, as one that stands alone is.
+            let real = match bound(field, value)
+                .map_err(|why| format!("value `{}`: row {}, {why}", def.name, at + 1))?
+            {
+                Bound::Real(number) => Value::from(number),
+                _ => value.clone(),
+            };
+            for_sql.insert(field.name.clone(), real);
+            for_logic.insert(field.name.clone(), value.clone());
+        }
+        sql.push(Value::Object(for_sql));
+        json.push(Value::Object(for_logic));
+    }
+    Ok((Value::Array(sql).to_string(), Value::Array(json)))
 }
 
 /// What SQLite is given for `value`, which is of the type of `def`, or null.
@@ -71,6 +112,8 @@ fn bound(def: &ValueDef, value: &Value) -> Result<Bound, String> {
         ValueKind::Integer => value.as_i64().map(Bound::Integer),
         ValueKind::Number => value.as_f64().map(Bound::Real),
         ValueKind::Boolean => value.as_bool().map(|on| Bound::Integer(i64::from(on))),
+        // Its rows are made in `list`.
+        ValueKind::List => None,
     }
     .ok_or_else(|| match def.kind {
         ValueKind::Integer => format!("value `{}`: does not fit 64 bits", def.name),
