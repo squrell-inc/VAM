@@ -1304,7 +1304,7 @@ Not run: a real model or embedding provider, a microVM, the whole smoke set, `lo
 ### Phase ME6: The Memory screen, and Undo in the chat
 
 **Spec (the authority):** Squrell-App `spec/features/memory/14-memory-screen.md`, ME-R600 to ME-R620, 21 requirements, approved 2026-12-30.
-**Breakdown:** 2026-12-30, read against Squrell-App `feat/assistant` `d6d5f2b` with `main` `f87758f` merged in. **Status:** waits for the owner.
+**Breakdown:** 2026-12-30, read against Squrell-App `feat/assistant` `d6d5f2b` with `main` `f87758f` merged in. **Status:** approved 2026-12-30, BUILT and verified the same day, on Squrell-App `feat/assistant` `56e2925` (#179, #180). Not released. Run here: unit, browser and Rust tests; not run: Mac app, phone, real node, the spec's checks by hand. Left: a chat line for a fact never read on the page still offers Undo after "delete all"; tests use a written copy of the `remember` answer.
 All paths are in Squrell-App. No code of VAM changes. Line numbers are those after the merge of step 0.
 
 **The order is the doors, then the page that reads, then what changes something, then the chat.** Wave 1 builds the only ways to the four routes, so waves 2 to 4 can't
@@ -1438,11 +1438,11 @@ the page says. A scenario that is red elsewhere, for example because a call isn'
 
 | Wave | Items | Turns green | Repo | Model, effort | Reason | Budget | Depends on | CI | PR | Status |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 0 | scenarios and the made-up node | none (S1 to S14 red, right reason) | Squrell-App | Sonnet medium | The node has rules and a state, and every later proof stands on it | 45 min | step 0 | `CI: none; here: the two new specs, plain and with MEMORY_STRICT=1, the node's unit test, tsc` | A | [ ] |
-| 1 | ME-6.1 to ME-6.3 | none: no screen uses it | Squrell-App | Sonnet high | Security-critical: which routes the desktop opens, and that no search is written anywhere | 60 min | 0 | `CI: none; here: cargo test vamd::, units of memories, memoryWords, pins, pageApps, nginx, tsc` | A | [ ] |
-| 2 | ME-6.4 to ME-6.8 | S1 to S3 | Squrell-App | Sonnet medium | A new page that only reads | 60 min | 1 | `CI: none; here: S1 to S3, units of memory and ProfilePage, my-assistant, display-names, tsc` | B | [ ] |
-| 3 | ME-6.9 to ME-6.13 | S4 to S12 | Squrell-App | Sonnet medium | Deletes and lost answers, but the words, requests and doors are fixed by the spec and wave 1 | 75 min | 2 | `CI: none; here: S1 to S12, units of memory, tsc` | B | [ ] |
-| 4 | ME-6.14 to ME-6.16 | S13, S14 | Squrell-App | Sonnet medium | Reads the thread's history, which other cards share | 75 min | 3 | `CI: none; here: S13, S14, pin-from-chat, chat-order, prepared-threads, units of memory, threadLog, workspaces, mergeThreadMessages, savedAgainTurns, approvals, tsc` | B | [ ] |
+| 0 | scenarios and the made-up node | none (S1 to S14 red, right reason) | Squrell-App | Sonnet medium | The node has rules and a state, and every later proof stands on it | 45 min | step 0 | `CI: none; here: the two new specs, plain and with MEMORY_STRICT=1, the node's unit test, tsc` | A | [x] |
+| 1 | ME-6.1 to ME-6.3 | none: no screen uses it | Squrell-App | Sonnet high | Security-critical: which routes the desktop opens, and that no search is written anywhere | 60 min | 0 | `CI: none; here: cargo test vamd::, units of memories, memoryWords, pins, pageApps, nginx, tsc` | A | [x] |
+| 2 | ME-6.4 to ME-6.8 | S1 to S3 | Squrell-App | Sonnet medium | A new page that only reads | 60 min | 1 | `CI: none; here: S1 to S3, units of memory and ProfilePage, my-assistant, display-names, tsc` | B | [x] |
+| 3 | ME-6.9 to ME-6.13 | S4 to S12 | Squrell-App | Sonnet medium | Deletes and lost answers, but the words, requests and doors are fixed by the spec and wave 1 | 75 min | 2 | `CI: none; here: S1 to S12, units of memory, tsc` | B | [x] |
+| 4 | ME-6.14 to ME-6.16 | S13, S14 | Squrell-App | Sonnet medium | Reads the thread's history, which other cards share | 75 min | 3 | `CI: none; here: S13, S14, pin-from-chat, chat-order, prepared-threads, units of memory, threadLog, workspaces, mergeThreadMessages, savedAgainTurns, approvals, tsc` | B | [x] |
 
 **Two pull requests into the lane.** A is waves 0 and 1, with its own review by a Sonnet high agent: the route check, the error texts, the web server's block, the key. B is waves 2 to 4, one review by a Sonnet medium agent against
 the spec, after wave 4. It reads first: the requests of ME-R612, what is thrown away in ME-R613, and the reader of ME-R618. The waves of B commit to one branch, one commit for each item.
