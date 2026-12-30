@@ -196,6 +196,19 @@ impl Api {
         bearer: Option<&str>,
         idempotency_key: Option<&str>,
     ) -> Result<Reply, ConnError> {
+        self.call_within(method, path, body, bearer, idempotency_key, None)
+    }
+
+    /// Like `call_keyed`, waiting up to `timeout` for the answer when given.
+    pub fn call_within(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+        bearer: Option<&str>,
+        idempotency_key: Option<&str>,
+        timeout: Option<Duration>,
+    ) -> Result<Reply, ConnError> {
         let mut rb = self
             .client()?
             .request(method, format!("{}{path}", self.base));
@@ -207,6 +220,9 @@ impl Api {
         }
         if let Some(b) = body {
             rb = rb.json(b);
+        }
+        if let Some(t) = timeout {
+            rb = rb.timeout(t);
         }
         let resp = rb.send().map_err(|e| ConnError(e.to_string()))?;
         let status = resp.status().as_u16();

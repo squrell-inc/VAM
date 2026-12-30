@@ -16,6 +16,11 @@
 //! * [`SpaceQueues::hold_alone`]: for work that writes the Space's files or ends its app
 //!   session. It holds the line like a run start and takes the turn too, so only one at a time,
 //!   and never while a run is starting.
+//! * [`SpaceQueues::open_turn`]: an open of an app goes last (FA-R159). It takes the turn only
+//!   when nothing holds or blocks the line and nobody waits, and never takes a place in it.
+//!   While it has the turn, one call more than [`MAX_WAITING`] may wait, and the front one's
+//!   [`HEAD_WAIT`] begins when the open is over (FA-R160). A run start and a hold wait for it
+//!   as for a call.
 //! * [`SpaceQueues::try_idle_turn`]: the idle sweep takes the turn only if nobody holds it, runs
 //!   or waits. It never waits, so a sweep can neither delay a call nor deadlock with one.
 //!
@@ -24,7 +29,7 @@
 //! call out, and it takes no lock of ours). The map of Spaces has its own mutex, held only to
 //! find or add a slot, never together with a slot's. Callers take the turn first and the
 //! store's connection lock after, never the other way round: the store never calls in here.
-//! A [`Turn`], a [`RunStartGuard`] and a [`Hold`] release on drop, so a task that is cancelled or panics
+//! A [`Turn`], an [`OpenTurn`], a [`RunStartGuard`] and a [`Hold`] release on drop, so a task that is cancelled or panics
 //! cannot leave the Space held, and every wait is bounded, so the line cannot get stuck.
 
 use std::collections::{HashMap, VecDeque};
@@ -50,8 +55,10 @@ pub enum Busy {
 
 #[derive(Default)]
 struct State {
-    /// A call, a sweep or a run start's own work holds the turn.
+    /// A call, an open, a sweep or a run start's own work holds the turn.
     busy: bool,
+    /// What holds the turn is an open: calls wait behind it without their clock (FA-R160).
+    open: bool,
     /// Run starts and holds on the line: no waiting call takes the turn while this is above zero.
     blocked: u32,
     /// The part of `blocked` that is run-start guards: no hold starts while this is above zero.
@@ -101,6 +108,22 @@ pub struct Turn {
 impl Drop for Turn {
     fn drop(&mut self) {
         self.slot.lock().busy = false;
+        self.slot.changed.notify_waiters();
+    }
+}
+
+/// The turn of an open. Dropping it gives the turn to the next.
+#[must_use = "the turn is released when this is dropped"]
+pub struct OpenTurn {
+    slot: Arc<Slot>,
+}
+
+impl Drop for OpenTurn {
+    fn drop(&mut self) {
+        let mut st = self.slot.lock();
+        st.busy = false;
+        st.open = false;
+        drop(st);
         self.slot.changed.notify_waiters();
     }
 }
@@ -218,7 +241,8 @@ impl SpaceQueues {
                 st.busy = true;
                 return Ok(Turn { slot: slot.clone() });
             }
-            if st.waiting.len() >= self.max_waiting {
+            // An open takes no call's place (FA-R160).
+            if st.waiting.len() >= self.max_waiting + usize::from(st.open) {
                 return Err(Busy::Full);
             }
             let id = st.next_id;
@@ -235,7 +259,7 @@ impl SpaceQueues {
         loop {
             // Created before the state is read: a wake that lands in between is not lost.
             let woken = slot.changed.notified();
-            let is_front = {
+            let (is_front, behind_open) = {
                 let mut st = slot.lock();
                 let front = st.waiting.front() == Some(&me);
                 if front && !st.busy && st.blocked == 0 {
@@ -247,9 +271,13 @@ impl SpaceQueues {
                     slot.changed.notify_waiters();
                     return Ok(Turn { slot: slot.clone() });
                 }
-                front
+                (front, st.open)
             };
-            if is_front {
+            if is_front && behind_open {
+                // The wait for the call ahead begins when the open is over (FA-R160).
+                front_since = None;
+                woken.await;
+            } else if is_front {
                 let since = *front_since.get_or_insert_with(Instant::now);
                 let left = self.head_wait.saturating_sub(since.elapsed());
                 if left.is_zero() {
@@ -258,6 +286,29 @@ impl SpaceQueues {
                 let _ = tokio::time::timeout(left, woken).await;
             } else {
                 woken.await;
+            }
+        }
+    }
+
+    /// The turn for one open of an app, after all else (FA-R159): taken only when nothing
+    /// holds or blocks the line and nobody waits there, and never with a place in the line. It
+    /// waits until `until`, so an open can try again within the same time.
+    pub async fn open_turn(&self, space_id: &str, until: Instant) -> Result<OpenTurn, Busy> {
+        let slot = self.slot(space_id);
+        loop {
+            let woken = slot.changed.notified();
+            {
+                let mut st = slot.lock();
+                if !st.busy && st.blocked == 0 && st.waiting.is_empty() {
+                    st.busy = true;
+                    st.open = true;
+                    drop(st);
+                    return Ok(OpenTurn { slot: slot.clone() });
+                }
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || tokio::time::timeout(left, woken).await.is_err() {
+                return Err(Busy::Timeout);
             }
         }
     }
@@ -319,7 +370,8 @@ impl SpaceQueues {
         }
     }
 
-    /// True while a call, a sweep, a run start or a hold has the Space, or a call waits for it.
+    /// True while a call, an open, a sweep, a run start or a hold has the Space, or a call waits
+    /// for it.
     pub fn is_held(&self, space_id: &str) -> bool {
         let slot = self.slot(space_id);
         let st = slot.lock();
@@ -344,7 +396,7 @@ impl SpaceQueues {
     pub(crate) fn held_alone(&self, space_id: &str) -> bool {
         let slot = self.slot(space_id);
         let st = slot.lock();
-        st.busy && st.blocked > st.run_starts
+        st.busy && !st.open && st.blocked > st.run_starts
     }
 
     #[cfg(test)]
@@ -753,5 +805,208 @@ mod tests {
             t.await.unwrap();
         }
         assert_eq!(max.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// The turn of an open that waits at most as long as a call does.
+    fn spawn_open(q: &Arc<SpaceQueues>) -> tokio::task::JoinHandle<Result<OpenTurn, Busy>> {
+        let q = q.clone();
+        tokio::spawn(async move { q.open_turn("sp", Instant::now() + HEAD_WAIT).await })
+    }
+
+    /// A press that takes `takes`, and notes its name when it has the turn.
+    fn spawn_press(
+        q: &Arc<SpaceQueues>,
+        order: &Arc<Mutex<Vec<String>>>,
+        name: &str,
+        takes: Duration,
+    ) -> tokio::task::JoinHandle<Result<(), Busy>> {
+        let (q, order, name) = (q.clone(), order.clone(), name.to_string());
+        tokio::spawn(async move {
+            let _turn = q.call_turn("sp").await?;
+            order.lock().unwrap().push(name);
+            tokio::time::sleep(takes).await;
+            Ok(())
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_goes_after_four_waiting_presses_and_takes_none_of_their_places() {
+        let q = Arc::new(SpaceQueues::default());
+        let running = q.call_turn("sp").await.unwrap();
+        let open = spawn_open(&q);
+        settle().await;
+        assert_eq!(q.waiting("sp"), 0, "an open is not in the line");
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let presses: Vec<_> = (0..MAX_WAITING)
+            .map(|i| spawn_press(&q, &order, &format!("press {i}"), secs(1)))
+            .collect();
+        settle().await;
+        assert_eq!(q.waiting("sp"), MAX_WAITING, "all four have a place");
+        drop(running);
+        let turn = open.await.unwrap().expect("after the four");
+        assert_eq!(order.lock().unwrap().len(), MAX_WAITING);
+        for t in presses {
+            t.await.unwrap().unwrap();
+        }
+        drop(turn);
+        assert!(!q.is_held("sp"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn five_presses_wait_behind_an_open_of_forty_seconds_and_all_run() {
+        let q = Arc::new(SpaceQueues::default());
+        let open = q.open_turn("sp", Instant::now()).await.expect("free");
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut presses = Vec::new();
+        for i in 0..=MAX_WAITING {
+            presses.push(spawn_press(&q, &order, &format!("press {i}"), secs(1)));
+            settle().await;
+        }
+        assert_eq!(q.waiting("sp"), MAX_WAITING + 1);
+        assert_eq!(q.call_turn("sp").await.err(), Some(Busy::Full), "a sixth");
+        // Longer than a press waits: its clock has not begun.
+        tokio::time::sleep(secs(40)).await;
+        assert_eq!(q.waiting("sp"), MAX_WAITING + 1);
+        drop(open);
+        for t in presses {
+            t.await.unwrap().expect("none ran out of time");
+        }
+        assert_eq!(
+            *order.lock().unwrap(),
+            ["press 0", "press 1", "press 2", "press 3", "press 4"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn without_an_open_the_line_holds_four_again() {
+        let q = Arc::new(SpaceQueues::default());
+        drop(q.open_turn("sp", Instant::now()).await.unwrap());
+        let running = q.call_turn("sp").await.unwrap();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        for i in 0..MAX_WAITING {
+            spawn_press(&q, &order, &format!("press {i}"), secs(1));
+        }
+        settle().await;
+        assert_eq!(q.call_turn("sp").await.err(), Some(Busy::Full));
+        drop(running);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_press_behind_a_slow_press_after_an_open_has_fifteen_seconds_from_its_start() {
+        let q = Arc::new(SpaceQueues::default());
+        let open = q.open_turn("sp", Instant::now()).await.unwrap();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let slow = spawn_press(&q, &order, "slow", secs(20));
+        settle().await;
+        let behind = spawn_press(&q, &order, "behind", secs(1));
+        settle().await;
+        tokio::time::sleep(secs(40)).await;
+        let over = Instant::now();
+        drop(open);
+        assert_eq!(behind.await.unwrap(), Err(Busy::Timeout));
+        assert_eq!(over.elapsed().as_secs(), HEAD_WAIT.as_secs());
+        slow.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_gives_up_at_its_time_behind_a_long_press() {
+        let q = Arc::new(SpaceQueues::default());
+        let _long = q.call_turn("sp").await.unwrap();
+        let started = Instant::now();
+        let refused = q.open_turn("sp", started + HEAD_WAIT).await.err();
+        assert_eq!(refused, Some(Busy::Timeout));
+        assert_eq!(started.elapsed().as_secs(), HEAD_WAIT.as_secs());
+        assert_eq!(q.waiting("sp"), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn two_opens_go_one_after_the_other() {
+        let q = Arc::new(SpaceQueues::default());
+        let running = q.call_turn("sp").await.unwrap();
+        let mut opens = [spawn_open(&q), spawn_open(&q)].into_iter();
+        let (a, b) = (opens.next().unwrap(), opens.next().unwrap());
+        settle().await;
+        drop(running);
+        settle().await;
+        assert!(a.is_finished() != b.is_finished(), "one has the turn");
+        let (first, second) = if a.is_finished() { (a, b) } else { (b, a) };
+        let turn = first.await.unwrap().unwrap();
+        assert!(!second.is_finished());
+        drop(turn);
+        drop(second.await.unwrap().expect("after the first"));
+        assert!(!q.is_held("sp"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_start_waits_for_an_open_and_goes_before_all_that_wait() {
+        let q = Arc::new(SpaceQueues::default());
+        let open = q.open_turn("sp", Instant::now()).await.unwrap();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let next_open = spawn_open(&q);
+        let press = spawn_press(&q, &order, "press", secs(1));
+        settle().await;
+        let start = {
+            let q = q.clone();
+            tokio::spawn(async move { q.run_start("sp", secs(60)).await })
+        };
+        let hold = spawn_hold(&q, secs(60));
+        settle().await;
+        assert!(!start.is_finished() && !hold.is_finished(), "the open runs");
+        drop(open);
+        let guard = start.await.unwrap().expect("after the open");
+        settle().await;
+        assert!(!press.is_finished() && !next_open.is_finished());
+        assert!(!hold.is_finished(), "the run is starting");
+        drop(guard);
+        drop(hold.await.unwrap().expect("after the run start"));
+        press.await.unwrap().unwrap();
+        drop(next_open.await.unwrap().expect("last"));
+        assert!(!q.is_held("sp"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_waits_for_an_open_and_is_not_taken_for_one() {
+        let q = Arc::new(SpaceQueues::default());
+        let open = q.open_turn("sp", Instant::now()).await.unwrap();
+        assert!(q.is_held("sp"));
+        assert!(q.try_idle_turn("sp").is_none());
+        let writer = spawn_hold(&q, secs(60));
+        settle().await;
+        assert!(!writer.is_finished());
+        assert!(!q.held_alone("sp"), "an open has the turn");
+        drop(open);
+        let hold = writer.await.unwrap().expect("after the open");
+        assert!(q.held_alone("sp"));
+        drop(hold);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_that_is_dropped_gives_everything_back() {
+        let q = Arc::new(SpaceQueues::default());
+        // While it waits for its turn.
+        let running = q.call_turn("sp").await.unwrap();
+        let waiting = spawn_open(&q);
+        settle().await;
+        waiting.abort();
+        let _ = waiting.await;
+        drop(running);
+        assert!(!q.is_held("sp"));
+        // While it has the turn: the press behind it goes on.
+        let holder = {
+            let q = q.clone();
+            tokio::spawn(async move {
+                let _open = q.open_turn("sp", Instant::now()).await.unwrap();
+                std::future::pending::<()>().await;
+            })
+        };
+        settle().await;
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let press = spawn_press(&q, &order, "press", secs(1));
+        settle().await;
+        assert!(!press.is_finished());
+        holder.abort();
+        let _ = holder.await;
+        press.await.unwrap().unwrap();
+        assert!(!q.is_held("sp"));
     }
 }

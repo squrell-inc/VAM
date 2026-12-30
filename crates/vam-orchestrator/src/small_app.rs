@@ -90,6 +90,10 @@ pub(crate) async fn prepare(
     (answered, gate.outcome(&target.session_id))
 }
 
+/// How long after the guest vamd waits for the look of an open (FA-R156): a look saves nothing,
+/// which is what [`GUEST_GRACE`] is for.
+pub(crate) const OPEN_LOOK_GRACE: Duration = Duration::from_secs(2);
+
 /// Asks the core on `target` about the app of the page at `page_path`, with the files of a
 /// version. The data folder of `ask` is filled in here; `has_data` says that the app has data
 /// that the machine must have (DS-R238).
@@ -100,10 +104,23 @@ pub(crate) async fn ask(
     ask: CoreAsk,
     has_data: bool,
 ) -> Result<Answered, NoAnswer> {
+    ask_within(target, page_path, files, ask, has_data, GUEST_GRACE).await
+}
+
+/// [`ask`], where vamd waits `grace` after the guest's time for the answer. The first check of a
+/// machine keeps [`GUEST_GRACE`].
+pub(crate) async fn ask_within(
+    target: &Target,
+    page_path: &str,
+    files: Files,
+    ask: CoreAsk,
+    has_data: bool,
+    grace: Duration,
+) -> Result<Answered, NoAnswer> {
     greet(target).await?;
     let root = guest_workspace_root(&target.session_id);
     let cwd = app_folder_in(&root, page_path);
-    let (request, wait) = request(&cwd, files, ask, has_data)?;
+    let (request, wait) = request(&cwd, files, ask, has_data, grace)?;
     judge(dial(&target.vm_id, &request, wait).await)
 }
 
@@ -117,7 +134,8 @@ pub(crate) async fn greet(target: &Target) -> Result<(), NoAnswer> {
         return Ok(());
     }
     let root = guest_workspace_root(&target.session_id);
-    let (request, wait) = request(&root, Files::new(), CoreAsk::Check { old: None }, false)?;
+    let check = CoreAsk::Check { old: None };
+    let (request, wait) = request(&root, Files::new(), check, false, GUEST_GRACE)?;
     judge(dial(&target.vm_id, &request, wait).await)?;
     let mut known = lock();
     if known.len() >= MAX_KNOWN {
@@ -128,12 +146,14 @@ pub(crate) async fn greet(target: &Target) -> Result<(), NoAnswer> {
 }
 
 /// The request that asks the core about the app in the folder `cwd`, and how long the host waits
-/// for its answer. The data folder of `ask` is filled in here.
+/// for its answer: the core's time, the guest's time to kill it, and `grace`. The data folder of
+/// `ask` is filled in here.
 pub(crate) fn request(
     cwd: &Path,
     files: Files,
     mut ask: CoreAsk,
     has_data: bool,
+    grace: Duration,
 ) -> Result<(RunAppHandlerRequest, Duration), NoAnswer> {
     if let Some(data_folder) = ask.data_folder_mut() {
         *data_folder = cwd.join(DATA).to_string_lossy().into_owned();
@@ -165,7 +185,7 @@ pub(crate) fn request(
         only_look,
         has_data,
     };
-    Ok((request, limit + KILL_AFTER + GUEST_GRACE))
+    Ok((request, limit + KILL_AFTER + grace))
 }
 
 /// Sends `request` to the machine and waits for its answer. A dial that fails sent nothing, so it
