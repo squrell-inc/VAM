@@ -252,7 +252,11 @@ async fn apply_away<E: EndAppSession + Clone>(
     }
     let space = &job.main_space_id;
     match put_app_away(store, queues, machines, space, PRESS_WAIT, false).await {
-        Ok(PutAway::Free(_hold)) => apply_one(store, layout, job_id),
+        Ok(PutAway::Free(_hold)) => {
+            #[cfg(test)]
+            assert!(queues.held_alone(space), "written without the hold");
+            apply_one(store, layout, job_id)
+        }
         // Without the hold nothing is written: a press could start a machine meanwhile.
         Ok(PutAway::Working(_) | PutAway::Stuck(_))
         | Err(OrchestratorError::AgentRunning { .. }) => Outcome::Waiting,

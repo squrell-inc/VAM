@@ -410,6 +410,8 @@ async fn upload<E: EndAppSession + Clone>(
     };
     // What came while this waited.
     refuse_upload(store, workspace_id)?;
+    #[cfg(test)]
+    assert!(queues.held_alone(workspace_id), "stored without the hold");
     put_file(store, layout, workspace_id, rel_path, bytes)
 }
 
