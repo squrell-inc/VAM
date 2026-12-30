@@ -1816,6 +1816,10 @@ Not run before the release: `vam-orchestrator`'s integration tests, a microVM.
 - [x] `FA-10.6` **Questions and screens** (R248 to R251): which questions a screen and the frame name, `:value` in questions, `:page N`; the faults and warnings of each.
 - [x] `FA-10.7` **What is pinned, and the rule of a place** (R254, R255), new `app_place.rs`; the line `-- moves:` as data (R263, R265). Until W6 a publish still refuses `screens/` with today's words (question 7).
 
+**Until then, refused (W5 and W6 remove these).** `small_app::read_app`, which publish and `try_app` both use, refuses:
+the files of `screens/` (**W6 removes it**, 10.22) and each `-- moves:` line of `tables.sql`, which nothing holds yet
+(**W5 removes it**, 10.19 and 10.20). Scenarios that need either stay pending.
+
 ### W2: the page check (PR 1, `vam-spec`)
 - [ ] `FA-10.8` **Frame and screen as one program** (R243), new `blocks/screens.rs`: names apart, lines that lead back to the file, today's limits for both together.
 - [ ] `FA-10.9` **`Nav` of routes** (R244) and screens that nothing leads to (R245).

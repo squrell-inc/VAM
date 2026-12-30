@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use vam_page::{CleanOptions, CleanPage, FileSource, IssueKind, PageIssue, ReadError};
 use vam_spec::app_ask::Column;
-use vam_spec::app_core::{CoreAsk, Fault, OldTables, MAX_FAULTS};
+use vam_spec::app_core::{CoreAsk, OldTables, MAX_FAULTS};
 use vam_spec::app_files::{self, App, Files};
 use vam_spec::blocks::fit::{self, Contents};
 use vam_spec::blocks::layout;
@@ -993,27 +993,7 @@ fn read_small_app(entry: &str, files: &dyn PageFiles) -> Result<SmallApp, Publis
             read.map_err(|e| typed(format!("page_not_saved: `{name}`: {}", read_error_text(&e))))?;
         raw.insert(name.to_string(), bytes);
     }
-    // Screens are read already and can't be published yet (full-apps FA10, until its W6).
-    let screens: Vec<String> = raw
-        .keys()
-        .filter(|name| name.starts_with("screens/"))
-        .cloned()
-        .collect();
-    raw.retain(|name, _| !name.starts_with("screens/"));
-    let ReadApp { files, mut app } = small_app_rules::read_app(raw).map_err(|f| refused(&f))?;
-    if !screens.is_empty() {
-        let mut faults = app.err().unwrap_or_default();
-        faults.extend(screens.into_iter().map(|file| Fault {
-            file,
-            line: None,
-            place: None,
-            wrong: "not in this part yet".to_string(),
-            fix: "Remove it.".to_string(),
-        }));
-        faults.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
-        faults.truncate(MAX_FAULTS);
-        app = Err(faults);
-    }
+    let ReadApp { files, app } = small_app_rules::read_app(raw).map_err(|f| refused(&f))?;
     Ok(SmallApp {
         files,
         app: app.map_err(|faults| refused(&faults)),

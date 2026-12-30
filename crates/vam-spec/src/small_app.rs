@@ -56,7 +56,16 @@ pub struct ReadApp {
 /// Reads the files of an app, by name inside its folder, as the shared reader judges them. The
 /// error is one fault for each file that is not text, the first [`MAX_FAULTS`] by name. The caller asks
 /// [`app_files::too_large`] before it reads a file.
-pub fn read_app(raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
+///
+/// Publish and `try_app` both read through this, so both refuse what is not built yet (full-apps
+/// FA10): the files of `screens/` until its W6, and a `-- moves:` line until its W5.
+pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
+    let screens: Vec<String> = raw
+        .keys()
+        .filter(|name| name.starts_with("screens/"))
+        .cloned()
+        .collect();
+    raw.retain(|name, _| !name.starts_with("screens/"));
     let mut files = Files::new();
     let mut not_text = Vec::new();
     for (name, bytes) in raw {
@@ -77,12 +86,37 @@ pub fn read_app(raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
     if !not_text.is_empty() {
         return Err(not_text);
     }
-    let app = app_files::read(&files).map_err(|mut faults| {
+    let mut app = app_files::read(&files).map_err(|mut faults| {
         for fault in faults.iter_mut().filter(|f| f.wrong == app_files::MISSING) {
             fault.fix = WRITE_IT.to_string();
         }
         faults
     });
+    let not_yet = |file: String, line, fix: &str| Fault {
+        file,
+        line,
+        place: None,
+        wrong: "not in this part yet".to_string(),
+        fix: fix.to_string(),
+    };
+    let mut early: Vec<Fault> = screens
+        .into_iter()
+        .map(|file| not_yet(clip_chars(&file, MAX_WRONG_CHARS), None, "Remove it."))
+        .collect();
+    let moves = files
+        .get("tables.sql")
+        .map(|sql| app_files::moves_lines(sql));
+    early.extend(moves.into_iter().flatten().map(|line| {
+        let fix = "Remove the `-- moves:` line.";
+        not_yet("tables.sql".to_string(), Some(line), fix)
+    }));
+    if !early.is_empty() {
+        let mut faults = app.err().unwrap_or_default();
+        faults.extend(early);
+        faults.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
+        faults.truncate(MAX_FAULTS);
+        app = Err(faults);
+    }
     Ok(ReadApp { files, app })
 }
 
