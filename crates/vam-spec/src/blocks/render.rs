@@ -87,6 +87,8 @@ struct R<'a> {
     data: &'a Value,
     /// See [`Checked::made_of_files`].
     made_of_files: bool,
+    /// See [`Checked::asked_first`].
+    asked_first: &'a [String],
     loc: &'static Locale,
     currency: String,
     now: i64,
@@ -376,6 +378,7 @@ fn draw_with(
         stmts,
         data: snapshot,
         made_of_files: checked.made_of_files,
+        asked_first: &checked.asked_first,
         loc: format::locale(&theme.locale),
         currency,
         now: theme.now,
@@ -1791,9 +1794,21 @@ impl<'a> R<'a> {
         out
     }
 
+    /// The words of the question before an `:ask` action: the program's, or VAM's (FA-R320).
+    fn sure(&mut self, confirm: Option<&'a Expr>, sc: Scope<'a>) -> String {
+        let words = confirm.map_or(Value::Null, |e| self.val(e, sc));
+        // Null, a list and a group all read as the dash.
+        let words = format::plain(&words);
+        if words == DASH || words.trim().is_empty() {
+            self.loc.are_you_sure().to_string()
+        } else {
+            words
+        }
+    }
+
     /// The button that sends, or the one that asks first. A `quiet` one is sent as `neutral` or
     /// `danger`, which the locked company colour leaves alone (AL-R241); its question is not quiet.
-    fn submit(&mut self, a: &Args<'a>, label: &str, sc: Scope<'a>) -> String {
+    fn submit(&mut self, a: &Args<'a>, action: &str, label: &str, sc: Scope<'a>) -> String {
         let sure = self.token(a.get("tone"), &["accent", "neutral", "danger"], "accent");
         let quiet = self.in_menu || self.flag(a.get("quiet"), false, sc);
         let (tone, cls) = match sure.as_str() {
@@ -1802,7 +1817,12 @@ impl<'a> R<'a> {
             own => (own, ""),
         };
         let icon = self.icon(a, sc);
-        match self.opt_text(a.get("confirm"), sc) {
+        let question = if self.asked_first.iter().any(|name| name == action) {
+            Some(self.sure(a.get("confirm"), sc))
+        } else {
+            self.opt_text(a.get("confirm"), sc)
+        };
+        match question {
             Some(msg) => {
                 let id = format!("vam-c{}", self.next_id());
                 fill(
@@ -1837,7 +1857,7 @@ impl<'a> R<'a> {
         };
         let label = a.get("label").map(|x| self.text(x, sc)).unwrap_or_default();
         let hidden = self.hidden_values(a, sc);
-        let submit = self.submit(a, &label, sc);
+        let submit = self.submit(a, &action, &label, sc);
         fill(
             t::BUTTON_FORM,
             &[
@@ -1899,7 +1919,7 @@ impl<'a> R<'a> {
         let label = self
             .opt_text(a.get("submit"), sc)
             .unwrap_or_else(|| "Save".to_string());
-        let submit = self.submit(a, &label, sc);
+        let submit = self.submit(a, &action, &label, sc);
         fill(
             t::FORM,
             &[

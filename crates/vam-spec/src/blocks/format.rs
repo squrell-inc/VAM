@@ -41,6 +41,8 @@ pub(crate) struct Locale {
     more_rows: &'static str,
     search: &'static str,
     cancel: &'static str,
+    /// The question before an action that is asked first, when the page gives no words (FA-R320).
+    are_you_sure: &'static str,
     /// What a screen reader calls the menu of an app.
     menu: &'static str,
     /// The button for the screens that a phone has no room for.
@@ -84,6 +86,7 @@ static LOCALES: [Locale; 12] = [
         more_rows: "There are more rows",
         search: "Search",
         cancel: "Cancel",
+        are_you_sure: "Are you sure?",
         menu: "Menu",
         others: "More",
         all: "All",
@@ -126,6 +129,7 @@ static LOCALES: [Locale; 12] = [
         more_rows: "Es gibt weitere Zeilen",
         search: "Suchen",
         cancel: "Abbrechen",
+        are_you_sure: "Sind Sie sicher?",
         menu: "Men\u{fc}",
         others: "Mehr",
         all: "Alle",
@@ -168,6 +172,7 @@ static LOCALES: [Locale; 12] = [
         more_rows: "Il y a d\u{2019}autres lignes",
         search: "Rechercher",
         cancel: "Annuler",
+        are_you_sure: "Voulez-vous continuer\u{a0}?",
         menu: "Menu",
         others: "Plus",
         all: "Tout",
@@ -199,6 +204,7 @@ static LOCALES: [Locale; 12] = [
         more_rows: "Hay m\u{e1}s filas",
         search: "Buscar",
         cancel: "Cancelar",
+        are_you_sure: "¿Seguro que quieres continuar?",
         menu: "Men\u{fa}",
         others: "M\u{e1}s",
         all: "Todo",
@@ -230,6 +236,7 @@ static LOCALES: [Locale; 12] = [
         more_rows: "Ci sono altre righe",
         search: "Cerca",
         cancel: "Annulla",
+        are_you_sure: "Vuoi continuare?",
         menu: "Menu",
         others: "Altro",
         all: "Tutto",
@@ -261,6 +268,7 @@ static LOCALES: [Locale; 12] = [
         more_rows: "Er zijn meer rijen",
         search: "Zoeken",
         cancel: "Annuleren",
+        are_you_sure: "Weet je het zeker?",
         menu: "Menu",
         others: "Meer",
         all: "Alles",
@@ -293,6 +301,7 @@ static LOCALES: [Locale; 12] = [
         more_rows: "H\u{e1} mais linhas",
         search: "Pesquisar",
         cancel: "Cancelar",
+        are_you_sure: "Tem certeza?",
         menu: "Menu",
         others: "Mais",
         all: "Tudo",
@@ -325,6 +334,7 @@ static LOCALES: [Locale; 12] = [
         more_rows: "Det finns fler rader",
         search: "S\u{f6}k",
         cancel: "Avbryt",
+        are_you_sure: "Är du säker?",
         menu: "Meny",
         others: "Mer",
         all: "Alla",
@@ -357,6 +367,7 @@ static LOCALES: [Locale; 12] = [
         more_rows: "Der er flere r\u{e6}kker",
         search: "S\u{f8}g",
         cancel: "Annuller",
+        are_you_sure: "Er du sikker?",
         menu: "Menu",
         others: "Mere",
         all: "Alle",
@@ -389,6 +400,7 @@ static LOCALES: [Locale; 12] = [
         more_rows: "Det finnes flere rader",
         search: "S\u{f8}k",
         cancel: "Avbryt",
+        are_you_sure: "Er du sikker?",
         menu: "Meny",
         others: "Mer",
         all: "Alle",
@@ -431,6 +443,7 @@ static LOCALES: [Locale; 12] = [
         more_rows: "Rivej\u{e4} on lis\u{e4}\u{e4}",
         search: "Hae",
         cancel: "Peruuta",
+        are_you_sure: "Oletko varma?",
         menu: "Valikko",
         others: "Lis\u{e4}\u{e4}",
         all: "Kaikki",
@@ -473,6 +486,7 @@ static LOCALES: [Locale; 12] = [
         more_rows: "Jest wi\u{119}cej wierszy",
         search: "Szukaj",
         cancel: "Anuluj",
+        are_you_sure: "Na pewno?",
         menu: "Menu",
         others: "Wi\u{119}cej",
         all: "Wszystkie",
@@ -534,6 +548,9 @@ impl Locale {
     }
     pub(crate) fn search(&self) -> &'static str {
         self.search
+    }
+    pub(crate) fn are_you_sure(&self) -> &'static str {
+        self.are_you_sure
     }
     pub(crate) fn cancel(&self) -> &'static str {
         self.cancel

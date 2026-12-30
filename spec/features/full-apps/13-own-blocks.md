@@ -151,3 +151,4 @@ Status: pending
 |---|---|---|---|---|---|
 | 2026-12-30 | FA-R2 | B | coordinator 2026-12-30T19:47Z | | `parts/` is read (FA-R310) |
 | 2026-12-30 | FA-R34, FA-R249 | B | coordinator 2026-12-30T19:47Z | | Faults and questions inside own blocks (FA-R314, FA-R315) |
+| 2026-12-30 | FA-R320 | B | coordinator 2026-12-30 | FA13 | An action marked `:ask` is always asked first: a `Button`, a row button and a `Form` of an app made of files show the question also without `confirm`, in VAM's words. |
