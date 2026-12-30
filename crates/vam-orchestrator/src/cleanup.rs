@@ -93,6 +93,8 @@ pub fn max_bytes() -> u64 {
 pub enum Step {
     /// A history was noted and thinned.
     Thinned,
+    /// The own place of a deleted app is gone.
+    PlaceRemoved,
     /// The pieces of the lists that will go are noted, on disk.
     Noted,
     /// A list that replaces another one is on disk with its pieces.
@@ -114,8 +116,9 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 14] = [
+    pub const ALL: [Step; 15] = [
         Step::Thinned,
+        Step::PlaceRemoved,
         Step::Noted,
         Step::Replaced,
         Step::HeadOnDisk,
@@ -277,13 +280,17 @@ impl Cleaner<'_> {
     /// left, and that of an app without data.
     fn clean_places(&self, done: &mut Cleaned) -> Result<(), OrchestratorError> {
         for place in self.store.dead_places()? {
-            if hold_if_free(self.store, self.layout, self.queues, &place)?.is_none() {
+            // Held until the place is gone: no machine starts there meanwhile.
+            let Some(_held) = hold_if_free(self.store, self.layout, self.queues, &place)? else {
                 done.kept("in_use");
                 done.in_use.insert(place);
                 continue;
-            }
+            };
             let removed =
                 crate::app_place::removal::remove_if_dead(self.store, self.layout, &place);
+            if matches!(removed, Ok(true)) {
+                (self.watch)(Step::PlaceRemoved);
+            }
             if let Err(e) = removed {
                 tracing::error!("the own place of a deleted app was not removed: {e}");
                 done.kept("failed");

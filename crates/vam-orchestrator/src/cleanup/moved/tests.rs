@@ -170,6 +170,37 @@ fn deleting_the_data_or_the_app_takes_the_old_saves_at_the_next_pass() {
     }
 }
 
+/// Writes down in which second a disk copy was made.
+fn made_at(disk: &std::path::Path, at: i64) {
+    let meta = serde_json::json!({ "workspace_id": SPACE, "created_at": at });
+    std::fs::write(disk.with_file_name("meta.json"), meta.to_string()).unwrap();
+}
+
+#[test]
+fn a_disk_copy_made_after_the_move_waits_its_30_days() {
+    for kind in [RemovalKind::Data, RemovalKind::App] {
+        let bench = Bench::new();
+        share(&bench);
+        let (same, after) = (bench.disk_copy("snap-same"), bench.disk_copy("snap-after"));
+        made_at(&same, moved_at(&bench));
+        made_at(&after, moved_at(&bench) + 1);
+        bench.pass();
+        bench.delete(&bench.page, kind);
+        bench.pass();
+        // In the second of the move it counts as from before.
+        assert!(!same.exists(), "{kind:?}");
+        assert!(after.exists(), "{kind:?}");
+        // Nothing else waits for that copy.
+        bench.days(2);
+        assert!(after.exists(), "{kind:?}");
+        assert_eq!(bench.count("SELECT COUNT(*) FROM data_removals"), 0);
+        let deleted = kind == RemovalKind::App;
+        assert_eq!(links(&bench), i64::from(!deleted), "{kind:?}");
+        bench.days(30);
+        assert!(!after.exists(), "{kind:?}");
+    }
+}
+
 /// The mark of a delete in the app's place is what says that the old saves hold deleted data.
 #[test]
 fn a_delete_is_remembered_while_the_old_workspace_is_in_use() {
@@ -236,6 +267,29 @@ fn a_deleted_app_without_data_leaves_no_place() {
     assert!(!bench.layout.workspace_dir(&place).exists());
     bench.pass();
     assert_eq!(links(&bench), 0);
+}
+
+#[test]
+fn the_clean_up_holds_the_place_of_a_deleted_app_while_it_removes_it() {
+    let bench = Bench::new();
+    let place = share(&bench);
+    // The page is gone and its place is still there, as after a delete that was stopped.
+    bench.sql("PRAGMA foreign_keys = OFF");
+    bench.sql(&format!(
+        "DELETE FROM pages WHERE page_id = '{}'",
+        bench.page
+    ));
+    bench.sql("PRAGMA foreign_keys = ON");
+    let held = std::cell::Cell::new(None);
+    let watch = |step| {
+        if step == crate::cleanup::Step::PlaceRemoved {
+            held.set(Some(bench.store.space_moves.is_moving(&place)));
+        }
+    };
+    bench.cleaner(&watch).pass().unwrap();
+    assert_eq!(held.get(), Some(true));
+    assert_eq!(places(&bench), 0);
+    assert!(!bench.layout.workspace_dir(&place).exists());
 }
 
 // ---- TA-R20 ----

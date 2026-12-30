@@ -213,7 +213,11 @@ impl Cleaner<'_> {
                 }
             }
         }
-        if !self.disk_copies(old)?.is_empty() {
+        let disks = self.disk_copies(old)?;
+        if disks
+            .iter()
+            .any(|(id, _)| self.disk_copy_is_from_before(id, link.made_at))
+        {
             return Ok(true);
         }
         let conn = self.store.pages_conn()?;
