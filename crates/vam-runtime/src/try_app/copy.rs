@@ -36,6 +36,11 @@ const MAX_LEFT_OUT: usize = 5;
 const PREFIX: &str = "vam-try-app-";
 /// The data folder of an app made of files, which is none of its files.
 const SMALL_DATA: &str = "data";
+/// What is copied of its data (FA-R93): the database, and what SQLite needs to repair a write that
+/// was cut off.
+const SMALL_FILES: [&str; 3] = ["app.db", "app.db-wal", "app.db-journal"];
+/// How often that is copied when it keeps changing.
+const TRIES: usize = 3;
 
 /// Why there is no copy.
 #[derive(Debug, PartialEq, Eq)]
@@ -44,6 +49,12 @@ pub(super) enum CopyStop {
     DataTooLarge,
     OutOfTime,
     Failed(String),
+    /// The data of an app made of files changed during every try to copy it.
+    KeptChanging,
+    /// A link, a folder or a file with a second name where the data has a plain file, or `data`
+    /// where it has no folder.
+    NotAFile(&'static str),
+    SmallDataTooLarge,
 }
 
 impl CopyStop {
@@ -61,6 +72,20 @@ impl CopyStop {
             Self::Failed(why) => {
                 super::machine_unavailable(&format!("the app could not be copied ({why})"))
             }
+            Self::KeptChanging => {
+                "app_busy: the app's data kept changing while it was copied; try again later"
+                    .to_string()
+            }
+            Self::NotAFile(SMALL_DATA) => format!(
+                "damaged: {SMALL_DATA} is a link or a file, not a folder; no button was pressed"
+            ),
+            Self::NotAFile(name) => {
+                format!("damaged: {name} is a link or a folder, not a file; no button was pressed")
+            }
+            Self::SmallDataTooLarge => format!(
+                "data_too_large: the app's data is over {} MiB; test with data `sample` or `empty`",
+                MAX_DATA_BYTES / (1024 * 1024)
+            ),
         }
     }
 }
@@ -508,6 +533,219 @@ fn settle(path: &Path, stat: &libc::stat, at_least: u32) -> std::io::Result<()> 
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
+/// Copies the first `bytes` of `source` to the new file `to`; `false` when it ends before that.
+fn copy_bytes(source: OwnedFd, to: &Path, bytes: u64, stop_at: Instant) -> Result<bool, CopyStop> {
+    let mut source = std::fs::File::from(source);
+    let mut target = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)?;
+    let mut rest = bytes;
+    let mut block = vec![0u8; 256 * 1024];
+    while rest > 0 {
+        if Instant::now() >= stop_at {
+            return Err(CopyStop::OutOfTime);
+        }
+        let most = block.len().min(rest as usize);
+        let n = source.read(&mut block[..most])?;
+        if n == 0 {
+            break;
+        }
+        target.write_all(&block[..n])?;
+        rest -= n as u64;
+    }
+    Ok(rest == 0)
+}
+
+// ---- the data of an app made of files -----------------------------------------------------------
+
+/// The data of an app made of files in a folder of its own, for a test (FA-R93). Dropping it
+/// deletes it.
+#[derive(Debug)]
+#[allow(dead_code)] // W3 reads the two fields and removes this line.
+pub(super) struct SmallCopy {
+    /// The copy's data folder, opened: the lock of the core is set on it.
+    pub(super) folder: OwnedFd,
+    /// Its real path, `<root>/app/data`: the core follows no link anywhere in it.
+    pub(super) path: PathBuf,
+    _copy: AppCopy,
+}
+
+/// Where a test changes the app's files while they are copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// The files were looked at, and none is opened.
+    Looked,
+    /// They are copied, and not yet looked at again.
+    Copied,
+}
+
+impl SmallCopy {
+    /// Makes the data folder of a test: with `with_data` it holds the app's database as it is at
+    /// one moment, else nothing. `hold` keeps real presses waiting, so it is given back as soon as
+    /// the files are read.
+    #[allow(dead_code)] // W3 calls this and removes this line.
+    pub(super) fn make(
+        app: &AppFolder,
+        with_data: bool,
+        scratch: &Path,
+        stop_at: Instant,
+        hold: Hold,
+    ) -> Result<Self, CopyStop> {
+        Self::make_with(app, with_data, scratch, stop_at, hold, &mut |_| ())
+    }
+
+    fn make_with(
+        app: &AppFolder,
+        with_data: bool,
+        scratch: &Path,
+        stop_at: Instant,
+        hold: Hold,
+        meanwhile: &mut dyn FnMut(Step),
+    ) -> Result<Self, CopyStop> {
+        // Closed to everyone else until it is complete.
+        let copy = AppCopy::empty(scratch)?;
+        let data = copy.app.join(SMALL_DATA);
+        std::fs::DirBuilder::new().mode(0o700).create(&data)?;
+        let copied = match with_data {
+            true => copy_data(&app.0, &data, stop_at, meanwhile),
+            false => Ok(()),
+        };
+        drop(hold);
+        copied?;
+        let path = data.canonicalize()?;
+        let folder: OwnedFd = std::fs::File::open(&path)?.into();
+        // The data folder is the agent's user's. Those around it are not, and are opened to that
+        // user last.
+        if running_as_root() {
+            std::os::unix::fs::lchown(&path, Some(AGENT_UID), Some(AGENT_GID))?;
+        }
+        for around in [&copy.app, &copy.root] {
+            std::fs::set_permissions(around, std::fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(Self {
+            folder,
+            path,
+            _copy: copy,
+        })
+    }
+}
+
+/// What tells whether a file changed while it was copied: device, inode, size and both times.
+type Stamp = (libc::dev_t, libc::ino_t, libc::off_t, [i64; 4]);
+
+fn stamp(stat: &libc::stat) -> Stamp {
+    let times = [
+        stat.st_mtime,
+        stat.st_mtime_nsec,
+        stat.st_ctime,
+        stat.st_ctime_nsec,
+    ];
+    (stat.st_dev, stat.st_ino, stat.st_size, times)
+}
+
+/// The database and its helper files as they are, none opened. What the core would not open is
+/// refused here: a copy of its bytes would look like a plain file.
+fn look(data: &OwnedFd) -> Result<[Option<Stamp>; 3], CopyStop> {
+    let mut found = [None; 3];
+    for (found, name) in found.iter_mut().zip(SMALL_FILES) {
+        match stat_at(data, OsStr::new(name)) {
+            Ok(stat) if is(&stat, libc::S_IFREG) && stat.st_nlink == 1 => {
+                *found = Some(stamp(&stat));
+            }
+            Ok(_) => return Err(CopyStop::NotAFile(name)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(found)
+}
+
+/// Copies the data of the app folder `app` into `to`, anew while it changes.
+fn copy_data(
+    app: &OwnedFd,
+    to: &Path,
+    stop_at: Instant,
+    meanwhile: &mut dyn FnMut(Step),
+) -> Result<(), CopyStop> {
+    for _ in 0..TRIES {
+        for name in SMALL_FILES {
+            match std::fs::remove_file(to.join(name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        if Instant::now() >= stop_at {
+            return Err(CopyStop::OutOfTime);
+        }
+        if copy_once(app, to, stop_at, meanwhile)? {
+            return Ok(());
+        }
+    }
+    Err(CopyStop::KeptChanging)
+}
+
+/// One try: `false` when a file changed while it was copied.
+fn copy_once(
+    app: &OwnedFd,
+    to: &Path,
+    stop_at: Instant,
+    meanwhile: &mut dyn FnMut(Step),
+) -> Result<bool, CopyStop> {
+    let data = match open_at(app, OsStr::new(SMALL_DATA), libc::O_DIRECTORY) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) if not_there(&e) => return Err(CopyStop::NotAFile(SMALL_DATA)),
+        Err(e) => return Err(e.into()),
+    };
+    let before = look(&data)?;
+    // Without a database the test starts as with `empty`.
+    if before[0].is_none() {
+        return Ok(true);
+    }
+    let bytes = before
+        .iter()
+        .flatten()
+        .fold(0u64, |sum, stamp| sum.saturating_add(stamp.2 as u64));
+    // A file with holes is judged by its full size before any of it is read.
+    if bytes > MAX_DATA_BYTES {
+        return Err(CopyStop::SmallDataTooLarge);
+    }
+    meanwhile(Step::Looked);
+    for (name, seen) in SMALL_FILES.into_iter().zip(before) {
+        let Some(seen) = seen else {
+            continue;
+        };
+        let source = match open_at(&data, OsStr::new(name), 0) {
+            Ok(source) => source,
+            // The next try says what is there now.
+            Err(e) if not_there(&e) => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        let stat = stat_of(&source)?;
+        if stamp(&stat) != seen {
+            return Ok(false);
+        }
+        // This reads as root, and the copy is the agent's.
+        if !app_may_read(&stat) {
+            return Err(CopyStop::Failed(format!(
+                "{name} is not a file the app can read"
+            )));
+        }
+        let to = to.join(name);
+        if !copy_bytes(source, &to, seen.2 as u64, stop_at)? {
+            return Ok(false);
+        }
+        if running_as_root() {
+            std::os::unix::fs::lchown(&to, Some(AGENT_UID), Some(AGENT_GID))?;
+        }
+    }
+    meanwhile(Step::Copied);
+    // The same files with the same stamps, or it is not one moment's data.
+    Ok(matches!(look(&data), Ok(after) if after == before))
+}
+
 /// One walk through the app folder.
 struct Walk<'a> {
     manifest: &'a AppManifest,
@@ -618,24 +856,7 @@ impl Walk<'_> {
         let data = self.is_data(relative);
         // A file with holes is judged by its full size before any of it is read.
         self.count(data, stat.st_size as u64)?;
-        let mut source = std::fs::File::from(source);
-        let mut target = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(to)?;
-        let mut rest = stat.st_size as u64;
-        let mut block = vec![0u8; 256 * 1024];
-        while rest > 0 {
-            self.in_time()?;
-            let most = block.len().min(rest as usize);
-            let n = source.read(&mut block[..most])?;
-            if n == 0 {
-                break;
-            }
-            target.write_all(&block[..n])?;
-            rest -= n as u64;
-        }
+        copy_bytes(source, to, stat.st_size as u64, self.stop_at)?;
         settle(to, &stat, 0)?;
         if !data {
             self.pinned.push(relative.to_string());
