@@ -432,14 +432,14 @@ pub(crate) fn record_app_data_not_saved(
     page_id: &str,
     unreadable: bool,
 ) -> Result<bool, OrchestratorError> {
-    let page: Option<(String, String, String)> = tx
+    let page: Option<(String, String, String, String)> = tx
         .query_row(
-            "SELECT owner_user_id, agent_urn, space_id FROM pages WHERE page_id = ?1",
+            "SELECT owner_user_id, agent_urn, space_id, title FROM pages WHERE page_id = ?1",
             [page_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let Some((owner, agent_urn, space_id)) = page else {
+    let Some((owner, agent_urn, space_id, app)) = page else {
         return Ok(false);
     };
     let kind = Kind::AppDataNotSaved;
@@ -458,7 +458,13 @@ pub(crate) fn record_app_data_not_saved(
     resolve_app_data_not_saved(tx, page_id, "superseded")?;
     let label = agent_label_of(&agent_urn);
     let detail = if unreadable { UNREADABLE } else { "" };
-    let (title, body) = render(kind, &label, detail, None);
+    // Of a moved app the text names the app, and no workspace (team-apps TA-R21).
+    let place = crate::app_place::page_of_place_in(tx, &space_id)?.is_some();
+    let named = match place {
+        true => crate::use_app::card::one_line(&app, 60),
+        false => label.clone(),
+    };
+    let (title, body) = render(kind, &named, detail, None);
     record(
         tx,
         &NewNotification {
@@ -467,7 +473,7 @@ pub(crate) fn record_app_data_not_saved(
             severity: kind.severity(),
             subject_key: page_id.to_string(),
             run_id: None,
-            space_id: Some(space_id),
+            space_id: (!place).then_some(space_id),
             thread_id: None,
             approval_id: None,
             grant_id: None,
@@ -538,9 +544,14 @@ fn record_removal_stuck(
             }
         }
     }
-    let what = match page_id {
-        Some(page) => format!("The data of app {page} in workspace {space_id} can't be deleted"),
-        None => format!("Workspace {space_id} can't be emptied or deleted"),
+    // An app's own place is never named: the app is (team-apps TA-R21).
+    let app = crate::app_place::page_of_place_in(tx, space_id)?;
+    let what = match (&app, page_id) {
+        (Some(app), _) => format!("The data of app {app} can't be deleted"),
+        (None, Some(page)) => {
+            format!("The data of app {page} in workspace {space_id} can't be deleted")
+        }
+        (None, None) => format!("Workspace {space_id} can't be emptied or deleted"),
     };
     let why = match reason {
         "disk_full" => "the node's disk is full. Free some space on it",
@@ -562,7 +573,7 @@ fn record_removal_stuck(
                 severity: kind.severity(),
                 subject_key: space_id.to_string(),
                 run_id: None,
-                space_id: Some(space_id.to_string()),
+                space_id: app.is_none().then(|| space_id.to_string()),
                 thread_id: None,
                 approval_id: None,
                 grant_id: None,
@@ -574,7 +585,10 @@ fn record_removal_stuck(
                 body: body.clone(),
                 action: json!({
                     "verb": kind.action_verb(),
-                    "target": { "kind": "space", "id": space_id },
+                    "target": match &app {
+                        Some(app) => json!({ "kind": "page", "id": app }),
+                        None => json!({ "kind": "space", "id": space_id }),
+                    },
                     "api": "POST /v1/admin/reap",
                 }),
             },

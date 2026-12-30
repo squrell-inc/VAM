@@ -16,6 +16,7 @@ pub mod app_data;
 pub mod app_idle;
 pub mod app_manifest;
 pub(crate) mod app_open;
+pub(crate) mod app_place;
 pub mod app_queue;
 pub mod app_quota;
 pub mod app_retention;

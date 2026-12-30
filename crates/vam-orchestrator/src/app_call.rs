@@ -38,6 +38,7 @@ use vam_storage::app_data_state::{read_session_data, HeldSet, SessionData};
 
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_manifest::{self, AppManifest};
+use crate::app_place::Home;
 use crate::app_queue::{queues, Busy, Turn};
 use crate::data_sets::pressing::{unreadable_word, PressBlock, DELETING};
 use crate::data_sets::reading;
@@ -366,7 +367,8 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
 
 /// Who may press, open and keep awake an app (AP-R11 to AP-R13, FA-R150): its owner, while the
 /// page is what `is_app` takes, its Space exists and the Space's agent may still be run. Gives
-/// the owner and the agent. The first rule broken is the answer.
+/// the owner and the agent. The first rule broken is the answer. An app in its own place needs no
+/// agent (team-apps TA-R11): the agent given for it is empty.
 pub(crate) fn may_press(
     store: &SqliteWorkflowStore,
     page: &PageRow,
@@ -390,8 +392,9 @@ pub(crate) fn may_press(
             "this page is not an app",
         ));
     }
-    let space = match store.get_space(&owner, &page.space_id) {
-        Ok(space) => space,
+    // A workspace of the owner, or the app's own place.
+    let home = match store.home_of_page(page) {
+        Ok(home) => home,
         Err(OrchestratorError::NotFound(_)) => {
             return Err(Reply::error(
                 404,
@@ -402,7 +405,7 @@ pub(crate) fn may_press(
         }
         Err(_) => return Err(storage_unavailable()),
     };
-    let agent = runnable_agent_of(store, page, &space)?;
+    let agent = runnable_agent_of(store, page, &home)?;
     Ok((owner, agent))
 }
 
@@ -439,7 +442,8 @@ fn input_for(
     })
 }
 
-/// The agent of the page's Space, when the page's owner may still run it.
+/// The agent of the page's Space, when the page's owner may still run it. For an agent's press:
+/// it does not reach an app's own place.
 pub(crate) fn runnable_agent(
     store: &SqliteWorkflowStore,
     page: &PageRow,
@@ -447,15 +451,20 @@ pub(crate) fn runnable_agent(
     let space = store
         .get_space(&page.owner_user_id, &page.space_id)
         .map_err(|_| storage_unavailable())?;
-    runnable_agent_of(store, page, &space)
+    let home = Home {
+        space,
+        is_place: false,
+    };
+    runnable_agent_of(store, page, &home)
 }
 
 fn runnable_agent_of(
     store: &SqliteWorkflowStore,
     page: &PageRow,
-    space: &crate::spaces::SpaceRow,
+    home: &Home,
 ) -> Result<vam_spec::v1::AgentSpec, Reply> {
-    let agent_urn = space
+    let agent_urn = home
+        .space
         .agent_urn
         .clone()
         .filter(|u| !u.is_empty())
@@ -476,6 +485,11 @@ fn runnable_agent_of(
         (Ok(true), _) => return Err(data_blocked(PressBlock::Unavailable(DELETING))),
         (Ok(false), Ok(true)) => return Err(not_runnable()),
         _ => return Err(storage_unavailable()),
+    }
+    // Asked before the page's agent is looked at: a place has none (TA-R11). The machine gets the
+    // node's image and the default size from an empty spec (TA-R12).
+    if home.is_place {
+        return Ok(vam_spec::v1::AgentSpec::default());
     }
     let Some(agent_urn) = agent_urn else {
         return Err(not_runnable());
@@ -1074,9 +1088,20 @@ async fn start_session(need: &SessionNeed<'_>) -> Result<Target, Reply> {
     })?;
     let session_id = crate::spaces::mint_id("sess-app-");
     let vm_id = format!("vm-{session_id}");
+    // `POST /v1/sessions` answers with the session that has its idempotency key. A press's label
+    // holds the call id, which the caller is told, so in an app's own place the key can't be
+    // guessed: no request reads the place's id from it.
+    let place = store
+        .is_app_place(need.space_id)
+        .map_err(|_| storage_unavailable())?;
+    let label = if place {
+        crate::spaces::mint_id(&format!("{}-", need.label))
+    } else {
+        need.label.clone()
+    };
     match store.create_app_session(
         &session_id,
-        &need.label,
+        &label,
         &vm_id,
         need.space_id,
         need.owner,
@@ -1122,7 +1147,7 @@ async fn start_session(need: &SessionNeed<'_>) -> Result<Target, Reply> {
         .manager
         .create_session(
             session_id.clone(),
-            Some(need.label.clone()),
+            Some(label),
             vm_id.clone(),
             need.space_id.to_string(),
             "default".to_string(),

@@ -228,6 +228,11 @@ fn find_app(conn: &Connection, user: &str, app: &str) -> Result<PageRow, Stop> {
         _ => {
             let mut words = SEVERAL.to_string();
             for page in apps.iter().take(MAX_LISTED) {
+                words.push_str(&format!("\n- {}, id {}", shown(&page.title), page.page_id));
+                // A moved app is in no workspace of the person's (team-apps TA-R21).
+                if crate::app_place::page_of_place_in(conn, &page.space_id)?.is_some() {
+                    continue;
+                }
                 let workspace: Option<String> = conn
                     .query_row(
                         "SELECT label FROM spaces WHERE space_id = ?1",
@@ -236,9 +241,7 @@ fn find_app(conn: &Connection, user: &str, app: &str) -> Result<PageRow, Stop> {
                     )
                     .optional()?;
                 words.push_str(&format!(
-                    "\n- {}, id {}, in the workspace {}",
-                    shown(&page.title),
-                    page.page_id,
+                    ", in the workspace {}",
                     shown(&workspace.unwrap_or_default())
                 ));
             }
