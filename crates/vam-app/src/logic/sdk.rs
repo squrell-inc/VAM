@@ -20,9 +20,10 @@ use vam_spec::app_output::{clip_chars, MAX_MESSAGE_CHARS};
 
 use super::convert::{self, throw};
 use super::limits::{MAX_JSON_BYTES, MAX_ROWS};
-use super::By;
+use super::{By, Ended};
 use crate::open;
 use crate::rule::{self, List, Where};
+use crate::steps::Held;
 use crate::values::MAX_NAME_CHARS;
 
 /// Puts `app` where the code can use it and can't change it.
@@ -67,6 +68,8 @@ pub(super) struct Host {
     clock: Arc<Clock>,
     /// Who presses; `None` for reading logic.
     by: Option<By>,
+    /// The allowed steps that are on for the press (FA-R284).
+    held: Held,
     today: String,
     pub(super) stage: Cell<Stage>,
     pub(super) end: RefCell<Option<End>>,
@@ -74,7 +77,7 @@ pub(super) struct Host {
     pub(super) ended: Rc<Cell<bool>>,
     pub(super) over_memory: Rc<Cell<bool>>,
     /// The last error of SQL that is answered as that of an action, with its mark.
-    pub(super) last_sql: RefCell<Option<(i32, rule::Stopped)>>,
+    pub(super) last_sql: RefCell<Option<(i32, Ended)>>,
     marks: Cell<i32>,
 }
 
@@ -112,6 +115,7 @@ impl Host {
         conn: Connection,
         clock: Arc<Clock>,
         by: Option<By>,
+        held: Held,
         today: String,
         over_memory: Rc<Cell<bool>>,
     ) -> Self {
@@ -120,6 +124,7 @@ impl Host {
             list: RefCell::default(),
             clock,
             by,
+            held,
             today,
             stage: Cell::new(Stage::Loading),
             end: RefCell::new(None),
@@ -160,18 +165,21 @@ impl Host {
             Fail::Words(words) => return throw(ctx, &words),
             Fail::Sql(stopped) => stopped,
         };
-        let words = words_of(&stopped);
+        // A refused step is told by its own sentence, not by what the trigger aborts with.
+        let step = self.held.refused(&stopped.error).map(str::to_string);
+        let words = step.clone().unwrap_or_else(|| words_of(&stopped));
         let as_an_action = stopped.refused.is_some()
             || stopped.error.sqlite_error_code() == Some(ErrorCode::ConstraintViolation)
             || open::stopped(&stopped.error).0.is_some();
         if !as_an_action {
             return throw(ctx, &words);
         }
+        let ended = step.map_or(Ended::Sql(stopped), Ended::Step);
         let error = Exception::from_message(ctx.clone(), &words)?;
         let mark = self.marks.get().wrapping_add(1);
         self.marks.set(mark);
         error.as_object().set(MARK, mark)?;
-        *self.last_sql.borrow_mut() = Some((mark, stopped));
+        *self.last_sql.borrow_mut() = Some((mark, ended));
         Err(error.throw())
     }
 
@@ -326,6 +334,10 @@ impl Host {
             .map_err(Fail::Words)?
             .then(|| target(sql))
             .flatten();
+        // The check can't see this SQL, so what goes around the steps is refused here (FA-R284).
+        if let Some(words) = self.held.around(sql) {
+            return Err(Fail::Words(words));
+        }
         let mut conn = self.conn.borrow_mut();
         self.action_is_open(&conn)?;
         // VAM's own statements run with no list on.

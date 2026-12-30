@@ -13,7 +13,10 @@ use vam_spec::app_output::clip_chars;
 use vam_spec::near::nearest;
 
 use crate::logic::{self, Ended};
+use crate::place::{self, Place};
+use crate::rows::NoData;
 use crate::rule::{self, List, Where};
+use crate::steps::{self, Held, NotHeld};
 use crate::values::{self, Filled, MAX_NAME_CHARS};
 use crate::{answers, changes, open, prepare, reading, rows, Run, Saved};
 
@@ -23,6 +26,7 @@ pub fn press(
     name: &str,
     sent: &Map<String, Value>,
     by: By,
+    place: Option<&Place>,
     run: &Arc<Run>,
 ) -> CoreAnswer {
     // Nothing is opened, made or repaired for a press that can't run.
@@ -44,15 +48,12 @@ pub fn press(
         Ok(_) => return answers::needs(Needs::Changes),
     }
     let saved = match &action.logic {
-        None => match save(&mut conn, action, &filled, run) {
-            Ok(()) => Ok(filled.message),
-            Err(stopped) => Err(Box::new(answers::stopped(stopped))),
-        },
+        None => save(&mut conn, app, action, &filled, run).map(|()| filled.message),
         Some(file) => call(&mut conn, app, action, file, &filled, by, run),
     };
     match saved {
         // Saved. Whatever happens now, the answer is `ok` (FA-R15).
-        Ok(message) => after(&mut conn, app, message, run),
+        Ok(message) => after(&mut conn, app, message, place, run),
         Err(answer) => *answer,
     }
 }
@@ -71,27 +72,39 @@ fn unknown(app: &App, name: &str) -> String {
 }
 
 /// Runs the statements of `action` and commits them. When one fails, all of them are undone.
+/// The allowed steps of the app are held while they run (FA-R263).
 fn save(
     conn: &mut Connection,
+    app: &App,
     action: &Action,
     filled: &Filled,
     run: &Run,
-) -> Result<(), rule::Stopped> {
+) -> Result<(), Box<CoreAnswer>> {
+    let stopped = |stopped| Box::new(answers::stopped(stopped));
     let done = conn
         .execute_batch("BEGIN IMMEDIATE")
-        .map_err(rule::Stopped::from)
+        .map_err(|e| stopped(rule::Stopped::from(e)))
+        // With no list on, as `begin`: this is VAM's own SQL.
+        .and_then(|()| hold(conn, app, action))
+        .and_then(|held| run_all(conn, &held, action, filled))
         .and_then(|()| {
-            // It stops at the first that fails: `raise(rollback)` ends the transaction, and a
-            // later statement would be kept.
-            let mut list = List::default();
-            for sql in &action.statements {
-                step(conn, &mut list, sql, filled)?;
-            }
-            Ok(run.commit(conn, filled.message.clone())?)
+            run.commit(conn, filled.message.clone())
+                .map_err(|e| stopped(e.into()))
         });
     // A commit that fails, as for a deferred foreign key, leaves the transaction open.
     open::roll_back(conn);
     done
+}
+
+/// Puts the allowed steps of the app on the connection of a press (FA-R263, FA-R264), inside its
+/// transaction.
+fn hold(conn: &Connection, app: &App, action: &Action) -> Result<Held, Box<CoreAnswer>> {
+    steps::hold(conn, app, action).map_err(|not| {
+        Box::new(match not {
+            NotHeld::Around(words) => answers::failed(code::REFUSED, words),
+            NotHeld::Sqlite(e) => answers::stopped(e.into()),
+        })
+    })
 }
 
 /// Calls the function of `action` in `file` and commits what it did, only when it returns.
@@ -108,8 +121,11 @@ fn call(
     let entry = reading::entry(app, file, &action.name);
     let sql = |e: rusqlite::Error| Box::new(answers::stopped(e.into()));
     conn.execute_batch("BEGIN IMMEDIATE").map_err(sql)?;
-    let done = logic::act(conn, run, &entry, &filled.given, by)
-        .map_err(|why| Box::new(ended(why)))
+    let done = hold(conn, app, action)
+        .and_then(|held| {
+            logic::act(conn, run, &entry, &filled.given, by, held)
+                .map_err(|why| Box::new(ended(why)))
+        })
         .and_then(|said| {
             let message = said.unwrap_or_else(|| filled.message.clone());
             run.commit(conn, message.clone()).map_err(sql)?;
@@ -126,11 +142,32 @@ fn ended(ended: Ended) -> CoreAnswer {
         Ended::Sql(stopped) => answers::stopped(stopped),
         // The words of the app, as they are.
         Ended::Stopped(message) => answers::failed(code::STOPPED, message),
+        Ended::Step(sentence) => answers::step_not_allowed(&sentence),
         Ended::TooSlow { .. } => answers::failed(code::TOO_SLOW, ended.words()),
         Ended::Failed { .. } | Ended::Memory { .. } => {
             answers::failed(code::REFUSED, ended.words())
         }
     }
+}
+
+fn run_all(
+    conn: &mut Connection,
+    held: &Held,
+    action: &Action,
+    filled: &Filled,
+) -> Result<(), Box<CoreAnswer>> {
+    // It stops at the first that fails: `raise(rollback)` ends the transaction, and a later
+    // statement would be kept.
+    let mut list = List::default();
+    for sql in &action.statements {
+        step(conn, &mut list, sql, filled).map_err(|stopped| {
+            Box::new(match held.refused(&stopped.error) {
+                Some(sentence) => answers::step_not_allowed(sentence),
+                None => answers::stopped(stopped),
+            })
+        })?;
+    }
+    Ok(())
 }
 
 /// Prepares, binds and runs one statement, and drops the rows that it gives.
@@ -142,25 +179,22 @@ fn step(
 ) -> Result<(), rule::Stopped> {
     list.under(conn, Where::Action, |conn| {
         let mut statement = conn.prepare(&sql.text)?;
-        for at in 1..=statement.parameter_count() {
-            let name = statement.parameter_name(at).unwrap_or_default();
-            let value = name
-                .strip_prefix(':')
-                .and_then(|name| filled.values.get(name));
-            // SQLite would take a value that is not given as null.
-            let Some(value) = value else {
-                return Err(rusqlite::Error::InvalidParameterName(name.to_string()));
-            };
-            statement.raw_bind_parameter(at, value)?;
-        }
+        values::bind(&mut statement, &filled.values)?;
         let mut rows = statement.raw_query();
         while rows.next()?.is_some() {}
         Ok(())
     })
 }
 
-/// The answer of a saved press: its message and the data, or the question that stands in its way.
-fn after(conn: &mut Connection, app: &App, message: String, run: &Run) -> CoreAnswer {
+/// The answer of a saved press: its message and the data of the place, or that the place is gone,
+/// or the question that stands in its way; and the picture to save.
+fn after(
+    conn: &mut Connection,
+    app: &App,
+    message: String,
+    place: Option<&Place>,
+    run: &Run,
+) -> CoreAnswer {
     // Without the lock against changes no question runs.
     if let Err(e) = open::to_read(conn) {
         let (_, words) = open::stopped(&e);
@@ -174,10 +208,12 @@ fn after(conn: &mut Connection, app: &App, message: String, run: &Run) -> CoreAn
         }),
         ..CoreAnswer::default()
     };
-    match rows::add(conn, app, run, saved) {
+    let answer = match rows::add(conn, app, run, saved, place) {
         Ok(answer) => answer,
-        Err(no_data) => answers::saved_without_data(message, Some(no_data.into_fault())),
-    }
+        Err(NoData::Gone) => answers::gone_after(answers::saved_without_data(message, None)),
+        Err(no_data) => answers::saved_without_data(message, no_data.into_fault()),
+    };
+    place::with_picture(conn, app, run, place, answer)
 }
 
 #[cfg(test)]
@@ -207,7 +243,7 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         // A transaction is open already, so `to_read` can't begin one.
         conn.execute_batch("BEGIN").unwrap();
-        let got = after(&mut conn, &app, "Done".into(), &run);
+        let got = after(&mut conn, &app, "Done".into(), None, &run);
         assert!(got.ok && got.state.is_none(), "{got:?}");
         assert_eq!(got.result.unwrap().message, "Done");
         assert_eq!(

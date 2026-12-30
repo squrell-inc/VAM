@@ -309,7 +309,9 @@ pub(super) fn answer(
         HandlerAnswer::Worked { result, state } => {
             let core = read_core(resp).unwrap_or_default();
             let (mut result, state) = match state {
-                Some(Value::Object(state)) => (result, Some(page_data(state, &core.more))),
+                Some(Value::Object(state)) => {
+                    (result, Some(page_data(state, &core.more, &core.pages)))
+                }
                 // Saved, and a question failed after it: the words say so first.
                 _ => (result, None),
             };

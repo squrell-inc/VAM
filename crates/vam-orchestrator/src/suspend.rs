@@ -54,10 +54,10 @@ const DEFAULT_MAX_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 
 /// Version 3 (SU-R28): only the data regions of a file are sealed. The header records the file's
 /// length, and every chunk carries its offset in the file, which is bound into its associated
-/// data with the file's role (SU-R16) and the length. Version 1 (memory only, no role) and 2
-/// (dense chunks) files are simply refused, so the resume falls back; there is no migration,
+/// data with the file's role (SU-R16) and the length. Version 4 has the same layout. Files of
+/// earlier versions are simply refused, so the resume falls back; there is no migration,
 /// because suspend is unreleased and off by default.
-const MAGIC: &[u8; 8] = b"VAMSUS3\0";
+const MAGIC: &[u8; 8] = b"VAMSUS4\0";
 /// Plaintext bytes per encrypted chunk.
 const CHUNK_BYTES: usize = 1024 * 1024;
 const TAG_BYTES: usize = 16;
@@ -3011,8 +3011,10 @@ pub(crate) mod tests {
 
         // A file of the previous format is refused.
         let mut old = enc.clone();
-        old[..8].copy_from_slice(b"VAMSUS2\0");
-        assert!(!opens(&old), "an old-version file");
+        for earlier in [b"VAMSUS2\0", b"VAMSUS3\0"] {
+            old[..8].copy_from_slice(earlier);
+            assert!(!opens(&old), "an old-version file");
+        }
     }
 
     #[test]

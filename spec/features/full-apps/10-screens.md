@@ -66,7 +66,7 @@ Status: pending
 Proves: Unproven (unit test: vam-spec each limit and one more, an old app with 33 actions; vam-orchestrator a publish of 60 files)
 Status: pending
 
-**FA-R242** WHEN a screen file is read THE SYSTEM SHALL take its first statement as the route: `route <name>(<values>) "<title>"`. The name equals the file's name. Values are written as in an action (`q: text = ""`), with the same types and at most 16. The title is optional; without it the name counts, with a capital and spaces. Then come blocks as today, with `screen = …` in place of `root = …`. The names `root`, `screen`, `data`, `item`, `here` and `back` can't be screens. `screen`, `menu`, `back`, `icon` and `quiet` can't be values.
+**FA-R242** WHEN a screen file is read THE SYSTEM SHALL take its first statement as the route: `route <name>(<values>) "<title>"`. The name equals the file's name. Values are written as in an action (`q: text = ""`), with the same types and at most 16. The title is optional; without it the name counts, with a capital and spaces. Then come blocks as today, with `screen = …` in place of `root = …`. The names `root`, `screen`, `data`, `item`, `here` and `back` can't be screens. `screen`, `menu`, `back`, `icon`, `quiet`, `when` and `span` can't be values.
 Proves: an-app-with-many-screens-is-published-and-every-screen-opens; Unproven (unit test: vam-spec no route line, another name, a second route, each reserved name, each type with a default)
 Status: pending
 

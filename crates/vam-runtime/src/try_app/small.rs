@@ -302,7 +302,7 @@ async fn first_request(
             ..
         } => {
             return Ok(First {
-                state: small_app::page_data(state, &found.more),
+                state: small_app::page_data(state, &found.more, &found.pages),
                 changes: found.changes,
             })
         }
@@ -415,7 +415,7 @@ fn judge(press: Press, ran: &Ran) -> Tested {
             match state {
                 Some(Value::Object(state)) => Tested {
                     press: press.message(result["message"].as_str().unwrap_or_default()),
-                    state: Some(small_app::page_data(state, &found.more)),
+                    state: Some(small_app::page_data(state, &found.more, &found.pages)),
                     fault: None,
                 },
                 // Saved, and a question failed after it: the words of a real press (FA-R44).

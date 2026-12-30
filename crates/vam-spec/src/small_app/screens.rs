@@ -1,0 +1,131 @@
+//! The check of an app with screens: every screen with its frame (full-apps FA-R245, FA-R253).
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use super::*;
+use crate::blocks::{check_screen, screen_targets, Code, Failed};
+
+/// [`super::page_faults`] for an app with screens: the program of the first screen with the
+/// warnings of all, or at most 20 faults of all, by file and line.
+pub(super) fn page_faults(
+    files: &Files,
+    app: &App,
+    page_json: &Value,
+    opts: &CheckOptions<'_>,
+) -> Result<Checked, Vec<Fault>> {
+    let text = |file: &str| files.get(file).map(String::as_str).unwrap_or_default();
+    let frame = text(SCREEN);
+    let mut first = None;
+    let mut used = BTreeSet::new();
+    let mut asking = BTreeSet::new();
+    let mut faults = Vec::new();
+    let mut warnings: Vec<Issue> = Vec::new();
+    let mut said = HashSet::new();
+    let first_name = app.first.as_ref().or(app.screens.first().map(|s| &s.name));
+
+    for screen in &app.screens {
+        let (checked, asks) =
+            check_screen(frame, text(&screen.file), &screen.name, page_json, opts);
+        asking.extend(asks);
+        // A fault of the frame comes once, not once for each screen.
+        let mut new =
+            |issue: &Issue| said.insert((issue.file.clone(), issue.line, issue.message.clone()));
+        match checked {
+            Ok(checked) => {
+                used.extend(checked.actions.iter().cloned());
+                warnings.extend(checked.warnings.iter().filter(|i| new(i)).cloned());
+                if Some(&screen.name) == first_name {
+                    first = Some(checked);
+                }
+            }
+            Err(Failed { issues, .. }) => faults.extend(
+                issues
+                    .into_iter()
+                    .filter(|i| i.severity == Severity::Error && new(i))
+                    .map(screen_fault),
+            ),
+        }
+    }
+
+    let asking: Vec<String> = asking.into_iter().collect();
+    faults.extend(mark_faults(app, &asking));
+    faults.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
+    faults.truncate(MAX_FAULTS);
+    let Some(mut checked) = first.filter(|_| faults.is_empty()) else {
+        return Err(faults);
+    };
+
+    // With actions in `logic/` too, the file is not named.
+    let logic = app.actions.iter().any(|a| a.logic.is_some());
+    let what = if logic { "" } else { "actions.sql " };
+    for action in app.actions.iter().filter(|a| !used.contains(&a.name)) {
+        warnings.push(Issue::new(
+            Severity::Warning,
+            Code::UnusedAction,
+            "/",
+            0,
+            0,
+            format!(
+                "{what}action '{}' is not used by any Form or Button",
+                action.name
+            ),
+            "",
+        ));
+    }
+    warnings.extend(unreachable(files, app));
+    checked.actions = used.into_iter().collect();
+    checked.asking_actions = asking;
+    checked.warnings = warnings;
+    Ok(checked)
+}
+
+/// A warning for each screen that no menu entry and no move from the first screen leads to
+/// (FA-R245). The frame stands around every screen, so its moves count from all of them.
+fn unreachable(files: &Files, app: &App) -> Vec<Issue> {
+    let targets = |file: &str| {
+        files
+            .get(file)
+            .map(|s| screen_targets(s))
+            .unwrap_or_default()
+    };
+    let routes: BTreeMap<&str, &Screen> =
+        app.screens.iter().map(|s| (s.name.as_str(), s)).collect();
+    let mut found: BTreeSet<String> = app
+        .screens
+        .iter()
+        .filter(|s| s.in_menu || Some(&s.name) == app.first.as_ref())
+        .map(|s| s.name.clone())
+        .collect();
+    found.extend(targets(SCREEN));
+    let mut open: Vec<String> = found.iter().cloned().collect();
+    while let Some(name) = open.pop() {
+        let Some(screen) = routes.get(name.as_str()) else {
+            continue;
+        };
+        for next in targets(&screen.file) {
+            if found.insert(next.clone()) {
+                open.push(next);
+            }
+        }
+    }
+    app.screens
+        .iter()
+        .filter(|s| !found.contains(&s.name))
+        .map(|s| {
+            let mut issue = Issue::new(
+                Severity::Warning,
+                Code::Unused,
+                "/",
+                1,
+                1,
+                format!(
+                    "no menu entry, Go or form leads to the screen `{}` from the first screen",
+                    s.name
+                ),
+                "add a Go to it, or remove the file",
+            );
+            issue.file = Some(s.file.clone());
+            issue
+        })
+        .collect()
+}

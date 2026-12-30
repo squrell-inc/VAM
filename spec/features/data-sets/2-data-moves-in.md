@@ -439,7 +439,7 @@ Docs in the same phase: `storage/turn-commits.md`, `telemetry/event-catalog.md` 
 
 - **DS3:** `not_saved` and `unreadable` with reason and time are in the row, and the notice reads them. A failed press is saved as "press"; label it from its press row by press id. Going back must refuse while a machine sleeps or change the newest version, which DS-R240 then sees.
 - **DS4, and before any release:** deleting an app or a workspace leaves the history on disk after DS2, where today the workspace's files go. **DS2 must not be released without DS3's delete and DS4's cleanup.**
-- **DS4, places that still hold app data:** old manifests and the chunk store (also from background copies), `cache/files/`, `kept/`, `templates/`, sleeping machines' disks, `snapshots/<id>/disk.ext4`, `sessions/<id>/turns/`, rows whose page is gone, `data-sets/*.aside-*`. DS4 adds its cleanup to the job of DS-R258.
+- **DS4, places that still hold app data:** old manifests and the chunk store (also from background copies), `cache/files_v2/`, `kept/`, `templates/`, sleeping machines' disks, `snapshots/<id>/disk.ext4`, `sessions/<id>/turns/`, rows whose page is gone, `data-sets/*.aside-*`. DS4 adds its cleanup to the job of DS-R258.
 - **DS5:** `durable: false` also means "this app has no data folder". Don't show "Not saved" for those. `app_data_unavailable` needs its own text.
 - **Release note:** no way back to an older VAM. The first start of each workspace with an app takes longer and needs free disk of about three times the app's data.
 

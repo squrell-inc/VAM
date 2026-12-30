@@ -62,7 +62,7 @@ fn press(files: &Files, folder: &std::path::Path, action: &str, values: Value) -
 
 /// The data of the page, as an answer gives it.
 fn data(answer: CoreAnswer) -> Value {
-    small_app::page_data(answer.state.expect("the data"), &[])
+    small_app::page_data(answer.state.expect("the data"), &[], &Default::default())
 }
 
 #[test]
