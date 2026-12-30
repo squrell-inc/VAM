@@ -145,3 +145,116 @@ fn the_names_of_vam_and_the_ready_effects() {
     assert!(!part_class_allowed("Fx-lift"));
     assert!(!part_class_allowed("at-x"));
 }
+
+fn sends(action: &str) -> Sends {
+    let asked = action == "remove";
+    Sends {
+        class: None,
+        message: "<p data-vam-message></p>".to_string(),
+        question: asked.then(|| {
+            "<div class=\"vam-b-confirm\" popover id=\"c\"><button type=\"submit\">Yes</button></div>"
+                .to_string()
+        }),
+    }
+}
+
+fn sent(fragment: &str) -> String {
+    send_part(fragment, &mut sends).unwrap_or_else(|e| panic!("{fragment} -> {e:?}"))
+}
+
+fn not_sent(fragment: &str) -> String {
+    match send_part(fragment, &mut sends) {
+        Ok(out) => panic!("no fault: {fragment} -> {out}"),
+        Err(issues) => issues[0].message.clone(),
+    }
+}
+
+/// FA-R320: the question stands in every form of an action that asks, however it is written.
+#[test]
+fn a_form_that_asks_holds_the_question() {
+    let out = sent("<form data-vam-action=\"remove\"><input type=\"hidden\" name=\"id\" value=\"1\"><button>A</button><input type=\"submit\" value=\"B\"></form>");
+    assert_eq!(out.matches("vam-b-confirm").count(), 1, "{out}");
+    assert!(out.ends_with("</div></form>"), "{out}");
+    assert!(
+        out.contains("<p data-vam-message=\"\"></p>") || out.contains("<p data-vam-message></p>")
+    );
+    let out = sent("<form data-vam-action=\"add\"><p data-vam-message></p><input name=\"t\" aria-label=\"t\"></form>");
+    assert!(!out.contains("vam-b-confirm"), "{out}");
+    assert_eq!(out.matches("data-vam-message").count(), 1, "{out}");
+}
+
+/// A button that asks is never left to send by itself.
+#[test]
+fn a_button_that_asks_gets_a_form() {
+    let out = sent("<div><button name=\"id\" value=\"a&amp;&quot;\" type=\"button\" data-vam-action=\"remove\">Gone</button></div>");
+    assert!(out.starts_with("<div><form class=\"vam-b-bform\" data-vam-action=\"remove\"><input type=\"hidden\" name=\"id\" value=\"a&amp;&quot;\"><button type=\"submit\">Gone</button>"), "{out}");
+    assert!(!out.contains("button data-vam-action"), "{out}");
+    assert!(out.ends_with("</div></form></div>"), "{out}");
+    let free = sent("<p><button data-vam-action=\"add\">Add</button></p>");
+    assert_eq!(free, "<p><button data-vam-action=\"add\">Add</button></p>");
+}
+
+#[test]
+fn what_could_send_without_the_question_is_refused() {
+    for (fragment, word) in [
+        (
+            "<form data-vam-action=\"remove\"><button data-vam-action=\"remove\">x</button></form>",
+            "can't stand in a form",
+        ),
+        (
+            "<form><div><button data-vam-action=\"add\">x</button></div></form>",
+            "can't stand in a form",
+        ),
+        (
+            "<div data-vam-action=\"remove\">x</div>",
+            "only a <form> or a <button>",
+        ),
+        (
+            "<input type=\"submit\" data-vam-action=\"remove\">",
+            "only a <form> or a <button>",
+        ),
+        (
+            "<svg data-vam-action=\"remove\"></svg>",
+            "only a <form> or a <button>",
+        ),
+        (
+            "<p><button data-vam-action=\"remove\">x</button></p>",
+            "can't stand in a <p>",
+        ),
+        (
+            "<button><form data-vam-action=\"remove\"></form></button>",
+            "can't stand in a button",
+        ),
+        (
+            "<table><form data-vam-action=\"remove\"></form></table>",
+            "directly in a table",
+        ),
+        (
+            "<form method=\"dialog\" data-vam-action=\"remove\"></form>",
+            "method",
+        ),
+    ] {
+        let message = not_sent(fragment);
+        assert!(message.contains(word), "{fragment}: {message}");
+        assert!(
+            clean_part(fragment).is_err() || fragment.starts_with("<p>"),
+            "{fragment}"
+        );
+    }
+}
+
+/// What the browser would move is refused, and a loose <li> stays in its own box.
+#[test]
+fn a_part_reads_the_same_again() {
+    sent("<li>x</li><dt>a</dt><h2>b</h2><table><tr><td>c</td></tr></table>");
+    sent("<div style=\"width: 10px; margin: -4px\"><pre>\n\nx</pre><textarea aria-label=\"t\">\n\ny</textarea></div>");
+}
+
+#[test]
+fn presses_name_what_they_send() {
+    let found = part_presses("<form data-vam-action=\"add\">\n<input name=\"title\" aria-label=\"t\"><select name=\"kind\" aria-label=\"k\"></select><input name=\"no\" disabled aria-label=\"n\"><input type=\"submit\" name=\"s\"></form>\n<button name=\"id\" data-vam-action=\"remove\">x</button>").unwrap();
+    assert_eq!(found[0].fields, ["title", "kind"]);
+    assert_eq!((found[0].button, found[0].line), (false, 1));
+    assert_eq!(found[1].fields, ["id"]);
+    assert_eq!((found[1].button, found[1].line), (true, 3));
+}

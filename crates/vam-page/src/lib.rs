@@ -19,7 +19,8 @@ mod url;
 
 pub use issue::{IssueKind, PageIssue, Severity};
 pub use part::{
-    clean_part, part_class_allowed, part_style_property, PART_CLASS_PREFIXES, PART_EFFECTS,
+    clean_part, part_class_allowed, part_presses, part_style_property, send_part, Press, Sends,
+    PART_CLASS_PREFIXES, PART_EFFECTS,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

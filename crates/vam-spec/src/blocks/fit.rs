@@ -4,6 +4,8 @@
 //! It does not see how many rows the data has, how long texts are, or how a `when:` turns out.
 
 use super::model::{Call, Expr, ExprKind, Program};
+use super::parts::Parts;
+use super::Checked;
 use crate::widget_size::WidgetSize;
 use std::collections::{HashMap, HashSet};
 
@@ -29,7 +31,17 @@ pub struct Contents {
 
 /// Counts the parts of a program that passed [`super::check`].
 pub fn contents(program: &Program) -> Contents {
+    counted_in(program, None)
+}
+
+/// [`contents`] of a checked page, the tables, lists and forms of its HTML parts too.
+pub fn contents_of(checked: &Checked) -> Contents {
+    counted_in(&checked.program, Some(&checked.parts))
+}
+
+fn counted_in<'a>(program: &'a Program, parts: Option<&'a Parts>) -> Contents {
     let mut counter = Counter {
+        parts,
         by_name: program
             .stmts
             .iter()
@@ -148,6 +160,7 @@ struct Counter<'a> {
     following: Vec<&'a str>,
     labels_with_when: HashSet<String>,
     found: Contents,
+    parts: Option<&'a Parts>,
 }
 
 impl<'a> Counter<'a> {
@@ -213,7 +226,14 @@ impl<'a> Counter<'a> {
                     self.html(html);
                 }
             }
-            _ => {}
+            name => {
+                if let Some(part) = self.parts.and_then(|p| p.get(name)) {
+                    self.html(&part.filler.html);
+                    let forms = part.presses.iter().filter(|p| !p.button);
+                    let fields = forms.map(|p| p.fields.len()).max();
+                    self.found.form_fields = self.found.form_fields.max(fields);
+                }
+            }
         }
     }
 

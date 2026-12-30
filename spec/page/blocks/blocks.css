@@ -330,6 +330,12 @@ summary.vam-b-section-title { cursor: pointer; }
 
 .vam-b-html { display: block; }
 
+/* An HTML part of an app: nothing of it is drawn outside its box, so it can't lie over VAM's own pieces (FA-R319).
+ * The room around it keeps the ring of a focused field. In a widget it moves nowhere (FA-R323). */
+.vam-b-part { display: flow-root; contain: paint; margin: -4px; padding: 4px; }
+:root[data-vam-widget] .vam-b-part form.vam-b-go { display: none; }
+:root[data-vam-widget] .vam-b-part button.vam-b-go { pointer-events: none; }
+
 /* The choices of a Filter: radio buttons that look like round marks. */
 .vam-b-filter { display: flex; flex-direction: column; gap: var(--b-mid); }
 .vam-b-filterbar { display: flex; flex-wrap: wrap; gap: 6px; }

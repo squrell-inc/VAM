@@ -19,6 +19,9 @@ use vam_page::{FileSource, ReadError};
 #[path = "screens.rs"]
 pub(super) mod screens;
 
+#[path = "part_use.rs"]
+mod part_use;
+
 pub(crate) const MAX_COLS: usize = 12;
 pub(crate) const MAX_ROW_ACTIONS: usize = 3;
 pub(crate) const MAX_ACTIONS: usize = 3;
@@ -120,6 +123,8 @@ pub(crate) struct Checker<'a> {
     aborted: bool,
     /// Set while a screen of an app with screens is checked with its frame.
     screens: Option<screens::Screens<'a>>,
+    /// The HTML parts of the app.
+    pub(crate) parts: Option<&'a super::parts::Parts>,
 }
 
 fn relocate(e: &mut Expr, line: u32, col: u32) {
@@ -208,6 +213,7 @@ impl<'a> Checker<'a> {
             filtered: None,
             aborted: false,
             screens: None,
+            parts: None,
         }
     }
 
@@ -1777,6 +1783,13 @@ impl<'a> Checker<'a> {
         let at = (e.line, e.col);
         let with_screens = self.screens.is_some();
         let found = cat.component(name).filter(|c| with_screens || !c.screens);
+        if found.is_none() {
+            if let Some(parts) = self.parts {
+                if self.part_use(parts, call, e, path, ctx) {
+                    return;
+                }
+            }
+        }
         let Some(spec) = found else {
             let names: Vec<&str> = cat
                 .components

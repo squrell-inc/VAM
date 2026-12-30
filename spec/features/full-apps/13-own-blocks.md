@@ -78,7 +78,7 @@ Status: pending (unit tests met; publish takes own blocks, and the scenario turn
 
 **FA-R316** WHEN `parts/<name>.html` is read THE SYSTEM SHALL take its first line `<!-- StageBar(stages, title) -->` as name and parameters, by the rules of FA-R310, one for each file, and the rest as HTML with holes: `{{ … }}`, `{% for %}`, `{% if %}`, `{% set x = … %}` and comments. The long form `{% set %} … {% endset %}` is refused, because it makes HTML that counts as safe. A use may be given texts, numbers and paths, also a whole list. The template sees only its parameters.
 Proves: an-html-part-draws-the-data-of-its-screen; Unproven (unit test: vam-spec no first line, two, an own block as a value)
-Status: pending
+Status: pending (unit tests met; the scenario turns green in W7)
 
 **FA-R317** WHEN VAM fills an HTML part THE SYSTEM SHALL do so on the node, and in `try_app` with the same code, from the checked data, and write every value as text, so that `<b>` in a name reads as `<b>`. There is no way to switch that off: no `safe`, no `autoescape`. Including, importing, extending, macros and calls are refused. These filters exist: `length`, `upper`, `lower`, `title`, `trim`, `replace`, `round`, `int`, `float`, `abs`, `min`, `max`, `sum`, `join`, `first`, `last`, `sort`, `reverse`, `default`, `slice`, `batch`, and VAM's `number`, `money`, `percent`, `date` and `ago`, written as in blocks.
 Proves: text-from-the-data-can-not-become-html; Unproven (unit test: vam-spec each refused word, each filter)
@@ -94,11 +94,11 @@ Status: pending (unit tests met; the scenario turns green in W7)
 
 **FA-R320** WHEN an HTML part has a form or button with `data-vam-action` THE SYSTEM SHALL check at publish that it is an action, a tool button or a move of this app and that its field names fit, as for a `Form`. An action marked `:ask` gets the question "Are you sure?" from VAM, as a `Button` does, and an agent can't leave it out. The page script asks before it sends any press of an `:ask` action, however it was sent: a second submit button, an `<input>`, or Enter in a field. This holds for VAM's own `Form` too. Values are checked when it is pressed, as always.
 Proves: a-button-in-html-still-asks-first; Unproven (unit test: vam-spec an unknown action, a missing field, `go_x`, a widget; browser test: Enter in a field and two submit buttons, in a `Form` and in an HTML part)
-Status: pending
+Status: pending (unit tests met; the scenario turns green in W7)
 
 **FA-R321** WHEN HTML parts are filled THE SYSTEM SHALL keep these limits: 50,000 steps for one filling and 500,000 for a page, 64 KB for one filling and 256 KB for a page, loops inside each other at most 4 deep. Over one, that place stays empty with a line in the log, and the rest of the page is shown. In `try_app` and at publish it is a fault.
 Proves: Unproven (unit test: vam-spec each limit, also a filter that makes one huge text; a list of 200 rows that each use a part; under 200 ms for a page at the limit)
-Status: pending (unit tests met for the filler; the page uses it from W6)
+Status: pending (unit tests met for the filler and the page; publish takes parts in W7)
 
 **FA-R322** WHEN a hole names something that isn't there THE SYSTEM SHALL say so as a fault at publish, tried with the empty tables and with the sample rows. Null reads as nothing. Later, a missing field reads as nothing too, so one odd row doesn't take a screen down.
 Proves: a-mistake-in-an-own-block-names-both-places; Unproven (unit test: vam-spec `s.stgae`, null, an empty list)
@@ -106,11 +106,11 @@ Status: pending (unit tests met for the filler; publish tries the rows in W7)
 
 **FA-R323** WHEN a screen has HTML parts THE SYSTEM SHALL draw them without the light panel that other HTML gets in a dark app, because they have no colours of their own, and treat them in widgets and print like the pieces around them.
 Proves: Unproven (browser test: light and dark; unit test: a widget)
-Status: pending
+Status: met
 
 **FA-R324** WHEN an app uses the old `Html("""…""")` THE SYSTEM SHALL keep it as it is, static and without data.
 Proves: Unproven (unit test: vam-spec golden pages)
-Status: pending
+Status: met
 
 **FA-R325** WHEN VAM is built THE SYSTEM SHALL take only the parts of minijinja that FA-R316 and FA-R317 need, with the limit of steps switched on, and keep the licence check without a new exception. The core (`vam-app`) doesn't get it.
 Proves: Unproven (unit test: `cargo deny check licenses`; the crate's features in Cargo.toml)
@@ -152,3 +152,6 @@ Status: met
 | 2026-12-30 | FA-R2 | B | coordinator 2026-12-30T19:47Z | | `parts/` is read (FA-R310) |
 | 2026-12-30 | FA-R34, FA-R249 | B | coordinator 2026-12-30T19:47Z | | Faults and questions inside own blocks (FA-R314, FA-R315) |
 | 2026-12-30 | FA-R320 | B | coordinator 2026-12-30 | FA13 | An action marked `:ask` is always asked first: a `Button`, a row button and a `Form` of an app made of files show the question also without `confirm`, in VAM's words. |
+| 2026-12-30 | FA-R316, FA-R317, FA-R321 | B | coordinator 2026-12-30 | FA13 | A part also refuses tuples, maps, slices, `is` tests, names in a written list and `in` over anything but a written list. `+` and `*` take numbers only, and `~` is refused. |
+| 2026-12-30 | FA-R319 | B | coordinator 2026-12-30 | FA13 | A part also refuses `<dialog>`, `href`, `url()` and the attributes `overflow`, `filter` and `mask`. |
+| 2026-12-30 | FA-R319, FA-R320 | B | coordinator 2026-12-30 | FA13 | Each filling is clipped to its own box. A part refuses `method`, a `name` that starts with `vam-`, `data-vam-action` on anything but a form or a button, such a button inside a form, and markup that a browser would read another way. A button that asks can't stand in a `<p>` or directly in a table. |

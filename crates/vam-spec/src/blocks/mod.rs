@@ -39,6 +39,8 @@ pub(crate) mod origin;
 pub(crate) mod own;
 mod parse;
 #[cfg(feature = "blocks")]
+mod parts;
+#[cfg(feature = "blocks")]
 mod print;
 #[cfg(feature = "blocks")]
 mod render;
@@ -73,6 +75,8 @@ pub use parse::parse;
 pub(crate) use parse::{
     parse_blocks, parse_inner, parse_inner_in, valid_name, MAX_APP_SOURCE_BYTES,
 };
+#[cfg(feature = "blocks")]
+pub use parts::Parts;
 #[cfg(feature = "blocks")]
 pub use print::{print_css, PrintCssError, MAX_PRINT_CSS_BYTES};
 #[cfg(feature = "blocks")]
@@ -167,6 +171,9 @@ pub struct Checked {
     /// The actions marked `:ask` of an app made of files: the page always asks before it sends
     /// one (full-apps FA-R320).
     pub asked_first: Vec<String>,
+    /// The HTML parts of the app (FA-R316). Its `mode` says what an open does with one that
+    /// can't be filled.
+    pub parts: Parts,
 }
 
 #[cfg(feature = "blocks")]
@@ -273,6 +280,7 @@ pub(crate) fn check_asking(
         }
     };
     let mut origins = origin::Origins::default();
+    let mut parts = Parts::default();
     if let Some(app) = own {
         let mut blocks = Vec::new();
         for block in &app.blocks {
@@ -303,6 +311,9 @@ pub(crate) fn check_asking(
                 blocks.push(block);
             }
         }
+        let (read, wrong) = Parts::read(&blocks);
+        parts = read;
+        issues.extend(wrong);
         let screens = app.screens.iter().map(|s| s.name.as_str()).collect();
         match own::expand(&blocks, &screens, &[("app.blocks", &prog)]) {
             Ok(mut done) => {
@@ -327,6 +338,7 @@ pub(crate) fn check_asking(
     if opts.app.is_some() {
         ck.lim.actions = crate::app_manifest::MAX_SMALL_ACTIONS;
     }
+    ck.parts = Some(&parts);
     ck.run();
     let found = origins.resolve_all(std::mem::take(&mut ck.issues));
     let used = ck.used_actions.clone();
@@ -362,7 +374,7 @@ pub(crate) fn check_asking(
         .and_then(|m| m.pointer("/handler/command"))
         .is_some_and(|c| *c == serde_json::json!([crate::small_app::COMMAND]));
     let asked_first = manifest
-        .filter(|_| made_of_files)
+        .filter(|_| made_of_files || !parts.is_empty())
         .map_or_else(Vec::new, marked_ask);
     let checked = Checked {
         program: prog,
@@ -376,6 +388,7 @@ pub(crate) fn check_asking(
         catalog_digest: catalog_digest(),
         origins,
         asked_first,
+        parts,
     };
     (Ok(checked), asking)
 }
