@@ -202,8 +202,8 @@ texts, not measured. Most models keep them in their cache. The build measures it
 | 2026-12-29 | HP-R10, HP-R13 (harness-pages) | A | coordinator 2026-12-29 12:18Z | | The rule stays; more agents now have both tools (FA-R130) |
 | 2026-12-29 | GN-R30 (gap-notes) | B | coordinator 2026-12-29 12:18Z | | The "Make" line also without a rule, for apps only (FA-R131) |
 | 2026-12-30 | FA-R124 | B | coordinator 2026-12-30 05:46Z | | No app call writes in the folder of a published old app |
-| 2026-12-30 | FA-R123 | B | open | | The sentence for a write in the folder of a published old app |
-| 2026-12-30 | FA-R121 | B | open | | Path rules see a path without `.` and empty parts, for every agent; a `forbid` on a folder's contents also refuses `glob` and `grep` of that folder. Else `apps/./todo/...` passed by such a rule |
+| 2026-12-30 | FA-R123 | B | coordinator 2026-12-30 07:58Z | | The sentence for a write in the folder of a published old app |
+| 2026-12-30 | FA-R121 | B, **reaches beyond apps** | coordinator 2026-12-30 07:58Z | | For every agent, path rules see a path without `.` and empty parts. A `forbid` on a folder's contents also refuses `glob` and `grep` of that folder. Name it in the release note |
 | 2026-12-30 | FA-R131 | B | coordinator 2026-12-30 05:46Z | | The general advice on files leaves out tools that are only for apps |
 | 2026-12-30 | FA-R132 | B | coordinator 2026-12-30 05:46Z | | `explain` learns `page_publish` and `use_app`; it answered 404 for both |
 | 2026-12-30 | FA-R124 | A | coordinator 2026-12-30 05:46Z | | A file with two names gets its own copy before a write in `apps/` |
