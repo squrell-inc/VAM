@@ -4,6 +4,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Error, Read, Seek, SeekFrom, Write};
+use std::os::unix::process::CommandExt;
 
 extern "C" {
     fn getuid() -> u32;
@@ -11,6 +12,7 @@ extern "C" {
     fn getgroups(size: i32, list: *mut u32) -> i32;
     fn fcntl(fd: i32, command: i32, ...) -> i32;
     fn signal(number: i32, handler: usize) -> usize;
+    fn syscall(number: i64, ...) -> i64;
 }
 
 const SIGXFSZ: i32 = 25;
@@ -107,16 +109,10 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_secs(60));
     }
     if input.contains("HANG") {
-        // A child of its own group, so that only a kill of the group ends it.
-        let me = std::env::args().next().unwrap();
-        let mut child = std::process::Command::new(me)
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(b"SLEEP").unwrap();
-        // A trial can't write in the data folder.
+        // Its own number, so that a test can see it end: it can't start a child. A trial can't
+        // write in the data folder.
         let scratch = in_copy.or(data).unwrap();
-        fs::write(format!("{scratch}/pid"), child.id().to_string()).unwrap();
+        fs::write(format!("{scratch}/pid"), std::process::id().to_string()).unwrap();
         std::thread::sleep(std::time::Duration::from_secs(60));
     }
     if input.contains("CRASH") {
@@ -163,7 +159,26 @@ fn main() {
     note("urandom", how(File::open("/dev/urandom").and_then(|mut f| {
         f.read_exact(&mut [0; 4])
     })));
-    note("other program", how(std::process::Command::new("/bin/true").status()));
+    // In its own place, so that it is Landlock that answers, and in a new process.
+    let mut other = std::process::Command::new("/bin/true");
+    note("other program", how(Err::<(), _>(other.exec())));
+    note("new process", how(other.spawn()));
+    note("thread", how(std::thread::Builder::new().spawn(|| {}).map(|t| t.join())));
+    // `!!name number a b c##` is a system call, to see how it ends.
+    for call in marked(&input, "!!", "##") {
+        let mut parts = call.split_whitespace();
+        let name = parts.next().unwrap();
+        let n: Vec<i64> = parts.map(|part| part.parse().unwrap()).collect();
+        let arg = |i: usize| n.get(i).copied().unwrap_or(0);
+        // SAFETY: the tests give numbers that hand the kernel no memory of this program.
+        let ended = unsafe { syscall(n[0], arg(1), arg(2), arg(3), arg(4), arg(5)) };
+        let ended = if ended < 0 { Err(Error::last_os_error()) } else { Ok(()) };
+        note(name, how(ended));
+    }
+    for path in marked(&input, "^^", "##") {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        note(&format!("chmod {path}"), how(fs::set_permissions(path, mode)));
+    }
     let mut memory: Vec<u8> = Vec::new();
     let taken = memory.try_reserve_exact(300 * 1024 * 1024).is_ok();
     note("300 MiB of memory", if taken { "ok" } else { "refused" }.into());
