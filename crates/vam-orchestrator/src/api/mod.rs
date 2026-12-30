@@ -1304,7 +1304,12 @@ async fn get_session_egress_ca(
     let operator = auth.role() == crate::users::UserRole::Operator
         || auth.owner_user_id() == crate::users::OPERATOR_USER_ID;
     let record = if operator {
-        state.store.load_session(&id)?
+        let record = state.store.load_session(&id)?;
+        // A session in an app's own place is "not found" by id for everyone (team-apps TA-R22).
+        if state.store.is_app_place(&record.workspace_id)? {
+            return Err(OrchestratorError::NotFound(format!("session '{id}' not found")).into());
+        }
+        record
     } else {
         state
             .store
