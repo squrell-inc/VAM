@@ -301,11 +301,27 @@ fn a_free_action_with_a_risky_name_is_warned_about() {
         "actions.sql".into(),
         "-- name: delete_all :free\ndelete from snack;\n\n-- name: pay :ask\nselect 1;\n".into(),
     );
+    texts.insert(
+        "actions/more.sql".into(),
+        "-- name: send_all :free\nselect 1;\n".into(),
+    );
+    let app = app_of(&texts);
+    let warned = |file: &str, action: &str| {
+        let text = format!(
+            "{file}, line 1: action {action} is marked :free; mark it :ask if the press can't \
+             be undone or reaches other people"
+        );
+        (file.to_string(), text)
+    };
+    let got: Vec<(String, String)> = risky_name_warnings(&app)
+        .into_iter()
+        .map(|(file, text)| (file.to_string(), text))
+        .collect();
     assert_eq!(
-        risky_name_warnings(&app_of(&texts)),
+        got,
         [
-            "actions.sql, line 1: action delete_all is marked :free; mark it :ask if the press \
-          can't be undone or reaches other people"
+            warned("actions.sql", "delete_all"),
+            warned("actions/more.sql", "send_all"),
         ]
     );
 }
@@ -512,5 +528,34 @@ fn the_mistakes_of_one_screen_and_its_marks_come_at_once() {
         &faults,
         "app.blocks, line 1: ",
         "buttons for connected tools are not in this part",
+    );
+}
+
+#[test]
+fn a_field_that_reading_logic_did_not_show_is_a_warning_only() {
+    let mut texts = files(
+        "root = Page(\"A\", [Text(data.sum.line), Text(data.sum.totl), Text(data.other.any)])\n",
+    );
+    let logic =
+        "// name: sum :read\nfunction sum() {}\n// name: other :read\nfunction other() {}\n";
+    texts.insert("logic/r.js".into(), logic.into());
+    let app = app_files::read(&texts).expect("good files");
+    let mut made = page_json(&app, &columns(), DEFAULT_CALL_MAX_SECS);
+    // Without sample rows any field may be named.
+    let open = page_faults(&texts, &app, &made).expect("no fault");
+    assert!(open.warnings.iter().all(|w| !w.message.contains("field")));
+
+    let shape = json!({"type": "object", "x-open": true,
+        "properties": {"line": {"type": "string"}, "total": {"type": "integer"}}});
+    shaped(&mut made, &[("sum".to_string(), shape)].into());
+    let checked = page_faults(&texts, &app, &made).expect("only a warning");
+    let said: Vec<&str> = checked
+        .warnings
+        .iter()
+        .map(|w| w.message.as_str())
+        .collect();
+    assert!(
+        said.iter().any(|w| w.contains("has no field 'totl'")),
+        "{said:?}"
     );
 }

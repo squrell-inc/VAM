@@ -59,6 +59,8 @@ pub mod code {
     pub const TOO_SLOW: &str = "too_slow";
     pub const BUSY: &str = "busy";
     pub const CHANGE_FAILED: &str = "change_failed";
+    /// Logic ended a press with `app.stop`; the message is the app's own (FA-R288).
+    pub const STOPPED: &str = "stopped";
     /// The record of the place is gone (FA-R257).
     pub const NOT_THERE: &str = "not_there";
     /// A press would change a column by a step that is not listed (FA-R263).
@@ -118,10 +120,21 @@ pub enum CoreAsk {
         data_folder: String,
         action: String,
         values: Map<String, Value>,
+        /// Who presses, for `app.by` of logic (FA-R283). A request without it is an older one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<By>,
         /// The place to work out; none is the first screen (FA-R255).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<At>,
     },
+}
+
+/// Who presses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum By {
+    Person,
+    Agent,
 }
 
 /// What a check compares the new tables with (FA-R63).
@@ -217,6 +230,9 @@ pub struct CorePart {
     /// The columns of each question, by its name (FA-R7).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub columns: BTreeMap<String, Vec<app_ask::Column>>,
+    /// The shape of each reading logic on the sample rows, as a schema (FA-R294).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shapes: BTreeMap<String, Value>,
     /// The change files that ran (FA-R67).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<String>,
@@ -313,7 +329,8 @@ mod tests {
             "limit_ms": 5,
         }))
         .unwrap();
-        assert!(matches!(request.ask, CoreAsk::Press { .. }));
+        // A press of a VAM that knows no `by` reads as before.
+        assert!(matches!(request.ask, CoreAsk::Press { by: None, .. }));
         assert_eq!(
             serde_json::to_value(CoreAsk::Check { old: None }).unwrap(),
             json!({"kind": "check"})
@@ -375,8 +392,10 @@ mod tests {
             data_folder: data_folder(),
             action: "a".into(),
             values: Map::new(),
+            by: Some(By::Person),
             at: None,
         };
+        assert_eq!(serde_json::to_value(&press).unwrap()["by"], json!("person"));
         let look = CoreAsk::Look {
             data_folder: data_folder(),
             at: None,

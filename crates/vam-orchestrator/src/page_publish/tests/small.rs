@@ -727,7 +727,7 @@ fn an_app_whose_page_json_would_be_too_big_is_refused() {
         folder: "apps/snacks/data".into(),
         has_files: false,
     };
-    let got = check_small_page(files, &app, &columns, data, None);
+    let got = check_small_page(files, &app, &columns, &Default::default(), data, None);
     assert_eq!(
         got.err().map(|e| e.text().to_string()).as_deref(),
         Some(TOO_BIG)

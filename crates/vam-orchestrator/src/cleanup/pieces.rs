@@ -6,8 +6,8 @@ use std::path::Path;
 
 use rusqlite::{params, Connection, OpenFlags};
 use vam_storage::{
-    cached_file_name, piece_time, remove_cached_file, remove_noted_pieces, uses_of_all_lists,
-    Drive9Layout, MerkleManifest, NotedPiece, PieceFate,
+    cached_file_name, piece_time, remove_cached_file, remove_earlier_cached_files,
+    remove_noted_pieces, uses_of_all_lists, Drive9Layout, MerkleManifest, NotedPiece, PieceFate,
 };
 
 use super::clock::DAY_MS;
@@ -93,6 +93,16 @@ impl Cleaner<'_> {
     /// Removes the noted pieces that two passes found unused, and the cached files that no list
     /// has (DS-R425).
     pub(super) fn clean_pieces(&self, done: &mut Cleaned) -> Result<(), OrchestratorError> {
+        match remove_earlier_cached_files(self.layout) {
+            Ok((files, bytes)) => {
+                done.bytes += bytes;
+                done.removed("cached_files", files);
+            }
+            Err(e) => {
+                tracing::error!("an earlier cache folder was not removed: {e}");
+                done.kept("failed");
+            }
+        }
         let pieces = self.noted(Kind::Piece)?;
         let files = self.noted(Kind::CachedFile)?;
         if pieces.is_empty() && files.is_empty() {

@@ -32,8 +32,7 @@ pub fn parse_template_version(content: &str) -> Option<u32> {
 
 /// Copies or refreshes `workspace/.vam/SYSTEM.md` when missing or template version is stale.
 ///
-/// A stale file is replaced, never written into: it can be a hard link to the shared cache copy
-/// that every workspace with the same content starts from (TU-R117).
+/// A stale file is replaced, never written into (TU-R117).
 pub fn seed_system_instruction_template(materialized_dir: &Path) -> Result<(), Drive9Error> {
     let dest = materialized_dir.join(SYSTEM_MD_REL_PATH);
     let should_write = if !dest.exists() {
@@ -227,7 +226,7 @@ mod tests {
 
     #[test]
     fn a_refresh_leaves_the_cached_copy_alone() {
-        // The workspace file is a hard link to the shared cache copy.
+        // The workspace file is a hard link to another file.
         let dir = tempdir().unwrap();
         let old = "---\ntemplate_version: 11\n---\n\n# Old\n";
         let cached = dir.path().join("cached");
