@@ -82,7 +82,7 @@ Status: pending
 
 **FA-R317** WHEN VAM fills an HTML part THE SYSTEM SHALL do so on the node, and in `try_app` with the same code, from the checked data, and write every value as text, so that `<b>` in a name reads as `<b>`. There is no way to switch that off: no `safe`, no `autoescape`. Including, importing, extending, macros and calls are refused. These filters exist: `length`, `upper`, `lower`, `title`, `trim`, `replace`, `round`, `int`, `float`, `abs`, `min`, `max`, `sum`, `join`, `first`, `last`, `sort`, `reverse`, `default`, `slice`, `batch`, and VAM's `number`, `money`, `percent`, `date` and `ago`, written as in blocks.
 Proves: text-from-the-data-can-not-become-html; Unproven (unit test: vam-spec each refused word, each filter)
-Status: pending
+Status: pending (unit tests met; the scenario turns green in W7)
 
 **FA-R318** THE SYSTEM SHALL let holes stand only in text and in attribute values between quotes, and refuse them at publish in tag names, attribute names, values without quotes, comments, `data-vam-…`, `name`, `type`, `href`, `src` and `on…`. A `{% … %}` stands only in text between whole elements, or wholly inside one quoted value, so it can't split a tag or a quote. A hole in `style` may stand only as the value after a colon, and gives a plain number or nothing. In `class` it stands after a fixed start of at least two letters, such as `stage-{{ s.stage }}`, and gives only small letters, digits and `-`. No class may start with `vam-`, `at-` or `fx-`, but for VAM's ready effects.
 Proves: text-from-the-data-can-not-become-html; Unproven (unit test: vam-spec each place; a value such as `x onclick=`, `1;color:red`, `"`; a tag that an `{% if %}` splits in two; `vam-b-confirm` from the data)
@@ -98,11 +98,11 @@ Status: pending
 
 **FA-R321** WHEN HTML parts are filled THE SYSTEM SHALL keep these limits: 50,000 steps for one filling and 500,000 for a page, 64 KB for one filling and 256 KB for a page, loops inside each other at most 4 deep. Over one, that place stays empty with a line in the log, and the rest of the page is shown. In `try_app` and at publish it is a fault.
 Proves: Unproven (unit test: vam-spec each limit, also a filter that makes one huge text; a list of 200 rows that each use a part; under 200 ms for a page at the limit)
-Status: pending
+Status: pending (unit tests met for the filler; the page uses it from W6)
 
 **FA-R322** WHEN a hole names something that isn't there THE SYSTEM SHALL say so as a fault at publish, tried with the empty tables and with the sample rows. Null reads as nothing. Later, a missing field reads as nothing too, so one odd row doesn't take a screen down.
 Proves: a-mistake-in-an-own-block-names-both-places; Unproven (unit test: vam-spec `s.stgae`, null, an empty list)
-Status: pending
+Status: pending (unit tests met for the filler; publish tries the rows in W7)
 
 **FA-R323** WHEN a screen has HTML parts THE SYSTEM SHALL draw them without the light panel that other HTML gets in a dark app, because they have no colours of their own, and treat them in widgets and print like the pieces around them.
 Proves: Unproven (browser test: light and dark; unit test: a widget)
@@ -114,7 +114,7 @@ Status: pending
 
 **FA-R325** WHEN VAM is built THE SYSTEM SHALL take only the parts of minijinja that FA-R316 and FA-R317 need, with the limit of steps switched on, and keep the licence check without a new exception. The core (`vam-app`) doesn't get it.
 Proves: Unproven (unit test: `cargo deny check licenses`; the crate's features in Cargo.toml)
-Status: pending
+Status: met
 
 ## Scenarios
 

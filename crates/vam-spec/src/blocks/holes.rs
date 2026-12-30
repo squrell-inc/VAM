@@ -5,7 +5,15 @@
 //! sure it refuses, never guesses.
 //!
 //! It gives the place of every hole, which says how its value is written ([`Place::write`]), and
-//! [`check`] sends the part's own HTML through the page check for parts (FA-R319).
+//! [`check`] sends the part's own HTML through the page check for parts (FA-R319). It also writes
+//! the text that the filler gives the engine ([`Part::source`]), so one reader decides both what
+//! is a tag and what the engine runs.
+//!
+//! The engine counts steps, not memory (FA-R321), so an expression can't make a longer text or
+//! list than it was given: `~`, slices, map and tuple literals and names for filter values are
+//! refused, a list is written with plain texts and numbers only, and `+` and `*` are rewritten so
+//! that the engine fails on anything but numbers. Nor may one step search the data: `in` looks
+//! only in a written list.
 
 use std::ops::Range;
 
@@ -98,6 +106,21 @@ const MAX_DEPTH: usize = 32;
 /// The longest number that a hole in `style` writes.
 const MAX_NUMBER: usize = 32;
 
+/// Words of an expression that are not a name of a value.
+const KEYWORDS: [&str; 10] = [
+    "and", "or", "not", "in", "if", "elif", "else", "is", "for", "set",
+];
+/// The most words and signs in one tag: the engine reads a long chain by calling itself.
+const MAX_TOKENS: usize = 100;
+/// The most `{% for %}` inside each other (FA-R321).
+const MAX_LOOPS: usize = 4;
+/// The most `{% if %}` and `{% for %}` inside each other.
+const MAX_BLOCKS: usize = 16;
+/// The most `{% elif %}` in one part.
+const MAX_ELIFS: usize = 50;
+/// The filter that writes a hole. A part can't name it, as it is not one of [`FILTERS`].
+pub(crate) const WRITE_FILTER: &str = "__hole";
+
 /// Where a hole stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
@@ -166,6 +189,9 @@ pub struct Part {
     /// The part's HTML without its template words, every line in its place: what the agent wrote,
     /// for the page check.
     pub html: String,
+    /// The part's text as the engine runs it: each hole `n` of [`Part::holes`] goes through
+    /// [`WRITE_FILTER`] with `n`, and `+` and `*` take numbers only. The lines are the text's.
+    pub(crate) source: String,
     pub warnings: Vec<Issue>,
 }
 
@@ -334,6 +360,12 @@ struct Reader<'a> {
     html: String,
     /// How much of `text` is in `html`.
     copied: usize,
+    /// What [`Part::source`] puts into `text`: where, in which order at one place, and what.
+    edits: Vec<(usize, u8, String)>,
+    /// The `{% if %}` and `{% for %}` that are open here.
+    blocks: Vec<Loop>,
+    elifs: usize,
+    hole_tags: usize,
 }
 
 fn read(text: &str) -> Result<Part, Wrong> {
@@ -349,6 +381,10 @@ fn read(text: &str) -> Result<Part, Wrong> {
         holes: Vec::new(),
         html: String::new(),
         copied: 0,
+        edits: Vec::new(),
+        blocks: Vec::new(),
+        elifs: 0,
+        hole_tags: 0,
     };
     let odd = |c: char| c.is_control() && !matches!(c, '\t' | '\n' | '\x0c' | '\r');
     if let Some(at) = text.find(odd) {
@@ -357,9 +393,11 @@ fn read(text: &str) -> Result<Part, Wrong> {
     }
     reader.run()?;
     reader.html.push_str(&text[reader.copied..]);
+    let source = reader.source();
     Ok(Part {
         holes: reader.holes,
         html: reader.html,
+        source,
         warnings: Vec::new(),
     })
 }
@@ -371,6 +409,20 @@ impl Reader<'_> {
             message: message.into(),
             fix: fix.into(),
         })
+    }
+
+    /// The text with what `edits` puts into it.
+    fn source(&mut self) -> String {
+        self.edits.sort_by_key(|(at, order, _)| (*at, *order));
+        let mut out = String::with_capacity(self.text.len());
+        let mut from = 0;
+        for (at, _, add) in &self.edits {
+            out.push_str(&self.text[from..*at]);
+            out.push_str(add);
+            from = *at;
+        }
+        out.push_str(&self.text[from..]);
+        out
     }
 
     fn peek(&self) -> Option<char> {
@@ -977,12 +1029,21 @@ impl Reader<'_> {
         let closer = if kind == b'{' { "}}" } else { "%}" };
         let start = self.at;
         let mut tokens: Vec<Token> = Vec::new();
+        let mut spans: Vec<Range<usize>> = Vec::new();
         loop {
             self.space();
             if self.rest().starts_with(closer) {
                 break;
             }
+            if tokens.len() == MAX_TOKENS {
+                return self.wrong(
+                    "a hole or a `{% … %}` is too long",
+                    "Make it shorter, or split it with `{% set name = value %}`.",
+                );
+            }
+            let from = self.at;
             tokens.push(self.token(closer)?);
+            spans.push(from..self.at);
         }
         let end = self.at;
         if self.text[start..end].ends_with(['-', '+']) {
@@ -994,9 +1055,188 @@ impl Reader<'_> {
             if tokens.is_empty() {
                 return self.wrong("a hole is empty", "Write a value in it.");
             }
+            self.shape(&tokens, "")?;
+            let write = format!(")|{WRITE_FILTER}({})", self.hole_tags);
+            self.hole_tags += 1;
+            self.edits.push((start, 0, "(".to_string()));
+            self.numbers_only(&tokens, &spans)?;
+            self.edits.push((end, 3, write));
             return Ok(Tag::Hole(start..end));
         }
-        self.statement(&tokens)
+        let tag = self.statement(&tokens)?;
+        let word = match tokens.first() {
+            Some(Token::Word(word)) => word.as_str(),
+            _ => "",
+        };
+        self.shape(&tokens, word)?;
+        self.numbers_only(&tokens, &spans)?;
+        self.nesting(&tag)?;
+        Ok(tag)
+    }
+
+    /// The limits of `{% … %}` inside each other (FA-R321).
+    fn nesting(&mut self, tag: &Tag) -> Result<(), Wrong> {
+        match tag {
+            Tag::Open(kind) => {
+                self.blocks.push(*kind);
+                let loops = self.blocks.iter().filter(|k| **k == Loop::For).count();
+                if loops > MAX_LOOPS {
+                    return self.wrong(
+                        format!("loops are nested more than {MAX_LOOPS} deep"),
+                        "Give the part flatter data.",
+                    );
+                }
+                if self.blocks.len() > MAX_BLOCKS {
+                    return self.wrong(
+                        format!("`{{% … %}}` are nested more than {MAX_BLOCKS} deep"),
+                        "Make the part flatter.",
+                    );
+                }
+            }
+            Tag::End(_) => {
+                self.blocks.pop();
+            }
+            Tag::Elif => {
+                self.elifs += 1;
+                if self.elifs > MAX_ELIFS {
+                    return self.wrong(
+                        format!("there are more than {MAX_ELIFS} `elif`"),
+                        "Give the value in the data, or split the part.",
+                    );
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Refuses whatever in an expression makes a new text or list of the values it is given, and
+    /// whatever the rewrite of [`Self::numbers_only`] would read wrongly. `word` is the first word
+    /// of a `{% … %}`.
+    fn shape(&self, tokens: &[Token], word: &str) -> Result<(), Wrong> {
+        #[derive(PartialEq)]
+        enum Frame {
+            Call,
+            Group,
+            Index,
+            List,
+        }
+        let mut open: Vec<Frame> = Vec::new();
+        let mut in_seen = false;
+        for (at, token) in tokens.iter().enumerate() {
+            let before = at.checked_sub(1).map(|i| &tokens[i]);
+            let named = before == Some(&Token::Sign('.'));
+            if open.last() == Some(&Frame::List) {
+                let plain = match token {
+                    Token::Value | Token::Sign(',' | '-' | ']') => true,
+                    Token::Word(w) => matches!(w.as_str(), "true" | "false" | "none"),
+                    _ => false,
+                };
+                if !plain {
+                    return self.wrong(
+                        "a list is written with plain texts and numbers only",
+                        "Give other lists in the data.",
+                    );
+                }
+            }
+            match token {
+                Token::Sign('(') => {
+                    let filter = at >= 2 && tokens[at - 2] == Token::Sign('|');
+                    open.push(if filter { Frame::Call } else { Frame::Group });
+                }
+                Token::Sign('[') => open.push(if ends_a_value(tokens, at) {
+                    Frame::Index
+                } else {
+                    Frame::List
+                }),
+                Token::Sign(')') => {
+                    let empty = before == Some(&Token::Sign('('));
+                    match open.pop() {
+                        Some(Frame::Call) => {}
+                        Some(Frame::Group) if !empty => {}
+                        _ => return self.wrong("`)` has no `(`", "Write both."),
+                    }
+                }
+                Token::Sign(']') => {
+                    if !matches!(open.pop(), Some(Frame::Index | Frame::List)) {
+                        return self.wrong("`]` has no `[`", "Write both.");
+                    }
+                }
+                Token::Sign(',') => {
+                    let names = open.is_empty() && word == "for" && !in_seen;
+                    if !names && !matches!(open.last(), Some(Frame::Call | Frame::List)) {
+                        return self
+                            .wrong("`,` makes a new list here", "Write each value on its own.");
+                    }
+                }
+                Token::Sign(':') => {
+                    return self.wrong(
+                        "a part can't cut a text or a list with `:`",
+                        "Use `{% for %}` with `{% if loop.index <= 3 %}`.",
+                    )
+                }
+                Token::Sign('=') => {
+                    if !(open.is_empty() && word == "set" && at == 2) {
+                        return self.wrong(
+                            "a filter takes its values in order, without names",
+                            "Write `{{ n|round(1) }}`.",
+                        );
+                    }
+                }
+                Token::Sign('+' | '*') | Token::Pair("**") if !ends_a_value(tokens, at) => {
+                    return self.wrong(
+                        "a `+` or `*` stands where no number is before it",
+                        "Write a number on both sides.",
+                    )
+                }
+                Token::Word(w) if w == "is" && !named => {
+                    return self.wrong(
+                        "a part has no `is` tests",
+                        "Compare with `==`, or use `|default(…)`.",
+                    )
+                }
+                Token::Word(w) if w == "in" && !named => {
+                    // The loop's own `in`. Any other one would search a whole list of the data
+                    // in one step.
+                    if word == "for" && !in_seen {
+                        in_seen = true;
+                    } else if tokens.get(at + 1) != Some(&Token::Sign('[')) {
+                        return self.wrong(
+                            "`in` looks only in a list that you write",
+                            "Write `x in [\"a\", \"b\"]`, or compare in a `{% for %}`.",
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !open.is_empty() {
+            return self.wrong("a `(` or `[` is not closed", "Close it.");
+        }
+        Ok(())
+    }
+
+    /// Makes the engine fail when a `+` or `*` has anything but numbers: it would join or repeat
+    /// texts and lists, which no limit of steps stops. `a + b` becomes `a - 0 + b`, and `a * b`
+    /// becomes `a ** 1 * b ** 1`; `-` and `**` take numbers only, and both keep a number as it is.
+    fn numbers_only(&mut self, tokens: &[Token], spans: &[Range<usize>]) -> Result<(), Wrong> {
+        for (at, token) in tokens.iter().enumerate() {
+            match token {
+                Token::Sign('+') => self.edits.push((spans[at].start, 2, " - 0 ".to_string())),
+                Token::Sign('*') => {
+                    self.edits.push((spans[at].start, 2, " ** 1 ".to_string()));
+                    let Some(last) = operand_end(tokens, at + 1) else {
+                        return self.wrong(
+                            "a `*` has no number behind it",
+                            "Write a number on both sides, such as `0.5`.",
+                        );
+                    };
+                    self.edits.push((spans[last].end, 1, " ** 1 ".to_string()));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     fn token(&mut self, closer: &str) -> Result<Token, Wrong> {
@@ -1026,18 +1266,19 @@ impl Reader<'_> {
             return Ok(Token::Word(word));
         }
         if c.is_ascii_digit() {
-            while self
-                .peek()
-                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
-            {
+            while self.peek().is_some_and(|c| c.is_ascii_digit() || c == '_') {
                 self.step();
+            }
+            // `1e+5` is one number to the engine, and its `+` must not be read as a sum.
+            if self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+                return self.wrong("a number holds a letter", "Write the number out.");
             }
             return Ok(Token::Value);
         }
         for pair in ["==", "!=", "<=", ">=", "**", "//"] {
             if self.rest().starts_with(pair) {
                 self.advance(self.at + 2);
-                return Ok(Token::Sign(' '));
+                return Ok(Token::Pair(pair));
             }
         }
         if c == '~' {
@@ -1141,8 +1382,71 @@ enum Token {
     Word(String),
     /// A text or a number.
     Value,
-    /// A sign; two signs that make one are `' '`.
+    /// A sign of one character.
     Sign(char),
+    /// Two signs that make one.
+    Pair(&'static str),
+}
+
+/// Whether the token before `at` ends a value, so that `[` after it picks from it and a `+` or `*`
+/// after it has a left side.
+fn ends_a_value(tokens: &[Token], at: usize) -> bool {
+    let Some(last) = at.checked_sub(1) else {
+        return false;
+    };
+    match &tokens[last] {
+        Token::Value | Token::Sign(')' | ']') => true,
+        Token::Word(word) => {
+            !KEYWORDS.contains(&word.as_str())
+                || last
+                    .checked_sub(1)
+                    .is_some_and(|i| tokens[i] == Token::Sign('.'))
+        }
+        _ => false,
+    }
+}
+
+/// The last token of the value that starts at `at`, with its `.name`, `[…]` and filters: what the
+/// engine takes as the right side of a `*`. It may end early, never late.
+fn operand_end(tokens: &[Token], mut at: usize) -> Option<usize> {
+    while tokens.get(at) == Some(&Token::Sign('-')) {
+        at += 1;
+    }
+    let closing = |from: usize| {
+        let mut depth = 0usize;
+        for (i, token) in tokens.iter().enumerate().skip(from) {
+            match token {
+                Token::Sign('(' | '[') => depth += 1,
+                Token::Sign(')' | ']') => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    };
+    let mut end = match tokens.get(at)? {
+        Token::Sign('(' | '[') => closing(at)?,
+        Token::Value | Token::Word(_) => at,
+        _ => return None,
+    };
+    loop {
+        end = match (tokens.get(end + 1), tokens.get(end + 2)) {
+            (Some(Token::Sign('.')), Some(Token::Value | Token::Word(_))) => end + 2,
+            (Some(Token::Sign('[')), _) => closing(end + 1)?,
+            (Some(Token::Sign('|')), Some(Token::Word(_))) => {
+                if tokens.get(end + 3) == Some(&Token::Sign('(')) {
+                    closing(end + 3)?
+                } else {
+                    end + 2
+                }
+            }
+            _ => return Some(end),
+        };
+    }
 }
 
 #[cfg(test)]
