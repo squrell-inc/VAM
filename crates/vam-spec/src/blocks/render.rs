@@ -113,6 +113,10 @@ struct R<'a> {
     /// The items of a `Menu` are being drawn, which are quiet.
     in_menu: bool,
     crowded: Vec<CrowdedFilter>,
+    /// The share of the page's columns that the box being drawn has, for its charts (FA-R304).
+    share: f64,
+    /// The columns of the `Grid` whose children are drawn next.
+    cols: i64,
 }
 
 /// One child of a list of children, as drawn.
@@ -390,6 +394,8 @@ fn draw_with(
         filter: None,
         in_menu: false,
         crowded: Vec::new(),
+        share: 1.0,
+        cols: 0,
     };
     let Some(root) = r.stmts.get("root").copied() else {
         return Err(Refused::Other(vec![Issue::new(
@@ -815,12 +821,24 @@ impl<'a> R<'a> {
             return Vec::new();
         };
         let mut out = Vec::new();
+        // What the children share the box with: the columns of a `Grid`, or the parts of a `Row`
+        // that do not keep their own width.
+        let cols = std::mem::take(&mut self.cols);
+        let outer = self.share;
+        let of = if in_row {
+            items.iter().filter(|it| !self.is_fixed(it, sc)).count() as i64
+        } else {
+            cols
+        };
         for it in items {
             let it = self.deref(it);
             let ExprKind::Comp(call) = &it.kind else {
                 continue;
             };
             let span = self.span(call);
+            if of > 1 {
+                self.share = outer * span.unwrap_or(1).min(of) as f64 / of as f64;
+            }
             let mut extra = span.map_or_else(String::new, |k| format!(" vam-b-span-{k}"));
             if in_row && self.is_fixed(it, sc) {
                 extra.push_str(" vam-b-fix");
@@ -834,6 +852,7 @@ impl<'a> R<'a> {
                 });
             }
         }
+        self.share = outer;
         out
     }
 
@@ -980,6 +999,7 @@ impl<'a> R<'a> {
             "Grid" => {
                 let gap = self.token(a.get("gap"), &["small", "medium", "large"], "medium");
                 let cols = self.int(a.get("cols"), 2, 1, 4);
+                self.cols = cols;
                 let kids = a
                     .get("children")
                     .map(|c| self.kids(c, sc))
@@ -1602,10 +1622,14 @@ impl<'a> R<'a> {
         if name == "PieChart" {
             let lf = a.get("label").and_then(|x| self.field(x));
             let vf = a.get("value").and_then(|x| self.field(x));
-            let labels: Vec<String> = shown.iter().map(|r| cell(r, &lf)).collect();
+            let mut labels: Vec<String> = shown.iter().map(|r| cell(r, &lf)).collect();
+            // What a screen reader gets is the data as it is written (FA-R302).
+            let aria = labels.join(", ");
+            if let Some(dates) = format::chart_dates(&labels) {
+                labels = (0..labels.len()).map(|i| dates.full(loc, i)).collect();
+            }
             let values: Vec<f64> = shown.iter().map(|r| num(r, &vf).unwrap_or(0.0)).collect();
             let donut = self.flag(a.get("donut"), false, sc);
-            let aria = labels.join(", ");
             svg_html = svg::pie(loc, &labels, &values, donut, &height, &aria);
             legend_items = labels
                 .iter()
@@ -1666,6 +1690,7 @@ impl<'a> R<'a> {
                 names: &names,
                 height: &height,
                 label: &aria,
+                share: self.share,
             };
             svg_html = Some(if name == "BarChart" {
                 let stacked = self.flag(a.get("stacked"), false, sc);
