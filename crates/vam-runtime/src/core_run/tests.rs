@@ -1400,3 +1400,70 @@ async fn the_stand_in_gives_the_answer_that_the_files_ask_for() {
         .unwrap();
     assert!(out.timed_out);
 }
+
+/// What [`split`] gets from a core that printed `answer` and ended with `exit_code`.
+fn ran(answer: &Value, exit_code: i32) -> Captured {
+    Captured::of(serde_json::to_vec(answer).unwrap(), exit_code)
+}
+
+fn picture_in(bytes: Option<Vec<u8>>) -> Option<Value> {
+    bytes.map(|bytes| serde_json::from_slice(&bytes).unwrap())
+}
+
+#[test]
+fn the_picture_of_another_place_is_kept_and_taken_out_of_the_answer() {
+    // FA-R261. A press at another place, and a prepare whose record is gone: `ok: false`.
+    for ok in [true, false] {
+        let answer = serde_json::json!({
+            "ok": ok, "state": {"person": 2},
+            "core": {"gone": !ok, "picture": {"people": [1]}},
+        });
+        let mut run = ran(&answer, 0);
+        let kept = picture_in(split(&mut run, MAX_STDOUT_BYTES));
+        assert_eq!(kept, Some(serde_json::json!({"people": [1]})));
+        let sent: Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert!(sent["core"].get("picture").is_none(), "{sent}");
+        assert_eq!(sent["state"], answer["state"]);
+    }
+    // Printed by a core that then failed: not kept, and not sent on.
+    let mut run = ran(&serde_json::json!({"ok": true, "core": {"picture": {}}}), 1);
+    assert_eq!(split(&mut run, MAX_STDOUT_BYTES), None);
+    assert!(!String::from_utf8(run.stdout).unwrap().contains("picture"));
+}
+
+#[test]
+fn without_a_picture_the_state_is_kept_unless_the_old_one_stays() {
+    let answer = serde_json::json!({"ok": true, "state": {"items": []}});
+    let mut run = ran(&answer, 0);
+    let printed = run.stdout.clone();
+    assert_eq!(
+        picture_in(split(&mut run, MAX_STDOUT_BYTES)),
+        Some(serde_json::json!({"items": []}))
+    );
+    assert_eq!(
+        run.stdout, printed,
+        "an answer without a picture is as it was"
+    );
+
+    let stale = serde_json::json!({"ok": true, "state": {}, "core": {"old_picture": true}});
+    assert_eq!(split(&mut ran(&stale, 0), MAX_STDOUT_BYTES), None);
+}
+
+#[test]
+fn both_parts_at_their_limit_are_read_and_only_the_answer_is_sent() {
+    let text = "x".repeat(MAX_STDOUT_BYTES - 100);
+    let answer = serde_json::json!({
+        "ok": true, "state": {"a": text}, "core": {"picture": {"a": text}},
+    });
+    let mut run = ran(&answer, 0);
+    assert!(run.stdout.len() < MAX_STDOUT_BYTES + PICTURE_ROOM);
+    assert!(split(&mut run, MAX_STDOUT_BYTES).is_some());
+    assert!(!run.stdout_truncated && run.stdout.len() <= MAX_STDOUT_BYTES);
+
+    // An answer that is too long by itself is cut as before, and leaves no picture.
+    let long = serde_json::json!({"ok": true, "state": {"a": "x".repeat(MAX_STDOUT_BYTES)}});
+    let mut run = ran(&long, 0);
+    assert_eq!(split(&mut run, MAX_STDOUT_BYTES), None);
+    assert!(run.stdout_truncated);
+    assert_eq!(run.stdout.len(), MAX_STDOUT_BYTES);
+}
