@@ -260,6 +260,7 @@ async fn go(
         call_id: call_id.to_string(),
         space_id: page.space_id.clone(),
         owner: place.owner.clone(),
+        caller: place.owner.clone(),
         agent,
         manifest: press.app.manifest,
         action: press.button,

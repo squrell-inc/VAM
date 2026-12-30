@@ -993,6 +993,7 @@ mod machine {
     };
     use crate::data_sets::test_node::Node;
     use crate::data_sets::tests::{publish_app, SPACE};
+    use crate::page_share::Level;
 
     /// The owner of what `publish_app` publishes.
     const APP_OWNER: &str = "alice";
@@ -1134,10 +1135,13 @@ mod machine {
         rig.end(&session);
 
         let _guests = guests_of(store, SPACE.to_string());
-        let (_, agent) = {
+        let agent = {
             let page = rig.node.store.get_page_any_owner(&rig.page).unwrap();
             let app = |p: &crate::pages::PageRow| p.kind == "app";
-            may_press(&rig.node.store, &page.unwrap(), APP_OWNER, app).unwrap()
+            let page = page.unwrap();
+            may_press(&rig.node.store, &page, APP_OWNER, Level::Use, app)
+                .unwrap()
+                .agent
         };
         let need = SessionNeed {
             store: &rig.node.store,
@@ -1167,14 +1171,14 @@ mod machine {
             let store = &self.node.store;
             let page = store.get_page_any_owner(&self.page).unwrap().unwrap();
             let app = |p: &crate::pages::PageRow| p.kind == "app";
-            let (owner, agent) = may_press(store, &page, APP_OWNER, app)
+            let may = may_press(store, &page, APP_OWNER, Level::Use, app)
                 .map_err(|r| (r.http_status, r.body.to_string()))?;
             let need = SessionNeed {
                 store,
                 manager: &self.manager,
                 space_id: &self.place,
-                owner: &owner,
-                agent: &agent,
+                owner: &may.owner,
+                agent: &may.agent,
                 label: label.to_string(),
                 cap,
             };

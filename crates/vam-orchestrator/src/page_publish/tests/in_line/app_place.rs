@@ -22,7 +22,7 @@ use crate::page_data::turn::{Changes, EndAppSession};
 const GONE: &str = "urn:vam:agent:local.vam.dev/acme/no-longer-here";
 const OTHERS: &str = "urn:vam:agent:local.vam.dev/acme/mallorys-own";
 
-fn sql(world: &World, sql: &str) {
+pub(super) fn sql(world: &World, sql: &str) {
     let conn = world.chat.node.store.connection.lock().unwrap();
     conn.execute_batch(sql).unwrap();
 }
@@ -42,7 +42,7 @@ fn files_of(from: &std::path::Path, to: &std::path::Path) {
 
 /// Puts the app in a place of its own, as the move does: the page, its data set and the published
 /// files. The machine of the tests goes along, as the app's own.
-fn move_out(world: &World) -> String {
+pub(super) fn move_out(world: &World) -> String {
     let store = &world.chat.node.store;
     let page = world.page(SNACKS);
     let place = {
@@ -66,7 +66,7 @@ fn move_out(world: &World) -> String {
     place
 }
 
-fn moved_page(world: &World, id: &str) -> PageRow {
+pub(super) fn moved_page(world: &World, id: &str) -> PageRow {
     let store = &world.chat.node.store;
     store.get_page_any_owner(id).unwrap().unwrap()
 }
@@ -208,9 +208,9 @@ async fn a_moved_app_works_with_the_agent_gone_retired_and_not_allowed() {
     }
 }
 
-/// Also for a page that others may see, as a later step of sharing stores it.
+/// Team-apps TA-R43, TA-R46: also for an audience stored without levels, as before them.
 #[tokio::test]
-async fn anybody_else_is_told_owner_only_and_finds_no_page() {
+async fn anybody_without_a_level_finds_no_page() {
     let world = pressing().await;
     let id = world.page(SNACKS).page_id;
     let owner = owner(&world);
@@ -224,7 +224,7 @@ async fn anybody_else_is_told_owner_only_and_finds_no_page() {
         assert_eq!(page.audience, audience);
         assert_eq!(
             all_three(&world, &page, "bob", audience).await,
-            refused(403, "owner_only"),
+            refused(404, "page_not_found"),
             "{audience}"
         );
         assert_eq!(page_of(&world, "bob", &id).await, 404, "{audience}");
