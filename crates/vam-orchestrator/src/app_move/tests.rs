@@ -755,6 +755,7 @@ async fn call(rig: &Rig, method: &str, path: &str, body: &str) -> (u16, serde_js
     let request = axum::http::Request::builder()
         .method(method)
         .uri(path)
+        .header("idempotency-key", "one-call")
         .extension(auth)
         .body(axum::body::Body::from(body.to_string()))
         .unwrap();
@@ -833,6 +834,49 @@ async fn pins_the_template_and_the_versions_read_as_before() {
     assert_eq!(call(&rig, "DELETE", &one, "").await.0, 204);
     let (status, again) = call(&rig, "POST", "/v1/pins", &pin).await;
     assert_eq!(status, 201, "{again}");
+}
+
+/// A copy of the template reads the node's own file store, so that names this test's.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_copy_of_a_moved_apps_template_runs_the_agent_that_the_page_names() {
+    let _env = crate::skill_packages::DRIVE9_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let rig = Rig::new();
+    let store = &rig.node.store;
+    let root = rig.node.layout.workspaces_dir();
+    let before = std::env::var_os("VAM_DRIVE9_ROOT");
+    std::env::set_var("VAM_DRIVE9_ROOT", root.parent().unwrap());
+    store.initialize_catalog_schema().unwrap();
+    let agent = "urn:vam:agent:test";
+    let spec = vam_spec::v1::AgentSpec {
+        resource_id: Some(vam_spec::v1::ResourceId { urn: agent.into() }),
+        display_name: "Helper".into(),
+        description: "t".into(),
+        role: "t".into(),
+        instruction_source: Some(
+            vam_spec::v1::agent_spec::InstructionSource::SystemInstructions("t".into()),
+        ),
+        ..Default::default()
+    };
+    store.put_agent_released_with_owner(&spec, "alice").unwrap();
+    store.set_template_scope(&rig.page, Some("org")).unwrap();
+    assert_eq!(rig.share().await, Ok(()));
+    let copy = format!("/v1/page-templates/{}/copy", rig.page);
+    let (status, made) = call(&rig, "POST", &copy, "").await;
+    match before {
+        Some(root) => std::env::set_var("VAM_DRIVE9_ROOT", root),
+        None => std::env::remove_var("VAM_DRIVE9_ROOT"),
+    }
+    assert_eq!(status, 200, "{made}");
+    let space = made["spaceId"].as_str().unwrap();
+    assert_ne!(space, rig.row().space_id);
+    let runs = store.get_space("alice", space).unwrap().agent_urn;
+    assert_eq!(runs.as_deref(), Some(agent));
+    let page = made["pageId"].as_str().unwrap();
+    assert_ne!(page, rig.page);
+    assert!(store.get_page_any_owner(page).unwrap().is_some());
 }
 
 #[tokio::test]

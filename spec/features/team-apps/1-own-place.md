@@ -4,7 +4,7 @@ code: TA
 lane: feat/team-apps
 phase: 1 (size L)
 title: The app's own place, an app moves without loss and works there for its owner
-status: approved
+status: verified
 approved_by: "Roshan, on the card with the six choices, all by name"
 approved_at: 2026-12-30T04:20Z
 spec_page: https://claude.ai/artifact/G22WR7ZFYaurnfzEkGYFgq
@@ -302,6 +302,7 @@ Existing scenarios that must stay green: `applying-a-background-job-leaves-app-d
 - **Phase 2:** the order of the errors stays: owner, body, `org_sharing_off`, `old_format`, then the move.
 - **Phase 3:** `spaceId` is missing for the owner too, so "Fix this", "Change this" and the chat beside the app need another source. The words for `app_in_use` and `old_format`. The delete window of a workspace says that unpublished edits are lost.
 - **Phase 5:** the owner's old folder has its row in `app_copies`, with the version of the move as `base_version`. It replaces the refusal of TA-R16.
+- **Phase 5:** an app restored without its published files can be opened again only when publishing to a shared app works. A restore brings no link, so the old folder can then publish an app of its own.
 
 ## Spec changes
 
@@ -314,6 +315,10 @@ Existing scenarios that must stay green: `applying-a-background-job-leaves-app-d
 | 2026-12-30 | DB-R17 (artifacts-dashboard) | B | Roshan 2026-12-30 04:20Z | | A pin of a moved app starts no run (TA-R23) |
 | 2026-12-30 | DS-R251, DS-R326, DS-R417 (data-sets) | B | Roshan 2026-12-30 04:20Z | | The old workspace and its copies are also searched for the data of an app that moved out (TA-R18) |
 | 2026-12-30 | DS-R616 (data-sets) | B | Roshan 2026-12-30 04:20Z | | The list has the mark of an app's own place (TA-R24) |
+| 2026-12-30 | TA-R18, TA-R20 | A | | | Found in the build: idle deletion keeps the old workspace while the moved app's history is unsound or a delete of it is unfinished. A person's delete goes ahead without an extra warning (Roshan 2026-12-30 08:44Z) |
+| 2026-12-30 | TA-R8, TA-R9 | A | | | Found in the build: an agent's press that meets a move answers 409 `app_changed`, and an outside action confirmed after a move ends `page_gone` |
+| 2026-12-30 | TA-R5 | A | | | Found in the build: 503 `app_data_unavailable` also has the reasons `not_moved`, `move_failed` and `overlap` |
+| 2026-12-30 | TA-R21 | A | | | Found in the build: the audit events of an app's data leave out `workspaceId` for a place |
 
 The build adds the same row to the other spec, in the pull request that makes the change.
 

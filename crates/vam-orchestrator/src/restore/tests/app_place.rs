@@ -69,3 +69,22 @@ fn a_copy_from_before_the_move_brings_the_app_back_to_its_workspace() {
     assert_eq!(audience, "owner");
     assert_eq!(new.data(&bills), then);
 }
+
+/// An agent can't publish into the app's own place, so the report doesn't say that it will.
+#[test]
+fn a_moved_app_without_its_files_is_not_said_to_open_again_by_a_publish() {
+    let (old, [bills, _]) = old_machine();
+    old.move_out(&bills, Arc::new(|_| true));
+    old.good_round();
+    let files = old.copy(&bills).confirmed.unwrap().files.unwrap();
+    let folder = super::folder_path(&old, &bills);
+    old.storage.remove(&format!("{folder}/{}", files.name));
+    let machine = NewMachine::beside(&old).with_admin("setup", "setup");
+    let ran = machine.restore();
+    assert_eq!(ran.exit(), Exit::NotWhole);
+    ran.says(
+        "the data is back, its published files aren't. It can't be opened again yet: \
+         publishing to a shared app isn't possible yet.",
+    );
+    assert!(!ran.text().contains("publishes it at the same address"));
+}
