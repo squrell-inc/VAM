@@ -681,7 +681,11 @@ impl FileSource for NoFiles {
 }
 
 #[cfg(all(test, feature = "blocks"))]
+mod ask_tests;
+#[cfg(all(test, feature = "blocks"))]
 mod page_tests;
+#[cfg(all(test, feature = "blocks"))]
+mod part_tests;
 #[cfg(feature = "blocks")]
 mod screens;
 /// The host-only run input with the names of the tools that are offered only for apps, as a

@@ -19,9 +19,13 @@ mod catalog;
 #[cfg(feature = "blocks")]
 mod check;
 #[cfg(feature = "blocks")]
+pub mod fill;
+#[cfg(feature = "blocks")]
 pub mod fit;
 #[cfg(feature = "blocks")]
 mod format;
+#[cfg(feature = "blocks")]
+pub mod holes;
 #[cfg(feature = "blocks")]
 mod html;
 #[cfg(feature = "blocks")]
@@ -34,6 +38,8 @@ mod model;
 pub(crate) mod origin;
 pub(crate) mod own;
 mod parse;
+#[cfg(feature = "blocks")]
+mod parts;
 #[cfg(feature = "blocks")]
 mod print;
 #[cfg(feature = "blocks")]
@@ -69,6 +75,8 @@ pub use parse::parse;
 pub(crate) use parse::{
     parse_blocks, parse_inner, parse_inner_in, valid_name, MAX_APP_SOURCE_BYTES,
 };
+#[cfg(feature = "blocks")]
+pub use parts::Parts;
 #[cfg(feature = "blocks")]
 pub use print::{print_css, PrintCssError, MAX_PRINT_CSS_BYTES};
 #[cfg(feature = "blocks")]
@@ -160,6 +168,12 @@ pub struct Checked {
     pub catalog_digest: String,
     /// Where the lines of `program` lead (full-apps FA-R314).
     pub origins: origin::Origins,
+    /// The actions marked `:ask` of an app made of files: the page always asks before it sends
+    /// one (full-apps FA-R320).
+    pub asked_first: Vec<String>,
+    /// The HTML parts of the app (FA-R316). Its `mode` says what an open does with one that
+    /// can't be filled.
+    pub parts: Parts,
 }
 
 #[cfg(feature = "blocks")]
@@ -273,6 +287,7 @@ pub(crate) fn check_asking(
         }
     };
     let mut origins = origin::Origins::default();
+    let mut parts = Parts::default();
     if let Some(app) = own {
         let mut blocks = Vec::new();
         for block in &app.blocks {
@@ -303,6 +318,9 @@ pub(crate) fn check_asking(
                 blocks.push(block);
             }
         }
+        let (read, wrong) = Parts::read(&blocks);
+        parts = read;
+        issues.extend(wrong);
         let screens = app.screens.iter().map(|s| s.name.as_str()).collect();
         match own::expand(&blocks, &screens, &[("app.blocks", &prog)]) {
             Ok(mut done) => {
@@ -327,6 +345,7 @@ pub(crate) fn check_asking(
     if opts.app.is_some() {
         ck.lim.actions = crate::app_manifest::MAX_SMALL_ACTIONS;
     }
+    ck.parts = Some(&parts);
     ck.run();
     let found = origins.resolve_all(std::mem::take(&mut ck.issues));
     let used = ck.used_actions.clone();
@@ -360,19 +379,37 @@ pub(crate) fn check_asking(
     if has_error {
         return (Err(Failed { issues, omitted }), asking);
     }
+    let made_of_files = manifest
+        .and_then(|m| m.pointer("/handler/command"))
+        .is_some_and(|c| *c == serde_json::json!([crate::small_app::COMMAND]));
+    let asked_first = manifest
+        .filter(|_| made_of_files || !parts.is_empty())
+        .map_or_else(Vec::new, marked_ask);
     let checked = Checked {
         program: prog,
         kind: opts.kind,
         schema,
         actions: used,
         asking_actions: asking.clone(),
-        made_of_files: manifest
-            .and_then(|m| m.pointer("/handler/command"))
-            .is_some_and(|c| *c == serde_json::json!([crate::small_app::COMMAND])),
+        made_of_files,
         warnings: issues,
         warnings_omitted: omitted,
         catalog_digest: catalog_digest(),
         origins,
+        asked_first,
+        parts,
     };
     (Ok(checked), asking)
+}
+
+#[cfg(feature = "blocks")]
+/// The actions that `page.json` marks to be asked first.
+fn marked_ask(manifest: &Value) -> Vec<String> {
+    let actions = manifest.get("actions").and_then(Value::as_object);
+    actions
+        .into_iter()
+        .flatten()
+        .filter(|(_, action)| action.get("askFirst") == Some(&Value::Bool(true)))
+        .map(|(name, _)| name.clone())
+        .collect()
 }
