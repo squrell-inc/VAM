@@ -733,6 +733,37 @@ mod tests {
         assert!(!queues.is_held("ws"), "no hold for ever");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_writer_waits_for_a_run_start_and_then_finds_its_run() {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        let queues = SpaceQueues::default();
+        let machines = closing(&store);
+        store
+            .create_user_with_role("u", "u", crate::users::UserRole::Member)
+            .unwrap();
+        app_session(&store, "app", "ws", NOW);
+        let away = put_app_away(&store, &queues, &machines, "ws", secs(1), true)
+            .await
+            .unwrap();
+        let PutAway::Free(hold) = away else {
+            panic!("the run start gets the Space");
+        };
+        // As `hold_space_for_run_start` does: the run has no session row yet.
+        let gate = hold.into_run_start();
+        let ((), writer) = tokio::join!(
+            async {
+                tokio::time::sleep(secs(10)).await;
+                store
+                    .create_session_with_owner("run-sess", None, "vm-run", "ws", "default", "u")
+                    .unwrap();
+                drop(gate);
+            },
+            put_app_away(&store, &queues, &machines, "ws", secs(90), false)
+        );
+        assert!(matches!(writer.unwrap(), PutAway::Working(live) if live.session_id == "run-sess"));
+        assert!(!queues.is_held("ws"));
+    }
+
     #[tokio::test]
     async fn a_run_start_whose_app_machine_stays_is_refused() {
         let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());

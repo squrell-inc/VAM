@@ -14,7 +14,8 @@
 //!   holds the Space (no waiting call takes the turn) until its guard drops. It has priority
 //!   over the line. Waiting calls go on afterwards and find the run's session.
 //! * [`SpaceQueues::hold_alone`]: for work that writes the Space's files or ends its app
-//!   session. It holds the line like a run start and takes the turn too, so only one at a time.
+//!   session. It holds the line like a run start and takes the turn too, so only one at a time,
+//!   and never while a run is starting.
 //! * [`SpaceQueues::try_idle_turn`]: the idle sweep takes the turn only if nobody holds it, runs
 //!   or waits. It never waits, so a sweep can neither delay a call nor deadlock with one.
 //!
@@ -51,8 +52,10 @@ pub enum Busy {
 struct State {
     /// A call, a sweep or a run start's own work holds the turn.
     busy: bool,
-    /// Run starts holding the Space: no waiting call takes the turn while this is above zero.
+    /// Run starts and holds on the line: no waiting call takes the turn while this is above zero.
     blocked: u32,
+    /// The part of `blocked` that is run-start guards: no hold starts while this is above zero.
+    run_starts: u32,
     /// The line, front first, by waiter id.
     waiting: VecDeque<u64>,
     next_id: u64,
@@ -102,13 +105,19 @@ impl Drop for Turn {
     }
 }
 
-/// A run start's hold on a Space. Dropping it lets the waiting calls go on.
-#[must_use = "the Space is held until this is dropped"]
-pub struct RunStartGuard {
+/// A block on the line. Dropping it lets the waiting calls go on.
+struct Block {
     slot: Arc<Slot>,
 }
 
-impl Drop for RunStartGuard {
+impl Block {
+    fn new(slot: &Arc<Slot>) -> Self {
+        slot.lock().blocked += 1;
+        Block { slot: slot.clone() }
+    }
+}
+
+impl Drop for Block {
     fn drop(&mut self) {
         let mut st = self.slot.lock();
         st.blocked = st.blocked.saturating_sub(1);
@@ -117,20 +126,44 @@ impl Drop for RunStartGuard {
     }
 }
 
+/// A run start's hold on a Space. Dropping it lets the waiting calls and holds go on.
+#[must_use = "the Space is held until this is dropped"]
+pub struct RunStartGuard {
+    block: Block,
+}
+
+impl RunStartGuard {
+    fn new(block: Block) -> Self {
+        block.slot.lock().run_starts += 1;
+        RunStartGuard { block }
+    }
+}
+
+impl Drop for RunStartGuard {
+    fn drop(&mut self) {
+        // The block drops after this and wakes the waiters.
+        let mut st = self.block.slot.lock();
+        st.run_starts = st.run_starts.saturating_sub(1);
+    }
+}
+
 /// The Space for one alone: the turn and the block on the line. Dropping it gives both back.
 #[must_use = "the Space is held until this is dropped"]
 pub struct Hold {
     // In this order: the turn goes back first, while the line is still blocked.
     turn: Turn,
-    block: RunStartGuard,
+    block: Block,
 }
 
 impl Hold {
-    /// Gives the turn back and keeps the line blocked.
+    /// Gives the turn back and keeps the line blocked. No other hold starts until the guard
+    /// drops.
     pub fn into_run_start(self) -> RunStartGuard {
         let Hold { turn, block } = self;
+        // The guard counts before the turn is free: no hold gets in between.
+        let guard = RunStartGuard::new(block);
         drop(turn);
-        block
+        guard
     }
 }
 
@@ -238,8 +271,7 @@ impl SpaceQueues {
         max_wait: Duration,
     ) -> Result<RunStartGuard, Busy> {
         let slot = self.slot(space_id);
-        slot.lock().blocked += 1;
-        let guard = RunStartGuard { slot: slot.clone() };
+        let guard = RunStartGuard::new(Block::new(&slot));
         let deadline = Instant::now() + max_wait;
         loop {
             let woken = slot.changed.notified();
@@ -255,19 +287,25 @@ impl SpaceQueues {
     }
 
     /// Holds the Space for one alone: blocks the line at once, as [`SpaceQueues::run_start`]
-    /// does, waits for the turn (up to `max_wait`) and takes it too. Two holds never run side by
-    /// side, and a run start waits for a hold.
+    /// does, waits (up to `max_wait`) until the turn is free and no run is starting, and takes
+    /// the turn.
+    ///
+    /// The order: a hold is for writers and for a run start's own preparing. It goes after every
+    /// [`RunStartGuard`], also one that was made from a hold with [`Hold::into_run_start`], so a
+    /// writer that waited finds the run's session. A hold that still waits is no run-start
+    /// guard: a run start never waits for itself, and of two run starts one gets the hold and
+    /// the other waits until that one's guard drops. No cycle can form as long as whoever has a
+    /// [`RunStartGuard`] never asks for a hold of the same Space.
     pub async fn hold_alone(&self, space_id: &str, max_wait: Duration) -> Result<Hold, Busy> {
         let slot = self.slot(space_id);
-        slot.lock().blocked += 1;
-        // A future that is dropped here gives the block back with this guard.
-        let block = RunStartGuard { slot: slot.clone() };
+        // A future that is dropped here gives the block back with this.
+        let block = Block::new(&slot);
         let deadline = Instant::now() + max_wait;
         loop {
             let woken = slot.changed.notified();
             {
                 let mut st = slot.lock();
-                if !st.busy {
+                if !st.busy && st.run_starts == 0 {
                     st.busy = true;
                     drop(st);
                     let turn = Turn { slot: slot.clone() };
@@ -299,6 +337,14 @@ impl SpaceQueues {
         st.busy = true;
         drop(st);
         Some(Turn { slot })
+    }
+
+    /// Whether a [`Hold`] is what has the Space now: the write of a writer must happen so.
+    #[cfg(test)]
+    pub(crate) fn held_alone(&self, space_id: &str) -> bool {
+        let slot = self.slot(space_id);
+        let st = slot.lock();
+        st.busy && st.blocked > st.run_starts
     }
 
     #[cfg(test)]
@@ -537,6 +583,78 @@ mod tests {
         assert!(!call.is_finished());
         drop(guard);
         assert_eq!(call.await.unwrap(), None);
+    }
+
+    /// A hold on its way, and the order it came to.
+    fn spawn_hold(
+        q: &Arc<SpaceQueues>,
+        max_wait: Duration,
+    ) -> tokio::task::JoinHandle<Result<Hold, Busy>> {
+        let q = q.clone();
+        tokio::spawn(async move { q.hold_alone("sp", max_wait).await })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_waits_for_every_run_start_guard() {
+        let q = Arc::new(SpaceQueues::default());
+        // A guard made from a hold, as a run start has it until its session exists.
+        let guard = q.hold_alone("sp", secs(1)).await.unwrap().into_run_start();
+        let writer = spawn_hold(&q, secs(60));
+        settle().await;
+        assert!(!writer.is_finished(), "the run is still starting");
+        drop(guard);
+        let hold = writer.await.unwrap().expect("after the run start");
+        assert!(q.held_alone("sp"));
+        drop(hold);
+        // And one from `run_start`.
+        let guard = q.run_start("sp", secs(1)).await.unwrap();
+        assert!(!q.held_alone("sp"));
+        let writer = spawn_hold(&q, secs(60));
+        settle().await;
+        assert!(!writer.is_finished());
+        drop(guard);
+        drop(writer.await.unwrap().expect("after the run start"));
+        assert!(!q.is_held("sp"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_that_gives_up_behind_a_run_start_leaves_nothing_behind() {
+        let q = Arc::new(SpaceQueues::default());
+        let guard = q.hold_alone("sp", secs(1)).await.unwrap().into_run_start();
+        assert_eq!(q.hold_alone("sp", secs(5)).await.err(), Some(Busy::Timeout));
+        drop(guard);
+        assert!(!q.is_held("sp"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn two_run_starts_and_a_writer_go_one_after_the_other() {
+        let q = Arc::new(SpaceQueues::default());
+        // All three wait behind a press, each with its own block on the line.
+        let press = q.call_turn("sp").await.unwrap();
+        let first = spawn_hold(&q, secs(60));
+        settle().await;
+        let second = spawn_hold(&q, secs(60));
+        let writer = spawn_hold(&q, secs(60));
+        settle().await;
+        drop(press);
+        settle().await;
+        // One of them gets the hold: none waits for its own block or for the others'.
+        let mut waiting = vec![first, second, writer];
+        for left in [2, 1, 0] {
+            let done = waiting
+                .iter()
+                .position(|t| t.is_finished())
+                .expect("one goes");
+            let hold = waiting.swap_remove(done).await.unwrap().unwrap();
+            // It is a run start now: the others wait until its guard drops.
+            let guard = hold.into_run_start();
+            settle().await;
+            assert_eq!(waiting.len(), left);
+            assert!(waiting.iter().all(|t| !t.is_finished()), "{left}");
+            drop(guard);
+            settle().await;
+        }
+        assert!(!q.is_held("sp"));
     }
 
     #[tokio::test(start_paused = true)]
