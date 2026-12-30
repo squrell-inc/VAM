@@ -118,6 +118,7 @@
   const ASK_INTERVAL = 1100; // 1 per second; a little more, so the app never counts two as too fast
   const ACTION_TIMEOUT = 30000;
   const LAUNCH_TIME = 1000;
+  const OPENING_TIME = 2000;
   const HASH = /^[0-9a-f]{64}$/;
 
   const view = { mode: 'fixed', readOnly: false, screen: null, inited: false, menu: false };
@@ -169,6 +170,19 @@
 
   /* The app marks the first document of an app, and its style plays the launch while the mark is there (AL-R250) */
   const endLaunch = () => rmAttr(root, 'data-vam-launch');
+
+  /* A new screen of an app, the first one too, is marked for its opening (FA-R386). Not a widget, and not what is
+     shown in auto mode: documents, decks and cards. */
+  let openingTimer = 0;
+  const endOpening = () => {
+    clearTimer(openingTimer);
+    rmAttr(root, 'data-vam-opening');
+  };
+  function startOpening() {
+    if (!fixed() || hasAttr(root, 'data-vam-widget')) return;
+    setAttr(root, 'data-vam-opening', '');
+    openingTimer = setTimer(endOpening, OPENING_TIME);
+  }
 
   /* Toggle (PP-R13) */
   function syncToggle(button) {
@@ -554,7 +568,8 @@
     });
   }
 
-  /* Render (PL-R9 to PL-R16, PL-R19 to PL-R21): swap the body in place, keep screen, open parts, scroll, focus */
+  /* Render (PL-R9 to PL-R16, PL-R19 to PL-R21): swap the body in place, keep screen, open parts, scroll, focus.
+     With `fresh` the body is a new screen: none of that is kept, and it shows at the height asked for (FA-R385). */
   function freePress(clickId) {
     const p = clickId === undefined ? undefined : pending.get(clickId);
     if (!p) return undefined;
@@ -725,29 +740,42 @@
     if (typeof m.body !== 'string' || m.body.length > MAX_BODY || new TextEncoder().encode(m.body).length > MAX_BODY) return;
     if (m.clickId !== undefined && (typeof m.clickId !== 'string' || !CLICK_ID.test(m.clickId))) return;
     if (m.message !== undefined && (typeof m.message !== 'string' || m.message.length > MAX_MESSAGE)) return;
+    if (m.fresh !== undefined && !isFresh(m.fresh)) return;
     const p = freePress(m.clickId);
     if (p) forget(p); // the press worked
     if (p && answers(p)) closeBox();
+    if (m.fresh) { // a new screen waits for no box
+      closeBox();
+      popUps().forEach(shut);
+    }
     held = { m, p };
     letIn();
   }
+  const isFresh = (f) => obj(f) && Object.keys(f).length === 1 && Number.isInteger(f.scrollY) && f.scrollY >= 0;
   function swap(m, p) {
+    const { fresh } = m;
     const screen = view.screen;
-    const y = scrollY();
-    const focus = focusKey();
-    const reopen = openParts();
+    const y = fresh ? fresh.scrollY : scrollY();
+    // Without a place to go back to, the focus stays on the page itself
+    const focus = fresh ? null : focusKey();
+    const reopen = fresh ? [] : openParts();
     endLaunch();
+    endOpening();
     try {
       swapBody(parseBody(m.body));
     } catch (e) {
       return;
     }
     leftOut.clear();
+    if (fresh) {
+      typed.clear();
+      startOpening();
+    }
     // Each step after the swap stands alone: one failing must not skip the rest.
     const step = (fn) => { try { fn(); } catch (e) { /* keep going */ } };
     step(readMenu);
     step(() => {
-      if (!(screen !== null && showScreen(screen))) {
+      if (fresh || !(screen !== null && showScreen(screen))) {
         const all = screens();
         view.screen = null;
         if (all.length > 0) showScreen(attr(all[0], 'data-vam-screen'));
@@ -814,7 +842,7 @@
       // The screen is gone from this version: the app stays at the top of the first one, and says so (AL-R213)
       if (typeof r.screen === 'string' && !showScreen(r.screen) && fixed()) sendScroll(0, SCROLLED_INTERVAL);
       else if (typeof r.scrollY === 'number' && r.scrollY >= 0) W.scrollTo(0, r.scrollY);
-    }
+    } else startOpening(); // a page built again has `restore`, and plays no opening
     if (view.mode === 'auto') watchSize();
     else listen(W, 'scroll', onScroll, false);
   }
