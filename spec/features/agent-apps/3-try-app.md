@@ -65,7 +65,7 @@ None. No new route, API field, vsock method or message between VAM and the machi
 ### Who gets the tool
 
 **UA-R41** WHEN a run's tools are put together THE SYSTEM SHALL offer the built-in tool `try_app` only if the agent's permissions allow it (`builtin:try_app`, decided like any built-in, class "changes only local files") and the run is also offered `page_publish` and `run`. So an agent for which `run` is denied, by a rule or by its default, never gets `try_app`, even with a rule that allows it, and VAM refuses such a call. Where `run` asks, `try_app` still follows its own rule and shows no card.
-Proves: an-agent-that-may-not-publish-is-not-offered-the-app-test; an-agent-that-may-not-run-commands-is-not-offered-the-app-test; Unproven (unit tests: vam-runtime offered with and without page_publish; vam-orchestrator allow, ask and deny of its own rule; `run` denied by a rule and by default, offer and call; `run` asks and `try_app` runs with no card)
+Proves: an-agent-that-may-not-publish-is-not-offered-the-app-test; an-agent-that-may-not-run-commands-tests-only-apps-made-of-files; Unproven (unit tests: vam-runtime offered with and without page_publish; vam-orchestrator allow, ask and deny of its own rule; `run` denied by a rule and by default, offer and call; `run` asks and `try_app` runs with no card)
 Status: met
 
 **UA-R42** WHEN a shared App has the switch `make` off, which today is always, THE SYSTEM SHALL refuse `try_app` with the answer `page_publish` gets (HH-R45).
@@ -157,7 +157,7 @@ VAM `e2e/scenarios/` (process):
   output), one with a bad value (`value_refused`), one that worked but dropped a field the page needs (`page` has the
   fault; the app has no `schema`, because with one a missing field is still drawn), and a good one.
 - `an-agent-that-may-not-publish-is-not-offered-the-app-test`: the tools offered hold neither tool.
-- `an-agent-that-may-not-run-commands-is-not-offered-the-app-test`: `page_publish` and `try_app` are allowed and `run`
+- `an-agent-that-may-not-run-commands-is-not-offered-the-app-test` (replaced, FA-R126): `page_publish` and `try_app` are allowed and `run`
   is denied. The tools offered hold `page_publish` and not `try_app`.
 
 ## Delivery
@@ -195,6 +195,7 @@ VAM `e2e/scenarios/` (process):
 | 2026-12-29 | UA-R45, UA-R48, UA-R50 (agent-apps) | B | coordinator 2026-12-29 12:03Z | | For small apps: the files are read, not copied; `page_refused:` in place of `manifest_invalid`; the core under its own locks, with no `by` or `callId` (FA-R90, FA-R91, FA-R97) |
 | 2026-12-29 | UA-R49, UA-R51, UA-R53, UA-R54 (agent-apps) | B | coordinator 2026-12-29 12:03Z | | For small apps: the core's codes, with up to 1,000 characters; all faults of FA-R34, for which `vam-doc` gets names, lines and columns; `changes` in the answer (FA-R92, FA-R95, FA-R96) |
 | 2026-12-29 | UA-R56 | A | coordinator 2026-12-29 12:03Z | | Its text for `apps.md` now stands in `old-apps.md`. What holds for small apps too is also in the new `apps.md` (FA-R104, FA-R105, `full-apps/4-agents-test-and-use.md`) |
+| 2026-12-29 | UA-R41 | B | coordinator 2026-12-29 12:18Z | | `try_app` needs `run` only for an app with `page.json` (FA-R126). `an-agent-that-may-not-run-commands-is-not-offered-the-app-test` is replaced by `an-agent-that-may-not-run-commands-tests-only-apps-made-of-files` |
 
 ## Questions to the owner
 
