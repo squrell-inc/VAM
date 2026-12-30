@@ -56,19 +56,19 @@ No new one. `GET` and `PUT /v1/node/theme` get the field `appRules`.
 **FA-R200** WHEN an admin sends `appRules` in `PUT /v1/node/theme` THE SYSTEM SHALL save it together with the theme, all or nothing, and answer it in every `GET` that follows. `GET` always has `appRules`, `""` when there are none, so an app can tell that the node knows the field. Who may read and write stays as it is: everyone with `node:read` reads, so the rules are no place for secrets.
 Proves: an-admin-writes-the-companys-rules-for-apps
 Contract: `docs/api/openapi.yaml`, `PutNodeThemeRequest`, `NodeTheme` (required there)
-Status: pending
+Status: met
 
 **FA-R201** WHEN a `PUT` leaves `appRules` out THE SYSTEM SHALL keep the saved rules, also when the stored theme can't be read. So a client that doesn't send the field never removes them. Read in code: the Squrell App of today, which doesn't know the field, sends back what it read. That leaves the rules as they are too, unless an admin changed them while another one had such an old Look screen open: then the older text comes back (question 6). An empty text, or one with only spaces, removes them. Every other field that is left out is unset, as today (AL-R700).
 Proves: an-admin-writes-the-companys-rules-for-apps; Unproven (unit test: vam-orchestrator a stored theme that can't be read)
-Status: pending
+Status: met
 
 **FA-R202** WHEN `appRules` arrives THE SYSTEM SHALL turn all line ends into `\n` and drop empty lines and spaces at both ends, and then refuse the whole `PUT` with 400, naming `appRules` and changing nothing, if it is no text (`null` too), has more than 4,096 bytes in UTF-8, or holds a control character other than a line end or a tab. The limit of 96 KiB for the whole body stays: the largest logo and the longest rules fit.
 Proves: a-theme-that-breaks-the-rules-is-refused (existing, one more case: a number); Unproven (unit test: vam-orchestrator 4,096 and 4,097 bytes, also with letters of 3 bytes, `\r\n`, NUL, the largest logo with it)
-Status: pending
+Status: met
 
 **FA-R203** WHEN the rules change THE SYSTEM SHALL name `appRules` among the changed fields in the audit record, and never write the text there or in a log. The text is no part of the theme that pages are drawn with, and no answer about a page has it.
 Proves: Unproven (unit test: vam-orchestrator the record's `changed`, a page's answer with rules saved)
-Status: pending
+Status: met
 
 ### Giving them to agents
 
