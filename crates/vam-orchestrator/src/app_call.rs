@@ -19,8 +19,9 @@
 //! checkpoint into the reply's `durable`.
 //!
 //! A call that finds a run live in the Space goes into that run's session and is listed on the
-//! run's receipt ([`receipt_lines`], AP-R24). A run start and the idle sweep end an app session
-//! through the same turn (`app_idle`), so neither races a call.
+//! run's receipt ([`receipt_lines`], AP-R24). The idle sweep, a run start and what writes the
+//! workspace's files end an app session through the same turn (`app_idle`), so none of them
+//! races a call.
 //!
 //! The row never holds the input, only its hash and size. The call runs in its own task, so a
 //! caller that hangs up does not leave a `running` row behind.

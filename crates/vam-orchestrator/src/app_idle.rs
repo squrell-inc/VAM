@@ -1,17 +1,20 @@
 //! Ending an app session (AP-R25, AP-R26): the idle sweep and the run start.
 //!
 //! An app session is the machine vamd starts for a call when the Space has none (`origin =
-//! 'app'`). Three things end it, both through the Space's turn (`app_queue`) so neither can race
-//! a call:
+//! 'app'`). What ends it goes through the Space's turn (`app_queue`), so nothing can race a
+//! call:
 //!
 //! * [`sweep_idle_app_sessions`] (a ~10 s tick in `vamd`): an app session with no run and no call
 //!   for `VAMD_APP_IDLE_SECS` (default 300) is committed and ended. It takes the turn only if it
 //!   is free (`try_idle_turn`), checks the session is still idle under the turn, and touches
 //!   only `origin = 'app'` sessions: a run's session is never ended here.
-//! * [`hold_space_for_run_start`]: a run start waits for the running call, takes the Space
-//!   (waiting calls do not start while it holds it), then ends the app session, committing the
-//!   workspace, before the run boots as today. The guard it returns is held until the run's
-//!   session row exists, so no call starts a new app session in between.
+//! * [`put_app_away`]: who writes the workspace's files waits for the running call, holds the
+//!   Space alone, then ends the app session, committing the workspace. The hold is kept until the
+//!   write is done, so no call starts a machine on the old files. A file, a version of the
+//!   agent and an approved background job do this.
+//! * [`hold_space_for_run_start`]: a run start does the same before the run boots. It then
+//!   gives the turn back and keeps the line blocked until the run's session row exists, so no
+//!   call starts a new app session in between.
 //!
 //! * [`end_live_app_sessions_for_shutdown`]: vamd on SIGTERM or SIGINT ends every live app
 //!   session the same way (after the running call, if any, finishes), so a graceful stop leaves
@@ -26,10 +29,12 @@ use std::time::Duration;
 
 use rusqlite::params;
 
-use crate::app_queue::{queues, RunStartGuard, SpaceQueues};
+use crate::app_queue::{queues, Hold, RunStartGuard, SpaceQueues};
 use crate::error::OrchestratorError;
 use crate::manager::SessionManager;
+use crate::page_data::turn::{EndAppSession, Machines};
 use crate::receipt::TERMINAL_STATES;
+use crate::session::LiveSession;
 use crate::ttl::IdleSession;
 use crate::workflow::SqliteWorkflowStore;
 
@@ -102,6 +107,22 @@ impl SqliteWorkflowStore {
 }
 
 impl SqliteWorkflowStore {
+    /// Whether a run that has not ended is bound to the session. An app session has one while
+    /// an outside action of vamd's own uses its machine or waits there for a yes.
+    pub(crate) fn session_has_live_run(&self, session_id: &str) -> Result<bool, OrchestratorError> {
+        let terminal = TERMINAL_STATES
+            .iter()
+            .map(|s| format!("'{s}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT EXISTS (SELECT 1 FROM runs WHERE session_id = ?1
+                              AND state NOT IN ({terminal}))"
+        );
+        let conn = self.spaces_conn()?;
+        Ok(conn.query_row(&sql, [session_id], |row| row.get(0))?)
+    }
+
     /// Every app session (`origin = 'app'`) that is not ended or ending, idle or not.
     pub fn live_app_sessions(&self) -> Result<Vec<IdleSession>, OrchestratorError> {
         let conn = self.spaces_conn()?;
@@ -269,30 +290,31 @@ pub async fn sweep_idle_app_sessions(
     .await
 }
 
-/// A run is about to start in `space_id` (AP-R25): lets the running call finish, then holds the
-/// Space and, if an app session is live in it, commits the workspace and ends it. The run then
-/// boots as today. Keep the guard until the run's session row exists; waiting calls start after
-/// it drops and find the run's session. `None` when a run's machine is live (nothing to end).
-/// `Err` when a call did not finish in
-/// [`RUN_START_WAIT`]: the run start answers busy as it would for a live run.
-pub async fn hold_space_for_run_start(
+/// What [`put_app_away`] found. Only [`PutAway::Free`] holds the Space.
+pub(crate) enum PutAway {
+    /// No machine is in the workspace, and nobody else gets the Space until the hold is dropped.
+    Free(Hold),
+    /// A run's machine is there, or the app's with a live run on it, which only a run start ends.
+    Working(LiveSession),
+    /// The app's machine could not be ended.
+    Stuck(LiveSession),
+}
+
+/// Holds `space_id` alone and ends the app session in it, if any, committing the workspace. A
+/// running press finishes first, up to `max_wait`: then `Err(AgentRunning)`.
+pub(crate) async fn put_app_away<E: EndAppSession + Clone>(
     store: &SqliteWorkflowStore,
-    manager: &SessionManager,
+    queues: &SpaceQueues,
+    machines: &E,
     space_id: &str,
-) -> Result<Option<RunStartGuard>, OrchestratorError> {
-    // A live run's machine: no app session can be there, and a call inside it must not delay
-    // a steer or a queued message. The run start goes on as it does today.
-    if store
-        .live_session_on_workspace(space_id)?
-        .is_some_and(|live| live.origin != "app")
-    {
-        return Ok(None);
-    }
-    let guard = loop {
-        match queues().run_start(space_id, RUN_START_WAIT).await {
-            Ok(guard) => break guard,
+    max_wait: Duration,
+    for_a_run: bool,
+) -> Result<PutAway, OrchestratorError> {
+    let hold = loop {
+        match queues.hold_alone(space_id, max_wait).await {
+            Ok(hold) => break hold,
             // The daily move of app data has the Space, and the run waits for it (DS-R260).
-            Err(_) if store.space_moves.is_moving(space_id) => {}
+            Err(_) if for_a_run && store.space_moves.is_moving(space_id) => {}
             Err(_) => {
                 return Err(OrchestratorError::AgentRunning {
                     workspace_id: space_id.to_string(),
@@ -302,25 +324,134 @@ pub async fn hold_space_for_run_start(
             }
         }
     };
-    if let Some(live) = store.live_session_on_workspace(space_id)? {
-        if live.origin == "app" {
-            let layout = crate::manager::drive9_layout();
-            if let Err(e) = end_app_session(manager, &layout, &live.session_id, space_id).await {
-                // The run start then finds the Space held and answers busy; the sweep retries.
-                tracing::error!(
-                    "[orchestrator] run start: app session '{}' not ended: {e}",
-                    live.session_id
-                );
-            }
+    let Some(live) = store.live_session_on_workspace(space_id)? else {
+        return Ok(PutAway::Free(hold));
+    };
+    if live.origin != "app" || (!for_a_run && store.session_has_live_run(&live.session_id)?) {
+        return Ok(PutAway::Working(live));
+    }
+    // In its own task, which owns the hold: a caller that goes away leaves neither a machine
+    // half ended nor the Space free while it still is there.
+    let (machines, session_id) = (machines.clone(), live.session_id.clone());
+    let space = space_id.to_string();
+    let ending = tokio::spawn(async move {
+        let ended = machines.end(session_id, space).await;
+        (ended, hold)
+    });
+    match ending.await {
+        Ok((Ok(()), hold)) => Ok(PutAway::Free(hold)),
+        Ok((Err(e), _)) => {
+            tracing::error!("app session '{}' not ended: {e}", live.session_id);
+            Ok(PutAway::Stuck(live))
+        }
+        Err(e) => {
+            tracing::error!("app session '{}' not ended: {e}", live.session_id);
+            Ok(PutAway::Stuck(live))
         }
     }
-    Ok(Some(guard))
+}
+
+/// What a run start gets from [`hold_space_for_run_start`].
+pub enum RunHold {
+    /// Go on. Keep the guard until the run's session row exists; `None` when a run's machine is
+    /// live (nothing to end).
+    Free(Option<RunStartGuard>),
+    /// The app's machine could not be ended: the run must not start a second machine on the
+    /// same files. Answer this refusal.
+    Stuck(OrchestratorError),
+}
+
+/// A run is about to start in `space_id` (AP-R25): [`put_app_away`], then the turn is given
+/// back and the line stays blocked. Waiting calls start after the guard drops and find the
+/// run's session. `Err` when a call did not finish in [`RUN_START_WAIT`]: the run start answers
+/// busy as it would for a live run.
+pub async fn hold_space_for_run_start(
+    store: &SqliteWorkflowStore,
+    manager: &SessionManager,
+    space_id: &str,
+) -> Result<RunHold, OrchestratorError> {
+    // A live run's machine: no app session can be there, and a call inside it must not delay
+    // a steer or a queued message. The run start goes on as it does today.
+    if store
+        .live_session_on_workspace(space_id)?
+        .is_some_and(|live| live.origin != "app")
+    {
+        return Ok(RunHold::Free(None));
+    }
+    let machines = Machines {
+        manager: manager.clone(),
+        layout: crate::manager::drive9_layout(),
+    };
+    let away = put_app_away(store, queues(), &machines, space_id, RUN_START_WAIT, true).await?;
+    Ok(match away {
+        PutAway::Free(hold) => RunHold::Free(Some(hold.into_run_start())),
+        PutAway::Working(_) => RunHold::Free(None),
+        PutAway::Stuck(live) => RunHold::Stuck(OrchestratorError::AgentRunning {
+            workspace_id: space_id.to_string(),
+            run_id: store
+                .find_run_id_for_session(&live.session_id)?
+                .unwrap_or_else(|| "unknown".to_string()),
+            session_id: live.session_id,
+        }),
+    })
+}
+
+/// Made-up app machines for the tests of what puts one away.
+#[cfg(test)]
+pub(crate) mod made_up {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use crate::error::OrchestratorError;
+    use crate::page_data::turn::EndAppSession;
+
+    type OnEnd = dyn Fn(&str) -> Result<(), OrchestratorError> + Send + Sync;
+
+    #[derive(Clone)]
+    pub(crate) struct Machines {
+        pub ended: Arc<Mutex<Vec<String>>>,
+        /// How long an end takes.
+        pub takes: Duration,
+        on_end: Arc<OnEnd>,
+    }
+
+    impl Machines {
+        pub(crate) fn new(
+            on_end: impl Fn(&str) -> Result<(), OrchestratorError> + Send + Sync + 'static,
+        ) -> Self {
+            Self {
+                ended: Arc::default(),
+                takes: Duration::ZERO,
+                on_end: Arc::new(on_end),
+            }
+        }
+
+        /// Machines that can't be ended.
+        pub(crate) fn stuck() -> Self {
+            Self::new(|_| Err(OrchestratorError::StorageUnavailable))
+        }
+
+        pub(crate) fn ended(&self) -> Vec<String> {
+            self.ended.lock().unwrap().clone()
+        }
+    }
+
+    impl EndAppSession for Machines {
+        async fn end(&self, session: String, _space: String) -> Result<(), OrchestratorError> {
+            tokio::time::sleep(self.takes).await;
+            (self.on_end)(&session)?;
+            self.ended.lock().unwrap().push(session);
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::made_up::Machines as MadeUp;
     use super::*;
     use crate::session::ObservedState;
+    use std::sync::Arc;
 
     #[test]
     fn the_idle_limit_defaults_to_300_and_takes_a_positive_number() {
@@ -470,6 +601,191 @@ mod tests {
         .unwrap();
         assert_eq!(n, 0);
         assert_eq!(store.idle_app_sessions(NOW, 300, None).unwrap().len(), 1);
+    }
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    fn closing(store: &Arc<SqliteWorkflowStore>) -> MadeUp {
+        let store = store.clone();
+        MadeUp::new(move |id| store.update_observed_state(id, ObservedState::Terminated))
+    }
+
+    fn run_on(store: &SqliteWorkflowStore, run: &str, state: &str, session: &str) {
+        store
+            .spaces_conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO runs (run_id, state, revision, session_id) VALUES (?1, ?2, 1, ?3)",
+                params![run, state, session],
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn putting_away_ends_the_apps_machine_and_holds_the_space() {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        let queues = SpaceQueues::default();
+        let machines = closing(&store);
+        app_session(&store, "app", "ws-app", NOW);
+        for space in ["ws-asleep", "ws-app"] {
+            let away = put_app_away(&store, &queues, &machines, space, secs(1), false)
+                .await
+                .unwrap();
+            let PutAway::Free(hold) = away else {
+                panic!("{space}");
+            };
+            assert!(queues.try_idle_turn(space).is_none(), "{space}");
+            drop(hold);
+            assert!(!queues.is_held(space), "{space}");
+        }
+        assert_eq!(machines.ended(), ["app"]);
+    }
+
+    #[tokio::test]
+    async fn a_run_or_a_machine_that_cannot_be_ended_gives_the_space_back() {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        let queues = SpaceQueues::default();
+        let machines = closing(&store);
+        store
+            .create_user_with_role("u", "u", crate::users::UserRole::Member)
+            .unwrap();
+        store
+            .create_session_with_owner("run-sess", None, "vm-run", "ws-run", "default", "u")
+            .unwrap();
+        let away = put_app_away(&store, &queues, &machines, "ws-run", secs(1), true)
+            .await
+            .unwrap();
+        assert!(matches!(away, PutAway::Working(live) if live.session_id == "run-sess"));
+        assert!(!queues.is_held("ws-run"));
+
+        app_session(&store, "stuck", "ws-stuck", NOW);
+        let stuck = MadeUp::stuck();
+        let away = put_app_away(&store, &queues, &stuck, "ws-stuck", secs(1), false)
+            .await
+            .unwrap();
+        assert!(matches!(away, PutAway::Stuck(live) if live.session_id == "stuck"));
+        assert!(!queues.is_held("ws-stuck"));
+        assert!(machines.ended().is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_a_run_start_ends_an_app_machine_with_a_live_run_on_it() {
+        // An outside action keeps a run on the app's machine while it waits for a yes.
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        let queues = SpaceQueues::default();
+        let machines = closing(&store);
+        app_session(&store, "app", "ws", NOW);
+        run_on(&store, "sys-1", "PAUSED", "app");
+        let away = put_app_away(&store, &queues, &machines, "ws", secs(1), false)
+            .await
+            .unwrap();
+        assert!(matches!(away, PutAway::Working(_)));
+        assert!(machines.ended().is_empty());
+        let away = put_app_away(&store, &queues, &machines, "ws", secs(1), true)
+            .await
+            .unwrap();
+        assert!(matches!(away, PutAway::Free(_)));
+        assert_eq!(machines.ended(), ["app"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn putting_away_waits_for_a_running_press() {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        let queues = SpaceQueues::default();
+        let machines = closing(&store);
+        app_session(&store, "app", "ws", NOW);
+        let press = queues.call_turn("ws").await.unwrap();
+        // One that does not end in time: nothing is put away.
+        let late = put_app_away(&store, &queues, &machines, "ws", secs(2), false).await;
+        assert!(matches!(late, Err(OrchestratorError::AgentRunning { .. })));
+        assert!(machines.ended().is_empty());
+        let ((), away) = tokio::join!(
+            async {
+                tokio::time::sleep(secs(1)).await;
+                assert!(machines.ended().is_empty());
+                drop(press);
+            },
+            put_app_away(&store, &queues, &machines, "ws", secs(90), false)
+        );
+        assert!(matches!(away.unwrap(), PutAway::Free(_)));
+        assert_eq!(machines.ended(), ["app"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_caller_that_goes_away_leaves_the_space_held_until_the_machine_is_gone() {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        let queues = SpaceQueues::default();
+        let mut machines = closing(&store);
+        machines.takes = secs(10);
+        app_session(&store, "app", "ws", NOW);
+        let gone = tokio::time::timeout(
+            secs(1),
+            put_app_away(&store, &queues, &machines, "ws", secs(90), false),
+        )
+        .await;
+        assert!(gone.is_err());
+        assert!(queues.is_held("ws"), "the machine is still there");
+        assert!(machines.ended().is_empty());
+        tokio::time::sleep(secs(20)).await;
+        assert_eq!(machines.ended(), ["app"]);
+        assert!(!queues.is_held("ws"), "no hold for ever");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_writer_waits_for_a_run_start_and_then_finds_its_run() {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        let queues = SpaceQueues::default();
+        let machines = closing(&store);
+        store
+            .create_user_with_role("u", "u", crate::users::UserRole::Member)
+            .unwrap();
+        app_session(&store, "app", "ws", NOW);
+        let away = put_app_away(&store, &queues, &machines, "ws", secs(1), true)
+            .await
+            .unwrap();
+        let PutAway::Free(hold) = away else {
+            panic!("the run start gets the Space");
+        };
+        // As `hold_space_for_run_start` does: the run has no session row yet.
+        let gate = hold.into_run_start();
+        let ((), writer) = tokio::join!(
+            async {
+                tokio::time::sleep(secs(10)).await;
+                store
+                    .create_session_with_owner("run-sess", None, "vm-run", "ws", "default", "u")
+                    .unwrap();
+                drop(gate);
+            },
+            put_app_away(&store, &queues, &machines, "ws", secs(90), false)
+        );
+        assert!(matches!(writer.unwrap(), PutAway::Working(live) if live.session_id == "run-sess"));
+        assert!(!queues.is_held("ws"));
+    }
+
+    #[tokio::test]
+    async fn a_run_start_whose_app_machine_stays_is_refused() {
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        app_session(&store, "app", "ws-stays", NOW);
+        // Nothing answers the manager: the end fails.
+        let (manager, rx) = SessionManager::new(
+            store.clone(),
+            Arc::new(vam_core::CidAllocator::default()),
+            Arc::new(|_vm, _cid| -> Box<dyn vam_core::Vmm> { unreachable!("no VM boots here") }),
+        );
+        drop(rx);
+        let held = hold_space_for_run_start(&store, &manager, "ws-stays")
+            .await
+            .unwrap();
+        let RunHold::Stuck(refusal) = held else {
+            panic!("the run must not go on");
+        };
+        assert!(matches!(
+            refusal,
+            OrchestratorError::AgentRunning { session_id, .. } if session_id == "app"
+        ));
+        assert!(!queues().is_held("ws-stays"));
     }
 
     #[tokio::test]

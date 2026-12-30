@@ -942,6 +942,254 @@ failed change being undone whole on the real data: if a test shows otherwise, st
 8. **Fills a gap (FA-R73).** The machine has lost the app's data (DS-R238). **Default: as "can't be read":** refused with new change files, else it goes on, warns, and sends no prepare.
 9. **Order only.** The spec puts the scenarios in PR 2, the playbook writes them first. **Default: written in PR 1 as pending, green in PR 2.**
 
+## FA6 breakdown
+
+Written 2026-12-30 against `feat/full-apps` `a8349c2d`. The contract is `spec/features/full-apps/6-open-and-wake.md`; nothing here adds to it. All is read in
+code; nothing was tried for this plan. **Benchmark delta:** none (FA8). Files without a crate are in `vam-orchestrator/src/`; "the line" is the Space's line
+(`app_queue.rs`). Each wave below stands alone: its agent reads this head, "Rules for every wave", its own part, and the FA-R ids named there.
+
+### Scenario delta
+All new, `needs: process`, `org-admin` and `agent-that-builds-apps`, landed as `status: pending` with `expectFail: { step, class: product }`. "Snacks" is the app
+in `an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it`. Red today: PR 2's at the first open (404, no such route), PR 1's as the table says.
+
+| Scenario | Proves (FA-R) | Copy from | Written, green in |
+|---|---|---|---|
+| `a-handed-over-task-starts-while-an-app-is-open` | 164 | `a-delegation-to-a-busy-space-waits-its-turn`, snacks, `agent-that-delegates-without-asking`; red: the child stays PENDING | W1, W1 |
+| `a-file-is-added-while-an-app-is-open` | 164 | snacks, the `PUT` of `an-upload-into-an-apps-data-folder-is-refused`; red: the `PUT` answers 409 | W1, W1; open in W4 |
+| `opening-an-app-wakes-it-and-shows-the-newest-data` | 152, 154 | snacks, `VAMD_APP_IDLE_SECS: "5"` and `sleep: 25` | W2, W4 |
+| `opening-an-app-changes-nothing-and-leaves-no-trace` | 157, 158 | `an-app-made-of-files-says-that-there-are-more-rows` (agent with shell) | W2, W4 |
+| `opening-a-copy-of-an-app-makes-its-tables` | 153 | `a-copy-of-an-app-made-of-files-starts-empty-and-works` | W2, W4 |
+| `opening-an-app-after-going-back-runs-the-change-again` | 153, 169 | `going-back-past-a-change-runs-it-again` | W2, W4 |
+| `opening-an-app-whose-change-fails-says-so-and-keeps-the-data` | 155 | `a-change-that-fails-on-older-data-leaves-it-as-it-was` | W2, W4 |
+| `only-the-owner-opens-an-app-and-an-old-app-says-so` | 150 | snacks, `org-member`; the old app of `an-owner-presses-an-app-button-and-the-data-changes` | W2, W4 |
+| `a-press-right-after-opening-waits-and-works` | 160 | snacks and the new step `together` | W2, W4 |
+| `an-open-app-stays-awake-and-sleeps-after-it-is-closed` | 165, 166 | `an-idle-app-machine-ends-and-the-workspace-is-committed`, `VAMD_APP_IDLE_SECS: "10"` | W2, W4 |
+| `opening-an-app-while-its-agent-works-uses-that-machine` | 158, 162 | `a-press-while-a-run-waits-for-approval-is-kept` | W2, W4 |
+| `an-agent-starts-work-while-its-app-is-open` | 163 | snacks | W2, W4 |
+| `an-app-made-of-files-works-on-a-microvm` (grows) | 152, 156 | open right after a press, and after a sleep; KVM only | W2, release PR |
+
+FA-R151, 156, 159, 161, 167 and 168 have unit tests only, as the spec says. No world piece is missing.
+
+### Waves
+One after the other in one worktree, each in a fresh agent.
+
+| Wave | Items | Model | Why | Needs | Size | Status |
+|---|---|---|---|---|---|---|
+| **PR 1** W1 | 6.1 to 6.5 | Sonnet high | Order of line, save and files: a mistake loses an upload or starts two machines | none | M, 700 | [x] |
+| **PR 2** W2 | 6.6, 6.7 | Sonnet medium | One runner step, ten scenarios with one to copy each | PR 1 | M, 700, mostly YAML | [ ] |
+| W3 | 6.8 to 6.11 | Sonnet high | Opens, presses, runs and the sweep cross in one line | W2 | M, 700 | [ ] |
+| W4 | 6.12 to 6.15 | Sonnet high | New route; look, repair and save on a person's data | W3 | L, 1,000 | [ ] |
+| W5 | 6.16, 6.17 | Sonnet low | Contract text and papers after a pattern | W4 | S, 300 | [ ] |
+
+No Haiku wave: the small mechanical parts cost less inside W5. W2 and W3 share no file, but they share the build folder, so not side by side.
+**Reviews**, read-only, Sonnet high, one per pull request against the spec. PR 1: `app_queue.rs`, `app_idle.rs` and the four callers in full. PR 2: `app_open.rs`,
+`app_queue.rs`, `app_use.rs`, and the gate that a press and an open now share (who may open).
+
+**CI lines** (nothing runs on lane pull requests; the body also says what ran and what did not):
+- PR 1: `CI: scenarios=a-handed-over-task-starts-while-an-app-is-open,a-file-is-added-while-an-app-is-open,a-delegation-to-a-busy-space-waits-its-turn,an-upload-into-an-apps-data-folder-is-refused,space-upgrade-waits-for-the-live-task,a-background-job-waits-for-the-main-task-before-applying,an-idle-app-machine-ends-and-the-workspace-is-committed`
+- PR 2: `CI: scenarios=` the ten of W2 and `a-file-is-added-while-an-app-is-open,an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it,an-owner-presses-an-app-button-and-the-data-changes,going-back-past-a-change-runs-it-again,app-calls-over-the-queue-are-refused-as-busy,a-press-while-a-run-waits-for-approval-is-kept,an-idle-app-machine-ends-and-the-workspace-is-committed lane=yes`
+
+**Once per pull request, by the lane owner and not by a wave agent:** `cargo test --lib` of each touched crate, `cargo +1.97.0 clippy -p <crate> --all-targets -- -D
+warnings`, fmt, `npm run check:gen` in `sdk/typescript` (PR 2), one `scripts/e2e/run.sh` build, then the scenarios of the CI line with 4 `vam-e2e` side by side.
+The new scenarios are also run once red, on the commit that adds them, and lose `pending` when they are green. **Not run until the release:** `vam-orchestrator`'s integration tests, a microVM.
+
+### Rules for every wave
+- `export CARGO_TARGET_DIR=/home/user/VAM/target CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`. At the end of the wave:
+  `cargo fmt --all --check`, `cargo check --workspace`, the wave's **T** line; then only what failed.
+- **Never** `cargo test --tests` for `vam-orchestrator` (fills the disk), nor `scripts/ci/local.sh --fast` (FA1 trap 1).
+- Never edit a scenario's `then` to make it pass. No phase or wave names in scenario ids. Commits have `Signed-off-by` and no AI lines (`AGENTS.md:259`).
+- The spec wins over this plan. Where the code makes a requirement impossible, stop and report; don't choose a new behaviour.
+- **FA4 is built beside this, on the same lane.** Both touch: `an-app-made-of-files-works-on-a-microvm.yaml` (add steps at the end of `when`/`then`, move none);
+  `small_app.rs` and `app_call/core_press.rs` (FA4 may take the words of an answer to `vam-spec`: add functions, don't move or rename any); `AGENTS.md:135` (one
+  sentence at the end of the row); this tracker (own section, own log rows); spec 2's table "Spec changes" (append). `vam_spec::app_core`, `vam-app`, `vam-runtime`,
+  `vam-doc` and `skills.rs` are FA4's: FA6 changes none of them. Pull the lane before each wave and before each pull request.
+
+### W1: an awake app is no working agent (PR 1; FA-R164)
+- [x] `FA-6.1` **Scenarios**, first commit: the two of W1. The app is woken by a press, because the route comes in PR 2 (question 1).
+- [x] `FA-6.2` **A hold for one alone.** `app_queue.rs`: `hold_alone`. It blocks the line at once like `run_start` (`:216`), waits for the turn, and takes it too.
+  Tests: beside `:402`: two holds go one after the other, before four waiting presses; a run start waits for a hold; a dropped or timed-out hold frees the line.
+- [x] `FA-6.3` **Putting the machine away.** `app_idle.rs:278`: the part after the guard becomes `put_app_away`, for a run start and the four callers. Tests with a
+  made-up `EndAppSession` (`page_data/turn.rs:163`) and `SpaceQueues::default()`: nothing live, an app, a run, an end that fails, a press running meanwhile.
+- [x] `FA-6.4` **Who counts as working.** `api/inbox.rs:104` `busy_run_on`: a live session with origin `app` and no live run on it is skipped (question 2). That frees
+  queued messages (`api/queue.rs:239`), tasks (`delegation.rs:1058, 1371`) and reports (`delegation/report.rs:492, 1164`, `requests.rs:918, 1182`). Tests: each kind
+  starts, and a live run, a parked run and a run to resume still hold each.
+- [x] `FA-6.5` **The three writers.** Each: today's refusals first, then `put_app_away`, the checks again, the write, and only then the hold is dropped.
+  *File:* `put_workspace_file` (`api/workspace_files.rs:338`; refusal `:350`). *Version:* `set_space_agent_version` (`api/space_upgrade.rs:236`) becomes async, the
+  hold right before `while_no_run_starts` (`:313`); so do `move_space_to_version` (`:364`) and `decide_denial` (`api/change_requests.rs:404`). *Background job:*
+  `apply_pending` (`background/apply.rs:184`, called at `api/queue.rs:52`) becomes async and takes the machines; `apply_one` stays sync and runs under the hold, so its
+  tests stay. Tests: each stores with an app awake; a press that comes between putting away and storing runs on the new files; an end that fails gives
+  today's 409 (a job: `Waiting`) and stores nothing; a live run still refuses each.
+
+```rust
+// app_queue.rs
+#[must_use] pub struct Hold { .. }                                     // drop: gives the turn and the block back
+impl SpaceQueues { pub async fn hold_alone(&self, space_id: &str, max_wait: Duration) -> Result<Hold, Busy>;
+                   pub fn is_held(&self, space_id: &str) -> bool; }    // busy, blocked or someone waits
+impl Hold { pub fn into_run_start(self) -> RunStartGuard; }            // gives the turn back, keeps the block
+// app_idle.rs
+// Working: a run's machine, or an app's with a live run on it (question 2), which only `for_a_run` ends, as today. Stuck: its end failed. Both give the hold back
+pub(crate) enum PutAway { Free(Hold), Working(LiveSession), Stuck(LiveSession) }
+pub(crate) async fn put_app_away<E: EndAppSession>(store: &SqliteWorkflowStore, queues: &SpaceQueues, machines: &E, space_id: &str,
+    max_wait: Duration, for_a_run: bool) -> Result<PutAway, OrchestratorError>;    // Err(AgentRunning) when the press in it did not end in time
+pub enum RunHold { Free(Option<RunStartGuard>), Stuck(OrchestratorError) }          // hold_space_for_run_start: Result<RunHold, OrchestratorError>
+```
+**Traps**
+1. **Two `run_start` guards can be held at once** (`app_queue.rs:216`: it only counts). Several files dropped into a chat come in parallel, so each would end the same
+   machine and store in the middle of it. Hence `hold_alone`. `hold_space_for_run_start` uses it while it ends the machine, then `into_run_start`.
+2. **An end that fails must still refuse the run.** Today the run goes on and `admit` finds the app's session "busy". After 6.4 it doesn't, and a second machine would
+   start on the same files. So `Stuck` becomes `StartError::Busy { kind: Live, refusal: AgentRunning }` in `api/run_start.rs:554`: today's 409, try again later.
+3. **The daily tidying leans on the old rule.** `data_sets/daily.rs:205` asks `holding_run_on`. Add `live_session_on_workspace(..)?.is_some()` there, or it moves data
+   under an awake machine. Test it. The other callers are right as they are: `app_call.rs:886` asks after it looked for a live session, `hold_if_free` looks itself.
+4. **`apply_one` looks twice whether the Space is free** (`:259, 276`), and the second look caught a press that had started a machine. After 6.4 it can't, so an apply
+   without a hold must not write: `Working`, `Stuck` and a time-out are `Waiting`.
+5. **The queue pass is one for the whole node** (`api/queue.rs:47`). Before 6.4 it skipped a Space with an awake app; now it would wait up to 90 s for a press there, and
+   all other starts with it. So skip a Space whose line `is_held` until the next pass (2 s), in `prepare_queued` and in `api/delegate_start.rs`, and give an apply 2 s.
+6. Keep the early way out of `hold_space_for_run_start` (`:285`: a run's machine is live, so no wait), and its loop while the daily move has the Space. A file and a
+   version wait the same 90 s (`RUN_START_WAIT`). When that fails they answer in their own words of today: `AgentRunning` for a file, `SpaceBusy` for a version.
+7. A file is refused for its type, size, path or a job's reservation **before** the machine is put away. Only the check under the head lock (`put_file`, `:210`) comes
+   after it (question 3). `put_file` takes the head lock and not the workspace's, so nothing but the hold keeps a press out.
+
+**T1:** `cargo test -p vam-orchestrator --lib -- app_queue app_idle inbox queue delegation requests background workspace_files space_upgrade change_requests
+data_sets::daily page_data`; `cargo run -p vam-e2e -- check`.
+
+### W2: the runner's step and the scenarios (PR 2)
+- [ ] `FA-6.6` **`together`** (spec, "Scenarios"). `crates/vam-e2e/src/`: a variant beside `Flood` (`scenario.rs:269, 673`), a match arm (`engine.rs:3400`), the run in
+  `steer.rs` after `decide_together` (`:394`: one client per request, threads), one entry in `e2e/README.md` beside `flood`. It sends 2 to 8 different requests at
+  once and judges each answer; `oneOf` names fields that exactly one answer has, so either order passes. Tests: it parses; one request, nine, or an unknown field fail
+  `check`; `oneOf` with none, one and two matches.
+- [ ] `FA-6.7` **The ten scenarios**, pending, and the microVM one grown: rows of W2 in "Scenario delta", what each shows in the spec's table. The last step of
+  `only-the-owner-...` presses the old app's button.
+
+```yaml
+- together: { as: org-admin, requests: [ { path: "/v1/pages/{{pg}}/open", body: {}, status: 200, fields: { status: ok } },
+    { path: "/v1/pages/{{pg}}/calls", body: { action: add, input: { title: Tea, cost: "12" } }, status: 200, fields: { state.items.0.title: Tea } } ],
+    oneOf: { coldStart: true } }          # method: post unless given; each write gets a fresh Idempotency-Key
+```
+**Traps**
+1. The answer of an open is `status`, `page` (`version`, `clean`), `coldStart`, `durationMs`; it has no `state`, so look for a row in `page.clean.body`. A stay is
+   `body: { stay: true }`, `status: 204`, and no `fields`.
+2. An app's machine sleeps up to `VAMD_APP_IDLE_SECS` + 10 s after its last use, plus its end. With 5 use `sleep: 25`, as the other scenarios do. `sleep` takes 1 to 60 s.
+   For the 30 s of stays: a stay, `sleep: 6`, five times.
+3. A client waits 10 s for a plain answer (`api.rs:53`). `together` needs 90 s, as `flood_send` has (`:450`).
+4. "The history is the same before and after": `currentVersion` and `versions.0.cause` of `GET .../data`, after the run has ended and its "agent edit" is there.
+5. A copy's data page may count its first version otherwise than the snacks app's. Assert `versions.0.cause: tables_changed` and `by.kind: vam`, and remember
+   `currentVersion` for the second open, instead of fixed numbers.
+
+**T2:** `cargo test -p vam-e2e --lib -- scenario steer check`; `cargo run -p vam-e2e -- check`.
+
+### W3: the line, the clock and the machine for an open (PR 2)
+No route yet: everything here is called by unit tests only, so allow dead code on the new functions until W4 and say so in the commit.
+
+- [ ] `FA-6.8` **An open goes last** (R159, R160, R163). `app_queue.rs`: `State.open` and `open_turn`, which takes the turn only if nobody holds, blocks or waits, and
+  never joins `waiting`. While an open has the turn, `call_turn` (`:161`) lets 5 wait and the first one's 15 s have not begun; they begin when the open ends. `run_start` and
+  `hold_alone` wait for it as for a press. The 10 old tests stay unchanged. Tests: R159's and R160's lists, the rows of the spec's "Tested" about the line, a dropped open.
+- [ ] `FA-6.9` **The clock** (R165, R166, R167). New `app_use.rs`, a field of `SqliteWorkflowStore` (beside `use_app`, `workflow.rs:438`), in memory, by session id.
+  `app_idle.rs:60` `idle_app_sessions` leaves out a session whose newest open or counted stay is younger than the limit; it is asked before and under the turn, so both
+  see it. `forget` beside `app_data.forget` (`workflow.rs:3578`). Tests, with `now` given: R165 to R167's lists.
+- [ ] `FA-6.10` **A machine for an open** (R161, R162). `app_call.rs:839` `SessionNeed.cap` (64 for the two users of today, `:853` and `outside_action_confirm.rs:818`), used
+  at `:1007`; `OPEN_CAP` 56; `machine_for_open`, which never waits. Tests: R161's and R162's lists, with `MockVmm` as at `:2441`.
+- [ ] `FA-6.11` **Time** (R156). `small_app.rs:151` `request` and `:115` `ask` get the time that vamd waits after the guest: `GUEST_GRACE` (10 s) for all of today, 2 s for
+  the look of an open. Tests: 8 s for a look of an open, 16 s for that of a publish, 21 s for a prepare.
+
+```rust
+// app_queue.rs. Both drop like Turn; there is no Busy::Full for an open
+#[must_use] pub struct OpenTurn { .. }
+impl SpaceQueues { pub async fn open_turn(&self, space_id: &str, until: tokio::time::Instant) -> Result<OpenTurn, Busy>; }     // Busy::Timeout alone
+// app_use.rs
+#[derive(Default)] pub(crate) struct AppUse { .. }                     // session id -> (last open, last counted stay), unix seconds
+impl AppUse { pub(crate) fn opened(&self, session_id: &str, now: i64);  pub(crate) fn last(&self, session_id: &str) -> Option<i64>;  pub(crate) fn forget(&self, session_id: &str); }
+impl SqliteWorkflowStore { pub(crate) fn note_stay(&self, space_id: &str, now: i64) -> Result<bool, OrchestratorError>; }      // true: it counted
+pub(crate) const STAYS_COUNT_FOR_SECS: i64 = 30 * 60;
+// app_call.rs
+pub(crate) const OPEN_CAP: usize = 56;
+pub(crate) enum NotNow { Later, No(Reply) }                            // Later: give the turn back and try again
+pub(crate) async fn machine_for_open(need: &SessionNeed<'_>) -> Result<Target, NotNow>;       // the caller holds the OpenTurn
+// small_app.rs
+pub(crate) const OPEN_LOOK_GRACE: Duration = Duration::from_secs(2);
+pub(crate) async fn ask_within(target: &Target, page_path: &str, files: Files, ask: CoreAsk, has_data: bool, grace: Duration) -> Result<Answered, NoAnswer>;
+```
+**Traps**
+1. `ensure_session_for` (`:866`) waits up to 15 s for a run that ends and 15 s for one that boots, **inside the turn**. An open must not. By what is there now: an
+   app's machine that runs is taken; a run's machine that runs is taken; a run's machine that is made, boots or ends, a run that ends, or files that settle (`:982`) are
+   `Later`; a run's machine in any other state, and `holding_run_on` without a machine, are `No(app_busy)` at once. Check `app_sessions_stopping` before a start.
+2. An open that waits is not in `waiting`, so `try_idle_turn` may take a free turn before it. That is right: the open then waits for the sweep.
+3. The clock of a front waiter is `front_since` (`:182`). While an open holds, wait without a time limit and set it back to `None`; the open itself is bounded.
+4. **Two clocks.** `page_app_calls` and `sessions` keep unix seconds, the line uses `tokio` time. `app_use` takes unix seconds as `now`, never reads a clock itself.
+5. `note_stay` counts only for a session with origin `app`, state `RUNNING` and `desired_state` not `TERMINATED` (`LiveSession` lacks the last one, so ask in SQL as
+   `live_app_sessions` does). Age is that of the newest press on this session (`finished_at`, else `created_at`) or open; without either, of the machine (question 4).
+
+**T3:** `cargo test -p vam-orchestrator --lib -- app_queue app_idle app_use app_call small_app outside_action page_publish::tests::in_line`.
+
+### W4: the route and the open (PR 2)
+- [ ] `FA-6.12` **The route** (R150, R151, R165, R168). `api/page_calls.rs`: `POST /v1/pages/{id}/open` beside `:24`, with `packed()`. The gate of a press
+  (`app_call.rs:335`) gives its first part, owner to agent, to a function that both use; the order and words of a press stay. A limiter of its own, 120 a minute and a
+  burst of 20, for opens and stays together. A stay: gate, rate, `note_stay`, 204 without a body. Tests: R150, R151 and R168's lists; `/open` in the refused routes
+  for App keys (`tests/apps_api.rs:608`, compiled only).
+- [ ] `FA-6.13` **An open** (R152, R156, R157, R158, R159, R162, R166, R169). New `app_open.rs`, in a task of its own so that it ends when the caller hangs up. Until 15 s are
+  over: `open_turn`; page, Space and gate read again; is the data usable; `machine_for_open` (`Later`: give the turn back, 100 ms, again); is the data in the machine; `take_back`; one look
+  with the files of `current_version`. Then `opened`, the turn back, the drawing (`app_call_page::with_page`), and `opened` again. No `page_app_calls` row anywhere. Tests in a new
+  `page_publish/tests/in_line/opens.rs` on the `World` of `presses.rs`: R152, R158, R159 (a run's machine that starts), R162, R163 and R169's lists.
+- [ ] `FA-6.14` **What a look asks for** (R153). On `needs`: one `small_app::prepare` in the same turn, `Permit { who: "vam", press: None }`, cause `TablesChanged` for
+  `Tables` and `Changes`, `AgentEdit` for `Repair`. Its `state` is the screen. A save that fails is logged, and the open answers. Tests: R153's list, one version at most.
+- [ ] `FA-6.15` **The answers** (R154, R155). The words of `core_press::not_run` (`:176`) and `not_prepared` (`:208`) go into functions that give a `Reply`, used by both; an open says
+  `app_change_failed` for `change_failed`, a press stays `app_error`. Tests: each row of R155, a page that can't be drawn, a press's answers unchanged. `a-file-is-added-...` gets its
+  open.
+
+```rust
+// app_call.rs, for a press, an open and a stay
+pub(crate) fn may_press(store: &SqliteWorkflowStore, page: &PageRow, caller: &str, is_app: impl Fn(&PageRow) -> bool) -> Result<(String /* owner */, AgentSpec), Reply>;
+// app_open.rs
+pub(crate) struct OpenJob { pub store: Arc<SqliteWorkflowStore>, pub manager: SessionManager, pub page: PageRow, pub caller: String }
+pub(crate) async fn open(job: OpenJob) -> Reply;       pub(crate) fn stay(store: &SqliteWorkflowStore, page: &PageRow, caller: &str, now: i64) -> Option<Reply>;   // None: 204
+```
+**Traps**
+1. From W3: `open_turn` gives `Busy::Timeout` after the given time; `NotNow::Later` means "drop the turn, sleep, try again until the same time"; `ask_within(.., OPEN_LOOK_GRACE)` is
+   for the look alone, the prepare keeps its 10 s; `store.app_use.opened(session, now)` is for an app's machine (a run's is harmless).
+2. **`take_back` before the look,** as `page_publish/in_the_line.rs` `ask` does: a run's machine may still hold a permit from before, and nothing may be saved after a look.
+3. `has_data` (`app_call.rs:705`), `data_before_a_start` (`:737`) and `data_folder` take a `CallContext`, which an open has not. Give them the page, the Space and the
+   manifest instead; `data_in_the_session` already works so. Don't make a made-up `CallContext`.
+4. **Two failures look like success.** `answer.ok` without `state` after a prepare: the changes are saved and a question failed, so 422 `app_error`, `appCode` `app_faults`, words
+   of `small_app::saved_unseen`. And `needs` in the answer of a prepare is 422 `handler_bad_output`, never a second prepare.
+5. No answer of an open says "Your change may have been saved" (`MAY_BE_SAVED`): nobody pressed. `change_failed` gets `GO_NEWER` after the core's words, cut as in `not_run`.
+6. `ask` greets a machine once, with a check of up to 21 s (`small_app.rs:132`). It counts as starting the machine, before the 5 s of the look (question 5).
+7. The version drawn is the one looked at, not the newest one: keep the row that was read in the turn, and pass its data as `AppData::Call`. `attach_page` finds the version through a call's row,
+   which an open has not, so call `with_page` yourself. `state` goes through `vam_spec::small_app::page_data` first, for "There are more rows".
+8. `needs: tables` also comes from an app whose data was deleted, where `has_data` is false. Send `has_data` as it was read; the prepare makes the file.
+9. Authorize as a press does, `CallApp` with `sessions:write`: "whom a press lets in". A Space that is being deleted is 503 `app_data_unavailable`, one that is gone 404.
+
+**T4:** `cargo test -p vam-orchestrator --lib -- app_open app_call page_calls app_use app_idle small_app page_publish::tests::in_line`; `cargo check -p
+vam-orchestrator --test apps_api`; `cargo run -p vam-e2e -- check`.
+
+### W5: the contract and the papers (PR 2)
+- [ ] `FA-6.16` **The contract.** `docs/api/openapi.yaml`: the path after `/v1/pages/{id}/calls` (`:1274`), `AppOpenRequest` (`stay`, no other field), `AppOpenResult` (`status`, `coldStart`,
+  `durationMs`, `page` that may be missing; its shape is that in `AppCallResult`, `:13340`), 204 for a stay, the codes of FA-R155 with `Retry-After`; `appCode` and `appMessage` of
+  `AppCallError` (`:13413`) also come with `app_change_failed`. The 409 of a file and of a version no longer come from an awake app: change their text if it says so. `npm run gen` in `sdk/typescript`.
+- [ ] `FA-6.17` **Papers.** The note of `VAMD_APP_IDLE_SECS`: under 120 an open app sleeps between two stays (`app_idle.rs:36, 44`, `design/pages-apps.md:91`). `AGENTS.md:135`. The head of
+  `app_queue.rs`, `app_idle.rs`. `Status` in spec 6; its dated rows in the changed specs: AP-R17, 22, 23, 25, 26 (`page-apps/1`), DS-R220 (`data-sets`), FA-R39, 42, 44 (spec 2), FA-R69, 76
+  (spec 3). This tracker: items, waves, the log row, "From FA6's build, for FA8" in Follow-ups.
+
+**Trap:** FA-R152 and FA-R156 are not shown on a microVM until the release PR: say so. Spec 6's text stays as approved. **T5:** `cargo test -p vam-spec --test openapi_yaml`; `npm run check:gen && npm run typecheck` in `sdk/typescript` (commit the types first); `cargo run -p vam-e2e -- check`.
+
+**Coverage.** R150, 151, 168: 6.12. R152, 158: 6.13. R153: 6.14. R154, 155: 6.15. R156: 6.11, 6.13. R157: 6.13. R159, 160, 163: 6.8, 6.13. R161: 6.10. R162: 6.10, 6.13. R164: 6.1 to 6.5.
+R165, 166, 167: 6.9, 6.12, 6.13. R169: 6.13, 6.14.
+
+### Open questions
+None touches a route, a message or a locked decision, so "changes" below is about behaviour alone. **The coordinator approved the waves and each default, 2026-12-30 02:49Z**
+(as the lane's approver).
+
+1. **Order only (changes: no).** The spec's `a-file-is-added-...` opens the app, but it proves FA-R164, which is in PR 1 without the route. **Default: PR 1 wakes the app with a press and is
+   green; W4 adds the open to it.** `a-handed-over-task-...` keeps the press.
+2. **Fills a gap in FA-R164 (changes: no, it stays as today).** An outside action that waits for a yes keeps a run of vamd's own on the app's machine
+   (`outside_action_confirm.rs:837`), and an end loses the approval. Is that "only the app's machine"? **Default: no. A queued message, a file, a version and a job wait or are refused as today;**
+   a message in the chat still ends it, as today.
+3. **Follows from FA-R164 (changes: yes, small).** A file for an app's data folder is refused under a lock that comes after the machine was put away, so a refused upload
+   may put the app to sleep. **Default: accept it.** The next open or press wakes it, and all other refusals come first.
+4. **Fills a gap in FA-R167 (changes: yes, small).** A machine that an outside action started has no press and no open. **Default: the 30 minutes count from its start.**
+5. **The spec did not know it (FA-R156; changes: no).** The first request to each machine is a short check that finds out if it has the core (FA-R33), up to 21 s if the guest hangs. **Default: it is part
+   of starting the machine,** so the 8 s and 21 s of FA-R156 hold for the look and the prepare alone.
+6. **Fills a gap in FA-R164 (changes: no).** The one starter of queued work on the node must not wait for a press (W1, trap 5). **Default: it skips that Space and looks again after 2 s,** so "starts"
+   means within about 2 s after the press or open ended.
+
 ## Follow-ups
 
 - **Open from FA2, for the release PR:** `an-app-made-of-files-works-on-a-microvm` (FA-R42 stays `pending` until it is green) and
@@ -983,6 +1231,9 @@ failed change being undone whole on the real data: if a test shows otherwise, st
   into one file changes the other. Reproduced 2026-12-29 without a microVM: a workspace with two folders that hold the same `app.db`, written out
   with VAM's own `materialize` on ext4, gives an image where both names are one inode with a link count of 2; the folder backend gives two. App
   data with a history is safe. A background job's copy, and data that was never published, are not. Proposed: copy there, never link.
+- **From FA6's build, part 1:**
+  - Queued work skips a Space whose line is held. Presses without a pause could so keep it waiting. Not seen, and a person can't press that fast for long.
+  - A run start that finds a live run takes no hold. If that run ends in the middle of it, a file could be stored between. As before FA6.
 - **FA7: a check on a real node.** Once FA2 to FA6 are in the lane, run `e2e/full-apps.live.spec.ts` of Squrell-App, and look at the desktop app by hand.
 - **Not this lane, small: a message sent within 400 ms of the last one is lost.** Squrell-App takes it as a double click and sends nothing, but
   the box is emptied already (`WorkspaceChatContext.tsx`, `sendMessage`). Found while mending an App home scenario; hardly possible by hand.
@@ -1061,3 +1312,5 @@ failed change being undone whole on the real data: if a test shows otherwise, st
 | 2026-12-29 | FA3 W8 | FA-3.19 to 3.21: one test (a template with a change file, copied and published with a second one), the text of `page_publish` and `AGENTS.md` name `changes/`, spec 3's `Proves` and `Status` and the dated rows in specs 1, 2 and data-sets; FA-R36 marked gone. FA-R77 and FA-R62 met. Ran: fmt, clippy 1.97.0 for `vam-orchestrator` and `vam-runtime`, e2e check (935), `page_publish::tests::small` 19, vam-runtime `tool_words skills` 52; scenarios: none run here; not run: the rest of the tests, a microVM, macOS, arm64; fix cycles 0 |
 | 2026-12-30 | FA3 review, part 2 | A press whose second answer also asks for changes takes its save permit back. A trial's folder that can't be made is a fault of the machine ("Anything else" of FA-R73), and only a full disk says there is no room. A template copy of an app with a change file takes a second one, never pressed and pressed once, seen with a temporary scenario (not kept, no fault). Two clarifications of FA-R76 and three follow-ups. Ran: fmt, check of the workspace, clippy 1.97.0 for orchestrator and runtime, e2e check, vam-orchestrator `page_publish small_app app_call use_app` 292, vam-runtime `core_run app_ask landlock` 39, ten scenarios of 10. Not run: the rest of the orchestrator's tests, a full disk for real, a microVM, macOS and arm64; fix cycles 0 |
 | 2026-12-30 | FA3 | Verified: FA-R60 to R77 met, FA-R72's real locks wait for the microVM scenario in the release pull request. Merged with #625 and #626 |
+| 2026-12-30 | FA6 | Wave plan written and approved by the coordinator with six defaults, two of them as dated rows in spec 6. Building |
+| 2026-12-30 | FA6 W1 | FA-6.1 to 6.5: a hold for one alone, the app's machine is put away for a file, a version, a background job and queued work. The review asked that a writer also waits for a run that is starting: done, with tests. FA-R164 met |

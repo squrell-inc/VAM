@@ -1179,7 +1179,7 @@ pub fn queue_reply_report_after_busy_start(
     let Ok(Some(row)) = request_for_report(store, report_run_id) else {
         return false;
     };
-    let Ok(Some(live)) = crate::api::inbox::holding_run_on(store, &row.from_space_id) else {
+    let Some(live) = crate::api::inbox::behind_busy_start(store, &row.from_space_id) else {
         return false;
     };
     let target = match delivery(store, &row) {
@@ -2065,6 +2065,37 @@ mod tests {
                 .unwrap();
             assert_eq!(store.run_task_source(&run), Some(got));
         }
+    }
+
+    #[test]
+    fn a_reply_report_behind_an_app_machine_that_stays_is_queued() {
+        let store = world();
+        let id = ask(&store, "run-1", "ada");
+        end_request(&store, &id, replied()).unwrap();
+        let report_run: String = store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT run_id FROM runs WHERE source LIKE 'request:%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        // Nothing holds the Space: the starter tries again.
+        assert!(!queue_reply_report_after_busy_start(&store, &report_run));
+        let space = row_of(&store, &id).from_space_id;
+        store
+            .create_app_session("s-app", "k", "vm", &space, ASKER, 64)
+            .unwrap();
+        assert!(queue_reply_report_after_busy_start(&store, &report_run));
+        let rows = store.list_queued().unwrap();
+        assert!(crate::api::inbox::is_app_machine(&rows[0].run_id));
+        assert_eq!(rows[0].started_run_id.as_deref(), Some(report_run.as_str()));
+        assert!(
+            reply_reports_to_start(&store).is_empty(),
+            "the queue has it"
+        );
     }
 
     #[test]
