@@ -2685,7 +2685,7 @@ export interface paths {
                         "application/json": components["schemas"]["AppCallError"];
                     };
                 };
-                /** @description `node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network), both with `Retry-After: 10`; or `app_data_unavailable` (with `reason`): the app's data can't be read, was not moved yet or is being deleted (`deleting`), the handler did not run and nothing was changed. */
+                /** @description `node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network), both with `Retry-After: 10`; or `app_data_unavailable` (with `reason`): the app's data can't be read, was not moved yet, is being deleted (`deleting`) or is missing from the agent's machine (`missing`, an app made of files only), the handler did not run and nothing was changed. */
                 503: {
                     headers: {
                         "Retry-After"?: number;
@@ -18423,7 +18423,7 @@ export interface components {
                 /** Format: date-time */
                 createdAt: string;
                 /** @enum {string} */
-                cause: "press" | "failed_press" | "agent_edit" | "went_back" | "moved_in" | "new_app" | "emptied";
+                cause: "press" | "failed_press" | "agent_edit" | "went_back" | "moved_in" | "new_app" | "emptied" | "tables_changed";
                 /** @description False when that version holds no page picture: the page shows its empty state although there is data. */
                 hasPicture: boolean;
             };
@@ -18472,7 +18472,7 @@ export interface components {
             /** Format: date-time */
             createdAt: string;
             /** @enum {string} */
-            cause: "press" | "failed_press" | "agent_edit" | "went_back" | "moved_in" | "new_app" | "emptied";
+            cause: "press" | "failed_press" | "agent_edit" | "went_back" | "moved_in" | "new_app" | "emptied" | "tables_changed";
             by: {
                 /** @enum {string} */
                 kind: "user" | "agent" | "vam";
@@ -18639,7 +18639,7 @@ export interface components {
             result: {
                 [key: string]: unknown;
             };
-            /** @description The handler's `state`, when it returned one. */
+            /** @description The handler's `state`, when it returned one. For an app made of files it holds each question by name, and `_more`, a list of the names of the questions that have more rows than `state` holds, when there are any. */
             state?: {
                 [key: string]: unknown;
             };
@@ -18711,7 +18711,7 @@ export interface components {
             appCode?: string;
             /** @description With `app_error`; at most 1000 characters. */
             appMessage?: string;
-            /** @description With `app_data_unavailable`: `unreadable`, `newer_format`, `move_failed`, `overlap` (another app of the Space uses the same folder), `not_moved` or `deleting`. */
+            /** @description With `app_data_unavailable`: `unreadable`, `newer_format`, `move_failed`, `overlap` (another app of the Space uses the same folder), `not_moved`, `deleting` or `missing` (the agent removed it from its machine; it comes back when its work ends). */
             reason?: string;
             /** @description With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. */
             stderrTail?: string;

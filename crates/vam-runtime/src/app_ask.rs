@@ -184,21 +184,31 @@ async fn run(program: &Path, input: &AskInput, wall: Duration) -> Result<AskAnsw
 const COPIES_IN: &str = ".vam";
 const PREFIX: &str = "vam-ask-";
 
-/// The folders of the questions that run now, by name. Any other one was left by a crash.
+/// The folders of the questions and trials that run now, by name. Any other one was left by a
+/// crash.
 static LIVE: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
 fn live() -> MutexGuard<'static, Option<HashSet<String>>> {
     LIVE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// An empty folder of the agent's user, gone when this is dropped.
+/// An empty folder of the agent's user for a copy of an app's data (UA-R90, and a trial's,
+/// full-apps FA-R72), gone with all in it when this is dropped.
 ///
 /// The agent owns the folder around `.vam` and may put a link there at any moment, and this runs
 /// as root. So every step goes from an open folder to a name inside it.
-struct CopyFolder {
+pub(crate) struct CopyFolder {
+    /// The folder itself, opened: a lock set on it stays on it, whatever its name leads to.
+    pub(crate) folder: OwnedFd,
+    /// Absolute and through no link when it was made.
+    pub(crate) path: PathBuf,
+    _removed: Removed,
+}
+
+/// The folder by its name, which is removed when this is dropped.
+struct Removed {
     parent: OwnedFd,
     name: String,
-    path: PathBuf,
 }
 
 fn check(result: libc::c_int) -> std::io::Result<libc::c_int> {
@@ -238,7 +248,7 @@ fn path_in(parent: &OwnedFd, name: &str) -> PathBuf {
 }
 
 impl CopyFolder {
-    fn new(workspace: &Path) -> std::io::Result<Self> {
+    pub(crate) fn new(workspace: &Path) -> std::io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let workspace = workspace.canonicalize()?;
         let disk = workspace.parent().unwrap_or(&workspace);
@@ -257,23 +267,24 @@ impl CopyFolder {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("{PREFIX}{}-{n}", std::process::id());
         live().get_or_insert_default().insert(name.clone());
+        let path = disk.join(COPIES_IN).join(&name);
         // From here on a failure removes what is there.
-        let folder = CopyFolder {
-            path: disk.join(COPIES_IN).join(&name),
-            parent,
-            name,
-        };
-        let opened = folder_in(&folder.parent, &folder.name, 0o700)?;
+        let removed = Removed { parent, name };
+        let opened = folder_in(&removed.parent, &removed.name, 0o700)?;
         // SAFETY: geteuid has no preconditions; a valid descriptor, and the result is checked.
         unsafe {
             if libc::geteuid() == 0 {
                 check(libc::fchown(opened.as_raw_fd(), AGENT_UID, AGENT_GID))?;
             }
         }
-        Ok(folder)
+        Ok(CopyFolder {
+            folder: opened,
+            path,
+            _removed: removed,
+        })
     }
 
-    /// Removes the folders that no running question has.
+    /// Removes the folders that no running question or trial has.
     fn sweep(parent: &OwnedFd) {
         let Ok(entries) = std::fs::read_dir(path_in(parent, "")) else {
             return;
@@ -291,7 +302,7 @@ impl CopyFolder {
     }
 }
 
-impl Drop for CopyFolder {
+impl Drop for Removed {
     fn drop(&mut self) {
         let path = path_in(&self.parent, &self.name);
         // A program that was just killed may still finish one write.

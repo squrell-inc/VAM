@@ -159,6 +159,31 @@ fn the_list_has_every_field_of_the_contract() {
     assert_eq!(body["stateReason"], "over_bytes");
 }
 
+/// FA-R76: after a publish the change of the tables is the agent's run, before a press VAM's. It
+/// names no action.
+#[test]
+fn changed_tables_are_by_the_agent_that_published_or_by_vam() {
+    let (node, page) = Node::with_bills(&[("a", b"one")]);
+    save(&node, &page, 2, Cause::TablesChanged, "run-7", None);
+    save(&node, &page, 3, Cause::TablesChanged, "vam", None);
+
+    let body = list_of(&node, &page).unwrap();
+
+    let told = |i: usize| {
+        let version = &body["versions"][i];
+        let of = |key: &str| version[key].clone();
+        (of("cause"), of("by"), of("action"))
+    };
+    let cause = json!("tables_changed");
+    let vam = json!({ "kind": "vam" });
+    let agent = json!({ "kind": "agent", "runId": "run-7" });
+    assert_eq!(told(0), (cause.clone(), vam, Value::Null));
+    assert_eq!(told(1), (cause, agent, Value::Null));
+    let row = node.store.get_page_any_owner(&page).unwrap().unwrap();
+    let look = looking::look(&node.store, &node.layout, &row, "", 3);
+    assert_eq!(look.unwrap().data["cause"], "tables_changed");
+}
+
 #[test]
 fn paging_is_stable_while_versions_come_and_go() {
     let (node, page) = Node::with_bills(&[("a", b"one")]);

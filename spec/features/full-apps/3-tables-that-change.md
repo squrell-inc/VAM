@@ -109,7 +109,7 @@ Proves: a-wrong-change-to-the-tables-is-not-published-and-the-old-app-stays (a d
 Status: met
 
 **FA-R72** WHEN the guest starts a trial THE SYSTEM SHALL mark it `only_look` (FA-R41) and set the locks of FA-R42, with the data folder read-only and one more folder to write in: a fresh private one beside the workspace on the machine's data disk, made and removed as in UA-R90. It is not `/tmp`, which is the machine's memory. When the disk has no room, or the files are over 256 MiB, the publish is refused with "this machine has no room to try the change on a copy of the app's data (180 MB). Nothing was changed." (question 6). vamd adds "The old app stays." only when it refuses the publish.
-Proves: Unproven (unit test: vam-runtime the folder is gone after a killed trial, a full disk, a write into the data folder is refused, no save call)
+Proves: unit tests: vam-runtime `core_run::tests` `a_trial_writes_in_its_copy_folder_and_nowhere_else` (also a write into the data folder), `the_copy_folder_is_the_agents_alone_and_gone_after_a_crash_and_a_kill`, `a_dropped_trial_is_killed_and_its_copy_folder_removed`, `a_trial_without_a_folder_for_its_copy_is_told_of_none`, `nothing_is_saved_after_a_check_and_a_look` (also a trial); no room and a full disk: vam-app `tests/trial.rs`; Unproven (unit test: vam-orchestrator "The old app stays." only when the publish is refused)
 Status: pending
 
 ### Publishing
@@ -142,7 +142,7 @@ Proves: going-back-past-a-change-runs-it-again; a-change-that-fails-on-older-dat
 Status: pending
 
 **FA-R76** WHEN a prepare was sent because of missing changes THE SYSTEM SHALL save it as a version of its own with the cause `tables_changed`, before the press that asked for it (question 5). Only if that save fails does the press's own save hold both, with cause `press`. After a publish, `by` is the agent with its run; before a press it is `vam`. `action` is null. A publish whose prepare had no missing changes stays an "agent edit". The word is new in `cause` of the list and of the look at older data. Read in code: Squrell App shows a cause it doesn't know as "Data changed", so nothing breaks before FA7 gives it words.
-Proves: a-new-column-keeps-all-data-of-an-app-made-of-files; going-back-past-a-change-runs-it-again; Unproven (unit test: vam-orchestrator `by` in both cases, a failed save before a press; vam-storage the cause is written and read, also in a copy elsewhere)
+Proves: a-new-column-keeps-all-data-of-an-app-made-of-files; going-back-past-a-change-runs-it-again; unit tests: vam-orchestrator `api::page_data::tests::changed_tables_are_by_the_agent_that_published_or_by_vam`; vam-storage `history_file::tests::a_version_keeps_its_whole_record`, `copy_format::tests::a_version_of_changed_tables_comes_back_from_the_pieces`; Unproven (unit test: vam-orchestrator the cause of a prepare's save, a failed save before a press)
 Status: pending
 
 ### Copies of an app

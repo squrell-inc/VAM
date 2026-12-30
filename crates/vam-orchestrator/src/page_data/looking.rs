@@ -130,7 +130,8 @@ fn entry(
         }
         _ if facts.who == "vam" => json!({ "kind": "vam" }),
         "moved_in" | "new_app" => json!({ "kind": "vam" }),
-        "agent_edit" => json!({ "kind": "agent", "runId": facts.who }),
+        // Changed tables are saved after a publish, by its run, or before a press, by VAM.
+        "agent_edit" | "tables_changed" => json!({ "kind": "agent", "runId": facts.who }),
         _ => json!({
             "kind": "user",
             "userId": facts.who,

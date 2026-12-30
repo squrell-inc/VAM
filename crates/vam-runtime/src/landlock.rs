@@ -335,6 +335,8 @@ pub(crate) struct CorePolicy<'a> {
     /// The opened data folder and whether it may be written to. `None` for a check, and for a
     /// look whose folder is missing.
     pub data: Option<(std::os::fd::BorrowedFd<'a>, bool)>,
+    /// The opened folder of a trial's copy, which may be written to (FA-R72).
+    pub copy: Option<std::os::fd::BorrowedFd<'a>>,
 }
 
 /// Locks the calling process to `policy` and `/dev/urandom`, with no TCP. Unlike
@@ -389,7 +391,7 @@ pub(crate) fn apply_for_core(policy: &CorePolicy<'_>) -> std::io::Result<()> {
         any(target_arch = "x86_64", target_arch = "aarch64")
     )))]
     {
-        let _ = (policy.program, &policy.data);
+        let _ = (policy.program, &policy.data, &policy.copy);
         Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
     }
 }
@@ -443,18 +445,21 @@ fn add_core_rules(ruleset: i32, policy: &CorePolicy<'_>) -> std::io::Result<()> 
         .copy_from_slice(path);
     let program = CStr::from_bytes_until_nul(&program).map_err(|_| too_long())?;
 
+    const READ: u64 = ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR;
+    // What SQLite does with a database and its journal.
+    const WRITE: u64 = READ
+        | ACCESS_FS_WRITE_FILE
+        | ACCESS_FS_TRUNCATE
+        | ACCESS_FS_MAKE_REG
+        | ACCESS_FS_REMOVE_FILE;
+
     add_file(program, ACCESS_FS_EXECUTE | ACCESS_FS_READ_FILE)?;
     add_file(c"/dev/urandom", ACCESS_FS_READ_FILE)?;
     if let Some((folder, writable)) = &policy.data {
-        let mut access = ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR;
-        if *writable {
-            // What SQLite does with a database and its journal.
-            access |= ACCESS_FS_WRITE_FILE
-                | ACCESS_FS_TRUNCATE
-                | ACCESS_FS_MAKE_REG
-                | ACCESS_FS_REMOVE_FILE;
-        }
-        add(folder.as_raw_fd(), access)?;
+        add(folder.as_raw_fd(), if *writable { WRITE } else { READ })?;
+    }
+    if let Some(folder) = &policy.copy {
+        add(folder.as_raw_fd(), WRITE)?;
     }
     Ok(())
 }
