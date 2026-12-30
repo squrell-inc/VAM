@@ -196,8 +196,8 @@ pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
             app.changes.push(change(name, source, &mut faults));
         }
     }
-    screens::read(files, &mut app, &mut faults);
     parts::read(files, &mut app, &mut faults);
+    screens::read(files, &mut app, &mut faults);
     if faults.found() == 0 {
         Ok(app)
     } else {

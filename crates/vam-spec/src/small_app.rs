@@ -543,7 +543,7 @@ pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checke
 #[cfg(feature = "blocks")]
 fn screen_fault(issue: Issue) -> Fault {
     Fault {
-        file: SCREEN.into(),
+        file: issue.file.unwrap_or_else(|| SCREEN.into()),
         line: (issue.line > 0).then_some(issue.line),
         place: None,
         wrong: issue.message,
@@ -556,6 +556,7 @@ fn screen_fault(issue: Issue) -> Fault {
 #[cfg(feature = "blocks")]
 pub fn drawn(checked: &Checked, data: &Value) -> Result<CleanPage, Vec<Fault>> {
     draw_app_issues(checked, data, &Theme::default(), &NoFiles).map_err(|issues| {
+        let issues = checked.origins.resolve_all(issues);
         issues
             .into_iter()
             .take(MAX_FAULTS)

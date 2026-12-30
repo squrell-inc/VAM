@@ -10,6 +10,7 @@ use super::header::{self, is_short_line};
 use super::sql::{tokens, Kind};
 use super::{no_params, statement, App, Files, Question, ValueDef, ValueKind, SCREEN as FRAME};
 use crate::app_core::{Fault, Place};
+use crate::blocks::own;
 use crate::blocks::{
     parse_blocks, parse_inner, Expr, ExprKind, PathRoot, Program, MAX_APP_SOURCE_BYTES,
 };
@@ -265,6 +266,34 @@ fn program(file: &str, source: &str, faults: &mut Faults) -> Option<Program> {
     }
 }
 
+/// `frame`, and `screen` when there is one, with the own blocks put in place (FA-R315), or their
+/// faults, each told once.
+fn in_place(
+    app: &App,
+    screens: &HashSet<&str>,
+    programs: &[(&str, &Program)],
+    told: &mut HashSet<(String, u32, String)>,
+    faults: &mut Faults,
+) -> Option<Vec<Program>> {
+    if app.blocks.is_empty() {
+        return Some(programs.iter().map(|(_, p)| (*p).clone()).collect());
+    }
+    let blocks: Vec<_> = app.blocks.iter().collect();
+    match own::expand(&blocks, screens, programs) {
+        Ok(done) => Some(done.programs),
+        Err(wrong) => {
+            for issue in wrong {
+                let file = issue.file.unwrap_or_else(|| FRAME.to_string());
+                if told.insert((file.clone(), issue.line, issue.message.clone())) {
+                    let bad = Bad::new(issue.message, issue.fix);
+                    faults.push(bad.at(&file, Some(issue.line), None));
+                }
+            }
+            None
+        }
+    }
+}
+
 /// Reads the screens of an app into `app`, with the questions of each and of the frame, and checks
 /// them together. An app without a file in `screens/` is left as it is.
 pub(super) fn read(files: &Files, app: &mut App, faults: &mut Faults) {
@@ -282,11 +311,19 @@ pub(super) fn read(files: &Files, app: &mut App, faults: &mut Faults) {
     // Without every program, a question that looks unused may not be.
     let mut all_read = true;
     let mut listed = Vec::new();
+    let mut told = HashSet::new();
+    let mut frame = Program { stmts: Vec::new() };
     if let Some(source) = files.get(FRAME) {
         match program(FRAME, source, faults) {
-            Some(frame) => {
-                app.frame = questions_of(&frame);
-                listed = menu(&frame, &names);
+            Some(read) => frame = read,
+            None => all_read = false,
+        }
+        match in_place(app, &names, &[(FRAME, &frame)], &mut told, faults) {
+            Some(done) => {
+                for program in done {
+                    app.frame = questions_of(&program);
+                    listed = menu(&program, &names);
+                }
             }
             None => all_read = false,
         }
@@ -313,7 +350,12 @@ pub(super) fn read(files: &Files, app: &mut App, faults: &mut Faults) {
         };
         let source = screen_source(text);
         second_route(file, &source, faults);
-        let questions = match program(file, &source, faults) {
+        // The limits of own blocks count the frame with the screen.
+        let read = program(file, &source, faults).and_then(|screen| {
+            let both = [(FRAME, &frame), (file, &screen)];
+            in_place(app, &names, &both, &mut told, faults)?.pop()
+        });
+        let questions = match read {
             Some(program) => questions_of(&program),
             None => {
                 all_read = false;

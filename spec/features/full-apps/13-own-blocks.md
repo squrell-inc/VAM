@@ -52,27 +52,27 @@ None.
 
 **FA-R310** WHEN an app is read THE SYSTEM SHALL accept `parts/<name>.blocks` and `parts/<name>.html`, with names and counting as in FA-R240. In a `.blocks` part, a screen or `app.blocks`, `PersonCard(p, big) = Card(...)` makes an own block with 0 to 8 parameters. `parts/*.blocks` holds nothing else. An own block may be used in every file of the app, also in one without screens. Its name is `[A-Z][A-Za-z0-9]{0,31}`, once per app, and not that of a piece of VAM or of one of its other names. A parameter can't be named `data`, `item` or `here`. At most 60 own blocks.
 Proves: an-own-block-is-written-once-and-used-everywhere; Unproven (unit test: vam-spec a name twice, `Card(x) = …`, 61 blocks, 9 parameters, a plain statement in a part)
-Status: pending
+Status: pending (unit tests met; publish takes own blocks, and the scenario turns green, in W7)
 
 **FA-R311** WHEN an own block is used THE SYSTEM SHALL put its body in that place, on the read program and not on the text, with each parameter replaced by what was given: a text, a number, a path such as `item` or `data.person`, an expression, or a list of blocks. `p.name` goes on from the path that was given; on anything but a path it is a fault. Parameters are also filled in `{…}` inside texts. Values are given in order or by name. `when` and `span` may be added to a use and go to the outermost piece; if that has its own `when`, both must hold. A parameter can't stand as the name of an action, a tool button or a screen: those are written out in the block, or data could choose what a button does. In a `confirm` it is filled as plain text. The text of an old `Html(…)` is never filled.
 Proves: an-own-block-is-written-once-and-used-everywhere; Unproven (unit test: vam-spec each kind of value, a text with `{` or a quote in it, `p.a.b`, a parameter as an action, `Html` with `{p}`, a wrong number of values, `when` on both)
-Status: pending
+Status: pending (unit tests met; publish takes own blocks, and the scenario turns green, in W7)
 
 **FA-R312** WHEN the body of an own block is read THE SYSTEM SHALL let it use VAM's pieces, own blocks, its parameters, `data.…` and the names of screens in moves, and nothing else: no names of statements, and no `item` that wasn't given, but its own lists have theirs.
 Proves: Unproven (unit test: vam-spec each, a list inside a part that is used in a list)
-Status: pending
+Status: met
 
 **FA-R313** THE SYSTEM SHALL refuse more than 300 uses on one screen with its frame, uses inside uses counted, more than 8 inside each other, and an own block that uses itself, also over others. It stops counting there, so a small file can't grow without end.
 Proves: Unproven (unit test: vam-spec 300 and 301, 8 and 9, A uses B uses A, 60 blocks that each use the next one twice are refused in under 1 s)
-Status: pending
+Status: met
 
 **FA-R314** WHEN something in an own block is wrong THE SYSTEM SHALL name the file and line of the block, and "used in screens/people.blocks, line 7" when the fault comes from what was given. The same fault from many uses is listed once. An own block that is never used is still read, and warns.
 Proves: a-mistake-in-an-own-block-names-both-places; Unproven (unit test: vam-spec)
-Status: pending
+Status: pending (unit tests met; publish takes own blocks, and the scenario turns green, in W7)
 
 **FA-R315** WHEN a screen uses own blocks THE SYSTEM SHALL count the questions, reading logic and moves inside them for that screen (FA-R245 to FA-R247, FA-R249), and draw exactly what the written-out pieces would give.
 Proves: an-own-block-is-written-once-and-used-everywhere; Unproven (unit test: vam-spec the same page written out, byte for byte)
-Status: pending
+Status: pending (unit tests met; publish takes own blocks, and the scenario turns green, in W7)
 
 ### HTML parts
 
