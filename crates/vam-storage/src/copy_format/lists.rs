@@ -1,5 +1,7 @@
 //! The lists that say what a set and an app hold, and the note of a take-over.
 
+use std::collections::BTreeMap;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -63,6 +65,13 @@ pub struct PageFacts {
     pub template_scope: Option<String>,
     pub audience: String,
     pub audience_user_ids: Vec<String>,
+    /// The level of the whole company. Left out when it has none, which keeps the checksum of
+    /// the other apps' lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_level: Option<String>,
+    /// The level of each person named, by user id. Left out when nobody has one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub audience_levels: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

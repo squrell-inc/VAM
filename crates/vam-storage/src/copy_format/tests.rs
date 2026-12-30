@@ -616,6 +616,8 @@ fn example() -> Example {
             template_scope: None,
             audience: "users".into(),
             audience_user_ids: vec!["u-ben".into()],
+            org_level: None,
+            audience_levels: Default::default(),
         },
         workspace: WorkspaceFacts {
             space_id: "sp-1".into(),
@@ -1084,4 +1086,23 @@ fn only_the_list_of_an_app_place_names_it() {
     assert_eq!(marked["appPlace"], true);
     let read: WorkspaceFacts = serde_json::from_value(marked).unwrap();
     assert_eq!(read, list.workspace);
+}
+
+/// The levels of an app's list are left out when there are none, so that the list of an app
+/// without them stays as it was (team-apps TA-R61).
+#[test]
+fn a_list_holds_levels_only_when_there_are_some() {
+    let mut page = example().app.page;
+    let without = serde_json::to_value(&page).unwrap();
+    assert!(without.get("orgLevel").is_none() && without.get("audienceLevels").is_none());
+    assert_eq!(
+        serde_json::from_value::<PageFacts>(without).unwrap(),
+        page.clone()
+    );
+    page.org_level = Some("look".into());
+    page.audience_levels = [("u-ben".to_string(), "use".to_string())].into();
+    let with = serde_json::to_value(&page).unwrap();
+    assert_eq!(with["orgLevel"], "look");
+    assert_eq!(with["audienceLevels"]["u-ben"], "use");
+    assert_eq!(serde_json::from_value::<PageFacts>(with).unwrap(), page);
 }

@@ -132,10 +132,13 @@ pub(crate) fn of_app(
         (page, version, data_set, workspace, agent_urn)
     };
     let mut audience_user_ids = match page.audience.as_str() {
-        "users" => store.page_audience_user_ids(page_id)?,
+        // With `org`, only an app keeps names beside the company (team-apps TA-R61).
+        "users" | "org" => store.page_audience_user_ids(page_id)?,
         _ => Vec::new(),
     };
     audience_user_ids.sort();
+    let org_level = store.page_org_level(page_id)?;
+    let audience_levels = store.page_audience_levels(page_id)?;
     let agent = agent_of(store, &page, &agent_urn, &audience_user_ids)?;
     Ok(Some(AppFacts {
         page: PageFacts {
@@ -152,6 +155,8 @@ pub(crate) fn of_app(
             template_scope: page.template_scope,
             audience: page.audience,
             audience_user_ids,
+            org_level: org_level.map(|level| level.as_str().to_string()),
+            audience_levels,
         },
         workspace,
         agent,

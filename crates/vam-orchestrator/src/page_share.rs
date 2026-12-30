@@ -7,6 +7,8 @@
 //! on the next read (SL-R5). Every refusal is `None`, which the routes answer exactly as a missing
 //! page (SL-R3).
 
+use std::collections::BTreeMap;
+
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::error::OrchestratorError;
@@ -310,6 +312,8 @@ pub(crate) fn set_page_audience_in(
     to: &Audience,
 ) -> Result<bool, OrchestratorError> {
     let now = now_secs();
+    // Read before the rows go: who already had a level by name is not told again (TA-R60).
+    let told_before = named_levels_in(tx, page_id)?;
     let changed = tx.execute(
         "UPDATE pages SET audience = ?3, audience_updated_at = ?4,
              org_level = CASE WHEN kind = 'app' AND ?3 = 'org' THEN ?5 END
@@ -343,7 +347,43 @@ pub(crate) fn set_page_audience_in(
             (SELECT user_id FROM users WHERE deactivated_at IS NOT NULL)",
         params![page_id],
     )?;
+    let named = named_levels_in(tx, page_id)?;
+    for person in named.keys() {
+        if !told_before.contains_key(person) {
+            crate::notifications::record_app_shared(tx, page_id, person)?;
+        }
+    }
+    // A notice goes when this save leaves its person no access: no level by name and none for
+    // the whole company. The org switch is not this save's doing, so it isn't asked.
+    if to.audience != "org" || org_level_of(tx, page_id)?.is_none() {
+        let holders: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT user_id FROM notifications
+                 WHERE kind = 'app.shared' AND subject_key = ?1 AND resolved_at IS NULL",
+            )?;
+            let rows = stmt.query_map(params![page_id], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for person in holders.iter().filter(|p| !named.contains_key(*p)) {
+            crate::notifications::resolve_app_shared(tx, page_id, Some(person), "access_ended")?;
+        }
+    }
     Ok(true)
+}
+
+/// The people named on a page who have a level, each with its word. Only an app has any.
+fn named_levels_in(
+    connection: &Connection,
+    page_id: &str,
+) -> Result<BTreeMap<String, String>, OrchestratorError> {
+    let mut stmt = connection.prepare(
+        "SELECT user_id, level FROM page_audience_users
+         WHERE page_id = ?1 AND level IN ('look', 'use', 'change')",
+    )?;
+    let rows = stmt
+        .query_map(params![page_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
 }
 
 impl SqliteWorkflowStore {
@@ -402,6 +442,14 @@ impl SqliteWorkflowStore {
     /// The stored level of the whole company on the page, whether the org switch is on or not.
     pub fn page_org_level(&self, page_id: &str) -> Result<Option<Level>, OrchestratorError> {
         org_level_of(&*self.pages_conn()?, page_id)
+    }
+
+    /// The levels stored by name on the page, deactivated people too.
+    pub(crate) fn page_audience_levels(
+        &self,
+        page_id: &str,
+    ) -> Result<BTreeMap<String, String>, OrchestratorError> {
+        named_levels_in(&*self.pages_conn()?, page_id)
     }
 
     /// The user ids stored for the page, deactivated or not, sorted.
@@ -643,6 +691,55 @@ mod tests {
             Some(Access::Viewer(_, level)) => level.map_or("viewer", Level::as_str),
             None => "none",
         }
+    }
+
+    /// Every notice about a share, oldest first: who, title, and why it was closed.
+    fn notices(store: &SqliteWorkflowStore) -> Vec<(String, String, Option<String>)> {
+        let conn = store.pages_conn().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT user_id, title, resolved_reason FROM notifications
+                 WHERE kind = 'app.shared' ORDER BY rowid",
+            )
+            .unwrap();
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+        rows.unwrap().collect::<Result<_, _>>().unwrap()
+    }
+
+    /// Team-apps TA-R59, TA-R60: who is told, when a notice goes, and that a title of any length
+    /// is one line.
+    #[test]
+    fn a_person_who_gets_a_level_by_name_is_told_once() {
+        use Level::{Look, Use};
+        let store = store_with(&["alice", "bob", "cat"]);
+        let id = app(&store, "alice", true);
+        let set_title = format!("Snack\n{}", "s".repeat(100));
+        let conn = store.pages_conn().unwrap();
+        conn.execute("UPDATE pages SET title = ?1", params![set_title])
+            .unwrap();
+        drop(conn);
+        // Named as in phase 1, without a level.
+        give(&store, &id, "users", None, &[("bob", None)]);
+        assert!(notices(&store).is_empty());
+        give(&store, &id, "org", Some(Look), &[("bob", Some(Look))]);
+        let told = notices(&store);
+        let title = format!("alice shared Snack {}… with you", "s".repeat(54));
+        assert_eq!(told, [("bob".to_string(), title, None)]);
+        give(&store, &id, "users", None, &[("bob", Some(Use))]);
+        // Dropped from the names and still let in by the company: the notice stays.
+        give(&store, &id, "org", Some(Look), &[]);
+        assert_eq!(notices(&store), told);
+        // Named again: a new one in place of the old one.
+        give(&store, &id, "users", None, &[("bob", Some(Use))]);
+        let ends: Vec<_> = notices(&store).into_iter().map(|n| n.2).collect();
+        assert_eq!(ends, [Some("superseded".to_string()), None]);
+        give(&store, &id, "users", None, &[("cat", Some(Use))]);
+        let open: Vec<_> = notices(&store)
+            .into_iter()
+            .filter(|n| n.2.is_none())
+            .map(|n| n.0)
+            .collect();
+        assert_eq!(open, ["cat"]);
     }
 
     /// Team-apps TA-R52: the list has exactly the apps the check lets in, with the same level, and
