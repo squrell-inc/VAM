@@ -1191,7 +1191,7 @@ One after the other in one worktree, each in a fresh agent.
 |---|---|---|---|---|---|---|
 | **PR 1** W1 | 5.1 to 5.3 | Sonnet medium | YAML after patterns, two fixed lines in the CLI | none | M, 450, mostly YAML | [ ] |
 | W2 | 5.4 to 5.7 | Sonnet high | Which call is an app call: one wrong path form opens the workspace | W1 | M, 600 | [x] |
-| W3 | 5.8 to 5.12 | Sonnet high | The permission check of every tool call | W2 | M, 650 | [ ] |
+| W3 | 5.8 to 5.12 | Sonnet high | The permission check of every tool call | W2 | M, 650 | [x] |
 | W4 | 5.13 to 5.15 | Sonnet high | Links, shared files and the core's locks in the machine | none | M, 450 | [x] |
 | **PR 2** W5 | 5.16 to 5.20 | Sonnet medium | One need moves, one run input after a pattern, texts, two scenarios, papers | PR 1 | M, 750 | [ ] |
 
@@ -1263,14 +1263,14 @@ pub fn tested_app(path: &str) -> Option<(Vec<String>, bool)>;
 ### W3: the check of a call (PR 1)
 All in `handle_tool_intent_request_gated` (`sec:1289`), between `target_row` (`:1622`) and the record (`:2387`).
 
-- [ ] `FA-5.8` **App call or not** (R121, R122, R127, R128). After `:1622`: the row (read for both modes) is marked, and `is_app_call` holds for `request.arguments`. Then the saved choice (FA-5.9). If nothing stands against it, `as_app_call()` takes the row's place for `entities` (`:1679`), so that
+- [x] `FA-5.8` **App call or not** (R121, R122, R127, R128). After `:1622`: the row (read for both modes) is marked, and `is_app_call` holds for `request.arguments`. Then the saved choice (FA-5.9). If nothing stands against it, `as_app_call()` takes the row's place for `entities` (`:1679`), so that
   `ask_kind`, the evaluation, the shadow pass and `rule_asks` (`:2054`) all see "allow". Nothing after it changes: advanced `forbid`, guard, gates, path.
-- [ ] `FA-5.9` **"Always deny"** (R121). New `choice_use::app_call_choice`: asks `consult` (`:162`) with `Ask::Plain` also where own settings deny. A "deny" is today's saved deny, with its text and record. A saved deny that may stand but can't be used now (paused, not checked, not counted, not readable: `deny_may_stand`, `:223`)
+- [x] `FA-5.9` **"Always deny"** (R121). New `choice_use::app_call_choice`: asks `consult` (`:162`) with `Ask::Plain` also where own settings deny. A "deny" is today's saved deny, with its text and record. A saved deny that may stand but can't be used now (paused, not checked, not counted, not readable: `deny_may_stand`, `:223`)
   means own settings decide. A "deny for this run" counts too. An "allow" is not used up.
-- [ ] `FA-5.10` **Old format** (R129). Where the row isn't used: both passes of the evaluation are `nothing_permits`, so the outcome is allow. `gate_use_app` then gets `rule_asks: false`. `evaluate_fs_path_limb` (`:1142`) gets the same: on `nothing_permits` for an app call the path is judged by `PERMISSIONS_PATH_LIMB_POLICY`
+- [x] `FA-5.10` **Old format** (R129). Where the row isn't used: both passes of the evaluation are `nothing_permits`, so the outcome is allow. `gate_use_app` then gets `rule_asks: false`. `evaluate_fs_path_limb` (`:1142`) gets the same: on `nothing_permits` for an app call the path is judged by `PERMISSIONS_PATH_LIMB_POLICY`
   (`:375`) alone, so the 10 MiB limit and the ban on `/mnt/drive9/skills` stay.
-- [ ] `FA-5.11` **Record and refusal** (R123, R133). Only an allowed app call is recorded with the copied row (scope `platform`, rule `RULE`); a refused or asked one with its own row. A refusal by own settings of a marked tool that is no app call gets `limit_sentence` at the end of `d.text` (`:2337`), and keeps its `fix`. Also when the call was refused in the old format.
-- [ ] `FA-5.12` **An old app's folder** (R124; question 3). A write in `apps/<name>/` is no app call while an app with path `apps/<name>/page.json` is published in this Space.
+- [x] `FA-5.11` **Record and refusal** (R123, R133). Only an allowed app call is recorded with the copied row (scope `platform`, rule `RULE`); a refused or asked one with its own row. A refusal by own settings of a marked tool that is no app call gets `limit_sentence` at the end of `d.text` (`:2337`), and keeps its `fix`. Also when the call was refused in the old format.
+- [x] `FA-5.12` **An old app's folder** (R124; question 3). A write in `apps/<name>/` is no app call while an app with path `apps/<name>/page.json` is published in this Space.
 
 Tests, in the test part of `sec` (`setup`, `:6791`): each limit of R121 once per kind of app call; default `ask` shows no card for an app call and one for `notes.md`; `:ask` button, someone else's words and another version still ask with default `ask` and `deny`; "Always deny" with default `deny`, `ask`, paused, unreadable, on a draft
 run; the way outs of W2, point 5; the record of an app call and of the same tool with a rule; old format: no policy, one without the tools, a `forbid` on the tool, on the path, one that asks, one whose `forbid` has an evaluation error, 11 MiB. `try_app_is_not_offered_and_refused_...` (`:8442`) keeps its `run` half until PR 2.

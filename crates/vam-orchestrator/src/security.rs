@@ -617,6 +617,12 @@ fn fs_path_limb_action(tool_name: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether [`PERMISSIONS_PATH_LIMB_POLICY`] by itself permits the path. An error is a no.
+fn path_limb_alone_allows(request: &EvaluationRequest) -> bool {
+    CedarPolicyEngine::from_default_schema(PERMISSIONS_PATH_LIMB_POLICY, PolicyMode::Enforce, 1)
+        .is_ok_and(|engine| engine.evaluate(request).is_allowed())
+}
+
 fn extract_raw_path_arg(args: &serde_json::Value) -> Option<String> {
     let serde_json::Value::Object(map) = args else {
         return None;
@@ -743,6 +749,9 @@ pub struct SessionSecurityContext {
     pub iteration_counter: std::sync::atomic::AtomicU64,
     telemetry_capture: TelemetryCapture,
     chunk_store: Option<ChunkStore>,
+    /// The App limits and switches wrapped around `pdp`, for an answer that does not come from
+    /// it ([`Self::limited`]).
+    app_limits: Vec<Arc<vam_security::app_limit::AppLimitGate>>,
     /// Permissions mode: every request carries the tool's `Tool` entity, built
     /// from the session's `session_tool_targets` row. Legacy passes none.
     permissions_mode: bool,
@@ -826,6 +835,7 @@ impl SessionSecurityContext {
             iteration_counter: std::sync::atomic::AtomicU64::new(1),
             telemetry_capture: TelemetryCapture::default(),
             chunk_store: None,
+            app_limits: Vec::new(),
             permissions_mode: false,
             mint: mint_capability_token,
             web_resolver: Arc::new(vam_security::ssrf_guard::SystemResolver),
@@ -876,11 +886,25 @@ impl SessionSecurityContext {
     /// Run this session under an App's limit: a forbid of the limit denies a call that the
     /// agent's own rules allow, for tools, file paths and every other request this point sees.
     pub fn with_app_limit(mut self, gate: Arc<vam_security::app_limit::AppLimitGate>) -> Self {
+        self.app_limits.push(gate.clone());
         self.pdp = Arc::new(vam_security::app_limit::AppLimitedPdp::new(
             self.pdp.clone(),
             gate,
         ));
         self
+    }
+
+    /// The refusal of an App limit or switch for `request`, if one has a forbid that matches.
+    /// `pdp` asks them only about what it allows itself, so an allow that FA5 puts in place of
+    /// its "nothing permits this" must ask them here.
+    fn limited(&self, request: &EvaluationRequest) -> Option<DecisionOutcome> {
+        self.app_limits.iter().find_map(|gate| {
+            let diagnostic_message = gate.forbids(request)?;
+            Some(DecisionOutcome::Deny {
+                diagnostic_message,
+                matching_policies: vec![gate.policy_id().to_string()],
+            })
+        })
     }
 
     /// `Tool` entities for one request. Legacy sessions pass none. In
@@ -1169,17 +1193,23 @@ impl SessionSecurityContext {
         )
     }
 
+    /// The path check of a file tool. `old_app_call` is an app call under a policy in the old
+    /// format: where that policy says nothing of the path, the path limb of the builtin policy
+    /// alone judges it (FA-R129), and the answer is `Ok(true)`. A refusal carries its text and
+    /// whether nothing permitted the path.
     fn evaluate_fs_path_limb(
         &self,
         tool_name: &str,
         _base_context: &EvaluationContext,
         args: &serde_json::Value,
-    ) -> Result<(), String> {
+        old_app_call: bool,
+    ) -> Result<bool, (String, bool)> {
         let Some(action) = fs_path_limb_action(tool_name) else {
-            return Ok(());
+            return Ok(false);
         };
 
-        let normalized_path = resolve_fs_path_for_tool(tool_name, args)?;
+        let other = |why: String| (why, false);
+        let normalized_path = resolve_fs_path_for_tool(tool_name, args).map_err(other)?;
 
         let mut path_context = EvaluationContext {
             path: Some(normalized_path.clone()),
@@ -1188,8 +1218,10 @@ impl SessionSecurityContext {
 
         if action == "WriteFile" {
             let size = write_file_size_bytes(tool_name, args).ok_or_else(|| {
-                "WriteFile authorization requires file_size_bytes (missing write payload)"
-                    .to_string()
+                other(
+                    "WriteFile authorization requires file_size_bytes (missing write payload)"
+                        .to_string(),
+                )
             })?;
             path_context.file_size_bytes = Some(size);
         }
@@ -1202,14 +1234,25 @@ impl SessionSecurityContext {
             entities: Vec::new(),
         };
 
-        match self.pdp.evaluate(&path_request) {
-            DecisionOutcome::Allow { .. } => Ok(()),
+        let outcome = self.pdp.evaluate(&path_request);
+        let missing = outcome.nothing_permits();
+        match outcome {
+            DecisionOutcome::Allow { .. } => Ok(false),
             DecisionOutcome::Deny {
                 diagnostic_message, ..
-            } => Err(diagnostic_message),
+            } => {
+                // A path request has no approval to ask with, so one pass tells.
+                if old_app_call && missing && path_limb_alone_allows(&path_request) {
+                    if let Some(refused) = self.limited(&path_request) {
+                        return Err((refused.diagnostic_message().to_string(), false));
+                    }
+                    return Ok(true);
+                }
+                Err((diagnostic_message, missing))
+            }
             DecisionOutcome::Suspend {
                 diagnostic_message, ..
-            } => Err(diagnostic_message),
+            } => Err((diagnostic_message, false)),
         }
     }
 
@@ -1706,7 +1749,37 @@ impl SessionSecurityContext {
             }
         };
 
-        let entities = target_row
+        // Apps are part of VAM (FA-R122): for an app call the agent's own default steps aside.
+        // Only a copy of the row says so, and every later check is as before.
+        let apps = crate::every_agent::judge(
+            store,
+            &self.session_id,
+            &tool_name,
+            request.arguments.as_ref(),
+        );
+        // A marked tool whose arguments are no app call: a refusal says the limit (FA-R123).
+        let beyond_apps = matches!(apps, Some((_, false)));
+        // A saved "Always deny" is read for every app call (FA-R121).
+        let mut app_deny = None;
+        let mut app_row = apps.filter(|(_, app_call)| *app_call).and_then(|(row, _)| {
+            use crate::choice_use::AppChoice;
+            let lease = request.lease.as_ref();
+            match crate::choice_use::app_call_choice(store, &self.session_id, lease, &row) {
+                AppChoice::NoDeny => Some(row),
+                AppChoice::Denied(chosen) => {
+                    app_deny = Some(chosen);
+                    Some(row)
+                }
+                AppChoice::OwnSettings => None,
+            }
+        });
+        let judged_row = app_row
+            .as_ref()
+            .filter(|_| target_row.is_some())
+            .map(crate::session_targets::SessionToolTarget::as_app_call)
+            .or_else(|| target_row.clone());
+
+        let entities = judged_row
             .as_ref()
             .map(|row| vec![row.entity()])
             .unwrap_or_default();
@@ -1718,6 +1791,17 @@ impl SessionSecurityContext {
             context: eval_context.clone(),
             entities,
         };
+
+        // Old format (FA-R129): the policy is asked instead of a row. One that asks for the tool
+        // or forbids it names it, and then nothing of FA5 holds. `unnamed`: it says nothing.
+        let mut unnamed = false;
+        if !self.permissions_mode && app_row.is_some() {
+            unnamed = crate::every_agent::unpermitted(self.pdp.as_ref(), eval_request.clone());
+            if !unnamed && !self.pdp.evaluate(&eval_request).is_allowed() {
+                app_row = None;
+            }
+        }
+        let old_app_call = !self.permissions_mode && app_row.is_some();
 
         // A save to About you that asks the person has a card of its own (ME-R307).
         let share = about_you::share_of(
@@ -1733,7 +1817,7 @@ impl SessionSecurityContext {
         // call does not beat it; only a pass made over that very choice does.
         let ask = crate::choice_use::ask_kind(
             self.pdp.as_ref(),
-            target_row.as_ref(),
+            judged_row.as_ref(),
             &catalog_entry,
             &canonical_args_json,
             &eval_request,
@@ -1753,11 +1837,11 @@ impl SessionSecurityContext {
             store,
             &self.session_id,
             request.lease.as_ref(),
-            target_row.as_ref(),
+            judged_row.as_ref(),
             ask,
         );
         let unread = consulted.is_err();
-        let choice = consulted.ok().flatten();
+        let choice = consulted.ok().flatten().or(app_deny);
         let held = pass.is_some();
         let saved_deny = choice.as_ref().is_some_and(|choice| {
             choice.decision == Decision::Deny && pass.as_deref() != Some(choice.id.as_str())
@@ -1795,6 +1879,13 @@ impl SessionSecurityContext {
         } else {
             self.pdp.evaluate(&eval_request)
         };
+        if old_app_call && unnamed && !saved_deny && outcome.nothing_permits() {
+            outcome = self
+                .limited(&eval_request)
+                .unwrap_or(DecisionOutcome::Allow {
+                    matching_policies: vec![],
+                });
+        }
         if matches!(&outcome, DecisionOutcome::Deny { matching_policies, .. }
             if matching_policies.iter().any(|p| p == vam_security::app_limit::APP_LIMIT_POLICY_ID
                 || p == vam_security::app_limit::APP_SWITCH_POLICY_ID))
@@ -2081,16 +2172,18 @@ impl SessionSecurityContext {
         if tool_name == crate::use_app::TOOL && outcome.is_allowed() {
             let mut unapproved = eval_context.clone();
             unapproved.hitl_approved = None;
-            let rule_asks = !self
-                .pdp
-                .evaluate(&EvaluationRequest {
-                    principal: eval_request.principal.clone(),
-                    action: eval_request.action.clone(),
-                    resource: eval_request.resource.clone(),
-                    context: unapproved,
-                    entities: eval_request.entities.clone(),
-                })
-                .is_allowed();
+            // An old policy that says nothing of the tool has no rule that asks.
+            let rule_asks = !old_app_call
+                && !self
+                    .pdp
+                    .evaluate(&EvaluationRequest {
+                        principal: eval_request.principal.clone(),
+                        action: eval_request.action.clone(),
+                        resource: eval_request.resource.clone(),
+                        context: unapproved,
+                        entities: eval_request.entities.clone(),
+                    })
+                    .is_allowed();
             outcome = decided(
                 self.gate_use_app(
                     store,
@@ -2224,10 +2317,20 @@ impl SessionSecurityContext {
             }
         }
 
+        // Whether the path passed only as an app call's, and whether it was refused for want of
+        // any permission.
+        let mut path_by_apps = false;
+        let mut path_unpermitted = false;
         if outcome.is_allowed() {
-            if let Err(path_diag) =
-                self.evaluate_fs_path_limb(&tool_name, &eval_context, &canonical_args_json)
-            {
+            let limb = self.evaluate_fs_path_limb(
+                &tool_name,
+                &eval_context,
+                &canonical_args_json,
+                old_app_call,
+            );
+            path_by_apps = matches!(limb, Ok(true));
+            if let Err((path_diag, unpermitted)) = limb {
+                path_unpermitted = unpermitted;
                 let by_limit =
                     path_diag.starts_with(vam_security::app_limit::APP_LIMIT_REASON_PREFIX);
                 decided_by = if by_limit {
@@ -2400,6 +2503,26 @@ impl SessionSecurityContext {
                     d.text = crate::choice_use::saved_deny_text();
                     d.fix = None;
                 }
+                // A marked tool refused by own settings, on a call that is no app call: the
+                // limit of what it may do without them (FA-R123).
+                let by_own_settings = match target_row.as_ref() {
+                    Some(row) => {
+                        decided_by == crate::run_facts::decided_by::CEDAR_RULE
+                            && row.agent_rule == vam_security::ScopeRule::Deny
+                            && row.org_rule != vam_security::ScopeRule::Deny
+                            && row.source_rule != vam_security::ScopeRule::Deny
+                    }
+                    None => {
+                        path_unpermitted
+                            || (decided_by == crate::run_facts::decided_by::CEDAR_RULE
+                                && outcome.nothing_permits())
+                    }
+                };
+                if let Some(limit) = crate::every_agent::limit_sentence(&tool_name)
+                    .filter(|_| beyond_apps && by_own_settings && used != Some(Decision::Deny))
+                {
+                    d.text = format!("{} {limit}", d.text);
+                }
                 d
             });
         let denial_event = denial
@@ -2414,11 +2537,26 @@ impl SessionSecurityContext {
             workspace_path.as_deref(),
             denial_event.as_ref(),
         );
+        // FA-R133: a call that only FA5 allowed is recorded as that, never as the agent's rule.
+        // A refused or asked one keeps its own row.
+        let by_apps = app_row.filter(|_| {
+            outcome.is_allowed()
+                && match target_row.as_ref() {
+                    Some(own) => own.agent_rule != vam_security::ScopeRule::Allow,
+                    None => unnamed || path_by_apps,
+                }
+        });
+        let by_apps = by_apps.map(|row| row.as_app_call());
+        let mut recorded = eval_request.clone();
+        if by_apps.is_some() {
+            // No earlier approval is why it passed.
+            recorded.context.hitl_approved = None;
+        }
         self.record_pep_decision(
             store,
-            &eval_request,
+            &recorded,
             &catalog_entry,
-            target_row.as_ref(),
+            by_apps.as_ref().or(target_row.as_ref()),
             &outcome,
             decided_by,
             guard_rule.as_deref().or(guard_denial.as_deref()),
@@ -6720,7 +6858,7 @@ pub(crate) mod permissions_mode_tests {
         }
     }
 
-    fn agent(permissions: Option<AgentPermissions>) -> AgentSpec {
+    pub(crate) fn agent(permissions: Option<AgentPermissions>) -> AgentSpec {
         // Draft publish (AX-5.6a) fills permission defaults into an agent with
         // neither `permissions` nor a legacy policy, so the legacy fixture
         // carries a `capability_policy`, as a real legacy draft does.
@@ -6822,12 +6960,24 @@ pub(crate) mod permissions_mode_tests {
         permissions: Option<AgentPermissions>,
         pinned: Version,
     ) -> SqliteWorkflowStore {
+        setup_agent(agent(permissions), pinned, None)
+    }
+
+    /// [`setup`] for any spec of the agent, with `policy` (URN and Cedar) in the catalog.
+    pub(crate) fn setup_agent(
+        spec: AgentSpec,
+        pinned: Version,
+        policy: Option<(&str, &str)>,
+    ) -> SqliteWorkflowStore {
         let store = SqliteWorkflowStore::in_memory().expect("store");
+        if let Some((urn, cedar)) = policy {
+            store.put_policy(urn, cedar).expect("policy");
+        }
         store
             .create_session(SESSION, None, "vm", "ws", "storage-default")
             .expect("session");
         store
-            .publish_agent_draft_with_owner(&agent(permissions), LOCAL_USER_ID)
+            .publish_agent_draft_with_owner(&spec, LOCAL_USER_ID)
             .expect("draft");
         if pinned.prerelease.is_empty() {
             store.release_agent(AGENT, &pinned).expect("release");

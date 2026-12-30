@@ -198,7 +198,6 @@ fn a_publish_is_an_app_call_only_for_an_app_made_of_files() {
         "/workspace/apps/todo/app.blocks",
         " apps/todo/app.blocks ",
         "apps//todo/./app.blocks",
-        "apps/x/../todo/app.blocks",
         "apps\\todo\\app.blocks",
     ] {
         assert!(publish(json!("app"), json!(path)), "{path}");
@@ -210,7 +209,11 @@ fn a_publish_is_an_app_call_only_for_an_app_made_of_files() {
             "{path}"
         );
     }
+    // The tool resolves `..`; an app call takes none (FA-R125).
     for path in [
+        "apps/x/../todo/app.blocks",
+        "apps\\x\\..\\todo\\app.blocks",
+        "apps/x/ .. /app.blocks",
         "apps/todo/page.json",
         "apps/app.blocks",
         "apps/todo/x/app.blocks",
@@ -732,4 +735,661 @@ fn explain_keeps_the_decision_and_says_what_apps_add() {
         assert!(answer.text.ends_with(LINE), "{tool}: {}", answer.text);
     }
     assert!(!explain(&store, "run").text.contains(LINE));
+}
+
+// ---- the check of a call -------------------------------------------------------------------
+
+use std::sync::Arc;
+
+use prost::Message;
+use vam_spec::v1::tool_intent_response::Disposition;
+use vam_spec::v1::{Denial, ToolIntentRequest, ToolIntentResponse};
+
+use crate::choice_use::tests::{
+    assert_asks, assert_refused, assert_runs, count, flag, save, sql as run_sql, World,
+    DENIED_BY_CHOICE,
+};
+use crate::security::permissions_mode_tests::{
+    agent, draft_ver, lease, rows, screen_in_own_chat, setup_agent,
+};
+
+/// The run is in the owner's own chat and was screened, so saved choices count.
+fn world_of(store: SqliteWorkflowStore) -> World {
+    store
+        .record_tool_catalog(SESSION, &full_catalog())
+        .expect("catalog");
+    assemble(&store);
+    screen_in_own_chat(&store);
+    let ctx = context(&store);
+    World {
+        store: Arc::new(store),
+        ctx,
+    }
+}
+
+fn defaulting(default: ToolDefault, rules: &[(&str, PermissionDecision)]) -> World {
+    world_of(setup(Some(with_default(default, rules)), release_ver()))
+}
+
+fn denying(rules: &[(&str, PermissionDecision)]) -> World {
+    defaulting(ToolDefault::Deny, rules)
+}
+
+fn send(w: &World, tool: &str, args: Value) -> ToolIntentResponse {
+    let entry = w.store.get_tool(SESSION, tool).expect("read").expect(tool);
+    w.ctx.handle_tool_intent_request(
+        &w.store,
+        ToolIntentRequest {
+            lease: Some(lease()),
+            tool_name: tool.to_string(),
+            arguments: Some(vam_spec::harness::json_to_struct(&args).expect("an object")),
+            arguments_digest: None,
+            script_digest: (!entry.digest.is_empty()).then(|| vam_spec::v1::Digest {
+                algorithm: 1,
+                hex_hash: entry.digest,
+            }),
+            call_id: String::new(),
+        },
+    )
+}
+
+const BLOCKS: &str = "apps/todo/app.blocks";
+
+fn write_of(path: &str) -> Value {
+    json!({ "path": path, "content": "x" })
+}
+
+fn write_app(w: &World) -> ToolIntentResponse {
+    send(w, "write_file", write_of(BLOCKS))
+}
+
+/// Each tool with a call that is an app call and one that is not. `use_app` has only the first
+/// and its gate is tested in `use_app`; `try_app` also needs `run` until PR 2.
+fn calls() -> Vec<(&'static str, Value, Value)> {
+    vec![
+        (
+            "read_file",
+            json!({ "path": BLOCKS }),
+            json!({ "path": "notes.md" }),
+        ),
+        (
+            "glob",
+            json!({ "path": "apps", "pattern": "*" }),
+            json!({ "pattern": "*" }),
+        ),
+        ("write_file", write_of(BLOCKS), write_of("notes.md")),
+        (
+            "edit_file",
+            json!({ "path": "apps/todo/queries.sql", "old_string": "a", "new_string": "b" }),
+            json!({ "path": "apps/todo/handler.py", "old_string": "a", "new_string": "b" }),
+        ),
+        (
+            "delete_file",
+            json!({ "path": "apps/todo/actions.sql" }),
+            json!({ "path": "apps/todo/data/app.db" }),
+        ),
+        (
+            "page_publish",
+            json!({ "kind": "app", "path": BLOCKS, "title": "t" }),
+            json!({ "kind": "app", "path": "apps/x/../todo/app.blocks", "title": "t" }),
+        ),
+        (
+            "load_skill",
+            json!({ "skill": "vam-pages" }),
+            json!({ "skill": "jira" }),
+        ),
+    ]
+}
+
+fn denial(response: &ToolIntentResponse) -> Denial {
+    assert_eq!(
+        response.disposition,
+        Disposition::Denied as i32,
+        "{response:?}"
+    );
+    let error = response.error.as_ref().expect("error");
+    Denial::decode(error.details[0].value.as_slice()).expect("denial")
+}
+
+/// The record of the last call: who decided, and the scope and rule it rested on.
+fn last(w: &World) -> (String, String, String, String) {
+    let row = rows(&w.store).pop().expect("a decision row");
+    (
+        row.disposition,
+        row.decided_by,
+        row.deciding_scope,
+        row.deciding_rule,
+    )
+}
+
+#[track_caller]
+fn assert_recorded_as_apps(w: &World) {
+    let (disposition, _, scope, rule) = last(w);
+    assert_eq!(
+        (disposition.as_str(), scope.as_str(), rule.as_str()),
+        ("allowed", "platform", RULE)
+    );
+}
+
+#[test]
+fn a_default_deny_runs_app_calls_and_refuses_the_rest_with_the_limit() {
+    let w = denying(&[]);
+    // The same calls with no mark say what a refusal was before FA5.
+    let before = denying(&[]);
+    before
+        .store
+        .connection
+        .lock()
+        .expect("lock")
+        .execute("UPDATE session_tool_targets SET for_app_calls = 0", [])
+        .expect("unmark");
+    for (tool, inside, outside) in calls() {
+        assert_runs(&send(&w, tool, inside.clone()));
+        assert_recorded_as_apps(&w);
+
+        let today = denial(&send(&before, tool, outside.clone()));
+        let now = denial(&send(&w, tool, outside));
+        let limit = limit_sentence(tool).expect(tool);
+        assert_eq!(now.text, format!("{} {limit}", today.text), "{tool}");
+        assert_eq!(now.fix, today.fix, "{tool}");
+        assert!(now.fix.is_some(), "{tool}: the offer to allow stays");
+        assert_ne!(last(&w).3, RULE, "{tool}");
+        denial(&send(&before, tool, inside));
+    }
+    assert_runs(&send(
+        &w,
+        "read_file",
+        json!({ "path": "/mnt/drive9/skills/vam-pages/SKILLS.md" }),
+    ));
+}
+
+#[test]
+fn a_default_ask_shows_a_card_only_beyond_apps() {
+    for (tool, inside, outside) in calls() {
+        let w = defaulting(ToolDefault::Ask, &[]);
+        assert_runs(&send(&w, tool, inside));
+        assert_recorded_as_apps(&w);
+        assert_asks(&send(&w, tool, outside));
+        assert_eq!(last(&w).0, "asked", "{tool}");
+        assert_ne!(last(&w).3, RULE, "{tool}");
+    }
+}
+
+#[test]
+fn a_tool_that_own_settings_allow_is_recorded_as_before() {
+    let w = defaulting(ToolDefault::Allow, &[]);
+    for (tool, inside, outside) in calls() {
+        assert_runs(&send(&w, tool, inside));
+        assert_ne!(last(&w).3, RULE, "{tool}");
+        assert_runs(&send(&w, tool, outside));
+    }
+    let w = denying(&[(WRITE_RULE, PermissionDecision::Allow)]);
+    assert_runs(&write_app(&w));
+    assert_eq!(last(&w).2, "agent");
+    assert_ne!(last(&w).3, RULE);
+}
+
+const WRITE_RULE: &str = "builtin:write_file";
+
+/// A call of each kind of app call: a read, a write, a publish, a press and the guide.
+fn kinds() -> Vec<(&'static str, Value)> {
+    let mut kinds: Vec<_> = calls()
+        .into_iter()
+        .filter(|(tool, ..)| {
+            ["read_file", "write_file", "page_publish", "load_skill"].contains(tool)
+        })
+        .map(|(tool, inside, _)| (tool, inside))
+        .collect();
+    kinds.push(("use_app", json!({})));
+    kinds
+}
+
+fn with_policy(w: World, cedar: &str) -> World {
+    let resolved =
+        crate::security::resolve_session_policy(&w.store, SESSION, Some(AGENT)).expect("resolve");
+    let mut ctx = old_format(&crate::security::compose_policy(&resolved.cedar, cedar));
+    ctx = ctx.with_policy_mode(resolved.mode);
+    World {
+        store: w.store,
+        ctx,
+    }
+}
+
+#[test]
+fn a_rule_and_a_forbid_still_win() {
+    for (tool, args) in kinds() {
+        let target = format!("builtin:{tool}");
+        let w = denying(&[(&target, PermissionDecision::Deny)]);
+        let refused = denial(&send(&w, tool, args.clone()));
+        if let Some(limit) = limit_sentence(tool) {
+            assert!(!refused.text.contains(limit), "{tool}: {}", refused.text);
+        }
+        // `use_app` asks on its own card, from its gate.
+        if tool != "use_app" {
+            for ask in [PermissionDecision::Ask, PermissionDecision::AskEveryTime] {
+                let w = denying(&[(&target, ask)]);
+                assert_asks(&send(&w, tool, args.clone()));
+            }
+        }
+        let forbid = format!(
+            "forbid (principal, action == Action::\"ExecuteTool\", resource == Tool::\"{tool}\");"
+        );
+        let w = with_policy(denying(&[]), &forbid);
+        let refused = denial(&send(&w, tool, args));
+        if let Some(limit) = limit_sentence(tool) {
+            assert!(!refused.text.contains(limit), "{tool}: {}", refused.text);
+        }
+    }
+}
+
+#[test]
+fn a_path_limit_and_a_guard_still_win() {
+    let w = denying(&[]);
+    let big = "x".repeat(10 * 1024 * 1024 + 1);
+    denial(&send(
+        &w,
+        "write_file",
+        json!({ "path": BLOCKS, "content": big }),
+    ));
+    assert_eq!(last(&w).1, "path_limb");
+    // An absolute path in another mount is no app call, and the limb would refuse it too.
+    denial(&send(&w, "write_file", write_of("/etc/passwd")));
+
+    let store = setup(Some(with_default(ToolDefault::Deny, &[])), release_ver());
+    store
+        .init_playbook_run(
+            RUN,
+            &crate::workflow::PlaybookRunPin {
+                urn: "urn:vam:playbook:local.vam.dev/acme/guards".to_string(),
+                version: "1.0.0".to_string(),
+                digest: "d".repeat(64),
+            },
+            &vam_spec::v1::PlaybookSpec {
+                steps: vec![vam_spec::v1::PlaybookStep {
+                    id: "query".to_string(),
+                    instruction: "query".to_string(),
+                    ..Default::default()
+                }],
+                guards: vec![vam_spec::v1::PlaybookGuard {
+                    tools: vec!["write_file".to_string()],
+                    allowed_when: vec!["query:done".to_string()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .expect("playbook");
+    let w = world_of(store);
+    assert_refused(&write_app(&w), "blocked until step `query` is `done`");
+    assert_eq!(last(&w).1, "playbook_guard");
+}
+
+#[test]
+fn a_saved_always_deny_is_read_for_every_app_call() {
+    for default in [ToolDefault::Deny, ToolDefault::Ask, ToolDefault::Allow] {
+        for (tool, args) in kinds() {
+            let w = defaulting(default, &[]);
+            save(&w, &format!("builtin:{tool}"), "deny");
+            assert_refused(&send(&w, tool, args), DENIED_BY_CHOICE);
+            assert_eq!(last(&w).1, "saved_choice", "{tool} {default:?}");
+            assert_ne!(last(&w).3, RULE);
+        }
+    }
+    // A saved allow is not what let an app call through.
+    let w = denying(&[]);
+    save(&w, WRITE_RULE, "allow");
+    assert_runs(&write_app(&w));
+    assert_recorded_as_apps(&w);
+    // A deny of another tool, or in another workspace, is not this one's.
+    let w = denying(&[]);
+    save(&w, "builtin:edit_file", "deny");
+    run_sql(
+        &w,
+        "INSERT INTO tool_choices (choice_id, space_id, run_id, target, decision, created_at, \
+         approval_id) VALUES ('c-other', 'another', '', ?1, 'deny', 0, 'a')",
+        [WRITE_RULE],
+    );
+    assert_runs(&write_app(&w));
+}
+
+/// Each way a choice can't be used now.
+fn unusable() -> [(&'static str, fn(&World)); 3] {
+    [
+        ("paused", flag),
+        ("not checked", |w| {
+            run_sql(w, "UPDATE runs SET source = 'who knows'", [])
+        }),
+        ("not readable", |w| {
+            run_sql(w, "ALTER TABLE tool_choices RENAME TO gone", [])
+        }),
+    ]
+}
+
+#[test]
+fn a_deny_that_cannot_be_used_leaves_the_call_to_own_settings() {
+    for (case, break_it) in unusable() {
+        let w = denying(&[]);
+        save(&w, WRITE_RULE, "deny");
+        break_it(&w);
+        let refused = denial(&write_app(&w));
+        // It is an app call, so no sentence about the limit.
+        let limit = limit_sentence("write_file").expect("sentence");
+        assert!(!refused.text.contains(limit), "{case}: {}", refused.text);
+
+        let w = defaulting(ToolDefault::Ask, &[]);
+        save(&w, WRITE_RULE, "deny");
+        break_it(&w);
+        assert_asks(&write_app(&w));
+    }
+    // A draft run reads no saved choice, and one that denies still stops the app call.
+    for (default, saved) in [(ToolDefault::Deny, false), (ToolDefault::Ask, false)]
+        .into_iter()
+        .chain([(ToolDefault::Deny, true), (ToolDefault::Ask, true)])
+    {
+        let w = world_of(setup(Some(with_default(default, &[])), draft_ver()));
+        if !saved {
+            assert_runs(&write_app(&w));
+            continue;
+        }
+        save(&w, WRITE_RULE, "deny");
+        match default {
+            ToolDefault::Deny => {
+                denial(&write_app(&w));
+            }
+            _ => {
+                assert_asks(&write_app(&w));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_always_deny_written_into_the_run_stops_the_next_app_call() {
+    let w = denying(&[]);
+    assert_runs(&write_app(&w));
+    run_sql(
+        &w,
+        "UPDATE session_tool_targets SET always_offered = 1 WHERE tool_name = 'write_file'",
+        [],
+    );
+    w.store
+        .apply_agent_rule_to_session(SESSION, WRITE_RULE, ScopeRule::Deny)
+        .expect("apply");
+    denial(&write_app(&w));
+}
+
+#[test]
+fn what_cannot_be_judged_at_the_call_is_no_app_call() {
+    // The run became a shared App's, and the Spaces became unreadable, after the start.
+    let w = denying(&[]);
+    assert_runs(&write_app(&w));
+    let app = shared_app(&w.store);
+    run_sql(&w, "UPDATE runs SET app_id = ?1", [app]);
+    denial(&write_app(&w));
+
+    let w = denying(&[]);
+    w.store
+        .connection
+        .lock()
+        .expect("lock")
+        .execute_batch("ALTER TABLE spaces RENAME TO gone")
+        .expect("rename");
+    denial(&write_app(&w));
+
+    // A background job writes its app's files like any run.
+    let w = denying(&[]);
+    run_sql(
+        &w,
+        "UPDATE runs SET source = ?1",
+        [format!("{}job", crate::background::SOURCE_PREFIX)],
+    );
+    assert_runs(&write_app(&w));
+}
+
+fn publish_in(store: &SqliteWorkflowStore, space_id: &str, path: &str) {
+    store
+        .publish_page_version(&crate::pages::NewVersion {
+            owner_user_id: LOCAL_USER_ID,
+            space_id,
+            path,
+            kind: "app",
+            title: "Old",
+            size: None,
+            refresh_note: None,
+            agent_urn: AGENT,
+            agent_version: "1.0.0",
+            thread_id: "",
+            manifest_hash: "h",
+            source_manifest: None,
+            run_id: "run-publish",
+            call_id: "call-publish",
+            bytes_total: 1,
+            asset_count: 0,
+            clean_report: "{}",
+        })
+        .expect("published");
+}
+
+#[test]
+fn nothing_is_written_into_the_folder_of_a_published_old_app() {
+    let held = |w: &World| w.store.session_workspace_id(SESSION).expect("workspace");
+    let limit = |tool: &str| limit_sentence(tool).expect(tool);
+
+    let w = denying(&[]);
+    publish_in(&w.store, &held(&w), "apps/todo/page.json");
+    for (tool, inside, _) in calls() {
+        if !tool.ends_with("_file") || tool == "read_file" {
+            continue;
+        }
+        let refused = denial(&send(&w, tool, inside));
+        assert!(refused.text.ends_with(limit(tool)), "{}", refused.text);
+    }
+    assert_runs(&send(&w, "read_file", json!({ "path": BLOCKS })));
+    assert_runs(&send(&w, "write_file", write_of("apps/todo2/app.blocks")));
+
+    // The folder above holds every app's.
+    let w = denying(&[]);
+    publish_in(&w.store, &held(&w), "apps/page.json");
+    denial(&write_app(&w));
+    denial(&send(&w, "write_file", write_of("apps/other/app.blocks")));
+
+    // An app made of files and an old app of another workspace hold nothing back.
+    let w = denying(&[]);
+    publish_in(&w.store, &held(&w), BLOCKS);
+    publish_in(&w.store, "another", "apps/todo/page.json");
+    assert_runs(&write_app(&w));
+
+    // A background job's copy also answers for the job's main workspace.
+    let w = denying(&[]);
+    let main = space(&w.store);
+    publish_in(&w.store, &main, "apps/todo/page.json");
+    assert_runs(&write_app(&w));
+    run_sql(
+        &w,
+        "INSERT INTO background_jobs (job_id, owner_user_id, agent_urn, main_space_id, \
+         main_thread_id, parent_run_id, copy_space_id, copy_thread_id, run_id, title, state, \
+         created_at) VALUES ('j', '', '', ?1, '', '', ?2, '', '', '', 'running', 0)",
+        [main, held(&w)],
+    );
+    denial(&write_app(&w));
+
+    let w = denying(&[]);
+    w.store
+        .connection
+        .lock()
+        .expect("lock")
+        .execute_batch("ALTER TABLE pages RENAME TO gone")
+        .expect("rename");
+    denial(&write_app(&w));
+    assert_eq!(count(&w, "SELECT COUNT(*) FROM session_tool_targets WHERE for_app_calls = 0 AND tool_name = 'write_file'"), 0);
+}
+
+// ---- the old format --------------------------------------------------------------------------
+
+const POLICY: &str = "urn:vam:policy:local.vam.dev/acme/old";
+
+/// A draft run of an agent whose policy in the old format is `cedar`, which floats until a
+/// release pins it; `None` is a declared policy that the catalog lacks.
+fn old_store(cedar: Option<&str>) -> SqliteWorkflowStore {
+    let mut spec = agent(None);
+    spec.capability_policy = Some(vam_spec::v1::CapabilityPolicyRef {
+        policy_ref: Some(vam_spec::v1::ResourceRef {
+            resource_id: Some(vam_spec::v1::ResourceId {
+                urn: POLICY.to_string(),
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    // The agent is published with its policy, so a missing one goes after that.
+    let text = cedar.map_or_else(|| permit("run"), str::to_string);
+    let store = setup_agent(spec, draft_ver(), Some((POLICY, &text)));
+    if cedar.is_none() {
+        drop_policy(&store);
+    }
+    store
+}
+
+fn drop_policy(store: &SqliteWorkflowStore) {
+    let changed = store
+        .connection
+        .lock()
+        .expect("lock")
+        .execute("UPDATE policies SET urn = 'urn:gone'", [])
+        .expect("sql");
+    assert!(changed > 0);
+}
+
+fn old_world(cedar: &str) -> World {
+    world_of(old_store(Some(cedar)))
+}
+
+fn permit(tool: &str) -> String {
+    format!("permit (principal, action == Action::\"ExecuteTool\", resource == Tool::\"{tool}\");")
+}
+
+#[test]
+fn an_old_policy_without_the_tools_leaves_app_calls() {
+    let w = old_world(&permit("run"));
+    for (tool, inside, outside) in calls() {
+        assert_runs(&send(&w, tool, inside));
+        assert_recorded_as_apps(&w);
+        let refused = denial(&send(&w, tool, outside));
+        let limit = limit_sentence(tool).expect(tool);
+        assert!(refused.text.ends_with(limit), "{tool}: {}", refused.text);
+    }
+    assert_runs(&send(&w, "use_app", json!({ "list": true })));
+}
+
+/// The policy permits the tool and says nothing of paths.
+#[test]
+fn an_old_policy_that_says_nothing_of_the_path_leaves_the_files_of_apps() {
+    let w = old_world(&permit("write_file"));
+    assert_runs(&write_app(&w));
+    assert_recorded_as_apps(&w);
+    denial(&send(&w, "write_file", write_of("notes.md")));
+    assert_eq!(last(&w).1, "path_limb");
+
+    let big = "x".repeat(10 * 1024 * 1024 + 1);
+    denial(&send(
+        &w,
+        "write_file",
+        json!({ "path": BLOCKS, "content": big }),
+    ));
+    assert_eq!(last(&w).1, "path_limb");
+
+    // Its own permit of the path is own settings.
+    let own = format!(
+        "{} permit (principal, action == Action::\"WriteFile\", resource);",
+        permit("write_file")
+    );
+    let w = old_world(&own);
+    assert_runs(&write_app(&w));
+    assert_ne!(last(&w).3, RULE);
+}
+
+#[test]
+fn an_old_policy_that_forbids_or_asks_decides_by_itself() {
+    let forbid_tool =
+        "forbid (principal, action == Action::\"ExecuteTool\", resource == Tool::\"write_file\");";
+    let forbid_path = "forbid (principal, action == Action::\"WriteFile\", resource) \
+        when { context has path && context.path like \"*apps/*\" };";
+    let error =
+        "forbid (principal, action == Action::\"ExecuteTool\", resource == Tool::\"write_file\") \
+        when { context has side_effect && context.side_effect + 9223372036854775807 > 0 };";
+    let path_error = "forbid (principal, action == Action::\"WriteFile\", resource) \
+        when { context has file_size_bytes && context.file_size_bytes + 9223372036854775807 > 0 };";
+    for (case, cedar) in [
+        ("tool", forbid_tool.to_string()),
+        ("path", forbid_path.to_string()),
+        (
+            "tool permitted, path forbidden",
+            format!("{} {forbid_path}", permit("write_file")),
+        ),
+        ("evaluation error", error.to_string()),
+        ("path evaluation error", path_error.to_string()),
+    ] {
+        let w = old_world(&format!("{} {cedar}", permit("run")));
+        let response = write_app(&w);
+        assert_eq!(
+            response.disposition,
+            Disposition::Denied as i32,
+            "{case}: {response:?}"
+        );
+    }
+    let asks = format!(
+        "{} permit (principal, action == Action::\"ExecuteTool\", resource == Tool::\"write_file\") \
+         when {{ context has hitl_approved && context.hitl_approved }};",
+        permit("run")
+    );
+    let w = old_world(&asks);
+    assert_asks(&write_app(&w));
+
+    // A saved deny that stands leaves the call to the policy, which says nothing.
+    let w = old_world(&permit("run"));
+    save(&w, WRITE_RULE, "deny");
+    denial(&write_app(&w));
+}
+
+#[test]
+fn an_old_format_agent_whose_policy_is_missing_gets_nothing() {
+    let store = old_store(None);
+    let w = world_of(store);
+    assert_eq!(marked(&w.store), BTreeSet::new());
+    assert!(!here(&w.store, SESSION));
+    let offered: BTreeSet<String> = w.ctx.advertised_tool_names(&w.store).into_iter().collect();
+    assert_eq!(offered, offered_without_marks(&w.store));
+    for tool in ["read_file", "write_file", "page_publish"] {
+        assert!(!explain(&w.store, tool).text.contains(LINE), "{tool}");
+    }
+    let publish = json!({ "kind": "app", "path": BLOCKS, "title": "t" });
+    denial(&send(&w, "page_publish", publish.clone()));
+
+    // Also if the mark is there and the policy has gone since.
+    let w = old_world(&permit("run"));
+    assert_runs(&send(&w, "page_publish", publish.clone()));
+    assert!(explain(&w.store, "page_publish").text.ends_with(LINE));
+    drop_policy(&w.store);
+    denial(&send(&w, "page_publish", publish));
+}
+
+/// An App's limit also covers what an app call gets past an old policy that says nothing.
+#[test]
+fn an_app_limit_still_covers_an_old_format_app_call() {
+    const APP: &str = "app_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    for (cedar, action) in [
+        (permit("run"), "action == Action::\"ExecuteTool\""),
+        (permit("write_file"), "action == Action::\"WriteFile\""),
+    ] {
+        let w = old_world(&cedar);
+        assert_runs(&write_app(&w));
+        let limit = format!("forbid (principal in App::\"{APP}\", {action}, resource);");
+        let gate = vam_security::app_limit::AppLimitGate::new(APP, &limit).expect("limit");
+        let w = World {
+            ctx: context(&w.store).with_app_limit(Arc::new(gate)),
+            store: w.store,
+        };
+        denial(&write_app(&w));
+        assert_eq!(last(&w).1, "app_limit", "{action}");
+    }
 }
