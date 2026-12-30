@@ -4146,6 +4146,34 @@ pub(crate) mod tests {
         assert_eq!(run_row(&store, &report).0, "PENDING");
     }
 
+    /// The child starter leaves a Space whose line is held for its next pass, and does not wait
+    /// for the press there.
+    #[tokio::test]
+    async fn the_child_starter_passes_over_a_held_space() {
+        let store = std::sync::Arc::new(world());
+        let state = app(store.clone());
+        let person = person_run(&store);
+        let space = store
+            .default_space("u1", Some(KID), crate::spaces::DefaultKind::Released, "Kid")
+            .unwrap()
+            .space_id;
+        let answer: serde_json::Value =
+            serde_json::from_str(&run(&store, &person, &good(KID), "call-1").unwrap()).unwrap();
+        let child = answer["childRunId"].as_str().unwrap().to_string();
+        let press = crate::app_queue::queues().try_idle_turn(&space).unwrap();
+        let started = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            crate::api::delegate_start::start_children(&state),
+        )
+        .await
+        .expect("it does not wait for the press");
+        assert_eq!(started, 0);
+        assert_eq!(state_and_reason(&store, &child).0, STATE_RUNNING);
+        assert_eq!(run_row(&store, &child).0, "PENDING");
+        assert!(queue_row_of(&store, &child).is_none());
+        drop(press);
+    }
+
     #[tokio::test]
     async fn a_queued_child_whose_space_is_gone_is_not_started() {
         let store = std::sync::Arc::new(world());

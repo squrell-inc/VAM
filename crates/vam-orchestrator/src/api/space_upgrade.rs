@@ -381,6 +381,9 @@ async fn set_space_agent_version<E: EndAppSession + Clone>(
     let Checked { urn, current, pin } = next;
     // The busy check and the write run while no run start is in progress on the Space, and
     // a start waits for them: no run is admitted between the two.
+    // Outside the closure: a panic in it would poison the start guard of every test.
+    #[cfg(test)]
+    assert!(queues.held_alone(space_id), "written without the hold");
     let written = while_no_run_starts(space_id, || -> Result<SpaceRow, OrchestratorError> {
         refuse_if_held()?;
         state
