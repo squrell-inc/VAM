@@ -357,7 +357,7 @@ fn judged_here(store: &SqliteWorkflowStore, session_id: &str) -> Result<bool, Or
     let Some((run_id, agent_urn)) = store.run_binding_for_session(session_id)? else {
         return Ok(false);
     };
-    if agent_urn.is_none_or(|urn| urn.is_empty()) || store.run_shared_app_id(&run_id)?.is_some() {
+    if agent_urn.is_none_or(|urn| urn.is_empty()) {
         return Ok(false);
     }
     let mut session = crate::policy_legacy::load_session_agent(store, session_id, None)?;
@@ -373,15 +373,33 @@ fn judged_here(store: &SqliteWorkflowStore, session_id: &str) -> Result<bool, Or
             return Ok(false);
         }
     }
-    // The workspace the session holds, and the Space the run names.
-    let held = store.session_workspace_id(session_id)?;
     let named = session.run_spec.map(|spec| spec.space_id);
-    for space_id in std::iter::once(held).chain(named) {
+    Ok(!in_a_shared_app(
+        store,
+        session_id,
+        &run_id,
+        named.as_deref(),
+    )?)
+}
+
+/// Whether the run is a shared App's, or works in one's workspace: the one the session holds, or
+/// the Space `named` by the run (FA-R128, FA-R208). An error where that can't be read.
+pub(crate) fn in_a_shared_app(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    run_id: &str,
+    named: Option<&str>,
+) -> Result<bool, OrchestratorError> {
+    if store.run_shared_app_id(run_id)?.is_some() {
+        return Ok(true);
+    }
+    let held = store.session_workspace_id(session_id)?;
+    for space_id in std::iter::once(held.as_str()).chain(named) {
         if store.is_shared_app_workspace(space_id.trim())? {
-            return Ok(false);
+            return Ok(true);
         }
     }
-    Ok(true)
+    Ok(false)
 }
 
 /// Whether this call of `tool` is one of those FA-R122 lists. Each argument is read as the code

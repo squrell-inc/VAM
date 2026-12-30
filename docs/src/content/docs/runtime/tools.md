@@ -3,6 +3,7 @@ title: Tools
 description: The built-in tools, how a bad call is answered, custom tools run in the guest, host tools and their size bound, and MCP connections.
 status: shipped
 proves:
+  - every-agent-gets-the-companys-rules-with-the-guide
   - skill-imports-a-package-from-its-hashed-lockfile
   - thread-history-lists-tool-results
   - tool-call-first-try-saves-a-draft
@@ -251,6 +252,8 @@ A test ends after 120 seconds, or 10 seconds before the step's own time does. Th
 tool, and it doesn't ask because `run` asks. An agent that may not use `page_publish` never gets it. A test of an app
 made of files starts only the core, so it needs no `run`; a test of an app with `page.json` runs its program and is
 refused without it. For an agent with no rule on the tool, see [Permissions](/security/permissions/#defaults).
+
+**Company rules for apps.** An admin's text (`appRules` in `/v1/node/theme`) stands at the top of `apps.md` and `old-apps.md`, under "Your company's rules for apps". The first successful publish of an app in a run also answers it, as `companyRules`, once per run. It is not added in a run that only refreshes a pinned card. A run of a shared App, a session in a shared App's workspace, and a session where the rules can't be read get neither. The rules guide the agent. They give no right and remove no check. Proved by `an-admin-writes-the-companys-rules-for-apps` and `every-agent-gets-the-companys-rules-with-the-guide`.
 
 ## `todo_write` and the task board
 

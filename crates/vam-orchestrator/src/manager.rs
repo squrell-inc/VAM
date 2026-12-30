@@ -129,6 +129,9 @@ struct SuspendedBoot {
     settled: std::sync::atomic::AtomicBool,
     /// The session that boots from it.
     session_id: String,
+    /// Set when the kept disk is the run's own parked one and its guide has other rules for
+    /// apps than this session was given (FA-R207).
+    older_rules: Option<crate::app_rules::OlderRules>,
     /// What `app-data.json` said about the session's own image, while the kept disk is in its
     /// place.
     fresh_app_data: std::sync::Mutex<Option<vam_storage::app_data_state::HeldData>>,
@@ -149,7 +152,45 @@ impl SuspendedBoot {
             .fresh_app_data
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(fresh);
-        place_kept_disk(&self.prepared.disk, image).inspect_err(|_| self.put_app_data_back())
+        self.note_kept_rules()
+            .and_then(|()| place_kept_disk(&self.prepared.disk, image))
+            .inspect_err(|_| {
+                self.put_app_data_back();
+                self.note_fresh_rules();
+            })
+    }
+
+    /// Before an older guide becomes the session's: notes its rules, so that the machine is not
+    /// kept for a run that gets other ones, and keeps its image out of the templates, which are
+    /// keyed by the host's newer skills.
+    fn note_kept_rules(&self) -> Result<(), String> {
+        let Some(older) = &self.older_rules else {
+            return Ok(());
+        };
+        let layout = vam_storage::Drive9Layout::new(self.drive9_root.clone());
+        std::fs::write(layout.no_template_path(&self.session_id), "")
+            .map_err(|e| format!("no-template mark: {e}"))?;
+        self.store
+            .set_noted_app_rules(&self.session_id, older.kept.as_deref())
+            .map_err(|e| format!("rules of the kept disk: {e}"))
+    }
+
+    /// The session's own image is back: what [`Self::note_kept_rules`] did is undone.
+    fn note_fresh_rules(&self) {
+        let Some(older) = &self.older_rules else {
+            return;
+        };
+        let layout = vam_storage::Drive9Layout::new(self.drive9_root.clone());
+        // On a failure the session stays as for the kept disk, which only costs a cold start.
+        let noted = self
+            .store
+            .set_noted_app_rules(&self.session_id, older.fresh.as_deref());
+        match noted {
+            Ok(()) => {
+                let _ = std::fs::remove_file(layout.no_template_path(&self.session_id));
+            }
+            Err(e) => tracing::warn!(session = %self.session_id, "rules not noted again: {e}"),
+        }
     }
 
     fn put_app_data_back(&self) {
@@ -379,6 +420,11 @@ async fn prepare_suspended_boot(
     };
     match prepared {
         Ok(Ok(Some(prepared))) => Some(SuspendedBoot {
+            // A between-runs machine passed `check_kept_skills`: its rules are this session's.
+            older_rules: between_runs
+                .is_none()
+                .then(|| crate::app_rules::older_rules(store, &run_id, session_id))
+                .flatten(),
             run_id: run_id.clone(),
             receipt_run: receipt_run.clone(),
             prepared,
@@ -444,10 +490,10 @@ fn abandon_suspended_boot(
     boot.put_app_data_back();
     if let Some(aside) = placed {
         let _ = std::fs::remove_file(image);
-        if let Some(aside) = aside {
-            if let Err(e) = std::fs::rename(aside, image) {
-                tracing::error!("[suspend] could not put the session image back: {e}");
-            }
+        let back = aside.map_or(Ok(()), |aside| std::fs::rename(aside, image));
+        match back {
+            Ok(()) => boot.note_fresh_rules(),
+            Err(e) => tracing::error!("[suspend] could not put the session image back: {e}"),
         }
     }
     let _ = std::fs::remove_dir_all(&boot.mem_dir);
@@ -2345,6 +2391,10 @@ async fn handle_create_session(
     let seed_label = seed_label(&store, &session_id, &workspace_id);
     let seed_dir_for_materialize = resolve_seed_dir(&seed_label);
 
+    // The company's rules for apps (FA-R204), read once, so both places that write the guide give
+    // the same text (FA-R207).
+    let app_rules = crate::app_rules::noted_for_session(&store, &session_id);
+
     // Which skill each folder holds: a company's key works only through some skills (KT-R427).
     let mut staged_skills = std::collections::HashMap::new();
     let catalog_skills = {
@@ -2358,7 +2408,7 @@ async fn handle_create_session(
         // guest catalog can `load_skill` them (seed_hsp after materialize is host-only).
         let web_enabled = crate::web_admission::session_web_enabled(&store, &session_id, None);
         crate::hsp_store::seed_hsp_skills(&overlay_root, &store, web_enabled)?;
-        crate::pages_skill::seed_or_log(&overlay_root);
+        crate::pages_skill::seed_or_log(&overlay_root, &app_rules);
         if !in_place {
             crate::mcp_registry::seed_mcp_skills(
                 &overlay_root,
@@ -2570,7 +2620,7 @@ async fn handle_create_session(
             // for these rewrites (a non-root vamd gets EACCES otherwise; root does not).
             let mcp_plan = vam_storage::with_skills_writable(&skills_dir, || {
                 crate::hsp_store::seed_hsp_skills(&skills_dir, &store_catalog, web_enabled)?;
-                crate::pages_skill::seed_or_log(&skills_dir);
+                crate::pages_skill::seed_or_log(&skills_dir, &app_rules);
                 if in_place {
                     return Ok(Vec::new());
                 }
@@ -4671,6 +4721,7 @@ mod tests {
             settled: std::sync::atomic::AtomicBool::new(false),
             session_id: "s-new".to_string(),
             fresh_app_data: Default::default(),
+            older_rules: None,
         };
         // A sealed file in the snapshot's own folder, under the fixture's root.
         let snapshot = crate::suspend::snapshot_dir(dir.path(), "run-y");
@@ -4745,6 +4796,7 @@ mod tests {
             settled: std::sync::atomic::AtomicBool::new(false),
             session_id: "s-new".to_string(),
             fresh_app_data: Default::default(),
+            older_rules: None,
         };
         let image = files.join("session.ext4");
         std::fs::write(&image, b"fresh").unwrap();
@@ -4798,6 +4850,112 @@ mod tests {
         assert_eq!(node.versions(&page).len(), 2);
         node.write("s-1", "notes.md", b"changed");
         assert!(!same_files(), "an ordinary file still counts");
+    }
+
+    #[test]
+    fn a_suspended_run_that_wakes_under_other_rules_notes_what_its_disk_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        for session in ["s-parked", "s-new"] {
+            store
+                .create_session(session, None, session, session, "storage-default")
+                .unwrap();
+        }
+        store
+            .persist_run_spec_with_owner("run-1", "{}", Some("s-parked"), "a", None, "", "")
+            .unwrap();
+        // A run that waits on an approval on the session it is parked on.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 UPDATE runs SET state = 'PAUSED' WHERE run_id = 'run-1';
+                 INSERT INTO approvals (request_id, run_id, step_id, attempt_id,
+                    checkpoint_digest, continuation_generation, published, session_id)
+                 VALUES ('a-1', 'run-1', 's', 't', 'c', 0, 1, 's-parked')",
+            )
+            .unwrap();
+        crate::suspend::begin_park_write(
+            &store,
+            dir.path(),
+            &crate::suspend::NewSnapshot {
+                run_id: "run-1",
+                between_runs: None,
+                golden_key: "k",
+                workspace_head: "",
+                vm_size: "2x512",
+                expires_at: i64::MAX,
+            },
+            0,
+            "s-parked",
+        )
+        .unwrap();
+        crate::suspend::record_app_data(
+            &store,
+            "run-1",
+            &vam_storage::app_data_state::HeldData::default(),
+        )
+        .unwrap();
+        let note = |session: &str, rules: &str| store.note_app_rules(session, rules).unwrap();
+        let noted = |session: &str| store.noted_app_rules(session).unwrap();
+        let older = || crate::app_rules::older_rules(&store, "run-1", "s-new");
+
+        note("s-parked", "Euros only.");
+        note("s-new", "Euros only.");
+        assert!(older().is_none(), "the usual case");
+        // A parked session that can't be told counts as other rules.
+        assert_eq!(
+            crate::app_rules::older_rules(&store, "run-none", "s-new")
+                .and_then(|o| o.kept)
+                .as_deref(),
+            Some("unknown")
+        );
+
+        note("s-new", "Rupees only.");
+        let (kept, fresh) = (noted("s-parked"), noted("s-new"));
+        let layout = vam_storage::Drive9Layout::new(dir.path().to_path_buf());
+        std::fs::create_dir_all(layout.session_dir("s-new")).unwrap();
+        let mark = layout.no_template_path("s-new");
+        let image = dir.path().join("session.ext4");
+        std::fs::write(&image, b"fresh").unwrap();
+        let boot = SuspendedBoot {
+            run_id: "run-1".to_string(),
+            receipt_run: "run-1".to_string(),
+            prepared: crate::suspend::Prepared {
+                row: crate::suspend::get(&store, "run-1").unwrap().unwrap(),
+                memory: dir.path().join("vm_mem.bin"),
+                state: dir.path().join("vm_state.bin"),
+                disk: dir.path().join("disk.ext4"),
+                age_secs: 1,
+            },
+            mem_dir: dir.path().join("mem"),
+            rootfs: dir.path().join("rootfs.ext4"),
+            store: store.clone(),
+            drive9_root: dir.path().to_path_buf(),
+            settled: std::sync::atomic::AtomicBool::new(false),
+            session_id: "s-new".to_string(),
+            fresh_app_data: Default::default(),
+            older_rules: older(),
+        };
+        // No disk to place: the session's own image stays, and so does what is noted for it.
+        assert!(boot.place_disk(&image).is_err());
+        assert_eq!((noted("s-new"), mark.exists()), (fresh.clone(), false));
+
+        std::fs::write(&boot.prepared.disk, b"kept").unwrap();
+        let aside = boot.place_disk(&image).unwrap().unwrap();
+        assert_eq!((noted("s-new"), mark.exists()), (kept, true));
+
+        // The restore fails: the fresh image goes back, with today's rules.
+        abandon_suspended_boot(
+            &store,
+            &boot,
+            Some(Some(aside.as_path())),
+            &image,
+            &crate::suspend::Refusal::LoadFailed,
+        );
+        assert_eq!((noted("s-new"), mark.exists()), (fresh, false));
     }
 
     #[test]
@@ -4855,6 +5013,7 @@ mod tests {
             settled: std::sync::atomic::AtomicBool::new(false),
             session_id: "s-new".to_string(),
             fresh_app_data: Default::default(),
+            older_rules: None,
         };
         std::fs::create_dir_all(&boot.mem_dir).unwrap();
         std::fs::write(&boot.prepared.memory, b"plain").unwrap();
