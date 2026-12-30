@@ -348,7 +348,7 @@ One after the other in one worktree, each in a fresh agent.
 
 | Wave | Items | Model, effort | Why | Depends on | Size | Status |
 |---|---|---|---|---|---|---|
-| **PR 1** W1 | 2.1, 2.2 | Sonnet medium | One small merge with a check to prove; 11 scenarios after a pattern | none | M, 900, mostly YAML | [ ] |
+| **PR 1** W1 | 2.1, 2.2 | Sonnet medium | One small merge with a check to prove; 11 scenarios after a pattern | none | M, 900, mostly YAML | [x] |
 | W2 | 2.3 to 2.5 | Sonnet high | Security: who has which level | W1 | M, 700 | [ ] |
 | W3 | 2.6 to 2.9 | Sonnet high | Security: each press and open is checked, also after a wait | W2 | L, 900 | [ ] |
 | W4 | 2.10 to 2.12 | Sonnet medium | What a colleague reads, after an existing pattern, and the papers | W3 | M, 700 | [ ] |
@@ -381,10 +381,10 @@ integration tests, a microVM, many people on a real node (phase 9).
 - **A change number that can't be written** is tried once more and then logged. The save stands, and the person gets their answer.
 
 ### W1: main and the scenarios (PR 1)
-- [ ] `TA-2.1` **Main into the lane.** Merge `origin/main` (merge commit). In `manager.rs` take main's `load_snapshot_meta`. Drop the lane's check in `handle_restore_session` only if a unit test shows
+- [x] `TA-2.1` **Main into the lane.** Merge `origin/main` (merge commit). In `manager.rs` take main's `load_snapshot_meta`. Drop the lane's check in `handle_restore_session` only if a unit test shows
   that `load_snapshot_for_owner` answers a place's snapshot, for the app's owner too, exactly as an unknown one, with no session row left; else move it into that function. `create_snapshot` of a
   session in a place stays "not found". Tests: both, and the existing ones of TA-1.6 and of PR 630.
-- [ ] `TA-2.2` **The 11 scenarios**, pending. What each shows is in the spec's table.
+- [x] `TA-2.2` **The 11 scenarios**, pending. What each shows is in the spec's table.
 
 **Traps**
 1. The old-key check in `a-removed-person-...` needs the same body and key as the first press.
