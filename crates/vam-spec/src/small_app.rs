@@ -10,8 +10,8 @@ use serde_json::{json, Map, Value};
 
 use crate::app_ask::{Column, TableNotes};
 use crate::app_core::{
-    code, CoreAnswer, CorePart, Fault, Place, LATE, MAX_ANSWER_BYTES, MAX_FAULTS, MAX_WRONG_CHARS,
-    TOO_MUCH,
+    code, CoreAnswer, CorePart, Fault, PageOf, Place, LATE, MAX_ANSWER_BYTES, MAX_FAULTS,
+    MAX_WRONG_CHARS, TOO_MUCH,
 };
 use crate::app_files::{self, Action, App, Files, Mark, Question, Screen, ValueDef, ValueKind};
 use crate::app_manifest::{
@@ -259,6 +259,8 @@ pub fn made_page_json(
 /// The key of the page's data that names the questions with more rows than it holds (FA-R48).
 /// A question starts with a letter, so no question has this name.
 pub const MORE: &str = "_more";
+/// The key of the pages of the questions with `:page` in a page's data (FA-R251).
+pub const PAGES: &str = "_pages";
 
 /// The name of the app whose page is at `page_path`: `Some("todo")` for `apps/todo/app.blocks`,
 /// and nothing for any other path (FA-R30).
@@ -312,9 +314,16 @@ pub fn tested_app(path: &str) -> Option<(Vec<String>, bool)> {
 
 /// The data of a page as it is kept and drawn: `state` by question, and `_more` with the names of
 /// the questions that have more rows, when there are any (FA-R48).
-pub fn page_data(mut state: Map<String, Value>, more: &[String]) -> Value {
+pub fn page_data(
+    mut state: Map<String, Value>,
+    more: &[String],
+    pages: &BTreeMap<String, PageOf>,
+) -> Value {
     if !more.is_empty() {
         state.insert(MORE.to_string(), json!(more));
+    }
+    if !pages.is_empty() {
+        state.insert(PAGES.to_string(), json!(pages));
     }
     Value::Object(state)
 }
@@ -705,9 +714,9 @@ mod tests {
         let Value::Object(map) = state.clone() else {
             unreachable!()
         };
-        assert_eq!(page_data(map.clone(), &[]), state);
+        assert_eq!(page_data(map.clone(), &[], &Default::default()), state);
         assert_eq!(
-            page_data(map, &["todos".into()]),
+            page_data(map, &["todos".into()], &Default::default()),
             json!({"todos": [{"id": 1}], "total": null, "_more": ["todos"]})
         );
     }
