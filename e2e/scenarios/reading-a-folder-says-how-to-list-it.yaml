@@ -1,0 +1,43 @@
+id: reading-a-folder-says-how-to-list-it
+title: Reading a folder says how to list it
+description: >
+  The agent reads a folder, the workspace as "." and the workspace by its full address: each answer says that it is a folder and that glob lists its files, not that the read is denied.
+tags: [workspace]
+needs: process
+given:
+  - org-admin
+  - agent-with-builtins
+when:
+  - chat: "e2e-step:write Save a note"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:folder Read the notes folder", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:dot Read the workspace", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:full Read the workspace by its address", thread: continue }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "'notes' is a folder, not a file. Use glob to list its files." } }
+  - expect: { thread: { role: tool, contains: "'.' is a folder, not a file. Use glob to list its files." } }
+  - expect: { thread: { role: tool, contains: "'/mnt/drive9/workspace' is a folder, not a file. Use glob to list its files." } }
+guards:
+  - vam:crates/vam-runtime/src/primitives.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+mock:
+  - when: { step: write, afterTool: write_file }
+    reply: { text: done }
+  - when: { step: write }
+    reply: { toolCall: { name: write_file, args: { path: notes/a.txt, content: "one\n" } } }
+  - when: { step: folder, afterTool: read_file }
+    reply: { text: done }
+  - when: { step: folder }
+    reply: { toolCall: { name: read_file, args: { path: notes } } }
+  - when: { step: dot, afterTool: read_file }
+    reply: { text: done }
+  - when: { step: dot }
+    reply: { toolCall: { name: read_file, args: { path: "." } } }
+  - when: { step: full, afterTool: read_file }
+    reply: { text: done }
+  - when: { step: full }
+    reply: { toolCall: { name: read_file, args: { path: /mnt/drive9/workspace } } }
+status: active

@@ -1,0 +1,21 @@
+piece: agent-with-every-file-tool
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent offered every file tool
+    description: Agent offered every file tool
+    role: Tester
+    systemInstructions: Use the file tools when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }
+          - { target: "builtin:edit_file", decision: allow }
+          - { target: "builtin:delete_file", decision: allow }
+          - { target: "builtin:glob", decision: allow }
+          - { target: "builtin:grep", decision: allow }

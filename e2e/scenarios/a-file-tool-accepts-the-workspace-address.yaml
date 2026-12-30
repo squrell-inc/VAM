@@ -1,0 +1,66 @@
+id: a-file-tool-accepts-the-workspace-address
+title: A file tool takes the workspace address the agent is told of
+description: >
+  The agent writes, edits, searches and deletes by /mnt/drive9/workspace, as by a short path, and the answers give short paths. The bare address searches the whole workspace. A path beside the workspace is refused.
+tags: [workspace]
+needs: process
+given:
+  - org-admin
+  - agent-with-every-file-tool
+when:
+  - chat: "e2e-step:write Save a note"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Wrote 10 bytes to notes/a.txt" } }
+  - chat: { text: "e2e-step:edit Change it", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Replaced 1 occurrence(s) in notes/a.txt" } }
+  - chat: { text: "e2e-step:read Read it", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "beta one" } }
+  - chat: { text: "e2e-step:glob List the text files", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:grep Find the note", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:beside Read beside the workspace", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:remove Remove it", thread: continue }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "notes/a.txt:1:beta one" } }
+  - expect: { thread: { role: tool, contains: "absolute paths outside the workspace jail are not allowed" } }
+  - expect: { thread: { role: tool, contains: "Deleted notes/a.txt" } }
+  - expect: { file: { path: notes/a.txt, absent: true } }
+guards:
+  - vam:crates/vam-spec/src/workspace_path.rs
+  - vam:crates/vam-runtime/src/primitives.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+mock:
+  - when: { step: write, afterTool: write_file }
+    reply: { text: done }
+  - when: { step: write }
+    reply: { toolCall: { name: write_file, args: { path: /mnt/drive9/workspace/notes/a.txt, content: "alpha one\n" } } }
+  - when: { step: edit, afterTool: edit_file }
+    reply: { text: done }
+  - when: { step: edit }
+    reply: { toolCall: { name: edit_file, args: { path: /mnt/drive9/workspace//notes/./a.txt, old_string: alpha, new_string: beta } } }
+  - when: { step: read, afterTool: read_file }
+    reply: { text: done }
+  - when: { step: read }
+    reply: { toolCall: { name: read_file, args: { path: /mnt/drive9/workspace/notes/a.txt } } }
+  - when: { step: glob, afterTool: glob }
+    reply: { text: done }
+  - when: { step: glob }
+    reply: { toolCall: { name: glob, args: { path: /mnt/drive9/workspace, pattern: "**/*.txt" } } }
+  - when: { step: grep, afterTool: grep }
+    reply: { text: done }
+  - when: { step: grep }
+    reply: { toolCall: { name: grep, args: { path: /mnt/drive9/workspace, pattern: beta } } }
+  - when: { step: beside, afterTool: read_file }
+    reply: { text: refused }
+  - when: { step: beside }
+    reply: { toolCall: { name: read_file, args: { path: /mnt/drive9/workspace-old/a.txt } } }
+  - when: { step: remove, afterTool: delete_file }
+    reply: { text: done }
+  - when: { step: remove }
+    reply: { toolCall: { name: delete_file, args: { path: /mnt/drive9/workspace/notes/a.txt } } }
+status: active

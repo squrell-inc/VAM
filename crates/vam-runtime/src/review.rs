@@ -11,6 +11,7 @@ use vam_spec::judge_advisor::{
     self as ja, ADVICE_PREFIX, ADVISOR_PER_TASK, JUDGE_PER_TASK, REVIEW_FAIL_PREFIX, TRIGGER_LINE,
 };
 use vam_spec::v1::{ChatMessage, ContextHint};
+use vam_spec::workspace_path::{place, Place, SKILLS_MOUNT};
 
 /// Bytes of one recent-round result the advisor sees.
 const ROUND_RESULT_BYTES: usize = 2 * 1024;
@@ -205,17 +206,13 @@ pub fn read_plan(ws_root: &Path, todo_offered: bool) -> (usize, String) {
     (items.len(), cap(&lines.join("\n"), PLAN_BYTES))
 }
 
-/// A published page's first bytes, read only from inside the workspace.
+/// A published page's first bytes, read only from inside the workspace. `path` is read as
+/// `page_publish` reads it.
 fn read_page(ws_root: &Path, path: &str) -> Option<String> {
-    let rel = Path::new(path);
-    if path.is_empty()
-        || rel.is_absolute()
-        || rel
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-    {
+    let path = vam_spec::validation::entry_path(path);
+    let Ok(Place::Workspace(rel)) = place(path, SKILLS_MOUNT) else {
         return None;
-    }
+    };
     let bytes = std::fs::read(ws_root.join(rel)).ok()?;
     let text = String::from_utf8_lossy(&bytes);
     Some(cap(&text, PAGE_BYTES))

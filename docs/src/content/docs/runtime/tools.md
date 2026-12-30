@@ -94,6 +94,10 @@ These run in the guest, against the workspace (`crates/vam-runtime/src/primitive
 | `try_app` | press an app's buttons on a throwaway copy before publishing it ([below](#testing-an-app)); offered only beside `page_publish`; testing an app with `page.json` also needs `run` |
 | `choose_route` | pick how to help, with a one-line why ([below](#choose_route)); offered only when the run's `loop.triage` switch is on |
 
+A file tool takes a path below the workspace or its full address, `/mnt/drive9/workspace/...`, and reads
+`path` and `filepath` alike. The bare address is the workspace itself. `..` and any other absolute path outside
+the skills folder are refused. `read_file` of a folder answers that it is one and that `glob` lists its files.
+
 The loop adds `task_complete` when a run asks for an explicit claim (`agent.rs:748`) and `start_playbook` while a
 playbook may be started. Three more come from the talk-back path: `post_message`, `show` (only with the `human.jig`
 switch) and `ask_user` ([Jig](/runtime/jig/), [Inbox and outbox](/runtime/inbox-outbox/)). A call that names none

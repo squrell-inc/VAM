@@ -30,7 +30,7 @@ mock:
       toolCall:
         name: write_file
         args:
-          path: apps/counter/page.json
+          path: /mnt/drive9/workspace/apps/counter/page.json
           content: |
             {
               "v": 1,
