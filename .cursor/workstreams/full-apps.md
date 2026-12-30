@@ -1192,7 +1192,7 @@ One after the other in one worktree, each in a fresh agent.
 | **PR 1** W1 | 5.1 to 5.3 | Sonnet medium | YAML after patterns, two fixed lines in the CLI | none | M, 450, mostly YAML | [ ] |
 | W2 | 5.4 to 5.7 | Sonnet high | Which call is an app call: one wrong path form opens the workspace | W1 | M, 600 | [x] |
 | W3 | 5.8 to 5.12 | Sonnet high | The permission check of every tool call | W2 | M, 650 | [ ] |
-| W4 | 5.13 to 5.15 | Sonnet high | Links, shared files and the core's locks in the machine | none | M, 450 | [ ] |
+| W4 | 5.13 to 5.15 | Sonnet high | Links, shared files and the core's locks in the machine | none | M, 450 | [x] |
 | **PR 2** W5 | 5.16 to 5.20 | Sonnet medium | One need moves, one run input after a pattern, texts, two scenarios, papers | PR 1 | M, 750 | [ ] |
 
 No Haiku wave: the mechanical parts (rules on test agents, papers) are smaller than what a fresh agent reads first.
@@ -1287,10 +1287,10 @@ run; the way outs of W2, point 5; the record of an app call and of the same tool
 **T3:** `cargo test -p vam-orchestrator --lib -- security:: every_agent choice_use session_targets denials use_app page_publish outbox playbook`; `cargo check -p vam-orchestrator --tests`.
 
 ### W4: the machine: links, shared files, the core's calls (PR 1)
-- [ ] `FA-5.13` **No link on the way** (R125). `crates/vam-runtime/src/primitives.rs`: `no_link_in_apps(path)`, first thing in `read_file` (`:459`), `write_file` (`:623`), `edit_file` (`:798`), `delete_file` (`:840`) and `glob_search` (`:858`, its `path`). If the first part is `apps`, each part down to the first missing one is looked at with
+- [x] `FA-5.13` **No link on the way** (R125). `crates/vam-runtime/src/primitives.rs`: `no_link_in_apps(path)`, first thing in `read_file` (`:459`), `write_file` (`:623`), `edit_file` (`:798`), `delete_file` (`:840`) and `glob_search` (`:858`, its `path`). If the first part is `apps`, each part down to the first missing one is looked at with
   `symlink_metadata`. "apps/todo/notes is a link. Use the real path". Before `missing_parent_dirs`, or folders are made behind the link. Tests: a linked file, folder and `apps`, for all five, and nothing made, changed or deleted.
-- [ ] `FA-5.14` **A file with two names** (R124; question 2). `write_file` (both ways) and `edit_file` in `apps/`: if the file has more than one name (`nlink`), its content goes to a new file of the same mode and owner beside it, which then takes its name. Tests: with a hard link, for write, append and edit, the other name keeps its content.
-- [ ] `FA-5.15` **The core's own list of calls** (FA-R42; question 1). `seccomp.rs`: `CoreFilter`, used at `core_run.rs:430` in place of `SocketFilter`. It refuses what that one does, and with `EPERM`: `kill`, `tkill`, `tgkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo`, `pidfd_open`, `pidfd_send_signal`; `fork`, `vfork`, and
+- [x] `FA-5.14` **A file with two names** (R124; question 2). `write_file` (both ways) and `edit_file` in `apps/`: if the file has more than one name (`nlink`), its content goes to a new file of the same mode and owner beside it, which then takes its name. Tests: with a hard link, for write, append and edit, the other name keeps its content.
+- [x] `FA-5.15` **The core's own list of calls** (FA-R42; question 1). `seccomp.rs`: `CoreFilter`, used at `core_run.rs:430` in place of `SocketFilter`. It refuses what that one does, and with `EPERM`: `kill`, `tkill`, `tgkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo`, `pidfd_open`, `pidfd_send_signal`; `fork`, `vfork`, and
   `clone` without `CLONE_THREAD`; `setsid`, `setpgid`; the `chmod`, `chown`, `utime` and `setxattr` families; `unshare`, `setns`; `prlimit64` for another process; `bpf`, `perf_event_open`, `userfaultfd`, `keyctl`. `clone3` answers `ENOSYS`, so the C library takes `clone`. Tests in `core_run/tests.rs:236` with marks in
   `stand_in.rs`: no signal to a process of the same user, no new process, no `chmod` of a file outside; a thread starts; and every existing test of `core_run` and `try_app` with the real `vam-app`.
 
@@ -1623,6 +1623,8 @@ None touches a route, a message or a locked decision, so "changes" below is abou
     there holds the order of its parts, and `vam-app/tests/starter.rs` runs the starter app and its two table changes. `old-apps.md` is at its limit.
   - `try_app` is still offered only beside `run` (`TRY_APP_NEEDS`), and it takes a small app under the locks of a press (FA-R97). The guide already says
     what to do without it.
+- **Not this lane, small: a path rule on `glob` can be passed by.** The host checks `filepath`, which the machine ignores: it then searches the whole
+  workspace (`security.rs`, `primitives.rs` `glob_search`). App calls are safe, they need `path`. Found in FA5's review.
 - **From FA3's build, for FA4:**
   - Changes run only in the core. `CoreAsk::Trial` (`vam_spec::app_core`) tries them on a private copy and leaves `app.db` as it is;
     `changes::run` in `vam-app` is the run itself. `try_app` can use either on its own copy.
