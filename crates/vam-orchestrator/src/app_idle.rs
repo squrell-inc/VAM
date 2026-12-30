@@ -4,9 +4,9 @@
 //! 'app'`). What ends it goes through the Space's turn (`app_queue`), so nothing can race a
 //! call:
 //!
-//! * [`sweep_idle_app_sessions`] (a ~10 s tick in `vamd`): an app session with no run and no call
-//!   for `VAMD_APP_IDLE_SECS` (default 300) is committed and ended. It takes the turn only if it
-//!   is free (`try_idle_turn`), checks the session is still idle under the turn, and touches
+//! * [`sweep_idle_app_sessions`] (a ~10 s tick in `vamd`): an app session with no run and no call,
+//!   open or counted stay (`app_use`) for `VAMD_APP_IDLE_SECS` (default 300) is committed and
+//!   ended. It takes the turn only if it is free (`try_idle_turn`), checks the session is still idle under the turn, and touches
 //!   only `origin = 'app'` sessions: a run's session is never ended here.
 //! * [`put_app_away`]: who writes the workspace's files waits for the running call, holds the
 //!   Space alone, then ends the app session, committing the workspace. The hold is kept until the
@@ -38,7 +38,8 @@ use crate::session::LiveSession;
 use crate::ttl::IdleSession;
 use crate::workflow::SqliteWorkflowStore;
 
-/// `VAMD_APP_IDLE_SECS` default (design question 5).
+/// `VAMD_APP_IDLE_SECS` default (design question 5). An open app sends a stay every 2 minutes,
+/// so under 120 it sleeps between two stays.
 pub const DEFAULT_APP_IDLE_SECS: u64 = 300;
 /// How often the daemon looks for idle app sessions.
 pub const SWEEP_TICK: Duration = Duration::from_secs(10);
@@ -46,8 +47,8 @@ pub const SWEEP_TICK: Duration = Duration::from_secs(10);
 /// boot and the guest grace, with room.
 pub const RUN_START_WAIT: Duration = Duration::from_secs(90);
 
-/// `VAMD_APP_IDLE_SECS`: seconds an app session may sit with no call and no run. Unset, blank,
-/// zero or not a number gives 300.
+/// `VAMD_APP_IDLE_SECS`: seconds an app session may sit with no call, open or counted stay and
+/// no run. Unset, blank, zero or not a number gives 300.
 pub fn app_idle_secs() -> u64 {
     parse_idle_secs(std::env::var("VAMD_APP_IDLE_SECS").ok().as_deref())
 }
@@ -60,8 +61,8 @@ fn parse_idle_secs(raw: Option<&str>) -> u64 {
 
 impl SqliteWorkflowStore {
     /// App sessions (`origin = 'app'`) with no run whose newest activity (the session's own
-    /// update, or the end of the newest call on it) is at least `idle_secs` old at `now`.
-    /// `only` limits the answer to one session (the sweep's check under the turn).
+    /// update, the end of the newest call on it, or the newest open or counted stay, `app_use`)
+    /// is at least `idle_secs` old at `now`. `only` limits the answer to one session (the sweep's check under the turn).
     pub fn idle_app_sessions(
         &self,
         now: i64,
@@ -101,8 +102,15 @@ impl SqliteWorkflowStore {
                 workspace_id: row.get(1)?,
             })
         })?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(OrchestratorError::Database)
+        let mut idle = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(OrchestratorError::Database)?;
+        // An open or a counted stay is use too (FA-R166).
+        idle.retain(|s| {
+            let last = self.app_use.last(&s.session_id);
+            last.is_none_or(|at| at <= cutoff)
+        });
+        Ok(idle)
     }
 }
 

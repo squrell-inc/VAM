@@ -1002,3 +1002,24 @@ fn stored_scopes_are_for_an_accepted_microsoft_sign_in() {
     let f = declared_fx(Some(TEST_FILE), &step("id: microsoft-365, refused: true"));
     f.expect_error("connector-connect", "`storedScopes`");
 }
+
+#[test]
+fn together_needs_two_to_eight_known_requests() {
+    let with = |requests: &str| {
+        flood_fx(
+            &FLOOD
+                .replace(
+                    "flood: { as: flooder, path: /v1/node, count: 300 }",
+                    &format!("together: {{ as: flooder, requests: [{requests}] }}"),
+                )
+                .replace("flood: { rateLimited: { atLeast: 20 } }", "run: succeeded"),
+        )
+    };
+    let one = "{ path: /v1/a, status: 200 }";
+    let f = with(&[one; 2].join(", "));
+    assert!(f.errors().is_empty(), "{:#?}", f.errors());
+    with(one).expect_error("together", "2 to 8 requests");
+    with(&[one; 9].join(", ")).expect_error("together", "2 to 8 requests");
+    let unknown = format!("{one}, {{ path: /v1/b, status: 200, twice: true }}");
+    with(&unknown).expect_error("schema", "unknown field `twice`");
+}

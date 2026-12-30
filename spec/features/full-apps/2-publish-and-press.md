@@ -259,6 +259,9 @@ stand-in is needed.
 | 2026-12-29 | FA-R43, FA-R44, FA-R45 | B | coordinator 2026-12-29 11:52Z | | A press on data with missing changes prepares and presses again; `change_failed` in the first row (FA-R75). From FA3, `full-apps/3-tables-that-change.md`. |
 | 2026-12-29 | FA-R34, FA-R37 (full-apps) | A | coordinator 2026-12-29 12:03Z | | The maker of `page.json` and the words of the faults live in `vam-spec` (FA-R91) |
 | 2026-12-29 | FA-R49 (full-apps) | B | coordinator 2026-12-29 12:03Z | | `try_app` now takes a small app (FA-R90) |
+| 2026-12-29 | FA-R39 | B | coordinator 2026-12-29 12:09Z | | A copy's tables are made by the first open or press, whichever comes first (FA-R153) |
+| 2026-12-29 | FA-R42 | B | coordinator 2026-12-29 12:09Z | | For the look of an open vamd waits 2 s longer than the guest, not 10 (FA-R156) |
+| 2026-12-29 | FA-R44 | B | coordinator 2026-12-29 12:09Z | | The codes and times also hold for an open, with `app_change_failed` for `change_failed` (FA-R155, FA-R156) |
 
 ## Questions to the owner
 

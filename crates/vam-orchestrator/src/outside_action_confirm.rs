@@ -822,6 +822,7 @@ impl ActionHost for LiveHost {
                     owner: &row.user_id,
                     agent: &agent,
                     label: format!("outside-action-{}", row.confirm_id),
+                    cap: crate::app_call::SESSION_CAP,
                 })
                 .await
                 .map_err(|reply| {
