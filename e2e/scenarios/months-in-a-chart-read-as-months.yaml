@@ -1,0 +1,52 @@
+# Proves: FA-R303
+id: months-in-a-chart-read-as-months
+title: Months in a chart read as months
+description: >
+  A run publishes a chart whose categories are months over New Year. The page writes short names under the axis, with
+  the year at the first one and where it changes, and the full name in each value card.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:write-card Write the card"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:write-snapshot Write the data", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-card Publish the card", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=card", status: 200, fields: { pages.0.title: Orders }, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.body: { contains: ">Nov 2026</text>" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.body: { contains: ">Dec</text>" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.body: { contains: ">Jan 2027</text>" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.clean.body: { contains: ">January 2027</text>" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, lacks: "2026-11" }
+guards:
+  - vam:crates/vam-spec/src/blocks/svg.rs
+  - vam:crates/vam-spec/src/blocks/format.rs
+mock:
+  - when: { step: write-card, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: cards/orders/page.blocks
+          content: |
+            root = Page("Orders", [BarChart(data.rows, "month", "n")])
+  - when: { step: write-snapshot, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: cards/orders/snapshot.json
+          content: |
+            {"rows": [{"month": "2026-11", "n": 4}, {"month": "2026-12", "n": 7}, {"month": "2027-01", "n": 5}]}
+  - when: { step: publish-card, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: cards/orders/page.blocks, kind: card, title: Orders, size: 2x1 } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

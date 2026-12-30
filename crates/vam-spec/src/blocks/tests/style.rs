@@ -339,7 +339,8 @@ fn the_style_stays_small() {
     }
     let page = std::fs::read_to_string(blocks_dir().join("golden/card-small.page.json")).unwrap();
     let page: CleanPage = serde_json::from_str(&page).unwrap();
-    small("card-small", &page.css);
+    // It has a chart, which may bring 2 KB more for its value cards (FA-R305).
+    assert!(page.css.len() <= 10 * KIB, "card-small: {}", page.css.len());
     // Every piece on one page.
     let all: Vec<String> = PIECES
         .iter()
