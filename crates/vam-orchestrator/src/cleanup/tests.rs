@@ -141,7 +141,7 @@ impl Bench {
     }
 
     /// A machine's disk image in `templates/`.
-    fn image(&self, space: &str, head: &str) -> PathBuf {
+    pub fn image(&self, space: &str, head: &str) -> PathBuf {
         let path = self.layout.template_path(space, head, "none");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, SECRET).unwrap();
@@ -149,7 +149,7 @@ impl Bench {
     }
 
     /// A disk copy made through the API.
-    fn disk_copy(&self, id: &str) -> PathBuf {
+    pub fn disk_copy(&self, id: &str) -> PathBuf {
         let dir = self.places.snapshots.join(id);
         std::fs::create_dir_all(&dir).unwrap();
         let meta = serde_json::json!({ "workspace_id": SPACE }).to_string();
@@ -185,7 +185,7 @@ impl Bench {
 }
 
 /// A damaged history: its first bytes are gone.
-fn damage(bench: &Bench, page: &str) {
+pub(crate) fn damage(bench: &Bench, page: &str) {
     let path = bench.history_path(page);
     let mut bytes = std::fs::read(&path).unwrap();
     bytes[..64].fill(0);
@@ -1347,7 +1347,7 @@ impl crate::page_data::turn::EndAppSession for NoMachines {
 }
 
 /// Shares the app of the bench, which moves it into its own place.
-fn share(bench: &Bench) -> String {
+pub(crate) fn share(bench: &Bench) -> String {
     bench.sql(&format!(
         "INSERT INTO spaces (space_id, owner_user_id, label, is_default, created_via,
              created_at, last_active_at)

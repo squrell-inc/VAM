@@ -5,6 +5,11 @@
 //! Every read of a workspace by id (`spaces::get_space_in`) leaves places out, so a new caller is
 //! refused by itself. Only [`SqliteWorkflowStore::home_of_page`] gives one: for presses, opens,
 //! stays and what the page and data routes need.
+//!
+//! The old workspace keeps the app's files without its data ([`Link::data_folder`], TA-R17), and
+//! [`removal`] removes the place once its app is gone (TA-R15).
+
+pub(crate) mod removal;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -56,6 +61,14 @@ pub(crate) struct Link {
     pub base_version: i64,
     /// Unix seconds.
     pub made_at: i64,
+}
+
+impl Link {
+    /// The folder of the app's data in the old workspace, relative to it. Only an app made of
+    /// files moves, and such an app keeps its data in `data/` of its own folder.
+    pub(crate) fn data_folder(&self) -> String {
+        format!("{}/data", self.path)
+    }
 }
 
 /// The id of a place that is about to be made: the move fills its folder first.
@@ -179,8 +192,18 @@ impl SqliteWorkflowStore {
         links_in(&*self.spaces_conn()?, "space_id", space_id)
     }
 
+    /// The folders that moved apps had their data in, as manifests name them, each with the
+    /// second of its move (TA-R17).
+    pub(crate) fn moved_data_folders(
+        &self,
+        space_id: &str,
+    ) -> Result<Vec<(String, i64)>, OrchestratorError> {
+        let links = self.links_of_space(space_id)?.into_iter();
+        let folder = |l: Link| (crate::data_sets::saved_folder(&l.data_folder()), l.made_at);
+        Ok(links.map(folder).collect())
+    }
+
     /// The link of a moved app, `None` for an app that didn't move.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the clean-up of old saves and the publish
     pub(crate) fn link_of_page(&self, page_id: &str) -> Result<Option<Link>, OrchestratorError> {
         Ok(links_in(&*self.spaces_conn()?, "page_id", page_id)?.pop())
     }

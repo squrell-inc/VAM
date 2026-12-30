@@ -489,7 +489,18 @@ impl<'a> Changer<'a> {
                 None => Ok(()),
             };
         };
-        self.alone(&page.space_id, || self.delete_locked(&page, kind, asker))
+        self.alone(&page.space_id, || self.delete_locked(&page, kind, asker))?;
+        self.remove_dead_place(&page.space_id);
+        Ok(())
+    }
+
+    /// After an app is deleted, its own place goes too (team-apps TA-R15). What can't be removed
+    /// now goes in the next clean-up: the delete itself is done.
+    fn remove_dead_place(&self, space_id: &str) {
+        let removed = crate::app_place::removal::remove_if_dead(self.store, self.layout, space_id);
+        if let Err(e) = removed {
+            tracing::error!("the own place of a deleted app was not removed: {e}");
+        }
     }
 
     fn delete_locked(
@@ -555,7 +566,9 @@ impl<'a> Changer<'a> {
 
     /// Finishes a delete that was cut off or failed (DS-R340). A failure is counted.
     pub fn finish(&self, mark: &Removal) -> Result<(), Refusal> {
-        self.alone(&mark.space_id, || self.finish_locked(mark))
+        self.alone(&mark.space_id, || self.finish_locked(mark))?;
+        self.remove_dead_place(&mark.space_id);
+        Ok(())
     }
 
     fn finish_locked(&self, mark: &Removal) -> Result<(), Refusal> {

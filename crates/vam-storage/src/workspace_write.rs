@@ -89,6 +89,7 @@ pub fn put_workspace_file_checked<E: From<Drive9Error>>(
         None => MerkleManifest::new(workspace_id.to_string(), None),
     };
     manifest.parent_manifest_hash = previous.clone();
+    manifest.stamp_now();
     manifest.leave_out(&app_data);
 
     let entry = ManifestFile {
