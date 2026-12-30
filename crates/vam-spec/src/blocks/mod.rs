@@ -59,9 +59,11 @@ pub use catalog::{
 #[cfg(feature = "blocks")]
 pub use check::{Limits, MAX_CHOICES};
 pub use issue::{Code, Failed, Issue, Severity, MAX_ISSUES};
-pub use model::{Call, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};
+pub use model::{Call, Define, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};
 pub use parse::parse;
-pub(crate) use parse::{parse_inner, MAX_APP_SOURCE_BYTES};
+pub(crate) use parse::{
+    parse_blocks, parse_inner, parse_inner_in, valid_name, MAX_APP_SOURCE_BYTES,
+};
 #[cfg(feature = "blocks")]
 pub use print::{print_css, PrintCssError, MAX_PRINT_CSS_BYTES};
 #[cfg(feature = "blocks")]

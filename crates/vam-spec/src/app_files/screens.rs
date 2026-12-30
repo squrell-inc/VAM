@@ -10,7 +10,9 @@ use super::header::{self, is_short_line};
 use super::sql::{tokens, Kind};
 use super::{no_params, statement, App, Files, Question, ValueDef, ValueKind, SCREEN as FRAME};
 use crate::app_core::{Fault, Place};
-use crate::blocks::{parse, parse_inner, Expr, ExprKind, PathRoot, Program, MAX_APP_SOURCE_BYTES};
+use crate::blocks::{
+    parse_blocks, parse_inner, Expr, ExprKind, PathRoot, Program, MAX_APP_SOURCE_BYTES,
+};
 
 /// Most values of a route.
 const MAX_ROUTE_VALUES: usize = 16;
@@ -146,6 +148,14 @@ fn each(expr: &Expr, take: &mut impl FnMut(&Expr)) {
 
 /// What stands in `{...}` in a text, as the page check reads it.
 fn slots(text: &str) -> Vec<Expr> {
+    slot_texts(text)
+        .into_iter()
+        .filter_map(|inner| parse_inner(inner).ok())
+        .collect()
+}
+
+/// The text of each `{...}` of a text.
+pub(super) fn slot_texts(text: &str) -> Vec<&str> {
     let mut found = Vec::new();
     let mut rest = text;
     while let Some(at) = rest.find(['{', '}']) {
@@ -156,7 +166,7 @@ fn slots(text: &str) -> Vec<Expr> {
         }
         rest = &tail[1..];
         if let Some(end) = tail.starts_with('{').then(|| rest.find('}')).flatten() {
-            found.extend(parse_inner(&rest[..end]).ok());
+            found.push(&rest[..end]);
             rest = &rest[end + 1..];
         }
     }
@@ -245,8 +255,9 @@ fn program(file: &str, source: &str, faults: &mut Faults) -> Option<Program> {
         faults.push(bad.at(file, None, None));
         return None;
     }
-    match parse(source) {
-        Ok(program) => Some(program),
+    // The own blocks of the file are for `parts::read`.
+    match parse_blocks(source) {
+        Ok((program, _)) => Some(program),
         Err(e) => {
             faults.push(Bad::new(e.message, e.fix).at(file, Some(e.line), None));
             None

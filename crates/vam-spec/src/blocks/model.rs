@@ -92,3 +92,14 @@ pub struct Named {
     pub line: u32,
     pub col: u32,
 }
+
+/// `Name(a, b) = Piece(...)`, an own block as it is written (full-apps FA-R310). The names are
+/// for the reader to judge.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Define {
+    pub name: String,
+    pub params: Vec<String>,
+    pub expr: Expr,
+    pub line: u32,
+    pub col: u32,
+}
