@@ -1,5 +1,7 @@
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 
+use vam_spec::app_core::{CoreAnswer, CoreAsk, CoreRequest};
+
 use super::super::AppFiles;
 use super::*;
 
@@ -577,4 +579,44 @@ fn a_copy_stops_when_its_time_is_over() {
     let stop = SmallCopy::make(&m.app(), true, &m.scratch(), past, hold()).unwrap_err();
     assert_eq!(stop, CopyStop::OutOfTime);
     m.nothing_left();
+}
+
+/// The core of a test on a copy: the stand-in, under the real locks, as the agent's user.
+#[tokio::test]
+async fn the_core_of_a_test_works_in_the_copy_and_leaves_the_data_alone() {
+    if !crate::app_handler::network_deny_available() {
+        eprintln!("skipped: kernel lacks Landlock ABI 4");
+        return;
+    }
+    let m = Machine::new().with_data("app.db", "rows");
+    let core = crate::core_run::tests::build_stand_in(&m.base);
+    let before = m.workspace();
+    let copy = m.copy().unwrap();
+    let real = m.data("app.db");
+    let request = CoreRequest {
+        files: [("app.blocks".to_string(), format!("@@{}##", real.display()))]
+            .into_iter()
+            .collect(),
+        ask: CoreAsk::Prepare {
+            data_folder: copy.path.to_str().unwrap().to_string(),
+        },
+        limit_ms: 5_000,
+    };
+    let out = crate::core_run::run_for_test(&core, &request, Some(&copy.folder), &|_| true)
+        .await
+        .unwrap();
+    let answer: CoreAnswer = serde_json::from_slice(&out.stdout).unwrap();
+    let found = answer.state.unwrap();
+    for (what, want) in [
+        ("list data", "ok"),
+        ("read data", "ok"),
+        ("write data", "ok"),
+    ] {
+        assert_eq!(found[what], want, "{what}");
+    }
+    // 13 is "no permission".
+    assert_eq!(found[&format!("read {}", real.display())], "13");
+    drop(copy);
+    m.nothing_left();
+    assert_eq!(m.workspace(), before);
 }

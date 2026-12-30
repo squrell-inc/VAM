@@ -23,21 +23,11 @@ fn open_to_all(path: &Path) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o777)).unwrap();
 }
 
-/// A folder for a test, and `None` on a kernel that can't lock the core: there every start is
-/// refused (see `a_kernel_without_the_locks_starts_no_core`).
-fn machine() -> Option<Machine> {
-    if !network_deny_available() {
-        eprintln!("skipped: kernel lacks Landlock ABI 4");
-        return None;
-    }
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
-    open_to_all(dir.path());
-    let base = dir.path().canonicalize().unwrap();
-    let root = base.join("workspace");
-    std::fs::create_dir(&root).unwrap();
-    open_to_all(&root);
-    let core = base.join("vam-app");
-    let source = base.join("stand_in.rs");
+/// Builds the stand-in core in `dir`, for tests here and in `try_app`. Only call it where the
+/// core can be locked.
+pub(crate) fn build_stand_in(dir: &Path) -> PathBuf {
+    let core = dir.join("vam-app");
+    let source = dir.join("stand_in.rs");
     std::fs::write(&source, include_str!("stand_in.rs")).unwrap();
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let built = std::process::Command::new(rustc)
@@ -54,6 +44,23 @@ fn machine() -> Option<Machine> {
         .unwrap();
     assert!(built.success(), "the stand-in needs the static C library");
     std::fs::set_permissions(&core, std::fs::Permissions::from_mode(0o755)).unwrap();
+    core
+}
+
+/// A folder for a test, and `None` on a kernel that can't lock the core: there every start is
+/// refused (see `a_kernel_without_the_locks_starts_no_core`).
+fn machine() -> Option<Machine> {
+    if !network_deny_available() {
+        eprintln!("skipped: kernel lacks Landlock ABI 4");
+        return None;
+    }
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    open_to_all(dir.path());
+    let base = dir.path().canonicalize().unwrap();
+    let root = base.join("workspace");
+    std::fs::create_dir(&root).unwrap();
+    open_to_all(&root);
+    let core = build_stand_in(&base);
     Some(Machine {
         _dir: dir,
         root,
@@ -68,6 +75,8 @@ enum Kind {
     Trial,
     Prepare,
     Press,
+    /// Only a test of an app sends it.
+    Sample,
 }
 
 const ALL: [Kind; 5] = [
@@ -125,6 +134,7 @@ impl Machine {
                 copy_folder: SENT_COPY_FOLDER.into(),
             },
             Kind::Prepare => CoreAsk::Prepare { data_folder },
+            Kind::Sample => CoreAsk::Sample { data_folder },
             Kind::Press => CoreAsk::Press {
                 data_folder,
                 action: "add".into(),
@@ -1008,4 +1018,279 @@ async fn a_trial_whose_folder_cant_be_made_is_a_fault_of_the_machine() {
         );
         assert!(names(&theirs).is_empty(), "{link}");
     }
+}
+
+// ---- the core for a test (FA-R97, FA-R98) -------------------------------------------------------
+
+/// The data folder of a test's copy, as `try_app` makes it: its real path and the opened folder.
+struct TestCopy {
+    root: PathBuf,
+    path: PathBuf,
+    folder: OwnedFd,
+}
+
+impl Machine {
+    /// A copy beside the workspace, with a `tmp` folder that the core may not use.
+    fn test_copy(&self) -> TestCopy {
+        let root = self.disk().join("scratch");
+        let path = root.join("app/data");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::create_dir(root.join("tmp")).unwrap();
+        std::fs::write(path.join("app.db"), "copied rows").unwrap();
+        for open in [
+            &root,
+            &root.join("tmp"),
+            &root.join("app"),
+            &path,
+            &path.join("app.db"),
+        ] {
+            open_to_all(open);
+        }
+        let folder = std::fs::File::open(&path).unwrap().into();
+        TestCopy { root, path, folder }
+    }
+
+    async fn test_run(
+        &self,
+        request: &CoreRequest,
+        copy: &TestCopy,
+    ) -> Result<RunAppHandlerResponse, AppHandlerError> {
+        run_for_test(&self.core, request, Some(&copy.folder), &|_| true).await
+    }
+}
+
+fn test_request(kind: Kind, copy: &TestCopy, marks: &str) -> CoreRequest {
+    let data_folder = copy.path.to_str().unwrap().to_string();
+    let ask = match kind {
+        Kind::Check => CoreAsk::Check { old: None },
+        Kind::Prepare => CoreAsk::Prepare { data_folder },
+        Kind::Sample => CoreAsk::Sample { data_folder },
+        _ => CoreAsk::Press {
+            data_folder,
+            action: "add".into(),
+            values: Map::new(),
+        },
+    };
+    CoreRequest {
+        files: [("app.blocks".to_string(), marks.to_string())]
+            .into_iter()
+            .collect(),
+        ask,
+        limit_ms: 5_000,
+    }
+}
+
+#[tokio::test]
+async fn the_core_of_a_test_reaches_the_copy_and_nothing_else() {
+    let Some(machine) = machine().map(Machine::with_data) else {
+        return;
+    };
+    let copy = machine.test_copy();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let real = machine.app().join("data/app.db");
+    let beside = [
+        real.clone(),
+        machine.root.clone(),
+        machine.app().join("app.blocks"),
+        copy.root.join("tmp"),
+    ];
+    let mut marks: String = beside
+        .iter()
+        .map(|p| format!("@@{}##", p.display()))
+        .collect();
+    marks += &format!("%%{}##", listener.local_addr().unwrap());
+    for kind in [Kind::Prepare, Kind::Sample, Kind::Press] {
+        let out = machine
+            .test_run(&test_request(kind, &copy, &marks), &copy)
+            .await
+            .unwrap();
+        assert!(!out.snapshot_written, "{kind:?}");
+        let found = state_of(&out);
+        for path in &beside {
+            let path = path.display();
+            assert_eq!(found[format!("read {path}")], EACCES, "{kind:?} {path}");
+            assert_ne!(found[format!("write {path}")], "ok", "{kind:?} {path}");
+        }
+        for (name, expected) in [
+            ("data folder", copy.path.to_str().unwrap()),
+            ("list data", "ok"),
+            ("read data", "ok"),
+            ("write data", "ok"),
+            ("create in data", "ok"),
+            ("env", "0"),
+            ("tcp", EACCES),
+            ("tcp bind", EACCES),
+            ("unix", EACCES),
+            ("folder in data", EACCES),
+            ("tmp", EACCES),
+            ("other program", EACCES),
+            ("300 MiB of memory", "refused"),
+            ("descriptors", ""),
+        ] {
+            assert_eq!(found[name], expected, "{kind:?} {name}");
+        }
+        assert_eq!(found["uid"], agent().0.to_string());
+    }
+    // No picture, in the copy or in the workspace.
+    assert_eq!(names(&copy.path), ["app.db"]);
+    assert_eq!(names(&machine.app().join("data")), ["app.db"]);
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), "rows");
+}
+
+#[tokio::test]
+async fn a_check_in_a_test_reaches_no_data() {
+    let Some(machine) = machine().map(Machine::with_data) else {
+        return;
+    };
+    let copy = machine.test_copy();
+    let file = copy.path.join("app.db");
+    let marks = format!("@@{}##@@{}##", file.display(), copy.path.display());
+    // Also when the caller hands the copy's folder to a check.
+    let out = machine
+        .test_run(&test_request(Kind::Check, &copy, &marks), &copy)
+        .await
+        .unwrap();
+    let found = state_of(&out);
+    assert_eq!(found[format!("read {}", file.display())], EACCES);
+    assert_eq!(found[format!("write {}", file.display())], EACCES);
+    assert_eq!(found[format!("read {}", copy.path.display())], EACCES);
+}
+
+#[tokio::test]
+async fn a_file_over_100_mib_is_refused_in_a_test_and_not_in_a_press() {
+    let Some(machine) = machine().map(Machine::with_data) else {
+        return;
+    };
+    let copy = machine.test_copy();
+    let out = machine
+        .test_run(&test_request(Kind::Press, &copy, ""), &copy)
+        .await
+        .unwrap();
+    assert_eq!(state_of(&out)["101 MiB"], EFBIG);
+    let found = machine.probe(Kind::Press, "").await;
+    assert_eq!(found["101 MiB"], "ok");
+    assert_eq!(found["257 MiB"], EFBIG);
+}
+
+#[tokio::test]
+async fn a_test_without_its_lock_or_its_program_starts_no_core() {
+    let Some(machine) = machine() else {
+        return;
+    };
+    let copy = machine.test_copy();
+    let request = test_request(Kind::Press, &copy, "");
+    // A lock on the folder can't be set on a file.
+    let file: OwnedFd = std::fs::File::open(copy.path.join("app.db"))
+        .unwrap()
+        .into();
+    let unlocked = run_for_test(&machine.core, &request, Some(&file), &|_| true).await;
+    let missing = machine.disk().join("no-vam-app");
+    let gone = run_for_test(&missing, &request, Some(&copy.folder), &|_| true).await;
+    for result in [unlocked, gone] {
+        assert!(
+            matches!(result, Err(AppHandlerError::MachineUnavailable(_))),
+            "{result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_core_of_a_test_ends_when_told_when_late_and_when_dropped() {
+    let Some(machine) = machine() else {
+        return;
+    };
+    let copy = machine.test_copy();
+    let mut request = test_request(Kind::Press, &copy, "SLEEP");
+
+    // The run was stopped before it began.
+    let seen = AtomicUsize::new(0);
+    let since = Instant::now();
+    let out = run_for_test(&machine.core, &request, Some(&copy.folder), &|group| {
+        seen.store(group as usize, Ordering::SeqCst);
+        false
+    })
+    .await
+    .unwrap();
+    assert!(seen.load(Ordering::SeqCst) > 1);
+    assert_ne!(out.exit_code, 0);
+    assert!(!out.timed_out && since.elapsed() < Duration::from_secs(4));
+
+    // Its time and 1 s.
+    request.limit_ms = 200;
+    let since = Instant::now();
+    let out = machine.test_run(&request, &copy).await.unwrap();
+    assert!(out.timed_out);
+    let took = since.elapsed();
+    assert!(
+        took >= Duration::from_millis(1_200) && took < Duration::from_secs(4),
+        "{took:?}"
+    );
+
+    // Dropped half way: also what it started is gone.
+    let request = test_request(Kind::Press, &copy, "HANG");
+    let pid = copy.path.join("pid");
+    {
+        let run = machine.test_run(&request, &copy);
+        tokio::pin!(run);
+        while !std::fs::read_to_string(&pid).is_ok_and(|text| !text.is_empty()) {
+            tokio::select! {
+                done = &mut run => panic!("{done:?}"),
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+    }
+    let pid = std::fs::read_to_string(&pid).unwrap();
+    for _ in 0..100 {
+        if gone(&pid) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("process {pid} is still there");
+}
+
+#[tokio::test]
+async fn the_stand_in_gives_the_answer_that_the_files_ask_for() {
+    let Some(machine) = machine() else {
+        return;
+    };
+    let copy = machine.test_copy();
+    let marks = "-- ANSWER check {\"ok\":true}##\n\
+                 -- ANSWER press {\"ok\":false,\"error\":{\"code\":\"refused\",\"message\":\"a \\\"b\\\"\"}}##\n\
+                 -- ANSWER press:add {\"ok\":true,\"state\":{}}##\n\
+                 -- ANSWER prepare EXIT 7##\n\
+                 -- ANSWER sample SLEEP##\n";
+    let said = |kind, mut limit: u64| {
+        let mut request = test_request(kind, &copy, marks);
+        std::mem::swap(&mut request.limit_ms, &mut limit);
+        request
+    };
+    let text = |out: &RunAppHandlerResponse| String::from_utf8(out.stdout.clone()).unwrap();
+    let out = machine
+        .test_run(&said(Kind::Check, 5_000), &copy)
+        .await
+        .unwrap();
+    assert_eq!(text(&out), "{\"ok\":true}");
+    let out = machine
+        .test_run(&said(Kind::Press, 5_000), &copy)
+        .await
+        .unwrap();
+    assert_eq!(text(&out), "{\"ok\":true,\"state\":{}}");
+    let mut other = said(Kind::Press, 5_000);
+    if let CoreAsk::Press { action, .. } = &mut other.ask {
+        *action = "done".into();
+    }
+    let out = machine.test_run(&other, &copy).await.unwrap();
+    let answer: CoreAnswer = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer.error.unwrap().message, "a \"b\"");
+    let out = machine
+        .test_run(&said(Kind::Prepare, 5_000), &copy)
+        .await
+        .unwrap();
+    assert_eq!(out.exit_code, 7);
+    let out = machine
+        .test_run(&said(Kind::Sample, 100), &copy)
+        .await
+        .unwrap();
+    assert!(out.timed_out);
 }
