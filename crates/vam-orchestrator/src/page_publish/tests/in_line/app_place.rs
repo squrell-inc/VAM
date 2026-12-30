@@ -313,7 +313,11 @@ async fn held_move(world: &World, then: impl Fn(&str) + Send + Sync + 'static) -
     let page = world.page(SNACKS);
     let share = tokio::spawn(async move {
         changes
-            .share_watched(page, "org".into(), Vec::new(), watch)
+            .share_watched(
+                page,
+                crate::page_share::Audience::without_levels("org", &[]),
+                watch,
+            )
             .await
     });
     tokio::task::spawn_blocking(move || reached.recv_timeout(Duration::from_secs(30)).unwrap())

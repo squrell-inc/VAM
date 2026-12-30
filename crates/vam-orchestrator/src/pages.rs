@@ -140,6 +140,9 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         CREATE INDEX IF NOT EXISTS idx_page_reads_day ON page_reads(day);
         ",
     )?;
+    // Team-apps TA-R40: the levels on an app. Empty in every row from before, which opens nothing.
+    crate::spaces::add_column_if_missing(connection, "pages", "org_level", "TEXT")?;
+    crate::spaces::add_column_if_missing(connection, "page_audience_users", "level", "TEXT")?;
     Ok(())
 }
 
@@ -1221,12 +1224,12 @@ mod tests {
                 .map(|c| c.unwrap())
                 .collect()
         };
-        for want in ["audience", "audience_updated_at"] {
+        for want in ["audience", "audience_updated_at", "org_level"] {
             assert!(cols("pages").contains(&want.to_string()), "pages.{want}");
         }
         assert_eq!(
             cols("page_audience_users"),
-            vec!["page_id", "user_id", "added_at"]
+            vec!["page_id", "user_id", "added_at", "level"]
         );
         assert_eq!(
             cols("page_reads"),

@@ -356,7 +356,13 @@ impl World {
     async fn share(&self, page: &str) {
         let page = self.store.get_page_any_owner(page).unwrap().unwrap();
         let changes = self.changes();
-        changes.share(page, "org".into(), Vec::new()).await.unwrap();
+        changes
+            .share(
+                page,
+                crate::page_share::Audience::without_levels("org", &[]),
+            )
+            .await
+            .unwrap();
     }
 
     /// `DELETE /v1/apps/{id}/spaces/{space}`.

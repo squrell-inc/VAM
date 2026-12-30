@@ -1365,7 +1365,10 @@ pub(crate) fn share(bench: &Bench) -> String {
         .unwrap()
         .unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let shared = changes.share(page, "org".into(), Vec::new());
+    let shared = changes.share(
+        page,
+        crate::page_share::Audience::without_levels("org", &[]),
+    );
     runtime.block_on(shared).unwrap();
     let page = bench
         .store

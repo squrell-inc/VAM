@@ -4945,7 +4945,7 @@ mod tests {
         let old = row.space_id.clone();
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime
-            .block_on(changes.share(row, "org".into(), Vec::new()))
+            .block_on(changes.share(row, crate::page_share::Audience::without_levels("org", &[])))
             .unwrap();
         let now = store.get_page_any_owner(page).unwrap().unwrap();
         assert_ne!(now.space_id, old);

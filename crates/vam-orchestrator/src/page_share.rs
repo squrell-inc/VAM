@@ -1,10 +1,11 @@
 //! Share links (design `pages-share-links.md`, spec `share-links/1-share-links.md`): who may read
 //! a page, the audience the owner sets, and the log of who opened it.
 //!
-//! [`page_access`] is the one check behind `GET /v1/pages/{id}` and the asset route. It reads the
-//! page, the audience and the org switch from the store on every call and keeps nothing, so a
-//! change applies on the next read (SL-R5). Every refusal is `None`, which the routes answer
-//! exactly as a missing page (SL-R3).
+//! [`page_access`] is the one check behind `GET /v1/pages/{id}` and the asset route, and the one
+//! function that gives a person's level on an app (team-apps TA-R43). It reads the page, the
+//! audience and the org switch from the store on every call and keeps nothing, so a change applies
+//! on the next read (SL-R5). Every refusal is `None`, which the routes answer exactly as a missing
+//! page (SL-R3).
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -31,11 +32,66 @@ pub struct Caller<'a> {
     pub app_key: bool,
 }
 
+/// What a person who is not the owner may do with an app, from low to high (team-apps).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Look,
+    Use,
+    Change,
+}
+
+impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Level::Look => "look",
+            Level::Use => "use",
+            Level::Change => "change",
+        }
+    }
+
+    /// The level a word stands for. Any other word stands for none.
+    pub fn parse(word: &str) -> Option<Level> {
+        match word {
+            "look" => Some(Level::Look),
+            "use" => Some(Level::Use),
+            "change" => Some(Level::Change),
+            _ => None,
+        }
+    }
+}
+
+/// Who a page is shared with, as one save of the audience stores it. Only an app has levels.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Audience {
+    /// One of [`AUDIENCES`].
+    pub audience: String,
+    /// The level of the whole company, for an app with `org`.
+    pub org_level: Option<Level>,
+    /// The people named, each with their level on an app.
+    pub people: Vec<(String, Option<Level>)>,
+}
+
+impl Audience {
+    /// An audience that gives nobody a level: that of every page that is not an app.
+    pub fn without_levels(audience: &str, user_ids: &[String]) -> Audience {
+        Audience {
+            audience: audience.to_string(),
+            org_level: None,
+            people: user_ids.iter().map(|id| (id.clone(), None)).collect(),
+        }
+    }
+
+    pub fn user_ids(&self) -> Vec<String> {
+        self.people.iter().map(|(id, _)| id.clone()).collect()
+    }
+}
+
 /// What the check decided for a caller who may read the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Access {
     Owner(PageRow),
-    Viewer(PageRow),
+    /// Someone else: with their level on an app, and `None` on any other page.
+    Viewer(PageRow, Option<Level>),
 }
 
 /// A user the audience may name or that may read as a viewer: never the seeded `operator` or
@@ -59,10 +115,13 @@ fn is_active_user(connection: &Connection, user_id: &str) -> Result<bool, Orches
 /// refused reader alike). One store read, taken under one lock; nothing is cached.
 ///
 /// - The owner reads their own page (an App key never does: it never reaches a page route).
-/// - Anyone else is a viewer only when the owner is an active user, the caller is an active user
-///   that is not the seeded `operator`/`local` or a `marketplace:` row and not an App key, and the
-///   audience lets them in: `users` with a `page_audience_users` row, or `org` while `orgSharing`
-///   is on. With `orgSharing` off an `org` page reads as `owner` (the stored value is kept).
+/// - Anyone else must be an active user that is not the seeded `operator`/`local` or a
+///   `marketplace:` row, and not an App key.
+/// - On an app they need a level ([`level_on_app`]); without one they are refused. The owner's
+///   account may be closed (team-apps TA-R53).
+/// - On any other page the owner must be an active user and the audience must let them in: `users`
+///   with a `page_audience_users` row, or `org` while `orgSharing` is on. With `orgSharing` off an
+///   `org` page reads as `owner` (the stored value is kept).
 pub fn page_access(
     store: &SqliteWorkflowStore,
     caller: &Caller<'_>,
@@ -89,6 +148,10 @@ pub fn page_access(
     if !is_nameable_user_id(reader) || !is_active_user(&connection, reader)? {
         return Ok(None);
     }
+    if page.kind == "app" {
+        let level = level_on_app(&connection, &page, reader)?;
+        return Ok(level.map(|level| Access::Viewer(page, Some(level))));
+    }
     if !is_active_user(&connection, &page.owner_user_id)? {
         return Ok(None);
     }
@@ -106,7 +169,54 @@ pub fn page_access(
         "org" => crate::node_sharing::settings_on(&connection)?.org_sharing,
         _ => false,
     };
-    Ok(allowed.then_some(Access::Viewer(page)))
+    Ok(allowed.then_some(Access::Viewer(page, None)))
+}
+
+/// The level of `reader`, an active person who is not the owner, on an app (team-apps TA-R43,
+/// TA-R44): the higher of their own level by name, under `users` or `org`, and that of the whole
+/// company, under `org` while `orgSharing` is on. None for an app that is not in its own place.
+fn level_on_app(
+    connection: &Connection,
+    page: &PageRow,
+    reader: &str,
+) -> Result<Option<Level>, OrchestratorError> {
+    let place_of = crate::app_place::page_of_place_in(connection, &page.space_id)?;
+    if place_of.as_deref() != Some(page.page_id.as_str())
+        || !matches!(page.audience.as_str(), "users" | "org")
+    {
+        return Ok(None);
+    }
+    let named: Option<String> = connection
+        .query_row(
+            "SELECT level FROM page_audience_users WHERE page_id = ?1 AND user_id = ?2",
+            params![page.page_id, reader],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let company =
+        if page.audience == "org" && crate::node_sharing::settings_on(connection)?.org_sharing {
+            org_level_of(connection, &page.page_id)?
+        } else {
+            None
+        };
+    // `None` is below every level.
+    Ok(named.as_deref().and_then(Level::parse).max(company))
+}
+
+fn org_level_of(
+    connection: &Connection,
+    page_id: &str,
+) -> Result<Option<Level>, OrchestratorError> {
+    let word: Option<String> = connection
+        .query_row(
+            "SELECT org_level FROM pages WHERE page_id = ?1",
+            params![page_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(word.as_deref().and_then(Level::parse))
 }
 
 /// One reader in the owner's "who opened it" list.
@@ -127,6 +237,8 @@ pub struct AudiencePerson {
     pub user_id: String,
     pub username: String,
     pub display_name: Option<String>,
+    /// Their level by name on an app.
+    pub level: Option<Level>,
 }
 
 pub fn now_secs() -> i64 {
@@ -143,20 +255,27 @@ pub fn utc_day(secs: i64) -> String {
         .unwrap_or_default()
 }
 
-/// The writes of [`SqliteWorkflowStore::set_page_audience`] in a transaction of the caller, for
-/// the move that stores the audience in its own step (team-apps TA-R6).
+/// The writes of [`SqliteWorkflowStore::save_page_audience`] in a transaction of the caller, for
+/// the move that stores the audience in its own step (team-apps TA-R6). Levels are kept for an app
+/// only. An app with `org` keeps the named people too, any other page does not.
 pub(crate) fn set_page_audience_in(
     tx: &rusqlite::Connection,
     owner: &str,
     page_id: &str,
-    audience: &str,
-    user_ids: &[String],
+    to: &Audience,
 ) -> Result<bool, OrchestratorError> {
     let now = now_secs();
     let changed = tx.execute(
-        "UPDATE pages SET audience = ?3, audience_updated_at = ?4
+        "UPDATE pages SET audience = ?3, audience_updated_at = ?4,
+             org_level = CASE WHEN kind = 'app' AND ?3 = 'org' THEN ?5 END
          WHERE page_id = ?1 AND owner_user_id = ?2",
-        params![page_id, crate::owner::resolved_owner(owner), audience, now],
+        params![
+            page_id,
+            crate::owner::resolved_owner(owner),
+            to.audience,
+            now,
+            to.org_level.map(Level::as_str)
+        ],
     )?;
     if changed == 0 {
         return Ok(false);
@@ -165,14 +284,14 @@ pub(crate) fn set_page_audience_in(
         "DELETE FROM page_audience_users WHERE page_id = ?1",
         params![page_id],
     )?;
-    if audience == "users" {
-        for id in user_ids {
-            tx.execute(
-                "INSERT OR IGNORE INTO page_audience_users (page_id, user_id, added_at)
-                 VALUES (?1, ?2, ?3)",
-                params![page_id, id, now],
-            )?;
-        }
+    for (id, level) in &to.people {
+        tx.execute(
+            "INSERT OR IGNORE INTO page_audience_users (page_id, user_id, added_at, level)
+             SELECT page_id, ?2, ?3, CASE WHEN kind = 'app' THEN ?4 END FROM pages
+             WHERE page_id = ?1
+                 AND (audience = 'users' OR (audience = 'org' AND kind = 'app'))",
+            params![page_id, id, now, level.map(Level::as_str)],
+        )?;
     }
     tx.execute(
         "DELETE FROM page_audience_users WHERE page_id = ?1 AND user_id IN
@@ -205,9 +324,25 @@ impl SqliteWorkflowStore {
     }
 
     /// Sets the audience of a page `owner` owns, in one transaction: the `audience`, its
-    /// `audience_updated_at`, and the named rows replaced by `user_ids` (none for `owner` and
-    /// `org`). A stored row for a user deactivated since is dropped too (SL-R38). `false` when
-    /// `owner` does not own the page.
+    /// `audience_updated_at`, the company's level, and the named rows with their levels replaced
+    /// (none for `owner`, and for `org` on a page that is not an app). A stored row for a user
+    /// deactivated since is dropped too (SL-R38). `false` when `owner` does not own the page.
+    pub fn save_page_audience(
+        &self,
+        owner: &str,
+        page_id: &str,
+        to: &Audience,
+    ) -> Result<bool, OrchestratorError> {
+        let mut connection = self.pages_conn()?;
+        let tx = connection.transaction()?;
+        if !set_page_audience_in(&tx, owner, page_id, to)? {
+            return Ok(false);
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// [`save_page_audience`](Self::save_page_audience) without levels.
     pub fn set_page_audience(
         &self,
         owner: &str,
@@ -215,13 +350,13 @@ impl SqliteWorkflowStore {
         audience: &str,
         user_ids: &[String],
     ) -> Result<bool, OrchestratorError> {
-        let mut connection = self.pages_conn()?;
-        let tx = connection.transaction()?;
-        if !set_page_audience_in(&tx, owner, page_id, audience, user_ids)? {
-            return Ok(false);
-        }
-        tx.commit()?;
-        Ok(true)
+        let to = Audience::without_levels(audience, user_ids);
+        self.save_page_audience(owner, page_id, &to)
+    }
+
+    /// The stored level of the whole company on the page, whether the org switch is on or not.
+    pub fn page_org_level(&self, page_id: &str) -> Result<Option<Level>, OrchestratorError> {
+        org_level_of(&*self.pages_conn()?, page_id)
     }
 
     /// The user ids stored for the page, deactivated or not, sorted.
@@ -243,7 +378,7 @@ impl SqliteWorkflowStore {
     ) -> Result<Vec<AudiencePerson>, OrchestratorError> {
         let connection = self.pages_conn()?;
         let mut stmt = connection.prepare(
-            "SELECT u.user_id, u.username, u.display_name
+            "SELECT u.user_id, u.username, u.display_name, a.level
              FROM page_audience_users a JOIN users u ON u.user_id = a.user_id
              WHERE a.page_id = ?1 AND u.deactivated_at IS NULL
              ORDER BY a.added_at, u.user_id",
@@ -254,6 +389,10 @@ impl SqliteWorkflowStore {
                     user_id: r.get(0)?,
                     username: r.get(1)?,
                     display_name: r.get(2)?,
+                    level: r
+                        .get::<_, Option<String>>(3)?
+                        .as_deref()
+                        .and_then(Level::parse),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -386,13 +525,216 @@ mod tests {
     fn kind(a: Option<Access>) -> &'static str {
         match a {
             Some(Access::Owner(_)) => "owner",
-            Some(Access::Viewer(_)) => "viewer",
+            Some(Access::Viewer(..)) => "viewer",
             None => "none",
         }
     }
 
     fn check(store: &SqliteWorkflowStore, user: &str, id: &str) -> &'static str {
         kind(page_access(store, &who(user), id).unwrap())
+    }
+
+    /// A small app of `owner` that was published in a workspace and, with `moved`, is in its own
+    /// place.
+    fn app(store: &SqliteWorkflowStore, owner: &str, moved: bool) -> String {
+        let id = store
+            .publish_page_version(&NewVersion {
+                owner_user_id: owner,
+                space_id: "sp_a",
+                path: "apps/snacks/app.blocks",
+                kind: "app",
+                title: "Snacks",
+                size: None,
+                refresh_note: None,
+                agent_urn: "urn:vam:agent:x",
+                agent_version: "1.0.0",
+                thread_id: "th_1",
+                manifest_hash: "h1",
+                source_manifest: None,
+                run_id: "run-1",
+                call_id: "call-1",
+                bytes_total: 1,
+                asset_count: 0,
+                clean_report: "[]",
+            })
+            .unwrap()
+            .page_id;
+        if moved {
+            let conn = store.pages_conn().unwrap();
+            crate::app_place::make_place_in(&conn, "sp_place", owner, &id).unwrap();
+            conn.execute(
+                "UPDATE pages SET space_id = 'sp_place' WHERE page_id = ?1",
+                params![id],
+            )
+            .unwrap();
+        }
+        id
+    }
+
+    fn give(
+        store: &SqliteWorkflowStore,
+        id: &str,
+        audience: &str,
+        org_level: Option<Level>,
+        people: &[(&str, Option<Level>)],
+    ) {
+        let to = Audience {
+            audience: audience.to_string(),
+            org_level,
+            people: people.iter().map(|(p, l)| (p.to_string(), *l)).collect(),
+        };
+        assert!(store.save_page_audience("alice", id, &to).unwrap());
+    }
+
+    fn level(store: &SqliteWorkflowStore, user: &str, id: &str) -> &'static str {
+        match page_access(store, &who(user), id).unwrap() {
+            Some(Access::Owner(_)) => "owner",
+            Some(Access::Viewer(_, level)) => level.map_or("viewer", Level::as_str),
+            None => "none",
+        }
+    }
+
+    /// Team-apps TA-R43: who has no level, and the level of a named person.
+    #[test]
+    fn an_app_gives_a_level_only_from_its_own_place_to_an_active_person() {
+        use Level::{Change, Look, Use};
+        let store = store_with(&["alice", "bob", "carol", "gone"]);
+        let id = app(&store, "alice", true);
+        assert_eq!(level(&store, "alice", &id), "owner");
+        assert_eq!(level(&store, "bob", &id), "none");
+        for (given, word) in [(Look, "look"), (Use, "use"), (Change, "change")] {
+            give(&store, &id, "users", None, &[("bob", Some(given))]);
+            assert_eq!(level(&store, "bob", &id), word);
+            assert_eq!(level(&store, "carol", &id), "none");
+        }
+        // A company level is not stored beside `users`, and would not count there.
+        give(&store, &id, "users", Some(Use), &[("bob", Some(Look))]);
+        assert_eq!(store.page_org_level(&id).unwrap(), None);
+        assert_eq!(level(&store, "carol", &id), "none");
+        // A row and an `org` of phase 1, without a level.
+        give(&store, &id, "users", None, &[("bob", None)]);
+        assert_eq!(level(&store, "bob", &id), "none");
+        give(&store, &id, "org", None, &[("bob", None)]);
+        assert_eq!(level(&store, "bob", &id), "none");
+        assert_eq!(level(&store, "carol", &id), "none");
+        // A word nobody knows.
+        give(&store, &id, "org", Some(Look), &[("bob", Some(Use))]);
+        let sql = |sql: &str| store.pages_conn().unwrap().execute(sql, []).unwrap();
+        sql("UPDATE page_audience_users SET level = 'approver'");
+        sql("UPDATE pages SET org_level = 'all'");
+        assert_eq!(level(&store, "bob", &id), "none");
+        // An audience of `owner` with rows left behind.
+        give(&store, &id, "users", None, &[("bob", Some(Use))]);
+        sql("UPDATE pages SET audience = 'owner'");
+        assert_eq!(level(&store, "bob", &id), "none");
+
+        // The seeded rows, a `marketplace:` row, an unknown id, an App key, a closed account.
+        give(
+            &store,
+            &id,
+            "org",
+            Some(Use),
+            &[("bob", Some(Use)), ("operator", Some(Change))],
+        );
+        for refused in [
+            OPERATOR_USER_ID,
+            LOCAL_USER_ID,
+            "marketplace:acme",
+            "nobody",
+        ] {
+            assert_eq!(level(&store, refused, &id), "none", "{refused}");
+        }
+        let key = Caller {
+            user_id: "bob",
+            app_key: true,
+        };
+        assert!(page_access(&store, &key, &id).unwrap().is_none());
+        store.deactivate_user("gone").unwrap();
+        assert_eq!(level(&store, "gone", &id), "none");
+
+        // An app still in a workspace, whatever is stored on it.
+        let store = store_with(&["alice", "bob"]);
+        let id = app(&store, "alice", false);
+        give(&store, &id, "org", Some(Use), &[("bob", Some(Change))]);
+        assert_eq!(level(&store, "bob", &id), "none");
+        assert_eq!(level(&store, "alice", &id), "owner");
+    }
+
+    /// Team-apps TA-R44, TA-R53: the higher of the two levels; the org switch takes the
+    /// company's away and keeps it stored; a closed account of the owner closes a document and
+    /// not an app in its place.
+    #[test]
+    fn the_higher_level_counts_and_the_switch_takes_only_the_companys() {
+        use Level::{Change, Look, Use};
+        let store = store_with(&["alice", "bob", "carol", "dave"]);
+        let id = app(&store, "alice", true);
+        let doc = publish(&store, "alice");
+        let people = [("bob", Some(Change)), ("dave", Some(Look))];
+        give(&store, &id, "org", Some(Use), &people);
+        assert_eq!(level(&store, "bob", &id), "change");
+        assert_eq!(level(&store, "carol", &id), "use");
+        assert_eq!(level(&store, "dave", &id), "use");
+        store.put_node_org_sharing(false).unwrap();
+        assert_eq!(level(&store, "bob", &id), "change");
+        assert_eq!(level(&store, "carol", &id), "none");
+        assert_eq!(level(&store, "dave", &id), "look");
+        assert_eq!(store.page_org_level(&id).unwrap(), Some(Use));
+        store.put_node_org_sharing(true).unwrap();
+        assert_eq!(level(&store, "carol", &id), "use");
+
+        store.set_page_audience("alice", &doc, "org", &[]).unwrap();
+        assert_eq!(level(&store, "carol", &doc), "viewer");
+        store.deactivate_user("alice").unwrap();
+        assert_eq!(level(&store, "carol", &doc), "none");
+        assert_eq!(level(&store, "carol", &id), "use");
+        assert_eq!(level(&store, "bob", &id), "change");
+    }
+
+    /// Team-apps TA-R42: a page that is not an app keeps no level and no names beside `org`.
+    #[test]
+    fn a_document_stores_no_level() {
+        use Level::{Change, Use};
+        let store = store_with(&["alice", "bob"]);
+        let doc = publish(&store, "alice");
+        give(&store, &doc, "users", None, &[("bob", Some(Change))]);
+        assert_eq!(store.page_audience_people(&doc).unwrap()[0].level, None);
+        assert_eq!(level(&store, "bob", &doc), "viewer");
+        give(&store, &doc, "org", Some(Use), &[("bob", Some(Change))]);
+        assert_eq!(store.page_org_level(&doc).unwrap(), None);
+        assert!(store.page_audience_user_ids(&doc).unwrap().is_empty());
+        assert_eq!(level(&store, "bob", &doc), "viewer");
+    }
+
+    /// Team-apps TA-R43: a database from before the levels opens, and what it shares of an app
+    /// gives nobody a level.
+    #[test]
+    fn a_database_without_levels_opens_and_gives_nobody_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vam.db");
+        let (people, company) = {
+            let store = SqliteWorkflowStore::open(&path).unwrap();
+            for u in ["alice", "bob"] {
+                store.create_user_with_role(u, u, UserRole::Member).unwrap();
+            }
+            let people = app(&store, "alice", true);
+            give(&store, &people, "users", None, &[("bob", None)]);
+            let company = publish(&store, "alice");
+            let conn = store.pages_conn().unwrap();
+            conn.execute_batch(&format!(
+                "UPDATE pages SET kind = 'app', space_id = 'sp_two', audience = 'org'
+                     WHERE page_id = '{company}';
+                 ALTER TABLE pages DROP COLUMN org_level;
+                 ALTER TABLE page_audience_users DROP COLUMN level;"
+            ))
+            .unwrap();
+            crate::app_place::make_place_in(&conn, "sp_two", "alice", &company).unwrap();
+            (people, company)
+        };
+        let store = SqliteWorkflowStore::open(&path).unwrap();
+        assert_eq!(level(&store, "bob", &people), "none");
+        assert_eq!(level(&store, "bob", &company), "none");
+        assert_eq!(level(&store, "alice", &people), "owner");
+        assert_eq!(store.page_audience_user_ids(&people).unwrap(), vec!["bob"]);
     }
 
     /// SL-R2, SL-R5, SL-R6: the owner always reads; the others by audience, read fresh each call;
