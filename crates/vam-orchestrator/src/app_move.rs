@@ -22,12 +22,12 @@ use crate::app_retention::removing::{refuse_data_of, space_is_going_in};
 use crate::data_sets::moving::Mover;
 use crate::data_sets::pressing::DELETING;
 use crate::data_sets::starting::report_moves;
-use crate::data_sets::{histories, page_folder, HISTORY_WAIT};
+use crate::data_sets::{histories, page_folder, State, HISTORY_WAIT};
 use crate::error::OrchestratorError;
 use crate::outside_action_confirm::SYSTEM_RUN_PREFIX;
 use crate::page_calls::Reply;
 use crate::page_data::turn::{
-    blocking, detached, doing_of, Changes, Doing, EndAppSession, InUse, LET_GO,
+    blocking, detached, doing_of, known_reason, Changes, Doing, EndAppSession, InUse, LET_GO,
 };
 use crate::page_data::{Changer, Refusal};
 use crate::page_publish::{delete_manifest, manifest_file_name, MANIFEST_PREFIX};
@@ -259,7 +259,24 @@ impl Move<'_> {
             .move_space(&page.space_id)
             .map_err(|reason| Refusal::NotSaved(reason.as_str()))?;
         report_moves(self.store, None, &moved.apps);
-        if self.store.data_set_of_page(&page.page_id)?.is_some() {
+        // The move above only warns when it can't take a folder out of HEAD, and after the step
+        // nothing here would try again (TA-R17, TA-R18).
+        let old = page.space_id.as_str();
+        let cut = self
+            .store
+            .data_set_locks
+            .with(old, || mover.finish_cuts(old));
+        cut.map_err(|reason| {
+            let reason = reason.as_str();
+            tracing::error!(page = %page.page_id, reason, "the old copy of the data stayed");
+            Refusal::Storage
+        })?;
+        if let Some(set) = self.store.data_set_of_page(&page.page_id)? {
+            // The last changes are not in its history, however long ago that was (TA-R5). The
+            // next save that works clears this.
+            if set.state == State::NotSaved {
+                return Err(Refusal::NotSaved(known_reason(set.state_reason.as_deref())));
+            }
             return histories(self.layout)
                 .open(&page.page_id, HISTORY_WAIT)
                 .and_then(|mut history| history.check_newest())

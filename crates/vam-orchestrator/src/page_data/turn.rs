@@ -432,7 +432,7 @@ impl<E: EndAppSession + Clone> Changes<E> {
 }
 
 /// The register's word for why data was not saved.
-fn known_reason(reason: Option<&str>) -> &'static str {
+pub(crate) fn known_reason(reason: Option<&str>) -> &'static str {
     use crate::data_sets::Reason as R;
     [
         R::OverBytes,

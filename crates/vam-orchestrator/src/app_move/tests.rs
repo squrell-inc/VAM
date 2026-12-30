@@ -411,6 +411,45 @@ async fn a_refused_move_leaves_the_app_as_it_was() {
 }
 
 #[tokio::test]
+async fn an_app_whose_last_changes_were_not_saved_moves_after_the_next_good_save() {
+    let rig = Rig::new();
+    // No machine is left that this share could end.
+    rig.sql("UPDATE data_sets SET state = 'not_saved', state_reason = 'disk_full'");
+    assert_eq!(rig.share().await, Err(Refusal::NotSaved("disk_full")));
+    rig.stayed();
+    rig.whole();
+
+    // The owner's way out: the next save that works, here that of a run's end.
+    rig.node.start("sess-mv", None);
+    rig.node.end("sess-mv", Disposition::Live);
+    assert_eq!(rig.share().await, Ok(()));
+    rig.moved();
+}
+
+#[tokio::test]
+async fn an_old_copy_that_cant_be_taken_out_refuses_the_move() {
+    let mut rig = Rig::new();
+    // An app whose data the move takes out of the saved files itself.
+    rig.page = rig.node.publish("todo", Some("data"));
+    let page_json = page_json(Some("data"));
+    rig.node.set_head(&files(&[
+        ("apps/todo/page.json", page_json.as_bytes()),
+        ("apps/todo/data/a", b"one"),
+    ]));
+    // HEAD can't be written.
+    let in_the_way = rig.node.layout.head_path(SPACE).with_extension("tmp");
+    fs::create_dir(&in_the_way).unwrap();
+    assert_eq!(rig.share().await, Err(Refusal::Storage));
+    rig.stayed();
+
+    fs::remove_dir(&in_the_way).unwrap();
+    assert_eq!(rig.share().await, Ok(()));
+    assert_ne!(rig.row().space_id, SPACE);
+    let data = Mover::new(&rig.node.store, &rig.node.layout);
+    assert!(!data.in_head(SPACE, "apps/todo/data").unwrap().files);
+}
+
+#[tokio::test]
 async fn an_unsure_commit_is_answered_by_where_the_app_is() {
     let rig = Rig::new();
     let watch = stop_at(MoveStep::Committed);
