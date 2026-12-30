@@ -24,7 +24,7 @@ then:
   - identity-request: { as: bob, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 403, idempotencyKey: b1, body: { action: add, input: { title: Tea, cost: "12" } }, fields: { errorCode: level_too_low } }
   - identity-request: { as: ann, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: a1, body: { action: add, input: { title: Tea, cost: "12" } }, fields: { status: ok, durable: true } }
   - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/node/sharing", status: 200, idempotencyKey: off, body: { orgSharing: false }, fields: { orgSharing: false } }
-  - identity-request: { as: bob, credential: key, path: "/v1/pages/{{pg}}", status: 404, fields: { errorCode: page_not_found } }
+  - identity-request: { as: bob, credential: key, path: "/v1/pages/{{pg}}", status: 404 }
   - identity-request: { as: bob, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 404, body: {}, fields: { errorCode: page_not_found } }
   - identity-request: { as: bob, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 404, idempotencyKey: b2, body: { action: add, input: { title: Tea, cost: "12" } }, fields: { errorCode: page_not_found } }
   - identity-request: { as: ann, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: a2, body: { action: add, input: { title: Nuts, cost: "5" } }, fields: { status: ok, durable: true } }

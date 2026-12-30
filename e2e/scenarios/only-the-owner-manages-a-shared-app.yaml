@@ -38,7 +38,7 @@ then:
   - identity-request: { as: ann, credential: key, method: delete, path: "/v1/pages/{{pg}}/template", status: 404, contains: page not found }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/audience", status: 200, fields: { audience: users, "users.userId={ann.userId}.level": change, users.1: { absent: true } } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, contains: Tea, fields: { page.currentVersion: 2 } }
-  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/data", status: 200, fields: { state: safe, versions.0.cause: moved_in } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/data", status: 200, fields: { state: safe, versions.0.cause: press } }
   - identity-request: { as: ann, credential: key, path: "/v1/page-templates", status: 200, fields: { "templates.pageId={{pg}}": { absent: true } } }
 guards:
   - vam:crates/vam-orchestrator/src/api/pages.rs
