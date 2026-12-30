@@ -254,9 +254,31 @@ summary.vam-b-section-title { cursor: pointer; }
 .vam-b-btn:focus-visible, .vam-b-search:focus-visible, .vam-b-field :focus-visible, .vam-b-tabradio:focus-visible ~ .vam-b-tablist { outline: 3px solid var(--b-ring); outline-offset: 1px; }
 
 .vam-b-chart { margin: 0; display: flex; flex-direction: column; gap: var(--b-sp); }
+/* It measures its own box, and is stretched, because a box that does so has no width of its own. */
+.vam-b-chart:has(svg) { container-type: inline-size; width: 100%; }
 .vam-b-chart svg { width: 100%; height: auto; display: block; }
 .vam-b-chart svg.vam-b-pie { max-width: 260px; margin: 0 auto; }
+/* A drawing is --b-w units wide, and its letters are --b-k of the box inside its padding: 10 to 16 px from
+ * 246 px, which is a box of 280, to 1200. In a
+ * small box they are large for the drawing, and the labels marked odd hide (FA-R304). */
+.vam-b-chart svg { --b-k: .041; }
+.vam-b-w320 { --b-w: 320; }
+.vam-b-w720 { --b-w: 720; }
 .vam-b-axis { fill: var(--b-soft); font-size: 11px; }
+.vam-b-x, .vam-b-y { font-size: calc(var(--b-w, 480) * var(--b-k) * 1px); }
+.vam-b-x { dominant-baseline: hanging; }
+.vam-b-y { dominant-baseline: central; }
+.vam-b-odd { display: none; }
+@container (min-width: 390px) {
+  .vam-b-chart svg { --b-k: .0257; }
+}
+@container (min-width: 620px) {
+  .vam-b-chart svg { --b-k: .0162; }
+  .vam-b-odd { display: inline; }
+}
+@container (min-width: 980px) {
+  .vam-b-chart svg { --b-k: .011; }
+}
 .vam-b-axisline, .vam-b-grid-line { stroke: var(--b-edge); stroke-width: 1; fill: none; }
 .vam-b-grid-line { stroke-dasharray: 3 4; }
 .vam-b-s0 { --b-s: var(--b-c1); }
@@ -273,6 +295,38 @@ summary.vam-b-section-title { cursor: pointer; }
 .vam-b-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px var(--b-mid); font-size: 0.8125rem; }
 .vam-b-legend li { min-width: 0; }
 .vam-b-key { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: calc(var(--b-round) / 4); background: var(--b-s); }
+/* The value card of a category, under the mouse or a finger. None of it is on paper. */
+.vam-b-hit { fill: transparent; }
+.vam-b-wedge { fill: var(--b-s); opacity: 0; }
+.vam-b-guide { stroke: var(--b-soft); }
+.vam-b-guide, .vam-b-tip { visibility: hidden; pointer-events: none; }
+.vam-b-tip > rect { fill: var(--b-raised); stroke: var(--b-edge); }
+.vam-b-tip > text { fill: var(--b-ink); font-size: 11px; }
+.vam-b-tip > circle { fill: var(--b-s); }
+.vam-b-axisline ~ * .vam-b-tip > * { transform: scale(calc(var(--b-w, 480) * var(--b-k) / 11)); }
+@media screen {
+  .vam-b-at:hover > .vam-b-hit { fill: var(--b-hover); }
+  .vam-b-at:hover > * { visibility: visible; opacity: 1; }
+  /* A pie's other slices fade. Its legend answers too, for the first twelve, where there are cards. */
+  .vam-b-slice:has(~.vam-b-at:hover),
+  .vam-b-chart:has(li:nth-child(-n+12):hover) .vam-b-slice:has(~g) { opacity: 0.35; }
+  .vam-b-chart:has(li:nth-child(1):hover) .vam-b-pie>g:nth-of-type(1) *,
+  .vam-b-chart:has(li:nth-child(2):hover) .vam-b-pie>g:nth-of-type(2) *,
+  .vam-b-chart:has(li:nth-child(3):hover) .vam-b-pie>g:nth-of-type(3) *,
+  .vam-b-chart:has(li:nth-child(4):hover) .vam-b-pie>g:nth-of-type(4) *,
+  .vam-b-chart:has(li:nth-child(5):hover) .vam-b-pie>g:nth-of-type(5) *,
+  .vam-b-chart:has(li:nth-child(6):hover) .vam-b-pie>g:nth-of-type(6) *,
+  .vam-b-chart:has(li:nth-child(7):hover) .vam-b-pie>g:nth-of-type(7) *,
+  .vam-b-chart:has(li:nth-child(8):hover) .vam-b-pie>g:nth-of-type(8) *,
+  .vam-b-chart:has(li:nth-child(9):hover) .vam-b-pie>g:nth-of-type(9) *,
+  .vam-b-chart:has(li:nth-child(10):hover) .vam-b-pie>g:nth-of-type(10) *,
+  .vam-b-chart:has(li:nth-child(11):hover) .vam-b-pie>g:nth-of-type(11) *,
+  .vam-b-chart:has(li:nth-child(12):hover) .vam-b-pie>g:nth-of-type(12) * { visibility: visible; opacity: 1; }
+}
+/* iOS only gives a finger the hover of what looks pressable. */
+@media (hover: none) {
+  .vam-b-at, .vam-b-chart:has(.vam-b-at) li { cursor: pointer; }
+}
 
 .vam-b-html { display: block; }
 
