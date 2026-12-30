@@ -6629,6 +6629,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CreateSnapshotResponse"
+        "400":
+          description: |
+            `snapshotId` must be 1 to 128 ASCII letters, digits, `-`, `_`, `.` or `:`, and not
+            `.` or `..`.
+        "409":
+          description: The snapshotId is already in use.
 
   /v1/sessions/restore:
     post:
@@ -6654,6 +6660,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RestoreSessionResponse"
+        "400":
+          description: |
+            `newSessionId` must be 1 to 128 ASCII letters, digits, `-`, `_`, `.` or `:`, and not
+            `.` or `..`.
+        "404":
+          description: The snapshot doesn't exist or isn't the caller's.
+        "409":
+          description: The newSessionId is already in use.
 
   /v1/people:
     get:
