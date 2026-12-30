@@ -150,12 +150,12 @@ fn has_scheme(v: &str) -> bool {
     }
 }
 
-/// An input of type `list`: rows, which only an agent can send (UA-R8).
 /// Whether an object of the schema may have fields that it does not name (`x-open`).
 fn is_open(node: &Value) -> bool {
     node.get("x-open") == Some(&Value::Bool(true))
 }
 
+/// An input of type `list`: rows, which only an agent can send (UA-R8).
 fn is_list(field: &Value) -> bool {
     field.get("type").and_then(Value::as_str) == Some("list")
 }

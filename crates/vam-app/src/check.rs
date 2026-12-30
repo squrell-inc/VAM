@@ -10,7 +10,7 @@ use rusqlite::config::DbConfig;
 use rusqlite::{ffi, Connection, Statement};
 use serde_json::Value;
 use vam_ask::Clock;
-use vam_spec::app_ask::Column;
+use vam_spec::app_ask::{Column, Stop};
 use vam_spec::app_core::{
     code, Fault, OldTables, Place, MAX_FAULTS, MAX_QUESTION_ROWS, MAX_WRONG_CHARS,
 };
@@ -216,13 +216,18 @@ pub fn check(
     let mut shapes = Shapes::new();
 
     run_questions(&mut conn, &mut batch, &sound, &mut failed);
-    run_readings(&mut conn, app, run, &readings, &mut failed);
+    // All reading logic of one place shares a time, as in a look (FA-R286).
+    reading::within_place_time(run, || {
+        run_readings(&mut conn, app, run, &readings, &mut failed)
+    });
     if !app.sample.is_empty() {
         for sql in &app.sample {
             step(&mut conn, &mut batch, sample(sql), &mut failed);
         }
         run_questions(&mut conn, &mut batch, &sound, &mut failed);
-        shapes = run_readings(&mut conn, app, run, &readings, &mut failed);
+        shapes = reading::within_place_time(run, || {
+            run_readings(&mut conn, app, run, &readings, &mut failed)
+        });
     }
 
     if let Some(late) = failed.late {
@@ -318,10 +323,16 @@ fn run_readings(
                 shapes.insert(logic.name.clone(), reading::shape(&worked.data));
             }
             Err(ended) => {
-                if time_is_over(run, failed) {
+                // Only the time of the check says nothing about the files.
+                if run.clock.late(Default::default()) == Some(Stop::OutOfTime) {
+                    time_is_over(run, failed);
                     break;
                 }
                 failed.add(reading::fault(logic, &ended));
+                // The time of the place is over: the rest has none.
+                if run.clock.late(Default::default()).is_some() {
+                    break;
+                }
             }
         }
     }

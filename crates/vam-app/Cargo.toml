@@ -9,7 +9,7 @@ description = "Runs an app made of files: one request in, one answer out, in the
 
 [dependencies]
 # SQLite is inside (C code), as in vam-ask (full-apps FA-R18).
-rusqlite = { workspace = true, features = ["column_decltype"] }
+rusqlite = { workspace = true, features = ["column_decltype", "hooks"] }
 # The room of a disk (full-apps FA-R72).
 rustix = { version = "1", features = ["fs"] }
 serde = "1.0"

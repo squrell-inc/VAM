@@ -23,6 +23,9 @@ pub const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 /// of it lie outside the engine's memory and take over a hundred times as much; an answer holds
 /// 256 KB anyway.
 pub const MAX_RETURN_BYTES: usize = 512 * 1024;
+/// The most lists and objects inside one another in what reading logic returns. The answer puts
+/// more around them, and its reader takes 127 levels in all.
+pub const MAX_RETURN_DEPTH: usize = 32;
 /// The most values that one call takes beside its SQL, and the most bytes of all of them.
 pub const MAX_PARAMS: usize = 1_000;
 pub const MAX_PARAM_BYTES: usize = 4 * 1024 * 1024;
