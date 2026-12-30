@@ -788,6 +788,46 @@ impl SqliteWorkflowStore {
         Ok(())
     }
 
+    /// A snapshot's metadata as its `snapshots` row records it.
+    pub fn load_snapshot_meta(
+        &self,
+        snapshot_id: &str,
+    ) -> Result<crate::manager::SnapshotMetadata, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let mut stmt =
+            connection.prepare("SELECT metadata_json FROM snapshots WHERE snapshot_id = ?1")?;
+        let mut rows = stmt.query(params![snapshot_id])?;
+        let Some(row) = rows.next()? else {
+            return Err(snapshot_not_found(snapshot_id));
+        };
+        let meta_json: String = row.get(0)?;
+        serde_json::from_str(&meta_json).map_err(|e| OrchestratorError::Core(e.to_string()))
+    }
+
+    /// [`Self::load_snapshot_meta`] for a caller who owns the snapshot's session and, when the
+    /// workspace is a Space, that Space. Anyone else gets the answer for an unknown snapshot.
+    pub fn load_snapshot_for_owner(
+        &self,
+        snapshot_id: &str,
+        owner_user_id: &str,
+    ) -> Result<crate::manager::SnapshotMetadata, OrchestratorError> {
+        let meta = self.load_snapshot_meta(snapshot_id)?;
+        let hidden = |e| match e {
+            OrchestratorError::NotFound(_) => snapshot_not_found(snapshot_id),
+            other => other,
+        };
+        self.load_session_for_owner(&meta.session_id, owner_user_id)
+            .map_err(hidden)?;
+        if crate::spaces::is_space_id(&meta.workspace_id) {
+            self.get_space(owner_user_id, &meta.workspace_id)
+                .map_err(hidden)?;
+        }
+        Ok(meta)
+    }
+
     /// Returns the most recent snapshot for a workspace (host-local fast-path restore).
     pub fn find_latest_snapshot_for_workspace(
         &self,
@@ -1993,6 +2033,11 @@ const SESSION_SELECT: &str = "SELECT
                 workspace_id, storage_profile_id, active_manifest_hash, spiffe_id,
                 lifecycle_generation, created_at, updated_at
              FROM sessions";
+
+/// The one answer for a snapshot that is missing or not the caller's.
+fn snapshot_not_found(snapshot_id: &str) -> OrchestratorError {
+    OrchestratorError::NotFound(format!("Snapshot {snapshot_id} not found"))
+}
 
 fn session_record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
     let desired_state_str: String = row.get(2)?;
