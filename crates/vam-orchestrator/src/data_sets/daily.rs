@@ -202,7 +202,10 @@ impl DailyJob<'_> {
         let Some(_turn) = self.queues.try_idle_turn(space_id) else {
             return Ok(false);
         };
+        // An app's machine that only waits for presses holds no run, and has the files all
+        // the same.
         if crate::api::inbox::holding_run_on(store, space_id)?.is_some()
+            || store.live_session_on_workspace(space_id)?.is_some()
             || crate::suspend::sleeps_in(store, space_id)?
         {
             return Ok(false);

@@ -152,7 +152,7 @@ Status: pending
 
 Putting away waits for a running press or open, and saves the data, as before a run. The workspace's line stays held until the file, the version or the changes are stored, as a run start holds it until its session exists. Else a press in between would start a machine on the old files, and its end would undo the upload. A press or open that waits then runs on the new files. If the machine can't be put away, the answer is the one of today, and nothing is stored.
 Proves: a-handed-over-task-starts-while-an-app-is-open; a-file-is-added-while-an-app-is-open; Unproven (unit test: vam-orchestrator each row, a press running meanwhile, a press that comes between putting away and storing, a live run still refuses each)
-Status: pending
+Status: met
 
 ### Staying awake
 
@@ -267,6 +267,8 @@ All new and `needs: process`, with `org-admin` and `agent-that-builds-apps`. No 
 | 2026-12-29 | FA-R39 | B | coordinator 2026-12-29 12:09Z | | A copy's tables are made by the first open or press, whichever comes first (FA-R153) |
 | 2026-12-29 | FA-R42 | B | coordinator 2026-12-29 12:09Z | | For the look of an open vamd waits 2 s longer than the guest, not 10 (FA-R156) |
 | 2026-12-29 | FA-R44, FA-R69 | B | coordinator 2026-12-29 12:09Z | | The codes and times also hold for an open, with `app_change_failed` for `change_failed` (FA-R155, FA-R156) |
+| 2026-12-30 | FA-R164 | B | coordinator 2026-12-30 02:49Z | | A file for an app's data folder is refused only after the machine was put away, so a refused upload may put the app to sleep. The next open or press wakes it |
+| 2026-12-30 | FA-R167 | B | coordinator 2026-12-30 02:49Z | | A machine that an outside action started has no press and no open: its 30 minutes count from its start |
 
 FA-R164 changes no requirement: PA-R215 (delegation) and BG-R22 (background jobs) speak of a live task, and the app's machine is none.
 
