@@ -984,3 +984,53 @@ async fn an_app_with_screens_is_published_with_warnings_of_its_files() {
     assert_eq!(made["first"], "items");
     assert_eq!(made["screens"]["items"]["menu"], true);
 }
+
+/// FA-R241, FA-R256: the pinned files of an app with screens are drawn at a place, and on the
+/// first screen without one. So many actions are drawn as were published.
+#[tokio::test]
+async fn a_published_app_with_screens_is_drawn_at_a_place() {
+    let frame = "root = Page(\"Snacks\", [menu, screen])\nmenu = Nav([items, about])\n";
+    let items = "route items()\nscreen = Column([Text(data.total.line)])\n";
+    let about = "route about(who: text = \"nobody\")\nscreen = Column([Text(data.here.who)])\n";
+    let many: String = (0..40)
+        .map(|n| format!("-- name: a{n:02} :free \"Done\"\ndelete from snack;\n"))
+        .collect();
+    let many = format!("{ACTIONS}\n{many}");
+    let machine = guest_with_columns(columns());
+    let f = with_app(
+        &machine,
+        &[
+            ("app.blocks", frame),
+            ("actions.sql", &many),
+            ("screens/items.blocks", items),
+            ("screens/about.blocks", about),
+        ],
+    );
+    publish(&f, "call-1").await.unwrap();
+    let version = f
+        .store
+        .page_versions_for_run(&f.run)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let draw = |at: Option<&At>| {
+        let data = AppData::Call(json!({"total": {"line": "Twelve"}, "items": []}));
+        let (layout, hash) = (&f.layout, &version.manifest_hash);
+        let theme = Default::default();
+        read_app_rendered(layout, &f.space, hash, ENTRY, &data, at, &theme)
+            .unwrap()
+            .html
+    };
+    let first = draw(None);
+    assert!(
+        first.contains("Twelve") && !first.contains("nobody"),
+        "{first}"
+    );
+    let file = crate::app_manifest::MANIFEST_FILE;
+    let made = read_app_file(&f.layout, &f.space, &version.manifest_hash, file);
+    let made: Value = serde_json::from_slice(&made.unwrap().unwrap()).unwrap();
+    let sent = json!({"screen": "about", "values": {"who": "Ada"}});
+    let at = vam_spec::app_place::check(&made, &sent).unwrap();
+    let there = draw(Some(&at));
+    assert!(there.contains("Ada"), "{there}");
+}

@@ -377,6 +377,7 @@ pub(crate) async fn drawn(
         manifest_hash,
         page.path.clone(),
         AppData::Call(data),
+        None,
         node_theme(store),
     );
     let draw = async { draw.await.map(|drawn| drawn.map_err(String::from)) };
