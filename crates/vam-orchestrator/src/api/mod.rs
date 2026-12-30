@@ -1175,6 +1175,26 @@ async fn put_skill(
     Ok(json_http_response(code, json))
 }
 
+/// The caller's access to the agent bound to `workspace_id`, when it is a Space with one.
+fn check_space_agent_access(
+    state: &AppState,
+    auth: &AuthContext,
+    workspace_id: &str,
+) -> Result<(), OrchestratorError> {
+    if let Some(bound) = state
+        .store
+        .get_space(auth.owner_user_id(), workspace_id)
+        .ok()
+        .and_then(|space| space.agent_urn)
+        .filter(|urn| !urn.is_empty())
+    {
+        state
+            .store
+            .get_agent_visible(&bound, auth.owner_user_id(), auth.has_users_admin())?;
+    }
+    Ok(())
+}
+
 async fn create_session(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -1241,17 +1261,7 @@ async fn create_session(
     // Agent access: a new session on a Space bound to an agent is an admission. The boot that
     // follows reads the agent without the rule (an admitted session is never killed by a
     // revoke), so the check lives here. A replayed idempotency key returned above.
-    if let Some(bound) = state
-        .store
-        .get_space(auth.owner_user_id(), &workspace_id)
-        .ok()
-        .and_then(|space| space.agent_urn)
-        .filter(|urn| !urn.is_empty())
-    {
-        state
-            .store
-            .get_agent_visible(&bound, auth.owner_user_id(), auth.has_users_admin())?;
-    }
+    check_space_agent_access(&state, &auth, &workspace_id)?;
 
     state
         .manager
@@ -1611,6 +1621,8 @@ async fn restore_session(
     let meta = state
         .store
         .load_snapshot_for_owner(&snapshot_id, auth.owner_user_id())?;
+    // A restored session is a new admission too.
+    check_space_agent_access(&state, &auth, &meta.workspace_id)?;
     let new_session_id = req
         .new_session_id
         .as_ref()

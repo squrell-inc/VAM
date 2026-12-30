@@ -6874,7 +6874,9 @@ paths:
             `newSessionId` must be 1 to 128 ASCII letters, digits, `-`, `_`, `.` or `:`, and not
             `.` or `..`.
         "404":
-          description: The snapshot doesn't exist or isn't the caller's.
+          description: |-
+            The snapshot doesn't exist or isn't the caller's. Also when the caller has no access to
+            the agent bound to the snapshot's Space.
         "409":
           description: The newSessionId is already in use.
 
