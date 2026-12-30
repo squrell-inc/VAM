@@ -2,7 +2,8 @@
 //! command `vam:app` starts the guest's own `vam-app`, the core, for one request.
 //!
 //! The core runs SQL that an agent wrote, so it gets the agent's user, no environment, 256 MiB,
-//! no network and only the app's data folder. If one of these can't be set, it does not start.
+//! no network, only the app's data folder and its own list of system calls
+//! ([`crate::seccomp::CoreFilter`]). If one of these can't be set, it does not start.
 //! The data folder is opened from the workspace one name after another, without links, and the
 //! lock is set on the opened folder, so a folder that is swapped afterwards is not reached.
 //!
@@ -427,7 +428,7 @@ fn start(
             max_fsize: file_bytes,
         };
         // Built before the fork: the closure must not allocate.
-        let socket_filter = crate::seccomp::SocketFilter::new();
+        let filter = crate::seccomp::CoreFilter::new();
         // SAFETY: the closure allocates nothing and reads no env: everything is prepared above,
         // and it only makes system calls. `data` and `copy` name descriptors that the caller
         // holds open until the child has started.
@@ -455,7 +456,7 @@ fn start(
                         .map(|(fd, writable)| (std::os::fd::BorrowedFd::borrow_raw(fd), writable)),
                     copy: copy.map(|fd| std::os::fd::BorrowedFd::borrow_raw(fd)),
                 })?;
-                socket_filter.install()?;
+                filter.install()?;
                 // As a press: a runtime that is not root keeps its own user.
                 if libc::geteuid() == 0 {
                     check(libc::setgroups(0, std::ptr::null()).into())?;
