@@ -53,6 +53,53 @@ pub(crate) fn for_session(store: &SqliteWorkflowStore, session_id: &str) -> Stri
     })
 }
 
+/// [`for_session`] for the guide of a session that starts, noted on it first: where that can't
+/// be noted, the guide gets no rules (FA-R209), so what is noted is what the machine has.
+pub(crate) fn noted_for_session(store: &SqliteWorkflowStore, session_id: &str) -> String {
+    let rules = for_session(store, session_id);
+    match store.note_app_rules(session_id, &rules) {
+        Ok(()) => rules,
+        Err(why) => {
+            tracing::warn!(
+                session = %session_id,
+                "the company's rules for apps are left out; which ones it has was not noted: {why}"
+            );
+            String::new()
+        }
+    }
+}
+
+/// Stands for a digest that can't be read. It is the digest of no rules.
+const UNKNOWN: &str = "unknown";
+
+/// A kept disk whose guide has other rules than the session that boots from it was given.
+pub(crate) struct OlderRules {
+    /// The digest to note while the kept disk is the session's.
+    pub(crate) kept: Option<String>,
+    /// What the session had noted, for when its own image goes back.
+    pub(crate) fresh: Option<String>,
+}
+
+/// For a run that comes back on its own parked machine: `None` when the session it was parked on
+/// had the same rules as `session_id`, the one that boots now.
+pub(crate) fn older_rules(
+    store: &SqliteWorkflowStore,
+    run_id: &str,
+    session_id: &str,
+) -> Option<OlderRules> {
+    let parked = crate::suspend::parked_session(store, run_id)
+        .and_then(|parked| store.noted_app_rules(&parked).ok());
+    let fresh = store.noted_app_rules(session_id).ok();
+    if parked.is_some() && parked == fresh {
+        return None;
+    }
+    let unknown = || Some(UNKNOWN.to_string());
+    Some(OlderRules {
+        kept: parked.unwrap_or_else(unknown),
+        fresh: fresh.unwrap_or_else(unknown),
+    })
+}
+
 fn read_for(store: &SqliteWorkflowStore, session_id: &str) -> Result<String, OrchestratorError> {
     let rules = store.app_rules()?;
     if rules.is_empty() {
@@ -77,6 +124,15 @@ impl SqliteWorkflowStore {
         rules: &str,
     ) -> Result<(), OrchestratorError> {
         let digest = (!rules.is_empty()).then(|| format!("{:x}", Sha256::digest(rules.as_bytes())));
+        self.set_noted_app_rules(session_id, digest.as_deref())
+    }
+
+    /// Puts `digest` as what [`Self::noted_app_rules`] answers.
+    pub(crate) fn set_noted_app_rules(
+        &self,
+        session_id: &str,
+        digest: Option<&str>,
+    ) -> Result<(), OrchestratorError> {
         self.connection
             .lock()
             .map_err(|_| OrchestratorError::StorageUnavailable)?
@@ -238,6 +294,23 @@ mod tests {
             assert_eq!(for_session(&store, SESSION), RULES, "{source}");
         }
         assert_eq!(for_session(&setup(None, release_ver()), SESSION), "");
+    }
+
+    #[test]
+    fn a_session_whose_rules_cannot_be_noted_gets_none() {
+        let store = node();
+        assert_eq!(noted_for_session(&store, SESSION), RULES);
+        assert!(store.noted_app_rules(SESSION).unwrap().is_some());
+        store
+            .connection
+            .lock()
+            .expect("lock")
+            .execute_batch(
+                "CREATE TRIGGER no_note BEFORE UPDATE OF app_rules_digest ON sessions
+                 BEGIN SELECT RAISE(ABORT, 'no'); END",
+            )
+            .expect("trigger");
+        assert_eq!(noted_for_session(&store, SESSION), "");
     }
 
     #[test]

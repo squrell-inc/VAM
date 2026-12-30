@@ -261,6 +261,9 @@ const SU3_COLUMNS: [(&str, &str); 1] = [("diff_base", "TEXT")];
 /// The column for the versions of the apps' data on the kept disk (DS-R240).
 const APP_DATA_COLUMNS: [(&str, &str); 1] = [("app_data", "TEXT")];
 
+/// The column for the session a run was parked on, `''` in every other row.
+const PARKED_SESSION_COLUMNS: [(&str, &str); 1] = [("parked_session", "TEXT NOT NULL DEFAULT ''")];
+
 pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), OrchestratorError> {
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS run_suspend (
@@ -296,6 +299,7 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         .into_iter()
         .chain(SU3_COLUMNS)
         .chain(APP_DATA_COLUMNS)
+        .chain(PARKED_SESSION_COLUMNS)
     {
         if !have.contains(name) {
             connection.execute(
@@ -423,6 +427,20 @@ pub fn begin_write(
     now: i64,
 ) -> Result<PathBuf, OrchestratorError> {
     begin_write_checked(store, drive9_root, snapshot, now, None)
+}
+
+/// The session that the run of this row was parked on. `None` when the row names none or can't be
+/// read.
+pub(crate) fn parked_session(store: &SqliteWorkflowStore, run_id: &str) -> Option<String> {
+    let found: String = lock(store)
+        .ok()?
+        .query_row(
+            "SELECT parked_session FROM run_suspend WHERE run_id = ?1",
+            [run_id],
+            |row| row.get(0),
+        )
+        .ok()?;
+    (!found.is_empty()).then_some(found)
 }
 
 /// The `expected` of the error [`begin_park_write`] returns when the park is no longer due.
@@ -558,8 +576,8 @@ fn begin_write_checked(
     let inserted = connection.execute(
         "INSERT OR IGNORE INTO run_suspend
             (run_id, state, golden_key, workspace_head, vm_size, dir, bytes, expires_at, created_at,
-             kind, thread_ref, agent_id, workspace_id, person_id)
-         VALUES (?1, 'WRITING', ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             kind, thread_ref, agent_id, workspace_id, person_id, parked_session)
+         VALUES (?1, 'WRITING', ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             snapshot.run_id,
             snapshot.golden_key,
@@ -572,7 +590,8 @@ fn begin_write_checked(
             owner.thread_ref,
             owner.agent_id,
             owner.workspace_id,
-            owner.person_id
+            owner.person_id,
+            parked_on.unwrap_or_default()
         ],
     )?;
     if inserted == 0 {

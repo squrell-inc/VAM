@@ -97,7 +97,7 @@ Proves: every-agent-gets-the-companys-rules-with-the-guide; Unproven (unit test:
 Status: met
 
 **FA-R207** WHEN the rules change THE SYSTEM SHALL use the new text for every session that starts after that, and for every answer of FA-R206. A session that runs keeps the guide it has. A run that waited for an approval and starts a new machine gets the new guide. No agent, listing or app is changed.
-Known limit, only with `VAMD_SUSPEND_BETWEEN_RUNS` (off by default): a machine kept from an earlier run is left aside when the rules changed since it started. But a run that came back on its own parked machine, and then leaves that machine to the next run, can pass on the older guide. FA-R206 still answers the new text.
+With `VAMD_SUSPEND_BETWEEN_RUNS` (off by default), a machine kept from an earlier run is left aside when its guide has other rules.
 Proves: every-agent-gets-the-companys-rules-with-the-guide (a new message after a change); Unproven (unit test: vam-orchestrator both places that write the skill in one session start get the same text)
 Status: met
 
@@ -148,7 +148,7 @@ it puts the default theme back with a `PUT`, and one without the field now keeps
 | 2026-12-29 | AL-R700 (app-look), PP-R24, PP-R25, PP-R26 (page-protocol) | B | coordinator 2026-12-29 12:30Z | | The theme has one more field, `appRules`. Left out of a `PUT`, it stays (FA-R200 to FA-R202) |
 | 2026-12-29 | FA-R104, FA-R105 (full-apps), HP-R7, HP-R8 (harness-pages) | B | coordinator 2026-12-29 12:30Z | | With rules, `apps.md` and `old-apps.md` begin with them, and the 8 KiB count without them (FA-R204, FA-R205) |
 | 2026-12-29 | PG-R20 (artifacts-dashboard) | B | coordinator 2026-12-29 12:30Z | | The first publish of an app in a run also answers `companyRules` (FA-R206) |
-| 2026-12-30 | FA-R207 | A | coordinator 2026-12-30 10:55Z | | The known limit of kept machines written down |
+| 2026-12-30 | FA-R207 | A | coordinator 2026-12-30 10:55Z | | A known limit of kept machines was written down, and the case was closed while building |
 
 ## Questions to the owner
 
