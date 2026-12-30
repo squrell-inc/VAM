@@ -80,23 +80,23 @@ Status: met
 
 **BA-R110** WHEN the agent's instructions name the tools of a connected service THE SYSTEM SHALL name only those this agent is offered when the run starts, or that are held back for `find_tools`. The answer of `load_skill` for such a service names the same ones. The machine filters, because it knows the agent's list; the file that the node writes stays as it is. This replaces "with their names" in TU-R106; the rest of TU-R106 stands.
 Proves: an-agent-is-told-only-of-tools-it-may-use (new, one service partly allowed and one wholly denied); `skills::tests::load_skill_names_only_offered_tools` (new)
-Status: pending
+Status: met
 
 **BA-R111** WHEN none of a service's tools may be used THE SYSTEM SHALL leave that service's note out.
 Proves: an-agent-is-told-only-of-tools-it-may-use (new)
-Status: pending
+Status: met
 
 ### C. A missing tool
 
 **BA-R120** WHEN `propose_change` is offered THE SYSTEM SHALL describe it as the tool for a tool, site, secret or connection that the agent needs and doesn't have, or that a refusal named, once per target, and SHALL NOT say that only a refusal allows it.
 Proves: `outbox::tests::propose_change_covers_a_missing_tool` (new). Unproven: that models then propose it (scored in BA2)
-Status: pending
+Status: met
 
 ### D. The order of a plan
 
 **BA-R130** WHEN `todo_write` adds steps THE SYSTEM SHALL keep them in the order they were written, after the steps already there, and SHALL leave a step in its place when it is updated.
 Proves: a-plan-keeps-the-order-it-was-written-in (new, reads the plan file in the workspace, because the node's board already keeps the order)
-Status: pending
+Status: met
 
 ### E. Reading a folder
 
