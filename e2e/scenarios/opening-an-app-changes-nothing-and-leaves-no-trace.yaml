@@ -1,7 +1,7 @@
 id: opening-an-app-changes-nothing-and-leaves-no-trace
 title: Opening an app changes nothing and leaves no trace
 description: >
-  After a press an agent changes the row by script and its run ends, which adds the agent's edit to the history. Opening the app shows the changed row. The data history is the same before and after the open, the run's receipt has no press, and reading the page still shows the last saved screen.
+  After a press an agent changes the row by script and its run ends, which adds the agent's edit to the history. Opening the app shows the changed row. The data history is the same before and after the open, the receipt of the run before it has no line for an app call, and reading the page still shows the last saved screen.
 tags: [chat, apps]
 needs: process
 given:
@@ -81,5 +81,4 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
