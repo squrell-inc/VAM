@@ -81,7 +81,7 @@ vamd decides this for each call, from exactly the argument that the tool will us
 Proves: an-agent-with-no-tool-rules-makes-tests-and-uses-an-app; an-agent-that-asks-by-default-makes-an-app-without-a-card; Unproven (unit test: vam-orchestrator each row, a call inside and one outside)
 Status: pending
 
-**FA-R123** WHEN a call is not an app call THE SYSTEM SHALL decide it by own settings, as today: with default `deny` it is refused, with `ask` it shows the card. The refusal keeps today's offer to allow the tool, and adds one sentence with the limit, such as "Without a permission of its own, this agent may write only an app's files: app.blocks, queries.sql, actions.sql, tables.sql, sample.sql and changes/ in apps/<name>/."
+**FA-R123** WHEN a call is not an app call THE SYSTEM SHALL decide it by own settings, as today: with default `deny` it is refused, with `ask` it shows the card. The refusal keeps today's offer to allow the tool, and adds one sentence with the limit, such as "Without a permission of its own, this agent may write only an app's files: app.blocks, queries.sql, actions.sql, tables.sql, sample.sql and changes/ in apps/<name>/." For a write in the folder of a published old app the sentence is "Without a permission of its own, this agent may not change files in the folder of a published app with page.json."
 Proves: an-agent-with-no-tool-rules-reaches-nothing-beyond-apps; an-agent-that-asks-by-default-makes-an-app-without-a-card; Unproven (unit test: vam-orchestrator the sentence for each tool, the offer stays)
 Status: pending
 
@@ -202,6 +202,8 @@ texts, not measured. Most models keep them in their cache. The build measures it
 | 2026-12-29 | HP-R10, HP-R13 (harness-pages) | A | coordinator 2026-12-29 12:18Z | | The rule stays; more agents now have both tools (FA-R130) |
 | 2026-12-29 | GN-R30 (gap-notes) | B | coordinator 2026-12-29 12:18Z | | The "Make" line also without a rule, for apps only (FA-R131) |
 | 2026-12-30 | FA-R124 | B | coordinator 2026-12-30 05:46Z | | No app call writes in the folder of a published old app |
+| 2026-12-30 | FA-R123 | B | open | | The sentence for a write in the folder of a published old app |
+| 2026-12-30 | FA-R121 | B | open | | Path rules see a path without `.` and empty parts, for every agent; a `forbid` on a folder's contents also refuses `glob` and `grep` of that folder. Else `apps/./todo/...` passed by such a rule |
 | 2026-12-30 | FA-R131 | B | coordinator 2026-12-30 05:46Z | | The general advice on files leaves out tools that are only for apps |
 | 2026-12-30 | FA-R132 | B | coordinator 2026-12-30 05:46Z | | `explain` learns `page_publish` and `use_app`; it answered 404 for both |
 | 2026-12-30 | FA-R124 | A | coordinator 2026-12-30 05:46Z | | A file with two names gets its own copy before a write in `apps/` |
