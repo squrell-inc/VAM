@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: assistant
-current_phase: ME6
+current_phase: ME7
 design: design/memory-every-agent.md, design/own-assistant.md, design/teams-connector.md
 spec: spec/features/memory/, spec/features/assistant/ (and the same folders in vam-marketplace)
 ```
@@ -35,6 +35,7 @@ As in the designs. Phases and their order are in the designs too.
 | ME4 | Memories with your message: up to three saved facts that fit the person's message go to the model beside it, as data. Behind a switch that is off | VAM | verified 2026-12-29 (#606 to #612), not released |
 | ME5 | Memory routes: a person lists, changes and deletes what memory keeps about them. Spec: `spec/features/memory/13-memory-routes.md` | VAM | verified 2026-12-29 (#614, #618, #620, #621, #622), not released |
 | ME6 | The Memory screen: a person sees, corrects, pins, shares and deletes what memory keeps, and takes a saved fact back in the chat. Spec: Squrell-App `spec/features/memory/14-memory-screen.md` (ME-R600 to ME-R620) | Squrell-App | spec approved 2026-12-30, plan below waits for the owner |
+| ME7 | The paid test of memory with real models. Spec: `spec/features/memory/14-paid-test.md` (ME-R700 to ME-R709) | VAM | test built (#636), real models open |
 
 ### Phase ME2: All eight listings may search and save memory
 
@@ -1483,6 +1484,19 @@ runs the full set, and no wave PR starts CI.
 - **Error texts** go through `useErrorToastSync` in many screens. No text of a memory and no search may get there, or into `console.warn`.
 - **Ids of calls** such as `call_0` come again, in one run too. A map from id to call pairs the wrong ones.
 - **A 401** leads to the sign-in as today. The page adds no text for it.
+
+### Phase ME7: Paid test of memory
+
+Built 2026-12-30 (#636): `vam-memory-bench answers`, `slices: memory` in `bench.yml`, five `memory-job-*` scenarios, task set 0.9.0.
+
+Free results: the five jobs pass 2 of 2 each on a microVM with a scripted model (bench run 52829860259). No real model has answered yet: the model
+gateway refused all calls. The switch `context.suggestMemories` stays off; the owner decides about it after the paid run.
+
+**At the release**
+
+- [ ] Ship the machine image together with vamd: a guest from before ME4 refuses a run that has the switch on.
+- [ ] Follow-up: `build_stamp` in `crates/vam-cli/src/cmd/node_install.rs` and `scripts/ci/plan.sh` look at `vam-runtime` only, not at the other crates
+  of the guest. `scripts/e2e/firecracker-assets.sh` and the cache keys do, checked by `scripts/ci/check-guest-crates.sh`.
 
 ## Progress log
 
