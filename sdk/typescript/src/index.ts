@@ -1,7 +1,7 @@
 export { AppClient, createClient } from "./client.ts";
 export type { ClientOptions, FollowOptions, StartRunOptions } from "./client.ts";
-export { AppDataError, LimitDeniedError, QuotaError, VamError } from "./errors.ts";
-export type { AppDataErrorCode, QuotaReason } from "./errors.ts";
+export { AppDataError, LevelError, LimitDeniedError, QuotaError, VamError } from "./errors.ts";
+export type { AppDataErrorCode, LevelErrorCode, QuotaReason } from "./errors.ts";
 export { mergeSurface } from "./surface.ts";
 export type {
   Surface,
