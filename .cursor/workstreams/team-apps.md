@@ -353,7 +353,7 @@ One after the other in one worktree, each in a fresh agent.
 | W3 | 2.6 to 2.9 | Sonnet high | Security: each press and open is checked, also after a wait | W2 | L, 900 | [x] |
 | W4 | 2.10 to 2.12 | Sonnet medium | What a colleague reads, after an existing pattern, and the papers | W3 | M, 700 | [x] |
 | **PR 2** W5 | 2.13, 2.14 | Sonnet medium | One number, raised in few places | PR 1 | M, 500 | [x] |
-| W6 | 2.15, 2.16 | Sonnet high | Many people at once: a mistake shows old data or lets the line hang | W5 | M, 800 | [ ] |
+| W6 | 2.15, 2.16 | Sonnet high | Many people at once: a mistake shows old data or lets the line hang | W5 | M, 800 | [x] |
 | W7 | 2.17 to 2.20 | Sonnet medium | One notice, two optional fields, the papers | W6 | M, 700 | [ ] |
 
 The spec's "Delivery" says three pull requests. Two save one full test run (35 to 40 minutes), and the security part still stands alone in PR 1. No Haiku wave, as in phase 1.
@@ -451,9 +451,9 @@ integration tests, a microVM, many people on a real node (phase 9).
 **T5:** `cargo test -p vam-orchestrator --lib -- data_sets page_data api::pages reconcile restore`. Scenario: the one of W5.
 
 ### W6: one answer, and the line (PR 2)
-- [ ] `TA-2.15` **The line of a place** (R58). `call_turn` gets who waits and the rules of the place: 30, 4 for each person, one more of both behind an open, and an end 15 s after joining or after the
+- [x] `TA-2.15` **The line of a place** (R58). `call_turn` gets who waits and the rules of the place: 30, 4 for each person, one more of both behind an open, and an end 15 s after joining or after the
   open that ran, whichever is later. A workspace keeps its rules to the letter. A press that moves on after a move keeps what is left of its time. Tests: the list in the spec.
-- [ ] `TA-2.16` **The shared answer** (R56, R57). The data of the last good look lives in the place's slot in `app_queue.rs`, put there while the open still has its turn. Whoever takes the turn and is no open drops
+- [x] `TA-2.16` **The shared answer** (R56, R57). The data of the last good look lives in the place's slot in `app_queue.rs`, put there while the open still has its turn. Whoever takes the turn and is no open drops
   it in the same step, under the same lock. An open looks for it before it waits and each time it wakes, asks for access right before it answers, and checks version and age. Tests: 50 opens make one look; each reason of
   R57 alone; one removed person among the 50.
 
@@ -527,6 +527,13 @@ R59, R60: 2.17. R61: 2.13, 2.18, 2.19. All 22 have an item. TA-2.1 has no requir
 - `change_no` is raised by `raise_change_no` (`data_sets.rs`) alone, forced to disk. W6 and W7 add no save path. A new way to write a history must call it.
 - A delete that fails after its history changed raises the number too (`carry_out`), as the history may be empty by then.
 - `openapi.yaml` has no `since` yet (W7, TA-2.20).
+
+### Found in W6
+- A place's line is `place_turn`, a workspace's stays `call_turn`: the caller says which, by `is_app_place`. A new way to wait for an app that may be in a place (phase 4's agents) must use `place_turn` with the person.
+- A press that moved keeps the time from its first join; behind an open in the new place its 15 s begin when the open ends (TA-R58).
+- An admin's delete of an app's data waits as the admin's own, not the owner's.
+- A kept answer is dropped by every turn that is no open, and by a run start. Code that changes a place's data without the turn would leave an old screen for 10 s.
+- `openapi.yaml` still says that up to 4 wait (the description of the calls route): W7, TA-2.20.
 
 ## Progress log
 
