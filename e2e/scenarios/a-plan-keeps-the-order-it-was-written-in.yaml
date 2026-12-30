@@ -1,0 +1,57 @@
+id: a-plan-keeps-the-order-it-was-written-in
+title: A plan keeps the order it was written in
+description: >
+  The agent writes three steps whose ids do not sort in the written order, then ticks the first and adds one: the plan file keeps the written order, the ticked step stays in its place and the new step is last.
+tags: [chat, context]
+needs: process
+given:
+  - org-admin
+  - agent-with-todo-list
+when:
+  - chat: { text: "e2e-step:plan Plan the job", agent: agent-with-todo-list }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:tick Tick the first step and add one", thread: continue }
+then:
+  - expect: { run: succeeded }
+  - expect:
+      file:
+        path: .vam/agent/todos.json
+        equals: |-
+          [
+            {
+              "id": "write",
+              "content": "Write the draft",
+              "status": "completed"
+            },
+            {
+              "id": "check",
+              "content": "Check the figures",
+              "status": "pending",
+              "assignee": "self"
+            },
+            {
+              "id": "send",
+              "content": "Send the report",
+              "status": "pending",
+              "assignee": "self"
+            },
+            {
+              "id": "archive",
+              "content": "Archive the draft",
+              "status": "pending"
+            }
+          ]
+# The second turn starts from the file vamd writes from the thread's board, which spells out
+# `assignee: self` on the steps the turn does not touch.
+guards:
+  - vam:crates/vam-runtime/src/primitives.rs
+mock:
+  - when: { step: plan, afterTool: todo_write }
+    reply: { text: Planned. }
+  - when: { step: plan }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: write, content: "Write the draft", status: pending }, { id: check, content: "Check the figures", status: pending }, { id: send, content: "Send the report", status: pending } ] } } }
+  - when: { step: tick, afterTool: todo_write }
+    reply: { text: Ticked. }
+  - when: { step: tick }
+    reply: { toolCall: { name: todo_write, args: { todos: [ { id: archive, content: "Archive the draft", status: pending }, { id: write, content: "Write the draft", status: completed } ] } } }
+status: active
