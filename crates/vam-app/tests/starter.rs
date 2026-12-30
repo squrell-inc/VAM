@@ -91,7 +91,7 @@ fn the_starter_app_publishes_draws_and_takes_each_button() {
         vam_spec::blocks::layout::warnings(&checked.program),
         [""; 0]
     );
-    assert_eq!(small_app::risky_name_warnings(&app), [""; 0]);
+    assert_eq!(small_app::risky_name_warnings(&app), []);
 
     // Drawn with no data, and with the sample rows.
     let (_dir, empty) = folder();

@@ -643,17 +643,19 @@ fn sentence(mut text: String) -> String {
 }
 
 /// A warning for each action that is free to press and has a name like delete or send (UA-R5),
-/// as [`crate::app_manifest::risky_name_warnings`] gives it for an app with `page.json`.
-pub fn risky_name_warnings(app: &App) -> Vec<String> {
+/// as [`crate::app_manifest::risky_name_warnings`] gives it for an app with `page.json`: the
+/// file of the action, and the warning.
+pub fn risky_name_warnings(app: &App) -> Vec<(&str, String)> {
     app.actions
         .iter()
         .filter(|a| a.mark == Mark::Free && is_risky_name(&a.name))
         .map(|a| {
-            format!(
+            let text = format!(
                 "{}, line {}: action {} is marked :free; mark it :ask if the press can't \
                  be undone or reaches other people",
                 a.file, a.line, a.name
-            )
+            );
+            (a.file.as_str(), text)
         })
         .collect()
 }

@@ -229,3 +229,40 @@ fn an_empty_list_names_no_field() {
     let shapes = check(&files(none, &[sample])).core.unwrap().shapes;
     assert_eq!(shapes["none"], json!({"type": "array", "items": {}}));
 }
+
+#[test]
+fn what_reading_logic_returns_may_be_32_levels_deep_and_is_read_back() {
+    let deep = |levels: usize| {
+        format!(
+            "// name: deep :read\nfunction deep() {{\n  let v = '[{{';\n  \
+             for (let i = 0; i < {levels}; i++) v = [v];\n  return v;\n}}\n"
+        )
+    };
+    let got = look_of(&files(&deep(32), &[]));
+    assert!(got.ok, "{got:?}");
+    // As the host reads it.
+    let printed = serde_json::to_vec(&got).unwrap();
+    let read: Value = serde_json::from_slice(&printed).unwrap();
+    assert!(read["state"]["deep"][0].is_array());
+
+    let got = look_of(&files(&deep(33), &[]));
+    let message = got.error.unwrap().message;
+    assert!(message.contains("nested too deeply"), "{message}");
+}
+
+#[test]
+fn a_check_gives_all_reading_logic_of_one_place_two_seconds() {
+    let busy = |name: &str| {
+        format!(
+            "// name: {name} :read\nfunction {name}() {{\n  const t = Date.now();\n  \
+             while (Date.now() - t < 800) {{}}\n  return 1;\n}}\n"
+        )
+    };
+    let text = [busy("first"), busy("second"), busy("third")].concat();
+    let got = faults(&check(&files(&text, &[])));
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].starts_with("logic/reports.js, line 13, question third: "),
+        "{got:?}"
+    );
+}

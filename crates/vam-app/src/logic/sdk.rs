@@ -3,11 +3,13 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use rquickjs::context::EvalOptions;
 use rquickjs::function::Rest;
 use rquickjs::{Ctx, Exception, Function, Result, Value};
+use rusqlite::hooks::Action;
 use rusqlite::types::Value as Bound;
 use rusqlite::{Connection, ErrorCode, Statement};
 use serde_json::{Map, Value as Json};
@@ -320,11 +322,26 @@ impl Host {
         sql: &str,
         params: &[(String, Bound)],
     ) -> std::result::Result<Option<i64>, Fail> {
-        let inserts = verb(sql).map_err(Fail::Words)?;
+        let into = verb(sql)
+            .map_err(Fail::Words)?
+            .then(|| target(sql))
+            .flatten();
         let mut conn = self.conn.borrow_mut();
         self.action_is_open(&conn)?;
         // VAM's own statements run with no list on.
         conn.execute_batch("SAVEPOINT vam_logic")?;
+        // SQLite keeps the id of an earlier row when a statement adds none, as an `insert` that
+        // updates or one into a table without rowid. So the new row itself is looked for.
+        let added = Arc::new(AtomicBool::new(false));
+        if let Some(into) = into {
+            let added = added.clone();
+            conn.update_hook(Some(move |action, _: &str, table: &str, _| {
+                if action == Action::SQLITE_INSERT && table.eq_ignore_ascii_case(&into) {
+                    added.store(true, Ordering::Relaxed);
+                }
+            }))
+            .map_err(|e| Fail::Words(words_of(&e.into())))?;
+        }
         let mut list = self.list.borrow_mut();
         let done = list.under(&mut conn, Where::Action, |conn| {
             let mut statement = conn.prepare(sql)?;
@@ -338,7 +355,9 @@ impl Host {
             while rows.next()?.is_some() {}
             Ok(Ok(()))
         });
-        let added = inserts && conn.changes() > 0;
+        conn.update_hook(None::<fn(Action, &str, &str, i64)>)
+            .map_err(|e| Fail::Words(words_of(&e.into())))?;
+        let added = added.load(Ordering::Relaxed);
         let id = added.then(|| conn.last_insert_rowid());
         let worked = matches!(done, Ok(Ok(())));
         // `raise(rollback)` and the like end the transaction, and the savepoint with it.
@@ -442,6 +461,23 @@ fn asks(sql: &str) -> std::result::Result<(), String> {
     match words(sql)?.first().map(String::as_str) {
         Some("select" | "with" | "values") => Ok(()),
         _ => Err("app.all and app.one take one `select`".to_string()),
+    }
+}
+
+/// The table that an `insert` or `replace` writes into.
+fn target(sql: &str) -> Option<String> {
+    let mut tokens = tokens(sql)
+        .ok()?
+        .into_iter()
+        .filter(|t| !matches!(t.kind, Kind::LineComment | Kind::BlockComment));
+    tokens.find(|t| t.kind == Kind::Word && t.text.eq_ignore_ascii_case("into"))?;
+    let mut name = tokens.next()?;
+    if tokens.next().is_some_and(|t| t.text == ".") {
+        name = tokens.next()?;
+    }
+    match name.kind {
+        Kind::Name | Kind::Text => name.text.get(1..name.text.len() - 1).map(String::from),
+        _ => Some(name.text.to_string()),
     }
 }
 

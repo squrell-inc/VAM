@@ -122,6 +122,33 @@ fn app_reads_writes_and_says_who_and_when() {
 }
 
 #[test]
+fn a_statement_that_adds_no_row_gives_no_id() {
+    let mut app = app();
+    app.conn
+        .execute_batch(
+            "create table tag (name text primary key, n integer) without rowid;
+             create table mark (id integer primary key, key text unique, n integer);
+             create trigger marked after update on mark
+             begin insert into log (what) values ('again'); end;",
+        )
+        .unwrap();
+    let said = app.said(
+        "const upsert = () => app.run(`insert into mark (key, n) values ('a', 1)
+             on conflict (key) do update set n = n + 1`);
+         const first = upsert();
+         app.run(\"insert into person (name) values ('a')\");
+         app.run(\"insert into person (name) values ('b')\");
+         const again = upsert();
+         const tag = app.run(\"insert into tag values ('x', 1)\");
+         const after = app.one('select last_insert_rowid() as n').n;
+         const named = app.run('insert into \"log\" (what) values (last_insert_rowid())');
+         const what = app.one('select what from log where id = :id', { id: named }).what;
+         return JSON.stringify([first, again, tag, after > 0, named, what]);",
+    );
+    assert_eq!(said, r#"[1,null,null,true,2,"2"]"#);
+}
+
+#[test]
 fn values_go_into_sql_and_come_back() {
     let mut app = app();
     let said = app.said(

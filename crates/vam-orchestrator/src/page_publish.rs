@@ -1149,7 +1149,7 @@ fn check_small_page(
     warnings.extend(
         risky
             .into_iter()
-            .map(|text| ("/actions.sql".to_string(), text)),
+            .map(|(file, text)| (format!("/{file}"), text)),
     );
     let fit = judged_at.and_then(|size| fit::warning(&fit::contents(&checked.program), size));
     warnings.extend(fit.map(|text| (FIT_PATH.to_string(), text)));

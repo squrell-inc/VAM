@@ -60,7 +60,7 @@ None new.
 | Action | `// name: add_person (name: text, company: text) :free "{name} added"`, then `function add_person({ name, company }) { … }` |
 | Reading | `// name: outlook (months: integer) :read`, then `function outlook({ months }) { … }` |
 
-The values, the mark `:free` or `:ask`, the message, the description (the `//` line under the header) and the limits of names are those of FA-R3. Reading logic has no message and no defaults.
+The values, the mark `:free` or `:ask`, the message, the description (the `//` line under the header) and the limits of names are those of FA-R3. Reading logic has no message and no defaults. Logic may stand in for a file: an app with action logic needs no `actions.sql`, and one with reading logic no `queries.sql`.
 Proves: logic-in-javascript-is-an-action-like-any-other; unit tests: vam-spec `app_files::tests::logic::` `an_entry_is_a_header_and_the_function_under_it`, `what_is_no_entry_is_refused`
 Status: met
 
@@ -80,13 +80,13 @@ Status: met
 |---|---|
 | `app.all(sql, values)` | All rows as objects. Over 10,000 rows is an error, not a cut |
 | `app.one(sql, values)` | The first row, or null |
-| `app.run(sql, values)` | One `insert`, `update`, `delete` or `replace`. Gives the id of the last new row |
+| `app.run(sql, values)` | One `insert`, `update`, `delete` or `replace`. Gives the id of the last new row, or null when the statement added none, as an `insert` that updates, or one into a table without rowid |
 | `app.stop(message)` | Ends the press and undoes everything. The person or agent reads the message |
 | `app.go(screen, values)` | The place after the press (FA-R289) |
 | `app.by` | `"person"` or `"agent"`, and `"screen"` in reading logic. Not the name |
 | `app.today` | Today as `2026-12-30`, the day that SQL's `date('now')` gives in this run |
 
-A text gives one statement, with values as `:name` from the object beside it, bound and never joined. A missing or an unknown name is an error. `true` and `false` are 1 and 0, and whole numbers beyond 2^53 come as text and may go back as text. Lists and objects as a value are stored as JSON text.
+A text gives one statement, with values as `:name` from the object beside it, bound and never joined. A missing or an unknown name is an error. `true` and `false` are 1 and 0, and whole numbers beyond 2^53 come as text and may go back as text. Lists and objects as a value are stored as JSON text. `app.go` waits for FA-R289.
 Proves: logic-in-javascript-is-an-action-like-any-other; logic-can-stop-a-press-and-nothing-changes; unit tests: vam-app `tests/logic.rs` `app_reads_writes_and_says_who_and_when`, `values_go_into_sql_and_come_back`, `a_call_with_wrong_sql_or_values_is_an_error_of_the_logic`
 Status: met
 
@@ -98,7 +98,7 @@ Status: pending (the rest is met by reading-logic-can-not-change-data and `sql_o
 Proves: unit tests: vam-app `tests/logic.rs` `there_is_the_language_and_app_and_nothing_else`; vam-app `tests/program.rs` `a_press_runs_logic_and_stops_it_when_it_does_not_end`
 Status: met
 
-**FA-R286** WHEN logic runs THE SYSTEM SHALL keep these limits: 32 MB of memory, 512 KB of stack, 1 second for each function with its SQL and 2 seconds for all reading logic of one place, all inside the time of FA-R16. When the 2 seconds are over, the running one and those that wait fail as `too_slow` (FA-R292). An endless loop, an endless recursion and too much memory end the function with an error, never the core. It can't go on after the time or the memory is over; a stack overflow is an ordinary error that can be caught.
+**FA-R286** WHEN logic runs THE SYSTEM SHALL keep these limits: 32 MB of memory, 512 KB of stack, 1 second for each function with its SQL and 2 seconds for all reading logic of one place, all inside the time of FA-R16. When the 2 seconds are over, the running one and those that wait fail as `too_slow` (FA-R292). An endless loop, an endless recursion and too much memory end the function with an error, never the core. It can't go on after the time or the memory is over; a stack overflow is an ordinary error that can be caught. Reading logic returns at most 512 KB as JSON, nested at most 32 levels deep. The rows of one call are at most 8 MB as JSON, and one call takes at most 1,000 values and 4 MB of them.
 Proves: logic-without-end-is-stopped-and-nothing-changes; unit tests: vam-app `tests/logic.rs` `what_takes_too_long_is_ended`, `what_takes_too_much_memory_is_ended`, `recursion_is_an_error_and_the_program_lives`; vam-app `tests/reading.rs` `all_reading_logic_of_one_place_has_two_seconds`
 Status: met
 
@@ -159,7 +159,7 @@ Status: met
 
 ### Lists as values
 
-**FA-R295** WHEN an action, in SQL or JavaScript, declares `lines: list(what: text, amount: number = 0)` THE SYSTEM SHALL take a list of at most 200 rows with those fields, 1 to 16 of the five simple types with optional defaults, no list inside a list. The list itself may have the default `null`. Another field, a wrong type or a missing one is refused with the row, such as `lines[3].amount`, and nothing runs. `page.json` holds it in today's form for a `list`, so routes, approval cards and `use_app` show it as today. Routes of a screen take no lists.
+**FA-R295** WHEN an action, in SQL or JavaScript, declares `lines: list(what: text, amount: number = 0)` THE SYSTEM SHALL take a list of at most 200 rows with those fields, 1 to 16 of the five simple types with optional defaults, no list inside a list. The list itself may have the default `null`. A required list may not be empty. Another field, a wrong type or a missing one is refused with the row, such as `lines[3].amount`, and nothing runs. `page.json` holds it in today's form for a `list`, so routes, approval cards and `use_app` show it as today. Routes of a screen take no lists.
 Proves: an-agent-books-many-rows-in-one-press; unit tests: vam-spec `app_files::tests::a_value_may_be_a_list_of_rows`, `app_files::screens::tests::a_route_takes_no_list`, `app_input::tests::an_empty_or_missing_list_depends_on_required`, `a_bad_row_is_named_by_its_number_and_its_value`
 Status: met
 
@@ -218,3 +218,4 @@ Status: pending (no unit test that the engine stays off without logic; the aarch
 | 2026-12-30 | FA-R295 | A | coordinator 2026-12-30 (a default of the approved plan) | | The words are those that old apps already use: a bad row reads "row 3, amount: …" with the field `lines` |
 | 2026-12-30 | FA-R296 | A | not yet | | A form reads "only an agent can send rows", the words that UA-R8 (agent-apps) asks for |
 | 2026-12-30 | FA-R286 | B | coordinator for Roshan, 2026-12-30 | | Only the time and the memory can't be caught; a stack overflow can |
+| 2026-12-30 | FA-R280, FA-R283, FA-R286, FA-R295 | A | coordinator for Roshan, 2026-12-30 | | What the code does: logic stands in for `actions.sql` and `queries.sql`; no id when no row is added, and `app.go` waits for FA-R289; the limits of what goes in and comes out, 32 levels among them; a required list is not empty |

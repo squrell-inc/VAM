@@ -301,11 +301,27 @@ fn a_free_action_with_a_risky_name_is_warned_about() {
         "actions.sql".into(),
         "-- name: delete_all :free\ndelete from snack;\n\n-- name: pay :ask\nselect 1;\n".into(),
     );
+    texts.insert(
+        "actions/more.sql".into(),
+        "-- name: send_all :free\nselect 1;\n".into(),
+    );
+    let app = app_of(&texts);
+    let warned = |file: &str, action: &str| {
+        let text = format!(
+            "{file}, line 1: action {action} is marked :free; mark it :ask if the press can't \
+             be undone or reaches other people"
+        );
+        (file.to_string(), text)
+    };
+    let got: Vec<(String, String)> = risky_name_warnings(&app)
+        .into_iter()
+        .map(|(file, text)| (file.to_string(), text))
+        .collect();
     assert_eq!(
-        risky_name_warnings(&app_of(&texts)),
+        got,
         [
-            "actions.sql, line 1: action delete_all is marked :free; mark it :ask if the press \
-          can't be undone or reaches other people"
+            warned("actions.sql", "delete_all"),
+            warned("actions/more.sql", "send_all"),
         ]
     );
 }

@@ -22,7 +22,7 @@ use vam_spec::app_core::{MAX_QUESTION_ROWS, MAX_WRONG_CHARS};
 use vam_spec::app_output::{clip_chars, MAX_MESSAGE_CHARS};
 
 use crate::{rule, Run};
-use limits::{Counted, FUNCTION_TIME, MAX_RETURN_BYTES, STACK_BYTES};
+use limits::{Counted, FUNCTION_TIME, MAX_RETURN_BYTES, MAX_RETURN_DEPTH, STACK_BYTES};
 use sdk::{End, Host, Stage};
 
 /// The parts of the language that the engine gets.
@@ -379,6 +379,10 @@ fn read_back<'js>(ctx: &Ctx<'js>, host: &Host, returned: Value<'js>) -> Result<S
         host.over_memory.set(true);
         return Err(Wrong::Words("what it returns is too large".to_string()));
     }
+    if deeper_than(&text, MAX_RETURN_DEPTH) {
+        let words = "what it returns is nested too deeply";
+        return Err(Wrong::Words(words.to_string()));
+    }
     Ok(text)
 }
 
@@ -388,27 +392,41 @@ fn first_entries(mut text: String, keep: usize) -> String {
     if !text.starts_with('[') {
         return text;
     }
-    let (mut depth, mut entries, mut quoted, mut escaped) = (0_usize, 0, false, false);
-    let cut = text.bytes().position(|byte| {
+    let mut entries = 0;
+    let cut = marks(&text).find(|&(_, byte, depth)| {
+        entries += usize::from(byte == b',' && depth == 1);
+        entries == keep
+    });
+    if let Some((at, ..)) = cut {
+        text.truncate(at);
+        text.push(']');
+    }
+    text
+}
+
+/// Whether lists and objects stand more than `most` deep inside one another.
+fn deeper_than(text: &str, most: usize) -> bool {
+    marks(text).any(|(_, _, depth)| depth > most)
+}
+
+/// Each byte of well formed JSON text that is not in a string: its place, the byte and how deep
+/// it stands.
+fn marks(text: &str) -> impl Iterator<Item = (usize, u8, usize)> + '_ {
+    let (mut depth, mut quoted, mut escaped) = (0_usize, false, false);
+    text.bytes().enumerate().filter_map(move |(at, byte)| {
         if quoted {
             quoted = escaped || byte != b'"';
             escaped = !escaped && byte == b'\\';
-            return false;
+            return None;
         }
         match byte {
             b'"' => quoted = true,
             b'[' | b'{' => depth += 1,
             b']' | b'}' => depth = depth.saturating_sub(1),
-            b',' if depth == 1 => entries += 1,
             _ => {}
         }
-        entries == keep
-    });
-    if let Some(at) = cut {
-        text.truncate(at);
-        text.push(']');
-    }
-    text
+        Some((at, byte, depth))
+    })
 }
 
 /// What an error of the engine says, and where.
