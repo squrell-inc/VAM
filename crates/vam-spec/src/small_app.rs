@@ -13,7 +13,7 @@ use crate::app_core::{
     code, CoreAnswer, CorePart, Fault, Place, LATE, MAX_ANSWER_BYTES, MAX_FAULTS, MAX_WRONG_CHARS,
     TOO_MUCH,
 };
-use crate::app_files::{self, Action, App, Files, Mark, Question, ValueKind};
+use crate::app_files::{self, Action, App, Files, Mark, Question, Screen, ValueDef, ValueKind};
 use crate::app_manifest::{
     self, is_risky_name, AppManifest, DEFAULT_TIMEOUT_SECS, FORMAT, MAX_MANIFEST_BYTES,
 };
@@ -338,7 +338,7 @@ pub fn page_json(app: &App, columns: &BTreeMap<String, Vec<Column>>, timeout_sec
     if !app.notes.is_empty() {
         database["tables"] = table_notes(&app.notes);
     }
-    json!({
+    let mut made = json!({
         "v": 1,
         "format": FORMAT,
         "page": "app.blocks",
@@ -351,12 +351,32 @@ pub fn page_json(app: &App, columns: &BTreeMap<String, Vec<Column>>, timeout_sec
         "actions": actions,
         "schema": { "type": "object", "properties": questions },
         "database": database,
+    });
+    // An app without screens has neither (FA-R254).
+    if !app.screens.is_empty() {
+        let screens: Map<String, Value> = app
+            .screens
+            .iter()
+            .map(|screen| (screen.name.clone(), screen_entry(screen)))
+            .collect();
+        made["screens"] = Value::Object(screens);
+        if let Some(first) = &app.first {
+            made["first"] = json!(first);
+        }
+    }
+    made
+}
+
+fn screen_entry(screen: &Screen) -> Value {
+    json!({
+        "title": screen.title,
+        "values": input_fields(&screen.values),
+        "menu": screen.in_menu,
     })
 }
 
-fn action_entry(action: &Action) -> Value {
-    let input: Map<String, Value> = action
-        .values
+fn input_fields(values: &[ValueDef]) -> Map<String, Value> {
+    values
         .iter()
         .map(|value| {
             let kind = match value.kind {
@@ -370,7 +390,11 @@ fn action_entry(action: &Action) -> Value {
             }
             (value.name.clone(), field)
         })
-        .collect();
+        .collect()
+}
+
+fn action_entry(action: &Action) -> Value {
+    let input = input_fields(&action.values);
     let mut entry = json!({ "askFirst": action.mark == Mark::Ask, "input": input });
     if let Some(description) = &action.description {
         entry["description"] = json!(description);
@@ -449,7 +473,7 @@ pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checke
         .iter()
         .filter(|a| a.mark == Mark::Free && asking.contains(&a.name))
         .map(|a| Fault {
-            file: "actions.sql".into(),
+            file: a.file.clone(),
             line: Some(a.line),
             place: Some(Place::Action(a.name.clone())),
             wrong: "marked :free, but the page asks the person there (confirm, or tone danger)"

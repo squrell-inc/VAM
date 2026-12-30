@@ -52,11 +52,29 @@ pub(super) fn name(text: &str) -> Result<(&str, &str), Bad> {
     }
 }
 
-/// What follows the name of a question: whether it gives many rows.
-pub(super) fn question(rest: &str) -> Result<bool, Bad> {
+/// Most rows of one page (FA-R251).
+const MAX_PAGE_ROWS: u32 = 200;
+
+/// What follows the name of a question: whether it gives many rows, and for `:page N` how many
+/// one page has. Only an app with `screens` has pages.
+pub(super) fn question(rest: &str, screens: bool) -> Result<(bool, Option<u32>), Bad> {
+    if screens && rest.split_whitespace().next() == Some(":page") {
+        let rows = rest.strip_prefix(":page").unwrap_or_default().trim();
+        return rows
+            .parse()
+            .ok()
+            .filter(|rows| (1..=MAX_PAGE_ROWS).contains(rows))
+            .map(|rows| (true, Some(rows)))
+            .ok_or_else(|| {
+                Bad::new(
+                    format!("`:page` needs a number of rows from 1 to {MAX_PAGE_ROWS}"),
+                    "Write it like `-- name: people :page 25`.",
+                )
+            });
+    }
     match rest {
-        ":many" => Ok(true),
-        ":one" => Ok(false),
+        ":many" => Ok((true, None)),
+        ":one" => Ok((false, None)),
         _ => Err(Bad::new(
             "the header of a question is a name and `:many` or `:one`",
             "Write it like `-- name: todos :many`. A question takes no values.",
@@ -133,7 +151,7 @@ pub(super) fn action(mut rest: &str) -> Result<Head, Bad> {
 }
 
 /// The JSON text that starts `text`, and what follows it.
-fn json_text(text: &str) -> Option<(String, &str)> {
+pub(super) fn json_text(text: &str) -> Option<(String, &str)> {
     let mut stream = serde_json::Deserializer::from_str(text).into_iter::<String>();
     let value = stream.next()?.ok()?;
     let rest = text.get(stream.byte_offset()..)?;
@@ -178,7 +196,10 @@ fn check_message(message: &str, values: &[ValueDef]) -> Result<(), Bad> {
 }
 
 /// Reads `name: type = default, ...)` into `values`, and gives back what follows the `)`.
-fn value_list<'a>(mut rest: &'a str, values: &mut Vec<ValueDef>) -> Result<&'a str, Bad> {
+pub(super) fn value_list<'a>(
+    mut rest: &'a str,
+    values: &mut Vec<ValueDef>,
+) -> Result<&'a str, Bad> {
     const HOW: &str = "Write the values like `(title: text, due: date = null)`.";
     if let Some(after) = rest.strip_prefix(')') {
         return Ok(after.trim_start());

@@ -93,7 +93,7 @@ pub(crate) struct Checker<'a> {
     by_name: HashMap<&'a str, &'a Stmt>,
     cat: &'static Catalog,
     kind: Kind,
-    lim: Limits,
+    pub(crate) lim: Limits,
     manifest: Option<&'a Value>,
     schema: Option<Value>,
     files: Option<&'a dyn FileSource>,

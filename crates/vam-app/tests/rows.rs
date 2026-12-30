@@ -17,6 +17,7 @@ fn look(rows: &str, queries: &str) -> (TempDir, CoreAnswer) {
         .unwrap();
     let ask = CoreAsk::Look {
         data_folder: folder.to_string_lossy().into_owned(),
+        at: None,
     };
     let got = answer(&request(&[("queries.sql", queries)], ask));
     (dir, got)
