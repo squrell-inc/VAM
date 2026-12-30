@@ -21,7 +21,7 @@ use vam_spec::app_output::clip_chars;
 use crate::fault::{self, At, Batch};
 use crate::rows::{self, Sizes};
 use crate::rule::{self, List, Step, Where};
-use crate::{changes, compare, open, values};
+use crate::{changes, compare, open, steps, values};
 
 /// The columns of each question, by its name.
 pub type Columns = BTreeMap<String, Vec<Column>>;
@@ -165,6 +165,9 @@ pub fn check(
     }
     if !failed.first.is_empty() {
         return Ok(Err(failed.first));
+    }
+    for fault in steps::faults(&conn, app)? {
+        failed.add(fault);
     }
     if let Some(old) = old {
         compare_old(&conn, &mut batch, old, clock, &mut failed)?;

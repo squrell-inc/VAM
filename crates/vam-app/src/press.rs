@@ -14,6 +14,7 @@ use vam_spec::near::nearest;
 use crate::place::{self, Place};
 use crate::rows::NoData;
 use crate::rule::{self, List, Where};
+use crate::steps::{self, Held, NotHeld};
 use crate::values::{self, Filled, MAX_NAME_CHARS};
 use crate::{answers, changes, open, prepare, rows, Run, Saved};
 
@@ -43,8 +44,8 @@ pub fn press(
         Ok([]) => {}
         Ok(_) => return answers::needs(Needs::Changes),
     }
-    if let Err(stopped) = save(&mut conn, action, &filled, run) {
-        return answers::stopped(stopped);
+    if let Err(answer) = save(&mut conn, app, action, &filled, run) {
+        return *answer;
     }
     // Saved. Whatever happens now, the answer is `ok` (FA-R15).
     after(&mut conn, app, filled.message, place, run)
@@ -64,27 +65,53 @@ fn unknown(app: &App, name: &str) -> String {
 }
 
 /// Runs the statements of `action` and commits them. When one fails, all of them are undone.
+/// The allowed steps of the app are held while they run (FA-R263).
 fn save(
     conn: &mut Connection,
+    app: &App,
     action: &Action,
     filled: &Filled,
     run: &Run,
-) -> Result<(), rule::Stopped> {
+) -> Result<(), Box<CoreAnswer>> {
+    let stopped = |stopped| Box::new(answers::stopped(stopped));
     let done = conn
         .execute_batch("BEGIN IMMEDIATE")
-        .map_err(rule::Stopped::from)
+        .map_err(|e| stopped(rule::Stopped::from(e)))
+        // With no list on, as `begin`: this is VAM's own SQL.
         .and_then(|()| {
-            // It stops at the first that fails: `raise(rollback)` ends the transaction, and a
-            // later statement would be kept.
-            let mut list = List::default();
-            for sql in &action.statements {
-                step(conn, &mut list, sql, filled)?;
-            }
-            Ok(run.commit(conn, filled.message.clone())?)
+            steps::hold(conn, app, action).map_err(|not| match not {
+                NotHeld::Around(words) => Box::new(answers::failed(code::REFUSED, words)),
+                NotHeld::Sqlite(e) => stopped(e.into()),
+            })
+        })
+        .and_then(|held| run_all(conn, &held, action, filled))
+        .and_then(|()| {
+            run.commit(conn, filled.message.clone())
+                .map_err(|e| stopped(e.into()))
         });
     // A commit that fails, as for a deferred foreign key, leaves the transaction open.
     open::roll_back(conn);
     done
+}
+
+fn run_all(
+    conn: &mut Connection,
+    held: &Held,
+    action: &Action,
+    filled: &Filled,
+) -> Result<(), Box<CoreAnswer>> {
+    // It stops at the first that fails: `raise(rollback)` ends the transaction, and a later
+    // statement would be kept.
+    let mut list = List::default();
+    for sql in &action.statements {
+        step(conn, &mut list, sql, filled).map_err(|stopped| {
+            Box::new(match held.refused(&stopped.error) {
+                Some(sentence) => answers::step_not_allowed(sentence),
+                None => answers::stopped(stopped),
+            })
+        })?;
+    }
+    Ok(())
 }
 
 /// Prepares, binds and runs one statement, and drops the rows that it gives.

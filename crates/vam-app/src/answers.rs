@@ -54,6 +54,12 @@ pub fn failed(code: &str, words: String) -> CoreAnswer {
     error(code, message)
 }
 
+/// The answer of a press that would change a column by no allowed step (FA-R263): the sentence of
+/// its line and no other words.
+pub fn step_not_allowed(sentence: &str) -> CoreAnswer {
+    error(code::STEP_NOT_ALLOWED, sentence.to_string())
+}
+
 pub fn too_slow() -> CoreAnswer {
     failed(code::TOO_SLOW, TOO_SLOW_WORDS.to_string())
 }

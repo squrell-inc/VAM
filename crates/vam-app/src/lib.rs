@@ -18,6 +18,7 @@ pub mod rows;
 pub mod rule;
 pub mod run;
 pub mod sample;
+pub mod steps;
 pub mod trial;
 pub mod values;
 
