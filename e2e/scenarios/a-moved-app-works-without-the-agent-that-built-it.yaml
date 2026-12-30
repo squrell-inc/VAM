@@ -5,6 +5,7 @@ description: >
   A member builds two apps with one agent and shares one of them. Then the member may no longer run the agent. The private app answers that the agent cannot be run, and the shared one takes the press.
 tags: [workspace, apps]
 needs: process
+status: active
 given:
   - org-admin
   - agent-that-builds-apps
@@ -116,5 +117,3 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.11, class: product }

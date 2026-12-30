@@ -5,6 +5,7 @@ description: >
   After the owner shares an app, an agent's run in the old workspace waits for an approval. The app opens and takes a press, and the run's receipt has no line for them.
 tags: [workspace, apps]
 needs: process
+status: active
 given:
   - org-admin
   - agent-that-builds-apps
@@ -78,5 +79,3 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.6, class: product }
