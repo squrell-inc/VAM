@@ -335,36 +335,7 @@ async fn run_new(job: &CallJob, call_id: &str) -> Reply {
 /// is the answer (AP-R11 to AP-R14).
 async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
     let page = &job.page;
-    let owner = page.owner_user_id.clone();
-    if crate::owner::resolved_owner(&job.caller) != owner {
-        return Err(Reply::error(
-            403,
-            "PermissionDenied",
-            "owner_only",
-            "only the owner of the Space can call its app",
-        ));
-    }
-    if page.kind != "app" {
-        return Err(Reply::error(
-            404,
-            "NotFound",
-            "not_an_app",
-            "this page is not an app",
-        ));
-    }
-    let space = match job.store.get_space(&owner, &page.space_id) {
-        Ok(space) => space,
-        Err(OrchestratorError::NotFound(_)) => {
-            return Err(Reply::error(
-                404,
-                "NotFound",
-                "page_not_found",
-                "page not found",
-            ))
-        }
-        Err(_) => return Err(storage_unavailable()),
-    };
-    let agent = runnable_agent_of(&job.store, page, &space)?;
+    let (owner, agent) = may_press(&job.store, page, &job.caller, |page| page.kind == "app")?;
 
     let manifest = pinned_manifest(&job.store, page).await?;
     action_in(&manifest, &job.action)?;
@@ -391,6 +362,48 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
         by,
         started: Instant::now(),
     })
+}
+
+/// Who may press, open and keep awake an app (AP-R11 to AP-R13, FA-R150): its owner, while the
+/// page is what `is_app` takes, its Space exists and the Space's agent may still be run. Gives
+/// the owner and the agent. The first rule broken is the answer.
+pub(crate) fn may_press(
+    store: &SqliteWorkflowStore,
+    page: &PageRow,
+    caller: &str,
+    is_app: impl Fn(&PageRow) -> bool,
+) -> Result<(String, vam_spec::v1::AgentSpec), Reply> {
+    let owner = page.owner_user_id.clone();
+    if crate::owner::resolved_owner(caller) != owner {
+        return Err(Reply::error(
+            403,
+            "PermissionDenied",
+            "owner_only",
+            "only the owner of the Space can call its app",
+        ));
+    }
+    if !is_app(page) {
+        return Err(Reply::error(
+            404,
+            "NotFound",
+            "not_an_app",
+            "this page is not an app",
+        ));
+    }
+    let space = match store.get_space(&owner, &page.space_id) {
+        Ok(space) => space,
+        Err(OrchestratorError::NotFound(_)) => {
+            return Err(Reply::error(
+                404,
+                "NotFound",
+                "page_not_found",
+                "page not found",
+            ))
+        }
+        Err(_) => return Err(storage_unavailable()),
+    };
+    let agent = runnable_agent_of(store, page, &space)?;
+    Ok((owner, agent))
 }
 
 /// 404 `action_not_found` for a button the app does not have (AP-R14).
@@ -537,11 +550,11 @@ pub(crate) fn peek_rate(
         .map_err(rate_limited)
 }
 
-fn rate_key(user_id: &str, page_id: &str) -> String {
+pub(crate) fn rate_key(user_id: &str, page_id: &str) -> String {
     format!("{user_id}\u{0}{page_id}")
 }
 
-fn rate_limited(refusal: crate::api::rate_limit::Refusal) -> Reply {
+pub(crate) fn rate_limited(refusal: crate::api::rate_limit::Refusal) -> Reply {
     Reply::error(
         429,
         "ResourceExhausted",
@@ -644,7 +657,7 @@ async fn admit(job: &CallJob, mut ctx: CallContext) -> Reply {
     }
     let ctx = &ctx;
     let layout = node_layout();
-    if let Err(reply) = data_before_a_start(&job.store, &layout, ctx).await {
+    if let Err(reply) = data_before_a_start(&job.store, &layout, &ctx.page, &ctx.manifest).await {
         return refuse(&job.store, &ctx.call_id, reply);
     }
     let target = match ensure_session(job, ctx).await {
@@ -703,13 +716,13 @@ fn data_missing() -> Reply {
 
 /// Whether the app has data that the machine must have before its core is started (DS-R238).
 /// A history that can't be read refuses the press, as before (DS-R228).
-fn has_data(
+pub(crate) fn has_data(
     store: &SqliteWorkflowStore,
     layout: &vam_storage::Drive9Layout,
-    ctx: &CallContext,
+    page: &PageRow,
 ) -> Result<bool, Reply> {
     let set = store
-        .data_set_of_page(&ctx.page.page_id)
+        .data_set_of_page(&page.page_id)
         .map_err(|_| storage_unavailable())?;
     let Some(set) = set else {
         return Ok(false);
@@ -735,26 +748,27 @@ fn data_folder_of(page: &PageRow, manifest: &AppManifest) -> Option<String> {
 }
 
 /// Refuses a press on unreadable data before a machine is started for it.
-async fn data_before_a_start(
+pub(crate) async fn data_before_a_start(
     store: &Arc<SqliteWorkflowStore>,
     layout: &vam_storage::Drive9Layout,
-    ctx: &CallContext,
+    page: &PageRow,
+    manifest: &AppManifest,
 ) -> Result<(), Reply> {
     // The removal of its workspace may have failed while this call waited (DS-R444).
     if store
-        .space_is_going(&ctx.space_id)
+        .space_is_going(&page.space_id)
         .map_err(|_| storage_unavailable())?
     {
         return Err(data_blocked(PressBlock::Unavailable(DELETING)));
     }
-    if data_folder(ctx).is_none() {
+    if data_folder_of(page, manifest).is_none() {
         return Ok(());
     }
     let set = store
-        .data_set_of_page(&ctx.page.page_id)
+        .data_set_of_page(&page.page_id)
         .map_err(|_| storage_unavailable())?;
     let (store, layout) = (store.clone(), layout.clone());
-    let page_id = ctx.page.page_id.clone();
+    let page_id = page.page_id.clone();
     let block = tokio::task::spawn_blocking(move || {
         crate::data_sets::pressing::before_a_start(&store, &layout, &page_id, set.as_ref())
     });
@@ -2106,7 +2120,7 @@ mod tests {
     }
 
     async fn before(node: &Node, ctx: &CallContext) -> Result<(), Reply> {
-        data_before_a_start(&node.store, node.wm.layout(), ctx).await
+        data_before_a_start(&node.store, node.wm.layout(), &ctx.page, &ctx.manifest).await
     }
 
     async fn inside(node: &Node, ctx: &CallContext) -> Result<(), Reply> {
@@ -2235,14 +2249,14 @@ mod tests {
         ] {
             let (node, page) = Node::with_bills(files);
             let call = call_of(&page, "bills", Some("data"));
-            let got = has_data(&node.store, node.wm.layout(), &call).unwrap();
+            let got = has_data(&node.store, node.wm.layout(), &call.page).unwrap();
             assert_eq!(got, want, "{files:?}");
         }
         // Data that can't be read refuses the press, as it always did (DS-R228).
         let (node, page) = Node::with_bills(&[("app.db", b"rows")]);
         node.damage(&page);
         let call = call_of(&page, "bills", Some("data"));
-        let reply = has_data(&node.store, node.wm.layout(), &call).expect_err("refused");
+        let reply = has_data(&node.store, node.wm.layout(), &call.page).expect_err("refused");
         assert_eq!(reply.body["reason"], "unreadable");
     }
 

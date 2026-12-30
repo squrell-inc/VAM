@@ -40,8 +40,8 @@ const ASKS_AGAIN: &str = "the app's data still needs its changes after they ran,
      was not pressed";
 /// Said after the core's words of a change that fails on the data (FA-R75).
 const GO_NEWER: &str = "Go to newer data in the history, or delete the data.";
-/// Who the history names for changes that a press set off (FA-R76).
-const BY_VAM: &str = "vam";
+/// Who the history names for changes that a press or an open set off (FA-R76, FA-R153).
+pub(crate) const BY_VAM: &str = "vam";
 /// The refusal of a press on a button that began to ask while the press waited (FA-R46).
 const NOW_ASKS: &str = "this button now asks first; nothing was changed, press it again";
 
@@ -77,7 +77,7 @@ pub(super) async fn request(
     target: &Target,
 ) -> Result<(RunAppHandlerRequest, Duration, Again), Reply> {
     let layout = node_layout();
-    let has_data = has_data(store, &layout, ctx)?;
+    let has_data = has_data(store, &layout, &ctx.page)?;
     let version = store
         .get_page_version(&ctx.page.page_id, ctx.page.current_version)
         .map_err(|_| storage_unavailable())?
@@ -174,15 +174,23 @@ pub(super) async fn run_changes(
 
 /// The press whose prepare the core refused (FA-R44, FA-R75).
 fn not_run(error: Option<CoreError>) -> Verdict {
+    let reply = core_refusal(error);
+    let status = match reply.error_code() {
+        Some("handler_timeout") => status::TIMEOUT,
+        Some("app_error") => status::APP_ERROR,
+        _ => status::FAILED,
+    };
+    Verdict::failed(status, reply)
+}
+
+/// The answer for what the core refused to do, for a press and an open (FA-R75, FA-R155).
+pub(crate) fn core_refusal(error: Option<CoreError>) -> Reply {
     let Some(CoreError { code, message }) = error else {
-        return bad_output("the core's answer can't be read".to_string());
+        return bad_output("the core's answer can't be read".to_string()).reply;
     };
     match code.as_str() {
-        code::TOO_SLOW => Verdict::failed(
-            status::TIMEOUT,
-            Reply::error(504, "DeadlineExceeded", "handler_timeout", message),
-        ),
-        code::BUSY => Verdict::failed(status::FAILED, busy()),
+        code::TOO_SLOW => Reply::error(504, "DeadlineExceeded", "handler_timeout", message),
+        code::BUSY => busy(),
         _ => {
             let words = if code == code::CHANGE_FAILED {
                 format!("{message} {GO_NEWER}")
@@ -196,27 +204,37 @@ fn not_run(error: Option<CoreError>) -> Verdict {
                 message: words.clone(),
             };
             let text = refused.error_text(0).unwrap_or_default();
-            let reply = Reply::error(422, "InvalidArgument", "app_error", text)
+            Reply::error(422, "InvalidArgument", "app_error", text)
                 .with("appCode", Value::String(app_code))
-                .with("appMessage", Value::String(words));
-            Verdict::failed(status::APP_ERROR, reply)
+                .with("appMessage", Value::String(words))
         }
     }
 }
 
 /// The press whose prepare got no answer. The press never ran, so nothing of it may be saved.
 fn not_prepared(no: NoAnswer) -> Verdict {
+    let kept: fn(Reply) -> Verdict = match &no {
+        NoAnswer::CantRun | NoAnswer::Unreachable(_) => Verdict::capacity,
+        NoAnswer::NoData => |reply| Verdict::failed(status::REFUSED, reply),
+        NoAnswer::Hung(_) => |reply| Verdict::failed(status::TIMEOUT, reply),
+        NoAnswer::Bad { .. } => |reply| Verdict::failed(status::FAILED, reply),
+    };
+    kept(unanswered(no))
+}
+
+/// The answer for a core that gave no answer to a prepare, for a press and an open. It never
+/// says that something may be saved.
+pub(crate) fn unanswered(no: NoAnswer) -> Reply {
     match no {
-        NoAnswer::CantRun => Verdict::capacity(machine_unavailable(CANT_RUN)),
-        NoAnswer::NoData => Verdict::failed(status::REFUSED, data_missing()),
-        NoAnswer::Hung(why) => error_verdict(AppHandlerCallError::Timeout(why)),
-        NoAnswer::Unreachable(why) => Verdict::capacity(machine_unavailable(why)),
-        NoAnswer::Bad { exit_code: 0, why } => bad_output(why),
+        NoAnswer::CantRun => machine_unavailable(CANT_RUN),
+        NoAnswer::NoData => data_missing(),
+        NoAnswer::Hung(why) => error_verdict(AppHandlerCallError::Timeout(why)).reply,
+        NoAnswer::Unreachable(why) => machine_unavailable(why),
+        NoAnswer::Bad { exit_code: 0, why } => bad_output(why).reply,
         NoAnswer::Bad { exit_code, .. } => {
             let exited = HandlerAnswer::Exited { code: exit_code };
             let words = exited.error_text(0).unwrap_or_default();
-            let reply = Reply::error(422, "InvalidArgument", "handler_exit", words);
-            Verdict::failed(status::FAILED, reply)
+            Reply::error(422, "InvalidArgument", "handler_exit", words)
         }
     }
 }
