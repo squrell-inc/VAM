@@ -473,3 +473,35 @@ fn a_check_runs_each_question_with_the_values_of_every_screen_that_uses_it() {
         "{faults:?}"
     );
 }
+
+/// Logic meets screens: a press of an action in JavaScript answers with its place, and what
+/// screens would give logic, route values and `app.go`, is refused until it is built.
+#[test]
+fn logic_in_an_app_with_screens_gets_nothing_of_a_screen_yet() {
+    let (_dir, folder) = members(&["ann"]);
+    let logic = "// name: add (name: text) :free \"Added {name}\"\n\
+                 function add({ name }) { app.run('insert into person (name) values (:n)', { n: name }) }\n\
+                 // name: move () :free\n\
+                 function move() { app.run(\"insert into note values ('x')\"); app.go('notes') }\n";
+    let own = [("logic/a.js", logic)];
+    let press = |action: &str, values: Value| {
+        let ask = press_ask(&folder, action, values);
+        run(&own, placed(ask, at("people", json!({"q": "bo"}))))
+    };
+    let got = press("add", json!({"name": "bo"}));
+    assert_eq!(state(&got)["people"], named(&[(2, "bo")]));
+    assert_eq!(core(&got).at.as_ref().unwrap().screen, "people");
+
+    let got = press("move", json!({}));
+    assert_eq!(error(&got).0, "refused", "{got:?}");
+    assert!(rows(&folder, "select * from note").is_empty());
+
+    let reading = "// name: total (q: text) :read\nfunction total({ q }) { return q }\n";
+    let got = run(&[("logic/r.js", reading)], CoreAsk::Check { old: None });
+    let (code, message) = error(&got);
+    assert_eq!(code, "app_faults");
+    assert!(
+        message.contains("can't take the values of a screen yet"),
+        "{message}"
+    );
+}

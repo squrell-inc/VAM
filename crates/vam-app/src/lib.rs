@@ -9,11 +9,13 @@ pub mod compare;
 pub mod counts;
 pub mod end;
 pub mod fault;
+pub mod logic;
 pub mod look;
 pub mod open;
 pub mod place;
 pub mod prepare;
 pub mod press;
+mod reading;
 pub mod rows;
 pub mod rule;
 pub mod run;
@@ -27,7 +29,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use vam_spec::app_core::{
-    code, CoreAnswer, CoreAsk, CorePart, CoreRequest, OldTables, LOOK_LIMIT, MAX_ANSWER_BYTES,
+    code, By, CoreAnswer, CoreAsk, CorePart, CoreRequest, OldTables, LOOK_LIMIT, MAX_ANSWER_BYTES,
 };
 use vam_spec::app_files::{self, App};
 use vam_spec::app_place::At;
@@ -49,7 +51,7 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
         Ok(app) => app,
         Err(faults) => return answers::with_faults(faults),
     };
-    run.note_questions(&app.questions);
+    run.note_questions(&app.questions, &app.readings);
     match &request.ask {
         CoreAsk::Check { old } => check(&app, old.as_ref(), run),
         CoreAsk::Trial {
@@ -75,10 +77,15 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
             data_folder,
             action,
             values,
+            by,
             at,
-        } => placed(&app, at.as_ref(), |place| {
-            press::press(&app, Path::new(data_folder), action, values, place, run)
-        }),
+        } => {
+            // Without it, logic holds the presser to what an agent may.
+            let by = by.unwrap_or(By::Agent);
+            placed(&app, at.as_ref(), |place| {
+                press::press(&app, Path::new(data_folder), action, values, by, place, run)
+            })
+        }
     }
 }
 
@@ -96,12 +103,13 @@ fn placed(
 }
 
 fn check(app: &App, old: Option<&OldTables>, run: &Arc<Run>) -> CoreAnswer {
-    match check::check(app, old, &run.clock) {
-        Ok(Ok(Checked::Columns(columns))) => {
+    match check::check(app, old, run) {
+        Ok(Ok(Checked::Columns(columns, shapes))) => {
             let answer = CoreAnswer {
                 ok: true,
                 core: Some(CorePart {
                     columns,
+                    shapes,
                     ..CorePart::default()
                 }),
                 ..CoreAnswer::default()
@@ -115,7 +123,14 @@ fn check(app: &App, old: Option<&OldTables>, run: &Arc<Run>) -> CoreAnswer {
 }
 
 /// The answer of a check, unless all of it is over the size that an answer may have.
-fn within(app: &App, answer: CoreAnswer) -> CoreAnswer {
+fn within(app: &App, mut answer: CoreAnswer) -> CoreAnswer {
+    if rows::json_size(&answer) <= MAX_ANSWER_BYTES {
+        return answer;
+    }
+    // Without its shapes a page may name any field.
+    if let Some(core) = &mut answer.core {
+        core.shapes.clear();
+    }
     if rows::json_size(&answer) <= MAX_ANSWER_BYTES {
         return answer;
     }
@@ -123,7 +138,7 @@ fn within(app: &App, answer: CoreAnswer) -> CoreAnswer {
     let columns = answer.core.iter().flat_map(|core| &core.columns);
     for (name, columns) in columns {
         if let Some(question) = app.questions.iter().find(|q| q.name == *name) {
-            sizes.add(question, rows::json_size(columns));
+            sizes.add_question(question, rows::json_size(columns));
         }
     }
     answers::failed(code::TOO_MUCH_DATA, sizes.too_much().to_string())

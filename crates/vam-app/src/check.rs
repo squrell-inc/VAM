@@ -3,32 +3,36 @@
 //! is published again, the new change files run on the old tables, and the result is compared with
 //! the new ones (FA-R63). No file is opened.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use rusqlite::config::DbConfig;
 use rusqlite::types::Value as Bound;
-use rusqlite::{Connection, Statement};
+use rusqlite::{ffi, Connection, Statement};
+use serde_json::Value;
 use vam_ask::Clock;
-use vam_spec::app_ask::Column;
+use vam_spec::app_ask::{Column, Stop};
 use vam_spec::app_core::{
     code, Fault, OldTables, Place, MAX_FAULTS, MAX_QUESTION_ROWS, MAX_WRONG_CHARS,
 };
 use vam_spec::app_files::sql::Sql;
-use vam_spec::app_files::{self, App, Question, ValueDef, ValueKind};
+use vam_spec::app_files::{self, App, Question, Reading, ValueDef, ValueKind, LIB};
 use vam_spec::app_output::clip_chars;
 
 use crate::fault::{self, At, Batch};
 use crate::rows::{self, Sizes};
 use crate::rule::{self, List, Step, Where};
-use crate::{changes, compare, open, steps, values};
+use crate::{changes, compare, logic, open, reading, steps, values, Run};
 
 /// The columns of each question, by its name.
 pub type Columns = BTreeMap<String, Vec<Column>>;
 
+/// The shape of each reading logic, by its name; none without sample rows.
+pub type Shapes = BTreeMap<String, Value>;
+
 /// What a check of sound files gives.
 pub enum Checked {
-    Columns(Columns),
+    Columns(Columns, Shapes),
     /// The columns would be over the size of an answer: the question with the most of them.
     TooMuch(Fault),
 }
@@ -148,8 +152,9 @@ fn compare_old<'a>(
 pub fn check(
     app: &App,
     old: Option<&OldTables>,
-    clock: &Arc<Clock>,
+    run: &Run,
 ) -> rusqlite::Result<Result<Checked, Vec<Fault>>> {
+    let clock = &run.clock;
     let mut conn = open::memory(clock)?;
     let mut batch = Batch::new(app);
     let mut failed = Failures::default();
@@ -181,7 +186,7 @@ pub fn check(
         let uses = uses(app, question, &today);
         let found = prepare_question(&mut conn, &mut batch, question, &uses.defs, &mut failed);
         if let Some(found) = found {
-            sizes.add(question, rows::json_size(&found));
+            sizes.add_question(question, rows::json_size(&found));
             if sizes.over() {
                 columns.clear();
             } else {
@@ -209,12 +214,27 @@ pub fn check(
         }
     }
 
+    let broken = load_logic(&mut conn, app, run, &mut failed);
+    let readings: Vec<&Reading> = app
+        .readings
+        .iter()
+        .filter(|r| !broken.contains(r.file.as_str()) && !broken.contains(LIB))
+        .collect();
+    let mut shapes = Shapes::new();
+
     run_questions(&mut conn, &mut batch, &sound, &mut failed);
+    // All reading logic of one place shares a time, as in a look (FA-R286).
+    reading::within_place_time(run, || {
+        run_readings(&mut conn, app, run, &readings, &mut failed)
+    });
     if !app.sample.is_empty() {
         for sql in &app.sample {
             step(&mut conn, &mut batch, sample(sql), &mut failed);
         }
         run_questions(&mut conn, &mut batch, &sound, &mut failed);
+        shapes = reading::within_place_time(run, || {
+            run_readings(&mut conn, app, run, &readings, &mut failed)
+        });
     }
 
     if let Some(late) = failed.late {
@@ -225,8 +245,111 @@ pub fn check(
     } else if sizes.over() {
         Ok(Checked::TooMuch(sizes.too_much()))
     } else {
-        Ok(Checked::Columns(columns))
+        Ok(Checked::Columns(columns, shapes))
     })
+}
+
+/// Compiles every file of `logic/`, and looks for each function (FA-R293). Nothing is called.
+/// Gives the files that are wrong.
+fn load_logic<'a>(
+    conn: &mut Connection,
+    app: &'a App,
+    run: &Run,
+    failed: &mut Failures,
+) -> HashSet<&'a str> {
+    let actions = app
+        .actions
+        .iter()
+        .filter_map(|a| Some((a.logic.as_deref()?, a.name.as_str())));
+    let readings = app
+        .readings
+        .iter()
+        .map(|r| (r.file.as_str(), r.name.as_str()));
+    let mut entries: Vec<(&str, &str)> = actions.chain(readings).collect();
+    // A file with no entry, as `lib.js` alone, is compiled too.
+    for file in app.scripts.keys() {
+        let named = entries.iter().any(|(named, _)| named == file);
+        if !named && (file != LIB || entries.is_empty()) {
+            entries.push((file, ""));
+        }
+    }
+    let mut broken = HashSet::new();
+    for (file, function) in entries {
+        if broken.contains(file) || broken.contains(LIB) {
+            continue;
+        }
+        let logic = reading::entry(app, file, function);
+        if let Err(ended) = logic::load(conn, run, &logic) {
+            if time_is_over(run, failed) {
+                break;
+            }
+            let fault = reading::load_fault(&logic, &ended);
+            // A missing function says nothing about the others of its file.
+            if !fault.wrong.starts_with("there is no function") {
+                broken.insert(if fault.file == LIB { LIB } else { file });
+            }
+            failed.add(fault);
+        }
+    }
+    broken
+}
+
+/// Whether the time of the check is over, which says nothing about the files.
+fn time_is_over(run: &Run, failed: &mut Failures) -> bool {
+    let late = run.clock.late(Default::default()).is_some();
+    if late {
+        let error = ffi::Error::new(ffi::SQLITE_INTERRUPT);
+        failed.late = Some(rusqlite::Error::SqliteFailure(error, None));
+    }
+    late
+}
+
+/// Runs each reading logic as a look would, and gives the shape of what each returned.
+fn run_readings(
+    conn: &mut Connection,
+    app: &App,
+    run: &Run,
+    readings: &[&Reading],
+    failed: &mut Failures,
+) -> Shapes {
+    let mut shapes = Shapes::new();
+    for logic in readings {
+        // Without screens there is no route that could give values, and those of a route are not
+        // given to logic yet (FA-R291).
+        if !logic.values.is_empty() {
+            failed.add(Fault {
+                file: logic.file.clone(),
+                line: Some(logic.line),
+                place: Some(Place::Question(logic.name.clone())),
+                wrong: if app.screens.is_empty() {
+                    "an app without screens gives reading logic no values"
+                } else {
+                    "reading logic can't take the values of a screen yet"
+                }
+                .to_string(),
+                fix: "Remove the values from the header.".to_string(),
+            });
+            continue;
+        }
+        match reading::work_out(conn, app, run, logic) {
+            Ok(worked) => {
+                shapes.insert(logic.name.clone(), reading::shape(&worked.data));
+            }
+            Err(ended) => {
+                // Only the time of the check says nothing about the files.
+                if run.clock.late(Default::default()) == Some(Stop::OutOfTime) {
+                    time_is_over(run, failed);
+                    break;
+                }
+                failed.add(reading::fault(logic, &ended));
+                // The time of the place is over: the rest has none.
+                if run.clock.late(Default::default()).is_some() {
+                    break;
+                }
+            }
+        }
+    }
+    shapes
 }
 
 fn sample(sql: &Sql) -> At<'_> {
@@ -305,6 +428,8 @@ fn stand_in(kind: ValueKind, today: &str) -> Bound {
         ValueKind::Date => Bound::Text(today.to_string()),
         ValueKind::Integer | ValueKind::Boolean => Bound::Integer(0),
         ValueKind::Number => Bound::Real(0.0),
+        // A route takes no list.
+        ValueKind::List => Bound::Null,
     }
 }
 

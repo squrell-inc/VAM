@@ -88,7 +88,13 @@ fn route(name: &str, text: &str) -> Result<(String, Vec<ValueDef>), Bad> {
         .strip_prefix('(')
         .ok_or_else(|| Bad::new("the route has no list of values", HOW))?;
     let mut values = Vec::new();
-    let mut rest = header::value_list(list.trim_start(), &mut values)?;
+    let mut rest = header::value_list(list.trim_start(), &mut values, false)?;
+    if let Some(value) = values.iter().find(|v| v.kind == ValueKind::List) {
+        return Err(Bad::new(
+            format!("the value `{}` is a list", value.name),
+            "A route takes only simple values.",
+        ));
+    }
     if values.len() > MAX_ROUTE_VALUES {
         return Err(Bad::new(
             format!("a route has at most {MAX_ROUTE_VALUES} values"),

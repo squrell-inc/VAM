@@ -196,6 +196,7 @@ pub(crate) fn read(
         );
         // An app made of files has its buttons and their values in `actions.sql` (FA-R49).
         let file = if vam_spec::small_app::is_small_app(&app.page.path) {
+            ours.push_str(" Buttons written in JavaScript are in `logic/` beside it.");
             format!("{}/actions.sql", folder(&app.page))
         } else {
             app.page.path.clone()

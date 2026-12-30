@@ -223,6 +223,56 @@ fn trusted_columns(app: &App, core: &CorePart) -> Option<BTreeMap<String, Vec<Co
     (bytes <= MAX_ANSWER_BYTES).then(|| core.columns.clone())
 }
 
+/// Most bytes and levels of the shape of one reading logic.
+const MAX_SHAPE_BYTES: usize = 8 * 1024;
+const MAX_SHAPE_DEPTH: usize = 8;
+
+/// The shapes of the reading logic in the answer of a check (FA-R294). The machine is not
+/// trusted: a shape of no reading logic of the files, or one that is no plain schema or too
+/// large, is left out, and the page may then name any field of it.
+pub fn trusted_shapes(app: &App, answered: &Answered) -> BTreeMap<String, Value> {
+    answered
+        .core
+        .shapes
+        .iter()
+        .filter(|(name, _)| app.readings.iter().any(|r| r.name == **name))
+        .filter(|(_, shape)| is_shape(shape, 0))
+        .filter(|(_, shape)| shape.to_string().len() <= MAX_SHAPE_BYTES)
+        .map(|(name, shape)| (name.clone(), shape.clone()))
+        .collect()
+}
+
+fn is_shape(shape: &Value, depth: usize) -> bool {
+    let Some(shape) = shape.as_object() else {
+        return false;
+    };
+    let plain = |name: &str| {
+        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    depth <= MAX_SHAPE_DEPTH
+        && shape.iter().all(|(key, value)| match key.as_str() {
+            "type" => matches!(
+                value.as_str(),
+                Some("object" | "array" | "string" | "integer" | "number" | "boolean")
+            ),
+            "x-open" => value.is_boolean(),
+            "items" => is_shape(value, depth + 1),
+            "properties" => value.as_object().is_some_and(|fields| {
+                fields
+                    .iter()
+                    .all(|(name, field)| plain(name) && is_shape(field, depth + 1))
+            }),
+            _ => false,
+        })
+}
+
+/// Puts the shapes into the schema of a `page.json`, in place of the open one of each.
+pub fn shaped(page_json: &mut Value, shapes: &BTreeMap<String, Value>) {
+    for (name, shape) in shapes {
+        page_json["schema"]["properties"][name] = shape.clone();
+    }
+}
+
 /// The words of what is saved and whose screen can't be given (FA-R44).
 pub fn saved_unseen(core: &CorePart) -> String {
     unseen(core).map_or_else(
@@ -244,9 +294,11 @@ pub enum NotMade {
 pub fn made_page_json(
     app: &App,
     columns: &BTreeMap<String, Vec<Column>>,
+    shapes: &BTreeMap<String, Value>,
     max_secs: u64,
 ) -> Result<(AppManifest, Vec<u8>), NotMade> {
-    let made = page_json(app, columns, max_secs);
+    let mut made = page_json(app, columns, max_secs);
+    shaped(&mut made, shapes);
     let bytes = serde_json::to_vec(&made).map_err(|e| NotMade::Broken(e.to_string()))?;
     if bytes.len() > MAX_MANIFEST_BYTES {
         return Err(NotMade::TooBig);
@@ -372,11 +424,15 @@ pub fn page_json(app: &App, columns: &BTreeMap<String, Vec<Column>>, timeout_sec
         .iter()
         .map(|action| (action.name.clone(), action_entry(action)))
         .collect();
-    let questions: Map<String, Value> = app
+    let mut questions: Map<String, Value> = app
         .questions
         .iter()
         .map(|q| (q.name.clone(), answer_shape(q, columns.get(&q.name))))
         .collect();
+    // Without sample rows nothing is known of reading logic; see `shaped`.
+    for reading in &app.readings {
+        questions.insert(reading.name.clone(), json!({}));
+    }
     let mut database = json!({ "file": "data/app.db" });
     if !app.notes.is_empty() {
         database["tables"] = table_notes(&app.notes);
@@ -421,18 +477,7 @@ fn screen_entry(screen: &Screen) -> Value {
 fn input_fields(values: &[ValueDef]) -> Map<String, Value> {
     values
         .iter()
-        .map(|value| {
-            let kind = match value.kind {
-                ValueKind::Text => "string",
-                kind => kind.input_type(),
-            };
-            let mut field = json!({ "type": kind });
-            match &value.default {
-                None => field["required"] = json!(true),
-                Some(default) => field["default"] = default.clone(),
-            }
-            (value.name.clone(), field)
-        })
+        .map(|value| (value.name.clone(), page_field(value)))
         .collect()
 }
 
@@ -443,6 +488,21 @@ fn action_entry(action: &Action) -> Value {
         entry["description"] = json!(description);
     }
     entry
+}
+
+/// One value of an action as `page.json` holds it.
+fn page_field(value: &ValueDef) -> Value {
+    let kind = match value.kind {
+        ValueKind::Text => "string",
+        kind => kind.input_type(),
+    };
+    let mut field = json!({ "type": kind });
+    match &value.default {
+        None => field["required"] = json!(true),
+        Some(default) => field["default"] = default.clone(),
+    }
+    value.add_rows(&mut field, page_field);
+    field
 }
 
 /// The schema of a question's data: a list of rows, or one row or null. Without known columns
@@ -592,17 +652,19 @@ fn sentence(mut text: String) -> String {
 }
 
 /// A warning for each action that is free to press and has a name like delete or send (UA-R5),
-/// as [`crate::app_manifest::risky_name_warnings`] gives it for an app with `page.json`.
-pub fn risky_name_warnings(app: &App) -> Vec<String> {
+/// as [`crate::app_manifest::risky_name_warnings`] gives it for an app with `page.json`: the
+/// file of the action, and the warning.
+pub fn risky_name_warnings(app: &App) -> Vec<(&str, String)> {
     app.actions
         .iter()
         .filter(|a| a.mark == Mark::Free && is_risky_name(&a.name))
         .map(|a| {
-            format!(
-                "actions.sql, line {}: action {} is marked :free; mark it :ask if the press can't \
+            let text = format!(
+                "{}, line {}: action {} is marked :free; mark it :ask if the press can't \
                  be undone or reaches other people",
-                a.line, a.name
-            )
+                a.file, a.line, a.name
+            );
+            (a.file.as_str(), text)
         })
         .collect()
 }

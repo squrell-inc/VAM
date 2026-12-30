@@ -4,7 +4,6 @@ mod common;
 
 use std::io::Write;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::time::Duration;
 
 use common::{answer, faults, request, TABLES};
@@ -12,7 +11,6 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 use vam_app::check;
 use vam_app::compare::differences;
-use vam_ask::Clock;
 use vam_spec::app_core::{CoreAnswer, CoreAsk, OldTables};
 use vam_spec::app_files::App;
 
@@ -332,8 +330,8 @@ fn a_parameter_that_the_reader_did_not_find_is_a_fault_of_a_check() {
         ] {
             let mut app = read.clone();
             change(&mut app, sql.clone());
-            let clock = Arc::new(Clock::new(Duration::from_secs(10)));
-            let Ok(Err(failed)) = check::check(&app, None, &clock) else {
+            let run = vam_app::Run::new(Duration::from_secs(10));
+            let Ok(Err(failed)) = check::check(&app, None, &run) else {
                 panic!("{sql:?} passed");
             };
             let got: Vec<String> = failed.iter().map(ToString::to_string).collect();

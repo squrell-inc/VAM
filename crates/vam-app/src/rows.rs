@@ -13,13 +13,14 @@ use vam_spec::app_core::{
     code, CoreAnswer, CorePart, Fault, PageOf, Place, MAX_ANSWER_BYTES, MAX_QUESTION_ROWS,
     MAX_WRONG_CHARS, TOO_MUCH,
 };
-use vam_spec::app_files::{App, Question};
+use vam_spec::app_files::{App, Question, Reading};
 use vam_spec::app_output::clip_chars;
 
 use crate::fault::{self, At, Batch};
+use crate::logic::Ended;
 use crate::place;
 use crate::rule::{self, List, Where};
-use crate::{answers, open, values, Run};
+use crate::{answers, open, reading, values, Run};
 
 /// A statement that did not run: the fault that it may be, and SQLite's error, if it was SQLite
 /// that stopped it.
@@ -122,18 +123,34 @@ pub fn json_size(value: &impl serde::Serialize) -> usize {
     serde_json::to_writer(&mut count, value).map_or(usize::MAX, |()| count.0)
 }
 
-/// How large the answer gets, and which question gives the most of it.
+/// How large the answer gets, and what gives the most of it: a question or reading logic.
 #[derive(Default)]
 pub struct Sizes<'a> {
     total: usize,
-    largest: Option<(usize, &'a Question)>,
+    largest: Option<Largest<'a>>,
+}
+
+struct Largest<'a> {
+    bytes: usize,
+    file: &'a str,
+    name: &'a str,
+    line: u32,
 }
 
 impl<'a> Sizes<'a> {
-    pub fn add(&mut self, question: &'a Question, bytes: usize) {
+    pub fn add_question(&mut self, question: &'a Question, bytes: usize) {
+        self.add(&question.file, &question.name, question.sql.line, bytes);
+    }
+
+    pub fn add(&mut self, file: &'a str, name: &'a str, line: u32, bytes: usize) {
         self.total = self.total.saturating_add(bytes);
-        if self.largest.is_none_or(|(most, _)| bytes > most) {
-            self.largest = Some((bytes, question));
+        if self.largest.as_ref().is_none_or(|most| bytes > most.bytes) {
+            self.largest = Some(Largest {
+                bytes,
+                file,
+                name,
+                line,
+            });
         }
     }
 
@@ -144,18 +161,16 @@ impl<'a> Sizes<'a> {
 
     /// The fault of an answer that is too large (FA-R16).
     pub fn too_much(&self) -> Fault {
-        const FIX: &str = "For this question choose fewer columns.";
-        // There is a largest one whenever the answer is too large.
-        match self.largest {
-            Some((_, question)) => answers::question_fault(question, TOO_MUCH, FIX),
-            None => Fault {
-                file: String::new(),
-                line: None,
-                place: None,
-                wrong: TOO_MUCH.to_string(),
-                fix: FIX.to_string(),
-            },
-        }
+        let (file, name, line) = self
+            .largest
+            .as_ref()
+            .map_or(("queries.sql", "", 1), |l| (l.file, l.name, l.line));
+        let fix = if file.ends_with(".sql") {
+            "For this question choose fewer columns."
+        } else {
+            "Give less from this function."
+        };
+        answers::fault_of(file, name, line, TOO_MUCH, fix)
     }
 }
 
@@ -165,6 +180,8 @@ pub enum NoData {
     Failed(Box<Failed>),
     /// All of it would be over the size of an answer.
     TooMuch(Fault),
+    /// Reading logic was not done in time, with the words that name it.
+    Late(Box<Fault>, String),
     /// The record of the place is gone (FA-R252).
     Gone,
 }
@@ -174,6 +191,7 @@ impl NoData {
         match self {
             NoData::Failed(bad) => Some(bad.fault),
             NoData::TooMuch(fault) => Some(fault),
+            NoData::Late(fault, _) => Some(*fault),
             NoData::Gone => None,
         }
     }
@@ -217,7 +235,7 @@ pub fn add(
                 if asked.gone {
                     return Err(NoData::Gone);
                 }
-                sizes.add(question, asked.bytes);
+                sizes.add_question(question, asked.bytes);
                 if asked.more {
                     more.push(question.name.clone());
                 }
@@ -243,6 +261,30 @@ pub fn add(
             }
         };
     }
+    reading::within_place_time(run, || {
+        for logic in &app.readings {
+            run.running(&logic.name);
+            let worked = match reading::work_out(conn, app, run, logic) {
+                Ok(worked) => worked,
+                Err(ended) => return Err(no_reading(logic, ended)),
+            };
+            sizes.add(
+                &logic.file,
+                &logic.name,
+                logic.line,
+                json_size(&worked.data),
+            );
+            if worked.more {
+                more.push(logic.name.clone());
+            }
+            if sizes.over() {
+                state.clear();
+            } else {
+                state.insert(logic.name.clone(), worked.data);
+            }
+        }
+        Ok(())
+    })?;
     if !sizes.over() {
         answer.state = Some(state);
         if !more.is_empty() || at.is_some() {
@@ -259,6 +301,19 @@ pub fn add(
         }
     }
     Err(NoData::TooMuch(sizes.too_much()))
+}
+
+/// Why reading logic gives no data, as for a question that failed (FA-R292).
+fn no_reading(logic: &Reading, ended: Ended) -> NoData {
+    let fault = reading::fault(logic, &ended);
+    match ended {
+        Ended::TooSlow { .. } => NoData::Late(Box::new(fault), ended.words()),
+        Ended::Sql(stopped) => NoData::Failed(Box::new(Failed {
+            fault,
+            error: Some(stopped.error),
+        })),
+        _ => NoData::Failed(Box::new(Failed { fault, error: None })),
+    }
 }
 
 /// What one question gave.
