@@ -47,7 +47,7 @@ impl Limits {
     pub fn of(kind: Kind) -> Limits {
         match kind {
             Kind::App => Limits {
-                bytes: 64 * 1024,
+                bytes: super::parse::MAX_APP_SOURCE_BYTES,
                 statements: 400,
                 nodes: 2000,
                 depth: 16,
@@ -93,7 +93,7 @@ pub(crate) struct Checker<'a> {
     by_name: HashMap<&'a str, &'a Stmt>,
     cat: &'static Catalog,
     kind: Kind,
-    lim: Limits,
+    pub(crate) lim: Limits,
     manifest: Option<&'a Value>,
     schema: Option<Value>,
     files: Option<&'a dyn FileSource>,

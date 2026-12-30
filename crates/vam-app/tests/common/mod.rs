@@ -149,12 +149,14 @@ fn at(folder: &Path) -> String {
 pub fn look_ask(folder: &Path) -> CoreAsk {
     CoreAsk::Look {
         data_folder: at(folder),
+        at: None,
     }
 }
 
 pub fn prepare_ask(folder: &Path) -> CoreAsk {
     CoreAsk::Prepare {
         data_folder: at(folder),
+        at: None,
     }
 }
 
@@ -163,6 +165,7 @@ pub fn trial_ask(folder: &Path, copy: &Path) -> CoreAsk {
     CoreAsk::Trial {
         data_folder: at(folder),
         copy_folder: at(copy),
+        at: None,
     }
 }
 
@@ -173,6 +176,7 @@ pub fn press_ask(folder: &Path, action: &str, values: Value) -> CoreAsk {
         action: action.to_string(),
         values: values.as_object().unwrap().clone(),
         by: None,
+        at: None,
     }
 }
 

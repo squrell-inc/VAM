@@ -4,7 +4,7 @@ use rusqlite::Connection;
 use vam_spec::app_core::{
     code, CoreAnswer, CoreError, CorePart, CoreResult, Fault, Needs, Place, MAX_WRONG_CHARS,
 };
-use vam_spec::app_files::App;
+use vam_spec::app_files::{App, Question};
 use vam_spec::app_output::clip_chars;
 
 use crate::open::{self, Unusable};
@@ -75,9 +75,20 @@ pub fn stopped(stopped: rule::Stopped) -> CoreAnswer {
     failed(code.unwrap_or(code::REFUSED), words)
 }
 
-pub fn question_fault(name: &str, line: u32, wrong: &str, fix: &str) -> Fault {
+pub fn question_fault(question: &Question, wrong: &str, fix: &str) -> Fault {
+    fault_of(
+        &question.file,
+        &question.name,
+        question.sql.line,
+        wrong,
+        fix,
+    )
+}
+
+/// [`question_fault`], where only the file, the name and the line of the question are kept.
+pub fn fault_of(file: &str, name: &str, line: u32, wrong: &str, fix: &str) -> Fault {
     Fault {
-        file: "queries.sql".to_string(),
+        file: file.to_string(),
         line: Some(line),
         place: Some(Place::Question(name.to_string())),
         wrong: clip_chars(wrong, MAX_WRONG_CHARS),

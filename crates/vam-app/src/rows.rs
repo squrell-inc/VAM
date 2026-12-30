@@ -67,7 +67,7 @@ pub fn columns(statement: &Statement<'_>) -> Result<Vec<Column>, BadColumns> {
 pub fn column_fault(question: &Question, bad: BadColumns) -> Failed {
     Failed {
         fault: Fault {
-            file: "queries.sql".to_string(),
+            file: question.file.clone(),
             line: Some(question.sql.line),
             place: Some(Place::Question(question.name.clone())),
             // The name is from the files and may be as long as they are.
@@ -85,16 +85,15 @@ pub fn question_fault<'a>(
     question: &'a Question,
     stopped: rule::Stopped,
 ) -> Failed {
-    let (name, line) = (&question.name, question.sql.line);
     // The words of a question that the clock ended are the same whoever ends it.
     if open::stopped(&stopped.error).0 == Some(code::TOO_SLOW) {
         return Failed {
-            fault: answers::question_fault(name, line, answers::LATE, answers::LATE_FIX),
+            fault: answers::question_fault(question, answers::LATE, answers::LATE_FIX),
             error: Some(stopped.error),
         };
     }
     let at = At {
-        file: "queries.sql",
+        file: &question.file,
         place: Some(Place::Question(question.name.clone())),
         sql: &question.sql,
         under: Where::Question,
@@ -138,7 +137,7 @@ struct Largest<'a> {
 
 impl<'a> Sizes<'a> {
     pub fn add_question(&mut self, question: &'a Question, bytes: usize) {
-        self.add("queries.sql", &question.name, question.sql.line, bytes);
+        self.add(&question.file, &question.name, question.sql.line, bytes);
     }
 
     pub fn add(&mut self, file: &'a str, name: &'a str, line: u32, bytes: usize) {
@@ -164,14 +163,12 @@ impl<'a> Sizes<'a> {
             .largest
             .as_ref()
             .map_or(("queries.sql", "", 1), |l| (l.file, l.name, l.line));
-        let fix = if file == "queries.sql" {
+        let fix = if file.ends_with(".sql") {
             "For this question choose fewer columns."
         } else {
             "Give less from this function."
         };
-        let mut fault = answers::question_fault(name, line, TOO_MUCH, fix);
-        fault.file = file.to_string();
-        fault
+        answers::fault_of(file, name, line, TOO_MUCH, fix)
     }
 }
 
