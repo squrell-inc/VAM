@@ -165,7 +165,7 @@ pub(super) async fn run_changes(
     };
     let Again { files, has_data } = again;
     let (answered, _) =
-        small_app::prepare(store, target, &ctx.page.path, files, has_data, permit).await;
+        small_app::prepare(store, target, &ctx.page.path, files, has_data, None, permit).await;
     match answered {
         Ok(answered) if answered.answer.ok => Ok(()),
         Ok(answered) => Err(not_run(answered.answer.error)),

@@ -26,6 +26,7 @@ fn open_job(world: &World) -> OpenJob {
         manager: press.manager,
         page: press.page,
         caller: press.caller,
+        at: None,
     }
 }
 
@@ -659,4 +660,100 @@ async fn an_open_whose_caller_hangs_up_is_finished() {
         .expect("the open was not finished");
     pause().await;
     assert!(world.line_is_free());
+}
+
+// ---- a place in an app with screens (FA-R255 to FA-R257, FA-R266) ----------------------------
+
+async fn open_at(world: &World, at: Value) -> Answer {
+    let job = OpenJob {
+        at: Some(at),
+        ..open_job(world)
+    };
+    app_open::open(job).await
+}
+
+/// A look's answer for the place `at`.
+fn looked_at(at: Value) -> Value {
+    json!({"ok": true, "state": state(), "core": {"at": at}})
+}
+
+#[tokio::test]
+async fn an_app_without_screens_takes_no_place() {
+    let world = pressing().await;
+    let answer = open_at(&world, json!({"screen": "people"})).await;
+    assert_eq!(code(&answer), (400, "input_invalid"), "{}", answer.body);
+    assert_eq!(answer.body["field"], "at");
+    assert_eq!(world.asked(), Vec::<&str>::new());
+}
+
+#[tokio::test]
+async fn an_app_with_screens_is_opened_at_a_place_that_is_checked_both_ways() {
+    let mut world = pressing().await;
+    let frame = "root = Page(\"Snack money\", [menu, screen])\nmenu = Nav([items, person])\n";
+    let items = "route items()\nscreen = Column([Text(data.total.line), \
+        Table(data.items, [Col(\"What\", item.title)]), \
+        Form(\"add\", [Input(\"title\", \"What\", required: true)])])\n";
+    let person = "route person(id: integer = 1)\nscreen = Column([Text(data.total.line)])\n";
+    world.chat.write("apps/snacks/app.blocks", frame.as_bytes());
+    world
+        .chat
+        .write("apps/snacks/screens/items.blocks", items.as_bytes());
+    world
+        .chat
+        .write("apps/snacks/screens/person.blocks", person.as_bytes());
+    world.chat.turn();
+    world.publish(SNACKS).await.unwrap();
+    // What the publish asked is read and forgotten.
+    world.asked();
+
+    // A wrong place starts nothing.
+    let answer = open_at(&world, json!({"screen": "nobody"})).await;
+    assert_eq!(answer.body["field"], "at.screen", "{}", answer.body);
+    assert_eq!(world.asked(), Vec::<&str>::new());
+
+    let there = json!({"screen": "person", "values": {"id": 2}, "menu": "person"});
+    world.set(|m| m.look = Some(looked_at(there.clone())));
+    let answer = open_at(&world, json!({"screen": "person", "values": {"id": "2"}})).await;
+    assert_eq!(answer.http_status, 200, "{}", answer.body);
+    assert_eq!(
+        answer.body["at"],
+        json!({"screen": "person", "title": "Person", "values": {"id": 2},
+               "menu": "person", "back": false})
+    );
+    assert!(answer.body["page"].is_object(), "{}", answer.body);
+    let seen = world.guest.seen();
+    let CoreAsk::Look { at: Some(sent), .. } = &seen.last().unwrap().core.ask else {
+        panic!("{:?}", seen.last().unwrap().core.ask);
+    };
+    assert_eq!(sent.values["id"], 2);
+
+    // A prepare that the look asks for works out the same place.
+    world.set(|m| {
+        m.look = Some(needs(Needs::Tables));
+        m.prepares = Prepares::Says(looked_at(there.clone()));
+    });
+    let answer = open_at(&world, json!({"screen": "person", "values": {"id": 2}})).await;
+    assert_eq!(answer.body["at"]["values"]["id"], 2, "{}", answer.body);
+    let seen = world.guest.seen();
+    let asked = &seen.last().unwrap().core.ask;
+    assert!(matches!(asked, CoreAsk::Prepare { at: Some(at), .. } if at.screen == "person"));
+
+    // Another record than asked for, or a place that an older core does not say.
+    let other = json!({"screen": "person", "values": {"id": 3}, "menu": "person"});
+    for answered in [looked_at(other), json!({"ok": true, "state": state()})] {
+        world.set(|m| m.look = Some(answered));
+        let answer = open_at(&world, json!({"screen": "person", "values": {"id": 2}})).await;
+        assert_eq!(
+            code(&answer),
+            (422, "handler_bad_output"),
+            "{}",
+            answer.body
+        );
+    }
+
+    world.set(|m| m.look = Some(says(code::NOT_THERE, json!({"gone": true}))));
+    let answer = open_at(&world, json!({"screen": "person", "values": {"id": 9}})).await;
+    assert_eq!(code(&answer), (422, "app_error"), "{}", answer.body);
+    assert_eq!(answer.body["appCode"], "not_there");
+    assert!(answer.body.get("page").is_none(), "{}", answer.body);
 }

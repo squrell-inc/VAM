@@ -10,6 +10,7 @@ use std::time::Duration;
 use vam_spec::app_core::{CoreAsk, CoreRequest};
 use vam_spec::app_files::{self, Files};
 use vam_spec::app_output::{clip_chars, MAX_APP_MESSAGE_CHARS};
+use vam_spec::app_place::At;
 use vam_spec::small_app::{answered, BadAnswer, COMMAND};
 pub(crate) use vam_spec::small_app::{judge_check, saved_unseen, Answered, CheckFound, CANT_RUN};
 use vam_spec::v1::{RunAppHandlerRequest, RunAppHandlerResponse};
@@ -68,7 +69,7 @@ fn known() -> &'static Mutex<HashSet<(String, String)>> {
     KNOWN.get_or_init(Mutex::default)
 }
 
-/// Sends one prepare that may be saved once, as `permit` says, and takes the permit back when
+/// Sends one prepare, for the place `at`, that may be saved once, as `permit` says, and takes the permit back when
 /// the request ends (FA-R38). Gives the answer and what became of the save. The caller holds the
 /// Space's turn.
 pub(crate) async fn prepare(
@@ -77,6 +78,7 @@ pub(crate) async fn prepare(
     page_path: &str,
     files: Files,
     has_data: bool,
+    at: Option<At>,
     permit: Permit,
 ) -> (Result<Answered, NoAnswer>, Option<CheckpointOutcome>) {
     let gate = &store.app_data;
@@ -84,7 +86,7 @@ pub(crate) async fn prepare(
         let _allowed = gate.allow_save_while(&target.session_id, permit);
         let asked = CoreAsk::Prepare {
             data_folder: String::new(),
-            at: None,
+            at,
         };
         ask(target, page_path, files, asked, has_data).await
     };
