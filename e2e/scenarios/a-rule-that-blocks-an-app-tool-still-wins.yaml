@@ -1,0 +1,72 @@
+# Proves: FA-R121
+id: a-rule-that-blocks-an-app-tool-still-wins
+title: A rule that blocks an app tool still wins
+description: >
+  One agent has a rule against page_publish: it is offered no publishing, no app test and no pages guide, and still reads an app with use_app. Another has a rule against use_app: that tool is missing and publishing is offered.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - { piece: agent-that-uses-apps, as: publisher }
+  - { piece: agent-that-tests-apps-but-may-not-publish, as: no-publish }
+  - { piece: agent-that-may-not-use-apps, as: no-use }
+when:
+  - chat: { text: "e2e-step:build Write the plant list", agent: publisher }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", agent: publisher, thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:no-publish Read the plant list", agent: no-publish }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "Water the ferns" } }
+  - chat: { text: "e2e-step:no-use Which tools do you have?", agent: no-use }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "only use_app is missing" } }
+guards:
+  - vam:crates/vam-orchestrator/src/session.rs
+  - vam:crates/vam-orchestrator/src/session_targets.rs
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-orchestrator/src/use_app.rs
+  - vam:crates/vam-runtime/src/skills.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/plants/app.blocks
+          content: |
+            root = Page("Plants", [Table(data.plants, [Col("Job", item.job)], empty: "Nothing to do")])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/plants/queries.sql
+            content: |
+              -- name: plants :many
+              select 'Water the ferns' as job;
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/plants/app.blocks, kind: app, title: Plants } } }
+  - when: { step: no-publish, stepStart: true, systemContains: "**vam-pages** (`vam-pages`)" }
+    reply: { text: the pages guide is listed }
+  - when: { step: no-publish, stepStart: true, offersTool: page_publish }
+    reply: { text: publishing is still offered }
+  - when: { step: no-publish, stepStart: true, offersTool: try_app }
+    reply: { text: the app test is still offered }
+  - when: { step: no-publish, stepStart: true, offersTool: use_app }
+    reply: { toolCall: { name: use_app, args: { app: apps/plants } } }
+  - when: { step: no-publish, stepStart: true }
+    reply: { text: use_app is missing }
+  - when: { step: no-use, offersTool: use_app }
+    reply: { text: use_app is still offered }
+  - when: { step: no-use, offersTool: page_publish }
+    reply: { text: only use_app is missing }
+  - when: { step: no-use }
+    reply: { text: publishing is missing }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+  - when: { toolName: use_app }
+    reply: { text: Done. }
+status: pending
+expectFail: { step: then.0, class: product }
