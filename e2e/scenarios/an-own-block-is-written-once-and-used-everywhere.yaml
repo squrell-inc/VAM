@@ -1,0 +1,135 @@
+# Proves: FA-R310, FA-R311, FA-R315
+id: an-own-block-is-written-once-and-used-everywhere
+title: An own block is written once and used everywhere
+description: >
+  An agent writes one block of its own and uses it in the frame and on two screens, one of them for each row of a list. Each place shows what it was given.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:build Write the Club app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0.title: Club, pages.0.kind: app }, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: seed, body: { action: seed, input: {} }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, fields: { status: ok, at.screen: people, page.clean.body: { matches: "(?s)Club house.*Our club.*5 members.*Ada.*Member" } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: { at: { screen: person, values: { id: 2 } } }, fields: { at.screen: person, page.clean.body: { matches: "(?s)Club house.*Our club.*Ben.*Shown here.*Rename person" } } }
+guards:
+  - vam:crates/vam-spec/src/app_files/mod.rs
+  - vam:crates/vam-spec/src/blocks/parse.rs
+  - vam:crates/vam-spec/src/small_app.rs
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/app_open.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/club/app.blocks
+          content: |
+            root = Page("Club", [menu, house, Text(data.club.line), screen])
+            house = PersonCard(data.club, "Our club")
+            menu = Nav([people, notes], icons: {people: "home", notes: "calendar"})
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/club/parts/person_card.blocks
+            content: |
+              PersonCard(p, note) = Card([Heading(p.name), Text(note)])
+        - name: write_file
+          args:
+            path: apps/club/screens/people.blocks
+            content: |
+              route people(q: text = "", page: integer = 1) "People"
+              screen = Column([search, cards, list, pages])
+              cards = List(data.people, PersonCard(item, "Member"), empty: "No one found")
+              search = Form("go_people", [Input("q", "Name", value: data.here.q)], submit: "Search")
+              list = Table(data.people, [Col("Name", item.name)], actions: [Go("Open", person, id: item.id)], empty: "No one found")
+              pages = Pages(data.people)
+        - name: write_file
+          args:
+            path: apps/club/screens/person.blocks
+            content: |
+              route person(id: integer) "Person"
+              screen = Column([Back(), card, rename, remove, find])
+              card = PersonCard(data.person, "Shown here")
+              rename = Form("rename", [Input("name", "New name", required: true)], submit: "Rename person", values: {id: data.person.id})
+              remove = Button("Delete", "remove", values: {id: data.person.id}, confirm: "Delete this person?", tone: "danger")
+              find = Form("go_people", [Input("q", "Name")], submit: "Find")
+        - name: write_file
+          args:
+            path: apps/club/screens/notes.blocks
+            content: |
+              route notes() "Notes"
+              screen = Column([Table(data.notes, [Col("Note", item.body)], empty: "No notes yet"), add, seed])
+              add = Form("note_add", [Input("body", "Note", required: true)], submit: "Add note")
+              seed = Button("Add the first five", "seed")
+        - name: write_file
+          args:
+            path: apps/club/queries.sql
+            content: |
+              -- name: club :one
+              select 'Club house' as name, count(*) || ' members' as line from person;
+        - name: write_file
+          args:
+            path: apps/club/queries/people.sql
+            content: |
+              -- name: people :page 2
+              select id, name from person where instr(lower(name), lower(:q)) > 0 order by name, id;
+              
+              -- name: person :one
+              select id, name from person where id = :id;
+        - name: write_file
+          args:
+            path: apps/club/queries/notes.sql
+            content: |
+              -- name: notes :many
+              select id, body from note order by id;
+        - name: write_file
+          args:
+            path: apps/club/actions.sql
+            content: |
+              -- name: seed :free "The first five joined"
+              insert into person (name) values ('Ada'), ('Ben'), ('Cleo'), ('Dan'), ('100% O''Neil');
+              
+              -- name: rename (id: integer, name: text) :free "Renamed to {name}"
+              update person set name = :name where id = :id;
+              
+              -- name: remove (id: integer) :ask "Removed {id}"
+              delete from person where id = :id;
+              
+              -- name: note_add (body: text) :free "Noted"
+              insert into note (body) values (:body);
+        - name: write_file
+          args:
+            path: apps/club/tables.sql
+            content: |
+              -- one row per member
+              create table person (
+                id INTEGER primary key,
+                name TEXT not null
+              );
+              -- one row per note
+              create table note (
+                id INTEGER primary key,
+                body TEXT not null,
+                weight INTEGER not null default 0
+              );
+        - name: write_file
+          args:
+            path: apps/club/sample.sql
+            content: |
+              insert into person (name) values ('Ada'), ('Ben'), ('Cleo'), ('Dan'), ('100% O''Neil');
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/club/app.blocks, kind: app, title: Club } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: pending
+expectFail: { step: then.0, class: product }

@@ -374,6 +374,7 @@ pub fn check_screen(
         made_of_files: true,
         warnings: issues,
         warnings_omitted: 0,
+        origins: Default::default(),
         catalog_digest: catalog_digest(),
     };
     (Ok(checked), asking)
