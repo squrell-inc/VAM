@@ -5,6 +5,7 @@ description: >
   A press before the move and one after it each save a marker. The app is deleted, and the clean-up runs on three later days. No file of the node holds either marker, and no page answers.
 tags: [workspace, apps, slow]
 needs: process
+status: active
 nodeEnv:
   VAMD_APP_IDLE_SECS: "5"
 given:
@@ -81,5 +82,3 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.8, class: product }

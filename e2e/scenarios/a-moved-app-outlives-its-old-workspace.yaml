@@ -5,6 +5,7 @@ description: >
   The app is in a workspace of a shared App. The owner shares it, and the workspace is deleted with its app data. The app still opens, takes a press and has its history.
 tags: [workspace, apps]
 needs: process
+status: active
 given:
   - org-publisher
   - agent-that-builds-apps
@@ -77,5 +78,3 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.10, class: product }
