@@ -215,6 +215,9 @@ pub struct CorePart {
     /// The columns of each question, by its name (FA-R7).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub columns: BTreeMap<String, Vec<app_ask::Column>>,
+    /// The shape of each reading logic on the sample rows, as a schema (FA-R294).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shapes: BTreeMap<String, Value>,
     /// The change files that ran (FA-R67).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<String>,

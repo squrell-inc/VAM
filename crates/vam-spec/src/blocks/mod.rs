@@ -119,6 +119,10 @@ pub struct Checked {
     pub catalog_digest: String,
 }
 
+fn has_logic(app: &crate::app_files::App) -> bool {
+    app.actions.iter().any(|a| a.logic.is_some())
+}
+
 /// Checks a program. `manifest` is `page.json` (absent for a card with no actions), `snapshot` is
 /// `snapshot.json`: its shape is the schema when `page.json` has no `schema`.
 pub fn check(
@@ -152,8 +156,10 @@ pub(crate) fn check_asking(
     opts: &CheckOptions<'_>,
 ) -> (Result<Checked, Failed>, Vec<String>) {
     let fail = |mut issues: Vec<Issue>| {
-        if opts.app.is_some() {
-            issues.iter_mut().for_each(app_words::reword);
+        if let Some(app) = opts.app {
+            issues
+                .iter_mut()
+                .for_each(|i| app_words::reword(i, has_logic(app)));
         }
         let (issues, omitted) = issue::cap_issues(issues);
         (Err(Failed { issues, omitted }), Vec::new())
@@ -245,8 +251,10 @@ pub(crate) fn check_asking(
         }
     }
     let has_error = issues.iter().any(|i| i.severity == Severity::Error);
-    if opts.app.is_some() {
-        issues.iter_mut().for_each(app_words::reword);
+    if let Some(app) = opts.app {
+        issues
+            .iter_mut()
+            .for_each(|i| app_words::reword(i, has_logic(app)));
     }
     let (issues, omitted) = issue::cap_issues(issues);
     if has_error {

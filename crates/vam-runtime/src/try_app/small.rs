@@ -253,12 +253,16 @@ async fn check(core: &Core<'_>, app: &App) -> Result<AppManifest, Stop> {
     if ran.cut && late {
         return Err(Stop::OutOfTime);
     }
+    let shapes = answered
+        .as_ref()
+        .map(|a| small_app::trusted_shapes(app, a))
+        .unwrap_or_default();
     let columns = match answered.and_then(|a| small_app::judge_check(app, &a)) {
         Some(CheckFound::Columns(columns)) => columns,
         Some(CheckFound::Wrong(lines)) => return Err(small_app::refused(&lines).into()),
         None => return Err(NOT_CHECKED.to_string().into()),
     };
-    match small_app::made_page_json(app, &columns, MAX_TIMEOUT_SECS) {
+    match small_app::made_page_json(app, &columns, &shapes, MAX_TIMEOUT_SECS) {
         Ok((manifest, _)) => Ok(manifest),
         Err(NotMade::TooBig) => Err(TOO_BIG.to_string().into()),
         Err(NotMade::Broken(why)) => Err(format!("page_not_saved: {why}").into()),

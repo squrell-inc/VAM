@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{ffi, Connection};
 use vam_ask::Clock;
 use vam_spec::app_core::{code, CoreAnswer};
-use vam_spec::app_files::Question;
+use vam_spec::app_files::{Question, Reading};
 
 use crate::{answers, logic, open};
 
@@ -41,8 +41,9 @@ pub struct Run {
     limit: Duration,
     /// The change files that passed on the copy of a trial.
     passed: OnceLock<Vec<String>>,
-    /// Each question with its line, for an answer that is given in their place.
-    questions: OnceLock<Vec<(String, u32)>>,
+    /// Each question and reading logic with its file and line, for an answer that is given in
+    /// their place.
+    questions: OnceLock<Vec<(String, String, u32)>>,
     /// The logic that runs now, its file and function.
     logic: Mutex<Option<(String, String)>>,
 }
@@ -86,8 +87,15 @@ impl Run {
     }
 
     /// The questions of the app, noted before anything runs.
-    pub fn note_questions(&self, questions: &[Question]) {
-        let named = questions.iter().map(|q| (q.name.clone(), q.sql.line));
+    pub fn note_questions(&self, questions: &[Question], readings: &[Reading]) {
+        let named = questions
+            .iter()
+            .map(|q| (q.name.clone(), "queries.sql".to_string(), q.sql.line))
+            .chain(
+                readings
+                    .iter()
+                    .map(|r| (r.name.clone(), r.file.clone(), r.line)),
+            );
         // There is one app per request, so they are noted once.
         let _ = self.questions.set(named.collect());
     }
@@ -195,8 +203,12 @@ impl Run {
         let questions = self.questions.get().map(Vec::as_slice).unwrap_or_default();
         let named = questions
             .iter()
-            .find(|(name, _)| question.is_none_or(|wanted| wanted == name));
-        let fault = named.map(|(name, line)| answers::question_fault(name, *line, wrong, fix));
+            .find(|(name, ..)| question.is_none_or(|wanted| wanted == name));
+        let fault = named.map(|(name, file, line)| {
+            let mut fault = answers::question_fault(name, *line, wrong, fix);
+            fault.file.clone_from(file);
+            fault
+        });
         match what {
             Saved::Press(message) => answers::saved_without_data(message.clone(), fault),
             Saved::Changes(files) => answers::changed_without_data(files.clone(), fault),
@@ -259,7 +271,7 @@ mod tests {
                 line,
             },
         };
-        run.note_questions(&[question("first", 2), question("second", 4)]);
+        run.note_questions(&[question("first", 2), question("second", 4)], &[]);
         run
     }
 

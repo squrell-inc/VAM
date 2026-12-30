@@ -82,7 +82,8 @@ fn the_starter_app_publishes_draws_and_takes_each_button() {
         .columns;
 
     // `page.json`, and the page without a fault or warning.
-    let (manifest, _) = small_app::made_page_json(&app, &columns, 120).expect("page.json is made");
+    let (manifest, _) = small_app::made_page_json(&app, &columns, &Default::default(), 120)
+        .expect("page.json is made");
     let checked = small_app::page_faults(&files, &app, &manifest.value).expect("no fault");
     assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
     assert_eq!(

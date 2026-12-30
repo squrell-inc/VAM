@@ -136,7 +136,8 @@ pub fn read(
     timed(conn, run, logic, None, Some(values))
 }
 
-/// Loads the files as a run does and calls nothing, for the check.
+/// Loads the files as a run does and calls nothing, for the check. It fails when the function is
+/// not there; with no name it looks for none.
 pub fn load(conn: &mut Connection, run: &Run, logic: &Logic<'_>) -> Result<(), Ended> {
     timed(conn, run, logic, None, None).map(drop)
 }
@@ -314,15 +315,18 @@ fn call<'js>(
     // What has the name already, as a built-in or a helper of `lib.js`, is not the entry.
     let before: Value<'js> = ctx.globals().get(logic.function)?;
     evaluate(&logic.file)?;
-    let Some(values) = values else {
+    if values.is_none() && logic.function.is_empty() {
         return Ok(Json::Null);
-    };
+    }
     host.stage.set(Stage::Reading);
     let found: Value<'js> = ctx.globals().get(logic.function)?;
     let new = found != before;
     let Some(function) = found.into_function().filter(|_| new) else {
         let words = format!("there is no function `{}`", logic.function);
         return Err(Wrong::Words(words));
+    };
+    let Some(values) = values else {
+        return Ok(Json::Null);
     };
     let arguments = convert::arguments(values).map_err(|e| Wrong::Words(e.to_string()))?;
     let arguments = ctx.json_parse(arguments)?;

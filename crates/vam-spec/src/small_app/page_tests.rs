@@ -514,3 +514,32 @@ fn the_mistakes_of_one_screen_and_its_marks_come_at_once() {
         "buttons for connected tools are not in this part",
     );
 }
+
+#[test]
+fn a_field_that_reading_logic_did_not_show_is_a_warning_only() {
+    let mut texts = files(
+        "root = Page(\"A\", [Text(data.sum.line), Text(data.sum.totl), Text(data.other.any)])\n",
+    );
+    let logic =
+        "// name: sum :read\nfunction sum() {}\n// name: other :read\nfunction other() {}\n";
+    texts.insert("logic/r.js".into(), logic.into());
+    let app = app_files::read(&texts).expect("good files");
+    let mut made = page_json(&app, &columns(), DEFAULT_CALL_MAX_SECS);
+    // Without sample rows any field may be named.
+    let open = page_faults(&texts, &app, &made).expect("no fault");
+    assert!(open.warnings.iter().all(|w| !w.message.contains("field")));
+
+    let shape = json!({"type": "object", "x-open": true,
+        "properties": {"line": {"type": "string"}, "total": {"type": "integer"}}});
+    shaped(&mut made, &[("sum".to_string(), shape)].into());
+    let checked = page_faults(&texts, &app, &made).expect("only a warning");
+    let said: Vec<&str> = checked
+        .warnings
+        .iter()
+        .map(|w| w.message.as_str())
+        .collect();
+    assert!(
+        said.iter().any(|w| w.contains("has no field 'totl'")),
+        "{said:?}"
+    );
+}

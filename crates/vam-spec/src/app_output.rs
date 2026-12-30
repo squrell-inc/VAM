@@ -149,7 +149,7 @@ pub fn read_core(resp: &RunAppHandlerResponse) -> Option<CorePart> {
             None => {}
         }
     }
-    // Every question is kept: the whole answer is 256 KB at most.
+    // Every question and shape is kept: the whole answer is 256 KB at most.
     core.columns = std::mem::take(&mut core.columns)
         .into_iter()
         .map(|(mut name, mut columns)| {
