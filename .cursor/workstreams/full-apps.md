@@ -1132,6 +1132,7 @@ smaller of its kind's limit and what is left of the test. The data folder of the
 ### Open questions
 
 Each has a default that the waves take unless the approver says otherwise. **1 to 4 need the approver by name**, because they add a message or settle behaviour. None touches a route or a locked decision.
+**All defaults were approved by the coordinator under the owner's delegation, 2026-12-30 02:47Z.** 1 to 4 have their dated rows in spec 4.
 
 1. **Fills a gap (FA-R93, R100; trap 2). Behaviour.** With `copy` the changes ran, but a question fails on the data. **Default: the test ends as for any failed first request,** "app_faults" and the core's fault, "no button
    was pressed", because the trial of a publish refuses the same (FA-R73). The sentence about `changes/` is left out: the changes did run.

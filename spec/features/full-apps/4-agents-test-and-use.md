@@ -79,7 +79,7 @@ Status: pending
 | `empty` | Empty | A prepare, which makes the tables |
 | `sample` | Empty | The new kind `sample` (FA-R94) |
 
-The data of the answer is the first screen. No press of an app runs in this machine while the files are copied (UA-R47). If they changed meanwhile, because a script wrote to them, they are copied anew, three times, then `app_busy`. If the first request fails, the test ends with a tool error: the core's code, its words and "no button was pressed". With `copy` and `app_faults` it adds: "This is a copy of today's data. If you changed tables.sql, add a file in changes/." Until FA3 is in the lane, that last sentence is the way out of FA-R36: "If you changed tables.sql, put the old tables back."
+The data of the answer is the first screen. No press of an app runs in this machine while the files are copied (UA-R47). If they changed meanwhile, because a script wrote to them, they are copied anew, three times, then "app_busy: the app's data kept changing while it was copied; try again later". If the first request fails, the test ends with a tool error: the core's code, its words and "no button was pressed". No answer of the core to the check reads as at publishing (`page_not_saved:`, FA-R91), and to the first request as `handler_exit`, `handler_bad_output` or `too_slow` with "no button was pressed"; when the test's own time is over, every press is `not_run`. An `app.db` or helper file that is a link, a folder or has a second name ends the test with the core's own words, "damaged: app.db is a link or a folder, not a file; no button was pressed". A question that fails on the data after the changes ran ends the test as a failed first request does, without the sentence about `changes/`. With `copy` and `app_faults` it adds: "This is a copy of today's data. If you changed tables.sql, add a file in changes/." Until FA3 is in the lane, that last sentence is the way out of FA-R36: "If you changed tables.sql, put the old tables back."
 Proves: an-agent-tests-an-app-made-of-files-with-made-up-data; a-test-of-an-app-made-of-files-leaves-the-real-data-alone; Unproven (unit test: vam-runtime each word, a cut-off write, a writer beside it, a damaged file, a question that fails on the data)
 Status: pending
 
@@ -100,7 +100,7 @@ Status: pending
 | `too_slow`, or killed by the machine | `timed_out` | |
 | Ends with another code, or prints no answer | `failed` | `handler_exit` or `handler_bad_output` |
 
-`value_refused`, `no_such_button` and `not_run` stay as they are, and `connected_tool` can't happen. The words of the core in an error may have 1,000 characters here, not 200, because they name the fix (question 4). The app's own message keeps 200. The limit of 16 KiB in UA-R54 still holds.
+When the core gives no answer at the start, the test ends as FA-R93 says. `value_refused`, `no_such_button` and `not_run` stay as they are, and `connected_tool` can't happen. The words of the core in an error may have 1,000 characters here, not 200, because they name the fix (question 4). The app's own message keeps 200. The limit of 16 KiB in UA-R54 still holds.
 Proves: an-agent-tests-an-app-made-of-files-with-made-up-data (`worked`, `app_refused`, `value_refused`); Unproven (unit test: vam-runtime each row, compared with what FA-R44 makes of the same answer)
 Status: pending
 
@@ -132,7 +132,7 @@ Status: pending
 Proves: a-change-to-the-tables-is-tested-on-a-copy-of-the-data (an edited file passes the test and is refused at publishing); Unproven (unit test: vam-orchestrator the line in the guide)
 Status: pending
 
-**FA-R100** WHEN a test with `copy` finds missing changes THE SYSTEM SHALL run them on the copy, because its first request is a prepare (FA-R67), with all checks of FA-R71 against lost data. The answer has `changes`, the names of the files that ran. `change_failed` ends the test as FA-R93 says, with file, line and reason. With `empty` and `sample` no change file runs (FA-R77).
+**FA-R100** WHEN a test with `copy` finds missing changes THE SYSTEM SHALL run them on the copy, because its first request is a prepare (FA-R67), with all checks of FA-R71 against lost data. The answer has `changes`, the names of the files that ran. `change_failed` ends the test as FA-R93 says, with file, line and reason. A question that fails on the data after the changes ran ends it the same way, with "app_faults" and the core's fault. With `empty` and `sample` no change file runs (FA-R77).
 **This requirement needs FA3** (see Delivery). Until FA3 is in the lane, the shared reader refuses `changes/` in a test as at publishing.
 Proves: a-change-to-the-tables-is-tested-on-a-copy-of-the-data; Unproven (unit test: vam-runtime two missing files, a change that fails, one that loses values, the hash of the real `app.db` before and after)
 Status: pending
@@ -248,6 +248,10 @@ before it publishes.
 | 2026-12-29 | UA-R14, UA-R15, UA-R40, UA-R56, UA-R98 (agent-apps) | A | coordinator 2026-12-29 12:03Z | | Their text for `apps.md` now stands in `old-apps.md`. What holds for small apps too, `warnings`, the reply, `use_app` and testing, is also in the new `apps.md` (FA-R104, FA-R105) |
 | 2026-12-29 | AL-R263 (app-look) | A | coordinator 2026-12-29 12:03Z | | `recipes.md` gets a note on how to write a recipe as a small app (FA-R104) |
 | 2026-12-29 | HP-R1, HP-R5, HP-R6, HP-R7 (harness-pages) | B | coordinator 2026-12-29 12:03Z | | `apps.md` teaches small apps, and `old-apps.md` joins the skill, at most 8 KiB (FA-R104, FA-R105) |
+| 2026-12-30 | FA-R93, FA-R100 | B | coordinator 2026-12-30 02:47Z | | A question that fails on the data after the changes ran ends the test like any failed first request (breakdown, question 1) |
+| 2026-12-30 | FA-R93 | B | coordinator 2026-12-30 02:47Z | | An `app.db` or helper file that is no plain file ends the test with the core's own `damaged` words (question 2) |
+| 2026-12-30 | FA-R93, FA-R95 | B | coordinator 2026-12-30 02:47Z | | What a test says when the core gives no answer at the start (question 3) |
+| 2026-12-30 | FA-R93 | B | coordinator 2026-12-30 02:47Z | | The words of `app_busy` after three tries to copy (question 4) |
 
 ## Questions to the owner
 
