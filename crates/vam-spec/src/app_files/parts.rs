@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use super::fault::{Bad, Faults};
 use super::screens::{screen_source, slot_texts};
 use super::{folders, screen_name, App, Files, SCREEN};
+use crate::blocks::own::{self, LISTS};
 use crate::blocks::{
     parse_blocks, parse_inner_in, valid_name, Define, Expr, ExprKind, PathRoot,
     MAX_APP_SOURCE_BYTES,
@@ -17,8 +18,6 @@ pub const MAX_OWN_BLOCKS: usize = 60;
 pub const MAX_PARAMS: usize = 8;
 /// A parameter can't have these: the three of FA-R310, and words that are values.
 const RESERVED_PARAMS: [&str; 6] = ["data", "item", "here", "true", "false", "null"];
-/// The pieces whose arguments after the rows may read `item`.
-const LISTS: [&str; 5] = ["Table", "List", "BarChart", "LineChart", "PieChart"];
 const HEADER: &str = "Write `<!-- StageBar(stages, title) -->` as the first line.";
 
 /// An own block of an app.
@@ -29,6 +28,8 @@ pub struct OwnBlock {
     pub body: Body,
     pub file: String,
     pub line: u32,
+    /// A screen or the frame uses it, itself or through others.
+    pub used: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,7 +67,44 @@ pub(super) fn read(files: &Files, app: &mut App, faults: &mut Faults) {
             found.among_statements(file, text);
         }
     }
-    app.blocks = found.blocks;
+    let mut blocks = std::mem::take(&mut found.blocks);
+    for block in own::circles(&blocks) {
+        let wrong = format!("`{}` uses itself", block.name);
+        let fix = "An own block can't use itself, also not over others.";
+        found.fault(&block.file, block.line, wrong, fix);
+    }
+    mark_used(files, &mut blocks);
+    app.blocks = blocks;
+}
+
+/// Marks the blocks that a screen or the frame reaches.
+fn mark_used(files: &Files, blocks: &mut [OwnBlock]) {
+    let mut open = Vec::new();
+    for (file, text) in files {
+        let screen = screen_name(file).is_some();
+        if (file != SCREEN && !screen) || text.len() > MAX_APP_SOURCE_BYTES {
+            continue;
+        }
+        let source = if screen {
+            screen_source(text)
+        } else {
+            text.clone()
+        };
+        if let Ok((program, _)) = parse_blocks(&source) {
+            for stmt in &program.stmts {
+                open.extend(own::pieces(&stmt.expr).into_iter().map(str::to_string));
+            }
+        }
+    }
+    while let Some(name) = open.pop() {
+        let Some(block) = blocks.iter_mut().find(|b| b.name == name && !b.used) else {
+            continue;
+        };
+        block.used = true;
+        if let Body::Blocks(body) = &block.body {
+            open.extend(own::pieces(body).into_iter().map(str::to_string));
+        }
+    }
 }
 
 struct Reader<'a> {
@@ -224,6 +262,7 @@ impl Reader<'_> {
                 body,
                 file: file.to_string(),
                 line,
+                used: false,
             });
         }
     }
