@@ -152,7 +152,8 @@ Status: met
 **TA-R48** WHEN a colleague with "use" or "change" presses a button THE SYSTEM SHALL press it once as that person: their name goes to the app, their user id into the press row and the data history, and it counts against their own 30 presses a minute, never the owner's.
 Proves: a-colleague-opens-and-presses-a-shared-app; Unproven (unit test: vam-orchestrator 31 presses of one person beside one of the owner)
 Contract: `POST /v1/pages/{id}/calls`, 200
-Status: met
+Status: pending
+Note: all of it is met but "their name goes to the app". An app made of files is told no name, the owner's too, so this comes with `:person` in phase 6.
 
 **TA-R49** WHEN a person with "look" presses a button THE SYSTEM SHALL answer 403 `level_too_low` before the key, the button and the values are looked at, count nothing against the 30, and keep the press as refused without its key, so that the same key works once the person has "use".
 Proves: a-person-with-look-opens-but-cannot-press
