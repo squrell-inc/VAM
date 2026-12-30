@@ -6,9 +6,9 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 assets=scripts/e2e/firecracker-assets.sh
 list=" $(sed -n 's/^GUEST_CRATES="\(.*\)"$/\1/p' "$assets") "
-# vam-runtime is build-guest.sh's build; vam-doc and vam-ask are build-reader.sh's.
+# vam-runtime is build-guest.sh's build; vam-doc, vam-ask and vam-app are build-reader.sh's.
 deps=""
-for p in vam-runtime vam-doc vam-ask; do
+for p in vam-runtime vam-doc vam-ask vam-app; do
   tree="$(cargo tree --locked -p "$p" --target x86_64-unknown-linux-musl -e normal,build --prefix none --format '{p}')"
   # Workspace crates are the path packages under crates/.
   deps+="$(sed -n 's|^\([^ ]*\) .*(.*/crates/[^/)]*).*$|\1|p' <<< "$tree")"$'\n'
