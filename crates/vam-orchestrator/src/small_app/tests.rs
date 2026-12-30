@@ -561,3 +561,20 @@ fn a_check_tells_what_is_wrong_or_nothing() {
         None
     );
 }
+
+/// A screen's folder, and later `logic/`, hold no change files (FA-R60).
+#[test]
+fn only_files_of_changes_are_counted_as_changes() {
+    let files: Files = [
+        "app.blocks",
+        "screens/people.blocks",
+        "queries/people.sql",
+        "actions/people.sql",
+        "logic/people.js",
+        "changes/001-due.sql",
+    ]
+    .into_iter()
+    .map(|name| (name.to_string(), String::new()))
+    .collect();
+    assert_eq!(change_count(&files), 1);
+}
