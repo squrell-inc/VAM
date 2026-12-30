@@ -195,18 +195,18 @@ Status: pending
 **TA-R56** WHEN an app in its own place is opened and VAM still has the data of a good look at it that counts (TA-R57) THE SYSTEM SHALL check the caller, draw the page from that data and answer without the line and the machine, with `coldStart` false, and count it as an open for the machine's sleep and for the person's 120 a minute.
 Proves: Unproven (unit test: vam-orchestrator 50 opens of different people after one press make one look, each is checked, one without access among them gets 404; a scenario can't see how often the machine was asked)
 Contract: none changed (`POST /v1/pages/{id}/open`)
-Status: pending
+Status: met
 
 **TA-R57** WHEN VAM decides whether such data still counts THE SYSTEM SHALL use it only if it is of the version published now, nothing but opens had a turn in the place since, and the look began at most 10 seconds ago (question 5); a look that failed is never shared.
 Proves: Unproven (unit test: vam-orchestrator each reason alone: a press, one whose save failed, going back, deleting data, the machine put to sleep, 11 seconds, a failed look)
-Status: pending
+Status: met
 
 ### The line
 
 **TA-R58** WHEN presses wait for an app in its own place THE SYSTEM SHALL let at most 30 wait, of which 4 from one person, the owner too, each for at most 15 s from joining the line, and answer any other press 429 `app_busy` with `Retry-After`, while behind a running open one more may wait, of all and of one person, with 15 s from the end of the open (FA-R160), and an app in a workspace keeps its line of 4.
 Proves: Unproven (unit test: vam-orchestrator 30 and 31 waiting from eight people, the fifth of one person while others still get in, 15 s for the last and not only for the first in the line, behind an open, a private app); phase 9 measures it
 Contract: none changed (429 `app_busy`)
-Status: pending
+Status: met
 
 ### The notice
 

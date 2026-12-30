@@ -5,8 +5,7 @@ description: >
   A colleague asks for news and gets the two numbers, then 204 for the same ones. A colleague's press, going back and deleting the data each give new numbers. After asking for 25 seconds the next open starts a machine.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
 nodeEnv:
   VAMD_APP_IDLE_SECS: "10"
 given:
