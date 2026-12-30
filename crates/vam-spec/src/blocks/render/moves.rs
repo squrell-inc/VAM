@@ -199,10 +199,7 @@ impl<'a> R<'a> {
         let label = a.get("label").map(|x| self.text(x, sc)).unwrap_or_default();
         let mut hidden = String::new();
         for n in &a.call.named {
-            let own = matches!(
-                n.name.as_str(),
-                "label" | "screen" | "when" | "span" | "icon" | "quiet"
-            );
+            let own = matches!(n.name.as_str(), "when" | "span" | "icon" | "quiet");
             if !own {
                 let value = plain_or_empty(&self.val(&n.value, sc));
                 hidden.push_str(&fill(

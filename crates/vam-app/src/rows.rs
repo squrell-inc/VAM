@@ -321,6 +321,10 @@ fn step(
         } else {
             taken.list.clear();
         }
+        // A question of one row is not stepped on: a later row could fail it.
+        if !count && end == 1 {
+            break;
+        }
     }
     Ok(taken)
 }

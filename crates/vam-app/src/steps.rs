@@ -331,13 +331,48 @@ fn made<'a>(app: &'a App, wanted: &str) -> Option<&'a Sql> {
     })
 }
 
+/// Why a line with `true` or `false` never matches: a column that is not of text holds them as
+/// 1 and 0.
+fn never_matches(conn: &Connection, steps: &Steps) -> rusqlite::Result<bool> {
+    let word =
+        |value: &String| value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("false");
+    let mut values = steps
+        .allowed
+        .iter()
+        .flat_map(|(from, to)| std::iter::once(from).chain(to));
+    if !values.any(word) {
+        return Ok(false);
+    }
+    let mut statement = conn.prepare(
+        "SELECT type FROM pragma_table_xinfo(?1, 'main') WHERE name = ?2 COLLATE NOCASE",
+    )?;
+    let mut rows = statement.query([&steps.table, &steps.column])?;
+    let Some(row) = rows.next()? else {
+        return Ok(false);
+    };
+    let kind = row.get::<_, String>(0)?.to_ascii_uppercase();
+    Ok(kind.contains("BOOL") || kind.contains("INT"))
+}
+
 /// The faults of the `-- moves:` lines on the tables of `conn`, which the check has made.
 pub fn faults(conn: &Connection, app: &App) -> rusqlite::Result<Vec<Fault>> {
     if app.steps.is_empty() {
         return Ok(Vec::new());
     }
     let actions: Vec<&Action> = app.actions.iter().collect();
-    let found = find(conn, app, &actions)?;
+    let mut found = find(conn, app, &actions)?;
+    for steps in &app.steps {
+        if never_matches(conn, steps)? {
+            found.push(Found {
+                at: At::Line(steps.line),
+                wrong: format!(
+                    "`{}` holds 0 and 1, so a step with true or false never matches",
+                    steps.column
+                ),
+                fix: "Write 0 for false and 1 for true.".to_string(),
+            });
+        }
+    }
     let in_file = |sql: &Sql, line: u32| sql.line.saturating_add(line.saturating_sub(1));
     Ok(found
         .into_iter()
