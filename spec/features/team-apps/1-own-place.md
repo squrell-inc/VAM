@@ -319,7 +319,7 @@ The build adds the same row to the other spec, in the pull request that makes th
 
 ## Questions to the owner
 
-Answered by Roshan on 2026-12-30 04:20Z: yes to all six, as recommended.
+Answered by Roshan on 2026-12-30 04:20Z: the recommended answer to all six.
 
 1. **What does your page answer say as `spaceId` after the move?** The design doesn't say. **Recommended:** leave it out, as for a viewer. The other way is the hidden id, which then answers "not found" everywhere.
 2. **May sharing also answer "busy" and "the data can't be saved or read"?** The design lists only `app_in_use` and `old_format`. **Recommended: yes**, with the codes that deleting data already has. Else a move with unsaved data would have to go on, or fail without a reason.
