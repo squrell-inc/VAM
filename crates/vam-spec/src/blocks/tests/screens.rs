@@ -551,3 +551,23 @@ fn the_style_with_screens_stays_small() {
     let page = drawn_at(&files, json!({"screen": "people"}), people_data(1, 2));
     assert!(page.css.len() <= 32 * 1024, "{}", page.css.len());
 }
+
+/// A route value may be called `label`, and `Go` sends it.
+#[test]
+fn go_sends_a_value_called_label() {
+    let mut files = with(
+        "screens/person.blocks",
+        "route person(id: integer)",
+        r#"route person(id: integer, label: text = "")"#,
+    );
+    let people =
+        files["screens/people.blocks"].replace("id: item.id", "id: item.id, label: item.name");
+    files.insert("screens/people.blocks".into(), people);
+    let page = drawn_at(&files, json!({"screen": "people"}), people_data(1, 1));
+    assert!(
+        page.body.contains(r#"name="label" value="Ada""#),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains(">Open<"), "{}", page.body);
+}

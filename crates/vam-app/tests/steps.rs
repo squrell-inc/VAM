@@ -315,6 +315,24 @@ fn check(tables: &str, statements: &str) -> CoreAnswer {
 }
 
 #[test]
+fn the_check_refuses_true_and_false_on_a_column_of_0_and_1() {
+    for kind in ["boolean", "integer"] {
+        let tables = |line: &str| {
+            format!("{line}\n{DEAL}create table job (id integer primary key, done {kind});\n")
+        };
+        let found = faults(&check(
+            &tables("-- moves: job.done false > true"),
+            "select 1",
+        ));
+        assert!(
+            found[0].starts_with("tables.sql, line 1") && found[0].contains("holds 0 and 1"),
+            "{found:?}"
+        );
+        assert!(check(&tables("-- moves: job.done 0 > 1"), "select 1").ok);
+    }
+}
+
+#[test]
 fn the_check_refuses_every_replace_and_what_a_line_names_wrongly() {
     assert!(check(DEAL, "insert or replace into log values (1, 'x')").ok);
     assert!(check(DEAL, "update deal set title = replace(title, 'a', 'b')").ok);

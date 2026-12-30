@@ -177,6 +177,8 @@ fn each_wrong_route_says_what_is_wrong() {
             "second route",
         ),
         ("route person(menu: text)\n", "kept free"),
+        ("route person(when: date)\n", "kept free"),
+        ("route person(span: integer)\n", "kept free"),
         ("route person(id: integer = null)\n", "is null"),
         ("route person(id: integer) Title\n", "not expected"),
         (
