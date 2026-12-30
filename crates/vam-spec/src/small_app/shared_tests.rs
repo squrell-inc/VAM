@@ -39,14 +39,19 @@ fn the_same_files_give_the_same_page_json_and_the_same_words() {
     let read = read_app(raw()).unwrap();
     let app = read.app.unwrap();
     assert_eq!(read.files.len(), 4);
-    let (manifest, bytes) = made_page_json(&app, &columns(1), 60).unwrap();
+    let (manifest, bytes) = made_page_json(&app, &columns(1), &Default::default(), 60).unwrap();
     assert_eq!(manifest.actions, ["add"]);
     assert_eq!(
         bytes,
         serde_json::to_vec(&page_json(&app, &columns(1), 60)).unwrap()
     );
     let again = read_app(raw()).unwrap().app.unwrap();
-    assert_eq!(made_page_json(&again, &columns(1), 60).unwrap().1, bytes);
+    assert_eq!(
+        made_page_json(&again, &columns(1), &Default::default(), 60)
+            .unwrap()
+            .1,
+        bytes
+    );
 }
 
 #[test]
@@ -86,7 +91,7 @@ fn no_more_faults_are_made_of_files_that_are_not_text_than_the_reader_keeps() {
 fn a_page_json_over_256_kb_is_not_made() {
     let app = read_app(raw()).unwrap().app.unwrap();
     assert_eq!(
-        made_page_json(&app, &columns(3000), 60),
+        made_page_json(&app, &columns(3000), &Default::default(), 60),
         Err(NotMade::TooBig)
     );
 }

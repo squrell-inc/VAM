@@ -54,6 +54,7 @@ fn press(files: &Files, folder: &std::path::Path, action: &str, values: Value) -
             data_folder: at(folder),
             action: action.to_string(),
             values: values.as_object().unwrap().clone(),
+            by: None,
             at: None,
         },
     )
@@ -82,14 +83,15 @@ fn the_starter_app_publishes_draws_and_takes_each_button() {
         .columns;
 
     // `page.json`, and the page without a fault or warning.
-    let (manifest, _) = small_app::made_page_json(&app, &columns, 120).expect("page.json is made");
+    let (manifest, _) = small_app::made_page_json(&app, &columns, &Default::default(), 120)
+        .expect("page.json is made");
     let checked = small_app::page_faults(&files, &app, &manifest.value).expect("no fault");
     assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
     assert_eq!(
         vam_spec::blocks::layout::warnings(&checked.program),
         [""; 0]
     );
-    assert_eq!(small_app::risky_name_warnings(&app), [""; 0]);
+    assert_eq!(small_app::risky_name_warnings(&app), []);
 
     // Drawn with no data, and with the sample rows.
     let (_dir, empty) = folder();

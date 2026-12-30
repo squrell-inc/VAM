@@ -424,3 +424,100 @@ fn the_check_refuses_every_replace_and_what_a_line_names_wrongly() {
         "{found:?}"
     );
 }
+
+/// A press of the function `go` of `logic/a.js` on `tables`.
+fn call(folder: &std::path::Path, tables: &str, body: &str) -> CoreAnswer {
+    let logic = format!("// name: go () :free \"Done\"\nfunction go() {{\n{body}\n}}\n");
+    let own = [
+        ("tables.sql", tables),
+        ("queries.sql", QUERIES),
+        ("logic/a.js", logic.as_str()),
+    ];
+    press(folder, &own, "go", json!({}))
+}
+
+#[test]
+fn a_step_of_logic_is_held() {
+    let (_dir, folder) = deals(DEAL);
+    let won = "app.run(\"insert into log (note) values ('x')\");\n\
+               app.run(\"update deal set stage = 'Won' where id = 1\");";
+    let got = call(&folder, DEAL, won);
+    assert_eq!(error(&got), ("step_not_allowed", SENTENCE));
+    assert_eq!(stages(&folder), ["Lead", "Offer"]);
+    assert!(rows(&folder, "select * from log").is_empty());
+
+    // Caught, the press still ends and nothing of it is saved (FA-R263).
+    let caught = "app.run(\"insert into log (note) values ('x')\");\n\
+                  try { app.run(\"update deal set stage = 'Won'\") } catch (e) {}\n\
+                  try { app.run(\"insert into log (note) values ('y')\") } catch (e) {}\n\
+                  return 'ok';";
+    let got = call(&folder, DEAL, caught);
+    assert_eq!(error(&got), ("step_not_allowed", SENTENCE));
+    assert_eq!(stages(&folder), ["Lead", "Offer"]);
+    assert!(rows(&folder, "select * from log").is_empty());
+
+    assert!(
+        call(
+            &folder,
+            DEAL,
+            "app.run(\"update deal set stage = 'Offer' where id = 1\")"
+        )
+        .ok
+    );
+    assert_eq!(stages(&folder), ["Offer", "Offer"]);
+}
+
+#[test]
+fn replace_of_logic_is_refused_on_a_table_with_steps() {
+    // `log` leads to the ruled table by a trigger.
+    let led = format!(
+        "{DEAL}create trigger t after insert on log begin \
+         insert or ignore into deal (id, title) values (1, 'z'); end;\n"
+    );
+    for statement in [
+        "replace into deal values (1, 'a', 'Won')",
+        "insert or replace into deal values (1, 'a', 'Won')",
+        "INSERT /* x */ OR REPLACE INTO main.\"Deal\" values (1, 'a', 'Won')",
+        "with x as (select 1) replace into [deal] (id) select * from x",
+        "update or replace deal set title = 'b' where id = 1",
+        "insert or replace into log values (1, 'x')",
+    ] {
+        let (_dir, folder) = deals(&led);
+        let got = call(&folder, &led, &format!("app.run(`{statement}`);"));
+        let (code, message) = error(&got);
+        assert_eq!(code, "refused", "{statement}: {message}");
+        assert!(
+            message.contains("`replace` goes around the allowed steps of deal"),
+            "{statement}: {message}"
+        );
+        assert_eq!(stages(&folder), ["Lead", "Offer"], "{statement}");
+        assert_eq!(rows(&folder, "select title from deal")[0], [json!("a")]);
+    }
+    // Elsewhere it stays allowed.
+    let (_dir, folder) = deals(DEAL);
+    let got = call(
+        &folder,
+        DEAL,
+        "app.run(\"replace into log values (1, 'x')\");",
+    );
+    assert!(got.ok, "{got:?}");
+}
+
+#[test]
+fn data_that_goes_around_the_rule_takes_no_press_of_logic() {
+    let (_dir, folder) = deals(DEAL);
+    db(
+        &folder,
+        "create trigger t after insert on log begin \
+         replace into deal values (1, 'a', 'Won'); end;",
+    );
+    let got = call(
+        &folder,
+        DEAL,
+        "app.run(\"insert into log (note) values ('y')\")",
+    );
+    let (code, message) = error(&got);
+    assert_eq!(code, "refused");
+    assert!(message.contains("`replace` goes around"), "{message}");
+    assert!(rows(&folder, "select * from log").is_empty());
+}

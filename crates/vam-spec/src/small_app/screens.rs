@@ -55,6 +55,9 @@ pub(super) fn page_faults(
         return Err(faults);
     };
 
+    // With actions in `logic/` too, the file is not named.
+    let logic = app.actions.iter().any(|a| a.logic.is_some());
+    let what = if logic { "" } else { "actions.sql " };
     for action in app.actions.iter().filter(|a| !used.contains(&a.name)) {
         warnings.push(Issue::new(
             Severity::Warning,
@@ -63,7 +66,7 @@ pub(super) fn page_faults(
             0,
             0,
             format!(
-                "actions.sql action '{}' is not used by any Form or Button",
+                "{what}action '{}' is not used by any Form or Button",
                 action.name
             ),
             "",

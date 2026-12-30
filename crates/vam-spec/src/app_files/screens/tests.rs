@@ -371,3 +371,12 @@ fn a_file_over_the_page_limit_is_not_parsed() {
     assert!(program("screens/a.blocks", &long, &mut faults).is_none());
     assert!(faults.listed()[0].wrong.contains("over 65536 bytes"));
 }
+
+#[test]
+fn a_route_takes_no_list() {
+    let files = with(
+        "screens/many.blocks",
+        "route many(rows: list(what: text))\nscreen = Column([Text(data.club)])\n",
+    );
+    has(&files, &["screens/many.blocks", "`rows` is a list"]);
+}

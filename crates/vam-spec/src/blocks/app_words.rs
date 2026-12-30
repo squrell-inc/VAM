@@ -52,10 +52,22 @@ const WORDS: [(&str, &str); 24] = [
     ("set \"format\": \"blocks/1\"", "publish again"),
 ];
 
-/// Says `issue` in the words of an app made of files.
-pub(super) fn reword(issue: &mut Issue) {
+/// The words that name `actions.sql`, for an app that has actions in `logic/` too.
+const LOGIC_WORDS: [(&str, &str); 7] = [
+    ("actions in actions.sql", "actions in the app"),
+    ("actions.sql action '", "action '"),
+    ("is not in actions.sql", "is not in actions.sql or logic/"),
+    ("has no actions.sql to name it", "has no action to name it"),
+    ("add it to actions.sql", "add it to actions.sql or logic/"),
+    ("is required by actions.sql", "is required by its action"),
+    ("as in actions.sql", "as in its action"),
+];
+
+/// Says `issue` in the words of an app made of files; `logic` when it has actions in `logic/`.
+pub(super) fn reword(issue: &mut Issue, logic: bool) {
+    let more: &[(&str, &str)] = if logic { &LOGIC_WORDS } else { &[] };
     for text in [&mut issue.message, &mut issue.fix] {
-        for (old, new) in WORDS {
+        for (old, new) in WORDS.iter().chain(more) {
             if text.contains(old) {
                 *text = text.replace(old, new);
             }

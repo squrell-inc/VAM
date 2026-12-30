@@ -222,8 +222,9 @@ pub fn check_screen(
         issue
     };
     let failed = |mut issues: Vec<Issue>| {
-        if opts.app.is_some() {
-            issues.iter_mut().for_each(app_words::reword);
+        if let Some(app) = opts.app {
+            let logic = crate::blocks::has_logic(app);
+            issues.iter_mut().for_each(|i| app_words::reword(i, logic));
         }
         (Err(Failed { issues, omitted: 0 }), Vec::new())
     };
@@ -358,8 +359,8 @@ pub fn check_screen(
         for text in [&mut issue.message, &mut issue.fix, &mut issue.path] {
             *text = unmarked(text);
         }
-        if opts.app.is_some() {
-            app_words::reword(issue);
+        if let Some(app) = opts.app {
+            app_words::reword(issue, crate::blocks::has_logic(app));
         }
     }
     if issues.iter().any(|i| i.severity == Severity::Error) {
