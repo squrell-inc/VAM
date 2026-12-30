@@ -8,6 +8,7 @@
 // SNAPSHOT_STATE_LOCK is held for a whole test (process env); no deadlock risk.
 #![allow(clippy::await_holding_lock)]
 
+use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
@@ -704,12 +705,12 @@ fn spawn_guest(vm_id: String) -> tokio::task::JoinHandle<()> {
     })
 }
 
-/// Bob boots a session on `workspace_id`, snapshots it through the route and ends it.
-async fn bob_snapshot(rig: &RestoreRig, workspace_id: &str, name: &str) -> String {
+/// `owner` gets a running session on `workspace_id`.
+async fn member_session(rig: &RestoreRig, owner: &str, workspace_id: &str, name: &str) -> String {
     let session_id = unique_id(&format!("src-{name}"));
     let vm_id = format!("vm-{session_id}");
     rig.store
-        .create_session_with_owner(&session_id, None, &vm_id, workspace_id, "default", "bob")
+        .create_session_with_owner(&session_id, None, &vm_id, workspace_id, "default", owner)
         .unwrap();
     let guest = spawn_guest(vm_id.clone());
     rig.manager
@@ -724,21 +725,34 @@ async fn bob_snapshot(rig: &RestoreRig, workspace_id: &str, name: &str) -> Strin
         .await
         .unwrap();
     guest.abort();
+    session_id
+}
+
+/// The snapshot route, as the holder of `secret`.
+async fn take_snapshot(
+    rig: &RestoreRig,
+    secret: &str,
+    session_id: &str,
+    snapshot_id: &str,
+    kind: u8,
+    idem: &str,
+) -> (StatusCode, String) {
+    let request = bearer_json(
+        "POST",
+        &format!("/v1/sessions/{session_id}/snapshots"),
+        secret,
+        idem,
+        serde_json::json!({"snapshotId": {"urn": snapshot_id}, "kind": kind}),
+    );
+    status_of(rig, request).await
+}
+
+/// Bob boots a session on `workspace_id`, snapshots it through the route and ends it.
+async fn bob_snapshot(rig: &RestoreRig, workspace_id: &str, name: &str) -> String {
+    let session_id = member_session(rig, "bob", workspace_id, name).await;
     let snapshot_id = format!("snap-{name}");
-    let resp = rig
-        .app
-        .clone()
-        .oneshot(bearer_json(
-            "POST",
-            &format!("/v1/sessions/{session_id}/snapshots"),
-            &rig.bob,
-            &format!("snapshot-{name}"),
-            serde_json::json!({"snapshotId": {"urn": snapshot_id}, "kind": 1}),
-        ))
-        .await
-        .unwrap();
-    let status = resp.status();
-    let body = response_body(resp).await;
+    let idem = format!("snapshot-{name}");
+    let (status, body) = take_snapshot(rig, &rig.bob, &session_id, &snapshot_id, 1, &idem).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     rig.manager.terminate_session(session_id).await.unwrap();
     snapshot_id
@@ -758,7 +772,7 @@ async fn restore(
             "POST",
             "/v1/sessions/restore",
             secret,
-            &format!("restore-{new_session_id}"),
+            &format!("restore-{}", new_session_id.escape_default()),
             serde_json::json!({
                 "snapshotId": {"urn": snapshot_id},
                 "newSessionId": {"urn": new_session_id}
@@ -993,4 +1007,201 @@ async fn failed_restore_leaves_no_session_creating() {
     assert!(status.is_server_error(), "{status}: {body}");
     let record = rig.store.load_session(&id).unwrap();
     assert_eq!(record.observed_state.as_str(), "FAILED");
+}
+
+// --- Ids that name folders: a fixed set of characters, and one snapshot per id ---
+
+/// Every path under `dir`, relative to the rig's folder.
+fn paths_under(root: &std::path::Path, dir: &std::path::Path, found: &mut BTreeSet<String>) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        found.insert(path.strip_prefix(root).unwrap().display().to_string());
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            paths_under(root, &path, found);
+        }
+    }
+}
+
+fn rig_paths(rig: &RestoreRig) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    paths_under(rig.dir.path(), rig.dir.path(), &mut found);
+    found
+}
+
+/// Ids the two routes refuse. The separator ones stay inside the rig's folder.
+fn refused_ids(rig: &RestoreRig, levels_up: &str) -> Vec<String> {
+    vec![
+        format!("{levels_up}outside-{}", std::process::id()),
+        rig.dir.path().join("absolute").display().to_string(),
+        "nested/inner".to_string(),
+        "..".to_string(),
+        ".".to_string(),
+        "back\\slash".to_string(),
+        "with space".to_string(),
+        "caf\u{e9}".to_string(),
+        "a".repeat(129),
+    ]
+}
+
+/// A file in each folder the two escaping ids name under `base`, and in `base` and above it.
+fn files_to_keep(rig: &RestoreRig, base: &str, ids: &[String]) -> Vec<std::path::PathBuf> {
+    let base = rig.dir.path().join(base);
+    let folders = [
+        base.join(&ids[0]),
+        base.join(&ids[1]),
+        base.join(".."),
+        base.clone(),
+    ];
+    std::fs::create_dir_all(&base).unwrap();
+    folders
+        .map(|folder| {
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = folder.join("meta.json");
+            std::fs::write(&file, "kept").unwrap();
+            file
+        })
+        .to_vec()
+}
+
+/// The files of `files` that are gone or changed.
+fn not_kept(files: &[std::path::PathBuf]) -> Vec<&std::path::PathBuf> {
+    files
+        .iter()
+        .filter(|f| std::fs::read_to_string(f).ok().as_deref() != Some("kept"))
+        .collect()
+}
+
+#[tokio::test]
+async fn restore_refuses_a_new_session_id_outside_the_allowed_characters() {
+    let rig = restore_rig();
+    let mut wrong = Vec::new();
+    let ids = refused_ids(&rig, "../../");
+    let kept = files_to_keep(&rig, "drive9/sessions", &ids);
+    for (n, id) in ids.iter().enumerate() {
+        let name = format!("ids-{n}");
+        let snapshot_id = bob_snapshot(&rig, &format!("bob--{name}"), &name).await;
+        let before = rig_paths(&rig);
+        let (status, body) = restore(&rig, &rig.bob, &snapshot_id, id).await;
+        let made: Vec<_> = rig_paths(&rig).difference(&before).cloned().collect();
+        let row = rig.store.load_session(id).is_ok();
+        if status == StatusCode::OK {
+            let _ = rig.manager.terminate_session(id.clone()).await;
+        }
+        let lost = not_kept(&kept);
+        if status != StatusCode::BAD_REQUEST
+            || !body.contains("newSessionId")
+            || !made.is_empty()
+            || !lost.is_empty()
+            || row
+        {
+            wrong.push(format!(
+                "{id:?}: {status} row={row} {body}\n  made {made:?}\n  lost {lost:?}"
+            ));
+        }
+        for file in &kept {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "kept").unwrap();
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[tokio::test]
+async fn create_snapshot_refuses_an_id_outside_the_allowed_characters() {
+    let rig = restore_rig();
+    let session_id = member_session(&rig, "bob", "bob--ws", "snap-ids").await;
+    let mut wrong = Vec::new();
+    let ids = refused_ids(&rig, "../");
+    let kept = files_to_keep(&rig, "snapshots", &ids);
+    for (n, id) in ids.iter().enumerate() {
+        let before = rig_paths(&rig);
+        let idem = format!("ids-{n}");
+        let (status, body) = take_snapshot(&rig, &rig.bob, &session_id, id, 1, &idem).await;
+        let made: Vec<_> = rig_paths(&rig).difference(&before).cloned().collect();
+        let row = rig.store.load_snapshot_meta(id).is_ok();
+        let lost = not_kept(&kept);
+        if status != StatusCode::BAD_REQUEST
+            || !body.contains("snapshotId")
+            || !made.is_empty()
+            || !lost.is_empty()
+            || row
+        {
+            wrong.push(format!(
+                "{id:?}: {status} row={row} {body}\n  made {made:?}\n  lost {lost:?}"
+            ));
+        }
+        for file in &kept {
+            std::fs::write(file, "kept").unwrap();
+        }
+    }
+    // Every allowed character, at the longest length.
+    let longest = format!("Az09-_.:{}", "a".repeat(120));
+    let (status, body) = take_snapshot(&rig, &rig.bob, &session_id, &longest, 1, "longest").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.manager.terminate_session(session_id).await.unwrap();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Appends `mark` to a session's disk image, after the file system in it.
+fn mark_disk(rig: &RestoreRig, session_id: &str, mark: &str) {
+    let image = rig
+        .dir
+        .path()
+        .join("drive9/sessions")
+        .join(session_id)
+        .join("drive9.ext4");
+    let mut image = std::fs::OpenOptions::new()
+        .append(true)
+        .open(image)
+        .expect("session disk image");
+    std::io::Write::write_all(&mut image, mark.as_bytes()).unwrap();
+}
+
+#[tokio::test]
+async fn create_snapshot_under_an_id_in_use_changes_nothing() {
+    let rig = restore_rig();
+    let id = "snap-held";
+    let folder = rig.dir.path().join("snapshots").join(id);
+    let files = || ["meta.json", "disk.ext4"].map(|f| std::fs::read(folder.join(f)).unwrap());
+
+    // Bob takes the id. One running session at a time: the mock VMM has one pid.
+    let bob = member_session(&rig, "bob", "bob--held", "held-bob").await;
+    mark_disk(&rig, &bob, "bob");
+    let (status, body) = take_snapshot(&rig, &rig.bob, &bob, id, 2, "held-bob").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let before = files();
+    let row = format!("{:?}", rig.store.load_snapshot_meta(id).unwrap());
+
+    let mut wrong = Vec::new();
+    for (owner, secret) in [("bob", &rig.bob), ("alice", &rig.alice)] {
+        let session_id = if owner == "bob" {
+            bob.clone()
+        } else {
+            rig.manager.terminate_session(bob.clone()).await.unwrap();
+            member_session(&rig, "alice", "alice--held", "held-alice").await
+        };
+        mark_disk(&rig, &session_id, "later");
+        let idem = format!("held-again-{owner}");
+        let (status, body) = take_snapshot(&rig, secret, &session_id, id, 2, &idem).await;
+        let after = files();
+        let kept = [after[0] == before[0], after[1] == before[1]];
+        if status != StatusCode::CONFLICT
+            || !body.contains("snapshotId is already in use")
+            || kept != [true, true]
+        {
+            wrong.push(format!(
+                "{owner}: {status} [meta.json, disk.ext4] kept={kept:?} {body}"
+            ));
+        }
+        std::fs::write(folder.join("meta.json"), &before[0]).unwrap();
+        std::fs::write(folder.join("disk.ext4"), &before[1]).unwrap();
+        assert_eq!(
+            format!("{:?}", rig.store.load_snapshot_meta(id).unwrap()),
+            row
+        );
+        if owner == "alice" {
+            rig.manager.terminate_session(session_id).await.unwrap();
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

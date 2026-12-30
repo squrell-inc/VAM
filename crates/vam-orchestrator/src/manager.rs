@@ -4029,6 +4029,18 @@ async fn handle_create_snapshot(
     let session_record = store.load_session(&session_id)?;
     let workspace_id = session_record.workspace_id.clone();
 
+    // A recorded snapshot keeps its folder. This loop runs one command at a time, so no other
+    // snapshot can take the id between here and the insert below.
+    match store.load_snapshot_meta(&snapshot_id) {
+        Ok(_) => {
+            return Err(OrchestratorError::Conflict(
+                "snapshotId is already in use".into(),
+            ))
+        }
+        Err(OrchestratorError::NotFound(_)) => {}
+        Err(e) => return Err(e),
+    }
+
     let snap_dir = snapshot_root().join(&snapshot_id);
     std::fs::create_dir_all(&snap_dir)?;
 

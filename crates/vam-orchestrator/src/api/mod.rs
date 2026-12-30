@@ -1521,6 +1521,23 @@ async fn terminate_session(
     Ok(json_http_response(code, json))
 }
 
+/// An id that names a folder on the node: 1 to 128 ASCII letters, digits, `-`, `_`, `.` or `:`,
+/// and neither `.` nor `..`.
+fn check_folder_id(field: &str, id: &str) -> Result<(), OrchestratorError> {
+    let ok = (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+        && !matches!(id, "." | "..");
+    if ok {
+        Ok(())
+    } else {
+        Err(OrchestratorError::InvalidContract(format!(
+            "{field} must be 1 to 128 ASCII letters, digits, '-', '_', '.' or ':', and not '.' or '..'"
+        )))
+    }
+}
+
 async fn create_snapshot(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -1543,6 +1560,7 @@ async fn create_snapshot(
         .map(|r| r.urn.clone())
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| format!("snap-{}", uuid_like()));
+    check_folder_id("snapshotId", &snapshot_id)?;
     let kind = match req.kind {
         2 => SnapshotKind::Warm,
         _ => SnapshotKind::Cold,
@@ -1595,6 +1613,7 @@ async fn restore_session(
         .map(|r| r.urn.clone())
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| format!("sess-restored-{}", uuid_like()));
+    check_folder_id("newSessionId", &new_session_id)?;
     // The row is the caller's before anything starts; the boot adopts it. An id in use is
     // refused, also when another request inserts it first.
     let in_use = || OrchestratorError::Conflict("newSessionId is already in use".into());
