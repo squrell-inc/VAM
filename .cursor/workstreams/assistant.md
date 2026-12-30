@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: assistant
-current_phase: ME4
+current_phase: ME6
 design: design/memory-every-agent.md, design/own-assistant.md, design/teams-connector.md
 spec: spec/features/memory/, spec/features/assistant/ (and the same folders in vam-marketplace)
 ```
@@ -34,7 +34,7 @@ As in the designs. Phases and their order are in the designs too.
 | ME3 | About you: a list that a person shares with all their agents, after a card, and pins only for agents that may use memory | VAM | verified 2026-12-28 (#598, #602, #603, #604), released with v0.1.0-rc.11 |
 | ME4 | Memories with your message: up to three saved facts that fit the person's message go to the model beside it, as data. Behind a switch that is off | VAM | verified 2026-12-29 (#606 to #612), not released |
 | ME5 | Memory routes: a person lists, changes and deletes what memory keeps about them. Spec: `spec/features/memory/13-memory-routes.md` | VAM | verified 2026-12-29 (#614, #618, #620, #621, #622), not released |
-| ME6 | The Memory screen: a person sees, corrects, pins, shares and deletes what memory keeps, and takes a saved fact back in the chat. Spec: Squrell-App `spec/features/memory/14-memory-screen.md` (ME-R600 to ME-R620) | Squrell-App | spec approved 2026-12-30, not built |
+| ME6 | The Memory screen: a person sees, corrects, pins, shares and deletes what memory keeps, and takes a saved fact back in the chat. Spec: Squrell-App `spec/features/memory/14-memory-screen.md` (ME-R600 to ME-R620) | Squrell-App | spec approved 2026-12-30, plan below waits for the owner |
 
 ### Phase ME2: All eight listings may search and save memory
 
@@ -1300,6 +1300,189 @@ Not run: a real model or embedding provider, a microVM, the whole smoke set, `lo
 
 - [ ] vamd and the memory service together, and the service registered once more: its manifest has `list` and `change`.
 - [ ] The first start adds a table to each tenant's file. Going back needs a copy of the service's state folder from before.
+
+### Phase ME6: The Memory screen, and Undo in the chat
+
+**Spec (the authority):** Squrell-App `spec/features/memory/14-memory-screen.md`, ME-R600 to ME-R620, 21 requirements, approved 2026-12-30.
+**Breakdown:** 2026-12-30, read against Squrell-App `feat/assistant` `d6d5f2b` with `main` `f87758f` merged in. **Status:** waits for the owner.
+All paths are in Squrell-App. No code of VAM changes. Line numbers are those after the merge of step 0.
+
+**The order is the doors, then the page that reads, then what changes something, then the chat.** Wave 1 builds the only ways to the four routes, so waves 2 to 4 can't
+send a request that the doors don't know. Nobody sees the page before pull request B is in.
+
+#### Step 0: `main` into the lane (the thread itself, no agent)
+
+`main` is 53 commits ahead, and the lane has one of its own, the spec. **Tried on 2026-12-30, not pushed: no conflict.** On the merged code `tsc` is clean, all 3,218 unit tests pass, so do the 44 browser
+tests of the five specs that must stay green, and the 66 Rust tests of `vamd::`. So: a plain merge commit (`git merge --no-ff origin/main`, sign-off, `[skip ci]`), pushed to the lane without a
+pull request. If `main` moved since, run `tsc` and the unit tests again first. With a conflict it becomes a pull request.
+
+What `main` brings that this phase meets: `nginx.conf` has more places of its own under `/v1/`, `src-tauri/src/vamd.rs` reads packed answers, and `e2e/` is in the Docker build. None
+changes a sentence of the spec.
+
+#### Scenario delta
+
+The spec's fourteen, all new, with a made-up node in the browser. The usual limit of 3 to 8 gives way to the approved spec's list. Nothing is changed or retired.
+
+| # | Scenario | Proves | Wave |
+|---|---|---|---|
+| S1 | `a-person-finds-what-agents-remember` | ME-R600, R601, R602, R604, R615 | 2 |
+| S2 | `a-long-list-comes-in-pages` | ME-R603 | 2 |
+| S3 | `the-screen-says-why-there-is-no-list` | ME-R606 | 2 |
+| S4 | `a-person-corrects-a-fact` | ME-R607, R608 | 3 |
+| S5 | `a-person-shares-a-fact-and-stops` | ME-R601, R609, R610 | 3 |
+| S6 | `a-person-deletes-a-memory` | ME-R611 | 3 |
+| S7 | `a-person-deletes-everything-one-agent-keeps` | ME-R605, R612 | 3 |
+| S8 | `a-person-deletes-all-of-about-you` | ME-R612 | 3 |
+| S9 | `a-change-without-an-answer-is-asked-again` | ME-R613 | 3 |
+| S10 | `a-refused-change-says-why` | ME-R614 | 3 |
+| S11 | `the-memory-page-works-on-a-phone` | ME-R620 | 3 |
+| S12 | `the-memory-page-works-by-keyboard` | ME-R620 | 3 |
+| S13 | `a-saved-fact-shows-in-the-chat` | ME-R618 | 4 |
+| S14 | `undo-takes-a-saved-fact-back` | ME-R619, R620 | 4 |
+
+By unit, Rust or hand only: ME-R616, R617.
+
+#### Wave 0: the scenarios, red for the right reason
+
+`e2e/memory-screen.spec.ts` has S1 to S12, `e2e/memory-line.spec.ts` S13 and S14. Each starts with `pending()`, as `e2e/ask-colleague.spec.ts:22` does: `test.fail` until it is built, and
+`MEMORY_STRICT=1` runs it for real. The wave that turns one green removes that one line and changes nothing else in it.
+
+**The made-up node** is `e2e/fixtures/memoriesNode.ts`: a plain function from a request and a state to an answer, and a thin `page.route` around it over `installMyAssistantMock` (`fixtures/myAssistantMock.ts`).
+The browser and the unit tests of wave 1 use the same function (`src/` tests may import from `e2e/fixtures`, as `connectorKeyTypes.test.tsx` does). It follows VAM's `spec/features/memory/13-memory-routes.md`, not this plan:
+
+- Unknown filters, a repeated one, a `PATCH` with another field, and a list delete without exactly one of `agentUrn` and `scope=about_you` are a 400. A write without a key is a 400.
+- A new text or scope gives a new id. The same key and request give the first answer again. A gone id is a 404 `memory_not_found`. `deleted` counts the messages too.
+- 50 to a page and a token, newest first. `q` matches the start of words. An eleventh pin is a 409 `memory_full`.
+- Switches for a test: the next answer is this status and body; the next change is made and its answer lost; the list isn't available; an older node (404 without a code).
+- It keeps each request with method, query, key and body. A call that isn't planned fails the test.
+
+| # | Fails today at |
+|---|---|
+| S1 | the link "Memory" in Profile |
+| S2 to S12 | the heading of `/profile/memory`: today that address leads to a chat |
+| S13, S14 | the first line in the chat, after the turn's own text is visible |
+
+Eleven fail at one place, so a red run says little about the rest. That is why the node function has its own short unit test, and each scenario asserts the **request** that was sent, not only what
+the page says. A scenario that is red elsewhere, for example because a call isn't planned, is not done.
+
+**Details that decide right or wrong**
+
+- S13 and S14 give whole thread records (`recordBodies` of the mock), with the `tool_use` part, the record of role `tool` and its `content`. The form of the answer is the one of VAM's unit tests (`fenced` in `memory_tool.rs`: a fence around `{"result":"..."}`);
+  wave 4 replaces it with a real one.
+- S1 looks for the searched word in the address, both storages, cookies and the text of console messages. The browser itself writes the address of a **failed** request to its console, so no read fails in S1.
+- S7 types a search first, then deletes, and checks the one `DELETE` with `agentUrn` alone. S9 checks that the second request has the same key and body.
+- S11 is 390 pixels wide, set in the test. The others run in the project "Desktop Web".
+
+#### Items
+
+**Wave 1**
+
+**ME-6.1 The desktop command (ME-R617, R615).** `memories_route`, `memories_timeout` and `memories_request` in `src-tauri/src/vamd.rs` beside `page_apps_route` (:3657), and the command `vamd_memories` in `src-tauri/src/lib.rs` beside `vamd_page_apps` (:1829, list at :3005).
+- The address is cut at the first `?` before it is split. The query is checked by name and shape: for the list `scope`, `kind`, `agentUrn`, `q`, `pageSize`, `pageToken`, each once; for the list delete exactly one of `agentUrn` and `scope=about_you`; none with an id. A fragment, a space or a control character is refused.
+- 15 seconds for `GET`, 40 for the rest. `strict_request` (:3743) uses `without_url()` in its error text (question 5), and the text for a refused route doesn't repeat the query.
+- Accept: `memories_route_takes_the_four_routes_only`, `memories_keep_the_status_and_the_key`, `memories_have_their_time_limits`, `memories_errors_hold_no_address`.
+
+**ME-6.2 The web server (ME-R616).** One more place in `nginx.conf` for `/v1/me/memories`, as the spec's last section says. Write it as `location ^~`, so no pattern below can take it, with the same `proxy_*` lines as `/v1/`.
+- Accept: unit `the web server logs no memory request`, which finds the block and both settings (pattern: `src/pageframe/cspHash.test.ts`). There is no Docker service here, so also try `apt-get install nginx-light`, run a copy with a dead upstream and look for the word in both logs. If that doesn't work here, say so: step 7 by hand covers it.
+
+**ME-6.3 The service (ME-R602, R606, R613, R614, R615, R617).** `src/services/memories.ts`, after `pageAppWrite` in `services/pageApps.ts:165`: list, change, delete one, delete a list; `src/services/memoryWords.ts` with every text of ME-R606 and ME-R614 as a table.
+- One kind of error, with the case and nothing of the request: refused (status, code, retryable) or **unsure**. Unsure is no connection, time over, 502, 504, 503 with `retryable` true or missing, and a 2xx whose body can't be read (question 3). The node's own `message` is never shown.
+- 15 and 40 seconds on the web too (`timeoutMs`; without it 30). The key comes from the caller and is always sent. Without one, `apiRequest` and Rust each make their own, and "Try again" would be a second request.
+- The ids that are gone, in memory only, for the page and the chat (question 2), emptied at sign-in and sign-out beside `forgetVoiceSetting` in `App.tsx`.
+- Accept: units `a memory row` (the malformed row), `each failed read has its words`, `each refusal has its words`, `one key for one press`, `a list waits 15 seconds and a change 40`, `an error never holds the search`, on the web and through the desktop command (pattern: `pins.desktop.test.ts`), against the made-up node.
+
+**Wave 2**
+
+**ME-6.4 The page and the way to it (ME-R600, R601).** `src/pages/MemoryPage.tsx`, its route beside `profile` in `routes/AppRoutes.tsx:241`, a section in `ProfilePage.tsx` after "My assistant", and the parts under `src/components/memory/`. Three tabs, each read when it is opened.
+- `AppLayout.tsx:332` takes `/profile/...` for no chat already. Check the way after a sign-in (`REDIRECT_KEY` in `AppRoutes.tsx:31`) and the back link: that of Profile leads to the last chat, this one to Profile.
+
+**ME-6.5 The rows (ME-R602).** Plain text, with the told agent, days, "Not used yet", pinned, and "Show all" from the seventh line on.
+- Accept: unit `a memory row` in full.
+
+**ME-6.6 Pages and search (ME-R603, R604).** A hook that holds the lists. The newest question wins, also over "Show more" of an older one and after a change of tab.
+- Accept: units `pages are joined`, `the newest search wins`.
+
+**ME-6.7 The choice of agent (ME-R605).** The agents the app lists (`agents` of `WorkspaceChatContext`) and those on the rows read. Compare by `agentUrn` as the node gives it, never by name; check how the app writes the same URN.
+- Accept: unit `the agents to choose from`.
+
+**ME-6.8 No list to show (ME-R606).** Turns S1 to S3 green.
+
+**Wave 3**
+
+**ME-6.9 One change at a time (ME-R613).** One owner of the running change for the whole page: a new key for each press (`hooks/useSubmitKey.ts`: `keyFor`, and `rotate` after a definite answer), a second press refused by a ref and not by state, then the answer, the refusal or "No answer yet".
+- After "No answer yet" the person may go on (question 4). Every read that began before a change is thrown away when it answers later.
+
+**ME-6.10 Edit, pin and unpin (ME-R607, R608).** `nameLength` in `services/displayName.ts` counts code points. Accept: unit `an answer takes the place of its fact`.
+
+**ME-6.11 Share and stop sharing (ME-R609, R610).** The question is `components/pages/AppDataConfirm.tsx` with the words of the spec.
+
+**ME-6.12 Delete one, or a whole list (ME-R611, R612).** One request each, and for a list only `agentUrn` or only `scope=about_you`. Accept: unit `a memory that is gone counts as deleted`.
+
+**ME-6.13 Refusals, phone and keyboard (ME-R614, R620).** The words stand beside the memory. After a row is gone the focus goes to the next row, else the one before, else the heading of the list. Each button names its fact. Results are read out from a place that is there from the start.
+- Turns S4 to S12 green. S1 to S3 stay green.
+
+**Wave 4**
+
+**ME-6.14 The reader of the history (ME-R618).** `src/utils/memoryLine.ts`, a function from the thread's records to lines, called in `threadRecordsToChatMessages` (`services/workspaces.ts:1205`). `ThreadMessagePart` (`types/vam.ts:1474`) gets `content`. Same rules as `written` in VAM's `memory_tool.rs`.
+- Take one real answer first: in VAM run `scripts/e2e/run.sh --scenarios a-correction-replaces-the-saved-fact --keep` and copy the record. If the build takes over 30 minutes or fails, use `fenced` and say so in the pull request.
+- A call is paired with the next answer of its id in the same run. For a turn that was saved again, run and place are those of the first copy (`originalsOfCopies` in `utils/threadLog.ts`); see question 1 for a cleared answer.
+- The new line is no message of the run: add it to `isOutboxMessage` (`context/mergeThreadMessages.ts:33`), to the skip in `services/approvals.ts:295` and to both message types. It must not take the mark `afterToolCalls` (`workspaces.ts`, `anchors`): the mark is for the next real message, and pin lines and tool cards are placed by it.
+- Accept: unit `memory lines of a history`, with each row of the table.
+
+**ME-6.15 The line, Undo and Forget (ME-R618, R619, R620).** `src/components/memory/MemoryLine.tsx` after `components/pinboard/PinLine.tsx`, shown in `DashboardChatView.tsx` (:1663, :1689), with a reader for screen readers. It uses the service and the words of wave 1 and tells the shared list of gone ids.
+- Accept: unit `which line can be undone`; unit `signing out forgets the memories` for page and line. Turns S13 and S14 green.
+
+**ME-6.16 The lists and the spec.** Both spec files in `E2E_SPECS` of `.github/workflows/pr-tests.yml`, which only a release uses. In the spec, each requirement to `met`; any change goes into its table "Spec changes".
+
+#### Waves
+
+| Wave | Items | Turns green | Repo | Model, effort | Reason | Budget | Depends on | CI | PR | Status |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | scenarios and the made-up node | none (S1 to S14 red, right reason) | Squrell-App | Sonnet medium | The node has rules and a state, and every later proof stands on it | 45 min | step 0 | `CI: none; here: the two new specs, plain and with MEMORY_STRICT=1, the node's unit test, tsc` | A | [ ] |
+| 1 | ME-6.1 to ME-6.3 | none: no screen uses it | Squrell-App | Sonnet high | Security-critical: which routes the desktop opens, and that no search is written anywhere | 60 min | 0 | `CI: none; here: cargo test vamd::, units of memories, memoryWords, pins, pageApps, nginx, tsc` | A | [ ] |
+| 2 | ME-6.4 to ME-6.8 | S1 to S3 | Squrell-App | Sonnet medium | A new page that only reads | 60 min | 1 | `CI: none; here: S1 to S3, units of memory and ProfilePage, my-assistant, display-names, tsc` | B | [ ] |
+| 3 | ME-6.9 to ME-6.13 | S4 to S12 | Squrell-App | Sonnet medium | Deletes and lost answers, but the words, requests and doors are fixed by the spec and wave 1 | 75 min | 2 | `CI: none; here: S1 to S12, units of memory, tsc` | B | [ ] |
+| 4 | ME-6.14 to ME-6.16 | S13, S14 | Squrell-App | Sonnet medium | Reads the thread's history, which other cards share | 75 min | 3 | `CI: none; here: S13, S14, pin-from-chat, chat-order, prepared-threads, units of memory, threadLog, workspaces, mergeThreadMessages, savedAgainTurns, approvals, tsc` | B | [ ] |
+
+**Two pull requests into the lane.** A is waves 0 and 1, with its own review by a Sonnet high agent: the route check, the error texts, the web server's block, the key. B is waves 2 to 4, one review by a Sonnet medium agent against
+the spec, after wave 4. It reads first: the requests of ME-R612, what is thrown away in ME-R613, and the reader of ME-R618. The waves of B commit to one branch, one commit for each item.
+
+**The full set runs once for each pull request**, before its review: `tsc`, all unit tests, all browser specs of `E2E_SPECS` and the new two in "Desktop Web". For A also all Rust tests. After fixes, only what they touch. No wave
+runs the full set, and no wave PR starts CI.
+
+**Where a requirement is complete.** Wave 1: R616, R617. Wave 2: R600, R602 to R604, R606. Wave 3: R601, R605, R607 to R614. Wave 4: R615, R618 to R620.
+
+#### How to run the tests here (tried 2026-12-30)
+
+- `yarn install --frozen-lockfile` (15 s), `yarn tsc --noEmit` (20 s), `yarn vitest run <files>` (the whole set: 2 min).
+- **Playwright** wants a newer Chromium than this machine has, and its download is blocked. Use a config that isn't committed, `pw.local.config.ts` in the root: it spreads `playwright.config.ts` and gives each project `launchOptions: { executablePath: "/opt/pw-browsers/chromium" }`,
+  with trace, video and screenshot off. Then `npx playwright test -c pw.local.config.ts --project='Desktop Web' e2e/memory-screen.spec.ts -g "<name>"`. The voice specs set their own `launchOptions` and don't find the browser that way; report them as not run, or give them a folder with a link through `PLAYWRIGHT_BROWSERS_PATH`.
+- Only one worktree may use port 1420: `reuseExistingServer` would test the other one's code.
+- **Rust:** `apt-get update`, then `apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev`, then `cargo test --manifest-path src-tauri/Cargo.toml vamd::` (the first build 2.5 min and 5 GB).
+- **Can't be run here:** the real desktop app on a Mac, a real phone, a real node with a model. They are in the spec's "Checks by hand".
+
+#### Open questions
+
+| # | Question | Default |
+|---|---|---|
+| 1 | VAM can save a turn again with an old answer cleared, and the first copy is still in the history. Does the line stay? | Yes, read from the first copy, as the app does for its time and author. "The line is there after a reload too" then holds. Without a readable first copy there is no line |
+| 2 | A fact is deleted on the page, then the person goes back to the chat without a reload | The line has no button: page and chat share the list of deleted ids, in memory only. "Delete everything" gives no ids, so there the button says that the fact is gone. After a reload it is as in "Known limits" |
+| 3 | A change answers 2xx, but its body can't be read | Unsure, so "No answer yet. It may have worked." |
+| 4 | After "No answer yet", when do the other buttons work again, and what is "goes on without it"? | At once, with "Try again" beside the memory. Any other press, a change of tab or leaving the page drops the old request, and the list is read again |
+| 5 | The rule for error texts on the desktop: only for memories, or in the shared function? | In the shared function. The other screens that use it then lose the address in the text of a lost connection, and nothing else changes |
+| 6 | Pull requests | Two, as above. One would leave the security part inside a large review |
+
+**None changes a route, a locked decision or a sentence of the spec.** Question 5 is the only one that reaches a screen outside this phase. Questions 1 to 4 fill in what the spec leaves open.
+
+#### Risks and traps
+
+- **Other open work.** Another lane of Squrell-App changes `nginx.conf`, `vamd.rs`, `DashboardChatView.tsx` and `pr-tests.yml` in other places. Keep the additions here in blocks of their own. The two meet at the release.
+- **A 404 has two meanings on the page:** with `memory_not_found` the fact is gone; on the list without that code the node is older than ME5. In the chat each 404 has the one text of ME-R619.
+- **A second press before the page is drawn again.** State comes too late; use a ref, as `PinLine` does.
+- **An old read after a change** brings a deleted row back on the screen.
+- **Error texts** go through `useErrorToastSync` in many screens. No text of a memory and no search may get there, or into `console.warn`.
+- **Ids of calls** such as `call_0` come again, in one run too. A map from id to call pairs the wrong ones.
+- **A 401** leads to the sign-in as today. The page adds no text for it.
 
 ## Progress log
 
