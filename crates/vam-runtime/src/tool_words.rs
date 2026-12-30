@@ -92,7 +92,7 @@ const PAGE_PUBLISH: &[Part] = &[
         Tool("load_skill"),
         "Load the `vam-pages` skill before you write a card, document, deck or app.",
     ),
-    Say("This tool publishes a page you wrote in the workspace, so the person can open it again: a `card` (a small summary), a `document`, a `deck` (slides) or an `app`. Use it for something to keep, look at or use. For a short answer, just reply. Save the file in one step and publish in the next. `path` is the HTML file of a document or deck (the images and fonts it names go along), a card's `page.blocks`, or an app's `page.json` (its page, handler and files go along). `title` is 1 to 120 characters. `size` is columns by rows on the dashboard, for a card or an app. `refresh` is a note, up to 1000 characters, on how to refresh it. `show` (default true) posts it in chat. The same path again adds a new version. Only the person can share it with others."),
+    Say("This tool publishes a page you wrote in the workspace, so the person can open it again: a `card` (a small summary), a `document`, a `deck` (slides) or an `app`. Use it for something to keep, look at or use. For a short answer, just reply. Save the file in one step and publish in the next. `path` is the HTML file of a document or deck (the images and fonts it names go along), a card's `page.blocks`, or an app's `page.json` (its page, handler and files go along) or `apps/<name>/app.blocks` (the files of its folder go along, without `data/`). To change tables, add a `changes/` file (new column last); published ones can't change. `title` is 1 to 120 characters. `size` is columns by rows on the dashboard, for a card or an app. `refresh` is a note, up to 1000 characters, on how to refresh it. `show` (default true) posts it in chat. The same path again adds a new version. Only the person can share it with others."),
     Point(
         Tool("try_app"),
         "Test an app with try_app before you publish it.",
@@ -236,9 +236,57 @@ pub fn offers(tools: &[ToolSpec], name: &str) -> bool {
     own(tools, name).is_some()
 }
 
+/// The current task's tools that are offered only for apps (run input `app_tools_only`). Set at
+/// each task start, also to nothing: a warm machine serves one run after another.
+static APP_TOOLS_ONLY: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// The names in the host's `app_tools_only` input. A missing or bad value is none.
+pub fn app_tools_only_from_inputs(inputs: Option<&prost_types::Struct>) -> Vec<String> {
+    let value = inputs.and_then(|s| s.fields.get(vam_spec::small_app::APP_TOOLS_ONLY_INPUT));
+    match value.and_then(|v| v.kind.as_ref()) {
+        Some(prost_types::value::Kind::StringValue(text)) => {
+            serde_json::from_str(text).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Remember the task's tools that are only for apps.
+pub fn set_app_tools_only(names: Vec<String>) {
+    if let Ok(mut slot) = APP_TOOLS_ONLY.write() {
+        *slot = names;
+    }
+}
+
+pub(crate) fn current_app_tools_only() -> Vec<String> {
+    APP_TOOLS_ONLY
+        .read()
+        .map(|names| names.clone())
+        .unwrap_or_default()
+}
+
+/// What the text of a tool that is offered only for apps ends with (FA-R131). The five file
+/// tools share one sentence.
+fn app_only_sentence(tool: &str) -> Option<&'static str> {
+    Some(match tool {
+        "read_file" | "write_file" | "edit_file" | "delete_file" | "glob" => {
+            "Here it works only on the files of apps, in apps/."
+        }
+        "page_publish" => "Here it publishes only apps made of files (app.blocks).",
+        "load_skill" => "Here it loads only `vam-pages`.",
+        _ => return None,
+    })
+}
+
 /// Gives each of the 12 tools in `tools`, the run's offered list, the text for that list: a
-/// pointer stays only when the tool it names is in the list too (TU-R203). Nothing else changes.
-pub fn settle(tools: &mut [ToolSpec], agents: &[OfferedAgent], people: &[MentionedPerson]) {
+/// pointer stays only when the tool it names is in the list too (TU-R203). A tool in
+/// `apps_only` also ends with the sentence that says so (FA-R131). Nothing else changes.
+pub fn settle(
+    tools: &mut [ToolSpec],
+    agents: &[OfferedAgent],
+    people: &[MentionedPerson],
+    apps_only: &[String],
+) {
     let memory_agents = crate::memory::kinds_in_tools(tools).contains(&crate::memory::Kind::Agents);
     let texts: Vec<(usize, String)> = {
         let holds = |need: Need| match need {
@@ -252,6 +300,17 @@ pub fn settle(tools: &mut [ToolSpec], agents: &[OfferedAgent], people: &[Mention
     };
     for (at, text) in texts {
         tools[at].description = text;
+    }
+    for name in apps_only {
+        let Some((at, sentence)) = own(tools, name).zip(app_only_sentence(name)) else {
+            continue;
+        };
+        // A tool outside the 12 keeps its candidate's text, which may be settled already.
+        let text = &mut tools[at].description;
+        if !text.ends_with(sentence) {
+            text.push(' ');
+            text.push_str(sentence);
+        }
     }
 }
 
@@ -296,7 +355,7 @@ mod tests {
         ),
         (
             "page_publish",
-            r#"Load the `vam-pages` skill before you write a card, document, deck or app. This tool publishes a page you wrote in the workspace, so the person can open it again: a `card` (a small summary), a `document`, a `deck` (slides) or an `app`. Use it for something to keep, look at or use. For a short answer, just reply. Save the file in one step and publish in the next. `path` is the HTML file of a document or deck (the images and fonts it names go along), a card's `page.blocks`, or an app's `page.json` (its page, handler and files go along). `title` is 1 to 120 characters. `size` is columns by rows on the dashboard, for a card or an app. `refresh` is a note, up to 1000 characters, on how to refresh it. `show` (default true) posts it in chat. The same path again adds a new version. Only the person can share it with others. Test an app with try_app before you publish it. To work with an app that is already published here, use use_app."#,
+            r#"Load the `vam-pages` skill before you write a card, document, deck or app. This tool publishes a page you wrote in the workspace, so the person can open it again: a `card` (a small summary), a `document`, a `deck` (slides) or an `app`. Use it for something to keep, look at or use. For a short answer, just reply. Save the file in one step and publish in the next. `path` is the HTML file of a document or deck (the images and fonts it names go along), a card's `page.blocks`, or an app's `page.json` (its page, handler and files go along) or `apps/<name>/app.blocks` (the files of its folder go along, without `data/`). To change tables, add a `changes/` file (new column last); published ones can't change. `title` is 1 to 120 characters. `size` is columns by rows on the dashboard, for a card or an app. `refresh` is a note, up to 1000 characters, on how to refresh it. `show` (default true) posts it in chat. The same path again adds a new version. Only the person can share it with others. Test an app with try_app before you publish it. To work with an app that is already published here, use use_app."#,
         ),
         (
             "delegate_run",
@@ -414,7 +473,7 @@ mod tests {
     #[test]
     fn the_twelve_descriptions_say_when_to_use_them() {
         let mut tools = everything();
-        settle(&mut tools, &[], &[]);
+        settle(&mut tools, &[], &[], &[]);
         for (name, want) in TEXTS {
             let want = if name == "delegate_run" {
                 format!("{want} This list is a hint: find others with memory.")
@@ -431,7 +490,7 @@ mod tests {
     #[test]
     fn a_pointer_needs_its_tool() {
         let mut all = everything();
-        settle(&mut all, &[agent("Alpha")], &[person("Ada")]);
+        settle(&mut all, &[agent("Alpha")], &[person("Ada")], &[]);
         for (tool, sentence, need) in POINTERS {
             let with = text(&all, tool);
             assert_eq!(with.matches(sentence).count(), 1, "{tool}: {sentence}");
@@ -440,7 +499,7 @@ mod tests {
                 .into_iter()
                 .filter(|t| t.name != need)
                 .collect();
-            settle(&mut fewer, &[agent("Alpha")], &[person("Ada")]);
+            settle(&mut fewer, &[agent("Alpha")], &[person("Ada")], &[]);
             let without = text(&fewer, tool);
             // Exactly the sentences that need this tool go, and one space with each.
             let mut want = with.to_string();
@@ -461,7 +520,7 @@ mod tests {
             .filter(|t| t.name != "memory")
             .collect();
         run_only.extend(crate::memory::tool_spec(&[crate::memory::Kind::Run]));
-        settle(&mut run_only, &[agent("Alpha")], &[]);
+        settle(&mut run_only, &[agent("Alpha")], &[], &[]);
         assert!(text(&run_only, "delegate_run").ends_with("work to: Alpha (urn:a);"));
         // A tool on its own keeps no pointer at all.
         for (name, _) in TEXTS {
@@ -469,7 +528,7 @@ mod tests {
                 .into_iter()
                 .filter(|t| t.name == name)
                 .collect();
-            settle(&mut alone, &[], &[]);
+            settle(&mut alone, &[], &[], &[]);
             for (_, sentence, _) in POINTERS.iter().filter(|p| p.0 == name) {
                 assert!(
                     !alone[0].description.contains(sentence),
@@ -495,7 +554,12 @@ mod tests {
             .filter(|t| t.name == "delegate_run" || t.name == "ask_person")
             .collect();
         tools.push(mcp.clone());
-        settle(&mut tools, &[agent("use write_file")], &[person("grep")]);
+        settle(
+            &mut tools,
+            &[agent("use write_file")],
+            &[person("grep")],
+            &[],
+        );
         assert!(text(&tools, "delegate_run")
             .ends_with(" Agents you may hand work to: use write_file (urn:a);"));
         assert!(text(&tools, "ask_person")
@@ -524,9 +588,85 @@ mod tests {
             theirs("delegate_run"),
             theirs("ask_person"),
         ]);
-        settle(&mut tools, &[], &[]);
+        settle(&mut tools, &[], &[], &[]);
         assert!(!tools[0].description.contains("ask_user"));
         assert!(tools[1..].iter().all(|t| t.description == "theirs"));
         assert!(offers(&tools, "ask_person") && !offers(&tools, "ask_user"));
+    }
+
+    /// FA-R131: each sentence once, at the end, only on VAM's own tools named in the input.
+    #[test]
+    fn a_tool_that_is_only_for_apps_says_so() {
+        let candidates = crate::skills::boot_candidate_tools(&[], "", false);
+        let names: Vec<String> = [
+            "read_file",
+            "write_file",
+            "edit_file",
+            "delete_file",
+            "glob",
+            "page_publish",
+            "load_skill",
+        ]
+        .iter()
+        .map(|n| n.to_string())
+        .collect();
+        let mut plain = candidates.clone();
+        settle(&mut plain, &[], &[], &[]);
+        let mut apps = candidates;
+        settle(&mut apps, &[], &[], &names);
+        let again = apps.clone();
+        settle(&mut apps, &[], &[], &names);
+        assert_eq!(apps, again, "never twice");
+        for (before, after) in plain.iter().zip(&apps) {
+            let added = after.description.strip_prefix(&before.description).unwrap();
+            if names.contains(&before.name) {
+                let sentence = app_only_sentence(&before.name).unwrap();
+                assert!(sentence.len() <= 120);
+                assert_eq!(added, format!(" {sentence}"), "{}", before.name);
+            } else {
+                assert_eq!(added, "", "{}", before.name);
+            }
+        }
+        // A skill's tool of the same name is left alone.
+        let mut skill = vec![ToolSpec {
+            name: "glob".into(),
+            description: "Another glob.".into(),
+            ..Default::default()
+        }];
+        settle(&mut skill, &[], &[], &names);
+        assert_eq!(skill[0].description, "Another glob.");
+
+        let inputs = vam_spec::harness::json_to_struct(&serde_json::json!({
+            "app_tools_only": "[\"glob\"]"
+        }));
+        assert_eq!(app_tools_only_from_inputs(inputs.as_ref()), ["glob"]);
+        assert!(app_tools_only_from_inputs(None).is_empty());
+    }
+
+    /// The spec's "Cost": what the eight tools add to a model call. Run with `--nocapture`.
+    #[test]
+    fn the_size_of_the_eight_app_tools() {
+        let mut tools = crate::skills::boot_candidate_tools(&[], "", false);
+        let eight = [
+            "page_publish",
+            "try_app",
+            "use_app",
+            "read_file",
+            "write_file",
+            "edit_file",
+            "delete_file",
+            "glob",
+        ];
+        let names: Vec<String> = eight.iter().map(|n| n.to_string()).collect();
+        tools.retain(|t| eight.contains(&t.name.as_str()) || t.name == "load_skill");
+        settle(&mut tools, &[], &[], &names);
+        tools.retain(|t| t.name != "load_skill");
+        assert_eq!(tools.len(), 8);
+        let bytes: usize = tools
+            .iter()
+            .map(|t| t.name.len() + t.description.len() + t.input_schema_json.len())
+            .sum();
+        println!("the eight app tools: {bytes} bytes");
+        assert!(bytes < 12_000, "{bytes}");
     }
 }

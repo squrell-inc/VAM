@@ -760,3 +760,62 @@ fn a_path_with_odd_letters_is_opened() {
     assert_eq!(rows(run(&input)).unwrap().rows, [[json!(3)]]);
     assert!(Path::new(&input.app_folder).is_absolute());
 }
+
+#[test]
+fn a_private_copy_is_given_up_after_three_tries() {
+    let clock = Clock::new(Duration::from_secs(60));
+    for (moving, made, got) in [(2, 3, Ok(())), (3, 3, Err(Stop::KeptChanging))] {
+        let mut tried = 0;
+        let result = crate::tries(&clock, || {
+            tried += 1;
+            (tried > moving).then_some(Ok(()))
+        });
+        assert_eq!(tried, made, "{moving} tries saw a change");
+        assert_eq!(result, got.map_err(Stopped::from));
+    }
+}
+
+#[test]
+fn a_private_copy_is_not_taken_while_a_writer_is_beside_it() {
+    use crate::private_copy;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (file, folder) = (dir.path().join("app.db"), dir.path().join("copy"));
+    std::fs::create_dir(&folder).unwrap();
+    let folder_text = folder.to_str().unwrap();
+    // Large enough that the writer comes while it is copied.
+    std::fs::File::create(&file)
+        .unwrap()
+        .set_len(16 << 20)
+        .unwrap();
+    std::fs::write(dir.path().join("app.db-wal"), "rows").unwrap();
+    let clock = Clock::new(Duration::from_secs(60));
+
+    let copy = private_copy(&file, Some(folder_text), &clock).unwrap();
+    assert_eq!(copy, folder.join("copy.db"));
+    assert_eq!(std::fs::metadata(&copy).unwrap().len(), 16 << 20);
+    assert_eq!(std::fs::read(folder.join("copy.db-wal")).unwrap(), b"rows");
+
+    let (writes, done) = (AtomicBool::new(false), AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&file)
+                .unwrap();
+            while !done.load(Ordering::Relaxed) {
+                file.write_all(b"x").unwrap();
+                writes.store(true, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_micros(100));
+            }
+        });
+        while !writes.load(Ordering::Relaxed) {
+            std::thread::yield_now();
+        }
+        let got = private_copy(&file, Some(folder_text), &clock);
+        done.store(true, Ordering::Relaxed);
+        assert_eq!(got, Err(Stop::KeptChanging.into()));
+    });
+}

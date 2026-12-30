@@ -2685,7 +2685,7 @@ export interface paths {
                         "application/json": components["schemas"]["AppCallError"];
                     };
                 };
-                /** @description `node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network), both with `Retry-After: 10`; or `app_data_unavailable` (with `reason`): the app's data can't be read, was not moved yet or is being deleted (`deleting`), the handler did not run and nothing was changed. */
+                /** @description `node_full` (the node runs its 64 sessions) or `machine_unavailable` (the machine did not boot or cannot deny the handler the network), both with `Retry-After: 10`; or `app_data_unavailable` (with `reason`): the app's data can't be read, was not moved yet, is being deleted (`deleting`) or is missing from the agent's machine (`missing`, an app made of files only), the handler did not run and nothing was changed. */
                 503: {
                     headers: {
                         "Retry-After"?: number;
@@ -2696,6 +2696,143 @@ export interface paths {
                     };
                 };
                 /** @description `handler_timeout`: the handler ran past its `timeoutSecs` and its process group was killed. */
+                504: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open an app, or keep it awake
+         * @description For an app made of files (`app.blocks`). An open wakes the app's machine, takes one look at
+         *     the data with the files of the published version and answers with the page drawn again. It
+         *     saves only when tables, changes or a repair were missing. With `"stay": true` it only says
+         *     that the app is still in view: it never starts a machine or waits, and answers 204. The same
+         *     caller as for a press: scope `sessions:write`, only the owner of the Space; an App key is
+         *     refused (403). No `Idempotency-Key` is needed. A person may make 120 calls a minute on one
+         *     page, opens and stays together (20 at once), apart from the count of presses. An open goes
+         *     last in the Space's line, takes none of its waiting places and waits at most 15 s. An open
+         *     writes no call row. A failed open changes no saved picture. Errors have the shape of a
+         *     press.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["AppOpenRequest"];
+                };
+            };
+            responses: {
+                /** @description The open worked. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppOpenResult"];
+                    };
+                };
+                /** @description A stay (`stay: true`) was taken, also when there was no machine to keep awake. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `input_invalid` (with `field`): the body is not `{}`, `{"stay": false}` or `{"stay": true}`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing `sessions:write`, or an App key; `owner_only`; `agent_not_runnable`. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `page_not_found`, or `not_an_app` (also an app with its own program). */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `app_error` (the app's files or data were refused; `appCode`, `appMessage`),
+                 *     `app_change_failed` (a change to the tables failed; `appCode`, `appMessage`),
+                 *     `handler_exit` or `handler_bad_output`.
+                 *      */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `rate_limited` or `app_busy` (the Space stayed busy for 15 s, or an agent run holds it with no machine). `Retry-After` is set. */
+                429: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `node_full` (an open starts a machine only while fewer than 56 of the node's 64 places are taken), `machine_unavailable`, `app_data_unavailable` (with `reason`) or `storage_unavailable`. `Retry-After` is set on all but `app_data_unavailable`. */
+                503: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `handler_timeout`: the look or the prepare took too long. */
                 504: {
                     headers: {
                         [name: string]: unknown;
@@ -4199,7 +4336,8 @@ export interface paths {
         /**
          * Read the org theme
          * @description The theme pages are drawn with: closed colour, font and size tokens, an optional logo,
-         *     the locked list, `locale` and `currency` (defaults `en`, `EUR`), the uploaded brand
+         *     the locked list, `locale` and `currency` (defaults `en`, `EUR`), the company's rules for
+         *     apps (`appRules`, `""` when there are none), the uploaded brand
          *     fonts, and the bundled font families. The VAM default theme (no `updatedAt`) until an
          *     org admin stores one, and when the stored row cannot be read. Requires `node:read`.
          *
@@ -4242,6 +4380,7 @@ export interface paths {
          * Set the org theme
          * @description Stores the whole theme and answers as GET does. Requires `users:admin`.
          *     Idempotency-Key is required. Every rule is checked before anything is stored.
+         *     `appRules` alone stays as saved when it is left out.
          *
          */
         put: {
@@ -4272,7 +4411,7 @@ export interface paths {
                         "application/json": components["schemas"]["NodeTheme"];
                     };
                 };
-                /** @description `InvalidArgument` (InvalidContract). An unknown token name, a colour that is not `#RRGGBB`, text on surface or brandText on brand under 4.5:1 contrast, a font token that names a font that is neither bundled nor uploaded, a logo over 64 KiB or not a `data:` PNG, JPEG, WebP, GIF, AVIF or SVG, `locked` naming anything but `logo` or `brand`, a bad `locale` or `currency`, a body over 96 KiB, or a missing Idempotency-Key. */
+                /** @description `InvalidArgument` (InvalidContract). An unknown token name, a colour that is not `#RRGGBB`, text on surface or brandText on brand under 4.5:1 contrast, a font token that names a font that is neither bundled nor uploaded, a logo over 64 KiB or not a `data:` PNG, JPEG, WebP, GIF, AVIF or SVG, `locked` naming anything but `logo` or `brand`, a bad `locale` or `currency`, an `appRules` that is no text, over 4,096 bytes or with a control character, a body over 96 KiB, or a missing Idempotency-Key. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -18224,6 +18363,13 @@ export interface components {
              * @enum {string}
              */
             motion: "normal" | "calm" | "none";
+            /** @description The company's rules for apps. Left out, the saved rules stay. An empty text, or one
+             *     of only spaces, removes them. Line ends become `\n` and white space at both ends is
+             *     dropped; then at most 4,096 bytes of UTF-8 fit, with no control character other than
+             *     a line end or a tab. Everyone with `node:read` reads them, so they are no place for
+             *     secrets.
+             *      */
+            appRules?: string;
         };
         NodeTheme: {
             tokens: components["schemas"]["ThemeTokens"];
@@ -18238,6 +18384,8 @@ export interface components {
             look?: "clean" | "paper" | "soft" | "slate" | "bold";
             /** @enum {string} */
             motion: "normal" | "calm" | "none";
+            /** @description The company's rules for apps, `""` when there are none. */
+            appRules: string;
             fonts: components["schemas"]["ThemeFont"][];
             /** @description The bundled font families. */
             bundledFonts: string[];
@@ -18423,7 +18571,7 @@ export interface components {
                 /** Format: date-time */
                 createdAt: string;
                 /** @enum {string} */
-                cause: "press" | "failed_press" | "agent_edit" | "went_back" | "moved_in" | "new_app" | "emptied";
+                cause: "press" | "failed_press" | "agent_edit" | "went_back" | "moved_in" | "new_app" | "emptied" | "tables_changed";
                 /** @description False when that version holds no page picture: the page shows its empty state although there is data. */
                 hasPicture: boolean;
             };
@@ -18472,7 +18620,7 @@ export interface components {
             /** Format: date-time */
             createdAt: string;
             /** @enum {string} */
-            cause: "press" | "failed_press" | "agent_edit" | "went_back" | "moved_in" | "new_app" | "emptied";
+            cause: "press" | "failed_press" | "agent_edit" | "went_back" | "moved_in" | "new_app" | "emptied" | "tables_changed";
             by: {
                 /** @enum {string} */
                 kind: "user" | "agent" | "vam";
@@ -18639,7 +18787,7 @@ export interface components {
             result: {
                 [key: string]: unknown;
             };
-            /** @description The handler's `state`, when it returned one. */
+            /** @description The handler's `state`, when it returned one. For an app made of files it holds each question by name, and `_more`, a list of the names of the questions that have more rows than `state` holds, when there are any. */
             state?: {
                 [key: string]: unknown;
             };
@@ -18653,6 +18801,26 @@ export interface components {
                 /** @description The page version the call ran against. */
                 version: number;
                 /** @description Same shape as `version.clean` on the owner's page open: the lane 1 `CleanPage` (format, title, lang, css, body, assets, fonts, actions, warnings). */
+                clean: {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        AppOpenRequest: {
+            /** @description True: only keep the app's machine awake. Absent or false: open the app. */
+            stay?: boolean;
+        };
+        AppOpenResult: {
+            /** @enum {string} */
+            status: "ok";
+            /** @description True when this open started the app's machine. */
+            coldStart: boolean;
+            durationMs: number;
+            /** @description The app page drawn from what this open saw, as `page` of `AppCallResult`. Absent when the draw fails, takes over 5 s, finds the page deleted, or gives a `clean` over 1 MiB of JSON; then read the page with `GET /v1/pages/{pageId}`. */
+            page?: {
+                /** @description The page version the open looked with. */
+                version: number;
+                /** @description Same shape as `version.clean` on the owner's page open. */
                 clean: {
                     [key: string]: unknown;
                 };
@@ -18707,11 +18875,11 @@ export interface components {
             errorCode: string;
             /** @description With `input_invalid`; empty when the body itself is wrong. */
             field?: string;
-            /** @description With `app_error`. */
+            /** @description With `app_error` and `app_change_failed`. */
             appCode?: string;
-            /** @description With `app_error`; at most 1000 characters. */
+            /** @description With `app_error` and `app_change_failed`; at most 1000 characters. */
             appMessage?: string;
-            /** @description With `app_data_unavailable`: `unreadable`, `newer_format`, `move_failed`, `overlap` (another app of the Space uses the same folder), `not_moved` or `deleting`. */
+            /** @description With `app_data_unavailable`: `unreadable`, `newer_format`, `move_failed`, `overlap` (another app of the Space uses the same folder), `not_moved`, `deleting` or `missing` (the agent removed it from its machine; it comes back when its work ends). */
             reason?: string;
             /** @description With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. */
             stderrTail?: string;

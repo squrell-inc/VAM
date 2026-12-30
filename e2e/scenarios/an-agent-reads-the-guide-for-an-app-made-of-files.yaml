@@ -1,0 +1,37 @@
+# Proves: FA-R104
+id: an-agent-reads-the-guide-for-an-app-made-of-files
+title: An agent reads the guide for an app made of files
+description: >
+  An agent loads the pages skill, which names apps.md, and reads it. The guide holds the starter to-do app with its five files.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-publishes-pages-with-skills-and-shell
+when:
+  - chat: "e2e-step:load Make a to-do app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:read-guide Read how to write an app", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "create table todo" } }
+  - expect: { thread: { role: tool, contains: "root = Page(\"To-do\", [main])" } }
+  - expect: { thread: { role: tool, contains: "-- name: todos :many" } }
+  - expect: { thread: { role: tool, contains: "-- name: done (id: integer) :free" } }
+  - expect: { thread: { role: tool, contains: "insert into todo (title, due, done) values" } }
+  - expect: { thread: { role: tool, contains: "apps.md" } }
+  - expect: { thread: { role: tool, contains: "old-apps.md" } }
+guards:
+  - vam:crates/vam-orchestrator/src/pages_skill.rs
+  - vam:crates/vam-orchestrator/skills/vam-pages/SKILLS.head.md
+# A guest of this lane is a process, so its skills folder is not at /mnt/drive9/skills but beside the workspace.
+mock:
+  - when: { step: load, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: vam-pages } } }
+  - when: { step: read-guide, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "cat ../skills/vam-pages/apps.md" } } }
+  - when: { toolName: load_skill }
+    reply: { text: Loaded. }
+  - when: { toolName: run }
+    reply: { text: Read. }
+status: active

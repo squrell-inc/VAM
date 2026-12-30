@@ -1039,3 +1039,32 @@ fn a_big_read_never_holds_the_history_for_long() {
     // 100 ms is the rule; a busy test machine gets some room on top.
     assert!(longest < Duration::from_millis(400), "{longest:?}");
 }
+
+/// FA-R76: the word of a version that a prepare with changes saved comes back from a copy.
+#[test]
+fn a_version_of_changed_tables_comes_back_from_the_pieces() {
+    let key = RecoveryKey::generate();
+    let mut app = App::new();
+    app.save(&BTreeMap::from([("app.db".to_string(), b"old".to_vec())]));
+    app.put(&BTreeMap::from([("app.db".to_string(), b"new".to_vec())]));
+    let facts = VersionFacts {
+        cause: Cause::TablesChanged,
+        who: "vam".into(),
+        press: None,
+        ..facts(app.at + 1000)
+    };
+    let workspace = app.dir.path().join("w");
+    let input = DataInput::Folder {
+        workspace: &workspace,
+        folder: "data",
+    };
+    app.open().save(&input, &LIMITS, &facts).unwrap();
+    let mut copy = Copy::default();
+    copy.take(&app, &key.lock_key(), PieceLimits::default(), false);
+
+    let (back, _) = built(&copy, &key);
+
+    let newest = back.open().newest().unwrap();
+    assert_eq!(newest.facts, facts);
+    assert_eq!(rows(&back.store), rows(&app.store));
+}

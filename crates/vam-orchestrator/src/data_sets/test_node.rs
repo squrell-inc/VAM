@@ -8,9 +8,9 @@ use vam_spec::v1::CommitTurnResponse;
 use vam_storage::app_data_state::{HeldData, HeldSet, LastSave};
 use vam_storage::{Drive9Backend, StorageProfile, WorkspaceManager};
 
-use super::saving::DataSession;
+use super::saving::{DataSession, Why};
 use super::tests::{Files, Lab, Root, SPACE};
-use crate::app_data::{CheckpointOutcome, Press};
+use crate::app_data::{CheckpointOutcome, Permit};
 use crate::session_end::{plan_end, settle_with_plan, Disposition, PreparedSummary, SettleOutcome};
 use crate::turn_commit::{TurnCommitRequest, TurnCommitter};
 
@@ -141,12 +141,15 @@ impl Node {
     }
 
     pub fn mark_press(&self, session: &str, page: &str, call: &str) {
-        let press = Press {
+        let permit = Permit {
             page_id: page.to_string(),
-            caller: "alice".to_string(),
-            call_id: call.to_string(),
+            why: Why {
+                cause: vam_storage::Cause::Press,
+                who: "alice".to_string(),
+                press: Some(call.to_string()),
+            },
         };
-        self.store.app_data.mark_handler_ran(session, press);
+        self.store.app_data.allow_save(session, permit);
     }
 
     pub fn committer(&self) -> Arc<dyn TurnCommitter> {

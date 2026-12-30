@@ -10,7 +10,8 @@ use vam_spec::app_ask::{
     Column, Stopped, Table, TableNote, TableNotes, Tables, MAX_TABLES, MAX_TABLES_BYTES,
 };
 
-use crate::door::{failed, json_bytes};
+use crate::door::failed;
+use crate::lock::json_bytes;
 use crate::Clock;
 
 /// Names match in any letter case.

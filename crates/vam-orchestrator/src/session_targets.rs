@@ -139,6 +139,9 @@ pub struct SessionToolTarget {
     /// "Always allow / deny" can take effect for this tool in this session.
     pub always_offered: bool,
     pub locked_reason: String,
+    /// Offered for apps, and app calls of it are allowed whatever the agent's default says
+    /// (FA-R120, [`crate::every_agent`]). The rules above stay those of own settings.
+    pub for_app_calls: bool,
 }
 
 /// A scope label reads `<origin>: <rule>` (`agent draft: tools:* default deny`); true when the
@@ -151,6 +154,44 @@ fn label_rule_is(label: &str, rule: &str) -> bool {
 }
 
 impl SessionToolTarget {
+    /// The row as an app call is judged: the agent's default steps aside (FA-R121). The source
+    /// and org rules stay, and so does every policy that reads them.
+    pub fn as_app_call(&self) -> SessionToolTarget {
+        SessionToolTarget {
+            agent_rule: ScopeRule::Allow,
+            deciding_scope: "platform".to_string(),
+            deciding_rule: crate::every_agent::RULE.to_string(),
+            ..self.clone()
+        }
+    }
+
+    /// The org or the source that denies or asks, with its rule: the stricter of the two, the
+    /// org on a tie. The agent's own decision is not looked at.
+    pub(crate) fn org_or_source_holds(&self) -> Option<(String, String)> {
+        let rank = |rule| match rule {
+            ScopeRule::Deny => 3,
+            ScopeRule::AskEveryTime => 2,
+            ScopeRule::Ask => 1,
+            ScopeRule::Allow | ScopeRule::None => 0,
+        };
+        let (scope, rule, label) = if rank(self.source_rule) > rank(self.org_rule) {
+            ("source", self.source_rule, self.source_label.as_str())
+        } else {
+            ("org", self.org_rule, "")
+        };
+        if rank(rule) == 0 {
+            return None;
+        }
+        let text = if self.deciding_scope == scope {
+            &self.deciding_rule
+        } else if label.is_empty() {
+            rule.as_str()
+        } else {
+            label.rsplit_once(": ").map_or(label, |(_, rule)| rule)
+        };
+        Some((scope.to_string(), text.to_string()))
+    }
+
     /// The agent's deny is its own default (`tools.default: deny`, or a tool that needs an
     /// explicit allow rule), not a rule that names the tool. Read from the agent label the
     /// permissions resolver wrote; a test pins the wording against the resolver.
@@ -399,19 +440,19 @@ const OUTBOX_DEFAULT_RULE: &str = "conversation tool (host default)";
 /// cannot keep them: the agent decision becomes `allow` here unless the agent has a
 /// rule naming this exact tool. A `tools:*` rule is a default, not a naming rule.
 /// The org and source decisions are untouched, so an org deny still wins.
+///
+/// The tools for apps are not kept this way: their rows only get a mark ([`crate::every_agent`]),
+/// because only a call's arguments say whether it is for an app.
 fn keep_outbox_tool(
     scoped: &mut ScopedTool,
     permissions: &AgentPermissions,
     target: &Target,
     provenance: &RunProvenance,
 ) {
-    let named = permissions.tools.as_ref().is_some_and(|tools| {
-        tools
-            .rules
-            .iter()
-            .any(|rule| Target::parse(&rule.target).is_ok_and(|t| &t == target))
-    });
-    if !named {
+    let Target::Builtin { tool } = target else {
+        return;
+    };
+    if !crate::every_agent::names(permissions, tool) {
         scoped.agent = ScopeLabel::new(
             ScopeRule::Allow,
             OUTBOX_DEFAULT_RULE,
@@ -439,6 +480,7 @@ fn legacy_row(
         deciding_rule: String::new(),
         always_offered: false,
         locked_reason: LEGACY_LOCKED_REASON.to_string(),
+        for_app_calls: false,
     }
 }
 
@@ -475,6 +517,7 @@ fn scoped_row(
         deciding_rule,
         always_offered: offered,
         locked_reason,
+        for_app_calls: false,
     }
 }
 
@@ -545,7 +588,8 @@ impl From<&SessionToolTarget> for ApprovalStamp {
 }
 
 const COLUMNS: &str = "tool_name, target, source_kind, side_effect, source_rule, source_label, \
-     agent_rule, agent_label, org_rule, deciding_scope, deciding_rule, always_offered, locked_reason";
+     agent_rule, agent_label, org_rule, deciding_scope, deciding_rule, always_offered, locked_reason, \
+     for_app_calls";
 
 fn scope_rule_from(text: &str) -> ScopeRule {
     match text {
@@ -573,6 +617,7 @@ fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionToolTarget> {
         deciding_rule: row.get(10)?,
         always_offered: row.get::<_, i64>(11)? != 0,
         locked_reason: row.get(12)?,
+        for_app_calls: row.get::<_, i64>(13)? != 0,
     })
 }
 
@@ -603,6 +648,10 @@ pub(crate) fn initialize_session_targets_schema(
         )
         .map_err(OrchestratorError::Database)?;
     let _ = connection.execute("ALTER TABLE runs ADD COLUMN policy_mode TEXT", []);
+    let _ = connection.execute(
+        "ALTER TABLE session_tool_targets ADD COLUMN for_app_calls INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
     Ok(())
 }
 
@@ -634,7 +683,7 @@ impl SqliteWorkflowStore {
             transaction.execute(
                 &format!(
                     "INSERT INTO session_tool_targets (session_id, {COLUMNS})
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
                 ),
                 params![
                     session_id,
@@ -651,6 +700,7 @@ impl SqliteWorkflowStore {
                     row.deciding_rule,
                     i64::from(row.always_offered),
                     row.locked_reason,
+                    i64::from(row.for_app_calls),
                 ],
             )?;
         }
@@ -849,7 +899,8 @@ impl SqliteWorkflowStore {
             .map_err(|_| OrchestratorError::StorageUnavailable)?;
         connection.execute(
             "UPDATE session_tool_targets
-             SET agent_rule = ?1, agent_label = ?2, deciding_scope = 'agent', deciding_rule = ?3
+             SET agent_rule = ?1, agent_label = ?2, deciding_scope = 'agent', deciding_rule = ?3,
+                 for_app_calls = 0
              WHERE session_id = ?4 AND target = ?5 AND always_offered = 1",
             params![
                 rule.as_str(),
@@ -900,7 +951,12 @@ pub(crate) fn assemble_session_targets(
     let session = crate::policy_legacy::load_session_agent(store, session_id, None)?;
     let provenance = crate::security::run_provenance(store, session_id, &session);
     let permissions = session.agent.as_ref().and_then(|a| a.permissions.as_ref());
-    let (rows, skipped) = targets_for_agent(permissions, &provenance, catalog, mcp);
+    let (mut rows, skipped) = targets_for_agent(permissions, &provenance, catalog, mcp);
+    if crate::every_agent::here(store, session_id) {
+        for row in &mut rows {
+            row.for_app_calls = crate::every_agent::gets(row, permissions);
+        }
+    }
     for tool in &skipped {
         eprintln!(
             "[orchestrator] WARN session {session_id} tool '{}' has no permission target: {}",
@@ -1619,6 +1675,7 @@ mod tests {
             deciding_rule: String::new(),
             always_offered: true,
             locked_reason: String::new(),
+            for_app_calls: false,
         };
         store
             .record_session_tool_targets(

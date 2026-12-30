@@ -3,6 +3,8 @@ pub mod v1 {
 }
 
 pub mod app_ask;
+pub mod app_core;
+pub mod app_files;
 pub mod app_input;
 pub mod app_manifest;
 pub mod app_output;
@@ -28,6 +30,7 @@ pub mod image_ref;
 pub mod jig;
 pub mod judge_advisor;
 pub mod marketplace;
+pub mod near;
 pub mod origin;
 pub mod outbox;
 pub mod package;
@@ -42,6 +45,7 @@ pub mod skill_cards;
 pub mod skill_egress;
 pub mod skill_entrypoint;
 pub mod skill_frontmatter;
+pub mod small_app;
 pub mod spend_limit;
 pub mod text_tool_calls;
 pub mod thread_context;

@@ -6,6 +6,9 @@
 //! `InvalidContract` (400) and nothing is stored. Changes write an audit record (actor, route,
 //! changed token names, font digest).
 //!
+//! The company's rules for apps (`app_rules`) are a column of the same row and no part of
+//! [`Theme`], so an unreadable theme never takes them with it, and no page is drawn with them.
+//!
 //! Tones (PP-R59): Jig's five plus `accent` and `muted`, one list with a fixed map to tokens; no
 //! theme field carries a tone.
 
@@ -501,6 +504,12 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         );
         ",
     )?;
+    crate::spaces::add_column_if_missing(
+        connection,
+        "node_theme",
+        "app_rules",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
     Ok(())
 }
 
@@ -529,6 +538,17 @@ fn read_theme(c: &Connection) -> Result<(Theme, Option<i64>), OrchestratorError>
             }
         },
     })
+}
+
+/// A query of its own: the rules are there also when the stored theme can't be read (FA-R201).
+fn read_app_rules(c: &Connection) -> Result<String, OrchestratorError> {
+    Ok(
+        c.query_row("SELECT app_rules FROM node_theme WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .unwrap_or_default(),
+    )
 }
 
 const FONT_COLUMNS: &str = "name, family, weight, style, digest, bytes, created_at";
@@ -575,8 +595,19 @@ impl SqliteWorkflowStore {
         read_theme(&*self.theme_conn()?)
     }
 
+    /// The company's rules for apps, `""` when there are none.
+    pub fn app_rules(&self) -> Result<String, OrchestratorError> {
+        read_app_rules(&*self.theme_conn()?)
+    }
+
     /// Validates and stores the theme (all or nothing), then audits it. Returns the stored time.
-    pub fn put_node_theme(&self, actor: &str, theme: &Theme) -> Result<i64, OrchestratorError> {
+    /// `rules` are the tidied rules for apps (`app_rules::tidy`); `None` keeps the saved ones.
+    pub fn put_node_theme(
+        &self,
+        actor: &str,
+        theme: &Theme,
+        rules: Option<&str>,
+    ) -> Result<i64, OrchestratorError> {
         let at = now_secs();
         let changed = {
             let conn = self.theme_conn()?;
@@ -584,18 +615,26 @@ impl SqliteWorkflowStore {
                 read_fonts(&conn)?.into_iter().map(|f| f.family).collect();
             theme.validate(&uploaded)?;
             let (before, _) = read_theme(&conn)?;
+            let rules_before = read_app_rules(&conn)?;
             let json =
                 serde_json::to_string(theme).map_err(|e| OrchestratorError::Core(e.to_string()))?;
             if json.len() > MAX_THEME_BYTES {
                 return Err(invalid("theme is over 96 KiB"));
             }
             conn.execute(
-                "INSERT INTO node_theme (id, theme_json, updated_at, updated_by) VALUES (1, ?1, ?2, ?3)
+                "INSERT INTO node_theme (id, theme_json, updated_at, updated_by, app_rules)
+                 VALUES (1, ?1, ?2, ?3, COALESCE(?4, ''))
                  ON CONFLICT(id) DO UPDATE SET theme_json = excluded.theme_json,
-                     updated_at = excluded.updated_at, updated_by = excluded.updated_by",
-                params![json, at, actor],
+                     updated_at = excluded.updated_at, updated_by = excluded.updated_by,
+                     app_rules = COALESCE(?4, node_theme.app_rules)",
+                params![json, at, actor, rules],
             )?;
-            theme.changed_names(&before)
+            let mut changed = theme.changed_names(&before);
+            // The name only: the text never goes into a record or a log (FA-R203).
+            if rules.is_some_and(|rules| rules != rules_before) {
+                changed.push("appRules".to_string());
+            }
+            changed
         };
         let payload = json!({ "route": "PUT /v1/node/theme", "actor": actor, "changed": changed });
         self.record_identity_audit_event(
@@ -749,6 +788,7 @@ mod tests {
 
     use axum::body::Body;
     use axum::http::{HeaderMap, Request, StatusCode};
+    use serde_json::Value;
     use tower::ServiceExt;
     use vam_core::{CidAllocator, MockVmm};
 
@@ -1161,6 +1201,154 @@ mod tests {
         }
     }
 
+    async fn put_theme(w: &World, body: Value) -> (StatusCode, Value) {
+        let body = body.to_string().into_bytes();
+        let (st, _, b) = send(w, "PUT", "/v1/node/theme", &w.admin, Some("k"), body).await;
+        (st, json_of(&b))
+    }
+
+    fn row(w: &World) -> (String, String) {
+        w.store
+            .connection
+            .lock()
+            .unwrap()
+            .query_row("SELECT theme_json, app_rules FROM node_theme", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn rules_are_saved_kept_when_left_out_and_removed_by_an_empty_text() {
+        let w = world();
+        let get = || send(&w, "GET", "/v1/node/theme", &w.member, None, vec![]);
+        assert_eq!(json_of(&get().await.2)["appRules"], "");
+
+        let (st, v) = put_theme(&w, json!({ "appRules": "  One.\r\nTwo.\n" })).await;
+        assert_eq!((st, &v["appRules"]), (StatusCode::OK, &json!("One.\nTwo.")));
+        // Left out, the rules stay and every other field that is left out is unset.
+        let (_, v) = put_theme(&w, json!({ "look": "paper" })).await;
+        assert_eq!(v["appRules"], "One.\nTwo.");
+        let (_, v) = put_theme(&w, json!({})).await;
+        assert!(v.get("look").is_none());
+        assert_eq!(json_of(&get().await.2)["appRules"], "One.\nTwo.");
+
+        for empty in ["", " \n\t "] {
+            put_theme(&w, json!({ "appRules": "Rule." })).await;
+            let (st, v) = put_theme(&w, json!({ "appRules": empty })).await;
+            assert_eq!((st, &v["appRules"]), (StatusCode::OK, &json!("")));
+        }
+    }
+
+    #[tokio::test]
+    async fn refused_rules_or_theme_change_nothing() {
+        let w = world();
+        put_theme(&w, json!({ "look": "paper", "appRules": "Kept." })).await;
+        let before = row(&w);
+        for rules in [
+            json!(null),
+            json!(5),
+            json!("a".repeat(4097)),
+            json!("hidden\u{0}"),
+        ] {
+            let (st, v) = put_theme(&w, json!({ "look": "bold", "appRules": rules })).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST);
+            let message = v["message"].as_str().unwrap();
+            assert!(message.contains("`appRules`"), "{message}");
+            assert!(!message.contains("hidden") && !message.contains("aaaa"));
+            assert_eq!(row(&w), before);
+        }
+        let (st, _) = put_theme(&w, json!({ "look": "neon", "appRules": "New." })).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(row(&w), before);
+    }
+
+    #[tokio::test]
+    async fn the_largest_logo_and_the_longest_rules_fit_together() {
+        let w = world();
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        // The most bytes whose data URL is within the limit.
+        png.resize((MAX_LOGO_BYTES - "data:image/png;base64,".len()) / 4 * 3, 0);
+        let logo = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        );
+        // Two bytes each in JSON, the longest a kept character can be there.
+        let rules = format!("a{}a", "\n".repeat(4094));
+        let (st, v) = put_theme(&w, json!({ "logo": logo, "appRules": rules })).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert_eq!(v["appRules"], json!(rules));
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_theme_never_takes_the_rules_with_it() {
+        let w = world();
+        put_theme(&w, json!({ "appRules": "Kept." })).await;
+        w.store
+            .connection
+            .lock()
+            .unwrap()
+            .execute("UPDATE node_theme SET theme_json = 'not json'", [])
+            .unwrap();
+        assert_eq!(w.store.app_rules().unwrap(), "Kept.");
+        let (_, _, b) = send(&w, "GET", "/v1/node/theme", &w.member, None, vec![]).await;
+        assert_eq!(json_of(&b)["appRules"], "Kept.");
+        // A client that does not send the field writes a new theme over it.
+        let (st, v) = put_theme(&w, json!({ "look": "paper" })).await;
+        assert_eq!((st, &v["appRules"]), (StatusCode::OK, &json!("Kept.")));
+    }
+
+    #[test]
+    fn a_table_without_the_column_gets_it_and_keeps_its_theme() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE node_theme (id INTEGER PRIMARY KEY CHECK (id = 1),
+                 theme_json TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL);
+             INSERT INTO node_theme VALUES (1, '{\"look\":\"paper\"}', 5, 'x');",
+        )
+        .unwrap();
+        initialize_schema(&c).unwrap();
+        initialize_schema(&c).unwrap();
+        assert_eq!(read_app_rules(&c).unwrap(), "");
+        assert_eq!(read_theme(&c).unwrap().0.look.as_deref(), Some("paper"));
+    }
+
+    #[test]
+    fn audit_names_the_rules_and_no_page_theme_holds_them() {
+        let s = store();
+        s.set_audit_ledger(Arc::new(vam_telemetry::PartitionedAuditLedger::new()));
+        let theme = Theme::default();
+        for rules in [Some("Company secret."), Some("Company secret."), None] {
+            s.put_node_theme("admin", &theme, rules).unwrap();
+        }
+        let digests: Vec<String> = partition(&s)
+            .iter()
+            .map(|r| r.payload_digest.clone())
+            .collect();
+        let digest = |changed: Value| {
+            let payload =
+                json!({ "route": "PUT /v1/node/theme", "actor": "admin", "changed": changed });
+            format!("{:x}", Sha256::digest(payload.to_string().as_bytes()))
+        };
+        // Named when they change, and only then. The digest is of the whole payload, so no text.
+        assert_eq!(
+            digests,
+            [
+                digest(json!(["appRules"])),
+                digest(json!([])),
+                digest(json!([]))
+            ]
+        );
+        // What a page is drawn with has no field for them.
+        let drawn = format!(
+            "{}{:?}{:?}",
+            serde_json::to_string(&s.node_theme().unwrap().0).unwrap(),
+            crate::app_call_page::node_theme(&s),
+            crate::outbox::card_theme(&s),
+        );
+        assert!(!drawn.contains("Company secret"), "{drawn}");
+    }
+
     fn partition(store: &SqliteWorkflowStore) -> Vec<vam_telemetry::AuditRecord> {
         let key = vam_telemetry::tenant::TenantContext::partition_key(
             vam_telemetry::current_tenant_id().as_str(),
@@ -1181,6 +1369,7 @@ mod tests {
                 t.look = Some("paper".into());
                 t.motion = "calm".into();
             }),
+            None,
         )
         .unwrap();
         let records = partition(&s);
@@ -1197,7 +1386,7 @@ mod tests {
         );
         // A refused theme writes nothing.
         assert!(s
-            .put_node_theme("admin", &with(|t| t.tokens.brand = "x".into()))
+            .put_node_theme("admin", &with(|t| t.tokens.brand = "x".into()), None)
             .is_err());
         assert_eq!(partition(&s).len(), 1);
     }

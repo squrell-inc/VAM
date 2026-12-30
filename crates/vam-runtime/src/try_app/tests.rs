@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 use super::report::MAX_REST_BYTES;
 use super::*;
 
+mod small;
+
 const PLENTY: Duration = Duration::from_secs(600);
 
 /// One program for every way a press can end.
@@ -169,6 +171,7 @@ impl App {
             workspace: self.workspace.clone(),
             scratch: self.scratch.clone(),
             reader: self.reader.clone(),
+            core: None,
             agent_name: "Builder",
             lease,
             files: self.files,
@@ -214,19 +217,40 @@ fn button(name: &str) -> Value {
 // ---- who gets it and the arguments (UA-R41, UA-R44, UA-R57) -----------------------------------
 
 #[test]
-fn it_is_offered_only_beside_page_publish_and_run() {
+fn it_is_offered_only_beside_page_publish() {
     let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
     let all = names(&["run", "try_app", "page_publish"]);
     assert_eq!(allowed_for(all.clone()), all);
     let alone = names(&["run", "try_app"]);
     assert_eq!(allowed_for(alone), names(&["run"]));
+    // FA-R126: `run` is asked at the call, and only for an old app.
     let no_run = names(&["page_publish", "try_app"]);
-    assert_eq!(allowed_for(no_run), names(&["page_publish"]));
+    assert_eq!(allowed_for(no_run.clone()), no_run);
 }
 
 #[test]
 fn the_description_is_short() {
     assert!(DESCRIPTION.len() <= 600, "{} bytes", DESCRIPTION.len());
+}
+
+/// FA-R102.
+#[test]
+fn the_texts_name_an_app_made_of_files_first_and_the_three_words_of_data() {
+    for word in ["`copy`", "`empty`", "`sample`", "sample.sql", "app.blocks"] {
+        assert!(DESCRIPTION.contains(word), "{word}");
+    }
+    let schema: Value = serde_json::from_str(INPUT_SCHEMA).unwrap();
+    let path = schema["properties"]["path"]["description"]
+        .as_str()
+        .unwrap();
+    let small = path.find("app.blocks").expect("app.blocks");
+    assert!(small < path.find("page.json").expect("page.json"), "{path}");
+    let example = crate::tool_examples::example_args(TOOL_NAME).unwrap();
+    let example: Value = serde_json::from_str(example).unwrap();
+    let args = vam_spec::harness::json_to_struct(&example).unwrap();
+    let args = Args::read(&args).unwrap();
+    assert!(args.small);
+    assert_eq!(args.data, Data::Sample);
 }
 
 #[test]
@@ -236,19 +260,25 @@ fn a_bad_argument_is_named() {
     for (args, name) in [
         (json!({}), "path is required"),
         (json!({"path": 3}), "path must be a string"),
-        (json!({"path": "page.json"}), "path must name page.json"),
-        (json!({"path": "apps/counter"}), "path must name page.json"),
+        (
+            json!({"path": "page.json"}),
+            "path must name app.blocks or page.json",
+        ),
+        (
+            json!({"path": "apps/counter"}),
+            "path must name app.blocks or page.json",
+        ),
         (
             json!({"path": "../x/page.json"}),
-            "path must name page.json",
+            "path must name app.blocks or page.json",
         ),
         (
             json!({"path": "/etc/page.json"}),
-            "path must name page.json",
+            "path must name app.blocks or page.json",
         ),
         (
             json!({"path": ".vam/x/page.json"}),
-            "path must name page.json",
+            "path must name app.blocks or page.json",
         ),
         (json!({"path": path, "data": "real"}), "data must be"),
         (
@@ -273,10 +303,62 @@ fn a_bad_argument_is_named() {
         "workspace/apps/counter/page.json",
         "./apps/counter/page.json",
     ] {
-        assert_eq!(app_dir(written).unwrap(), ["apps", "counter"]);
+        assert_eq!(app_dir(written).unwrap().0, ["apps", "counter"]);
     }
     let mounted = "/mnt/drive9/workspace/apps/./counter/page.json";
-    assert_eq!(app_dir(mounted).unwrap(), ["apps", "counter"]);
+    assert_eq!(app_dir(mounted).unwrap().0, ["apps", "counter"]);
+}
+
+#[test]
+fn a_path_names_an_app_made_of_files_or_an_old_one() {
+    for written in [
+        "apps/todo/app.blocks",
+        "./apps/todo/app.blocks",
+        "workspace/apps/todo/app.blocks",
+        "/mnt/drive9/workspace/apps/./todo/app.blocks",
+    ] {
+        let dir = vec!["apps".to_string(), "todo".to_string()];
+        assert_eq!(app_dir(written).unwrap(), (dir, true), "{written}");
+    }
+    assert!(!app_dir("apps/todo/page.json").unwrap().1);
+    assert!(!app_dir("elsewhere/page.json").unwrap().1);
+    for other in [
+        "app.blocks",
+        "apps/app.blocks",
+        "apps/Todo/app.blocks",
+        "apps/a/b/app.blocks",
+        "todo/app.blocks",
+        "apps/todo/queries.sql",
+        "/etc/apps/todo/app.blocks",
+    ] {
+        let error = app_dir(other).unwrap_err();
+        assert!(
+            error.contains("apps/todo/app.blocks or apps/todo/page.json"),
+            "{error}"
+        );
+    }
+    let read = |args: Value| Args::read(&vam_spec::harness::json_to_struct(&args).unwrap());
+    let words = [
+        ("copy", Data::Copy),
+        ("empty", Data::Empty),
+        ("sample", Data::Sample),
+    ];
+    for (word, data) in words {
+        let args = json!({"path": "apps/todo/app.blocks", "data": word});
+        assert_eq!(read(args).unwrap().data, data);
+    }
+    let args = json!({"path": "apps/todo/app.blocks"});
+    assert_eq!(read(args).unwrap().data, Data::Copy);
+    let args = json!({"path": "apps/todo/page.json", "data": "sample"});
+    assert_eq!(
+        read(args).unwrap_err(),
+        "sample needs an app with app.blocks"
+    );
+    let schema: Value = serde_json::from_str(INPUT_SCHEMA).unwrap();
+    assert_eq!(
+        schema["properties"]["data"]["enum"],
+        json!(["copy", "empty", "sample"])
+    );
 }
 
 #[tokio::test]
@@ -487,6 +569,7 @@ async fn copies_a_crash_left_are_deleted_and_others_stay() {
             workspace: app.workspace.clone(),
             scratch: app.scratch.clone(),
             reader: None,
+            core: None,
             agent_name: "Builder",
             lease: None,
             files: app.files,
@@ -827,7 +910,7 @@ fn a_long_answer_loses_error_output_first_and_stays_json() {
             .error_output(output.as_bytes())
             .ran()
     };
-    let mut report = Report::new(&manifest);
+    let mut report = Report::new(manifest.actions.clone());
     for _ in 0..MAX_PRESSES {
         report.push(broken("The column is missing", &"\u{1}\"é".repeat(1000)));
     }
@@ -841,7 +924,7 @@ fn a_long_answer_loses_error_output_first_and_stays_json() {
     assert!(answer["notes"][0].as_str().unwrap().contains("left out"));
 
     // The worst that the texts can be.
-    let mut report = Report::new(&manifest);
+    let mut report = Report::new(manifest.actions.clone());
     report.first_page(PageCheck::Fault("\"漢".repeat(5000)));
     for i in 0..MAX_PRESSES {
         let texts = "\"漢".repeat(500);
