@@ -4,7 +4,7 @@
 //! So every step goes from an open descriptor to a name inside it and never follows a link, and a
 //! file that the app itself could not read is left out.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CString, OsStr};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -16,6 +16,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use vam_spec::app_core::{Fault, MAX_APP_BYTES};
+use vam_spec::app_files;
 use vam_spec::app_manifest::{AppManifest, MAX_PINNED_BYTES, MAX_SNAPSHOT_BYTES};
 
 use super::Hold;
@@ -26,12 +28,24 @@ const MAX_PROGRAM_BYTES: u64 = 1024 * 1024;
 /// Most bytes of the app's data (UA-R46). The files without it have the limit of publishing.
 const MAX_DATA_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_FILES: usize = 10_000;
+/// Longest path inside the folder of an app made of files: each of its own files has a far shorter
+/// one, and the paths of all are held in this process.
+const MAX_PATH_BYTES: usize = 300;
+/// How much of a longer path a fault shows.
+const SHOWN_PATH_CHARS: usize = 80;
 /// Each level of folders holds one descriptor open.
 const MAX_DEPTH: usize = 100;
 /// Names of left-out things the answer gives (UA-R46).
 const MAX_LEFT_OUT: usize = 5;
 /// How the folder of a copy is called: this, the process id, a number.
 const PREFIX: &str = "vam-try-app-";
+/// The data folder of an app made of files, which is none of its files.
+const SMALL_DATA: &str = "data";
+/// What is copied of its data (FA-R93): the database, and what SQLite needs to repair a write that
+/// was cut off.
+const SMALL_FILES: [&str; 3] = ["app.db", "app.db-wal", "app.db-journal"];
+/// How often that is copied when it keeps changing.
+const TRIES: usize = 3;
 
 /// Why there is no copy.
 #[derive(Debug, PartialEq, Eq)]
@@ -40,6 +54,17 @@ pub(super) enum CopyStop {
     DataTooLarge,
     OutOfTime,
     Failed(String),
+    /// The data of an app made of files changed during every try to copy it, or the time ran out
+    /// after a try that it changed in.
+    KeptChanging,
+    /// The data of an app made of files that did not change was not copied in time.
+    SmallDataSlow,
+    /// A file of the data that the app itself may not read.
+    Unreadable(&'static str),
+    /// A link, a folder or a file with a second name where the data has a plain file, or `data`
+    /// where it has no folder.
+    NotAFile(&'static str),
+    SmallDataTooLarge,
 }
 
 impl CopyStop {
@@ -57,6 +82,28 @@ impl CopyStop {
             Self::Failed(why) => {
                 super::machine_unavailable(&format!("the app could not be copied ({why})"))
             }
+            Self::KeptChanging => {
+                "app_busy: the app's data kept changing while it was copied; try again later"
+                    .to_string()
+            }
+            Self::SmallDataSlow => format!(
+                "data_too_large: the app's data could not be copied in {} seconds; test with \
+                 data `sample` or `empty`",
+                limit.as_secs()
+            ),
+            Self::Unreadable(name) => {
+                format!("damaged: {name} can't be read; no button was pressed")
+            }
+            Self::NotAFile(SMALL_DATA) => format!(
+                "damaged: {SMALL_DATA} is a link or a file, not a folder; no button was pressed"
+            ),
+            Self::NotAFile(name) => {
+                format!("damaged: {name} is a link or a folder, not a file; no button was pressed")
+            }
+            Self::SmallDataTooLarge => format!(
+                "data_too_large: the app's data is over {} MiB; test with data `sample` or `empty`",
+                MAX_DATA_BYTES / (1024 * 1024)
+            ),
         }
     }
 }
@@ -164,6 +211,182 @@ impl AppFolder {
             .read_to_end(&mut bytes)
             .map_err(|e| e.to_string())?;
         Ok(bytes)
+    }
+
+    /// The files of an app made of files as they are now (FA-R90): every plain file outside
+    /// `data/`, by name, with the bytes of those that an app may have. Any other stays empty, as
+    /// the reader judges it by its name. Links are left out. Names and sizes are judged before any
+    /// file is read. The listing stops at `stop_at`.
+    pub(super) fn small_files(
+        &self,
+        stop_at: Instant,
+    ) -> Result<BTreeMap<String, Vec<u8>>, Vec<Fault>> {
+        self.small_files_with(stop_at, || ())
+    }
+
+    /// [`Self::small_files`], with `listed` run between the sizes and the reading, where a test
+    /// changes the folder.
+    fn small_files_with(
+        &self,
+        stop_at: Instant,
+        listed: impl FnOnce(),
+    ) -> Result<BTreeMap<String, Vec<u8>>, Vec<Fault>> {
+        let mut listing = Listing {
+            stop_at,
+            seen: 0,
+            found: Vec::new(),
+            named: &mut |_| (),
+        };
+        listing.folder(&self.0, "", 0)?;
+        let found = listing.found;
+        let sizes = |found: &[(String, u64)]| {
+            let sizes: Vec<(&str, u64)> = found.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+            app_files::too_large(&sizes).map_or(Ok(()), Err)
+        };
+        sizes(&found)?;
+        listed();
+
+        let mut files = BTreeMap::new();
+        let mut read = Vec::new();
+        // One byte more than fits, so that a file that grew since is seen.
+        let mut room = MAX_APP_BYTES + 1;
+        for (name, _) in found {
+            if !app_files::is_app_file(&name) {
+                files.insert(name, Vec::new());
+                continue;
+            }
+            match self.read_small(&name, room) {
+                Ok(Some(bytes)) => {
+                    room -= bytes.len();
+                    read.push((name.clone(), bytes.len() as u64));
+                    files.insert(name, bytes);
+                }
+                // Gone, or a link by now: the reader says what is missing.
+                Ok(None) => {}
+                Err(e) => return Err(unread(&name, format!("the file can't be read ({e})"))),
+            }
+        }
+        sizes(&read)?;
+        Ok(files)
+    }
+
+    /// One file of the app by its name inside the folder, at most `most` bytes. `None` when no
+    /// plain file that the app can read is there now. No link is followed.
+    fn read_small(&self, name: &str, most: usize) -> std::io::Result<Option<Vec<u8>>> {
+        let (folders, file) = name.rsplit_once('/').unwrap_or(("", name));
+        let mut dir = self.0.try_clone()?;
+        let step = |dir: &OwnedFd, name: &str, flags| match open_at(dir, OsStr::new(name), flags) {
+            Ok(opened) => Ok(Some(opened)),
+            Err(e) if not_there(&e) => Ok(None),
+            Err(e) => Err(e),
+        };
+        for folder in folders.split('/').filter(|f| !f.is_empty()) {
+            let Some(next) = step(&dir, folder, libc::O_DIRECTORY)? else {
+                return Ok(None);
+            };
+            dir = next;
+        }
+        let Some(file) = step(&dir, file, 0)? else {
+            return Ok(None);
+        };
+        let stat = stat_of(&file)?;
+        if !is(&stat, libc::S_IFREG) || !app_may_read(&stat) {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::from(file)
+            .take(most as u64)
+            .read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
+    }
+}
+
+/// Whether an open failed because no plain file or folder has the name: it is gone, a link, a
+/// socket, or no folder on the way.
+fn not_there(e: &std::io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::ENXIO)
+    )
+}
+
+/// A fault for what kept the files of an app from being read.
+fn unread(file: &str, wrong: String) -> Vec<Fault> {
+    vec![Fault {
+        file: file.to_string(),
+        line: None,
+        place: None,
+        wrong,
+        fix: "Keep only the app's own files in its folder.".to_string(),
+    }]
+}
+
+/// The walk that lists the plain files of an app made of files with their sizes, `data/` left out.
+struct Listing<'a> {
+    stop_at: Instant,
+    /// Every name that was listed, so that the walk has an end.
+    seen: usize,
+    found: Vec<(String, u64)>,
+    /// Told each name before it is looked at, where a test changes the folder.
+    named: &'a mut dyn FnMut(&str),
+}
+
+impl Listing<'_> {
+    /// Lists `dir` and its folders. Only folders are opened.
+    fn folder(&mut self, dir: &OwnedFd, relative: &str, depth: usize) -> Result<(), Vec<Fault>> {
+        let refused = |wrong: String| unread("app.blocks", wrong);
+        let failed = |e: std::io::Error| refused(format!("the app's files can't be listed ({e})"));
+        if depth > MAX_DEPTH {
+            return Err(refused(format!(
+                "its folders are nested more than {MAX_DEPTH} deep"
+            )));
+        }
+        let listed =
+            std::fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd())).map_err(failed)?;
+        for entry in listed {
+            if Instant::now() >= self.stop_at {
+                return Err(refused(
+                    "the app's files were not listed in the test's time".to_string(),
+                ));
+            }
+            let name = entry.map_err(failed)?.file_name();
+            let inside = match relative {
+                "" => name.to_string_lossy().into_owned(),
+                _ => format!("{relative}/{}", name.to_string_lossy()),
+            };
+            // Counted before the look, so that names that come and go count too.
+            if inside != SMALL_DATA {
+                self.seen += 1;
+                if self.seen > MAX_FILES {
+                    return Err(refused(format!(
+                        "the app folder holds more than {MAX_FILES} files"
+                    )));
+                }
+            }
+            if inside.len() > MAX_PATH_BYTES {
+                let shown: String = inside.chars().take(SHOWN_PATH_CHARS).collect();
+                return Err(unread(
+                    &format!("{shown}..."),
+                    format!("its path is over {MAX_PATH_BYTES} bytes"),
+                ));
+            }
+            (self.named)(&inside);
+            // Gone since it was listed.
+            let Ok(stat) = stat_at(dir, &name) else {
+                continue;
+            };
+            if is(&stat, libc::S_IFDIR) {
+                if inside == SMALL_DATA {
+                    continue;
+                }
+                if let Ok(child) = open_at(dir, &name, libc::O_DIRECTORY) {
+                    self.folder(&child, &inside, depth + 1)?;
+                }
+            } else if is(&stat, libc::S_IFREG) && app_may_read(&stat) {
+                self.found.push((inside, stat.st_size as u64));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -359,6 +582,234 @@ fn settle(path: &Path, stat: &libc::stat, at_least: u32) -> std::io::Result<()> 
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
+/// Copies the first `bytes` of `source` to the new file `to`; `false` when it ends before that.
+fn copy_bytes(source: OwnedFd, to: &Path, bytes: u64, stop_at: Instant) -> Result<bool, CopyStop> {
+    let mut source = std::fs::File::from(source);
+    let mut target = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)?;
+    let mut rest = bytes;
+    let mut block = vec![0u8; 256 * 1024];
+    while rest > 0 {
+        if Instant::now() >= stop_at {
+            return Err(CopyStop::OutOfTime);
+        }
+        let most = block.len().min(rest as usize);
+        let n = source.read(&mut block[..most])?;
+        if n == 0 {
+            break;
+        }
+        target.write_all(&block[..n])?;
+        rest -= n as u64;
+    }
+    Ok(rest == 0)
+}
+
+// ---- the data of an app made of files -----------------------------------------------------------
+
+/// The data of an app made of files in a folder of its own, for a test (FA-R93). Dropping it
+/// deletes it.
+#[derive(Debug)]
+pub(super) struct SmallCopy {
+    /// The copy's data folder, opened: the lock of the core is set on it.
+    pub(super) folder: OwnedFd,
+    /// Its real path, `<root>/app/data`: the core follows no link anywhere in it.
+    pub(super) path: PathBuf,
+    _copy: AppCopy,
+}
+
+/// Where a test changes the app's files while they are copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// The files were looked at, and none is opened.
+    Looked,
+    /// They are copied, and not yet looked at again.
+    Copied,
+}
+
+impl SmallCopy {
+    /// Makes the data folder of a test: with `with_data` it holds the app's database as it is at
+    /// one moment, else nothing. `hold` keeps real presses waiting, so only a test that reads data
+    /// takes it, and it is given back as soon as the files are read.
+    pub(super) fn make(
+        app: &AppFolder,
+        with_data: bool,
+        scratch: &Path,
+        stop_at: Instant,
+        hold: Option<Hold>,
+    ) -> Result<Self, CopyStop> {
+        Self::make_with(app, with_data, scratch, stop_at, hold, &mut |_| ())
+    }
+
+    fn make_with(
+        app: &AppFolder,
+        with_data: bool,
+        scratch: &Path,
+        stop_at: Instant,
+        hold: Option<Hold>,
+        meanwhile: &mut dyn FnMut(Step),
+    ) -> Result<Self, CopyStop> {
+        // Closed to everyone else until it is complete.
+        let copy = AppCopy::empty(scratch)?;
+        let data = copy.app.join(SMALL_DATA);
+        std::fs::DirBuilder::new().mode(0o700).create(&data)?;
+        let copied = match with_data {
+            true => copy_data(&app.0, &data, stop_at, meanwhile),
+            false => Ok(()),
+        };
+        drop(hold);
+        copied?;
+        let path = data.canonicalize()?;
+        let folder: OwnedFd = std::fs::File::open(&path)?.into();
+        // The data folder is the agent's user's. Those around it are not, and are opened to that
+        // user last.
+        if running_as_root() {
+            std::os::unix::fs::lchown(&path, Some(AGENT_UID), Some(AGENT_GID))?;
+        }
+        for around in [&copy.app, &copy.root] {
+            std::fs::set_permissions(around, std::fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(Self {
+            folder,
+            path,
+            _copy: copy,
+        })
+    }
+}
+
+/// Whether there may be data to copy: anything at `data/app.db`, or a `data` that can't be looked
+/// into, which the copy then says.
+pub(super) fn has_data(app: &AppFolder) -> bool {
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    match open_at(&app.0, OsStr::new(SMALL_DATA), libc::O_DIRECTORY) {
+        Ok(data) => !matches!(stat_at(&data, OsStr::new(SMALL_FILES[0])), Err(e) if gone(&e)),
+        Err(e) => !gone(&e),
+    }
+}
+
+/// What tells whether a file changed while it was copied: device, inode, size and both times.
+type Stamp = (libc::dev_t, libc::ino_t, libc::off_t, [i64; 4]);
+
+fn stamp(stat: &libc::stat) -> Stamp {
+    let times = [
+        stat.st_mtime,
+        stat.st_mtime_nsec,
+        stat.st_ctime,
+        stat.st_ctime_nsec,
+    ];
+    (stat.st_dev, stat.st_ino, stat.st_size, times)
+}
+
+/// The database and its helper files as they are, none opened. What the core would not open is
+/// refused here: a copy of its bytes would look like a plain file.
+fn look(data: &OwnedFd) -> Result<[Option<Stamp>; 3], CopyStop> {
+    let mut found = [None; 3];
+    for (found, name) in found.iter_mut().zip(SMALL_FILES) {
+        match stat_at(data, OsStr::new(name)) {
+            Ok(stat) if is(&stat, libc::S_IFREG) && stat.st_nlink == 1 => {
+                *found = Some(stamp(&stat));
+            }
+            Ok(_) => return Err(CopyStop::NotAFile(name)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(found)
+}
+
+/// Copies the data of the app folder `app` into `to`, anew while it changes.
+fn copy_data(
+    app: &OwnedFd,
+    to: &Path,
+    stop_at: Instant,
+    meanwhile: &mut dyn FnMut(Step),
+) -> Result<(), CopyStop> {
+    let mut changed = false;
+    for _ in 0..TRIES {
+        for name in SMALL_FILES {
+            match std::fs::remove_file(to.join(name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        let tried = match Instant::now() >= stop_at {
+            true => Err(CopyStop::OutOfTime),
+            false => copy_once(app, to, stop_at, meanwhile),
+        };
+        match tried {
+            Ok(true) => return Ok(()),
+            Ok(false) => changed = true,
+            // Data that keeps changing is not data that is slow to copy.
+            Err(CopyStop::OutOfTime) if changed => break,
+            Err(stop) => return Err(stop),
+        }
+    }
+    Err(CopyStop::KeptChanging)
+}
+
+/// One try: `false` when a file changed while it was copied.
+fn copy_once(
+    app: &OwnedFd,
+    to: &Path,
+    stop_at: Instant,
+    meanwhile: &mut dyn FnMut(Step),
+) -> Result<bool, CopyStop> {
+    let data = match open_at(app, OsStr::new(SMALL_DATA), libc::O_DIRECTORY) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) if not_there(&e) => return Err(CopyStop::NotAFile(SMALL_DATA)),
+        Err(e) => return Err(e.into()),
+    };
+    let before = look(&data)?;
+    // Without a database the test starts as with `empty`.
+    if before[0].is_none() {
+        return Ok(true);
+    }
+    let bytes = before
+        .iter()
+        .flatten()
+        .fold(0u64, |sum, stamp| sum.saturating_add(stamp.2 as u64));
+    // A file with holes is judged by its full size before any of it is read.
+    if bytes > MAX_DATA_BYTES {
+        return Err(CopyStop::SmallDataTooLarge);
+    }
+    meanwhile(Step::Looked);
+    for (name, seen) in SMALL_FILES.into_iter().zip(before) {
+        let Some(seen) = seen else {
+            continue;
+        };
+        let source = match open_at(&data, OsStr::new(name), 0) {
+            Ok(source) => source,
+            // The next try says what is there now.
+            Err(e) if not_there(&e) => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(CopyStop::Unreadable(name))
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let stat = stat_of(&source)?;
+        if stamp(&stat) != seen {
+            return Ok(false);
+        }
+        // This reads as root, and the copy is the agent's.
+        if !app_may_read(&stat) {
+            return Err(CopyStop::Unreadable(name));
+        }
+        let to = to.join(name);
+        if !copy_bytes(source, &to, seen.2 as u64, stop_at)? {
+            return Ok(false);
+        }
+        if running_as_root() {
+            std::os::unix::fs::lchown(&to, Some(AGENT_UID), Some(AGENT_GID))?;
+        }
+    }
+    meanwhile(Step::Copied);
+    // The same files with the same stamps, or it is not one moment's data.
+    Ok(matches!(look(&data), Ok(after) if after == before))
+}
+
 /// One walk through the app folder.
 struct Walk<'a> {
     manifest: &'a AppManifest,
@@ -469,24 +920,7 @@ impl Walk<'_> {
         let data = self.is_data(relative);
         // A file with holes is judged by its full size before any of it is read.
         self.count(data, stat.st_size as u64)?;
-        let mut source = std::fs::File::from(source);
-        let mut target = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(to)?;
-        let mut rest = stat.st_size as u64;
-        let mut block = vec![0u8; 256 * 1024];
-        while rest > 0 {
-            self.in_time()?;
-            let most = block.len().min(rest as usize);
-            let n = source.read(&mut block[..most])?;
-            if n == 0 {
-                break;
-            }
-            target.write_all(&block[..n])?;
-            rest -= n as u64;
-        }
+        copy_bytes(source, to, stat.st_size as u64, self.stop_at)?;
         settle(to, &stat, 0)?;
         if !data {
             self.pinned.push(relative.to_string());
@@ -512,3 +946,6 @@ impl Walk<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

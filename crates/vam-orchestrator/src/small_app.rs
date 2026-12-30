@@ -2,18 +2,26 @@
 //! prepare or a press on a machine, and what of its answer to believe. The machine is not
 //! trusted, so an answer is bounded and compared with the app's files.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use vam_spec::app_ask::Column;
-use vam_spec::app_core::{CoreAnswer, CoreAsk, CorePart, CoreRequest, MAX_ANSWER_BYTES};
-use vam_spec::app_files::{self, App, Files};
-use vam_spec::app_output::{clip_chars, read_core, MAX_APP_MESSAGE_CHARS};
-use vam_spec::small_app::{saved_but, unseen, COMMAND};
+use vam_spec::app_core::{CoreAsk, CoreRequest};
+use vam_spec::app_files::{self, Files};
+use vam_spec::app_output::{clip_chars, MAX_APP_MESSAGE_CHARS};
+use vam_spec::small_app::{answered, BadAnswer, COMMAND};
+pub(crate) use vam_spec::small_app::{judge_check, saved_unseen, Answered, CheckFound, CANT_RUN};
 use vam_spec::v1::{RunAppHandlerRequest, RunAppHandlerResponse};
+// What its tests name, of what moved to `vam-spec`.
 use vam_storage::Drive9Layout;
+#[cfg(test)]
+use {
+    std::collections::BTreeMap,
+    vam_spec::app_ask::Column,
+    vam_spec::app_core::{CoreAnswer, CorePart, MAX_ANSWER_BYTES},
+    vam_spec::app_files::App,
+};
 
 use crate::app_call::{app_folder_in, guest_workspace_root, Target, GUEST_GRACE, MAX_STDOUT_BYTES};
 use crate::app_data::{CheckpointOutcome, Permit};
@@ -36,9 +44,6 @@ const OLD_RUNTIME: i32 = 13;
 /// The code of the guest that did not start the core: the app has data, and its folder on the
 /// machine has no `app.db` (DS-R238).
 pub(crate) const NO_DATA: i32 = 9;
-/// What a publish and a press say on a machine that can't start the core (FA-R33).
-pub(crate) const CANT_RUN: &str = "this node can't run apps made of files yet. The node needs \
-     the new image. Your files are fine.";
 /// The most machines that are remembered as able to start the core.
 const MAX_KNOWN: usize = 4096;
 
@@ -55,22 +60,6 @@ pub(crate) enum NoAnswer {
     Unreachable(String),
     /// It ran and gave no answer that can be used: its exit code, 0 for a bad output.
     Bad { exit_code: i32, why: String },
-}
-
-/// An answer of the core. `answer.core` is moved into `core`, cut to its limits.
-#[derive(Debug, Clone)]
-pub(crate) struct Answered {
-    pub answer: CoreAnswer,
-    pub core: CorePart,
-}
-
-/// What the answer of a check says about an app.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum CheckFound {
-    /// The columns of each question.
-    Columns(BTreeMap<String, Vec<Column>>),
-    /// What is wrong with the files, one line each.
-    Wrong(Vec<String>),
 }
 
 /// The machines, by session and VM, whose guest has answered for the core.
@@ -99,14 +88,6 @@ pub(crate) async fn prepare(
         ask(target, page_path, files, asked, has_data).await
     };
     (answered, gate.outcome(&target.session_id))
-}
-
-/// The words of what is saved and whose screen can't be given (FA-R44).
-pub(crate) fn saved_unseen(core: &CorePart) -> String {
-    unseen(core).map_or_else(
-        || "Saved, but the screen could not be updated".to_string(),
-        |(question, why)| saved_but(&question, why),
-    )
 }
 
 /// How long after the guest vamd waits for the look of an open (FA-R156): a look saves nothing,
@@ -246,78 +227,17 @@ fn judge(
             clip_chars(&message, MAX_APP_MESSAGE_CHARS)
         )),
     })?;
-    let bad = |exit_code: i32, why: &str| NoAnswer::Bad {
-        exit_code,
-        why: why.to_string(),
-    };
-    let unusable = |why: &str| bad(0, why);
-    if response.timed_out {
-        return Err(NoAnswer::Hung("the core did not end in time".to_string()));
-    }
-    if response.exit_code != 0 {
-        return Err(bad(response.exit_code, "the core failed"));
-    }
-    if response.stdout_truncated || response.stdout.len() > MAX_ANSWER_BYTES {
-        return Err(unusable("the answer is over 256 KB"));
-    }
-    let mut answer: CoreAnswer = serde_json::from_slice(&response.stdout)
-        .map_err(|_| unusable("the answer can't be read"))?;
-    answer.core = None;
-    if let Some(error) = &mut answer.error {
-        error.message = clip_chars(&error.message, MAX_APP_MESSAGE_CHARS);
-    }
-    Ok(Answered {
-        answer,
-        core: read_core(&response).unwrap_or_default(),
+    answered(&response).map_err(|bad| match bad {
+        BadAnswer::Late => NoAnswer::Hung("the core did not end in time".to_string()),
+        BadAnswer::Exited(exit_code) => NoAnswer::Bad {
+            exit_code,
+            why: "the core failed".to_string(),
+        },
+        BadAnswer::Unusable(why) => NoAnswer::Bad {
+            exit_code: 0,
+            why: why.to_string(),
+        },
     })
-}
-
-/// What the answer of a check says about `app`, or `None` when it says nothing that can be
-/// used: then nothing is known of the files.
-pub(crate) fn judge_check(app: &App, answered: &Answered) -> Option<CheckFound> {
-    let faults = &answered.core.faults;
-    if !faults.is_empty() {
-        let lines = faults.iter().map(ToString::to_string).collect();
-        return Some(CheckFound::Wrong(lines));
-    }
-    if answered.answer.ok {
-        return trusted_columns(app, &answered.core).map(CheckFound::Columns);
-    }
-    let error = answered.answer.error.as_ref()?;
-    // A check opens no file, so this says nothing about the app.
-    if error.code == vam_spec::app_core::code::BUSY {
-        return None;
-    }
-    Some(CheckFound::Wrong(vec![error.message.clone()]))
-}
-
-/// The columns of the answer, if they can be true: of all questions of the files, as the core
-/// gives them, and of no other, with names that a page can use, and at most 256 KB (FA-R32).
-pub(crate) fn trusted_columns(app: &App, core: &CorePart) -> Option<BTreeMap<String, Vec<Column>>> {
-    let good_name = |name: &str| {
-        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    };
-    if app
-        .questions
-        .iter()
-        .any(|q| !core.columns.contains_key(&q.name))
-    {
-        return None;
-    }
-    for (question, columns) in &core.columns {
-        if !app.questions.iter().any(|q| q.name == *question) {
-            return None;
-        }
-        let mut seen = HashSet::new();
-        if !columns
-            .iter()
-            .all(|c| good_name(&c.name) && seen.insert(c.name.as_str()))
-        {
-            return None;
-        }
-    }
-    let bytes = serde_json::to_vec(&core.columns).ok()?.len();
-    (bytes <= MAX_ANSWER_BYTES).then(|| core.columns.clone())
 }
 
 /// The files of a version of an app made of files, as the core takes them: all that is pinned
