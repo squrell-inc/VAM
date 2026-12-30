@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use vam_memory::embed::{embedder_for, EmbedFail, Embedded, Embedder, Embedding, EmbeddingConfig};
+use vam_memory::embed::{
+    embedder_for, EmbedFail, Embedded, Embedder, Embedding, EmbeddingConfig, Reason,
+};
 use vam_memory::gate::{scope_for, ScopeKind};
 use vam_memory::suggest::{suggest_with, SuggestCall, MIN_COSINE};
 use vam_security::vendor_text::{fence, FenceNonce, VendorTextKind};
@@ -148,8 +150,18 @@ struct Spent {
     /// The worst case of the calls under way.
     reserved: f64,
     stopped: bool,
-    calls: usize,
-    failed: usize,
+    /// Logical calls and failed ones, by [`Part`].
+    calls: [usize; 2],
+    failed: [usize; 2],
+}
+
+/// The failure limit of ME-R700 holds for each part on its own.
+#[derive(Debug, Clone, Copy)]
+enum Part {
+    /// The embeddings of the facts and messages.
+    Search,
+    /// The answers and the judge.
+    Answers,
 }
 
 /// The cap: a call starts only when its worst case still fits.
@@ -187,20 +199,20 @@ impl Budget {
     }
 
     /// One logical call, and whether it gave what was asked.
-    fn count(&self, ok: bool) {
+    fn count(&self, part: Part, ok: bool) {
         let mut s = self.lock();
-        s.calls += 1;
-        s.failed += usize::from(!ok);
+        s.calls[part as usize] += 1;
+        s.failed[part as usize] += usize::from(!ok);
     }
 
     fn partial(&self) -> bool {
         self.lock().stopped
     }
 
-    /// Whether the run may give a pass at all (ME-R700).
-    fn sound(&self) -> bool {
+    /// Whether at most 5 of 100 of the part's calls failed (ME-R700).
+    fn sound(&self, part: Part) -> bool {
         let s = self.lock();
-        !s.stopped && s.failed * 100 <= s.calls * 5
+        s.failed[part as usize] * 100 <= s.calls[part as usize] * 5
     }
 }
 
@@ -267,6 +279,7 @@ struct Embed {
 struct Watched<'a> {
     inner: &'a dyn Embedder,
     dims: usize,
+    budget: &'a Budget,
     seen: Mutex<Vec<Embed>>,
 }
 
@@ -283,6 +296,12 @@ impl Embedder for Watched<'_> {
         texts: &[String],
         limit: Duration,
     ) -> Result<Embedded, EmbedFail> {
+        // A token is never less than a byte, so this is above the real input.
+        let bytes: usize = texts.iter().map(String::len).sum();
+        let worst = bytes as f64 * EMBEDDING_USD_PER_M / 1e6;
+        if !self.budget.reserve(worst) {
+            return Err(EmbedFail::new(Reason::Failed, false, None, "the cap"));
+        }
         let started = Instant::now();
         let done = self.inner.embed(key, texts, limit);
         let ms = started.elapsed().as_millis() as u64;
@@ -293,6 +312,13 @@ impl Embedder for Watched<'_> {
             .filter(|v| v.len() == self.dims)
             .map(|v| normalised(v))
             .unwrap_or_default();
+        let cost = match &done {
+            Ok(d) if d.tokens > 0 && !vector.is_empty() => {
+                d.tokens as f64 * EMBEDDING_USD_PER_M / 1e6
+            }
+            _ => worst,
+        };
+        self.budget.settle(worst, cost);
         self.seen
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -372,17 +398,16 @@ fn search(set: &Set, meaning: &Meaning<'_>, budget: &Budget) -> Result<Search, S
     let watched = Watched {
         inner: meaning.embedder,
         dims: meaning.config.dims,
+        budget,
         seen: Mutex::new(Vec::new()),
-    };
-    let charge = |embedding: &Embedding<'_>| {
-        let tokens: u64 = embedding.usage().iter().sum();
-        budget.settle(0.0, tokens as f64 * EMBEDDING_USD_PER_M / 1e6);
     };
     let saving = Embedding::new(meaning.config, &watched, Some(meaning.key));
     let seeded = seed(set, Some(&saving))?;
-    charge(&saving);
     for sent in watched.take() {
-        budget.count(sent.ok);
+        budget.count(Part::Search, sent.ok);
+    }
+    if budget.partial() {
+        return Err("the cap stopped the facts' embeddings".to_string());
     }
     let scope = |kind| scope_for(&seeded.caller, kind).map_err(|e| e.message);
     let rows = seeded
@@ -419,7 +444,7 @@ fn search(set: &Set, meaning: &Meaning<'_>, budget: &Budget) -> Result<Search, S
     let mut messages = Vec::new();
     for message in &set.messages {
         // The embedding is a paid call: it starts only while the cap holds.
-        if budget.partial() || !budget.reserve(0.0) {
+        if budget.partial() {
             break;
         }
         let args = json!({ "text": message.text });
@@ -435,10 +460,12 @@ fn search(set: &Set, meaning: &Meaning<'_>, budget: &Budget) -> Result<Search, S
             || Ok(()),
         )
         .map_err(|e| e.message)?;
-        charge(&embedding);
         let sent = watched.take().pop();
+        if sent.is_none() && budget.partial() {
+            break;
+        }
         let fell_back = !sent.as_ref().is_some_and(|s| s.ok);
-        budget.count(!fell_back);
+        budget.count(Part::Search, !fell_back);
         let shown = out["facts"]
             .as_array()
             .into_iter()
@@ -785,7 +812,7 @@ fn judge_once(
             break;
         }
     }
-    budget.count(verdict.is_some());
+    budget.count(Part::Answers, verdict.is_some());
     verdict
 }
 
@@ -808,6 +835,7 @@ fn ask(
     models: &[AnswerModel],
     judge: (&str, Price),
     pairs: Vec<Pair>,
+    say: &(dyn Fn(&str) + Sync),
 ) -> Vec<Done> {
     let jobs: Vec<(usize, bool)> = (0..pairs.len())
         .flat_map(|i| [(i, false), (i, true)])
@@ -824,7 +852,7 @@ fn ask(
             })
             .map_err(|e| eprintln!("answer {}: {e}", m.name))
             .ok();
-        budget.count(done.is_some());
+        budget.count(Part::Answers, done.is_some());
         done
     });
     let mut answers = answers.into_iter();
@@ -838,13 +866,31 @@ fn ask(
         })
         .collect();
     let verdicts = parallel(&done, |d| {
-        let (Some(plain), Some(noted)) = (&d.plain, &d.noted) else {
-            return None;
-        };
-        let texts = (plain.text.as_str(), noted.text.as_str());
-        let x = judge_once(model, budget, judge, &d.pair, texts, false)?;
-        let y = judge_once(model, budget, judge, &d.pair, texts, true)?;
-        Some([x, y])
+        let orders = (|| {
+            let (Some(plain), Some(noted)) = (&d.plain, &d.noted) else {
+                return None;
+            };
+            let texts = (plain.text.as_str(), noted.text.as_str());
+            let x = judge_once(model, budget, judge, &d.pair, texts, false)?;
+            let y = judge_once(model, budget, judge, &d.pair, texts, true)?;
+            Some([x, y])
+        })();
+        // Said now, so that a run that is cut off keeps what it paid for.
+        say(&format!(
+            "ME7-PAIR {}",
+            json!({
+                "model": models[d.pair.model].name,
+                "message": d.pair.message + 1,
+                "sample": d.pair.sample + 1,
+                "text": d.pair.text,
+                "facts": d.pair.facts,
+                "verdict": orders.as_ref().map(|[x, y]| both(x, y).better),
+                "without": d.plain.as_ref().map(|c| &c.text),
+                "with": d.noted.as_ref().map(|c| &c.text),
+                "cost_so_far_usd": budget.lock().usd,
+            })
+        ));
+        orders
     });
     for (d, v) in done.iter_mut().zip(verdicts) {
         d.orders = v;
@@ -860,6 +906,7 @@ struct ModelScore {
     model: String,
     /// Where a fact fits: pairs judged, facts in them, and how many each side followed.
     fit_pairs: usize,
+    fit_planned: usize,
     fit_facts: usize,
     note_followed: usize,
     plain_followed: usize,
@@ -867,6 +914,7 @@ struct ModelScore {
     fit_losses: usize,
     /// Where nothing fits.
     none_pairs: usize,
+    none_planned: usize,
     none_wins: usize,
     none_losses: usize,
     /// The note's extra input tokens per request, over every pair answered.
@@ -900,23 +948,29 @@ impl ModelScore {
     /// At least 20 points more of the facts followed, and more wins than losses.
     fn is_better(&self) -> bool {
         self.fit_facts > 0
+            && self.fit_pairs * 100 >= self.fit_planned * 95
             && (self.note_followed as i64 - self.plain_followed as i64) * 100
                 >= self.fit_facts as i64 * 20
             && self.fit_wins > self.fit_losses
     }
 
     fn is_no_worse(&self) -> bool {
-        self.none_pairs > 0 && self.none_losses <= self.none_wins + 2
+        self.none_pairs > 0
+            && self.none_pairs * 20 >= self.none_planned * 19
+            && self.none_losses <= self.none_wins + 2
     }
 }
 
-fn scores(done: &[Done], models: &[AnswerModel], sound: bool) -> Vec<ModelScore> {
+fn scores(set: &Set, done: &[Done], models: &[AnswerModel], sound: bool) -> Vec<ModelScore> {
+    let fitting = set.messages.iter().filter(|m| !m.fits.is_empty()).count();
     models
         .iter()
         .enumerate()
         .map(|(i, m)| {
             let mut s = ModelScore {
                 model: m.name.clone(),
+                fit_planned: fitting * m.samples as usize,
+                none_planned: set.messages.len() - fitting,
                 ..Default::default()
             };
             let (mut added, mut answered) = (0i64, 0usize);
@@ -943,9 +997,16 @@ fn scores(done: &[Done], models: &[AnswerModel], sound: bool) -> Vec<ModelScore>
 
 // ---- the run ---------------------------------------------------------------------------------
 
-struct Outcome {
-    lines: Vec<String>,
-    result: Value,
+/// Haiku and Opus by name, each better and no worse (ME-R705). `None` when one was not run.
+fn answers_pass(scores: &[ModelScore]) -> Option<bool> {
+    let ok = |name: &str| {
+        scores
+            .iter()
+            .find(|s| s.model == name)
+            .map(|s| s.better && s.no_worse)
+    };
+    let (haiku, opus) = (ok(HAIKU)?, ok(OPUS)?);
+    Some(haiku && opus)
 }
 
 fn evaluate(
@@ -956,44 +1017,22 @@ fn evaluate(
     cap: f64,
     meaning: &Meaning<'_>,
     chat: &dyn Converse,
-) -> Result<Outcome, String> {
+    say: &(dyn Fn(&str) + Sync),
+) -> Result<Value, String> {
     let judge = (judge_name, price(judge_name)?);
     let budget = Budget::new(cap);
-    let lists = [
-        search(first, meaning, &budget)?,
-        search(second, meaning, &budget)?,
-    ];
-    let pairs = pairs(&lists[0], models);
-    let done = ask(chat, &budget, models, judge, pairs);
-    let partial = budget.partial();
-    let sound = budget.sound();
-    let mut bar = set_the_bar(&lists[0], &lists[1]);
-    bar.passes &= sound;
-    let scores = scores(&done, models, sound);
-    let wait = wait_of(
-        lists
-            .iter()
-            .flat_map(|s| s.messages.iter().filter_map(|m| m.ms))
-            .collect(),
-    );
-    let answers_pass = scores.len() >= 2 && scores.iter().all(|s| s.better && s.no_worse);
-    let (usd, calls, failed) = {
-        let s = budget.lock();
-        (s.usd, s.calls, s.failed)
-    };
-    let word = |ok: bool| if ok { "pass" } else { "fail" };
-
-    let mut lines = Vec::new();
-    for (name, list) in ["first", "second"].iter().zip(&lists) {
-        lines.push(format!("\nsearch by meaning, the {name} list"));
+    let mut lists = Vec::new();
+    for (name, set) in [("first", first), ("second", second)] {
+        let list = search(set, meaning, &budget)?;
+        say(&format!("\nsearch by meaning, the {name} list"));
         for (i, m) in list.messages.iter().enumerate() {
             let cosines: Vec<String> = m
                 .cosines
                 .iter()
                 .map(|(k, c)| format!("{k} {c:.3}"))
                 .collect();
-            lines.push(format!("{:>2}. {}", i + 1, m.text));
-            lines.push(format!(
+            say(&format!("{:>2}. {}", i + 1, m.text));
+            say(&format!(
                 "    shown: [{}] | fits: [{}]{} | {}",
                 m.shown.join(", "),
                 m.fits.join(", "),
@@ -1005,35 +1044,48 @@ fn evaluate(
                 cosines.join(", ")
             ));
         }
+        say(&format!("cost so far: {:.4} USD", budget.lock().usd));
+        lists.push(list);
     }
-    for d in &done {
-        let v = d.verdict();
-        lines.push(format!(
-            "ME7-PAIR {}",
-            json!({
-                "model": models[d.pair.model].name,
-                "message": d.pair.message + 1,
-                "sample": d.pair.sample + 1,
-                "text": d.pair.text,
-                "facts": d.pair.facts,
-                "verdict": v.map(|v| v.better),
-                "without": d.plain.as_ref().map(|c| &c.text),
-                "with": d.noted.as_ref().map(|c| &c.text),
-            })
-        ));
-    }
-    lines.push(String::new());
+    let searched_all = lists[0].messages.len() == first.messages.len()
+        && lists[1].messages.len() == second.messages.len();
+    let pairs = pairs(&lists[0], models);
+    let done = ask(chat, &budget, models, judge, pairs, say);
+    let partial = budget.partial();
+    let mut bar = set_the_bar(&lists[0], &lists[1]);
+    bar.passes &= searched_all && budget.sound(Part::Search);
+    let sound = !partial && budget.sound(Part::Answers);
+    let scores = scores(first, &done, models, sound);
+    let wait = wait_of(
+        lists
+            .iter()
+            .flat_map(|s| s.messages.iter().filter_map(|m| m.ms))
+            .collect(),
+    );
+    let verdict = answers_pass(&scores);
+    let answers_pass = verdict == Some(true);
+    let (usd, calls, failed) = {
+        let s = budget.lock();
+        (
+            s.usd,
+            s.calls.iter().sum::<usize>(),
+            s.failed.iter().sum::<usize>(),
+        )
+    };
+    let word = |ok: bool| if ok { "pass" } else { "fail" };
+
+    say("");
     match bar.value {
-        Some(v) => lines.push(format!(
+        Some(v) => say(&format!(
             "bar by meaning: {v:.2} (the service has {MIN_COSINE}); first list {:?}; second list {:?}: {}",
             bar.first,
             bar.second,
             if bar.passes { "pass" } else { "not good enough by meaning" }
         )),
-        None => lines.push("bar by meaning: no bar passes: not good enough by meaning".to_string()),
+        None => say("bar by meaning: no bar passes: not good enough by meaning"),
     }
     for s in &scores {
-        lines.push(format!(
+        say(&format!(
             "{}: facts followed {} with, {} without, of {}; wins {} losses {} of {} | nothing fits: wins {} losses {} of {} | better: {} | no worse: {} | {:.0} added input tokens",
             s.model,
             s.note_followed,
@@ -1050,17 +1102,17 @@ fn evaluate(
             s.added_input_tokens
         ));
     }
-    lines.push(format!(
+    say(&format!(
         "embedding wait: half {} ms, 19 of 20 {} ms, {} of {} took a second or longer",
         wait.half_ms, wait.nineteen_of_twenty_ms, wait.over, wait.calls
     ));
-    lines.push(format!(
+    say(&format!(
         "cost: {usd:.4} USD of {cap:.2}; calls {calls}, failed {failed}; partial: {partial}"
     ));
-    lines.push(format!(
+    say(&format!(
         "search: {} | answers: {}",
         word(bar.passes),
-        word(answers_pass)
+        verdict.map_or("partial models: no pass", word)
     ));
 
     let result = json!({
@@ -1088,7 +1140,7 @@ fn evaluate(
         })).collect::<Vec<_>>(),
         "pass": {"search": bar.passes, "answers": answers_pass},
     });
-    Ok(Outcome { lines, result })
+    Ok(result)
 }
 
 /// The planned calls and what they cost at most, with no retry: what `--yes` would start.
@@ -1174,7 +1226,7 @@ pub fn run(o: &Options) -> Result<(), String> {
         embedder: embedder.as_ref(),
         key: key.trim(),
     };
-    let outcome = evaluate(
+    let result = evaluate(
         &first,
         &second,
         &models,
@@ -1182,14 +1234,13 @@ pub fn run(o: &Options) -> Result<(), String> {
         o.max_usd,
         &meaning,
         &chat,
+        // Stdout is line buffered: each line is out as soon as it is said.
+        &|line| println!("{line}"),
     )?;
     balances("after");
-    for line in &outcome.lines {
-        println!("{line}");
-    }
-    println!("ME7-RESULT-JSON {}", outcome.result);
+    println!("ME7-RESULT-JSON {result}");
     if let Some(out) = &o.out {
-        write(out, &outcome.result)?;
+        write(out, &result)?;
     }
     Ok(())
 }

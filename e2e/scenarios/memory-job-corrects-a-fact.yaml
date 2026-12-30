@@ -25,6 +25,7 @@ when:
 then:
   - expect: { run: succeeded }
   - expect: { thread: { role: assistant, contains: "Meera" } }
+  - expect: { thread: { role: assistant, contains: "to Arun", absent: true } }
 guards:
   - vam:brokers/vam-memory/src/remember.rs
   - vam:brokers/vam-memory/src/similar.rs
