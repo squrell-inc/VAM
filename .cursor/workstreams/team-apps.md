@@ -354,7 +354,7 @@ One after the other in one worktree, each in a fresh agent.
 | W4 | 2.10 to 2.12 | Sonnet medium | What a colleague reads, after an existing pattern, and the papers | W3 | M, 700 | [x] |
 | **PR 2** W5 | 2.13, 2.14 | Sonnet medium | One number, raised in few places | PR 1 | M, 500 | [x] |
 | W6 | 2.15, 2.16 | Sonnet high | Many people at once: a mistake shows old data or lets the line hang | W5 | M, 800 | [x] |
-| W7 | 2.17 to 2.20 | Sonnet medium | One notice, two optional fields, the papers | W6 | M, 700 | [ ] |
+| W7 | 2.17 to 2.20 | Sonnet medium | One notice, two optional fields, the papers | W6 | M, 700 | [ [x] |
 
 The spec's "Delivery" says three pull requests. Two save one full test run (35 to 40 minutes), and the security part still stands alone in PR 1. No Haiku wave, as in phase 1.
 
@@ -470,12 +470,12 @@ integration tests, a microVM, many people on a real node (phase 9).
 **T6:** `cargo test -p vam-orchestrator --lib -- app_queue app_open app_call app_idle page_data::turn cleanup`. Scenarios: the four of PR 1 that open or press.
 
 ### W7: the notice, copies, papers (PR 2)
-- [ ] `TA-2.17` **`app.shared`** (R59, R60). A new `Kind`, `info`; written in `set_page_audience_in`, which reads first who had a level by name. An open old one is resolved before a new one. Cleared when a save ends the
+- [x] `TA-2.17` **`app.shared`** (R59, R60). A new `Kind`, `info`; written in `set_page_audience_in`, which reads first who had a level by name. An open old one is resolved before a new one. Cleared when a save ends the
   person's access, and in `delete_page_rows`. `vam-e2e`'s list of notices. Tests: the list in R59; from `users` to `org` with the person dropped from the names: access stays, so does the notice.
-- [ ] `TA-2.18` **Copies** (R61). `PageFacts` (`vam-storage/src/copy_format/lists.rs`): `orgLevel` and the levels by person, left out when empty, format number 1. `copies/facts.rs:134`: the named people with `org` too.
+- [x] `TA-2.18` **Copies** (R61). `PageFacts` (`vam-storage/src/copy_format/lists.rs`): `orgLevel` and the levels by person, left out when empty, format number 1. `copies/facts.rs:134`: the named people with `org` too.
   Tests: lists with and without; other apps' lists keep their checksum; a new level alone sends a new list.
-- [ ] `TA-2.19` **Restore** (R61). `restore/switch.rs:463` writes the levels, sends no notice, and a list without them opens nothing. The changed scenario.
-- [ ] `TA-2.20` **Papers** (R54 to R61). `openapi.yaml`, `docs/src/content/docs/orchestrator/notifications.md`, `e2e/docs-features.yaml`, statuses, this tracker, and the whole-phase review.
+- [x] `TA-2.19` **Restore** (R61). `restore/switch.rs:463` writes the levels, sends no notice, and a list without them opens nothing. The changed scenario.
+- [x] `TA-2.20` **Papers** (R54 to R61). `openapi.yaml`, `docs/src/content/docs/orchestrator/notifications.md`, `e2e/docs-features.yaml`, statuses, this tracker, and the whole-phase review.
 
 **Traps**
 1. `NewNotification` wants an agent's label. It stays empty here: no agent is named. Look what a mail then writes as sender (`notify_delivery.rs:1368`).
@@ -535,6 +535,11 @@ R59, R60: 2.17. R61: 2.13, 2.18, 2.19. All 22 have an item. TA-2.1 has no requir
 - A kept answer is dropped by every turn that is no open, and by a run start. Code that changes a place's data without the turn would leave an old screen for 10 s.
 - `openapi.yaml` still says that up to 4 wait (the description of the calls route): W7, TA-2.20.
 
+### Found in W7
+- The notice is written and closed in `set_page_audience_in`; "no access left" is read from what is stored, not from the org switch.
+- `app.shared` alone leaves `agentUrn` and `agentLabel` out of the answer; other kinds with no agent keep the empty strings.
+- The whole-phase review of TA-2.20 is the pull request's review, not a wave's.
+
 ## Progress log
 
 | Date | Phase | What landed (end with the scoreboard: scenarios green, red, fix cycles, wall time) |
@@ -542,3 +547,4 @@ R59, R60: 2.17. R61: 2.13, 2.18, 2.19. All 22 have an item. TA-2.1 has no requir
 | 2026-12-30 | 1 | W1 to W5: the 17 scenarios and the `place-of-app` step; an app's own place; the move on the first share; deleting, old saves and the old workspace; the refusals of a publish from the old folder and of a pin refresh; the papers. W6 (copies and restore) is left. Scoreboard: 15 of the new scenarios green, 2 pending (W6); fix cycles and wall time not recorded |
 | 2026-12-30 | 1 | W6: the mark of an app's own place in its list, the restore that makes the place again, the papers. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |
 | 2026-12-30 | 1 | Verified, with the last review points: the report of a restore for an app in its own place, the missing tests and the spec changes found in the build. Pull requests 632 and 635; waves 3 to 6 are in one pull request. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |
+| 2026-12-30 | 2 | W7: the `app.shared` notice, the levels in the copies and the restore, the papers. Scoreboard: the 3 scenarios of the wave green; wall time not recorded |
