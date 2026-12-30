@@ -36,14 +36,14 @@ Do not re-litigate without editing this list. All are from the design, approved 
 
 ## Phases
 
-- [ ] 1, the app's own place: spec approved 2026-12-30 (`1-own-place.md`). The parts about an open need FA6 in the lane.
+- [~] 1, the app's own place: spec approved 2026-12-30 (`1-own-place.md`). The parts about an open need FA6 in the lane.
 - [ ] 2 to 9: see section 8 of the design.
 
 The lane is not released before phase 5: until then no agent can change a shared app.
 
 ## Phase 1 breakdown
 
-Written 2026-12-30 against `0600d970` (FA1 to FA4 and FA6 are in). The contract is `spec/features/team-apps/1-own-place.md`; nothing here adds to it. All is read in
+**Approved by Roshan 2026-12-30 08:44Z**, with the default for questions 3 and 7. Written 2026-12-30 against `0600d970` (FA1 to FA4 and FA6 are in). The contract is `spec/features/team-apps/1-own-place.md`; nothing here adds to it. All is read in
 code; nothing was built or run for this plan. **Benchmark delta:** none. Files without a crate are in `crates/vam-orchestrator/src/`. **Place** = an app's own place,
 **link** = its row in `app_copies`, **list** = a saved file list (`page-<hash>` for a version, else a save of a workspace). A wave's agent reads this head, "Decided for
 all waves", "Rules for every wave", its own part, and the TA-R ids named there.
@@ -278,11 +278,11 @@ workspace`. Scenarios: the three marked W4, and the existing ones about deleting
 |---|---|---|---|
 | 1 | TA-R15 deletes the link with the app, TA-R18 needs it to find old saves | The link stays until the clean-up finds no old save, then it goes | No, a reading |
 | 2 | When do the old lists go after a move? | At the next start or daily clean-up, not at once | No |
-| 3 | The old workspace is deleted while the moved app's history is damaged and an old save is the only sound copy. The spec is silent | Delete as asked; the person sees no extra warning | **Yes, behaviour: [Roshan]** |
+| 3 | The old workspace is deleted while the moved app's history is damaged and an old save is the only sound copy. The spec is silent | Delete as asked; the person sees no extra warning | **Yes, behaviour.** Roshan 2026-12-30 08:44Z: yes to the default |
 | 4 | Another app of the workspace has an outside action that waits for a yes when the owner shares | Its machine ends, as with going back or deleting today | No |
 | 5 | A session in a place, asked for by its id by the app's owner | 404, as for everybody | No (TA-R22) |
 | 6 | An older VAM restores a new copy | It ignores the mark and makes a visible workspace. The format number stays 1 | No: the field was approved (spec, question 4) |
-| 7 | `POST /v1/sessions/restore` doesn't check the snapshot's owner, for any workspace | Close it for places here; an own fix on `main` for the rest | **Yes, behaviour of a route outside this phase: [Roshan]** |
+| 7 | `POST /v1/sessions/restore` doesn't check the snapshot's owner, for any workspace | Close it for places here; an own fix on `main` for the rest | **Yes, a route outside this phase.** Roshan 2026-12-30 08:44Z: yes to the default, the wider fix is made in its own lane |
 
 ### Coverage
 R1: 1.10, 1.11. R2: 1.7. R3, R4: 1.11. R5: 1.10. R6: 1.3, 1.9, 1.10. R7: 1.14. R8: 1.12. R9: 1.13. R10: 1.11. R11: 1.7. R12: 1.3, 1.8. R13: 1.15. R14: 1.5. R15: 1.16. R16: 1.21.
