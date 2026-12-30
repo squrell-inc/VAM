@@ -14,7 +14,7 @@ use super::limits::{MAX_PARAMS, MAX_PARAM_BYTES};
 use crate::values::MAX_NAME_CHARS;
 
 /// The largest whole number that JavaScript keeps exactly, with all below it.
-const EXACT: u64 = 1 << 53;
+pub(super) const EXACT: u64 = 1 << 53;
 
 /// Throws `words` as an `Error`.
 pub(super) fn throw<T>(ctx: &Ctx<'_>, words: &str) -> Result<T> {

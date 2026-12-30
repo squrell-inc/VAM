@@ -18,7 +18,7 @@ use rquickjs::context::{intrinsic, EvalOptions};
 use rquickjs::{Context, Ctx, Error, Function, Runtime, Type, Value};
 use rusqlite::Connection;
 use serde_json::{Map, Value as Json};
-use vam_spec::app_core::MAX_WRONG_CHARS;
+use vam_spec::app_core::{MAX_QUESTION_ROWS, MAX_WRONG_CHARS};
 use vam_spec::app_output::{clip_chars, MAX_MESSAGE_CHARS};
 
 use crate::{rule, Run};
@@ -126,7 +126,8 @@ pub fn act(
 }
 
 /// Runs reading logic: the data is read only. Gives what the function returns, null for nothing
-/// (FA-R290). Nothing limits its list or size here beyond what the engine can hold.
+/// (FA-R290). A list at the top comes with at most one entry more than an answer keeps, so that
+/// the caller knows that it was cut.
 pub fn read(
     conn: &mut Connection,
     run: &Run,
@@ -237,13 +238,18 @@ fn hosted(
         today,
         over_memory.clone(),
     ));
-    let done = engine(run, logic, &host, values);
+    let done = engine(run, logic, &host, values).and_then(|got| match got {
+        Got::Value(value) => Ok(value),
+        Got::Text(text) => serde_json::from_str(&text)
+            .map_err(|_| failed(logic, "what it returns is nested too deeply")),
+    });
     std::mem::swap(conn, &mut host.conn.borrow_mut());
     // What has ended the function counts, whatever it returned or caught.
     let end = host.end.borrow_mut().take();
     match end {
         Some(End::Stopped(message)) => return Err(Ended::Stopped(message)),
         Some(End::Sql(stopped)) => return Err(Ended::Sql(stopped)),
+        Some(End::Lost) => return Err(failed(logic, "the press has ended")),
         None => {}
     }
     if over_memory.get() {
@@ -255,13 +261,20 @@ fn hosted(
     done
 }
 
+/// What a run of the engine gives.
+enum Got {
+    Value(Json),
+    /// What reading logic returned, as JSON text.
+    Text(String),
+}
+
 /// Starts an engine, loads the files, calls the function and throws the engine away.
 fn engine(
     run: &Run,
     logic: &Logic<'_>,
     host: &Rc<Host>,
     values: Option<&Map<String, Json>>,
-) -> Result<Json, Ended> {
+) -> Result<Got, Ended> {
     let started = || -> rquickjs::Result<(Runtime, Context)> {
         let runtime = Runtime::new_with_alloc(Counted::new(host.over_memory.clone()))?;
         runtime.set_max_stack_size(STACK_BYTES);
@@ -301,7 +314,7 @@ fn call<'js>(
     logic: &Logic<'_>,
     host: &Rc<Host>,
     values: Option<&Map<String, Json>>,
-) -> Result<Json, Wrong> {
+) -> Result<Got, Wrong> {
     sdk::install(ctx, host)?;
     let evaluate = |file: &File<'_>| {
         // Strict mode is the default.
@@ -316,7 +329,7 @@ fn call<'js>(
     let before: Value<'js> = ctx.globals().get(logic.function)?;
     evaluate(&logic.file)?;
     if values.is_none() && logic.function.is_empty() {
-        return Ok(Json::Null);
+        return Ok(Got::Value(Json::Null));
     }
     host.stage.set(Stage::Reading);
     let found: Value<'js> = ctx.globals().get(logic.function)?;
@@ -326,7 +339,7 @@ fn call<'js>(
         return Err(Wrong::Words(words));
     };
     let Some(values) = values else {
-        return Ok(Json::Null);
+        return Ok(Got::Value(Json::Null));
     };
     let arguments = convert::arguments(values).map_err(|e| Wrong::Words(e.to_string()))?;
     let arguments = ctx.json_parse(arguments)?;
@@ -335,7 +348,7 @@ fn call<'js>(
     host.stage.set(Stage::Reading);
     let returned = returned?;
     if returned.is_undefined() || returned.is_null() {
-        return Ok(Json::Null);
+        return Ok(Got::Value(Json::Null));
     }
     let kind = returned.type_of();
     if kind == Type::Promise {
@@ -343,30 +356,59 @@ fn call<'js>(
         return Err(Wrong::Words(words.to_string()));
     }
     if host.by_screen() {
-        read_back(ctx, host, returned)
+        read_back(ctx, host, returned).map(Got::Text)
     } else if let Some(text) = returned.as_string() {
         let text = clip_chars(&text.to_string_lossy()?, MAX_MESSAGE_CHARS);
-        Ok(Json::from(text))
+        Ok(Got::Value(Json::from(text)))
     } else {
         let words = format!("it returns a {kind}: action logic returns nothing or a text");
         Err(Wrong::Words(words))
     }
 }
 
-/// What reading logic returned, as JSON. `NaN` and endless numbers are null.
-fn read_back<'js>(ctx: &Ctx<'js>, host: &Host, returned: Value<'js>) -> Result<Json, Wrong> {
+/// What reading logic returned, as JSON text. `NaN` and endless numbers are null.
+fn read_back<'js>(ctx: &Ctx<'js>, host: &Host, returned: Value<'js>) -> Result<String, Wrong> {
     let kind = returned.type_of();
     let not = || Wrong::Words(format!("it returns a {kind}, which is not a value"));
     if matches!(kind, Type::Function | Type::Constructor | Type::Symbol) {
         return Err(not());
     }
     let text = ctx.json_stringify(returned)?.ok_or_else(not)?.to_string()?;
+    let text = first_entries(text, MAX_QUESTION_ROWS + 1);
     if text.len() > MAX_RETURN_BYTES {
         host.over_memory.set(true);
         return Err(Wrong::Words("what it returns is too large".to_string()));
     }
-    serde_json::from_str(&text)
-        .map_err(|_| Wrong::Words("what it returns is nested too deeply".to_string()))
+    Ok(text)
+}
+
+/// The JSON text of a list with its first `keep` entries only; other values stay. `text` is the
+/// engine's, so it is well formed and has no spaces.
+fn first_entries(mut text: String, keep: usize) -> String {
+    if !text.starts_with('[') {
+        return text;
+    }
+    let (mut depth, mut entries, mut quoted, mut escaped) = (0_usize, 0, false, false);
+    let cut = text.bytes().position(|byte| {
+        if quoted {
+            quoted = escaped || byte != b'"';
+            escaped = !escaped && byte == b'\\';
+            return false;
+        }
+        match byte {
+            b'"' => quoted = true,
+            b'[' | b'{' => depth += 1,
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            b',' if depth == 1 => entries += 1,
+            _ => {}
+        }
+        entries == keep
+    });
+    if let Some(at) = cut {
+        text.truncate(at);
+        text.push(']');
+    }
+    text
 }
 
 /// What an error of the engine says, and where.

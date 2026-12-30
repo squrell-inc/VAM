@@ -114,3 +114,20 @@ fn a_backtick_that_is_not_closed_loses_no_entry() {
     let app = people("const a = `;\n// name: x :free\nfunction x() {}\n");
     assert_eq!(app.actions.last().unwrap().name, "x");
 }
+
+/// The host reads these files at publish, so a long line takes no more than its length.
+#[test]
+fn a_long_line_that_closes_nothing_is_read_fast() {
+    let under = "\n// name: f :read\nfunction f() {}\n";
+    for line in [
+        "(/[".repeat(80_000),
+        format!("'{}", "\\'".repeat(120_000)),
+        format!("\"{}", "\\\"".repeat(120_000)),
+    ] {
+        let started = std::time::Instant::now();
+        let app = people(&format!("{line}{under}"));
+        let took = started.elapsed();
+        assert!(took.as_secs() < 2, "{took:?}");
+        assert_eq!(app.readings.len(), 1);
+    }
+}
