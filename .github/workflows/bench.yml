@@ -56,7 +56,7 @@ on:
         required: false
         default: ""
       slices:
-        description: "Public bench slice instead of scenarios: bfcl (e2e/public/bfcl-slice.yaml through the bench bridge). Empty: today's scenarios"
+        description: "Public bench slice instead of scenarios: bfcl (e2e/public/bfcl-slice.yaml through the bench bridge). memory: the small memory test without a machine (bench/memory/README.md). Empty: today's scenarios"
         required: false
         default: ""
       cases:
@@ -122,6 +122,7 @@ jobs:
   bench:
     name: bench ${{ matrix.model }} ${{ matrix.profile }}
     needs: plan
+    if: inputs.slices != 'memory'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     strategy:
@@ -205,7 +206,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/vam-assets
-          key: fc-assets-v2-standard-doc-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'scripts/release/build-guest.sh', 'scripts/base/**', 'scripts/images/**', 'Cargo.lock', 'crates/vam-runtime/**') }}
+          key: fc-assets-v2-standard-doc-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'scripts/release/build-guest.sh', 'scripts/base/**', 'scripts/images/**', 'Cargo.lock', 'crates/vam-ask/**', 'crates/vam-doc/**', 'crates/vam-page/**', 'crates/vam-runtime/**', 'crates/vam-security/**', 'crates/vam-spec/**', 'crates/vam-vsock/**', 'spec/jig/**', 'spec/page/**') }}
           restore-keys: fc-assets-v2-standard-doc-
       - name: Prepare assets
         env:
@@ -249,6 +250,9 @@ jobs:
           else
             VAM_E2E_BUILD_ONLY=1 scripts/e2e/run.sh --firecracker
             cargo build -q -p vam-cli
+            # The memory scenarios need the memory service, which a microVM build leaves out.
+            cargo build -q -p vam-memory
+            echo "VAM_E2E_MEMORY_BROKER=$PWD/target/debug/vam-memory-broker" >> "$GITHUB_ENV"
           fi
       - name: Check inputs
         run: |
@@ -472,5 +476,87 @@ jobs:
             ${{ runner.temp }}/bench/briefs/
             ${{ runner.temp }}/bench/vamd/vamd.log
             ${{ runner.temp }}/vmlogs/
+          if-no-files-found: warn
+          retention-days: 30
+
+  # ME7 (spec/features/memory/14-paid-test.md): the memory note with real models. No machine, no
+  # guest image. Uses `key`, `models` (answer models, `<model>=<samples>`), `max_usd_per_job`, `mock`.
+  memory:
+    name: memory
+    needs: plan
+    if: inputs.slices == 'memory'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      BENCH_KEY: ${{ inputs.key || 'credits' }}
+      MODELS: ${{ inputs.models || 'anthropic/claude-haiku-5.5' }}
+      MAX_USD: ${{ inputs.max_usd_per_job || '2' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - name: Choose the key
+        id: key
+        if: ${{ !inputs.mock }}
+        run: |
+          name="$(scripts/ci/bench-key.sh "$BENCH_KEY")"
+          echo "secret=$name" >> "$GITHUB_OUTPUT"
+      - name: The chosen key exists
+        if: ${{ !inputs.mock }}
+        env:
+          SECRET_NAME: ${{ steps.key.outputs.secret }}
+          SECRET_SET: ${{ secrets[steps.key.outputs.secret] != '' }}
+        run: |
+          [ "$SECRET_SET" = true ] || { echo "::error::secret $SECRET_NAME (key=$BENCH_KEY) is not set on this repository (or run with mock: true)"; exit 1; }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: bench-memory
+      - name: Build
+        run: cargo build -q -p vam-memory-bench
+      # Without a key: the unit tests and the planned calls.
+      - name: Dry run
+        if: ${{ inputs.mock }}
+        run: |
+          cargo test -q -p vam-memory-bench
+          target/debug/vam-memory-bench answers --max-usd "$MAX_USD"
+      - name: Answers
+        if: ${{ !inputs.mock }}
+        env:
+          VAM_BENCH_API_KEY: ${{ secrets[steps.key.outputs.secret] }}
+        run: |
+          set +x
+          OUT="$RUNNER_TEMP/memory"
+          mkdir -p "$OUT"
+          args=(--base-url https://ai-gateway.vercel.sh/v1 --max-usd "$MAX_USD" --out "$OUT/me7-answers.json" --yes)
+          # The input's own default means the test's models: Haiku with 3 samples and Opus with 1.
+          if [ "$MODELS" != anthropic/claude-haiku-5.5 ]; then
+            IFS=, read -ra list <<<"$MODELS"
+            for m in "${list[@]}"; do
+              m="$(tr -d '[:space:]' <<<"$m")"
+              [ -z "$m" ] || args+=(--answer-model "$m")
+            done
+          fi
+          rc=0
+          # Cut off inside the job's 60 minutes, so that the lines said so far are still scanned and shown.
+          timeout -k 30 50m target/debug/vam-memory-bench answers "${args[@]}" > "$OUT/answers.log" 2>&1 || rc=$?
+          # Nothing is shown or kept before the exact-key scan and the key-pattern scan passed.
+          if ! printf '%s' "$VAM_BENCH_API_KEY" | scripts/ci/bench-key-scan.sh "$OUT"; then rm -rf "$OUT"; exit 1; fi
+          krc=0; grep -rlEI -f scripts/ci/key-pattern.txt "$OUT" || krc=$?
+          if [ "$krc" != 1 ]; then echo "::error::the key pattern scan did not pass"; rm -rf "$OUT"; exit 1; fi
+          echo "SCANNED=true" >> "$GITHUB_ENV"
+          cat "$OUT/answers.log"
+          exit "$rc"
+      - name: Upload results
+        if: ${{ !cancelled() && !inputs.mock && env.SCANNED == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: memory-answers-${{ github.run_id }}
+          path: ${{ runner.temp }}/memory/
           if-no-files-found: warn
           retention-days: 30

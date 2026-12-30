@@ -10,6 +10,7 @@ want() { # want <rc> <slices> <cases>
   if [ "$rc" = "$1" ]; then ok "slices='$2' cases='$3' -> $1"; else bad "slices='$2' cases='$3' -> $rc ($out)"; fi
 }
 want 0 bfcl all; want 0 bfcl 3; want 0 bfcl 1; want 0 bfcl 200; want 0 "" all; want 0 "" ""
+want 0 memory all; want 0 memory ""; want 1 memory 3
 want 1 bfcl 0; want 1 bfcl 201; want 1 bfcl x; want 1 bfcl 03; want 1 bfcl -1; want 1 "" 3; want 1 tau2 all
 [ "$("$ci/check-bench-inputs.sh" "" 3)" = "::error::cases needs slices" ] && ok "cases needs slices text" || bad "cases needs slices text"
 
@@ -30,6 +31,13 @@ key 1 other "$lite" false
 key 0 token-pass "$lite" true; key 0 credits "$ds" true                # a mock run needs no key
 [ "$("$ci/check-bench-inputs.sh" bfcl all credits "$lite,$ds" false)" = "::error::model $ds runs only with key=token-pass, not key=credits" ] \
   && ok "key and model text" || bad "key and model text"
+
+mem() { # mem <rc> <key> <models> <mock>
+  out="$("$ci/check-bench-inputs.sh" memory all "$2" "$3" "$4" 2>&1)"; rc=$?
+  if [ "$rc" = "$1" ]; then ok "memory key='$2' models='$3' mock=$4 -> $1"; else bad "memory key='$2' models='$3' mock=$4 -> $rc ($out)"; fi
+}
+mem 0 credits "$lite=3, anthropic/claude-opus-5.5=1" false
+mem 1 credits "$ds=1" false; mem 1 token-pass "$ds" false; mem 0 token-pass "$lite" true
 
 [ "$("$ci/bench-key.sh" credits)" = VERCEL_AI_GATEWAY_API_KEY ] && ok "credits secret" || bad "credits secret"
 [ "$("$ci/bench-key.sh" token-pass)" = VERCEL_TOKEN_PASS_KEY ] && ok "token-pass secret" || bad "token-pass secret"
@@ -59,6 +67,12 @@ scan "" "$tmp/clean"; [ "$rc" = 1 ] && ok "key scan refuses an empty key" || bad
 scan "$fake" "$tmp/absent"; [ "$rc" = 1 ] && ok "key scan fails on a missing folder" || bad "key scan missing folder -> $rc"
 grep -qF '"$VERCEL_AI_GATEWAY_KEY" | sudo scripts/ci/bench-key-scan.sh "$OUT" "$RUNNER_TEMP/vmlogs" || exit 1; echo "KEY_SCAN=clean"' "$wf" \
   && grep -qF '[ "${KEY_SCAN:-}" = clean ] || exact=no' "$wf" && ok "bench.yml needs a clean key scan" || bad "bench.yml does not need the key scan"
+# The memory job (ME-R701): its output is shown only after the exact-key scan and the pattern scan.
+mem_job="$(sed -n '/^  memory:$/,$p' "$wf")"
+order="$(grep -noE 'bench-key-scan\.sh "\$OUT"|key-pattern\.txt "\$OUT"|cat "\$OUT/answers\.log"' <<<"$mem_job" | cut -d: -f2- | tr '\n' ' ')"
+[ "$order" = 'bench-key-scan.sh "$OUT" key-pattern.txt "$OUT" cat "$OUT/answers.log" ' ] \
+  && ok "memory job scans before it shows" || bad "memory job order: $order"
+grep -qF "if: inputs.slices != 'memory'" "$wf" && ok "memory runs no microVM bench" || bad "bench job runs for memory"
 
 printf 'bfclVersion: "2026.3.23"\nseed: 1\nsliceVersion: bfcl-2026.3.23-s1\n' > "$tmp/slice.yaml"
 line="$(SLICE_FILE="$tmp/slice.yaml" SHA=abc REF=refs/heads/main RUN_ID=7 RUN_ATTEMPT=2 JOB_URL=https://x/job/9 \

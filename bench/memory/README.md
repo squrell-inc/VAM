@@ -20,6 +20,18 @@ For each message it prints what was shown, what should be, and the best word sco
 
 It prints `pass` or `fail`, and a fail ends with an error. It says nothing about the match by meaning or about better answers.
 
+## The paid test (`answers`)
+
+```bash
+cargo run -p vam-memory-bench -- answers   # the planned calls and an upper cost; no call, no key
+```
+
+Spec: `spec/features/memory/14-paid-test.md` (ME7). It puts `suggest/set.json` and `suggest/set-2.json` through the broker's own `suggest` with `openai/text-embedding-3-small`, finds the bar by meaning on the first list, then asks each message of the first list with and without VAM's note and has a judge compare the two, blind, in both orders.
+
+To run it: `--base-url https://<host>/v1 --yes`, with the key in `VAM_BENCH_API_KEY` (`--key-env`). Embeddings always go to the Vercel gateway, so the key is a gateway key. `--answer-model <m>` or `<m>=<samples>` repeats (default Haiku with `--samples` 3 and Opus with 1); `--judge-model`, `--out <json>`. `--max-usd` (default 2, at most 2.5) is checked before every call with the worst case of that call; a stopped run says `partial: true` and passes nothing. More than 5 failed calls in 100 passes nothing either; a search that fell back to words is a failed call. The output ends with one `ME7-RESULT-JSON ` line, and each answer pair is on an `ME7-PAIR ` line.
+
+On GitHub: start `bench.yml` by hand with `slices: memory`. It builds only this crate, without a microVM. It reads `key` (`credits` only), `models` (the answer models; left at its default it means the two above), `max_usd_per_job` and `mock` (the unit tests and the plan, no key).
+
 ## Operator note
 
 No model call happens until the owner approves a paid run. Every step before `run` is free and offline.

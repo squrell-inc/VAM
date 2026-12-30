@@ -3286,10 +3286,13 @@ impl Engine {
         };
         let want_absent = f.absent == Some(true);
         let equals = f.equals.clone();
+        let contains = f.contains.clone();
         let what = if want_absent {
             format!("file {path} absent")
         } else if let Some(eq) = &equals {
             format!("file {path} equals {eq:?}")
+        } else if let Some(text) = &contains {
+            format!("file {path} contains {text:?}")
         } else {
             format!("file {path} present")
         };
@@ -3335,7 +3338,7 @@ impl Engine {
                 } else {
                     Probe::Pending
                 }
-            } else if present {
+            } else if present && contains.as_deref().is_none_or(|t| r.body.contains(t)) {
                 Probe::Met
             } else {
                 Probe::Pending
