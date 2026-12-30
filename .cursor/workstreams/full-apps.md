@@ -1593,6 +1593,132 @@ None touches a route, a message or a locked decision, so "changes" below is abou
 6. **Fills a gap in FA-R164 (changes: no).** The one starter of queued work on the node must not wait for a press (W1, trap 5). **Default: it skips that Space and looks again after 2 s,** so "starts"
    means within about 2 s after the press or open ended.
 
+## FA9 breakdown
+
+Written 2026-12-30 against `feat/full-apps` (VAM `e97ff286`, Squrell-App `fef76f2`). The contract is `9-company-rules.md` in both repos. Read in code, not run.
+Files without a crate are in `crates/vam-orchestrator/src/`. A wave's agent reads "Rules for every wave", its own part, and the FA-R ids named there.
+
+### Scenario delta
+VAM, both new, `needs: process`, first `status: pending` with `expectFail: { step, class: product }`:
+
+| Scenario | FA-R | How | Red today, because |
+|---|---|---|---|
+| `an-admin-writes-the-companys-rules-for-apps` | 200, 201 | After `an-org-admin-picks-a-look-and-every-member-reads-it`. A body may be `{ appRules: "..." }` alone: the rest has defaults | `GET` has no `appRules` |
+| `every-agent-gets-the-companys-rules-with-the-guide` | 204 to 207 | `cat` as in `an-agent-reads-the-guide-for-an-app-made-of-files`, app of `an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it` | the `PUT` is 400 |
+
+The second: write in one message, publish twice in the next (`alsoToolCalls`). "Not of the second" is `thread-records` with `contains: companyRules, min: 1, max: 1`, before the change.
+
+**Expectations that move:** none. `a-theme-that-breaks-the-rules-is-refused` (202) gets a `PUT` with `appRules: 5`, and its last `GET` also expects `appRules: ""`.
+Squrell App (`e2e/look-screen.spec.ts`): `an-admin-writes-rules-for-apps` (220, 222, 223, 225, 226), `saving-a-look-leaves-the-rules-alone` (222, 224), `rules-that-are-too-long-cant-be-saved` (221). The others stay as they are.
+
+### Waves
+
+| Wave | Items | FA-R | Model | Why | Pull request | Needs | Status |
+|---|---|---|---|---|---|---|---|
+| W1 | 9.1 to 9.4 | 200 to 203 | Sonnet medium | One field like `look`, the contract, scenarios | VAM | none | [ ] |
+| W2 | 9.5 to 9.9 | 204 to 209 | Sonnet high | Security: who gets the company's text | VAM | W1 | [ ] |
+| W3 | 9.10 | none | Haiku | Rows and status lines to copy | VAM | W2 | [ ] |
+| W4 | 9.11 to 9.14 | 220 to 226 | Sonnet medium | One form, one hook, a mock | Squrell-App | none | [ ] |
+
+W4 runs beside W1 to W3. VAM's line (nothing runs on the lane; the body says what ran): `CI: scenarios=` the two new ones and `a-theme-that-breaks-the-rules-is-refused,an-org-admin-picks-a-look-and-every-member-reads-it,an-org-admin-sets-the-theme-and-every-member-reads-it,an-agent-reads-the-guide-for-an-app-made-of-files,an-agent-with-no-tool-rules-makes-tests-and-uses-an-app,an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it,a-shared-app-and-a-background-job-get-no-use-app,refreshing-a-pinned-card-starts-a-run-that-publishes-a-new-version`. Squrell App has none. **Release order:** Squrell App first.
+
+### Rules for every wave
+- VAM: the first four points of "Rules for every wave" in "FA6 breakdown" (build settings; never `cargo test --tests`; no AI lines in commits; the spec wins, stop if it can't be met).
+- Squrell App: `yarn install --frozen-lockfile`, never `npm ci`. Playwright as in FA7, trap 13.
+- **Line ends and edges, the same in both repos** (question 1): `\r\n`, `\r`, U+000B, U+000C, U+0085, U+2028 and U+2029 become `\n`; then Unicode White_Space goes at both ends; then count and check. Rust: `trim()`. TypeScript: `/^\p{White_Space}+|\p{White_Space}+$/gu`, as JS `trim()` differs on U+0085 and U+FEFF.
+
+### W1: the field (VAM)
+- [ ] `FA-9.1` **Scenarios**, first commit; run red once. In `cleanup_node_theme` (`crates/vam-e2e/src/engine.rs:1072`) add `"appRules": ""` to the default theme.
+- [ ] `FA-9.2` **The text** (202). New `app_rules.rs`, one line in `lib.rs`. Messages: "`appRules` must be text", "`appRules` has 4,097 bytes; at most 4,096 fit", "`appRules` holds a control character".
+- [ ] `FA-9.3` **Store and route** (200, 201, 203). `node_theme.rs:482` `initialize_schema`: `crate::spaces::add_column_if_missing(connection, "node_theme", "app_rules", "TEXT NOT NULL DEFAULT ''")`. `put_node_theme` gets the rules and writes both in its one `INSERT ... ON CONFLICT`, with `app_rules = COALESCE(?, node_theme.app_rules)`; the insert takes `COALESCE(?, '')`.
+  If they changed, `appRules` ends the list `changed`. `api/node_theme.rs`: `theme_view` always adds `appRules`; `put_theme` takes the key out of `raw` before `from_value`.
+- [ ] `FA-9.4` **Contract and API page.** `docs/api/openapi.yaml:12989` (optional) and `:13019` (`required` too), the texts at `:2022`; `npm ci && npm run gen` in `sdk/typescript`; `docs/src/content/docs/orchestrator/api.md:481` (field, limit, who reads it, "left out, it stays" at `:500`, `proves`).
+
+```rust
+// app_rules.rs
+pub const MAX_BYTES: usize = 4096;
+pub(crate) fn tidy(raw: &serde_json::Value) -> Result<String, OrchestratorError>;            // InvalidContract
+// node_theme.rs
+pub fn app_rules(&self) -> Result<String, OrchestratorError>;                                 // "" when none
+pub fn put_node_theme(&self, actor: &str, theme: &Theme, rules: Option<&str>) -> Result<i64, OrchestratorError>;  // None: stays
+```
+**Traps**
+1. `Theme` refuses unknown fields (`node_theme.rs:162`) and is what pages are drawn with (`app_call_page.rs:83`, `outbox.rs:612`). Never put the rules into it.
+2. `appRules: 5` is 400 today too, and serde's message names the field. So the scenario looks for "must be text".
+3. `read_theme` (`:514`) falls back to the default when the JSON is broken. Read the rules in a query of their own.
+4. Don't pass on serde's error for this field: it may hold the text.
+
+**Tests** beside `look_and_motion_are_saved_answered_and_refused_by_name` (`:1026`) and `default_when_row_unreadable`: the unit tests that FA-R201 to FA-R203 name, each line end, `null`, a bad theme with good rules stores neither, an old table without the column.
+**T1:** `cargo test -p vam-orchestrator --lib -- node_theme app_rules`; `cargo test -p vam-e2e --lib`; `cargo run -p vam-e2e -- check`; `npm run check:gen` after the commit.
+
+### W2: to the agents (VAM)
+- [ ] `FA-9.5` **Who gets them** (208, 209). `app_rules::for_session`: `""` when there are none, when the session has no run, when the run is a shared App's (`run_shared_app_id`), when the workspace it holds or the Space its run names is a shared App's (`is_shared_app_workspace`), and when any of this can't be read (logged, without the text).
+  Take the shared part of `every_agent::judged_here` (`every_agent.rs:356`) into a function that both use.
+- [ ] `FA-9.6` **The guide** (204, 207). `pages_skill.rs`: `seed` and `seed_or_log` get `rules: &str`; `with_rules(guide, rules)` puts the part after the title and its empty line, in `apps.md` and `old-apps.md` only. The part is the fixed text of FA-R204 word for word, then each line after `> `, an empty line too, then an empty line.
+  `manager.rs`: read the rules **once** before `:2310` and give the same text to `:2322` and, moved into the closure, `:2526`. `outside_action_confirm.rs:640` gives `""`: no agent reads that folder.
+- [ ] `FA-9.7` **The sentence** (205). `skills/vam-pages/SKILLS.head.md:97`, after "and follow it.": "Read it also before you change an app: if your company has rules for apps, they stand at its top."
+- [ ] `FA-9.8` **The answer** (206). End of `page_publish::run` (`page_publish.rs:1697`): for `kind` `app`, not in a refresh run, if `store.is_first_app_of_run(..)` and the rules aren't empty: `answer["companyRules"]`, the text of FA-R206 word for word, `\n\n`, the rules. New in `pages.rs`: no other version of an app page with this `run_id` has a smaller `rowid` (index at `:58`).
+- [ ] `FA-9.9` **A machine kept from the last run** (207; question 2). Column `app_rules_digest` on `sessions`, written in `manager.rs` where the rules are read (sha256, or null for none). `suspend.rs:1351` `check_kept_skills` also compares it: a difference is `DifferentSkills`, so the run boots a machine of its own.
+
+```rust
+pub(crate) fn for_session(store: &SqliteWorkflowStore, session_id: &str) -> String;           // app_rules.rs
+pub(crate) fn with_rules<'a>(guide: &'a str, rules: &str) -> std::borrow::Cow<'a, str>;       // pages_skill.rs
+pub(crate) fn is_first_app_of_run(&self, run_id: &str, page_id: &str, version: i64) -> Result<bool, OrchestratorError>;  // pages.rs
+```
+**Traps**
+1. `every_agent::here` is not the test for FA-R208. It also says no for an agent whose old-format policy is missing (`:372`), and that agent still gets the rules.
+2. `is_card_refresh` (`page_publish.rs:1400`) says "no refresh" when the source can't be read. Here an unreadable source means: leave the rules out.
+3. `old-apps.md` has 2 bytes left of its 8 KiB. The size test (`pages_skill.rs:688`) counts the constants, so it stays as it is.
+4. The skills folder is part of the key of a workspace's disk template (`vam-storage/src/workspace.rs:953`). So the first start after a change builds the disk anew, and a woken app (a session without a run, so no rules) has another key than its agent. Measure it in FA8.
+
+**Tests:** the unit tests that FA-R204 to FA-R209 name. Also `app_rules`: a run in a shared App's Space, a background run, no run, a missing old-format policy; `page_publish/tests/small.rs`: two apps in one run, an old app, an unreadable source; `suspend.rs:3590`: other rules, the same, none. "Both places get the same text": `seed` twice with the one variable, the stored text changed in between.
+**T2:** `cargo test -p vam-orchestrator --lib -- app_rules pages_skill page_publish every_agent suspend pages::`; `cargo run -p vam-e2e -- check`; then the two scenarios lose `pending`.
+
+### W3: papers (VAM)
+- [ ] `FA-9.10` `docs/src/content/docs/runtime/tools.md:238`: where the rules stand, not for shared Apps, `proves`. `runtime/workflow.md` "Suspend between runs": other rules, another machine; the case left in question 2. Spec 9: `Status` and the pull request's number.
+  The rows of its "Spec changes" also go, dated, into the same table of `app-look/7-company-look.md`, `page-protocol/2-page-protocol.md`, `full-apps/4-agents-test-and-use.md`, `harness-pages/1-built-in-pages-skill.md` and `artifacts-dashboard/1-store-viewer.md`. Squrell App's rows go into `app-look/7-company-look.md`. This tracker: items, waves, phase, log.
+
+**T3:** `cargo run -p vam-e2e -- check`; read the diff.
+
+### W4: the Look screen (Squrell App)
+- [ ] `FA-9.11` **Mock and scenarios.** `e2e/fixtures/lookMock.ts`: the theme starts with `appRules: ""` (`setup` may delete it: an older node); `wrong` allows and checks it as VAM does; a `PUT` without it keeps it (the handler deletes every key first). Three scenarios, red once.
+- [ ] `FA-9.12` **The form's rules** (221, 222, 224). `pageframe/types.ts`: `appRules?: string`. `look/lookForm.ts`: below. What `themeToSave` does today becomes `lookToSave`, without `appRules`; `previewTheme` and `lookChanged` use it.
+- [ ] `FA-9.13` **The screen** (220, 221, 223 to 225). `OrgSettingsLookWorkspace.tsx`: the part under Motion only if `saved.appRules !== undefined`, a labelled `textarea`, the text of FA-R220, the count. Over the limit: `aria-invalid`, and Save and Enter are held back. "Back to the default" keeps `rules`. The texts of question 3.
+- [ ] `FA-9.14` **Not into pages** (226). `pageframe/usePageTheme.ts`: `appRules` and `updatedAt` are dropped before the comparison and from the object.
+
+```ts
+// lookForm.ts. LookForm gets `rules: string | null`; null: not touched here, so the saved text shows and is never sent
+export const MAX_RULES_BYTES = 4096;
+export const tidyRules = (text: string): string => ...;   export const rulesBytes = (text: string): number => ...; // of the tidied text
+export const rulesChanged = (saved: PageTheme, form: LookForm): boolean => ...;  // touched, and the tidied texts differ
+export const lookChanged = ...;                           // today's isChanged. isChanged: one or the other
+// themeToSave: look or nothing changed: as today, plus appRules if changed. Only the rules changed: every other field as read, so no `look` where none was
+```
+**Traps**
+1. `themeToSave` sends every field it read (`...kept`), so today it sends the old rules back.
+2. **After a save, set `rules` to `null` if it is still what was sent**, also when the rest of the form changed meanwhile (`OrgSettingsLookWorkspace.tsx`, `latest.current === form`). Else another admin's newer text looks like a change made here, and the next save puts the older one back.
+3. A save of only the rules moves `updatedAt`. `usePageTheme` compares it too, so every widget would draw again. Nothing reads the date from the hook.
+4. With no look saved, Save is on without a change and sets Clean (AL-R760). That stays.
+
+**Tests.** `lookForm.test.ts`: the cases of FA-R221 and FA-R222, and an unknown look left as read. New `OrgSettingsLookWorkspace.test.tsx`: typing during a save, trap 2. New `usePageTheme.test.tsx`: the same object.
+**T4:** `yarn tsc --noEmit`; `yarn vitest run src/components/org/look src/components/org/OrgSettingsLook src/pageframe src/services/pageTheme`; `npx playwright test --project='Desktop Web' e2e/look-screen.spec.ts`. The spec's `Status` lines.
+
+### Reviews and the one full run
+- W2: a security review right after the wave (Sonnet high, read-only): who gets the text, and a rule's line that looks like the guide. One review per pull request against the spec (Sonnet medium).
+- **VAM, once, by the lane owner:** `cargo test --lib` of `vam-orchestrator` and `vam-e2e`; clippy as in FA6; fmt; `check:gen`; one `scripts/e2e/run.sh` build; the CI line. The rules hold for the whole node: two `vam-e2e` side by side need a node each.
+- **Squrell App, once:** `yarn build`, `yarn test`, and `look-screen`, `page-apps`, `app-home`, `dashboard` and `page-frame` in the browser.
+- **Not run until the release:** integration tests, a microVM (FA-9.9 has unit tests only), a text pasted from Word in the Mac app.
+
+### Open questions
+**Approved by the coordinator under the owner's delegation, 2026-12-30 10:55Z: yes to all six, by name.** None changes a route or a locked decision. A: no behaviour change. B: it settles a behaviour or a text that the spec leaves open.
+
+1. **What is a line end? (B, small)** FA-R202 says "all line ends"; FA-R221 also names the vertical tab. **Default: the seven above, in both repos.** So no line hides a second one from the `> `.
+2. **A kept machine has the old guide (A).** With `VAMD_SUSPEND_BETWEEN_RUNS` (off by default) the next run of a thread starts on the last run's machine, against FA-R207. **Default: FA-9.9.** One case stays: a run that came back on its own parked machine and then leaves it to the next.
+3. **Texts the spec doesn't give (B, texts).** **Default:** "1,234 of 4,096 bytes used"; "The text is 12 bytes too long."; when look and rules changed, "Saved." once, then the look's sentences, then "Agents follow the new rules from their next run."; the question on leaving says "Your changes aren't saved."
+4. **"Once per run" (A).** **Default: from the stored versions, not from memory,** so it also holds after a restart. It can come again if that app was deleted or its version was pruned.
+5. **A session without a run (A).** **Default: no rules** ("VAM can't tell"). These are woken apps.
+6. **The sentence in `SKILLS.md` (B, a text).** FA-R205 gives only its content. **Default: the one in FA-9.7.**
+
 ## Follow-ups
 
 - **Open from FA2, for the release PR:** `an-app-made-of-files-works-on-a-microvm` (FA-R42 stays `pending` until it is green) and
