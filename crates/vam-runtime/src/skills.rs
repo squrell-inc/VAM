@@ -2144,6 +2144,7 @@ mod tests {
         for rule in [
             "Save the file in one step and publish in the next.",
             "`path` is the HTML file of a document or deck (the images and fonts it names go along), a card's `page.blocks`, or an app's `page.json` (its page, handler and files go along) or `apps/<name>/app.blocks` (the files of its folder go along, without `data/`).",
+            "To change tables, add a `changes/` file (new column last); published ones can't change.",
             "`title` is 1 to 120 characters",
             "`size` is columns by rows on the dashboard, for a card or an app",
             "`refresh` is a note, up to 1000 characters",

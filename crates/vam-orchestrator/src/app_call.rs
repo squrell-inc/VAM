@@ -1148,9 +1148,9 @@ pub(crate) async fn forward(
 ) -> Reply {
     let small = vam_spec::small_app::is_small_app(&ctx.page.path);
     // An app made of files has no program of its own: its core is asked (FA-R40).
-    let (req, wait) = if small {
+    let (req, wait, again) = if small {
         match core_press::request(store, ctx, target).await {
-            Ok(sent) => sent,
+            Ok((req, wait, again)) => (req, wait, Some(again)),
             // The press was not sent.
             Err(reply) if reply.error_code() == Some("app_data_unavailable") => {
                 return refuse(store, &ctx.call_id, reply)
@@ -1162,22 +1162,9 @@ pub(crate) async fn forward(
     } else {
         let req = handler_request(ctx, &guest_workspace_root(&target.session_id));
         let wait = Duration::from_secs(ctx.manifest.timeout_secs) + GUEST_GRACE;
-        (req, wait)
+        (req, wait, None)
     };
-    // The guest checkpoints the data folders after the handler, before it answers (DF-R7,
-    // DF-R30). vamd allows that one checkpoint now, and forgets the previous call's outcome, so
-    // the outcome read after the answer is this call's (DF-R10, DF-R13).
-    store.app_data.allow_save(
-        &target.session_id,
-        crate::app_data::Permit {
-            page_id: ctx.page.page_id.clone(),
-            why: crate::data_sets::saving::Why {
-                cause: vam_storage::Cause::Press,
-                who: ctx.owner.clone(),
-                press: Some(ctx.call_id.clone()),
-            },
-        },
-    );
+    allow_the_press_to_save(store, ctx, target);
     // The row of a press by the agent names the machine from here on: what the agent is told when
     // the press fails, after a restart too, and the receipt go by that (UA-R35, UA-R39).
     if by_agent(ctx) {
@@ -1186,7 +1173,18 @@ pub(crate) async fn forward(
             return finish_capacity(store, ctx, None, false, storage_unavailable());
         }
     }
-    let answer = small_app::dial(&target.vm_id, &req, wait).await;
+    let mut answer = small_app::dial(&target.vm_id, &req, wait).await;
+    // A press on data that change files have not run on did nothing. They run first, and then the
+    // press is sent again, with a permit of its own (FA-R75).
+    let older =
+        |answer: &Result<_, _>| small && answer.as_ref().is_ok_and(core_press::needs_changes);
+    if let Some(again) = again.filter(|_| older(&answer)) {
+        if let Err(verdict) = core_press::run_changes(store, ctx, target, again).await {
+            return core_press::end_unpressed(store, ctx, target, verdict);
+        }
+        allow_the_press_to_save(store, ctx, target);
+        answer = small_app::dial(&target.vm_id, &req, wait).await;
+    }
     // Nothing ran on a machine that has lost the app's data: no save is wanted, and an agent's
     // press never reached the app.
     let no_data = matches!(
@@ -1212,7 +1210,11 @@ pub(crate) async fn forward(
     if unsent_press {
         let _ = store.set_agent_press_session(&ctx.call_id, None);
     }
-    if answer.is_ok() {
+    // Nothing was pressed by an answer that asks for changes, so nothing of a press is unsaved,
+    // and no save is wanted for it.
+    if older(&answer) {
+        store.app_data.take_back(&target.session_id);
+    } else if answer.is_ok() {
         note_a_press_nobody_saved(store, ctx, target);
     }
     let verdict = match answer {
@@ -1248,6 +1250,23 @@ pub(crate) async fn forward(
         &reply,
     );
     reply
+}
+
+/// The guest checkpoints the data folders after the handler, before it answers (DF-R7, DF-R30).
+/// vamd allows that one checkpoint now, and forgets the previous call's outcome, so the outcome
+/// read after the answer is this call's (DF-R10, DF-R13).
+fn allow_the_press_to_save(store: &SqliteWorkflowStore, ctx: &CallContext, target: &Target) {
+    store.app_data.allow_save(
+        &target.session_id,
+        crate::app_data::Permit {
+            page_id: ctx.page.page_id.clone(),
+            why: crate::data_sets::saving::Why {
+                cause: vam_storage::Cause::Press,
+                who: ctx.owner.clone(),
+                press: Some(ctx.call_id.clone()),
+            },
+        },
+    );
 }
 
 /// What the call is when the guest did not answer it. A machine that died or a connection

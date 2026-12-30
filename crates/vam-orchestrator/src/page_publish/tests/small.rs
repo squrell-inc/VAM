@@ -1,11 +1,12 @@
 //! Publishing an app made of files (full-apps FA-R30 to FA-R37), with a stand-in for the
 //! machine that the check goes to.
 
-use vam_spec::app_core::{code, MAX_ANSWER_BYTES};
+use vam_spec::app_core::{code, CoreAsk, MAX_ANSWER_BYTES};
 use vam_spec::app_files::Mark;
 
 use super::*;
 use crate::small_app::tests::{guest, guest_with_columns, old_guest, Guest, Reply};
+use vam_storage::app_data_state::{write_held_data, HeldData, HeldSet};
 
 const SCREEN: &str = "root = Page(\"Snack money\", [Text(data.total.line), \
     Table(data.items, [Col(\"What\", item.title), Col(\"Cost\", item.cost)], empty: \"None\"), \
@@ -681,4 +682,120 @@ async fn a_copy_gets_no_page_json_in_its_workspace_and_can_be_published_again() 
         .collect();
     again.commit_tree(&files, &[]);
     publish(&again, "call-2").await.unwrap();
+}
+
+/// A copy of a template keeps its change files, and they are published for its next publish
+/// (FA-R77, FA-R62).
+#[tokio::test]
+async fn a_copy_of_a_template_with_a_change_file_is_published_with_a_second_one() {
+    // Neither the app nor its copy has data, so a look asks for tables.
+    let machine = guest(|request| {
+        Reply::Says(match request.ask {
+            CoreAsk::Look { .. } => json!({
+                "ok": false,
+                "error": {"code": code::NEEDS_PREPARE, "message": "no tables"},
+                "core": {"needs": "tables"},
+            }),
+            _ => json!({"ok": true, "core": {"columns": columns()}}),
+        })
+    });
+    let first = ("changes/001-note.sql", "alter table items add note text;\n");
+    let mut f = with_app(&machine, &[first]);
+    publish(&f, "call-1").await.unwrap();
+    let template = page_of(&f).await;
+    let version = f
+        .store
+        .get_page_version(&template.page_id, template.current_version)
+        .unwrap()
+        .unwrap();
+    let space = format!("{}_copy", f.space);
+    let request = CopyRequest {
+        template: &template,
+        manifest_hash: &version.manifest_hash,
+        owner: "",
+        space_id: &space,
+    };
+    publish_copy(&f.store, &f.layout, &request).unwrap();
+    let held = workspace_of(&f, &space);
+    assert!(held
+        .iter()
+        .any(|(p, _)| p == "apps/snacks/changes/001-note.sql"));
+
+    // The run's agent now works in the copy's Space.
+    f.store
+        .connection
+        .lock()
+        .unwrap()
+        .execute("UPDATE sessions SET workspace_id = ?1", [&space])
+        .unwrap();
+    // It starts as a session does there, holding the copy's data, which is empty. A real run
+    // does that by itself: seen with a scenario on 2026-12-30, where a copy never pressed and
+    // one pressed once were both published with a second change file, the pressed one saved as
+    // `tables_changed`.
+    let copy = f.store.page_at(&space, ENTRY).unwrap().unwrap();
+    if let Some(set) = f.store.data_set_of_page(&copy.page_id).unwrap() {
+        let held = HeldSet {
+            id: set.id,
+            folder: set.folder,
+            version: Some(1),
+            last_save: None,
+            saving: None,
+        };
+        let held = HeldData { sets: vec![held] };
+        write_held_data(&f.layout, SESSION, &held).unwrap();
+    }
+    f.space = space;
+
+    // Its published change file can't change.
+    let edited = ("changes/001-note.sql", "alter table items add memo text;\n");
+    assert!(save(&mut f, Saved::Tree, &app_files(&[edited]), &[]));
+    let err = publish(&f, "call-2").await.unwrap_err();
+    assert!(
+        err.text()
+            .contains("changes/001-note.sql is published and can't change"),
+        "{err:?}"
+    );
+
+    let second = ("changes/002-shop.sql", "alter table items add shop text;\n");
+    assert!(save(&mut f, Saved::Tree, &app_files(&[first, second]), &[]));
+    publish(&f, "call-3").await.unwrap();
+
+    // The check of that publish compared with the copy's one published change.
+    let told: Vec<u32> = machine
+        .seen()
+        .into_iter()
+        .filter_map(|seen| match seen.core.ask {
+            CoreAsk::Check { old } => old.map(|old| old.changes),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told.last(), Some(&1));
+    let kept = pinned(&f);
+    assert!(kept.iter().any(|name| name == first.0), "{kept:?}");
+    assert!(kept.iter().any(|name| name == second.0), "{kept:?}");
+}
+
+/// Change files count in the 256 KB, but not towards the 40 files of a version (FA-R60).
+#[tokio::test]
+async fn more_than_40_change_files_are_published() {
+    let machine = guest_with_columns(columns());
+    let changes: Vec<(String, String)> = (1..=45)
+        .map(|n| {
+            let name = format!("changes/{n:03}-more.sql");
+            (name, format!("alter table items add c{n} text;\n"))
+        })
+        .collect();
+    let changes: Vec<(&str, &str)> = changes
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    for saved in BOTH {
+        let mut f = on(&machine);
+        if !save(&mut f, saved, &app_files(&changes), &[]) {
+            continue;
+        }
+        publish(&f, "call-1").await.unwrap();
+        // 45 change files, the four files and `page.json`.
+        assert_eq!(pinned(&f).len(), 50, "{saved:?}");
+    }
 }
