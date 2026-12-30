@@ -106,7 +106,7 @@ One after the other in one worktree, each in a fresh agent.
 | Wave | Items | Model, effort | Why | Depends on | Size | Status |
 |---|---|---|---|---|---|---|
 | **PR 1** W1 | 1.1, 1.2 | Sonnet medium | One runner step; 17 scenarios with one to copy each | none | M, 900, mostly YAML | [ ] |
-| W2 | 1.3 to 1.8 | Sonnet high | Security: decides who can reach a place | W1 | M, 900 | [ ] |
+| W2 | 1.3 to 1.8 | Sonnet high | Security: decides who can reach a place | W1 | M, 900 | [x] |
 | **PR 2** W3 | 1.9 to 1.15 | Sonnet high | Moves a person's data; stops, locks and waiting presses cross | PR 1 | L, 1,000 | [ ] |
 | W4 | 1.16 to 1.20 | Sonnet high | Deletes files: a mistake loses data or leaves deleted data behind | W3 | L, 900 | [ ] |
 | W5 | 1.21 to 1.23 | Sonnet medium | Two small refusals after a pattern, then papers | W4 | S, 400 | [ ] |
@@ -160,22 +160,22 @@ tests, a microVM.
 ### W2: the hidden place, and an app without an agent (PR 1)
 Nothing makes a place in production yet: tests make one with TA-1.3. Allow dead code where needed and say so in the commit.
 
-- [ ] `TA-1.3` **The tables and a place** (R6, R12, R24). `spaces.rs` schema (`:240` on, `add_column_if_missing` as at `:354`): column, index, `app_copies`. New file `app_place.rs`:
+- [x] `TA-1.3` **The tables and a place** (R6, R12, R24). `spaces.rs` schema (`:240` on, `add_column_if_missing` as at `:354`): column, index, `app_copies`. New file `app_place.rs`:
   `make_place_in(tx, owner, page_id) -> space_id` (as `create_hidden_space_in`, `:1090`), `add_link_in`, `links_of_space`, `link_of_page`. Tests: a database from before opens twice;
   a second place for one app fails; after a restart the place has no agent and no App (`apps.rs` `fill_personal_apps` skips an empty agent: prove it).
-- [ ] `TA-1.4` **"Not found" at the root** (R22). `get_space_in` (`:1150`) and `get_thread_in` leave out places; `bind_space_agent` (`:616`) gets `AND app_place_of IS NULL`. New reader
+- [x] `TA-1.4` **"Not found" at the root** (R22). `get_space_in` (`:1150`) and `get_thread_in` leave out places; `bind_space_agent` (`:616`) gets `AND app_place_of IS NULL`. New reader
   `app_place::home_of_page` (a workspace or a place) for the allowed ones: `app_call.rs:443-453`, `app_open.rs`, `copies/facts.rs:164` (its SQL reads `spaces` itself). Test: one table with
   a row for each line of table B, by its function or route, all as for an id that doesn't exist and with nothing started.
-- [ ] `TA-1.5` **Lists and names** (R14, R21). `list_spaces`, `default_space_ids`, `find_default_space`, `app_spaces.rs:169`, `saved_choices.rs:96, 165`: leave out places beside
+- [x] `TA-1.5` **Lists and names** (R14, R21). `list_spaces`, `default_space_ids`, `find_default_space`, `app_spaces.rs:169`, `saved_choices.rs:96, 165`: leave out places beside
   `hidden_for_job IS NULL`. `api/pages.rs`: `page_json` leaves out `spaceId` for a page in a place, `list_pages` with a place's id is empty. `pin_app.rs`: several apps with one name, no
   workspace label for a moved one. `notifications.rs:505-560`: for a place the text names the app, `space_id` is empty and `target` is the page. Tests: one per row of table A.
-- [ ] `TA-1.6` **Sessions** (R21, R22). `session.rs:425` leaves out sessions of places in SQL, because it pages; `load_session_for_owner` (`:470`, used only by the routes by id) answers
+- [x] `TA-1.6` **Sessions** (R21, R22). `session.rs:425` leaves out sessions of places in SQL, because it pages; `load_session_for_owner` (`:470`, used only by the routes by id) answers
   "not found" for one; `restore_session` (`api/mod.rs:1569` on) reads the snapshot's `workspace_id` first and answers as for an unknown snapshot. Tests: each route, and a full
   page of 50 with places between.
-- [ ] `TA-1.7` **The gate without an agent** (R2, R11). `runnable_agent_of` (`app_call.rs:453`) asks for the home first. In a place: owner check as today, no look for an agent,
+- [x] `TA-1.7` **The gate without an agent** (R2, R11). `runnable_agent_of` (`app_call.rs:453`) asks for the home first. In a place: owner check as today, no look for an agent,
   an empty `AgentSpec`. Tests: press, open and stay with the agent gone, retired and not allowed; the same app in a workspace still gives 403; anybody else gets 403
   `owner_only` and 404 for the page, with `users` and `org` stored.
-- [ ] `TA-1.8` **The machine in a place** (R12). `start_session` (`app_call.rs:1069`): the node's own image and the default size (`resolve_run_image` and `resolve_floor` without values), no
+- [x] `TA-1.8` **The machine in a place** (R12). `start_session` (`app_call.rs:1069`): the node's own image and the default size (`resolve_run_image` and `resolve_floor` without values), no
   agent identity, secrets, internet or examples; caps 64 and 56, sleep, rate and line stay as they are. The app's folder is made in the machine's files before it starts
   (fact 7). Tests with `MockVmm`: image, size, no egress and no broker; each limit; a full line in another workspace doesn't matter; an app without data starts.
 
