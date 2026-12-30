@@ -3,9 +3,10 @@
 ```yaml
 status: active
 slug: full-apps
-current_phase: FA9
+current_phase: FA10
 design_docs:
   - design/full-apps-small-app.md
+  - design/full-apps-many-screens.md
 specs: spec/features/full-apps/
 branch: feat/full-apps   # VAM and Squrell-App
 ```
@@ -17,18 +18,21 @@ one screen: they open at once, wake in the background, and keep their data when 
 
 ## Out of scope
 
-- Many screens, own blocks, logic and design files (later parts of the lane). Sharing with colleagues (team apps).
+- Sharing with colleagues (team apps). The drag board, calendar and timeline (app look).
 
 ## Locked decisions
 
 Do not re-litigate without editing this list. All are from the design, approved 2026-12-29.
 
-1. The app folder is the only app format in the end. Old apps keep working on the lane until its last part.
+1. The app folder is the only app format in the end. rc.12 stops teaching the old format; its code goes after that release
+   (changed 2026-12-30, chosen by the coordinator for Roshan).
 2. The published version is what runs. The machine sends back data only; VAM draws the page.
 3. VAM never opens an app's database. The core has no network and reaches only the app's data folder.
 4. The core is started for each request. It is kept running only if FA8 misses a speed goal.
 5. One new route, `POST /v1/pages/{id}/open`. No new agent tool.
 6. Every agent can make and use apps without a setting. A rule that names the tool as denied still wins.
+7. Squrell App keeps where a person is. VAM and the core remember no place (second design, 2026-12-30).
+8. A press says the page version and the place it was drawn from. A button that became stricter since is refused.
 
 ## Status legend
 
@@ -47,8 +51,17 @@ Do not re-litigate without editing this list. All are from the design, approved 
 | [x] | FA5 Every agent | FA4 | `5-every-agent.md`, approved 2026-12-29; #631, #633 |
 | [x] | FA6 Open and wake | FA2; FA3 for changed tables | `6-open-and-wake.md`, approved 2026-12-29; #628, #629 |
 | [x] | FA7 In Squrell App | FA6; FA5 for the permissions screen | `7-in-squrell-app.md` in Squrell-App and `7-typed-text.md` here (the page script), approved 2026-12-29 |
-| [ ] | FA8 The speed goals | FA7 | |
+| [ ] | FA8 Proof: speed, real machines, a real model | FA7, FA10 to FA16 | `8-proof.md` |
 | [x] | FA9 Company rules | FA4 | `9-company-rules.md` here and in Squrell-App (the Look screen), approved 2026-12-29 |
+| [ ] | FA10 Screens | | `10-screens.md` |
+| [ ] | FA11 Logic and lists | | `11-logic-and-lists.md` |
+| [ ] | FA12 Charts | | `12-charts.md` |
+| [ ] | FA13 Own blocks | FA10 | `13-own-blocks.md` |
+| [ ] | FA14 Design | FA12, FA13 | `14-design.md` |
+| [ ] | FA15 Screens in Squrell App | FA10's spec | `15-screens.md` in Squrell-App, `15-new-screen.md` here (the page script) |
+| [ ] | FA16 Agents write them | FA10, FA11, FA13, FA14 | `16-agents-write-them.md` |
+
+FA8 comes last and proves the whole lane: `8-proof.md`.
 
 ## FA1 breakdown
 
