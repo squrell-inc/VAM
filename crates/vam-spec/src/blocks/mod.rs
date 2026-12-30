@@ -19,6 +19,8 @@ mod catalog;
 #[cfg(feature = "blocks")]
 mod check;
 #[cfg(feature = "blocks")]
+pub mod fill;
+#[cfg(feature = "blocks")]
 pub mod fit;
 #[cfg(feature = "blocks")]
 mod format;
