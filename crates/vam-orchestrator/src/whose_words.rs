@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use sha2::{Digest, Sha256};
 use vam_security::vendor_text::SCAN_LIMIT_BYTES;
 
 use crate::error::OrchestratorError;
@@ -87,17 +88,77 @@ pub(crate) const UNREADABLE_SPEC_OF_THREAD: &str = concat!(
 /// repeated thread ends the walk before it.
 pub(crate) const MAX_CHAT_CHAIN: usize = 64;
 
-/// Why the words may not be the owner's. The order is the order of precedence, and
-/// [`Unchecked`] stands between `Others` and the causes above it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// The shared app whose words are in a chat: the first half of the SHA-256 of its page id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppRef(u128);
+
+impl AppRef {
+    // Nothing but tests names an app until `use_app` marks the chat.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn of(page_id: &str) -> Self {
+        let mut first = [0; 16];
+        first.copy_from_slice(&Sha256::digest(page_id.as_bytes())[..16]);
+        Self(u128::from_be_bytes(first))
+    }
+
+    /// Reads the 32 hex digits of a stored mark.
+    fn parse(hex: &str) -> Option<Self> {
+        (hex.len() == 32 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then(|| u128::from_str_radix(hex, 16).ok().map(Self))
+            .flatten()
+    }
+}
+
+/// Why the words may not be the owner's. [`Cause::stronger`] has the order of precedence, and
+/// [`Unchecked`] stands between the weak causes and the named ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cause {
     SharedApp,
     Colleague,
     OutsideTrigger,
     SuspiciousText,
-    /// Other people's words that a tool brought. The weakest cause: it gives way to "could not
+    /// Other people's words that a tool brought. A weak cause: it gives way to "could not
     /// check" too, and it does not travel with a report.
     Others,
+    /// Words from a shared app, `None` when they name no one app. The weakest cause, weak as
+    /// `Others` is.
+    AppWords(Option<AppRef>),
+}
+
+impl Cause {
+    /// The one order of precedence, weakest first. "Could not check" stands above every weak
+    /// cause and below every named one.
+    fn rank(self) -> u8 {
+        match self {
+            Cause::AppWords(None) => 0,
+            Cause::AppWords(Some(_)) => 1,
+            Cause::Others => 2,
+            Cause::SuspiciousText => 3,
+            Cause::OutsideTrigger => 4,
+            Cause::Colleague => 5,
+            Cause::SharedApp => 6,
+        }
+    }
+
+    /// What two causes make together. Words of two different apps are other people's words.
+    fn stronger(self, other: Cause) -> Cause {
+        match (self, other) {
+            (Cause::AppWords(Some(one)), Cause::AppWords(Some(two))) if one != two => Cause::Others,
+            _ if other.rank() > self.rank() => other,
+            _ => self,
+        }
+    }
+
+    /// Whether the cause is one of those that a tool brought: it gives way to "could not
+    /// check", never waits in memory and does not travel with a report.
+    fn is_weak(self) -> bool {
+        match self {
+            Cause::Others | Cause::AppWords(_) => true,
+            Cause::SharedApp | Cause::Colleague | Cause::OutsideTrigger | Cause::SuspiciousText => {
+                false
+            }
+        }
+    }
 }
 
 /// What could not be checked.
@@ -181,6 +242,9 @@ impl Verdict {
             Verdict::Paused(Cause::Others) => {
                 "other people's words are in this chat: asks every time, a new chat starts clean"
             }
+            Verdict::Paused(Cause::AppWords(_)) => {
+                "this chat holds words from a shared app: asks every time, a new chat starts clean"
+            }
             Verdict::CouldNotCheck(_) => {
                 "could not check whose words are in this chat: asks every time"
             }
@@ -188,7 +252,7 @@ impl Verdict {
     }
 }
 
-/// A stored pause. From weak to strong: other people's words, "unchecked", a named cause.
+/// A stored pause. From weak to strong: the weak causes, "unchecked", a named cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
     Unchecked,
@@ -196,24 +260,56 @@ enum Mark {
 }
 
 impl Mark {
-    fn text(self) -> &'static str {
-        match self {
+    fn text(self) -> String {
+        let word = match self {
             Mark::Unchecked => "unchecked",
             Mark::Paused(Cause::SharedApp) => "shared_app",
             Mark::Paused(Cause::Colleague) => "colleague",
             Mark::Paused(Cause::OutsideTrigger) => "trigger",
             Mark::Paused(Cause::SuspiciousText) => "suspicious",
             Mark::Paused(Cause::Others) => "others",
+            Mark::Paused(Cause::AppWords(None)) => "app_words",
+            Mark::Paused(Cause::AppWords(Some(AppRef(app)))) => {
+                return format!("app_words:{app:032x}")
+            }
+        };
+        word.to_string()
+    }
+
+    /// Reads a stored word; `None` for one this node doesn't know.
+    fn parse(text: &str) -> Option<Mark> {
+        let cause = match text {
+            "unchecked" => return Some(Mark::Unchecked),
+            "shared_app" => Cause::SharedApp,
+            "colleague" => Cause::Colleague,
+            "trigger" => Cause::OutsideTrigger,
+            "suspicious" => Cause::SuspiciousText,
+            "others" => Cause::Others,
+            "app_words" => Cause::AppWords(None),
+            _ => Cause::AppWords(Some(AppRef::parse(text.strip_prefix("app_words:")?)?)),
+        };
+        Some(Mark::Paused(cause))
+    }
+
+    /// Whether a named cause may take this mark's place in a row.
+    fn gives_way(self) -> bool {
+        match self {
+            Mark::Unchecked => true,
+            Mark::Paused(cause) => cause.is_weak(),
         }
     }
 
+    /// The one merge of two marks, for the memory and for a row.
     fn stronger(self, other: Mark) -> Mark {
         match (self, other) {
-            (Mark::Paused(Cause::Others), other) => other,
-            (this, Mark::Paused(Cause::Others)) => this,
-            (Mark::Paused(a), Mark::Paused(b)) => Mark::Paused(a.min(b)),
-            (Mark::Paused(a), Mark::Unchecked) => Mark::Paused(a),
-            (Mark::Unchecked, other) => other,
+            (Mark::Paused(a), Mark::Paused(b)) => Mark::Paused(a.stronger(b)),
+            (Mark::Paused(cause), Mark::Unchecked) | (Mark::Unchecked, Mark::Paused(cause))
+                if !cause.is_weak() =>
+            {
+                Mark::Paused(cause)
+            }
+            (Mark::Unchecked, Mark::Paused(_) | Mark::Unchecked)
+            | (Mark::Paused(_), Mark::Unchecked) => Mark::Unchecked,
         }
     }
 }
@@ -315,17 +411,17 @@ struct Findings {
     chats: Vec<(String, String)>,
     /// Whose saved choices the run would use.
     workspace: Option<String>,
-    /// What is being read now is reached by way of a report, so other people's words found
-    /// there do not count. Every other cause and every doubt does.
+    /// What is being read now is reached by way of a report, so a weak cause found there does
+    /// not count. Every other cause and every doubt does.
     behind_report: bool,
 }
 
 impl Findings {
     fn cause(&mut self, cause: Cause) {
-        if self.behind_report && cause == Cause::Others {
+        if self.behind_report && cause.is_weak() {
             return;
         }
-        self.cause = Some(self.cause.map_or(cause, |old| old.min(cause)));
+        self.cause = Some(self.cause.map_or(cause, |old| old.stronger(cause)));
     }
 
     fn doubt(&mut self, doubt: Unchecked) {
@@ -334,22 +430,20 @@ impl Findings {
 
     /// Reads a stored cause. `unchecked` is the doubt for a mark that says so.
     fn mark(&mut self, text: &str, unchecked: Unchecked) {
-        match text {
-            "" => {}
-            "shared_app" => self.cause(Cause::SharedApp),
-            "colleague" => self.cause(Cause::Colleague),
-            "trigger" => self.cause(Cause::OutsideTrigger),
-            "suspicious" => self.cause(Cause::SuspiciousText),
-            "others" => self.cause(Cause::Others),
-            "unchecked" => self.doubt(unchecked),
-            _ => self.doubt(Unchecked::History),
+        if text.is_empty() {
+            return;
+        }
+        match Mark::parse(text) {
+            Some(Mark::Paused(cause)) => self.cause(cause),
+            Some(Mark::Unchecked) => self.doubt(unchecked),
+            None => self.doubt(Unchecked::History),
         }
     }
 
-    /// The cause that stands. Other people's words give way to a doubt.
+    /// The cause that stands. A weak one gives way to a doubt.
     fn standing_cause(&self) -> Option<Cause> {
         self.cause
-            .filter(|cause| *cause != Cause::Others || self.doubt.is_none())
+            .filter(|cause| !cause.is_weak() || self.doubt.is_none())
     }
 
     /// What to write down, `None` when nothing is against the run.
@@ -716,18 +810,25 @@ fn write_mark_on(
     key2: &str,
     cause: &str,
 ) -> rusqlite::Result<()> {
-    // Only from clear to a pause, and from a weaker pause to a stronger one: other people's words
-    // give way to anything else, "unchecked" to a named cause. A pause is never lifted, and a
-    // named cause is never replaced.
+    // Only from clear to a pause, and from a weaker pause to a stronger one, as the one merge
+    // says. A pause is never lifted, and a named cause, or a word this node doesn't know, is
+    // never replaced. The caller holds the connection, so nothing is written between the two.
+    let next = match stored_mark(connection, kind, key1, key2)? {
+        None => cause.to_string(),
+        Some(_) if cause.is_empty() => return Ok(()),
+        Some(stored) if stored.is_empty() => cause.to_string(),
+        Some(stored) => match Mark::parse(&stored) {
+            Some(old) if old.gives_way() => old
+                .stronger(Mark::parse(cause).unwrap_or(Mark::Unchecked))
+                .text(),
+            _ => return Ok(()),
+        },
+    };
     connection.execute(
         "INSERT INTO paused_marks (kind, key1, key2, cause, marked_at) \
          VALUES (?1, ?2, ?3, ?4, ?5) \
-         ON CONFLICT (kind, key1, key2) DO UPDATE SET cause = excluded.cause \
-         WHERE excluded.cause <> '' AND (paused_marks.cause = '' \
-            OR (paused_marks.cause = 'others' AND excluded.cause <> 'others') \
-            OR (paused_marks.cause = 'unchecked' \
-                AND excluded.cause NOT IN ('unchecked', 'others')))",
-        params![kind, key1, key2, cause, crate::spaces::now()],
+         ON CONFLICT (kind, key1, key2) DO UPDATE SET cause = excluded.cause",
+        params![kind, key1, key2, next, crate::spaces::now()],
     )?;
     Ok(())
 }
@@ -799,9 +900,9 @@ pub(crate) fn retry_unsaved(store: &SqliteWorkflowStore) {
     for (key, mark) in pending {
         let written = match &key {
             MarkKey::Chat { space, thread } => {
-                write_mark(store, "chat", space, thread, mark.text())
+                write_mark(store, "chat", space, thread, &mark.text())
             }
-            MarkKey::Run(run_id) => write_mark(store, "run", run_id, "", mark.text()),
+            MarkKey::Run(run_id) => write_mark(store, "run", run_id, "", &mark.text()),
             MarkKey::Session(_) => continue,
         };
         match written {
@@ -811,20 +912,21 @@ pub(crate) fn retry_unsaved(store: &SqliteWorkflowStore) {
     }
 }
 
-/// Marks a run and its chat as paused. False when a mark for other people's words was not written.
+/// Marks a run and its chat as paused. False when a mark for a weak cause was not written.
 fn pause(
     store: &SqliteWorkflowStore,
     run_id: &str,
     chat: Option<&(String, String)>,
     mark: Mark,
 ) -> bool {
-    // Other people's words never wait in memory: a mark that waits reads as "could not check",
-    // which travels with a report. A check finds them again in the row they came from.
-    if mark == Mark::Paused(Cause::Others) {
+    // A weak cause never waits in memory: a mark that waits reads as "could not check", which
+    // travels with a report. A check finds it again in the row it came from.
+    if matches!(mark, Mark::Paused(cause) if cause.is_weak()) {
+        let text = mark.text();
         let chat_written = chat
-            .map(|(space, thread)| write_mark(store, "chat", space, thread, mark.text()))
+            .map(|(space, thread)| write_mark(store, "chat", space, thread, &text))
             .transpose();
-        let run_written = write_mark(store, "run", run_id, "", mark.text());
+        let run_written = write_mark(store, "run", run_id, "", &text);
         if let Err(e) = chat_written.and(run_written) {
             tracing::error!("a paused mark was not saved for run {run_id}: {e}");
             return false;
@@ -848,12 +950,14 @@ fn pause(
 }
 
 /// Pauses saved choices for the words a marked tool is about to bring: the run bound to the
-/// session and its chat, both rows or none, and nothing kept in memory for later. A session with
-/// no run has no saved choices, so nothing is written. An error means the call must not run. It
+/// session and its chat, both rows or none, and nothing kept in memory for later. `cause` says
+/// whose words they are, and is a weak one. A session with no run has no saved choices, so
+/// nothing is written. An error means the call must not run. It
 /// must return before the call is answered. Takes the store's connection.
 pub(crate) fn pause_for_outside_words(
     store: &SqliteWorkflowStore,
     session_id: &str,
+    cause: Cause,
 ) -> Result<(), OrchestratorError> {
     let connection = store
         .connection
@@ -864,16 +968,16 @@ pub(crate) fn pause_for_outside_words(
         return Ok(());
     };
     let chat = chat_of_run(&tx, &run_id)?;
-    let others = Mark::Paused(Cause::Others);
+    let words = Mark::Paused(cause);
     // A run's own mark stands for all that is behind it. A run with none was never screened, and
-    // "others" there would stop at a report: what is behind it "could not be checked".
+    // a weak cause there would stop at a report: what is behind it "could not be checked".
     let run_mark = match stored_mark(&tx, "run", &run_id, "")? {
-        Some(_) => others,
+        Some(_) => words,
         None => Mark::Unchecked,
     };
-    write_mark_on(&tx, "run", &run_id, "", run_mark.text())?;
+    write_mark_on(&tx, "run", &run_id, "", &run_mark.text())?;
     if let Some((space, thread)) = &chat {
-        write_mark_on(&tx, "chat", space, thread, others.text())?;
+        write_mark_on(&tx, "chat", space, thread, &words.text())?;
     }
     tx.commit()?;
     Ok(())
@@ -1064,17 +1168,14 @@ pub(crate) fn note_grant(
     grant_id: &str,
     session_id: &str,
 ) -> Result<(), OrchestratorError> {
-    let cause = pause_to_carry(store, session_id).unwrap_or("");
-    write_mark(store, "grant", grant_id, "", cause)
+    let cause = pause_to_carry(store, session_id).unwrap_or_default();
+    write_mark(store, "grant", grant_id, "", &cause)
 }
 
 /// The pause that what the session's run makes starts with, as a mark's cause: `None` when its
 /// saved choices are not paused, `unchecked` when that can't be told. Takes the store's
 /// connection: do not hold it.
-pub(crate) fn pause_to_carry(
-    store: &SqliteWorkflowStore,
-    session_id: &str,
-) -> Option<&'static str> {
+pub(crate) fn pause_to_carry(store: &SqliteWorkflowStore, session_id: &str) -> Option<String> {
     match check_session(store, session_id) {
         Verdict::Clear(_) => None,
         Verdict::Paused(cause) => Some(Mark::Paused(cause).text()),
@@ -2119,6 +2220,22 @@ mod tests {
     }
 
     #[test]
+    fn words_from_a_shared_app_stop_at_a_report() {
+        let parent = Chat::new();
+        parent.clear_run("run-p", "sess-p");
+        let child = parent.elsewhere();
+        child.screened("run-c", "sess-c", Some("delegate:run-p"), &[]);
+        pause_for_outside_words(&child.store, "sess-c", app_a()).unwrap();
+        parent.reported("run-c", "run-p", "run-r");
+        let report = report_of(&parent);
+        assert!(is_clear(&report), "{report:?}");
+        assert_eq!(
+            check_session(&child.store, "sess-c"),
+            Verdict::Paused(app_a())
+        );
+    }
+
+    #[test]
     fn suspicious_text_after_others_still_travels() {
         let flagged = Verdict::Paused(Cause::SuspiciousText);
         let (parent, child) = child_that_read_outside_words();
@@ -2202,26 +2319,44 @@ mod tests {
     }
 
     #[test]
-    fn others_travels_on_every_way_but_a_report() {
+    fn a_weak_cause_travels_on_every_way_but_a_report() {
+        for cause in [Cause::Others, Cause::AppWords(None), app_a()] {
+            travels_on_every_way_but_a_report(cause);
+        }
+    }
+
+    fn travels_on_every_way_but_a_report(cause: Cause) {
+        let paused = || Verdict::Paused(cause);
         let chat = Chat::new();
         chat.clear_run("run-p", "sess-p");
-        read_outside_words(&chat, "run-p");
+        pause_for_outside_words(&chat.store, "sess-p", cause).unwrap();
+        // A new chat that the run opens starts with it.
+        let carried = pause_to_carry(&chat.store, "sess-p").unwrap();
+        let opened = chat.new_thread();
+        mark_new_chat(
+            &opened.store.connection.lock().unwrap(),
+            &opened.space,
+            &opened.thread,
+            &carried,
+        )
+        .unwrap();
+        assert_eq!(opened.screened("run-o", "sess-o", None, &[]), paused());
         // The chat's next message, and the thread that continues it after an agent's update.
-        assert_eq!(chat.screened("run-n", "sess-n", None, &[]), OTHERS);
+        assert_eq!(chat.screened("run-n", "sess-n", None, &[]), paused());
         let next = chat.continued();
-        assert_eq!(next.screened("run-u", "sess-u", None, &[]), OTHERS);
+        assert_eq!(next.screened("run-u", "sess-u", None, &[]), paused());
         // A hand-off to another agent.
         let child = chat.elsewhere();
         assert_eq!(
             child.screened("run-c", "sess-c", Some("delegate:run-p"), &[]),
-            OTHERS
+            paused()
         );
         // A background job.
         let copy = chat.elsewhere();
         copy.copy_of(&chat, "bg_1", "run-p");
         assert_eq!(
             copy.screened("run-job", "sess-job", Some("background:bg_1"), &[]),
-            OTHERS
+            paused()
         );
         // A schedule or a delayed message runs on the grant the run made.
         note_grant(&chat.store, "rg_1", "sess-p").unwrap();
@@ -2237,7 +2372,7 @@ mod tests {
             [],
         );
         screen_run(&fired.store, "run-s", &[], true);
-        assert_eq!(check_session(&fired.store, "sess-s"), OTHERS);
+        assert_eq!(check_session(&fired.store, "sess-s"), paused());
         // A report back up does not carry it.
         let parent = chat.elsewhere();
         parent.clear_run("run-q", "sess-q");
@@ -2349,53 +2484,133 @@ mod tests {
         write_mark(&chat.store, kind, key1, key2, cause).unwrap();
     }
 
-    #[test]
-    fn a_stronger_cause_replaces_others() {
-        // From weak to strong. The four named causes are the last ones.
-        const MARKS: [(&str, Mark); 6] = [
-            ("others", Mark::Paused(Cause::Others)),
-            ("unchecked", Mark::Unchecked),
-            ("suspicious", Mark::Paused(Cause::SuspiciousText)),
-            ("trigger", Mark::Paused(Cause::OutsideTrigger)),
-            ("colleague", Mark::Paused(Cause::Colleague)),
-            ("shared_app", Mark::Paused(Cause::SharedApp)),
+    fn app_a() -> Cause {
+        Cause::AppWords(Some(AppRef::of("page-a")))
+    }
+
+    /// Every kind of mark from weak to strong, two apps among them.
+    fn every_mark() -> Vec<(String, Mark)> {
+        let app = |page: &str| Mark::Paused(Cause::AppWords(Some(AppRef::of(page))));
+        let marks = [
+            Mark::Paused(Cause::AppWords(None)),
+            app("page-a"),
+            app("page-b"),
+            Mark::Paused(Cause::Others),
+            Mark::Unchecked,
+            Mark::Paused(Cause::SuspiciousText),
+            Mark::Paused(Cause::OutsideTrigger),
+            Mark::Paused(Cause::Colleague),
+            Mark::Paused(Cause::SharedApp),
         ];
-        let named = |text: &str| !matches!(text, "others" | "unchecked");
+        marks.map(|mark| (mark.text(), mark)).to_vec()
+    }
+
+    /// The two marks of different apps in [`every_mark`], and what they make.
+    const APPS: [usize; 2] = [1, 2];
+    const OTHERS_AT: usize = 3;
+
+    fn merged(i: usize, j: usize) -> usize {
+        if i != j && APPS.contains(&i) && APPS.contains(&j) {
+            OTHERS_AT
+        } else {
+            i.max(j)
+        }
+    }
+
+    #[test]
+    fn a_stored_word_is_read_back() {
+        for (text, mark) in every_mark() {
+            assert_eq!(Mark::parse(&text), Some(mark), "{text}");
+        }
+        assert_eq!(every_mark()[0].0, "app_words");
+        assert_eq!(app_ref_text("page-a").len(), "app_words:".len() + 32);
+        for unknown in [
+            "",
+            "app_words:",
+            "app_words:12",
+            "app_words:+000000000000000000000000000000a",
+            "app_words:zz000000000000000000000000000000",
+            "new_word",
+        ] {
+            assert_eq!(Mark::parse(unknown), None, "{unknown}");
+            let mut found = Findings::default();
+            found.mark(unknown, Unchecked::Run);
+            let doubt = (!unknown.is_empty()).then_some(Unchecked::History);
+            assert_eq!((found.cause, found.doubt), (None, doubt), "{unknown}");
+        }
+        // A row with a word this node doesn't know is kept.
+        let chat = Chat::new();
+        chat.clear_run("run-1", "sess-1");
+        save(&chat, "chat", "new_word");
+        save(&chat, "chat", "suspicious");
+        assert_eq!(row_cause(&chat, "chat"), "new_word");
+    }
+
+    fn app_ref_text(page: &str) -> String {
+        Mark::Paused(Cause::AppWords(Some(AppRef::of(page)))).text()
+    }
+
+    #[test]
+    fn every_pair_of_marks_keeps_the_stronger_one() {
+        let marks = every_mark();
         let verdict = |mark: Mark, doubt: Unchecked| match mark {
             Mark::Paused(cause) => Verdict::Paused(cause),
             Mark::Unchecked => Verdict::CouldNotCheck(doubt),
         };
-        for (i, (first, first_mark)) in MARKS.into_iter().enumerate() {
-            for (j, (second, second_mark)) in MARKS.into_iter().enumerate() {
-                // In memory, in either order, the stronger one is kept.
-                let strongest = if i >= j { first_mark } else { second_mark };
-                assert_eq!(
-                    first_mark.stronger(second_mark),
-                    strongest,
-                    "{first} then {second}"
-                );
+        for (i, (first, first_mark)) in marks.iter().enumerate() {
+            for (j, (second, second_mark)) in marks.iter().enumerate() {
+                let (first_mark, second_mark) = (*first_mark, *second_mark);
+                let both = format!("{first} then {second}");
+                let strongest = marks[merged(i, j)].1;
+                assert_eq!(first_mark.stronger(second_mark), strongest, "{both}");
+                // Three marks give the same however they are grouped.
+                for (_, third) in &marks {
+                    assert_eq!(
+                        first_mark.stronger(second_mark).stronger(*third),
+                        first_mark.stronger(second_mark.stronger(*third)),
+                        "{both}"
+                    );
+                }
+
+                // In memory.
                 let unsaved = UnsavedMarks::default();
                 let key = MarkKey::Run("run-1".into());
                 unsaved.put(key.clone(), first_mark);
                 unsaved.put(key.clone(), second_mark);
-                assert_eq!(unsaved.lock()[&key], strongest, "{first} then {second}");
+                assert_eq!(unsaved.lock()[&key], strongest, "{both}");
+
+                // In the findings.
+                let mut found = Findings::default();
+                found.mark(first, Unchecked::Run);
+                found.mark(second, Unchecked::Run);
+                assert_eq!(found.pause(), Some(strongest), "{both}");
+                // Behind a report a weak cause found there is dropped, and no other one.
+                let mut found = Findings::default();
+                found.mark(first, Unchecked::Run);
+                found.behind_report = true;
+                found.mark(second, Unchecked::Run);
+                let travels = match second_mark {
+                    Mark::Paused(cause) if cause.is_weak() => first_mark,
+                    Mark::Paused(_) | Mark::Unchecked => strongest,
+                };
+                assert_eq!(found.pause(), Some(travels), "behind a report: {both}");
 
                 // In a row, a named cause is never renamed.
-                let kept = if named(first) || j <= i {
-                    (first, first_mark)
+                let kept = if first_mark.gives_way() {
+                    strongest
                 } else {
-                    (second, second_mark)
+                    first_mark
                 };
                 for (kind, doubt) in [("chat", Unchecked::History), ("run", Unchecked::Run)] {
                     let chat = Chat::new();
                     chat.clear_run("run-1", "sess-1");
                     save(&chat, kind, first);
                     save(&chat, kind, second);
-                    assert_eq!(row_cause(&chat, kind), kept.0, "{kind}: {first}, {second}");
+                    assert_eq!(row_cause(&chat, kind), kept.text(), "{kind}: {both}");
                     assert_eq!(
                         check_session(&chat.store, "sess-1"),
-                        verdict(kept.1, doubt),
-                        "{kind}: {first}, {second}"
+                        verdict(kept, doubt),
+                        "{kind}: {both}"
                     );
                 }
 
@@ -2416,32 +2631,73 @@ mod tests {
                 );
             }
         }
-        // Clear gives way to it, and clear never lifts it.
-        for order in [["", "others"], ["others", ""]] {
-            let chat = Chat::new();
-            chat.clear_run("run-1", "sess-1");
-            for cause in order {
-                save(&chat, "run", cause);
+        // Clear gives way to each, and clear never lifts it.
+        for (word, _) in &marks {
+            for order in [["", word.as_str()], [word.as_str(), ""]] {
+                let chat = Chat::new();
+                chat.clear_run("run-1", "sess-1");
+                for cause in order {
+                    save(&chat, "run", cause);
+                }
+                assert_eq!(&row_cause(&chat, "run"), word, "{order:?}");
             }
-            assert_eq!(row_cause(&chat, "run"), "others", "{order:?}");
         }
     }
 
     #[test]
-    fn others_never_waits_in_memory() {
+    fn one_app_stays_named_and_a_second_makes_other_peoples_words() {
         let chat = Chat::new();
         chat.clear_run("run-1", "sess-1");
-        save(&chat, "chat", "others");
-        chat.sql(NO_MARKS, []);
-        let paused = Verdict::Paused(Cause::Others);
-        // The run's row can't be written: nothing waits, and nothing becomes "could not check".
-        assert_eq!(check_session(&chat.store, "sess-1"), paused);
-        assert!(chat.store.unsaved_marks.lock().is_empty());
-        assert_eq!(check_session(&chat.store, "sess-1"), paused);
-        chat.sql("DROP TRIGGER no_marks", []);
-        assert_eq!(check_session(&chat.store, "sess-1"), paused);
-        assert_eq!(row_cause(&chat, "run"), "others");
-        assert_eq!(row_cause(&chat, "chat"), "others");
+        let read = |cause: Cause| {
+            pause_for_outside_words(&chat.store, "sess-1", cause).unwrap();
+            let verdict = check_session(&chat.store, "sess-1");
+            assert_eq!(row_cause(&chat, "run"), row_cause(&chat, "chat"));
+            verdict
+        };
+        let list = Cause::AppWords(None);
+        let paused = Verdict::Paused(app_a());
+        // A list before an app, and one after it.
+        assert_eq!(read(list), Verdict::Paused(list));
+        assert_eq!(read(app_a()), paused);
+        assert_eq!(read(list), paused);
+        assert_eq!(read(app_a()), paused);
+        // A second app, and nothing brings the first one's name back.
+        let second = Cause::AppWords(Some(AppRef::of("page-b")));
+        assert_eq!(read(second), OTHERS);
+        assert_eq!(read(app_a()), OTHERS);
+        assert_eq!(read(list), OTHERS);
+
+        // The same when the two apps were read in two runs of one chat.
+        let chat = Chat::new();
+        chat.clear_run("run-1", "sess-1");
+        pause_for_outside_words(&chat.store, "sess-1", app_a()).unwrap();
+        assert_eq!(chat.screened("run-2", "sess-2", None, &["run-1"]), paused);
+        pause_for_outside_words(&chat.store, "sess-2", second).unwrap();
+        assert_eq!(chat.screened("run-3", "sess-3", None, &[]), OTHERS);
+    }
+
+    #[test]
+    fn a_weak_cause_never_waits_in_memory() {
+        for cause in [Cause::Others, Cause::AppWords(None), app_a()] {
+            let chat = Chat::new();
+            chat.clear_run("run-1", "sess-1");
+            let word = Mark::Paused(cause).text();
+            save(&chat, "chat", &word);
+            chat.sql(NO_MARKS, []);
+            let paused = Verdict::Paused(cause);
+            // The run's row can't be written: nothing waits, and nothing becomes "could not
+            // check".
+            assert_eq!(check_session(&chat.store, "sess-1"), paused);
+            assert!(chat.store.unsaved_marks.lock().is_empty());
+            assert_eq!(check_session(&chat.store, "sess-1"), paused);
+            // And a mark that can't be written stops the call.
+            assert!(pause_for_outside_words(&chat.store, "sess-1", cause).is_err());
+            assert!(chat.store.unsaved_marks.lock().is_empty());
+            chat.sql("DROP TRIGGER no_marks", []);
+            assert_eq!(check_session(&chat.store, "sess-1"), paused);
+            assert_eq!(row_cause(&chat, "run"), word);
+            assert_eq!(row_cause(&chat, "chat"), word);
+        }
     }
 
     #[test]
@@ -2479,6 +2735,28 @@ mod tests {
     }
 
     #[test]
+    fn words_from_a_shared_app_have_their_card_text() {
+        for cause in [Cause::AppWords(None), app_a()] {
+            let chat = Chat::new();
+            chat.clear_run("run-1", "sess-1");
+            pause_for_outside_words(&chat.store, "sess-1", cause).unwrap();
+            let verdict = check_session(&chat.store, "sess-1");
+            assert_eq!(verdict, Verdict::Paused(cause));
+            assert_eq!(
+                verdict.card_reason(),
+                Some(
+                    "this chat holds words from a shared app: asks every time, \
+                     a new chat starts clean"
+                )
+            );
+            assert_eq!(
+                crate::chores::words_note(&verdict),
+                "Someone else's words are in this chat."
+            );
+        }
+    }
+
+    #[test]
     fn others_is_not_a_foreign_start() {
         let parent = Chat::new();
         parent.clear_run("run-1", "sess-1");
@@ -2491,11 +2769,22 @@ mod tests {
         );
         assert!(!started_by_another(&parent.store, "run-1"));
         assert!(!started_by_another(&parent.store, "run-c"));
+        let word = app_ref_text("page-a");
+        let parent = Chat::new();
+        parent.clear_run("run-1", "sess-1");
+        save(&parent, "chat", &word);
+        save(&parent, "run", &word);
+        let child = parent.elsewhere();
+        assert_eq!(
+            child.screened("run-c", "sess-c", Some("delegate:run-1"), &[]),
+            Verdict::Paused(app_a())
+        );
+        assert!(!started_by_another(&parent.store, "run-c"));
     }
 
     #[test]
     fn the_pause_of_a_marked_tool_covers_what_there_is() {
-        let pause = |chat: &Chat| pause_for_outside_words(&chat.store, "sess-1");
+        let pause = |chat: &Chat| pause_for_outside_words(&chat.store, "sess-1", Cause::Others);
         let marks = |chat: &Chat| -> i64 {
             let conn = chat.store.connection.lock().unwrap();
             conn.query_row("SELECT COUNT(*) FROM paused_marks", [], |row| row.get(0))
@@ -2550,7 +2839,7 @@ mod tests {
         let open = || Arc::new(SqliteWorkflowStore::open(&path).unwrap());
         let chat = Chat::on(open());
         chat.clear_run("run-1", "sess-1");
-        pause_for_outside_words(&chat.store, "sess-1").unwrap();
+        pause_for_outside_words(&chat.store, "sess-1", Cause::Others).unwrap();
         let (space, thread) = (chat.space.clone(), chat.thread.clone());
         drop(chat);
 
@@ -2567,6 +2856,27 @@ mod tests {
         assert_eq!(check_session(&chat.store, "sess-2"), OTHERS);
         // And the chat's next message.
         assert_eq!(chat.screened("run-2", "sess-3", None, &[]), OTHERS);
+    }
+
+    #[test]
+    fn the_name_of_an_app_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let open = || Arc::new(SqliteWorkflowStore::open(&path).unwrap());
+        let chat = Chat::on(open());
+        chat.clear_run("run-1", "sess-1");
+        pause_for_outside_words(&chat.store, "sess-1", app_a()).unwrap();
+        let (space, thread) = (chat.space.clone(), chat.thread.clone());
+        drop(chat);
+        let chat = Chat {
+            store: open(),
+            space,
+            thread,
+        };
+        assert_eq!(
+            check_session(&chat.store, "sess-1"),
+            Verdict::Paused(app_a())
+        );
     }
 
     #[test]

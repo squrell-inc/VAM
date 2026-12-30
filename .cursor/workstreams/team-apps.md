@@ -615,9 +615,9 @@ integration tests and a microVM (a cold start on a real node).
 ### W1: the new cause
 W1 and W2 may be built before TA2's second PR merges (coordinator for Roshan, 2026-12-30); the pull request still waits for it.
 
-- [ ] `TA-4.2` **The mark** (R109, R110). The cause, its word, the one merge, the findings (also behind a report), `pause`, and `pause_for_outside_words` with the cause as an argument. Tests: every pair of marks in both orders,
+- [x] `TA-4.2` **The mark** (R109, R110). The cause, its word, the one merge, the findings (also behind a report), `pause`, and `pause_for_outside_words` with the cause as an argument. Tests: every pair of marks in both orders,
   "could not check" too, in the table, in memory and in the findings; one app, a second app, a list before and after; a restart; a hand-off, a background job, a report, a schedule, a new chat and a continued one.
-- [ ] `TA-4.3` **Every place that asks** (R110). `card_reason` "this chat holds words from a shared app: asks every time, a new chat starts clean"; `words_note`; `choice_use`; the lists of causes in tests. No catch-all arm.
+- [x] `TA-4.3` **Every place that asks** (R110). `card_reason` "this chat holds words from a shared app: asks every time, a new chat starts clean"; `words_note`; `choice_use`; the lists of causes in tests. No catch-all arm.
   Tests: a saved choice for another tool asks; a chore asks.
 
 **Traps**

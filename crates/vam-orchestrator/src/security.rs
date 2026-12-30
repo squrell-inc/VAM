@@ -2482,7 +2482,11 @@ impl SessionSecurityContext {
         // choices pause in the run and its chat before the machine is answered (TM-R21). A pause
         // that can't be written stops the call (TM-R22).
         if catalog_entry.brings_outside_words && outcome.is_allowed() {
-            if let Err(e) = crate::whose_words::pause_for_outside_words(store, &self.session_id) {
+            if let Err(e) = crate::whose_words::pause_for_outside_words(
+                store,
+                &self.session_id,
+                crate::whose_words::Cause::Others,
+            ) {
                 decided_by = crate::run_facts::decided_by::HOST_ERROR;
                 let why = format!("saved choices could not be paused: {e}");
                 outcome = decided(Err(ToolFailure::fault(why)), &mut fault);
