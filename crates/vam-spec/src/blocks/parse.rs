@@ -3,7 +3,7 @@
 
 use super::issue::Code;
 use super::lex::{lex, ParseError, Tok, Token};
-use super::model::{Call, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};
+use super::model::{Call, Define, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};
 
 /// Names that cannot be statement names.
 pub const RESERVED: [&str; 11] = [
@@ -15,6 +15,13 @@ pub const RESERVED: [&str; 11] = [
 /// components; this only keeps the recursive parser safe on hostile input).
 const MAX_PARSE_DEPTH: usize = 96;
 
+/// Most operators of one statement. A chain like `1+1+...` nests one level for each, and what
+/// walks, copies or drops the tree goes down level by level.
+const MAX_OPERATORS: usize = 96;
+
+/// Most bytes of the program of an app page (grammar.md section 12).
+pub const MAX_APP_SOURCE_BYTES: usize = 64 * 1024;
+
 /// `[a-z][a-z0-9_]{0,39}`.
 pub fn valid_name(s: &str) -> bool {
     let mut it = s.chars();
@@ -24,23 +31,25 @@ pub fn valid_name(s: &str) -> bool {
 }
 
 pub fn parse(src: &str) -> Result<Program, ParseError> {
-    let toks = lex(src)?;
-    Parser {
-        t: toks,
-        i: 0,
-        depth: 0,
-    }
-    .program()
+    Parser::new(lex(src)?).program(None)
+}
+
+/// [`parse`] for a file of an app made of files, which may also make own blocks (FA-R310).
+pub(crate) fn parse_blocks(src: &str) -> Result<(Program, Vec<Define>), ParseError> {
+    let mut defines = Vec::new();
+    let program = Parser::new(lex(src)?).program(Some(&mut defines))?;
+    Ok((program, defines))
 }
 
 /// Parses the text inside `{...}` of an interpolation as one expression.
 pub fn parse_inner(src: &str) -> Result<Expr, ParseError> {
-    let toks = lex(src)?;
-    let mut p = Parser {
-        t: toks,
-        i: 0,
-        depth: 0,
-    };
+    parse_inner_in(src, &[])
+}
+
+/// [`parse_inner`] inside the body of an own block, where `p.name` goes on from a parameter.
+pub(crate) fn parse_inner_in(src: &str, params: &[String]) -> Result<Expr, ParseError> {
+    let mut p = Parser::new(lex(src)?);
+    p.params = params.to_vec();
     let e = p.expr()?;
     if !matches!(p.peek().tok, Tok::Nl) {
         let t = p.peek();
@@ -59,6 +68,9 @@ struct Parser {
     t: Vec<Token>,
     i: usize,
     depth: usize,
+    operators: usize,
+    /// The parameters of the own block whose body is being read.
+    params: Vec<String>,
 }
 
 fn describe(t: &Token) -> String {
@@ -73,6 +85,99 @@ fn describe(t: &Token) -> String {
 }
 
 impl Parser {
+    fn new(t: Vec<Token>) -> Self {
+        Parser {
+            t,
+            i: 0,
+            depth: 0,
+            operators: 0,
+            params: Vec::new(),
+        }
+    }
+
+    /// Whether `Name(...) =` starts here.
+    fn defines(&self) -> bool {
+        if !matches!(self.peek().tok, Tok::Id(_)) || !self.is_p_at(1, "(") {
+            return false;
+        }
+        let mut open = 0usize;
+        for (k, t) in self.t.iter().enumerate().skip(self.i + 1) {
+            match t.tok {
+                Tok::P("(" | "[" | "{") => open += 1,
+                Tok::P(")" | "]" | "}") => open = open.saturating_sub(1),
+                Tok::Eof => return false,
+                _ => {}
+            }
+            if open == 0 {
+                return matches!(self.t.get(k + 1).map(|t| &t.tok), Some(Tok::P("=")));
+            }
+        }
+        false
+    }
+
+    fn define(&mut self) -> Result<Define, ParseError> {
+        let tok = self.next();
+        let Tok::Id(name) = tok.tok else {
+            return Err(ParseError::new(
+                Code::Syntax,
+                tok.line,
+                tok.col,
+                "an own block starts with its name",
+                "",
+            ));
+        };
+        self.expect_p("(", "")?;
+        let mut params = Vec::new();
+        while !self.is_p(")") {
+            let t = self.next();
+            let Tok::Id(param) = t.tok else {
+                return Err(ParseError::new(
+                    Code::Syntax,
+                    t.line,
+                    t.col,
+                    format!("expected the name of a parameter, found {}", describe(&t)),
+                    format!("write {name}(a, b) = ..."),
+                ));
+            };
+            params.push(param);
+            if !self.is_p(")") {
+                self.expect_p(",", "separate parameters with commas")?;
+            }
+        }
+        self.next();
+        self.expect_p("=", "")?;
+        self.operators = 0;
+        self.params = params;
+        let expr = self.expr();
+        let params = std::mem::take(&mut self.params);
+        let expr = expr?;
+        self.line_ends()?;
+        Ok(Define {
+            name,
+            params,
+            expr,
+            line: tok.line,
+            col: tok.col,
+        })
+    }
+
+    fn line_ends(&mut self) -> Result<(), ParseError> {
+        let end = self.next();
+        if matches!(end.tok, Tok::Nl) {
+            return Ok(());
+        }
+        Err(ParseError::new(
+            Code::Syntax,
+            end.line,
+            end.col,
+            format!(
+                "unexpected {} after the end of the statement",
+                describe(&end)
+            ),
+            "one statement per line; check for a missing comma or bracket",
+        ))
+    }
+
     fn peek(&self) -> &Token {
         let last = self.t.len() - 1;
         &self.t[self.i.min(last)]
@@ -109,7 +214,8 @@ impl Parser {
         }
     }
 
-    fn program(&mut self) -> Result<Program, ParseError> {
+    /// With `defines`, own blocks may stand between the statements.
+    fn program(&mut self, mut defines: Option<&mut Vec<Define>>) -> Result<Program, ParseError> {
         let mut stmts = Vec::new();
         loop {
             while matches!(self.peek().tok, Tok::Nl) {
@@ -118,7 +224,10 @@ impl Parser {
             if matches!(self.peek().tok, Tok::Eof) {
                 break;
             }
-            stmts.push(self.statement()?);
+            match defines.as_deref_mut() {
+                Some(found) if self.defines() => found.push(self.define()?),
+                _ => stmts.push(self.statement()?),
+            }
         }
         Ok(Program { stmts })
     }
@@ -180,20 +289,9 @@ impl Parser {
             ));
         }
         self.expect_p("=", &format!("write {name} = Component(...)"))?;
+        self.operators = 0;
         let expr = self.expr()?;
-        let end = self.next();
-        if !matches!(end.tok, Tok::Nl) {
-            return Err(ParseError::new(
-                Code::Syntax,
-                end.line,
-                end.col,
-                format!(
-                    "unexpected {} after the end of the statement",
-                    describe(&end)
-                ),
-                "one statement per line; check for a missing comma or bracket",
-            ));
-        }
+        self.line_ends()?;
         Ok(Stmt {
             name,
             expr,
@@ -240,11 +338,21 @@ impl Parser {
         Ok(c)
     }
 
-    fn binary(&mut self, op: &Token, a: Expr, b: Expr) -> Expr {
+    fn binary(&mut self, op: &Token, a: Expr, b: Expr) -> Result<Expr, ParseError> {
+        self.operators += 1;
+        if self.operators > MAX_OPERATORS {
+            return Err(ParseError::new(
+                Code::TooDeep,
+                op.line,
+                op.col,
+                "too many operators in one statement",
+                "work the value out before it reaches the page",
+            ));
+        }
         let Tok::P(p) = &op.tok else {
-            return a;
+            return Ok(a);
         };
-        Expr {
+        Ok(Expr {
             kind: ExprKind::Op {
                 op: (*p).to_string(),
                 a: Box::new(a),
@@ -252,7 +360,7 @@ impl Parser {
             },
             line: op.line,
             col: op.col,
-        }
+        })
     }
 
     fn orx(&mut self) -> Result<Expr, ParseError> {
@@ -260,7 +368,7 @@ impl Parser {
         while self.is_p("||") {
             let o = self.next();
             let b = self.andx()?;
-            a = self.binary(&o, a, b);
+            a = self.binary(&o, a, b)?;
         }
         Ok(a)
     }
@@ -270,7 +378,7 @@ impl Parser {
         while self.is_p("&&") {
             let o = self.next();
             let b = self.cmp()?;
-            a = self.binary(&o, a, b);
+            a = self.binary(&o, a, b)?;
         }
         Ok(a)
     }
@@ -283,7 +391,7 @@ impl Parser {
         {
             let o = self.next();
             let b = self.add()?;
-            return Ok(self.binary(&o, a, b));
+            return self.binary(&o, a, b);
         }
         Ok(a)
     }
@@ -293,7 +401,7 @@ impl Parser {
         while ["+", "-", "*", "/", "%"].iter().any(|p| self.is_p(p)) {
             let o = self.next();
             let b = self.unary()?;
-            a = self.binary(&o, a, b);
+            a = self.binary(&o, a, b)?;
         }
         Ok(a)
     }
@@ -407,6 +515,26 @@ impl Parser {
                         PathRoot::Item
                     };
                     return mk(ExprKind::Path { root, parts });
+                }
+                // `p.a.b` is one name with dots, which no statement can have.
+                if self.is_p(".") && self.params.contains(&w) {
+                    let mut path = w;
+                    while self.is_p(".") {
+                        self.next();
+                        let p = self.next();
+                        let Tok::Id(part) = &p.tok else {
+                            return Err(ParseError::new(
+                                Code::Syntax,
+                                p.line,
+                                p.col,
+                                "expected a field name after '.'",
+                                "",
+                            ));
+                        };
+                        path.push('.');
+                        path.push_str(part);
+                    }
+                    return mk(ExprKind::Ref(path));
                 }
                 if self.is_p(".") {
                     return Err(ParseError::new(

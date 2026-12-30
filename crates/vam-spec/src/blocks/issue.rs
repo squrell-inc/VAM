@@ -127,6 +127,9 @@ pub struct Issue {
     pub col: u32,
     pub message: String,
     pub fix: String,
+    /// The file of an app made of files that `line` is in, when it is not `app.blocks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 impl Issue {
@@ -151,6 +154,7 @@ impl Issue {
             col,
             message: message.into(),
             fix: fix.into(),
+            file: None,
         }
     }
 
@@ -177,6 +181,7 @@ impl Issue {
         s
     }
 
+    #[cfg(feature = "blocks")]
     fn sort_key(&self) -> (u8, u32, u32) {
         (
             match self.severity {
@@ -208,6 +213,7 @@ impl Failed {
     }
 }
 
+#[cfg(feature = "blocks")]
 /// Sorts errors before warnings, by line then column, and keeps the first [`MAX_ISSUES`].
 /// Returns the kept issues and the count of those left out.
 pub fn cap_issues(mut issues: Vec<Issue>) -> (Vec<Issue>, usize) {

@@ -279,7 +279,10 @@ async fn first_request(
     let data_folder = data_folder.to_string();
     let ask = match data {
         Data::Sample => CoreAsk::Sample { data_folder },
-        Data::Copy | Data::Empty => CoreAsk::Prepare { data_folder },
+        Data::Copy | Data::Empty => CoreAsk::Prepare {
+            data_folder,
+            at: None,
+        },
     };
     let ran = core.ask(ask, Some(copy)).await?;
     core.stopped()?;
@@ -381,6 +384,7 @@ async fn press(
         data_folder: data_folder.to_string(),
         action: wanted.button.clone(),
         values,
+        at: None,
     };
     let ran = core.ask(ask, Some(copy)).await?;
     Ok(judge(press.ran(), &ran))

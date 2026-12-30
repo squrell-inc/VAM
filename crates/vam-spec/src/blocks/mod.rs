@@ -5,59 +5,93 @@
 //! round). It does no I/O of its own and evaluates nothing as script: files come only through the
 //! caller's [`FileSource`]. Spec: `spec/features/page-protocol/3-blocks-compiler.md`; grammar:
 //! `spec/page/blocks/reference.md`. Behind the cargo feature `blocks`, because `Html` blocks go
-//! through `vam_page::clean`.
+//! through `vam_page::clean`. The parser alone builds without it: the reader of an app made of
+//! files uses it too.
 
+#[cfg(feature = "blocks")]
 mod app;
+#[cfg(feature = "blocks")]
 mod app_words;
+#[cfg(feature = "blocks")]
 mod ask;
+#[cfg(feature = "blocks")]
 mod catalog;
+#[cfg(feature = "blocks")]
 mod check;
+#[cfg(feature = "blocks")]
 pub mod fit;
+#[cfg(feature = "blocks")]
 mod format;
+#[cfg(feature = "blocks")]
 mod html;
+#[cfg(feature = "blocks")]
 mod icons;
 mod issue;
+#[cfg(feature = "blocks")]
 pub mod layout;
 mod lex;
 mod model;
+pub(crate) mod origin;
+pub(crate) mod own;
 mod parse;
+#[cfg(feature = "blocks")]
 mod print;
+#[cfg(feature = "blocks")]
 mod render;
+#[cfg(feature = "blocks")]
 mod schema;
+#[cfg(feature = "blocks")]
 mod style;
+#[cfg(feature = "blocks")]
 mod svg;
+#[cfg(feature = "blocks")]
 mod template;
 
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "blocks")]
 pub(crate) use app::draw_app_issues;
+#[cfg(feature = "blocks")]
 pub use app::{check_app_page, draw_app_page};
+#[cfg(feature = "blocks")]
 pub use catalog::{
     catalog, catalog_digest, parse_catalog, Catalog, Component, PropSpec, PropType, CATALOG_JSON,
 };
+#[cfg(feature = "blocks")]
 pub use check::{Limits, MAX_CHOICES};
 pub use issue::{Code, Failed, Issue, Severity, MAX_ISSUES};
-pub use model::{Call, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};
+pub use model::{Call, Define, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};
 pub use parse::parse;
+pub(crate) use parse::{
+    parse_blocks, parse_inner, parse_inner_in, valid_name, MAX_APP_SOURCE_BYTES,
+};
+#[cfg(feature = "blocks")]
 pub use print::{print_css, PrintCssError, MAX_PRINT_CSS_BYTES};
+#[cfg(feature = "blocks")]
 pub use render::{
     draw, draw_once, files_of_all_rows, render, render_with_print, CrowdedFilter, Drawn, Refused,
     Theme, HOST_CSS,
 };
+#[cfg(feature = "blocks")]
 pub use schema::infer_schema;
+#[cfg(feature = "blocks")]
 pub use vam_page::FileSource;
 
+#[cfg(feature = "blocks")]
 use serde_json::Value;
 
+#[cfg(feature = "blocks")]
 /// The format id in `page.json` `format`.
 pub const FORMAT_ID: &str = "blocks/1";
 
+#[cfg(feature = "blocks")]
 /// The valid tone names (one list: the org theme and Blocks share it).
 pub const TONES: &[&str] = &[
     "neutral", "info", "success", "warning", "danger", "accent", "muted",
 ];
 
+#[cfg(feature = "blocks")]
 /// A card (a dashboard tile) or an app page: the caps differ (grammar.md section 12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -65,6 +99,7 @@ pub enum Kind {
     App,
 }
 
+#[cfg(feature = "blocks")]
 impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -74,6 +109,7 @@ impl Kind {
     }
 }
 
+#[cfg(feature = "blocks")]
 /// Options for one [`check`].
 #[derive(Clone, Copy)]
 pub struct CheckOptions<'a> {
@@ -86,6 +122,7 @@ pub struct CheckOptions<'a> {
     pub app: Option<&'a crate::app_files::App>,
 }
 
+#[cfg(feature = "blocks")]
 impl CheckOptions<'_> {
     pub fn new(kind: Kind) -> Self {
         CheckOptions {
@@ -96,6 +133,7 @@ impl CheckOptions<'_> {
     }
 }
 
+#[cfg(feature = "blocks")]
 /// A program that passed `check`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Checked {
@@ -117,8 +155,11 @@ pub struct Checked {
     pub warnings_omitted: usize,
     /// SHA-256 of the catalog file, for lane 2 to store per page version.
     pub catalog_digest: String,
+    /// Where the lines of `program` lead (full-apps FA-R314).
+    pub origins: origin::Origins,
 }
 
+#[cfg(feature = "blocks")]
 /// Checks a program. `manifest` is `page.json` (absent for a card with no actions), `snapshot` is
 /// `snapshot.json`: its shape is the schema when `page.json` has no `schema`.
 pub fn check(
@@ -134,6 +175,7 @@ pub fn check(
     check_with_schema(program, manifest, schema, opts)
 }
 
+#[cfg(feature = "blocks")]
 pub(crate) fn check_with_schema(
     program: &str,
     manifest: Option<&Value>,
@@ -143,6 +185,7 @@ pub(crate) fn check_with_schema(
     check_asking(program, manifest, schema, opts).0
 }
 
+#[cfg(feature = "blocks")]
 /// [`check_with_schema`], and the actions that the page asks about, which a program with errors
 /// has too.
 pub(crate) fn check_asking(
@@ -199,7 +242,12 @@ pub(crate) fn check_asking(
         ));
         return fail(issues);
     }
-    let prog = match parse(program) {
+    let own = opts.app.filter(|app| !app.blocks.is_empty());
+    let read = match own {
+        Some(_) => parse_blocks(program).map(|(program, _)| program),
+        None => parse(program),
+    };
+    let mut prog = match read {
         Ok(p) => p,
         Err(pe) => {
             issues.push(Issue::new(
@@ -214,6 +262,49 @@ pub(crate) fn check_asking(
             return fail(issues);
         }
     };
+    let mut origins = origin::Origins::default();
+    if let Some(app) = own {
+        let mut blocks = Vec::new();
+        for block in &app.blocks {
+            let (name, at) = (block.name.as_str(), block.file.clone());
+            let piece = cat.component(name).is_some() || cat.aliases.contains_key(name);
+            let (severity, code, message, fix) = if piece {
+                (
+                    Severity::Error,
+                    Code::DuplicateName,
+                    format!("`{name}` is the name of a piece of VAM"),
+                    "give the own block another name",
+                )
+            } else if !block.used {
+                (
+                    Severity::Warning,
+                    Code::Unused,
+                    format!("the own block `{name}` is not used"),
+                    "use it, or remove it",
+                )
+            } else {
+                blocks.push(block);
+                continue;
+            };
+            let mut issue = Issue::new(severity, code, "/", block.line, 0, message, fix);
+            issue.file = Some(at);
+            issues.push(issue);
+            if !piece {
+                blocks.push(block);
+            }
+        }
+        let screens = app.screens.iter().map(|s| s.name.as_str()).collect();
+        match own::expand(&blocks, &screens, &[("app.blocks", &prog)]) {
+            Ok(mut done) => {
+                origins = done.origins;
+                prog = done.programs.pop().unwrap_or(prog);
+            }
+            Err(wrong) => {
+                issues.extend(wrong);
+                return fail(issues);
+            }
+        }
+    }
     let mut ck = check::Checker::new(
         &prog.stmts,
         cat,
@@ -222,10 +313,15 @@ pub(crate) fn check_asking(
         schema.clone(),
         opts.files,
     );
+    // An app made of files may have more actions than one with its own `page.json`.
+    if opts.app.is_some() {
+        ck.lim.actions = crate::app_manifest::MAX_SMALL_ACTIONS;
+    }
     ck.run();
+    let found = origins.resolve_all(std::mem::take(&mut ck.issues));
     let used = ck.used_actions.clone();
     let asking = std::mem::take(&mut ck.asking_actions);
-    issues.extend(std::mem::take(&mut ck.issues));
+    issues.extend(found);
     if schema.is_none() {
         match opts.kind {
             Kind::App => issues.push(top(
@@ -264,6 +360,7 @@ pub(crate) fn check_asking(
         warnings: issues,
         warnings_omitted: omitted,
         catalog_digest: catalog_digest(),
+        origins,
     };
     (Ok(checked), asking)
 }
