@@ -269,10 +269,12 @@ impl<E: EndAppSession + Clone> Changes<E> {
                 })
                 .await?
             };
+            // An app's own place goes with its app, so its machine ends first (team-apps TA-R15).
+            let in_place = me.store.is_app_place(&space_id)?;
             let (held, space_id) = match target {
                 // As before there was app data: also while an agent works (DS-R333).
-                Target::PageOnly => (None, space_id),
-                Target::Data { .. } => {
+                Target::PageOnly if !in_place => (None, space_id),
+                _ => {
                     let (held, space_id) = me.hold_where(&page_id, &space_id, None).await?;
                     (Some(held), space_id)
                 }

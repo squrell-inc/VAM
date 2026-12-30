@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 mod app_data;
-pub use app_data::{DataFolders, DataFrom, DataIn};
+pub use app_data::{DataFolders, DataFrom, DataIn, MovedFolders};
 
 /// How a session's Drive9 tree reaches the guest.
 ///
@@ -346,6 +346,7 @@ pub struct WorkspaceManager {
     session_locks:
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>,
     data_folders: std::sync::OnceLock<DataFolders>,
+    moved_folders: std::sync::OnceLock<MovedFolders>,
 }
 
 fn record_step(
@@ -614,6 +615,7 @@ impl WorkspaceManager {
             image_io,
             session_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
             data_folders: std::sync::OnceLock::new(),
+            moved_folders: std::sync::OnceLock::new(),
         }
     }
 
@@ -1548,8 +1550,8 @@ impl WorkspaceManager {
             EndBase::TurnCommit(chosen) => match chosen.or(head.clone()) {
                 Some(hash) => {
                     let mut manifest = self.manifest_manager.get_manifest(workspace_id, &hash)?;
-                    // A turn commit from before the app had a data set.
-                    if manifest.leave_out(&data) {
+                    // A turn commit from before the app had a data set, or before it moved.
+                    if self.leave_out_of_base(workspace_id, &mut manifest)? {
                         let hash = self.manifest_manager.commit_manifest(&manifest)?;
                         (Some(hash), Some(manifest))
                     } else {
@@ -1873,7 +1875,7 @@ impl WorkspaceManager {
             None => None,
         };
         if let Some(base) = base_manifest.as_mut() {
-            base.leave_out(&self.data_folders(workspace_id)?);
+            self.leave_out_of_base(workspace_id, base)?;
         }
         let manifest = self.manifest_manager.compose_with_host_dir(
             workspace_id,
@@ -2366,6 +2368,47 @@ mod tests {
             }
             assert!(version.exists());
         }
+    }
+
+    /// A HEAD that starts from a list from before an app moved out leaves that app's data out,
+    /// and one from after keeps what an agent wrote there (team-apps TA-R17).
+    #[test]
+    fn a_base_from_before_a_move_leaves_the_moved_data_out() {
+        const MOVED: &str = "workspace/apps/snacks/data";
+        const AT: i64 = 2_000;
+        let d = tempdir().unwrap();
+        let m = open_workspace_manager_with(d.path(), Drive9Backend::Directory).unwrap();
+        m.set_moved_folders(std::sync::Arc::new(|_| Ok(vec![(MOVED.to_string(), AT)])));
+        let tree = d.path().join("tree/workspace/apps/snacks");
+        fs::create_dir_all(tree.join("data")).unwrap();
+        fs::write(tree.join("data/app.db"), b"rows").unwrap();
+        fs::write(tree.join("app.blocks"), b"page").unwrap();
+        let made = m
+            .manifest_manager
+            .build_from_dir("ws", &d.path().join("tree"), None)
+            .unwrap();
+        let has_data = |list: &MerkleManifest| list.files.iter().any(|f| f.path.starts_with(MOVED));
+        for (at, kept) in [(AT - 1, false), (AT, false), (AT + 1, true)] {
+            let mut list = made.clone();
+            list.created_at = at.to_string();
+            assert_eq!(m.leave_out_of_base("ws", &mut list).unwrap(), !kept);
+            assert_eq!(has_data(&list), kept, "{at}");
+            assert_eq!(list.files.len(), 1 + usize::from(kept));
+
+            // The same on the way to HEAD.
+            let base = list_with(&made, at);
+            let hash = m.manifest_manager.commit_manifest(&base).unwrap();
+            fs::create_dir_all(m.layout().session_dir("s1").join("materialized")).unwrap();
+            let head = m.commit_at_manifest("s1", "ws", Some(&hash)).unwrap();
+            let head = m.manifest_manager.get_manifest("ws", &head).unwrap();
+            assert_eq!(has_data(&head), kept, "{at}");
+        }
+    }
+
+    fn list_with(list: &MerkleManifest, at: i64) -> MerkleManifest {
+        let mut list = list.clone();
+        list.created_at = at.to_string();
+        list
     }
 
     #[test]

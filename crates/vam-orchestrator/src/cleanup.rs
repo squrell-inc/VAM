@@ -14,6 +14,7 @@ mod copies;
 mod evidence;
 mod items;
 mod leftovers;
+mod moved;
 pub mod pieces;
 mod thinning;
 
@@ -206,6 +207,8 @@ impl Cleaner<'_> {
             }
             self.thin(set, &mut done);
         }
+        // Before the workspaces: what a place held is then looked for no more.
+        self.clean_places(&mut done)?;
         let mut clear = BTreeSet::new();
         for space in self.spaces(&sets, &marks)? {
             self.clean_space(&space, &mut done, &mut clear);
@@ -217,6 +220,7 @@ impl Cleaner<'_> {
             }
         }
         self.clean_pieces(&mut done)?;
+        self.keep_marks_of_moved(&mut clear)?;
         self.remove_marks(&clear, &mut done)?;
         self.report(&done);
         self.store.note_finished_pass(self.counted.ms)?;
@@ -230,6 +234,7 @@ impl Cleaner<'_> {
         if self.store.is_degraded() {
             return Ok(done);
         }
+        self.clean_places(&mut done)?;
         let marks = self.store.all_marks()?;
         let sets = self.store.all_data_sets()?;
         for space in spaces {
@@ -257,6 +262,8 @@ impl Cleaner<'_> {
     ) -> Result<BTreeSet<String>, OrchestratorError> {
         let mut spaces: BTreeSet<String> = sets.iter().map(|set| set.space_id.clone()).collect();
         spaces.extend(marks.iter().map(|mark| mark.space_id.clone()));
+        // What an app that moved out left there (team-apps TA-R18).
+        spaces.extend(self.store.moved_from()?);
         // Of a workspace that was deleted there may be only this mark left.
         spaces.extend(self.store.deleted_spaces()?);
         for space in items::spaces(self.store)? {
@@ -264,6 +271,26 @@ impl Cleaner<'_> {
             spaces.insert(main.unwrap_or(space));
         }
         Ok(spaces)
+    }
+
+    /// Removes the places whose app is gone (team-apps TA-R15): what a delete that was stopped
+    /// left, and that of an app without data.
+    fn clean_places(&self, done: &mut Cleaned) -> Result<(), OrchestratorError> {
+        for place in self.store.dead_places()? {
+            if hold_if_free(self.store, self.layout, self.queues, &place)?.is_none() {
+                done.kept("in_use");
+                done.in_use.insert(place);
+                continue;
+            }
+            let removed =
+                crate::app_place::removal::remove_if_dead(self.store, self.layout, &place);
+            if let Err(e) = removed {
+                tracing::error!("the own place of a deleted app was not removed: {e}");
+                done.kept("failed");
+                done.in_use.insert(place);
+            }
+        }
+        Ok(())
     }
 
     /// What a move left behind (team-apps TA-R7): the lists of the versions in the workspace

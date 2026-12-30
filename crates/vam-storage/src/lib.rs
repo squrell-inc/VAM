@@ -85,8 +85,8 @@ pub use workspace::{
     acquire_workspace_lock, open_workspace_manager, open_workspace_manager_with,
     read_workspace_lock_holder, release_workspace_lock, remove_session_files, skills_digest,
     skills_digest_from_dir, with_skills_writable, DataCheckpoint, DataFolders, DataFrom, DataIn,
-    DataOverlay, Drive9Backend, DroppedEntry, DroppedSummary, EndBase, PreparedEnd, ReclaimReport,
-    WorkspaceManager, ROLLED_BACK_KEEP_CAP_BYTES,
+    DataOverlay, Drive9Backend, DroppedEntry, DroppedSummary, EndBase, MovedFolders, PreparedEnd,
+    ReclaimReport, WorkspaceManager, ROLLED_BACK_KEEP_CAP_BYTES,
 };
 pub use workspace_read::{
     list_workspace_files_from_head, normalize_workspace_file_path, read_workspace_file_from_head,

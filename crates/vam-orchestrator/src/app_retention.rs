@@ -283,8 +283,10 @@ pub(crate) fn erase_space_rows_except(
     for page in pages.iter().filter(|page| !kept.contains(page)) {
         crate::pages::delete_page_rows(conn, page)?;
     }
+    // Also of the apps that moved out: their chats were here (team-apps TA-R20).
     conn.execute(
-        "UPDATE pages SET origin_thread_id = '', refresh_thread_id = NULL WHERE space_id = ?1",
+        "UPDATE pages SET origin_thread_id = '', refresh_thread_id = NULL WHERE space_id = ?1
+            OR page_id IN (SELECT page_id FROM app_copies WHERE space_id = ?1)",
         params![space_id],
     )?;
     // The questions of threads that wait for the person go with their threads (TM-R512).

@@ -742,8 +742,14 @@ fn restore_head_from_snapshot_if_missing_at(
         return Ok(());
     };
 
+    let head = without_moved_data(
+        store,
+        &manifest_manager,
+        workspace_id,
+        &snapshot.drive9_manifest_hash,
+    )?;
     manifest_manager
-        .write_head(workspace_id, &snapshot.drive9_manifest_hash)
+        .write_head(workspace_id, &head)
         .map_err(|e| OrchestratorError::Core(format!("restore HEAD failed: {}", e)))?;
     // The snapshot may be older than the move of its apps' data (DS-R235).
     crate::data_sets::moving::Mover::new(store, &layout)
@@ -759,6 +765,31 @@ fn restore_head_from_snapshot_if_missing_at(
         workspace_id, snapshot.snapshot_id, snapshot.drive9_manifest_hash
     );
     Ok(())
+}
+
+/// The list to restore HEAD from: `hash`, or, when it is from before an app moved out of the
+/// workspace, one without that app's data (team-apps TA-R17). Made before HEAD names anything, so
+/// that no stop leaves a HEAD with the data.
+fn without_moved_data(
+    store: &SqliteWorkflowStore,
+    manifests: &vam_storage::ManifestManager,
+    workspace_id: &str,
+    hash: &str,
+) -> Result<String, OrchestratorError> {
+    let moved = store.moved_data_folders(workspace_id)?;
+    if moved.is_empty() {
+        return Ok(hash.to_string());
+    }
+    let failed =
+        |e: vam_storage::Drive9Error| OrchestratorError::Core(format!("restore HEAD failed: {e}"));
+    let mut list = manifests.get_manifest(workspace_id, hash).map_err(failed)?;
+    let moved = moved.into_iter();
+    let old = moved.filter(|(_, at)| list.made_not_after(*at));
+    let folders: Vec<String> = old.map(|(folder, _)| folder).collect();
+    if !list.leave_out(&folders) {
+        return Ok(hash.to_string());
+    }
+    manifests.commit_manifest(&list).map_err(failed)
 }
 
 fn restore_head_from_snapshot_if_missing(
@@ -5184,6 +5215,57 @@ mod tests {
             manifest_manager.read_head("ws-2").unwrap().as_deref(),
             Some(snap_hash)
         );
+    }
+
+    /// Team-apps TA-R17: a snapshot from before an app moved out gives HEAD without the app's
+    /// data, and one from after keeps what an agent wrote under the old name.
+    #[test]
+    fn a_snapshot_from_before_a_move_is_restored_without_the_apps_data() {
+        const AT: i64 = 2_000;
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteWorkflowStore::in_memory().expect("store should initialize");
+        let layout = vam_storage::Drive9Layout::new(dir.path());
+        let chunks = vam_storage::ChunkStore::new(layout.clone());
+        let manifests = vam_storage::ManifestManager::new(layout.clone(), chunks.clone());
+        for (space, at, data) in [
+            ("ws-before", AT - 5, false),
+            ("ws-same", AT, false),
+            ("ws-after", AT + 5, true),
+        ] {
+            let link = crate::app_place::Link {
+                space_id: space.to_string(),
+                path: "apps/bills".to_string(),
+                page_id: format!("pg-{space}"),
+                base_version: 1,
+                made_at: AT,
+            };
+            crate::app_place::add_link_in(&store.spaces_conn().unwrap(), &link).unwrap();
+            let mut list = vam_storage::MerkleManifest::new(space.to_string(), None);
+            list.created_at = at.to_string();
+            for path in ["workspace/apps/bills/data/a", "workspace/notes.md"] {
+                list.files.push(vam_storage::ManifestFile {
+                    path: path.to_string(),
+                    size_bytes: 1,
+                    mode_permissions: 0o100_644,
+                    chunks: vec![chunks.put_chunk(b"x").unwrap()],
+                });
+            }
+            let hash = manifests.commit_manifest(&list).unwrap();
+            let mut meta = snapshot_meta(space, &hash);
+            meta.snapshot_id = format!("snap-{space}");
+            store.record_snapshot(&meta).unwrap();
+
+            restore_head_from_snapshot_if_missing_at(&store, space, dir.path()).unwrap();
+            let head = manifests.read_head(space).unwrap().unwrap();
+            let head = manifests.get_manifest(space, &head).unwrap();
+            let paths: Vec<&str> = head.files.iter().map(|f| f.path.as_str()).collect();
+            assert_eq!(
+                paths.contains(&"workspace/apps/bills/data/a"),
+                data,
+                "{space}"
+            );
+            assert!(paths.contains(&"workspace/notes.md"), "{space}");
+        }
     }
 
     #[test]
