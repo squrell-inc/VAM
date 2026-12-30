@@ -659,6 +659,7 @@ async fn the_core_of_a_test_works_in_the_copy_and_leaves_the_data_alone() {
             .collect(),
         ask: CoreAsk::Prepare {
             data_folder: copy.path.to_str().unwrap().to_string(),
+            at: None,
         },
         limit_ms: 5_000,
     };

@@ -332,6 +332,7 @@ fn data_over_256_mib_and_no_folder_to_copy_into_are_no_room() {
     let without = CoreAsk::Trial {
         data_folder: data.folder.to_string_lossy().into_owned(),
         copy_folder: String::new(),
+        at: None,
     };
     no_room(&data, without, 1);
     // One byte more than may be copied, with the helper file, which takes no room on the disk.

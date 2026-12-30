@@ -129,17 +129,25 @@ impl Machine {
         let data_folder = format!("{cwd}/data");
         let ask = match kind {
             Kind::Check => CoreAsk::Check { old: None },
-            Kind::Look => CoreAsk::Look { data_folder },
+            Kind::Look => CoreAsk::Look {
+                data_folder,
+                at: None,
+            },
             Kind::Trial => CoreAsk::Trial {
                 data_folder,
                 copy_folder: SENT_COPY_FOLDER.into(),
+                at: None,
             },
-            Kind::Prepare => CoreAsk::Prepare { data_folder },
+            Kind::Prepare => CoreAsk::Prepare {
+                data_folder,
+                at: None,
+            },
             Kind::Sample => CoreAsk::Sample { data_folder },
             Kind::Press => CoreAsk::Press {
                 data_folder,
                 action: "add".into(),
                 values: Map::new(),
+                at: None,
             },
         };
         let request = CoreRequest {
@@ -263,7 +271,9 @@ async fn a_press_reaches_its_data_folder_and_nothing_else() {
         .iter()
         .map(|p| format!("@@{}## ", p.display()))
         .collect();
-    marks.push_str(&format!("%%{}##", listener.local_addr().unwrap()));
+    marks.push_str(&format!("%%{}## ", listener.local_addr().unwrap()));
+    // The one device that the locks open, and only to read.
+    marks.push_str("@@/dev/urandom##");
 
     // Variables and an open file that the runtime itself has, without the close-on-exec flag.
     std::env::set_var("VAM_SECRET_CORE_TEST", "s3cret");
@@ -291,7 +301,8 @@ async fn a_press_reaches_its_data_folder_and_nothing_else() {
         ("tcp bind", EACCES.into()),
         ("unix", EACCES.into()),
         ("tmp", EACCES.into()),
-        ("urandom", "ok".into()),
+        ("read /dev/urandom", "ok".into()),
+        ("write /dev/urandom", EACCES.into()),
         ("other program", EACCES.into()),
         ("new process", EPERM.into()),
         ("thread", "ok".into()),
@@ -1154,12 +1165,16 @@ fn test_request(kind: Kind, copy: &TestCopy, marks: &str) -> CoreRequest {
     let data_folder = copy.path.to_str().unwrap().to_string();
     let ask = match kind {
         Kind::Check => CoreAsk::Check { old: None },
-        Kind::Prepare => CoreAsk::Prepare { data_folder },
+        Kind::Prepare => CoreAsk::Prepare {
+            data_folder,
+            at: None,
+        },
         Kind::Sample => CoreAsk::Sample { data_folder },
         _ => CoreAsk::Press {
             data_folder,
             action: "add".into(),
             values: Map::new(),
+            at: None,
         },
     };
     CoreRequest {

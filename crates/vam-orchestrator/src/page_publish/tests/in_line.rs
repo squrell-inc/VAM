@@ -358,7 +358,7 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
                 Trials::Closes => Reply::Close,
             }
         }
-        CoreAsk::Look { data_folder } => {
+        CoreAsk::Look { data_folder, .. } => {
             machine.asked.push("look");
             if machine.silent_look {
                 return Reply::Close;
@@ -389,7 +389,7 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
             }))
         }
         CoreAsk::Sample { .. } => unreachable!("vamd sends no sample"),
-        CoreAsk::Prepare { data_folder } => {
+        CoreAsk::Prepare { data_folder, .. } => {
             machine.asked.push("prepare");
             let prepares = machine.prepares.clone();
             let folder = folder(data_folder);
@@ -445,6 +445,7 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
             data_folder,
             action,
             values,
+            ..
         } => {
             machine.asked.push("press");
             let first = machine.first.pop_front();

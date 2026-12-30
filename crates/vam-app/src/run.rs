@@ -42,7 +42,7 @@ pub struct Run {
     /// The change files that passed on the copy of a trial.
     passed: OnceLock<Vec<String>>,
     /// Each question with its line, for an answer that is given in their place.
-    questions: OnceLock<Vec<(String, u32)>>,
+    questions: OnceLock<Vec<(String, u32, String)>>,
 }
 
 impl Run {
@@ -84,7 +84,9 @@ impl Run {
 
     /// The questions of the app, noted before anything runs.
     pub fn note_questions(&self, questions: &[Question]) {
-        let named = questions.iter().map(|q| (q.name.clone(), q.sql.line));
+        let named = questions
+            .iter()
+            .map(|q| (q.name.clone(), q.sql.line, q.file.clone()));
         // There is one app per request, so they are noted once.
         let _ = self.questions.set(named.collect());
     }
@@ -175,8 +177,9 @@ impl Run {
         let questions = self.questions.get().map(Vec::as_slice).unwrap_or_default();
         let named = questions
             .iter()
-            .find(|(name, _)| question.is_none_or(|wanted| wanted == name));
-        let fault = named.map(|(name, line)| answers::question_fault(name, *line, wrong, fix));
+            .find(|(name, _, _)| question.is_none_or(|wanted| wanted == name));
+        let fault =
+            named.map(|(name, line, file)| answers::fault_of(file, name, *line, wrong, fix));
         match what {
             Saved::Press(message) => answers::saved_without_data(message.clone(), fault),
             Saved::Changes(files) => answers::changed_without_data(files.clone(), fault),
@@ -234,6 +237,8 @@ mod tests {
         let question = |name: &str, line| Question {
             name: name.into(),
             many: true,
+            page: None,
+            file: "queries.sql".into(),
             sql: Sql {
                 text: "select 1".into(),
                 line,
