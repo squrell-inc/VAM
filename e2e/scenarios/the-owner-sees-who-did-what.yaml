@@ -1,0 +1,153 @@
+# Proves: TA-R172, TA-R182, TA-R185, TA-R186, TA-R187
+id: the-owner-sees-who-did-what
+title: The owner sees who did what
+description: >
+  Two versions, a share, a press, a refused press, a changed level and going back in the data are all in the list, with names and values, over two pages. A colleague is refused and a stranger finds nothing. The note about typed values is there until a person's own first press.
+tags: [workspace, apps]
+needs: process
+status: pending
+expectFail: { step: then.1, class: product }
+given:
+  - org-admin
+  - agent-that-builds-apps
+  - { piece: org-member, as: asha }
+  - { piece: org-member, as: omar }
+  - { piece: org-member, as: noa }
+when:
+  - chat: { text: "e2e-step:build Write the snack app" }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Snack money } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k0, body: { action: add, input: { title: Tea, cost: "10" } }, fields: { status: ok, durable: true } }
+  - chat: { text: "e2e-step:change Change the title", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:again Publish it again", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, people: [{ userId: "{asha.userId}", level: use }, { userId: "{omar.userId}", level: look }] }, fields: { audience: users } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.typedValuesNote: true } }
+  - identity-request: { as: asha, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.typedValuesNote: true } }
+  - identity-request: { as: omar, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.typedValuesNote: { absent: true } } }
+  - identity-request: { as: asha, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: a1, body: { action: add, input: { title: Nuts, cost: "5" } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: asha, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.typedValuesNote: false } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.typedValuesNote: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 403, idempotencyKey: o1, body: { action: add, input: { title: Figs, cost: "1" } }, fields: { errorCode: level_too_low } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, people: [{ userId: "{asha.userId}", level: use }, { userId: "{omar.userId}", level: use }] }, fields: { audience: users } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/data/restore", status: 200, body: { version: 3 }, fields: { restoredFrom: 3, changed: true } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/activity", status: 200, fields: { "items.kind=published.version": 2, "items.kind=shared.from.audience": owner, "items.kind=shared.to.audience": users, "items.kind=level.about.userId": "{omar.userId}", "items.kind=level.from": look, "items.kind=level.to": use, "items.kind=data_went_back.user.userId": operator, "items.result=done.user.userId": "{asha.userId}", "items.result=done.action": add, "items.result=done.values.title": Nuts, "items.result=refused.user.userId": "{omar.userId}", "items.result=refused.errorCode": level_too_low, "items.result=refused.values": { absent: true }, next: { absent: true } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr0, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr1, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr2, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr3, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr4, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr5, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr6, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr7, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr8, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr9, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr10, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr11, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr12, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr13, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr14, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr15, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr16, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr17, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr18, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr19, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr20, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr21, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr22, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr23, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr24, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr25, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr26, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr27, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr28, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr0, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr1, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr2, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr3, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr4, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr5, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr6, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr7, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr8, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr9, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr10, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr11, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr12, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr13, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr14, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr15, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr16, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr17, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr18, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr19, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/activity", status: 200, remember: { field: next, as: next }, fields: { items.49.kind: { present: true }, items.50: { absent: true } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/activity?before={{next}}", status: 200, fields: { items.0.kind: { present: true }, next: { absent: true } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/activity?before=nonsense", status: 400, fields: { errorCode: input_invalid, field: before } }
+  - identity-request: { as: asha, credential: key, path: "/v1/pages/{{pg}}/activity", status: 403, fields: { errorCode: owner_only } }
+  - identity-request: { as: noa, credential: key, path: "/v1/pages/{{pg}}/activity", status: 404, fields: { errorCode: page_not_found } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/page_activity.rs
+  - vam:crates/vam-orchestrator/src/app_events.rs
+  - vam:crates/vam-orchestrator/src/app_values.rs
+  - vam:crates/vam-orchestrator/src/page_share.rs
+  - vam:crates/vam-orchestrator/src/page_data.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { step: change, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money, again", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+  - when: { step: again, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
