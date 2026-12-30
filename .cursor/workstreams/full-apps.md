@@ -1816,9 +1816,7 @@ Not run before the release: `vam-orchestrator`'s integration tests, a microVM.
 - [x] `FA-10.6` **Questions and screens** (R248 to R251): which questions a screen and the frame name, `:value` in questions, `:page N`; the faults and warnings of each.
 - [x] `FA-10.7` **What is pinned, and the rule of a place** (R254, R255), new `app_place.rs`; the line `-- moves:` as data (R263, R265). Until W6 a publish still refuses `screens/` with today's words (question 7).
 
-**Until then, refused (W5 and W6 remove these).** `small_app::read_app`, which publish and `try_app` both use, refuses:
-the files of `screens/` (**W6 removes it**, 10.22). Scenarios that need them stay pending. The refusal of a `-- moves:`
-line of `tables.sql` is gone: W5 holds it.
+**Refusals of 10.7:** both are gone. W5 holds a `-- moves:` line, and W6 reads the files of `screens/`.
 
 ### W2: the page check (PR 1, `vam-spec`)
 - [x] `FA-10.8` **Frame and screen as one program** (R243), new `blocks/screens.rs`: names apart, lines that lead back to the file, today's limits for both together.
@@ -1846,10 +1844,10 @@ W5 found two ways around the temporary trigger, and the check and a press (on th
 update of a ruled table that writes rows (it can change the row between the look and the write).
 
 ### W6: publish, open and the guest (PR 2)
-- [ ] `FA-10.21` **The guest** (R261): reads up to both parts, writes `picture`, takes it out of the answer.
-- [ ] `FA-10.22` **Publish** (R241, R253, R254): 100 files, every screen, warnings; the refusal of 10.7 goes.
-- [ ] `FA-10.23` **Drawing a place** from the pinned files, for an open, a page read and a widget; `try_app` stays on the first screen.
-- [ ] `FA-10.24` **An open with `at`** (R255 to R257), its prepare, and what of the answer is believed (R266).
+- [x] `FA-10.21` **The guest** (R261): reads up to both parts, writes `picture`, takes it out of the answer.
+- [x] `FA-10.22` **Publish** (R241, R253, R254): 100 files, every screen, warnings; the refusal of 10.7 goes.
+- [x] `FA-10.23` **Drawing a place** from the pinned files, for an open, a page read and a widget; `try_app` stays on the first screen.
+- [x] `FA-10.24` **An open with `at`** (R255 to R257), its prepare, and what of the answer is believed (R266).
 
 ### W7: a press with `at` and `version` (PR 2)
 - [ ] `FA-10.25` **`at`** (R258): the check before the action, the fall back to the first screen, `use_app` without a place.
@@ -2159,3 +2157,4 @@ If FA10 is late, PR 1 to 3 are finished and merged, since `parts/` is still refu
 
 - FA15 (2026-12-31): built against a made-up node and merged (VAM #638, Squrell-App #182). Run by hand once FA10 is on the lane: `e2e/full-apps-screens.live.spec.ts` in Squrell-App, and recheck the field names (`at`, `version`, `gone`, `field`, `appAccents`). A widget move answers "This isn't possible here."
 | 2026-12-30 | FA13 | Wave plan approved by the coordinator with five defaults. W1a merged (#640). W0: five scenarios, all pending; `cargo run -p vam-e2e -- check` only, none run |
+| 2026-12-30 | FA10 W6 | Publish, open with `at` and the guest (10.21 to 10.24). The guest writes the first screen as the picture; a place is checked before a machine starts and again in the open's turn; a machine's place is believed only for the one asked for. Its 12 scenarios are active; 16 of 16 green with the four older ones of W6's line, none run on a microVM. A press with `at` or `version` is W7 |
