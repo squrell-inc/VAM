@@ -351,6 +351,19 @@ fn refused(store: &SqliteWorkflowStore, call_id: &str, reply: Reply, release_key
     reply
 }
 
+/// Ends the row of a press that stopped before anything ran. It keeps its key, so a retry replays
+/// `reply`. A person who lost their access or level meanwhile is told that instead, and the key
+/// is free again (team-apps TA-R45).
+fn refuse_or_free(job: &CallJob, call_id: &str, reply: Reply) -> Reply {
+    match still_let_in(job) {
+        // Who was never let in, on a shared page that is no app, keeps the key.
+        Err(gone) if gone.error_code() != Some("owner_only") => {
+            refuse_and_free(&job.store, call_id, gone)
+        }
+        _ => refuse(&job.store, call_id, reply),
+    }
+}
+
 /// The answer to a retry: the first call's, or 409 when the input differs (AP-R18, AP-R19).
 /// `None` when the first call freed its key while this one waited: the caller starts over.
 async fn replay(job: &CallJob, row: CallRow) -> Option<Reply> {
@@ -363,11 +376,15 @@ async fn replay(job: &CallJob, row: CallRow) -> Option<Reply> {
             "this Idempotency-Key was used with another action or input",
         ));
     }
-    let deadline =
-        Instant::now() + Duration::from_secs(app_manifest::call_max_secs()) + REPLAY_WAIT_EXTRA;
+    let wait = Duration::from_secs(app_manifest::call_max_secs()) + REPLAY_WAIT_EXTRA;
+    let deadline = tokio::time::Instant::now() + wait;
     let mut row = row;
     while row.status == status::RUNNING {
-        if Instant::now() >= deadline {
+        if tokio::time::Instant::now() >= deadline {
+            // Also not after this long a wait (team-apps TA-R45).
+            if let Err(reply) = still_let_in(job) {
+                return Some(reply);
+            }
             let reply = machine_unavailable("the first call with this key is still running");
             return Some(unknown_end(&job.page, reply));
         }
@@ -408,7 +425,7 @@ async fn run_new(job: &CallJob, call_id: &str) -> Reply {
     }
     let ctx = match gate(job, call_id).await {
         Ok(ctx) => ctx,
-        Err(reply) => return refuse(store, call_id, reply),
+        Err(reply) => return refuse_or_free(job, call_id, reply),
     };
     admit(job, ctx).await
 }
@@ -768,14 +785,8 @@ pub struct Target {
 async fn admit(job: &CallJob, mut ctx: CallContext) -> Reply {
     let _turn: Turn = match turn_where_the_app_is(job, &mut ctx).await {
         Ok(turn) => turn,
-        // Never ran: a refusal. The row keeps its key, so a retry replays this answer. Not for
-        // a person who lost their access meanwhile.
-        Err(reply) => {
-            return match still_let_in(job) {
-                Ok(()) => refuse(&job.store, &ctx.call_id, reply),
-                Err(gone) => refuse_and_free(&job.store, &ctx.call_id, gone),
-            }
-        }
+        // Never ran: a refusal.
+        Err(reply) => return refuse_or_free(job, &ctx.call_id, reply),
     };
     // The app may have been deleted while this call waited (DS-R320).
     match job.store.get_page_any_owner(&ctx.page.page_id) {
@@ -2622,6 +2633,97 @@ mod tests {
             assert!(reply.body.get("state").is_none());
         }
         assert_eq!(node.store.app_calls_for_page(&page).unwrap().len(), 1);
+    }
+
+    /// A press of "bob", who has "use" on the app of "u".
+    fn colleagues_press(node: &Node, page: &str, action: &str) -> CallJob {
+        let role = crate::users::UserRole::Publisher;
+        let _ = node.store.create_user_with_role("bob", "bob", role);
+        let (manager, _stopped) = SessionManager::new(
+            node.store.clone(),
+            Arc::new(vam_core::CidAllocator::default()),
+            Arc::new(|_, _| Box::new(vam_core::MockVmm::new())),
+        );
+        node.to_own_place(page);
+        give_bob(node, page, Some(Level::Use));
+        CallJob {
+            store: node.store.clone(),
+            manager,
+            page: node.store.get_page_any_owner(page).unwrap().unwrap(),
+            caller: "bob".into(),
+            key: Some("key-1".into()),
+            action: action.into(),
+            input: json!({}),
+        }
+    }
+
+    fn give_bob(node: &Node, page: &str, level: Option<Level>) {
+        let to = page_share::Audience {
+            audience: if level.is_some() { "users" } else { "owner" }.into(),
+            org_level: None,
+            people: level.map(|l| ("bob".into(), Some(l))).into_iter().collect(),
+        };
+        let owner = node.store.get_page_any_owner(page).unwrap().unwrap();
+        let owner = owner.owner_user_id;
+        assert!(node.store.save_page_audience(&owner, page, &to).unwrap());
+    }
+
+    fn new_row(job: &CallJob) -> String {
+        match begin(job, job.key.as_deref()).unwrap() {
+            Begun::New { call_id } => call_id,
+            Begun::Existing(row) => panic!("the key is taken: {:?}", row.error_code),
+        }
+    }
+
+    /// TA-R45: access that ends between the door and the gate leaves the key free.
+    #[tokio::test]
+    async fn access_that_ends_before_the_gate_frees_the_key() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        let job = colleagues_press(&node, &page, "add");
+        for (level, want) in [
+            (None, (404, "page_not_found")),
+            (Some(Level::Look), (403, "level_too_low")),
+        ] {
+            give_bob(&node, &page, Some(Level::Use));
+            assert!(at_the_door(&job).is_ok());
+            let call_id = new_row(&job);
+            give_bob(&node, &page, level);
+            let reply = run_new(&job, &call_id).await;
+            assert_eq!((reply.http_status, reply.error_code().unwrap()), want);
+        }
+        // Another refusal keeps the key: here the owner's, on a page that is no app.
+        let mut job = job;
+        job.caller = job.page.owner_user_id.clone();
+        job.page.kind = "doc".into();
+        let call_id = new_row(&job);
+        let reply = run_new(&job, &call_id).await;
+        assert_eq!(reply.error_code(), Some("not_an_app"));
+        let kept = begin(&job, job.key.as_deref()).unwrap();
+        assert!(matches!(kept, Begun::Existing(_)));
+    }
+
+    /// TA-R45: a retry that waits past its time asks again who it answers.
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_that_waited_too_long_is_not_told_after_access_ended() {
+        let (node, page) = Node::with_bills(&[("a", b"one")]);
+        let job = colleagues_press(&node, &page, "add");
+        new_row(&job);
+        for (level, want) in [
+            (Some(Level::Use), (503, "machine_unavailable")),
+            (Some(Level::Look), (403, "level_too_low")),
+            (None, (404, "page_not_found")),
+        ] {
+            give_bob(&node, &page, Some(Level::Use));
+            let Begun::Existing(row) = begin(&job, job.key.as_deref()).unwrap() else {
+                panic!("the first press still runs");
+            };
+            let (reply, ()) = tokio::join!(replay(&job, *row), async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                give_bob(&node, &page, level);
+            });
+            let reply = reply.expect("an answer");
+            assert_eq!((reply.http_status, reply.error_code().unwrap()), want);
+        }
     }
 
     /// The app was deleted while the press waited for its turn.
