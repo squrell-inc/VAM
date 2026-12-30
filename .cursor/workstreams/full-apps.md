@@ -1732,6 +1732,26 @@ export const lookChanged = ...;                           // today's isChanged. 
 5. **A session without a run (A).** **Default: no rules** ("VAM can't tell"). These are woken apps.
 6. **The sentence in `SKILLS.md` (B, a text).** FA-R205 gives only its content. **Default: the one in FA-9.7.**
 
+## FA11 breakdown
+
+Contract: `spec/features/full-apps/11-logic-and-lists.md`. Waves W0 (scenarios) to W7 (papers), one PR into `feat/full-apps`.
+W6 (`app.go`, route values) waits for FA10's reader, places and steps in the core.
+
+| | Wave | FA-R |
+|---|---|---|
+| [x] | W0 Scenarios, pending | all nine |
+| [ ] | W1 Engine, `app`, limits, then a security review | 282 to 286, 297 |
+| [ ] | W2 The reader | 280, 281 |
+| [ ] | W3 Action logic in a press, then a security review | 283, 287, 288 |
+| [ ] | W4 Lists as values | 295, 296 |
+| [ ] | W5 Reading logic and the check | 290, 292 to 294 |
+| [ ] | W6 After FA10: `app.go`, route values, steps, then a security review | 289, 291, rest of 284 and 290 |
+| [ ] | W7 Papers | |
+
+Scenarios of W0: nine pending, each run red at its step, class product. Screen scenarios (`a-screen-shows-what-reading-logic-works-out`,
+`logic-opens-the-new-record`) use FA10's grammar, which is not built: check them red again after FA10 lands. They turn green after
+W3 (four of them), W4 (the many rows one), W5 (the reading and the mistake ones) and W6 (the two with screens).
+
 ## Follow-ups
 
 - **Open from FA2, for the release PR:** `an-app-made-of-files-works-on-a-microvm` (FA-R42 stays `pending` until it is green) and
