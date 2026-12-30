@@ -5,6 +5,7 @@ description: >
   An app has two versions and three presses. The owner shares it with a member. It has the same address, rows, versions and data history, the next press is the next version of the data, and an older one can still be read.
 tags: [workspace, apps]
 needs: process
+status: active
 given:
   - org-admin
   - agent-that-builds-apps
@@ -91,5 +92,3 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.13, class: product }

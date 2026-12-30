@@ -5,6 +5,7 @@ description: >
   The owner tries to share an app with its own program with a member and with the whole org. Both answer 400 and say that the app must be rebuilt first. It stays private, private can still be chosen, and its button works.
 tags: [workspace, apps]
 needs: process
+status: active
 given:
   - org-admin
   - agent-that-builds-apps
@@ -175,5 +176,3 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: then.0, class: product }

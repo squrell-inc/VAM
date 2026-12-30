@@ -5,6 +5,7 @@ description: >
   The id of a shared app's own place is read from the node's database. Starting a run or a session there, renaming it and writing a file into it each answer 404. The next press works.
 tags: [workspace, apps]
 needs: process
+status: active
 given:
   - org-admin
   - agent-that-builds-apps
@@ -73,5 +74,3 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: then.0, class: product }

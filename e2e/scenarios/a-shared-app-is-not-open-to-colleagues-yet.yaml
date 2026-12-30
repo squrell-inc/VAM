@@ -5,6 +5,7 @@ description: >
   The owner shares an app with a member and then with the whole org. Both times the member gets 404 for the page, 403 for a press and an open, and finds nothing among their pages.
 tags: [workspace, apps]
 needs: process
+status: active
 given:
   - org-admin
   - agent-that-builds-apps
@@ -76,5 +77,3 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.6, class: product }
