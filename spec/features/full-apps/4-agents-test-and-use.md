@@ -4,7 +4,7 @@ code: FA
 lane: feat/full-apps
 phase: FA4 (size M)
 title: Agents test and use it, a test on a copy, a short guide and a starter app
-status: approved
+status: verified
 approved_by: "the coordinator, under Roshan's delegation of 2026-12-29 10:59Z: yes to all seven questions, by name"
 approved_at: 2026-12-29T12:03Z
 spec_page: https://claude.ai/artifact/8viC8oJxGBHUN5gaCfT4Ne
@@ -248,11 +248,11 @@ before it publishes.
 | 2026-12-29 | UA-R14, UA-R15, UA-R40, UA-R56, UA-R98 (agent-apps) | A | coordinator 2026-12-29 12:03Z | | Their text for `apps.md` now stands in `old-apps.md`. What holds for small apps too, `warnings`, the reply, `use_app` and testing, is also in the new `apps.md` (FA-R104, FA-R105) |
 | 2026-12-29 | AL-R263 (app-look) | A | coordinator 2026-12-29 12:03Z | | `recipes.md` gets a note on how to write a recipe as a small app (FA-R104) |
 | 2026-12-29 | HP-R1, HP-R5, HP-R6, HP-R7 (harness-pages) | B | coordinator 2026-12-29 12:03Z | | `apps.md` teaches small apps, and `old-apps.md` joins the skill, at most 8 KiB (FA-R104, FA-R105) |
-| 2026-12-30 | FA-R93, FA-R100 | B | coordinator 2026-12-30 02:47Z | | A question that fails on the data after the changes ran ends the test like any failed first request (breakdown, question 1) |
-| 2026-12-30 | FA-R93 | B | coordinator 2026-12-30 02:47Z | | An `app.db` or helper file that is no plain file ends the test with the core's own `damaged` words (question 2) |
-| 2026-12-30 | FA-R93, FA-R95 | B | coordinator 2026-12-30 02:47Z | | What a test says when the core gives no answer at the start (question 3) |
-| 2026-12-30 | FA-R93 | B | coordinator 2026-12-30 02:47Z | | The words of `app_busy` after three tries to copy (question 4) |
-| 2026-12-30 | FA-R93 | A | | | clarification from the review: the words for data that the app can't read, for a time to copy that ends after a changed try, and for one that ends without |
+| 2026-12-30 | FA-R93, FA-R100 | B | coordinator 2026-12-30 02:47Z | #627 | A question that fails on the data after the changes ran ends the test like any failed first request (breakdown, question 1) |
+| 2026-12-30 | FA-R93 | B | coordinator 2026-12-30 02:47Z | #627 | An `app.db` or helper file that is no plain file ends the test with the core's own `damaged` words (question 2) |
+| 2026-12-30 | FA-R93, FA-R95 | B | coordinator 2026-12-30 02:47Z | #627 | What a test says when the core gives no answer at the start (question 3) |
+| 2026-12-30 | FA-R93 | B | coordinator 2026-12-30 02:47Z | #627 | The words of `app_busy` after three tries to copy (question 4) |
+| 2026-12-30 | FA-R93 | A | coordinator 2026-12-30 05:01Z | #627 | clarification from the review: the words for data that the app can't read, for a time to copy that ends after a changed try, and for one that ends without |
 
 ## Questions to the owner
 
