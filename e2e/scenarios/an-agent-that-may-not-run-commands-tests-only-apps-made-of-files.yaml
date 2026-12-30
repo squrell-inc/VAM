@@ -1,4 +1,4 @@
-# Proves: FA-R126
+# Proves: FA-R126, UA-R41, FA-R101
 id: an-agent-that-may-not-run-commands-tests-only-apps-made-of-files
 title: An agent that may not run commands tests only apps made of files
 description: >

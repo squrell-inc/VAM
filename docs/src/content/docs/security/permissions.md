@@ -76,6 +76,10 @@ and per outbound host, and enforces that decision. The guest cannot change them.
   playbook's guard, a path limit and a saved "Always deny". A shared App's run gets none of this. A test of an app
   with `page.json` runs its program, so it also needs `run`. A record of an allowed app call has scope `platform` and
   the rule "apps are part of VAM".
+  No app call writes in the folder of a published app with `page.json`. `use_app` isn't offered in a background job,
+  and `try_app` only with `page_publish`.
+* **Links and second names in `apps/`**, for every agent: the file tools refuse a path in `apps/` that goes through a
+  link, and `write_file` and `edit_file` give a file with two names its own copy before they write.
 * **Path rules see a cleaned path**: without empty parts and `.`, so `apps//x` and `./apps/x` are judged as `apps/x`.
   A slash given at the end is kept for `glob` and `grep` only. So a `forbid` on a folder's contents, such as
   `*/private/*`, also refuses `glob` and `grep` of that folder.

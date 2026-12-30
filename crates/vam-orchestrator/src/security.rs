@@ -1156,20 +1156,24 @@ impl SessionSecurityContext {
                 "{TRY_APP_TOOL} is not available to this agent, because it may not use {missing}"
             ));
         }
-        // A test of an app made of files starts only the core. A path that can't be read is
-        // taken as an old app's.
+        // A test of an app made of files starts only the core. A path that names no app gets
+        // the limit of `try_app` (FA-R123).
         let path = args.and_then(|a| match a.fields.get("path")?.kind.as_ref()? {
             prost_types::value::Kind::StringValue(path) => Some(path.as_str()),
             _ => None,
         });
-        let small = matches!(
-            path.and_then(vam_spec::small_app::tested_app),
-            Some((_, true))
-        );
-        (!small && !may("run")).then(|| {
-            "testing an app with page.json runs its program, and this agent may not use run"
-                .to_string()
-        })
+        let old_app =
+            "testing an app with page.json runs its program, and this agent may not use run";
+        match path.and_then(vam_spec::small_app::tested_app) {
+            Some((_, true)) => None,
+            _ if may("run") => None,
+            Some(_) => Some(old_app.to_string()),
+            None => Some(
+                crate::every_agent::limit_sentence(TRY_APP_TOOL)
+                    .unwrap_or(old_app)
+                    .to_string(),
+            ),
+        }
     }
 
     /// Whether the run is offered `tool`: by own settings, or because its row is marked for app
@@ -8789,6 +8793,16 @@ pub(crate) mod permissions_mode_tests {
                     if missing == "run" {
                         let small = try_app_call(&ctx, &store, "apps/todo/app.blocks");
                         assert_ne!(small.disposition, Disposition::Denied as i32, "{small:?}");
+                        // FA-R123, FA-R126: each refusal says what is true of its path.
+                        let limit = crate::every_agent::limit_sentence(TRY_APP_TOOL).unwrap();
+                        let old = "testing an app with page.json runs its program, and this \
+                                   agent may not use run";
+                        for (path, words) in [("apps/todo", limit), (APP_PATH, old)] {
+                            let answer = try_app_call(&ctx, &store, path);
+                            assert_eq!(answer.disposition, Disposition::Denied as i32, "{path}");
+                            let said = answer.error.map(|e| e.message).unwrap_or_default();
+                            assert!(said.contains(words), "{path}: {said}");
+                        }
                     }
                 }
             }

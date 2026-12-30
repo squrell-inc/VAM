@@ -1621,8 +1621,6 @@ None touches a route, a message or a locked decision, so "changes" below is abou
 - **From FA4's build, for FA5 and FA9:**
   - The guide is `skills/vam-pages/apps.head.md` and the files of `starter/`, joined in `pages_skill.rs` (`APPS_MD`); about 1.6 of its 8 KiB are free. A test
     there holds the order of its parts, and `vam-app/tests/starter.rs` runs the starter app and its two table changes. `old-apps.md` is at its limit.
-  - `try_app` is still offered only beside `run` (`TRY_APP_NEEDS`), and it takes a small app under the locks of a press (FA-R97). The guide already says
-    what to do without it.
 - **From FA3's build, for FA4:**
   - Changes run only in the core. `CoreAsk::Trial` (`vam_spec::app_core`) tries them on a private copy and leaves `app.db` as it is;
     `changes::run` in `vam-app` is the run itself. `try_app` can use either on its own copy.
@@ -1634,11 +1632,8 @@ None touches a route, a message or a locked decision, so "changes" below is abou
   - A saved prepare whose screen can't be given: the words are `small_app::saved_unseen(&core)`.
   - `change_failed` becomes `app_change_failed`; settle open's 5 s against the 10 s of FA-R69.
 - **FA1: an app with some 10,000 tables** passes a check, but a prepare may run out of its 5 s. Nothing is lost.
-- **Not this lane, for the owner: two equal files can become one file in a microVM.** On a host without reflinks, such as plain ext4, the chunk
-  cache is hard linked into the workspace tree (`vam-storage/src/workspace.rs:819`, `cache.rs:138`), and `mke2fs -d` keeps the link, so a write
-  into one file changes the other. Reproduced 2026-12-29 without a microVM: a workspace with two folders that hold the same `app.db`, written out
-  with VAM's own `materialize` on ext4, gives an image where both names are one inode with a link count of 2; the folder backend gives two. App
-  data with a history is safe. A background job's copy, and data that was never published, are not. Proposed: copy there, never link.
+- **Not this lane, for the owner: how a workspace is written out on a host without reflinks.** Details are in the
+  project's memory.
 - **From FA6's build, part 1:**
   - Queued work skips a Space whose line is held. Presses without a pause could so keep it waiting. Not seen, and a person can't press that fast for long.
   - A run start that finds a live run takes no hold. If that run ends in the middle of it, a file could be stored between. As before FA6.
@@ -1666,9 +1661,8 @@ None touches a route, a message or a locked decision, so "changes" below is abou
   guide says it. Later: give an app the person's own date (FA1 question 4).
 - **An older screen on a dashboard**: an open does not refresh the saved picture (FA6 question 5).
 - **Virtual tables**, such as full-text search, are refused for now (FA1 question 1).
-- **Decide before any release: a page that was open before a publish.** A press sends no version, so a button that has since become `:ask` runs
-  without asking. FA-R46 covers only a press that waited in the line; old apps do the same. Closing it needs the page's version in the press
-  request.
+- **Decide before any release: a press from a page that was opened before a publish.** Details are in the project's
+  memory.
 - **From FA6's build, for FA8** (spec 6, "Hand-offs"):
   - Measure an open asleep and awake, a press during a wake, a message and an upload with the app open, and four apps at once.
   - If a goal is missed: stop a look when a press comes, and end a machine that only looked without a new HEAD. The second also matters
