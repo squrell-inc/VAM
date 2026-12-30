@@ -37,12 +37,12 @@ Do not re-litigate without editing this list. All are from the design, approved 
 ## Phases
 
 - [x] 1, the app's own place: built and verified 2026-12-30 (`1-own-place.md`).
-- [ ] 2, levels: spec approved 2026-12-30 (`2-levels.md`), not built.
+- [ ] 2, levels: spec approved 2026-12-30 (`2-levels.md`), waves planned, not built.
 - [ ] 3 to 9: see section 8 of the design.
 
 The lane is not released before phase 5: until then no agent can change a shared app.
 
-**Next step:** plan the waves of phase 2 from `2-levels.md`.
+**Next step:** Roshan's yes to "Phase 2 breakdown", then W1.
 
 ## Phase 1 breakdown
 
@@ -297,6 +297,204 @@ workspace`. Scenarios: the three marked W4, and the existing ones about deleting
 ### Coverage
 R1: 1.10, 1.11. R2: 1.7. R3, R4: 1.11. R5: 1.10. R6: 1.3, 1.9, 1.10. R7: 1.14. R8: 1.12. R9: 1.13. R10: 1.11. R11: 1.7. R12: 1.3, 1.8. R13: 1.15. R14: 1.5. R15: 1.16. R16: 1.21.
 R17: 1.17. R18: 1.19. R19: 1.18. R20: 1.20. R21: 1.5, 1.6. R22: 1.1, 1.4, 1.6. R23: 1.22. R24: 1.3, 1.24, 1.25. R25: 1.25. All 25 have an item, and every item names a requirement.
+
+## Phase 2 breakdown
+
+**Waits for Roshan's approval.** Written 2026-12-30 against `62c41fdb`. The contract is `spec/features/team-apps/2-levels.md`; nothing here adds to it. All is read in code; nothing was
+built or run for this plan. **Benchmark delta:** none. Files without a crate are in `crates/vam-orchestrator/src/`. A wave's agent reads this head, "Decided for all waves", its own
+part, "Rules for every wave" of phase 1, and in the spec the TA-R ids named there with tables A to D.
+
+### Facts checked in code
+**Fits the spec's notes:** `may_press` (`app_call.rs:372`) gives the owner to all callers; `begin` (`:219`) writes the row and finds the old key before the gate; `replay` (`:277`) gives a stored
+answer without a check; `set_page_audience_in` runs in the move's commit too (`app_move.rs`, `write_step`).
+
+**Beside the spec's notes**
+1. `release_key` exists (`page_calls.rs:273`). A refusal that must free its key sets it; `refuse` (`app_call.rs:239`) always says `false` today.
+2. `replay` starts over when the first press freed its key, at most 3 times. So a retry behind a refused press meets the gate again by itself.
+3. A press that waited goes to `published_since` with the page read at its turn (`app_call.rs:674`). The check of TA-R45 belongs there, for every press, before the version is compared.
+4. `save_held` (`data_sets/saving.rs:169`) can add a version to the history and still answer an error, when the note after it fails. The next save then finds "nothing changed". A number that
+   goes up only on a good answer would hide that change until VAM starts again.
+5. `record` (`notifications.rs:755`) counts an open notice up and makes no new one. So "a new one in place of any old one" (TA-R60) needs the old one resolved first, as
+   `record_app_data_not_saved` does.
+6. `data_sets/tests.rs:349` inserts a row by position, and `pages.rs:1228` lists the columns of `page_audience_users`: both change with the new columns.
+7. The daily clean-up also takes a call's turn (`cleanup.rs:344`), and so does going back and deleting (`page_data/turn.rs:303`).
+8. Closing an account ends its keys, sessions and schedules (`users.rs:1011`). Nothing there touches pages, places or machines of apps.
+9. `page_access` has two callers, `GET /v1/pages/{id}` and the assets (`api/pages.rs:117`). The asset route says 404 for every app after the check.
+10. **`main` has PR 630, the lane has not.** One conflict, in `manager.rs`. `load_snapshot_for_owner` (`session.rs`) asks `load_session_for_owner` and `get_space`, which both hide a place in the
+    lane, so its answer is already that of an unknown snapshot. The check in `handle_restore_session` can go when a test shows this.
+
+### Scenario delta
+The 11 new ones are in the spec's table, `needs: process`, landed `status: pending` with `expectFail: { step, class: product }`. "Snacks" is the app of `a-shared-app-is-not-open-to-colleagues-yet`.
+
+| Scenario | Proves (TA-R) | Red today at | Green in |
+|---|---|---|---|
+| `sharing-an-app-takes-a-level-for-each-person` | 40, 41 | the first share: 400 | W2 |
+| `a-person-with-look-opens-but-cannot-press` | 47, 49 | the first share | W3 |
+| `the-whole-company-has-a-level-and-named-people-a-higher-one` | 43, 44 | the first share | W3 |
+| `someone-without-access-cannot-tell-that-an-app-exists` | 46 | the press: 403, not 404 | W3 |
+| `a-removed-person-is-refused-at-the-next-click` | 45, 46, 60 | the first share | W4 |
+| `a-colleague-opens-and-presses-a-shared-app` | 47, 48, 50 | the first share | W4 |
+| `only-the-owner-manages-a-shared-app` | 51 | the first share | W4 |
+| `an-app-shared-with-you-is-in-your-list` | 52 | the first share | W4 |
+| `a-shared-app-works-after-its-owners-account-is-closed` | 53 | the first share | W4 |
+| `an-open-app-hears-of-a-change-and-wakes-no-machine` | 54, 55 | the first share | W5 |
+| `a-colleague-is-told-once-that-an-app-was-shared` | 59, 60 | the first share | W7 |
+
+Changed: the bodies of the TA1 scenarios that share an app, in W2. `a-shared-app-is-not-open-to-colleagues-yet` goes, and the three with `owner_only` get 404, in W3 (approved, question 2 of the spec).
+`a-moved-app-comes-back-...` gets its colleague in W7. TA-R42 has existing scenarios; TA-R56, 57 and 58 have unit tests only, as the spec says.
+
+### Waves
+One after the other in one worktree, each in a fresh agent.
+
+| Wave | Items | Model, effort | Why | Depends on | Size | Status |
+|---|---|---|---|---|---|---|
+| **PR 1** W1 | 2.1, 2.2 | Sonnet medium | One small merge with a check to prove; 11 scenarios after a pattern | none | M, 900, mostly YAML | [ ] |
+| W2 | 2.3 to 2.5 | Sonnet high | Security: who has which level | W1 | M, 700 | [ ] |
+| W3 | 2.6 to 2.9 | Sonnet high | Security: each press and open is checked, also after a wait | W2 | L, 900 | [ ] |
+| W4 | 2.10 to 2.12 | Sonnet medium | What a colleague reads, after an existing pattern, and the papers | W3 | M, 700 | [ ] |
+| **PR 2** W5 | 2.13, 2.14 | Sonnet medium | One number, raised in few places | PR 1 | M, 500 | [ ] |
+| W6 | 2.15, 2.16 | Sonnet high | Many people at once: a mistake shows old data or lets the line hang | W5 | M, 800 | [ ] |
+| W7 | 2.17 to 2.20 | Sonnet medium | One notice, two optional fields, the papers | W6 | M, 700 | [ ] |
+
+The spec's "Delivery" says three pull requests. Two save one full test run (35 to 40 minutes), and the security part still stands alone in PR 1. No Haiku wave, as in phase 1.
+
+**Reviews**, read-only, Sonnet high, one per pull request against the spec. PR 1 is the security review: the order of checks on every route of table A, each row of TA-R45, and that no answer differs
+between "no access" and "no page". The thread reads `page_access`, the gate and the replay itself. PR 2: every place that saves data, when a shared answer counts, the line, and the notice.
+
+**CI lines** (nothing runs on lane pull requests; the body also says what ran and what did not):
+- PR 1: `CI: scenarios=` the 9 of W2 to W4, the TA1 scenarios that share an app, the three changed ones, the eight that the spec says must stay green, and
+  `an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it,opening-an-app-wakes-it-and-shows-the-newest-data,opening-an-app-while-its-agent-works-uses-that-machine lane=yes`
+- PR 2: `CI: scenarios=` the 2 of W5 and W7, the 4 of PR 1 that open or press, `a-moved-app-comes-back-in-its-own-place-after-a-restore,a-copy-from-before-the-first-share-brings-the-app-back-private,copies-go-on-after-a-restore-and-the-old-ones-go,the-owner-goes-back-in-the-data-of-a-moved-app,going-back-works-for-an-app-made-of-files,a-failed-save-tells-the-owner-once`
+
+**Once per pull request, by one Sonnet agent of its own and not by a wave agent:** what phase 1 lists under "Once per pull request". **Not run until the release:** `vam-orchestrator`'s
+integration tests, a microVM, many people on a real node (phase 9).
+
+### Decided for all waves
+- **Stored.** `pages.org_level TEXT`, `page_audience_users.level TEXT`, both NULL for old rows, no default. An unknown word reads as no level. `data_sets.change_no INTEGER NOT NULL DEFAULT 1`.
+- **One function gives the level**, in `page_share.rs`: `page_access` answers `Access::Viewer(page, Option<Level>)`, and `Level` is ordered `Look < Use < Change`. An app without a level is `None`, as
+  a missing page. No route reads `page.audience` or the two columns by itself to let someone in.
+- **"Without access" is `page_access` = `None`.** Someone who may read a shared document and presses in it keeps today's 403 `owner_only`: they know the page (TA-R46 speaks of people without access).
+- **Order on a route:** the body as today (it says nothing about the page), then access, then the level, then everything else.
+- **The caller and the owner are two values** in `CallContext` and `OpenJob`. The owner is for the machine (`SessionNeed.owner`), the caller for rate, name, history and row. No field is called just "user".
+- **What VAM does by itself in a place** (the clean-up) waits in the line as one of the 30 and belongs to no person. The owner's going back and deleting count for the owner.
+- **`shared=true` with `spaceId`** gives an empty list: a shared app names no workspace. With a `kind` other than `app`, empty too.
+- **A change number that can't be written** is tried once more and then logged. The save stands, and the person gets their answer.
+
+### W1: main and the scenarios (PR 1)
+- [ ] `TA-2.1` **Main into the lane.** Merge `origin/main` (merge commit). In `manager.rs` take main's `load_snapshot_meta`. Drop the lane's check in `handle_restore_session` only if a unit test shows
+  that `load_snapshot_for_owner` answers a place's snapshot, for the app's owner too, exactly as an unknown one, with no session row left; else move it into that function. `create_snapshot` of a
+  session in a place stays "not found". Tests: both, and the existing ones of TA-1.6 and of PR 630.
+- [ ] `TA-2.2` **The 11 scenarios**, pending. What each shows is in the spec's table.
+
+**Traps**
+1. The old-key check in `a-removed-person-...` needs the same body and key as the first press.
+2. `a-shared-app-works-after-...`: the owner is an `org-member` and builds with an agent that is not theirs. Close the account as `a-bad-audience-is-refused` does.
+3. `someone-without-access-...` compares two answers: write out the full fields for the real id and for the id that doesn't exist.
+
+**T1:** `cargo test -p vam-orchestrator --lib -- session app_place snapshot`; `cargo run -p vam-e2e -- check`. Scenarios: the 11, once, red at the named step.
+
+### W2: levels (PR 1)
+- [ ] `TA-2.3` **Stored levels** (R40, R42, R43). The two columns with `add_column_if_missing`; `set_page_audience_in` takes people with an optional level and an `orgLevel`, and writes named rows for `org` too
+  when the page is an app. `share` (`app_move.rs`) carries them through both ways. Tests: a database of phase 1 opens and gives nobody a level; the move and a later change store the same.
+- [ ] `TA-2.4` **The check** (R43, R44, R53). `page_access`: for an app, only in a place, the higher of the named level and `orgLevel`; `orgLevel` only while the switch is on; the owner's closed
+  account doesn't matter for an app in a place. Tests: a table with a row for each case of R43 and R44.
+- [ ] `TA-2.5` **The audience route** (R40, R41, R42). `parse_audience` gets the page: `people` and `orgLevel` for an app, `userIds` for all others, unknown fields refused for an app only. The order of R41. `audience_body` with
+  levels. Tests: each row of the body table, each pair of refusals in order, 50 and 51 people. The bodies of the TA1 scenarios.
+
+**Traps**
+1. An old app (`page.json`) gets the app's body rules first and `old_format` after (R41).
+2. The rows of `org` must not open a document: `page_access` for other pages keeps its old arms.
+3. `{"audience":"owner","orgLevel":null}`: "left out" means left out. Null is 400.
+
+**T2:** `cargo test -p vam-orchestrator --lib -- page_share app_move api::pages pages::`. Scenarios: the one of W2, the TA1 ones that share.
+
+### W3: every press and open (PR 1)
+- [ ] `TA-2.6` **The door** (R46, R49). A check before `begin`: no access gives 404 and no row; "look" gives 403 and a refused row without its key. The same 404 in `post_open`, `put_template` and
+  `post_start` (`api/page_actions.rs`), before the kind of page. Tests: every route for an app, an old app, a document and no page, byte for byte the same.
+- [ ] `TA-2.7` **The caller is not the owner** (R47, R48). `may_press` lets a level in and gives both. Rate, opens, name, the history's `who` and the row take the caller. Tests: 31 presses of one
+  person beside one of the owner; the name in the app; the id in the history.
+- [ ] `TA-2.8` **Checked again** (R45). At its turn for every press, not only after a move; in `in_the_turn` for an open; in `replay` right before the stored answer. A refusal there frees the key. Tests: each row of
+  the table of R45, with the switch off and with the account closed while a press waits.
+- [ ] `TA-2.9` **The scenarios that change** (R46): one goes, three say 404.
+
+**Traps**
+1. The agent's way (`use_app`) calls neither `handle` nor the door. It must stay as it is: no agent gets into a place (phase 4).
+2. "Look" is refused before the key is looked at, so also a press without a key gets 403 and not 400.
+3. A press that already runs ends and answers, also after its person was removed.
+4. Don't read the level once and carry it along: every check asks the store.
+
+**T3:** `cargo test -p vam-orchestrator --lib -- app_call app_open app_place page_share api::page_calls api::page_actions api::pages use_app outside_action`. Scenarios: the four of W2 and W3, the three changed.
+
+### W4: what a colleague sees, and the papers (PR 1)
+- [ ] `TA-2.10` **Reading** (R50, R51). `get_page` for a viewer of an app: table B, read counted, no reason when it can't be drawn, `dataVersion` and older versions 404. Tests: each row of tables A and B.
+- [ ] `TA-2.11` **The list** (R52, R53). `GET /v1/pages?shared=true`: the access rule in SQL, so that a page of 50 is full. Tests: paging with apps without access between; the same answer as `page_access` for a
+  set of apps with every kind of audience, so that the two can't drift apart.
+- [ ] `TA-2.12` **Papers** (R40 to R53). `docs/api/openapi.yaml`, the types made from it, the two new codes in `sdk/typescript/src/errors.ts`, `AGENTS.md`, the row in each other spec named in "Spec changes",
+  statuses, this tracker.
+
+**Traps**
+1. `originThreadId` goes only for apps; other pages keep it.
+2. `version.files` holds the names of the app's source files: left out, not empty.
+
+**T4:** `cargo test -p vam-orchestrator --lib -- api::pages page_share pages::`; `npm run check:gen` and the tests in `sdk/typescript`. Scenarios: the CI line of PR 1.
+
+### W5: anything new? (PR 2)
+- [ ] `TA-2.13` **`change_no`** (R54). The column; one function that raises it; called in `save_held` right after the history has the version, whatever fails after that (fact 4), in `go_back_locked` and
+  `carry_out`; all rows once in `run_startup_reconciliation`, before a request is served; the seconds of the restore in `restore/switch.rs`. Tests: each row of table C, and a stop between the save and the number.
+- [ ] `TA-2.14` **`?since=`** (R55). In `get_page`, right after the access check and before all else. Tests: bad values, with `version` and `dataVersion`, a document, an app without data (0), nothing written.
+
+**Traps**
+1. A delete finished after a stop finds the data already gone. The number has gone up at the start, so it need not again; it must have gone up in one of the two.
+2. Someone without access gets 404 also for a bad `since`.
+3. A stay and `?since=` are two things: `?since=` never touches `app_use`.
+
+**T5:** `cargo test -p vam-orchestrator --lib -- data_sets page_data api::pages reconcile restore`. Scenario: the one of W5.
+
+### W6: one answer, and the line (PR 2)
+- [ ] `TA-2.15` **The line of a place** (R58). `call_turn` gets who waits and the rules of the place: 30, 4 for each person, one more of both behind an open, and an end 15 s after joining or after the
+  open that ran, whichever is later. A workspace keeps its rules to the letter. A press that moves on after a move keeps what is left of its time. Tests: the list in the spec.
+- [ ] `TA-2.16` **The shared answer** (R56, R57). The data of the last good look lives in the place's slot in `app_queue.rs`, put there while the open still has its turn. Whoever takes the turn and is no open drops
+  it in the same step, under the same lock. An open looks for it before it waits and each time it wakes, asks for access right before it answers, and checks version and age. Tests: 50 opens make one look; each reason of
+  R57 alone; one removed person among the 50.
+
+**Traps**
+1. An open that waits must not take the machine's turn only to find the shared answer.
+2. The age counts from the start of the look, not from its end.
+3. `Hold`, `RunStartGuard` and `try_idle_turn` drop the answer too. `Block::new` alone does not: nothing has changed yet.
+4. A slot that nobody holds may be thrown out of the map (`:slot`, over 1,024 places). The answer goes with it, which is fine.
+5. A waiter whose person has 4 waiting is refused at once, while others still get in.
+
+**T6:** `cargo test -p vam-orchestrator --lib -- app_queue app_open app_call app_idle page_data::turn cleanup`. Scenarios: the four of PR 1 that open or press.
+
+### W7: the notice, copies, papers (PR 2)
+- [ ] `TA-2.17` **`app.shared`** (R59, R60). A new `Kind`, `info`; written in `set_page_audience_in`, which reads first who had a level by name. An open old one is resolved before a new one. Cleared when a save ends the
+  person's access, and in `delete_page_rows`. `vam-e2e`'s list of notices. Tests: the list in R59; from `users` to `org` with the person dropped from the names: access stays, so does the notice.
+- [ ] `TA-2.18` **Copies** (R61). `PageFacts` (`vam-storage/src/copy_format/lists.rs`): `orgLevel` and the levels by person, left out when empty, format number 1. `copies/facts.rs:134`: the named people with `org` too.
+  Tests: lists with and without; other apps' lists keep their checksum; a new level alone sends a new list.
+- [ ] `TA-2.19` **Restore** (R61). `restore/switch.rs:463` writes the levels, sends no notice, and a list without them opens nothing. The changed scenario.
+- [ ] `TA-2.20` **Papers** (R54 to R61). `openapi.yaml`, `docs/src/content/docs/orchestrator/notifications.md`, `e2e/docs-features.yaml`, statuses, this tracker, and the whole-phase review.
+
+**Traps**
+1. `NewNotification` wants an agent's label. It stays empty here: no agent is named. Look what a mail then writes as sender (`notify_delivery.rs:1368`).
+2. The title of an app was written by an agent: one line and cut, as for `app_data.not_saved` in a place.
+3. `agent_of` (`copies/facts.rs:226`) takes all people for `org`. The named ones are among them already.
+
+**T7:** `cargo test -p vam-orchestrator --lib -- notifications notify_delivery page_share app_move copies restore`; `cargo test -p vam-storage --lib -- copy_format`; `cargo test -p vam-e2e --lib`. Scenarios: the CI line of PR 2.
+
+### Risks, in order
+1. **Someone gets in who should not** (R43, R45, R46): a stored answer to an old key, a press after a wait, a shared answer, or a route that reads the audience itself. One function, W3's table tests, the security review.
+2. **An old screen** (R54, R56, R57): a change that raises no number, or a shared answer that outlives a press. The answer is dropped in the same step that gives the turn away; the number goes up also when the save then fails.
+3. **The line hangs or is unfair** (R58): a waiter that is never woken, or one person who fills it. Tests with paused time; a workspace's line keeps all its tests unchanged.
+4. **A colleague spends or signs as the owner** (R48): two named values, and a test for each of rate, name, history and row.
+
+### Open questions
+| No | Question | Default | Changes behaviour, a route, a code, a format or a decision? |
+|---|---|---|---|
+| 1 | Two pull requests in place of the three in the spec's "Delivery"? | Yes: one full test run less, and the security part still stands alone | No, only the delivery |
+
+### Coverage
+R40, R41: 2.3, 2.5. R42: 2.3, 2.5. R43: 2.4. R44: 2.4. R45: 2.8. R46: 2.6, 2.9. R47, R48: 2.7. R49: 2.6. R50, R51: 2.10. R52: 2.11. R53: 2.4, 2.11. R54: 2.13. R55: 2.14. R56, R57: 2.16. R58: 2.15.
+R59, R60: 2.17. R61: 2.13, 2.18, 2.19. All 22 have an item. TA-2.1 has no requirement of this phase: it brings in PR 630 and keeps TA-R22.
 
 ## Progress log
 
