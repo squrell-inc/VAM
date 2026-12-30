@@ -114,16 +114,19 @@ pub enum Cause {
     WentBack,
     MovedIn,
     NewApp,
+    /// A prepare ran change files on the data (full-apps FA-R76).
+    TablesChanged,
 }
 
 impl Cause {
-    const ALL: [Cause; 6] = [
+    const ALL: [Cause; 7] = [
         Cause::Press,
         Cause::FailedPress,
         Cause::AgentEdit,
         Cause::WentBack,
         Cause::MovedIn,
         Cause::NewApp,
+        Cause::TablesChanged,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -134,6 +137,7 @@ impl Cause {
             Cause::WentBack => "went_back",
             Cause::MovedIn => "moved_in",
             Cause::NewApp => "new_app",
+            Cause::TablesChanged => "tables_changed",
         }
     }
 

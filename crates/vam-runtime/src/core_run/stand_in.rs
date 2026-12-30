@@ -56,6 +56,9 @@ fn main() {
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input).unwrap();
     let data = marked(&input, "\"data_folder\":\"", "\"").first().copied();
+    // Only a trial has one; it is empty when the guest made no folder.
+    let copy = marked(&input, "\"copy_folder\":\"", "\"").first().copied();
+    let in_copy = copy.filter(|folder| !folder.is_empty());
 
     if input.contains("SLEEP") {
         std::thread::sleep(std::time::Duration::from_secs(60));
@@ -68,8 +71,14 @@ fn main() {
             .spawn()
             .unwrap();
         child.stdin.take().unwrap().write_all(b"SLEEP").unwrap();
-        fs::write(format!("{}/pid", data.unwrap()), child.id().to_string()).unwrap();
+        // A trial can't write in the data folder.
+        let scratch = in_copy.or(data).unwrap();
+        fs::write(format!("{scratch}/pid"), child.id().to_string()).unwrap();
         std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+    if input.contains("CRASH") {
+        fs::write(format!("{}/copy.db", in_copy.unwrap()), "rows").unwrap();
+        std::process::abort();
     }
     if input.contains("FLOOD") {
         let flood = vec![b'x'; 400 * 1024];
@@ -136,6 +145,30 @@ fn main() {
         note("101 MiB", how(grow(&big, 101)));
         note("257 MiB", how(grow(&big, 257)));
         let _ = fs::remove_file(&big);
+    }
+
+    if let Some(copy) = copy {
+        note("copy folder", copy.to_string());
+    }
+    if let Some(copy) = in_copy {
+        note("list copy", how(fs::read_dir(copy)));
+        let file = format!("{copy}/copy.db");
+        note("create in copy", how(File::create(&file)));
+        note("write copy", how(fs::write(&file, "rows")));
+        note("read copy", how(fs::read(&file)));
+        note("truncate copy", how(OpenOptions::new().write(true).truncate(true).open(&file)));
+        if let Some(data) = data {
+            note("move to data", how(fs::rename(&file, format!("{data}/moved"))));
+        }
+        note("remove in copy", how(fs::remove_file(&file)));
+        note("folder in copy", how(fs::create_dir(format!("{copy}/sub"))));
+        // SAFETY: ignoring a signal. A file that is too large then gives an error.
+        unsafe { signal(SIGXFSZ, SIG_IGN) };
+        let big = format!("{copy}/big");
+        note("101 MiB in copy", how(grow(&big, 101)));
+        note("257 MiB in copy", how(grow(&big, 257)));
+        // Left there: the guest removes the folder with what is in it.
+        fs::write(format!("{copy}/left"), "rows").ok();
     }
 
     let state: Vec<String> = found

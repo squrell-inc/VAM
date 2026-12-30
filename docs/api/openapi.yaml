@@ -13125,7 +13125,7 @@ components:
           properties:
             version: { type: integer }
             createdAt: { type: string, format: date-time }
-            cause: { type: string, enum: [press, failed_press, agent_edit, went_back, moved_in, new_app, emptied] }
+            cause: { type: string, enum: [press, failed_press, agent_edit, went_back, moved_in, new_app, emptied, tables_changed] }
             hasPicture: { type: boolean, description: "False when that version holds no page picture: the page shows its empty state although there is data." }
         version:
           type: object
@@ -13181,7 +13181,7 @@ components:
       properties:
         version: { type: integer }
         createdAt: { type: string, format: date-time }
-        cause: { type: string, enum: [press, failed_press, agent_edit, went_back, moved_in, new_app, emptied] }
+        cause: { type: string, enum: [press, failed_press, agent_edit, went_back, moved_in, new_app, emptied, tables_changed] }
         by:
           type: object
           required: [kind]

@@ -81,7 +81,7 @@ All need scope `runs:write`, as `GET /v1/pages/{id}` does. Times are RFC 3339 in
 | `stateReason` | Null when `safe`. Else `over_bytes`, `over_entries`, `timeout`, `read_failed`, `disk_full`, `version_moved`, `folder_missing`, `damaged`, `newer_format`, `history_missing`. A client treats an unknown one as no reason |
 | `currentVersion` | The newest version, the one the app uses. Null only when `unreadable` |
 | `sizeBytes` (top) | Size of the newest version's files. `historyBytes` is the history file on disk |
-| `cause` | `press`, `failed_press`, `agent_edit`, `went_back`, `moved_in`, `new_app`, `emptied` |
+| `cause` | `press`, `failed_press`, `agent_edit`, `went_back`, `moved_in`, `new_app`, `emptied`, `tables_changed` |
 | `by.kind` | `user` with `userId` and `displayName`; `agent` with `runId`; `vam` |
 | `action` | The button's name in `page.json`, for a press; else null |
 | `pageVersion` | The app version then in use, or null. Compare it with the page's `currentVersion` for the warning |
@@ -471,3 +471,4 @@ Docs in the same phase: `orchestrator/notifications.md`, `orchestrator/api.md`, 
 | 2026-12-25 | Words | A | the build | the DS3 build | Cancelled outside actions carry the reason `data_deleted`; an upload into a deleted app's folder is refused with words that say so; `app_data_not_saved` can carry `storage_failed`; every route can answer 503 `storage_unavailable`, as elsewhere; while a delete is being finished the app opens without a picture |
 | 2026-12-25 | DS-R316 | A | the build | the DS3 build | Known limit: an approval that waits in an app session which a restore ended can't be sent afterwards |
 | 2026-12-25 | DS-R12 (DS1) | A | the build | the DS3 build | Found by the kill test: a kill can leave a journal that SQLite had only begun, which SQLite neither plays back nor removes. Emptying a history again now takes it away |
+| 2026-12-29 | DS-R300 | B | coordinator 2026-12-29 11:52Z | | `cause` may be `tables_changed` (FA-R76). From FA3, `full-apps/3-tables-that-change.md`. |

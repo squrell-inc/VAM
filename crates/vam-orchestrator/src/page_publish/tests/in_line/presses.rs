@@ -562,3 +562,402 @@ async fn a_press_whose_save_fails_is_not_durable_and_the_next_one_saves() {
     assert_eq!(answer.body["durable"], true, "{}", answer.body);
     assert_eq!(world.newest_data(SNACKS).0, 3);
 }
+
+// ---- changes that have not run (FA-R75, FA-R76) ---------------------------------------------
+
+const GO_NEWER: &str = "Go to newer data in the history, or delete the data.";
+
+/// A prepare that runs the missing changes on the data and saves it.
+fn runs_changes() -> Prepares {
+    Prepares::Runs(
+        json!({"ok": true, "state": state(), "core": {"changes": ["changes/001-a.sql"]}}),
+    )
+}
+
+impl World {
+    /// The next press finds changes that have not run, and does as `after` from then on.
+    fn needs_changes(&self, first: Presses, prepares: Prepares, after: Presses) {
+        self.set(|m| {
+            m.first = [first].into();
+            m.prepares = prepares;
+            m.presses = after;
+        });
+    }
+
+    /// The versions of the app's data after version `from`, oldest first, with who made each.
+    fn data_after(&self, from: u64) -> Vec<(u64, Cause, String)> {
+        let mut history = self.chat.node.history(&self.page(SNACKS).page_id);
+        let mut versions: Vec<_> = history
+            .versions()
+            .unwrap()
+            .into_iter()
+            .filter(|v| v.number > from)
+            .map(|v| (v.number, v.facts.cause, v.facts.who))
+            .collect();
+        versions.sort_by_key(|v| v.0);
+        versions
+    }
+
+    async fn until_prepared(&self) {
+        let asked = async {
+            while !self.machine.lock().unwrap().asked.contains(&"prepare") {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), asked)
+            .await
+            .expect("no prepare was sent");
+    }
+
+    fn data_is_safe(&self) -> bool {
+        let page = self.page(SNACKS).page_id;
+        let set = self.chat.node.store.data_set_of_page(&page).unwrap();
+        set.unwrap().state == crate::data_sets::State::Safe
+    }
+}
+
+#[tokio::test]
+async fn a_press_on_data_that_needs_changes_prepares_and_presses_again() {
+    let world = pressing().await;
+    world.needs_changes(Presses::NeedsChanges, runs_changes(), Presses::Saves);
+    let from = world.guest.seen().len();
+    let answer = press(&world, "p1").await;
+    assert_eq!(answer.http_status, 200, "{}", answer.body);
+    assert_eq!(answer.body["result"]["message"], "Did add \"tea\"");
+    assert_eq!(answer.body["durable"], true);
+    assert_eq!(answer.body["page"]["version"], 1);
+    assert_eq!(world.asked(), ["press", "prepare", "press"]);
+    assert_eq!(world.row("p1").status, "ok");
+
+    let seen = &world.guest.seen()[from..];
+    let prepare = &seen[1];
+    assert_eq!(prepare.core.files, seen[0].core.files);
+    assert_eq!(prepare.core.files["actions.sql"], ACTIONS);
+    assert!(prepare.request.has_data && !prepare.request.only_look);
+    assert_eq!(prepare.core.limit_ms, 10_000);
+    assert_eq!(seen[2].core, seen[0].core);
+
+    // The changes are a version of their own, by VAM, before the press's (FA-R76).
+    let want = [
+        (3, Cause::TablesChanged, "vam".to_string()),
+        (4, Cause::Press, owner(&world)),
+    ];
+    assert_eq!(world.data_after(2), want);
+    let mut history = world.chat.node.history(&world.page(SNACKS).page_id);
+    let versions = history.versions().unwrap();
+    let changed = versions.iter().find(|v| v.number == 3).unwrap();
+    assert_eq!(changed.facts.press, None);
+}
+
+#[tokio::test]
+async fn a_press_whose_changes_fail_is_not_run() {
+    let world = pressing().await;
+    let response = |exit_code, stdout: &str, timed_out| {
+        Prepares::Responds(RunAppHandlerResponse {
+            exit_code,
+            stdout: stdout.into(),
+            timed_out,
+            ..Default::default()
+        })
+    };
+    let failed = "changes/001-a.sql: NOT NULL constraint failed: snack.shop. Nothing was changed.";
+    let change_failed = json!({"ok": false,
+        "error": {"code": code::CHANGE_FAILED, "message": failed}});
+    let says = |code| Prepares::Says(says(code, json!({})));
+    for (key, prepares, status, code, row) in [
+        (
+            "change",
+            Prepares::Says(change_failed),
+            422,
+            "app_error",
+            "app_error",
+        ),
+        ("faults", says("app_faults"), 422, "app_error", "app_error"),
+        ("busy", says("busy"), 429, "app_busy", "failed"),
+        ("slow", says("too_slow"), 504, "handler_timeout", "timeout"),
+        (
+            "killed",
+            response(124, "", true),
+            504,
+            "handler_timeout",
+            "timeout",
+        ),
+        (
+            "exit",
+            response(2, "", false),
+            422,
+            "handler_exit",
+            "failed",
+        ),
+        (
+            "unread",
+            response(0, "not json", false),
+            422,
+            "handler_bad_output",
+            "failed",
+        ),
+        (
+            "lost",
+            Prepares::Closes,
+            503,
+            "machine_unavailable",
+            "failed",
+        ),
+        (
+            "gone",
+            Prepares::Fails(crate::small_app::NO_DATA),
+            503,
+            "app_data_unavailable",
+            "refused",
+        ),
+        (
+            "old",
+            Prepares::Fails(12),
+            503,
+            "machine_unavailable",
+            "failed",
+        ),
+    ] {
+        // The first press asks for no save, so that one that is noted as unsaved would show.
+        world.needs_changes(Presses::Says(needs_changes()), prepares, Presses::Saves);
+        let answer = press(&world, key).await;
+        assert_eq!(answer.http_status, status, "{key}: {}", answer.body);
+        assert_eq!(answer.error_code(), Some(code), "{key}");
+        assert!(
+            !message(&answer).contains("saved"),
+            "{key}: {}",
+            message(&answer)
+        );
+        assert_eq!(world.asked(), ["press", "prepare"], "{key}");
+        assert_eq!(world.row(key).status, row, "{key}");
+        assert_eq!(world.newest_data(SNACKS).0, 2, "{key}");
+        assert!(world.data_is_safe(), "{key}");
+        assert!(world.save_is_refused().await, "{key}");
+        assert!(world.line_is_free(), "{key}");
+        match key {
+            "change" => {
+                assert_eq!(answer.body["appCode"], "change_failed");
+                assert_eq!(answer.body["appMessage"], format!("{failed} {GO_NEWER}"));
+                assert_eq!(message(&answer), "the app refused the call");
+            }
+            "faults" => {
+                assert_eq!(answer.body["appCode"], "app_faults");
+                assert_eq!(answer.body["appMessage"], "the core's words");
+            }
+            "old" => assert_eq!(message(&answer), crate::small_app::CANT_RUN),
+            "busy" => assert_eq!(answer.retry_after, Some(app_call::RETRY_AFTER_SECS)),
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_hanging_prepare_is_a_timeout_and_never_says_that_it_may_be_saved() {
+    let world = pressing().await;
+    world.needs_changes(Presses::NeedsChanges, Prepares::Hangs, Presses::Saves);
+    let clock = async {
+        world.until_prepared().await;
+        // Nothing else happens, so the clock runs on to the end of the wait.
+        tokio::time::pause();
+    };
+    let (answer, ()) = tokio::join!(press(&world, "hung"), clock);
+    tokio::time::resume();
+    assert_eq!(
+        (answer.http_status, answer.error_code()),
+        (504, Some("handler_timeout"))
+    );
+    assert!(!message(&answer).contains("saved"), "{}", message(&answer));
+    assert_eq!(world.asked(), ["press", "prepare"]);
+    assert!(world.save_is_refused().await);
+}
+
+#[tokio::test]
+async fn a_save_that_fails_after_the_prepare_leaves_both_to_the_press() {
+    let world = pressing().await;
+    world.needs_changes(Presses::NeedsChanges, Prepares::CantBeSaved, Presses::Saves);
+    let answer = press(&world, "p1").await;
+    assert_eq!(answer.http_status, 200, "{}", answer.body);
+    assert_eq!(answer.body["durable"], true);
+    assert_eq!(world.asked(), ["press", "prepare", "press"]);
+    assert_eq!(world.data_after(2), [(3, Cause::Press, owner(&world))]);
+    assert!(world.data_is_safe());
+}
+
+#[tokio::test]
+async fn a_core_that_asks_for_changes_again_is_bad_output() {
+    let world = pressing().await;
+    // It asks for no save the second time, so that one that is noted as unsaved would show.
+    world.needs_changes(
+        Presses::NeedsChanges,
+        runs_changes(),
+        Presses::Says(needs_changes()),
+    );
+    let answer = press(&world, "twice").await;
+    assert_eq!(
+        (answer.http_status, answer.error_code()),
+        (422, Some("handler_bad_output"))
+    );
+    assert!(!message(&answer).contains("saved"), "{}", message(&answer));
+    assert_eq!(world.asked(), ["press", "prepare", "press"]);
+    assert_eq!(world.row("twice").status, "failed");
+    assert!(world.data_is_safe());
+    // A late checkpoint must not count as this press.
+    assert!(world.save_is_refused().await);
+
+    // The words of a failed change are cut before what VAM adds to them.
+    let long = json!({"ok": false,
+        "error": {"code": code::CHANGE_FAILED, "message": "x".repeat(3000)}});
+    world.needs_changes(Presses::NeedsChanges, Prepares::Says(long), Presses::Saves);
+    let answer = press(&world, "long").await;
+    let said = answer.body["appMessage"].as_str().unwrap();
+    assert!(said.ends_with(&format!("x {GO_NEWER}")), "{said}");
+}
+
+#[tokio::test]
+async fn a_press_after_vamd_stopped_before_the_prepare_runs_the_change() {
+    let mut world = pressing().await;
+    world.write_small(SNACKS, OTHER_TABLES);
+    world.chat.write(
+        "apps/snacks/changes/001-shop.sql",
+        b"alter table snack add column shop text;",
+    );
+    world.set(|m| {
+        m.look = Some(needs_changes());
+        m.prepares = Prepares::Hangs;
+    });
+    world.chat.turn();
+    // The publish is dropped while the machine prepares, as at a stop of vamd.
+    tokio::select! {
+        out = world.publish_the_turn(SNACKS) => panic!("the publish ended: {out:?}"),
+        () = world.until_prepared() => {}
+    }
+    assert_eq!(world.version(SNACKS), 2);
+    assert_eq!(world.newest_data(SNACKS).0, 2);
+    world.new_machine();
+    world.asked();
+
+    world.needs_changes(Presses::NeedsChanges, runs_changes(), Presses::Saves);
+    let answer = press(&world, "next").await;
+    assert_eq!(answer.http_status, 200, "{}", answer.body);
+    // The new machine is greeted first.
+    assert_eq!(world.asked(), ["check", "press", "prepare", "press"]);
+    let seen = world.guest.seen();
+    let sent = &seen[seen.len() - 2].core;
+    assert!(sent.files.contains_key("changes/001-shop.sql"));
+    let want = [
+        (3, Cause::TablesChanged, "vam".to_string()),
+        (4, Cause::Press, owner(&world)),
+    ];
+    assert_eq!(world.data_after(2), want);
+}
+
+/// A press by the run's agent, as `use_app` hands it on, from the row to its end.
+async fn agent_press(world: &World, key: &str) -> (Answer, crate::page_calls::CallRow) {
+    let store = world.chat.node.store.clone();
+    let page = world.page(SNACKS);
+    let call = NewCall {
+        page_id: &page.page_id,
+        version: page.current_version,
+        space_id: SPACE,
+        user_id: &page.owner_user_id,
+        action: "add",
+        key: Some(key),
+        input_sha256: "h",
+        input_bytes: 2,
+        agent_run: Some(&world.chat.run),
+    };
+    let Ok(Begun::New { call_id }) = store.begin_app_call(&call) else {
+        panic!("no new call");
+    };
+    let manifest = app_call::pinned_manifest(&store, &page).await.unwrap();
+    let ctx = app_call::CallContext {
+        call_id: call_id.clone(),
+        space_id: SPACE.into(),
+        owner: page.owner_user_id.clone(),
+        agent: AgentSpec::default(),
+        manifest,
+        action: "add".into(),
+        input: [("title".to_string(), json!("tea"))].into_iter().collect(),
+        by: vam_spec::app_press::PressedBy::Agent {
+            name: "Helper".into(),
+        },
+        started: Instant::now(),
+        page,
+    };
+    let target = app_call::Target {
+        session_id: SESSION.into(),
+        vm_id: world.guest.vm.clone(),
+        cold_start: false,
+    };
+    let answer = app_call::forward(&store, &ctx, &target).await;
+    let row = store.app_call(&call_id).unwrap().unwrap();
+    (answer, row)
+}
+
+#[tokio::test]
+async fn an_agents_press_runs_the_changes_the_same_way() {
+    let world = pressing().await;
+    world.needs_changes(Presses::NeedsChanges, runs_changes(), Presses::Saves);
+    let (answer, row) = agent_press(&world, "a1").await;
+    assert_eq!(answer.http_status, 200, "{}", answer.body);
+    assert_eq!(row.session_id.as_deref(), Some(SESSION));
+    assert_eq!(world.asked(), ["press", "prepare", "press"]);
+    let want = [
+        (3, Cause::TablesChanged, "vam".to_string()),
+        (4, Cause::Press, owner(&world)),
+    ];
+    assert_eq!(world.data_after(2), want);
+
+    // The app says why, and the press is on the receipt as any that the app refused.
+    let refused = says(code::CHANGE_FAILED, json!({}));
+    world.needs_changes(
+        Presses::NeedsChanges,
+        Prepares::Says(refused),
+        Presses::Saves,
+    );
+    let (answer, row) = agent_press(&world, "a2").await;
+    assert_eq!(answer.body["appCode"], "change_failed");
+    assert_eq!(row.status, "app_error");
+    assert_eq!(row.session_id.as_deref(), Some(SESSION));
+
+    // Any other failure names no machine: the agent is not told that the press may have saved.
+    for (key, prepares) in [("a3", Prepares::Closes), ("a4", Prepares::Fails(12))] {
+        world.needs_changes(Presses::NeedsChanges, prepares, Presses::Saves);
+        let (answer, row) = agent_press(&world, key).await;
+        assert_eq!(answer.http_status, 503, "{key}");
+        assert_eq!(row.session_id, None, "{key}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_sent_again_never_runs_the_press_twice() {
+    let world = pressing().await;
+    let go = Arc::new(tokio::sync::Notify::new());
+    world.needs_changes(
+        Presses::NeedsChanges,
+        Prepares::Waits(go.clone()),
+        Presses::Saves,
+    );
+    // The same key comes again while the changes run.
+    let again = async {
+        world.until_prepared().await;
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            go.notify_one();
+        };
+        tokio::join!(press(&world, "same"), release).0
+    };
+    let (first, second) = tokio::join!(press(&world, "same"), again);
+    assert_eq!(first.http_status, 200, "{}", first.body);
+    assert_eq!(second.body["callId"], first.body["callId"]);
+    assert_eq!(world.asked(), ["press", "prepare", "press"]);
+
+    // The first ended between the prepare and the press: its answer is given again.
+    world.needs_changes(Presses::NeedsChanges, runs_changes(), Presses::Fails(3));
+    let first = press(&world, "ended").await;
+    assert_eq!(first.http_status, 503);
+    world.asked();
+    let second = press(&world, "ended").await;
+    assert_eq!(second.body, first.body);
+    assert_eq!(world.asked(), Vec::<&str>::new());
+}

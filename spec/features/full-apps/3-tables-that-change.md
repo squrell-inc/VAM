@@ -4,7 +4,7 @@ code: FA
 lane: feat/full-apps
 phase: FA3 (size M)
 title: Tables that change, a new column keeps all data
-status: approved
+status: verified
 approved_by: "the coordinator, under Roshan's delegation of 2026-12-29 10:59Z: yes to all nine questions, by name"
 approved_at: 2026-12-29T11:52Z
 spec_page: https://claude.ai/artifact/3DeNo5Z2HLufv9ermNHrkX
@@ -55,22 +55,22 @@ None new. One more word for `cause` in the data history (FA-R76).
 ### The change files
 
 **FA-R60** WHEN an app's files are read THE SYSTEM SHALL also accept `changes/<number>-<name>.sql`: three digits, from `001` on without a gap and each once, then 1 to 40 of `a-z`, `0-9` and `-`. They count in the 256 KB of FA-R2, but not towards the 40 files that a version may hold. Any other name in `changes/` is a fault that shows the right form and the next free number. So the count of files is also the number of the last one.
-Proves: Unproven (unit test: vam-spec a gap, 001 twice, `1-x.sql`, a folder inside, no file, 999 files)
-Status: pending
+Proves: unit tests: vam-spec `app_files::tests::` `a_change_file_has_a_number_and_a_short_name`, `change_numbers_have_no_gap_and_each_comes_once`, `up_to_999_change_files_are_read`, `change_files_count_in_the_256_kb`; vam-orchestrator `page_publish::tests::small::more_than_40_change_files_are_published`
+Status: met
 
 **FA-R61** WHEN a change file is read THE SYSTEM SHALL cut it into statements as FA-R3 does, and need at least one. Each must begin with `create` (as in `tables.sql`, so never `create table ... as`), `alter table`, `drop` with `table`, `index`, `view` or `trigger`, `insert`, `replace`, `update`, `delete` or `with`. A parameter such as `:title` is a fault, because SQLite would silently read it as null. Every fault has file and line (FA-R4).
 Proves: unit tests: vam-spec `app_files::tests::` `a_change_file_allows_its_first_words`, `a_change_file_takes_no_value_and_needs_a_statement`
 Status: met
 
 **FA-R62** WHEN an app is published again THE SYSTEM SHALL refuse if a change file of the published version is missing, has another name, or has other statements. Comments and spaces may change. The words are "changes/001-due-date.sql is published and can't change. Put it back, and add a new file for a new change". The fix holds the published text, if it has at most 4,000 characters. This holds with and without data, also after the owner deleted the data (question 3).
-Proves: a-wrong-change-to-the-tables-is-not-published-and-the-old-app-stays (an edited file); Unproven (unit test: vam-orchestrator a removed and a renamed file, only a comment changed, a long file, deleted data)
-Status: pending
+Proves: a-wrong-change-to-the-tables-is-not-published-and-the-old-app-stays (an edited file); unit tests: vam-orchestrator `page_publish::tests::in_line::table::` `a_published_change_file_that_is_gone_renamed_or_edited_is_refused`, `a_published_change_file_that_is_removed_before_another_is_told_to_be_put_back`, `only_comments_and_spaces_of_a_published_change_file_may_change`, `a_published_text_of_more_than_4000_characters_is_not_shown`, `a_published_change_file_stays_after_the_owner_deleted_the_data`
+Status: met
 
 ### Old tables plus changes give the new ones
 
 **FA-R63** WHEN an app is published again THE SYSTEM SHALL put `old` into the check of FA-R32: the old tables, and how many change files the published version has. The core then makes the old tables in memory, runs the new change files on them, and compares the result with the tables of the new `tables.sql` (FA-R64). A difference, or a change that fails, is a fault beside those of FA-R7. Without new change files the old and new tables themselves must be equal. Without a published version nothing is compared. If the app has a page but no version of it as an app is left, and it may have data, the publish is refused: "page_refused: no published version of this app is left to compare its tables with. Ask the owner to delete the app's data first." If another version was stored since `old` was read, the publish ends with `page_not_saved:` and "publish again".
-Proves: a-wrong-change-to-the-tables-is-not-published-and-the-old-app-stays (no change file); unit tests: vam-app `tests/check.rs` `old_tables_and_change_files_that_give_the_new_tables_pass` (only a changed note, a change of rows alone), `a_check_runs_only_the_change_files_that_are_not_published`, `a_change_that_fails_is_a_fault_with_its_line_and_nothing_after_it_is_said`, `a_check_runs_the_changes_with_foreign_keys_off`, `a_fault_of_a_change_is_listed_beside_those_of_the_questions`; Unproven (unit test: vam-orchestrator two publishes at once)
-Status: pending
+Proves: a-wrong-change-to-the-tables-is-not-published-and-the-old-app-stays (no change file); unit tests: vam-app `tests/check.rs` `old_tables_and_change_files_that_give_the_new_tables_pass` (only a changed note, a change of rows alone), `a_check_runs_only_the_change_files_that_are_not_published`, `a_change_that_fails_is_a_fault_with_its_line_and_nothing_after_it_is_said`, `a_check_runs_the_changes_with_foreign_keys_off`, `a_fault_of_a_change_is_listed_beside_those_of_the_questions`; vam-orchestrator `page_publish::tests::in_line::table::` `of_two_publishes_at_once_the_second_is_told_to_publish_again`, `the_check_is_told_the_published_tables_and_how_many_changes_they_have`; vam-orchestrator `page_publish::tests::in_line::tables_cant_be_compared_once_no_app_version_is_kept`
+Status: met
 
 **FA-R64** WHEN two sets of tables are compared THE SYSTEM SHALL compare SQLite's own texts of all tables, indexes, views and triggers, by kind and name, without SQLite's own (`sqlite_...`). Each text is cut into words and signs. Comments, spaces, quotes around names, and letter case outside `'...'` don't count, except that SQLite reads a word right after `default` as a text, also bare (`default Open`), in double quotes, in `[...]` or in backticks, so its case counts there, unless it is one of SQLite's own words (`null`, `true`, `false`, `current_date`, `current_time`, `current_timestamp`); everything else does, so `int` and `integer` differ. The order of the tables doesn't count, but the order of the columns does (question 1): `insert into todo values (...)` and `select *` depend on it. The fault names the table or other thing and shows the first difference on both sides. If only the place of a column differs, the fix is "move `due` to the end of table todo in tables.sql: a new column always comes last".
 Proves: unit tests: vam-app `tests/check.rs` `old_tables_and_change_files_that_give_the_new_tables_pass`, `a_difference_between_the_new_tables_and_the_changes_is_a_fault`, `a_column_in_the_middle_is_told_to_move_to_the_end`, `the_case_counts_in_the_defaults_that_sqlite_reads_as_a_text`
@@ -109,8 +109,8 @@ Proves: a-wrong-change-to-the-tables-is-not-published-and-the-old-app-stays (a d
 Status: met
 
 **FA-R72** WHEN the guest starts a trial THE SYSTEM SHALL mark it `only_look` (FA-R41) and set the locks of FA-R42, with the data folder read-only and one more folder to write in: a fresh private one beside the workspace on the machine's data disk, made and removed as in UA-R90. It is not `/tmp`, which is the machine's memory. When the disk has no room, or the files are over 256 MiB, the publish is refused with "this machine has no room to try the change on a copy of the app's data (180 MB). Nothing was changed." (question 6). vamd adds "The old app stays." only when it refuses the publish.
-Proves: Unproven (unit test: vam-runtime the folder is gone after a killed trial, a full disk, a write into the data folder is refused, no save call)
-Status: pending
+Proves: unit tests: vam-runtime `core_run::tests` `a_trial_writes_in_its_copy_folder_and_nowhere_else` (also a write into the data folder), `the_copy_folder_is_the_agents_alone_and_gone_after_a_crash_and_a_kill`, `a_dropped_trial_is_killed_and_its_copy_folder_removed`, `only_a_full_disk_leaves_a_trial_without_a_folder`, `a_trial_whose_folder_cant_be_made_is_a_fault_of_the_machine`, `nothing_is_saved_after_a_check_and_a_look` (also a trial); no room and a full disk: vam-app `tests/trial.rs`; vam-orchestrator `page_publish::tests::in_line::table::` `line_6_a_change_that_fails_refuses_only_new_changes` ("The old app stays." only when the publish is refused)
+Status: met by its unit tests; the real locks wait for `an-app-made-of-files-works-on-a-microvm` in the release pull request
 
 ### Publishing
 
@@ -128,28 +128,28 @@ Status: pending
 
 The last lines let an agent mend the screen of an app whose owner went back to data that a published change doesn't fit. When a published file fails and there is a new one too, the words add "go to newer data in the history first".
 FA-R36 is gone. A refused publish leaves the old version and the data as they were.
-Proves: a-wrong-change-to-the-tables-is-not-published-and-the-old-app-stays; Unproven (unit test: vam-orchestrator each line with and without new change files, a published file that fails before a new one)
-Status: pending
+Proves: a-wrong-change-to-the-tables-is-not-published-and-the-old-app-stays; unit tests: vam-orchestrator `page_publish::tests::in_line::table::` `line_1_a_busy_app_refuses_the_publish`, `line_2_without_tables_the_comparison_is_enough`, `line_3_data_that_cant_be_read_refuses_only_new_changes`, `line_4_a_look_or_a_trial_that_was_fine_goes_on`, `line_5_a_failing_question_or_a_wrong_number_refuses_the_publish`, `line_6_a_change_that_fails_refuses_only_new_changes`, `line_6_a_published_file_that_fails_before_a_new_one_asks_for_newer_data`, `line_7_anything_else_refuses_only_new_changes`
+Status: met
 
 **FA-R74** WHEN the version is stored THE SYSTEM SHALL send the one prepare of FA-R38, still in its place in the line. It runs the missing changes on the real data, so nobody has to open the app first (question 9). The design says "at the next open": that stays the way out when this prepare fails or vamd stops before it. Then the publish stands and the answer warns: "The change worked on a copy, but not yet on the app's data: ... VAM tries again at the next press." If the trial of a published change had failed and the publish went on (FA-R73), the prepare is still sent, and there is only one warning, without "The change worked on a copy". If the changes were saved but a question then fails, the publish warns with the words of FA-R44: "Saved, but the screen could not be updated: ...".
-Proves: a-new-column-keeps-all-data-of-an-app-made-of-files; Unproven (unit test: vam-orchestrator a failing prepare, vamd stopped between version and prepare, then a press)
-Status: pending
+Proves: a-new-column-keeps-all-data-of-an-app-made-of-files; unit tests: vam-orchestrator `page_publish::tests::in_line::table::` `a_prepare_that_fails_after_a_passed_trial_says_that_the_change_worked_on_a_copy`, `after_a_failed_trial_of_a_published_change_there_is_one_warning`, `a_question_that_fails_after_the_changes_are_saved_is_warned_of`, `vamd_stopped_before_the_prepare_of_a_change_leaves_the_version_and_the_old_data`; vam-orchestrator `page_publish::tests::in_line::presses::` `a_press_after_vamd_stopped_before_the_prepare_runs_the_change`
+Status: met
 
 ### Pressing, and the history
 
 **FA-R75** WHEN a press answers `needs: changes` THE SYSTEM SHALL, still in its place in the line, send one prepare that saves, and then the press again. So going back needs nothing more: the next press runs the missing changes. A normal press stays one request. If the prepare fails, the press does not run, and the route answers as FA-R44, with one more code in its first row: `change_failed` is 422 `app_error`, with `appCode` `change_failed` and the core's words in `appMessage` (question 4). vamd adds "Go to newer data in the history, or delete the data." If the core asks for changes again after a good prepare, the answer is 422 `handler_bad_output`. If only VAM's save after the prepare fails, the press goes on, and its own save tries again.
-Proves: going-back-past-a-change-runs-it-again; a-change-that-fails-on-older-data-leaves-it-as-it-was; Unproven (unit test: vam-orchestrator a slow and a busy prepare, a failed save, `needs` twice, an agent's press)
-Status: pending
+Proves: going-back-past-a-change-runs-it-again; a-change-that-fails-on-older-data-leaves-it-as-it-was; unit tests: vam-orchestrator `page_publish::tests::in_line::presses::` `a_press_on_data_that_needs_changes_prepares_and_presses_again`, `a_press_whose_changes_fail_is_not_run` (a slow and a busy prepare), `a_hanging_prepare_is_a_timeout_and_never_says_that_it_may_be_saved`, `a_save_that_fails_after_the_prepare_leaves_both_to_the_press`, `a_core_that_asks_for_changes_again_is_bad_output`, `an_agents_press_runs_the_changes_the_same_way`, `a_key_sent_again_never_runs_the_press_twice`
+Status: met
 
-**FA-R76** WHEN a prepare was sent because of missing changes THE SYSTEM SHALL save it as a version of its own with the cause `tables_changed`, before the press that asked for it (question 5). Only if that save fails does the press's own save hold both, with cause `press`. After a publish, `by` is the agent with its run; before a press it is `vam`. `action` is null. A publish whose prepare had no missing changes stays an "agent edit". The word is new in `cause` of the list and of the look at older data. Read in code: Squrell App shows a cause it doesn't know as "Data changed", so nothing breaks before FA7 gives it words.
-Proves: a-new-column-keeps-all-data-of-an-app-made-of-files; going-back-past-a-change-runs-it-again; Unproven (unit test: vam-orchestrator `by` in both cases, a failed save before a press; vam-storage the cause is written and read, also in a copy elsewhere)
-Status: pending
+**FA-R76** WHEN a prepare was sent because of missing changes THE SYSTEM SHALL save it as a version of its own with the cause `tables_changed`, before the press that asked for it (question 5). Only if that save fails does the press's own save hold both, with cause `press`. After a publish, `by` is the agent with its run; before a press it is `vam`. `action` is null. A publish whose prepare had no missing changes stays an "agent edit". After a look that answered `needs: repair` or gave no answer, and with no new change file, vamd can't know that changes were missing, so the version stays an "agent edit". A first press that had to repair the file may add a version with the cause `press` before the one with `tables_changed`. The word is new in `cause` of the list and of the look at older data. Read in code: Squrell App shows a cause it doesn't know as "Data changed", so nothing breaks before FA7 gives it words.
+Proves: a-new-column-keeps-all-data-of-an-app-made-of-files; going-back-past-a-change-runs-it-again; unit tests: vam-orchestrator `api::page_data::tests::changed_tables_are_by_the_agent_that_published_or_by_vam`; vam-storage `history_file::tests::a_version_keeps_its_whole_record`, `copy_format::tests::a_version_of_changed_tables_comes_back_from_the_pieces`; vam-orchestrator `page_publish::tests::in_line::table::` `a_prepare_of_missing_changes_is_saved_as_changed_tables_by_the_run`; vam-orchestrator `page_publish::tests::in_line::presses::` `a_press_on_data_that_needs_changes_prepares_and_presses_again`, `a_save_that_fails_after_the_prepare_leaves_both_to_the_press`
+Status: met
 
 ### Copies of an app
 
 **FA-R77** WHEN an app with `changes/` starts without data, as a copy of a template, a first publish, or an app whose data was deleted, THE SYSTEM SHALL make the tables from `tables.sql` alone and run no change file. A first publish may bring change files, for example in a copied folder; they are read (FA-R61) but not run. A copy of a template keeps them, and they are published files for its next publish (FA-R62). In a background job's copy the look and the trial use that copy's data and no prepare follows, as in FA-R38. The later publish in the main workspace tries the change on the real data.
-Proves: an-app-with-changed-tables-starts-anew-after-its-data-was-deleted; Unproven (unit tests: vam-orchestrator a template with a change file, copied and published with a second one; a background copy)
-Status: pending
+Proves: an-app-with-changed-tables-starts-anew-after-its-data-was-deleted; unit tests: vam-orchestrator `page_publish::tests::in_line::table::` `a_background_copy_tries_the_change_on_its_data_and_gets_no_prepare`; vam-orchestrator `page_publish::tests::small::a_copy_of_a_template_with_a_change_file_is_published_with_a_second_one`
+Status: met
 
 ## Tested
 
@@ -233,6 +233,8 @@ All new and `needs: process`, with `org-admin` and `agent-that-builds-apps`. No 
 | 2026-12-29 | FA-R73 | B | coordinator 2026-12-29 22:12Z | | Data that the machine has lost counts as data that can't be read (plan question 7) |
 | 2026-12-29 | FA-R64 | B | coordinator 2026-12-29 22:57Z | | After `default` the case also counts in a bare word, in `[...]` and in backticks, as SQLite reads all of them as a text; not in SQLite's own words there |
 | 2026-12-29 | FA-R71 | B | coordinator 2026-12-29 23:37Z | | The counts are held against the start after each change file, so 001 may not clear what 002 fills again (built so) |
+| 2026-12-30 | FA-R76 | A | none needed; told to the coordinator 2026-12-30 | | Clarifies: after a look that said `needs: repair` or gave no answer, with no new change file, the version stays an "agent edit" |
+| 2026-12-30 | FA-R76 | A | none needed; told to the coordinator 2026-12-30 | | Clarifies: a first press that had to repair the file may add a `press` version before `tables_changed` |
 
 FA-R46 stays: a press that waited runs the new version, after the prepare of FA-R74. `sample.sql` stays: it only fills the new tables.
 

@@ -123,7 +123,7 @@ mock:
             content: |
               -- name: add (title: text, cost: integer = 1) :free "Added {title}"
               -- Adds one thing to the list
-              insert into snack (title, cost) values (:title, :cost);
+              insert into snack (title, cost, shop) values (:title, :cost, case when :title = 'Nuts' then 'stall' end);
 
               -- name: remove (id: integer) :ask "Removed item {id}"
               delete from snack where id = :id;
@@ -242,5 +242,4 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
