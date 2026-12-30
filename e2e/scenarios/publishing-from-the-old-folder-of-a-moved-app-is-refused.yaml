@@ -1,0 +1,132 @@
+# Proves: TA-R16
+id: publishing-from-the-old-folder-of-a-moved-app-is-refused
+title: Publishing from the old folder of a moved app is refused
+description: >
+  After the owner shares an app, the agent changes a file and publishes again. It is refused, and there is still one app with its first version. An app in another folder publishes as before.
+tags: [workspace, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+  - { piece: org-member, as: maker }
+  - { piece: org-member, as: colleague }
+when:
+  - chat: { text: "e2e-step:build Write the snack app", as: maker }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", as: maker, thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: maker, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Snack money } }
+  - identity-request: { as: maker, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, userIds: ["{colleague.userId}"] }, fields: { audience: users } }
+  - identity-request: { as: maker, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.spaceId: { absent: true } } }
+  - chat: { text: "e2e-step:change Add a heading", as: maker, thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:again Publish it", as: maker, thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "page_refused:" } }
+  - expect: { thread: { role: tool, contains: "this app is shared and lives in its own place; publishing to it is not possible yet" } }
+  - identity-request: { as: maker, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0.pageId: "{{pg}}", pages.0.currentVersion: 1, pages.1: { absent: true } } }
+  - chat: { text: "e2e-step:other Write the other app", as: maker, thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-other Publish it", as: maker, thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: maker, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { "pages.title=Other money.currentVersion": 1, "pages.title=Snack money.currentVersion": 1, pages.2: { absent: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+mock:
+  - when: { step: change, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text("What we bought"), Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+  - when: { step: again, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { step: other, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/other/app.blocks
+          content: |
+            root = Page("Other money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/other/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/other/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/other/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+  - when: { step: publish-other, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/other/app.blocks, kind: app, title: Other money } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: pending
+expectFail: { step: when.6, class: product }

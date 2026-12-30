@@ -1,0 +1,120 @@
+# Proves: TA-R11, TA-R12
+id: a-moved-app-works-without-the-agent-that-built-it
+title: A moved app works without the agent that built it
+description: >
+  A member builds two apps with one agent and shares one of them. Then the member may no longer run the agent. The private app answers that the agent cannot be run, and the shared one takes the press.
+tags: [workspace, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+  - { piece: org-member, as: maker }
+  - { piece: org-member, as: colleague }
+when:
+  - chat: { text: "e2e-step:build Write the snack app", as: maker }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", as: maker, thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:other Write the other app", as: maker, thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish-other Publish it", as: maker, thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: maker, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: "pages.title=Snack money.pageId", as: pg } }
+  - identity-request: { as: maker, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: "pages.title=Other money.pageId", as: kept } }
+  - identity-request: { as: maker, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, userIds: ["{colleague.userId}"] }, fields: { audience: users } }
+  - identity-request: { as: maker, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.spaceId: { absent: true } } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/agents/{{urn:agent-that-builds-apps}}/access-policy", status: 200, body: { visibility: restricted, mode: approval } }
+then:
+  - identity-request: { as: maker, credential: key, method: post, path: "/v1/pages/{{kept}}/calls", status: 403, idempotencyKey: k1, body: { action: add, input: { title: Tea, cost: "1" } }, fields: { errorCode: agent_not_runnable } }
+  - identity-request: { as: maker, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k2, body: { action: add, input: { title: Tea, cost: "10" } }, fields: { status: ok, durable: true, state.items.0.title: Tea } }
+guards:
+  - vam:crates/vam-orchestrator/src/app_call.rs
+  - vam:crates/vam-orchestrator/src/agent_access.rs
+  - vam:crates/vam-orchestrator/src/api/page_calls.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { step: other, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/other/app.blocks
+          content: |
+            root = Page("Other money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/other/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/other/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/other/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+  - when: { step: publish-other, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/other/app.blocks, kind: app, title: Other money } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: pending
+expectFail: { step: when.11, class: product }
