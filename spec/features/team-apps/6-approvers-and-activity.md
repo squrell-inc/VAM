@@ -150,7 +150,7 @@ Status: pending
 
 ### The activity list
 
-**TA-R186** WHEN one of these happens to an app THE SYSTEM SHALL have it in the list, those marked "new" written to `app_events` in the same commit as the change itself:
+**TA-R186** WHEN one of these happens to an app THE SYSTEM SHALL have it in the list, those marked "new" written to `app_events` in the same commit as the change itself, except `data_went_back`, which is written right after the change, once more on an error and then only logged (the change stands):
 
 | `kind` | What it holds | From |
 |---|---|---|
@@ -224,6 +224,9 @@ Update `openapi.yaml` and its types, `apps.md` (at most 300 bytes: the mark and 
 | 2026-12-30 | TA-R49 | B | coordinator for Roshan | | Kept refusals have a limit (TA-R172) |
 | 2026-12-30 | TA-R61 | B | coordinator for Roshan | | The copies hold the approvers (TA-R178) |
 | 2026-12-30 | UA-R25 | B | coordinator for Roshan | | An approvers-only button is refused to every agent, in private apps too (TA-R173). In the design |
+| 2026-12-30 | TA-R48 | B | coordinator for Roshan | | Met by TA-R179: the name of the person who pressed goes to the app |
+| 2026-12-30 | TA-R186 | B | coordinator for Roshan | | `data_went_back` is written right after the change, not in its commit: the data history is a file of its own. Retried once, then logged |
+| 2026-12-30 | TA-R186, TA-R187 | B | coordinator for Roshan | | JSON the spec didn't give: `shared` has `from` and `to` as `{audience, orgLevel}`; `level` has `from` and `to` (`null` for none), `approverFrom`, `approverTo`; `published` has `version` and `madeFrom` if known; `data_deleted` by an admin has `asAdmin` |
 
 ## Questions to the owner
 

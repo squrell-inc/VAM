@@ -1,0 +1,87 @@
+# Proves: TA-R170, TA-R171, TA-R176, TA-R177
+id: only-approvers-press-an-approvers-only-button
+title: Only approvers press an approvers-only button
+description: >
+  Two members have use and one is an approver. The approver presses; the other gets approvers_only and still presses a free button. The owner takes the pick away and the old approver is refused, also with the old key. An approver with look is refused at the share.
+tags: [workspace, apps]
+needs: process
+status: pending
+expectFail: { step: when.4, class: product }
+given:
+  - org-admin
+  - agent-that-builds-apps
+  - { piece: org-member, as: asha }
+  - { piece: org-member, as: omar }
+when:
+  - chat: { text: "e2e-step:build Write the snack app" }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Snack money } }
+then:
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k0, body: { action: add, input: { title: Tea, cost: "10" } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, people: [{ userId: "{asha.userId}", level: use, approver: true }, { userId: "{omar.userId}", level: use }] }, fields: { audience: users, "users.userId={asha.userId}.approver": true, "users.userId={omar.userId}.approver": false } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 400, body: { audience: users, people: [{ userId: "{asha.userId}", level: use, approver: true }, { userId: "{omar.userId}", level: look, approver: true }] }, fields: { errorCode: audience_invalid } }
+  - identity-request: { as: asha, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.approver: true } }
+  - identity-request: { as: omar, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.approver: false } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.approver: true } }
+  - identity-request: { as: asha, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: ap1, body: { action: approve, input: { id: 1 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, contains: "{asha.username}", fields: { status: ok } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 403, idempotencyKey: om1, body: { action: approve, input: { id: 1 } }, fields: { errorCode: approvers_only } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: om2, body: { action: add, input: { title: Nuts, cost: "5" } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, people: [{ userId: "{asha.userId}", level: use, approver: false }, { userId: "{omar.userId}", level: use }] }, fields: { "users.userId={asha.userId}.approver": false } }
+  - identity-request: { as: asha, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 403, idempotencyKey: ap2, body: { action: approve, input: { id: 1 } }, fields: { errorCode: approvers_only } }
+  - identity-request: { as: asha, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 403, idempotencyKey: ap1, body: { action: approve, input: { id: 1 } }, fields: { errorCode: approvers_only } }
+guards:
+  - vam:crates/vam-orchestrator/src/app_call.rs
+  - vam:crates/vam-orchestrator/src/page_share.rs
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost), Col("Approved by", item.approved_by)], actions: [Button("Approve", "approve", values: {id: item.id})], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost, approved_by from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+
+              -- name: approve (id: integer) :approvers "Approved item {id}"
+              update snack set approved_by = :person where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+                ,approved_by TEXT
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
