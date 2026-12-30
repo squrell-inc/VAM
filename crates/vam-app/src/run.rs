@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{ffi, Connection};
 use vam_ask::Clock;
-use vam_spec::app_core::CoreAnswer;
+use vam_spec::app_core::{code, CoreAnswer};
 use vam_spec::app_files::Question;
 
-use crate::{answers, open};
+use crate::{answers, logic, open};
 
 /// How far a request has come.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +43,8 @@ pub struct Run {
     passed: OnceLock<Vec<String>>,
     /// Each question with its line, for an answer that is given in their place.
     questions: OnceLock<Vec<(String, u32)>>,
+    /// The logic that runs now, its file and function.
+    logic: Mutex<Option<(String, String)>>,
 }
 
 impl Run {
@@ -53,6 +55,7 @@ impl Run {
             limit,
             passed: OnceLock::new(),
             questions: OnceLock::new(),
+            logic: Mutex::new(None),
         }
     }
 
@@ -136,6 +139,23 @@ impl Run {
         }
     }
 
+    /// Notes the logic that runs now, its file and function, so that the watchdog can name it.
+    pub(crate) fn running_logic(&self, logic: Option<(&str, &str)>) {
+        let logic = logic.map(|(file, function)| (file.to_string(), function.to_string()));
+        *self.logic.lock().unwrap_or_else(PoisonError::into_inner) = logic;
+    }
+
+    /// The answer of a request whose time is over before anything is saved.
+    fn late(&self) -> CoreAnswer {
+        let logic = self.logic.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*logic {
+            Some((file, function)) => {
+                answers::failed(code::TOO_SLOW, logic::late_words(file, function))
+            }
+            None => answers::too_slow(),
+        }
+    }
+
     /// Takes the one answer of the request: gives the phase to the first that asks, and `None`
     /// after that.
     pub fn claim(&self) -> Option<Phase> {
@@ -151,7 +171,7 @@ impl Run {
         let answer = match &*phase {
             Phase::Working => {
                 let passed = self.passed.get().cloned().unwrap_or_default();
-                answers::with_changes(answers::too_slow(), passed)
+                answers::with_changes(self.late(), passed)
             }
             Phase::Saved { what, question } => {
                 let question = question.as_deref();

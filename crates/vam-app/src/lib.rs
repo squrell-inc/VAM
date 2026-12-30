@@ -9,6 +9,7 @@ pub mod compare;
 pub mod counts;
 pub mod end;
 pub mod fault;
+pub mod logic;
 pub mod look;
 pub mod open;
 pub mod prepare;

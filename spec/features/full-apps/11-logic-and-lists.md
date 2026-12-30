@@ -169,8 +169,8 @@ Status: pending
 
 ### Build
 
-**FA-R297** WHEN VAM is built THE SYSTEM SHALL keep `vam-app` one static file for both kinds of processor, with the engine compiled in, and no engine in any other crate. The licence check passes without a new exception. An app without `logic/` never starts the engine, so its speed stays.
-Proves: Unproven (unit test: the engine is not started without logic; `cargo deny check licenses`; both static builds in the release)
+**FA-R297** WHEN VAM is built THE SYSTEM SHALL keep `vam-app` one static file, x86_64 release, aarch64 build proven, with the engine compiled in, and no engine in any other crate. The licence check passes without a new exception. An app without `logic/` never starts the engine, so its speed stays.
+Proves: Unproven (unit test: the engine is not started without logic; `cargo deny check licenses`; the x86_64 release build; the aarch64 build by hand)
 Status: pending
 
 ## Scenarios
@@ -214,3 +214,4 @@ Status: pending
 | 2026-12-30 | FA-R2 | B | coordinator 2026-12-30T19:24Z | | `logic/` is read (FA-R280) |
 | 2026-12-30 | FA-R3, FA-R4 | B | coordinator 2026-12-30T19:24Z | | The type `list(…)` for values (FA-R295); names are kept apart over SQL and JavaScript (FA-R281) |
 | 2026-12-30 | FA-R16 | B | coordinator 2026-12-30T19:24Z | | Limits of logic inside today's times (FA-R286) |
+| 2026-12-30 | FA-R297 | B | coordinator for Roshan, 2026-12-30 | | x86_64 release, aarch64 build proven: the release builds `vam-app` for x86_64 only |
