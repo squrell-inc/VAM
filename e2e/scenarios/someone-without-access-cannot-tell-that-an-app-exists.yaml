@@ -5,8 +5,7 @@ description: >
   A member and an admin without access send a press, an open, a stay, a template and an outside action to the app of someone else and to an id that does not exist. Each pair has the same status and body, before and after the app is shared with a third person.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
 given:
   - org-admin
   - agent-that-builds-apps

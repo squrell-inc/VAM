@@ -5,8 +5,7 @@ description: >
   A person with look opens a shared app and stays in it. A press is refused with 403 level_too_low and adds no row. With use, the same press with the same key works.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
 given:
   - org-admin
   - agent-that-builds-apps
