@@ -321,6 +321,14 @@ impl Reader<'_> {
                     self.body(file, arg, params, in_list || (list && at > 0));
                 }
                 for arg in &call.named {
+                    let at = match arg.name.as_str() {
+                        "screens" => 0,
+                        "screen" => 1,
+                        _ => usize::MAX,
+                    };
+                    if self.is_screen(&call.name, at, &arg.value) {
+                        continue;
+                    }
                     let inside = in_list || (list && arg.name != "rows");
                     self.body(file, &arg.value, params, inside);
                 }

@@ -115,6 +115,9 @@ fn a_screen_is_named_in_a_move_only() {
     let with = |part: &'static str| [screens[0], ("parts/a.blocks", part)];
     assert_eq!(blocks(&with("A() = Go(\"Open\", person)\n")).len(), 1);
     assert_eq!(blocks(&with("A() = Nav([person])\n")).len(), 1);
+    assert_eq!(blocks(&with("A() = Nav(screens: [person])\n")).len(), 1);
+    let named = "A() = Go(\"Open\", screen: person)\n";
+    assert_eq!(blocks(&with(named)).len(), 1);
     says(
         &with("A() = Text(person)\n"),
         "parts/a.blocks",

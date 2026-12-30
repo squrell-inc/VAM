@@ -2,9 +2,10 @@
 //! on the read program, so that what follows sees the pieces written out.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use super::issue::{Code, Issue, Severity};
-use super::model::{Call, Expr, ExprKind, Named, PathRoot, Program, Stmt};
+use super::model::{Call, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};
 use super::origin::{Origins, Site};
 use super::parse::parse_inner_in;
 use crate::app_files::{Body, OwnBlock};
@@ -12,10 +13,13 @@ use crate::app_files::{Body, OwnBlock};
 /// Most uses on one screen with its frame, and most of them inside each other (FA-R313).
 pub const MAX_USES: usize = 300;
 pub const MAX_USE_DEPTH: usize = 8;
-/// Most pieces that uses may make, as many as a page may paint. Then what a parameter may copy.
+/// Most pieces that uses may make, as many as a page may paint. Then what uses may put in place,
+/// written in a block or copied by a parameter.
 const MAX_PIECES: usize = 2000;
 const MAX_VALUES: usize = 100_000;
 const MAX_TEXT_BYTES: usize = 512 * 1024;
+/// Far more than are ever returned.
+const MAX_FAULTS: usize = 1000;
 /// The pieces whose arguments after the rows may read `item`.
 pub(crate) const LISTS: [&str; 5] = ["Table", "List", "BarChart", "LineChart", "PieChart"];
 /// The arguments that are written out in the block: piece, place, name.
@@ -58,7 +62,7 @@ pub(crate) fn expand(
     for (file, program) in programs {
         let scope = Scope {
             file,
-            binds: HashMap::new(),
+            binds: Rc::default(),
             params: &[],
             used: None,
             own: false,
@@ -133,6 +137,19 @@ pub(crate) fn pieces(expr: &Expr) -> Vec<&str> {
         open.extend(inner(expr));
     }
     names
+}
+
+/// The bytes of the names and texts that one node holds itself.
+fn weight(expr: &Expr) -> usize {
+    match &expr.kind {
+        ExprKind::Str(text) | ExprKind::Raw(text) | ExprKind::Ref(text) => text.len(),
+        ExprKind::Map(entries) => entries.iter().map(|e| e.key.len()).sum(),
+        ExprKind::Comp(call) | ExprKind::Fn(call) => {
+            call.name.len() + call.named.iter().map(|a| a.name.len()).sum::<usize>()
+        }
+        ExprKind::Path { parts, .. } => parts.iter().map(String::len).sum(),
+        _ => 0,
+    }
 }
 
 /// What an expression is made of, without the slots of texts.
@@ -258,7 +275,8 @@ fn written(expr: &Expr) -> Option<String> {
 struct Scope<'a> {
     /// The file that the expression is written in.
     file: &'a str,
-    binds: HashMap<&'a str, Expr>,
+    /// Shared: a scope is made for each argument.
+    binds: Rc<HashMap<&'a str, Expr>>,
     params: &'a [String],
     /// The use that led here.
     used: Option<Site>,
@@ -296,6 +314,7 @@ impl<'a> Walk<'a> {
         let line = self.origins.line(sc.file, sc.used.as_ref(), at.0);
         let issue = Issue::new(Severity::Error, code, "/", line, at.1, wrong, fix);
         self.issues.push(issue);
+        self.stopped = self.issues.len() >= MAX_FAULTS;
     }
 
     fn limit(&mut self, sc: &Scope<'_>, at: (u32, u32), wrong: String) {
@@ -308,10 +327,9 @@ impl<'a> Walk<'a> {
         let mut open = vec![value];
         while let Some(expr) = open.pop() {
             self.values += 1;
-            match &expr.kind {
-                ExprKind::Comp(_) => self.pieces += 1,
-                ExprKind::Str(text) | ExprKind::Raw(text) => self.text += text.len(),
-                _ => {}
+            self.text += weight(expr);
+            if matches!(expr.kind, ExprKind::Comp(_)) {
+                self.pieces += 1;
             }
             if self.values > MAX_VALUES || self.pieces > MAX_PIECES {
                 break;
@@ -334,6 +352,12 @@ impl<'a> Walk<'a> {
         let col = e.col;
         let line = self.origins.line(sc.file, None, e.line);
         let made = |kind| Expr { kind, line, col };
+        // Every node of a body counts, literals too, before it is made.
+        if sc.own && !self.stopped {
+            self.values += 1;
+            self.text += weight(e);
+            self.check_size(sc, (e.line, e.col));
+        }
         if self.stopped {
             return made(ExprKind::Null);
         }
@@ -363,11 +387,15 @@ impl<'a> Walk<'a> {
                 items.iter().map(|item| self.expr(item, sc)).collect(),
             )),
             ExprKind::Map(entries) => {
-                let mut done = entries.clone();
-                for (entry, from) in done.iter_mut().zip(entries) {
-                    entry.line = self.origins.line(sc.file, None, from.line);
-                    entry.value = self.expr(&from.value, sc);
-                }
+                let done = entries
+                    .iter()
+                    .map(|from| MapEntry {
+                        key: from.key.clone(),
+                        value: self.expr(&from.value, sc),
+                        line: self.origins.line(sc.file, None, from.line),
+                        col: from.col,
+                    })
+                    .collect();
                 made(ExprKind::Map(done))
             }
             ExprKind::Op { op, a, b } => made(ExprKind::Op {
@@ -445,11 +473,16 @@ impl<'a> Walk<'a> {
                 )
             };
             self.fault(Code::BadName, sc, (arg.line, arg.col), wrong, fix);
-            return arg.clone();
+            // The app is refused: nothing of it is needed.
+            return Expr {
+                kind: ExprKind::Null,
+                line: arg.line,
+                col: arg.col,
+            };
         }
         let scope = Scope {
             file: sc.file,
-            binds: sc.binds.clone(),
+            binds: Rc::clone(&sc.binds),
             params: sc.params,
             used: sc.used.clone(),
             own: sc.own,
@@ -463,7 +496,12 @@ impl<'a> Walk<'a> {
     fn value(&mut self, name: &str, e: &Expr, sc: &Scope<'_>) -> Option<Expr> {
         let mut parts = name.split('.');
         let param = parts.next().unwrap_or_default();
-        let mut value = sc.binds.get(param)?.clone();
+        let given = sc.binds.get(param)?;
+        self.count(given, sc, (e.line, e.col));
+        if self.stopped {
+            return None;
+        }
+        let mut value = given.clone();
         let rest: Vec<String> = parts.map(str::to_string).collect();
         if !rest.is_empty() {
             let ExprKind::Path { parts, .. } = &mut value.kind else {
@@ -472,7 +510,9 @@ impl<'a> Walk<'a> {
                 self.fault(Code::BadPath, sc, (e.line, e.col), wrong, fix);
                 return None;
             };
+            self.text += rest.iter().map(String::len).sum::<usize>();
             parts.extend(rest);
+            self.check_size(sc, (e.line, e.col));
         }
         if sc.in_list && reads_item(&value) {
             let wrong = format!("`{param}` is a row of the place of use, and is used in a list");
@@ -480,7 +520,6 @@ impl<'a> Walk<'a> {
             self.fault(Code::ItemOutsideRows, sc, (e.line, e.col), wrong, fix);
             return None;
         }
-        self.count(&value, sc, (e.line, e.col));
         Some(value)
     }
 
@@ -601,7 +640,7 @@ impl<'a> Walk<'a> {
         // What is given is written in the caller's place, and inside this use.
         let caller = Scope {
             file: sc.file,
-            binds: sc.binds.clone(),
+            binds: Rc::clone(&sc.binds),
             params: sc.params,
             used: sc.used.clone(),
             own: sc.own,
@@ -666,7 +705,7 @@ impl<'a> Walk<'a> {
         };
         let inside = Scope {
             file: &block.file,
-            binds,
+            binds: Rc::new(binds),
             params: &block.params,
             used: Some((sc.file.to_string(), e.line)),
             own: true,
@@ -694,9 +733,14 @@ fn add(piece: &mut Call, more: Named) {
         return;
     }
     let (line, col) = (more.line, more.col);
+    let first = std::mem::replace(&mut own.value.kind, ExprKind::Null);
     let both = ExprKind::Op {
         op: "&&".to_string(),
-        a: Box::new(own.value.clone()),
+        a: Box::new(Expr {
+            kind: first,
+            line: own.value.line,
+            col: own.value.col,
+        }),
         b: Box::new(more.value),
     };
     own.value = Expr {
