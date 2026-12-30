@@ -15,7 +15,8 @@
 //! and files (lane 4). An app made of files is published from its `app.blocks`: the files are
 //! read, the run's machine checks the SQL, and VAM makes the `page.json` (full-apps FA-R30 to
 //! FA-R34). Then, in its place in the Space's line, the app's data is looked at with the new files
-//! before the version is stored, and prepared after (`in_the_line`, FA-R35, FA-R36, FA-R38).
+//! before the version is stored, and prepared after (`in_the_line`, FA-R35, FA-R38, FA-R73,
+//! FA-R74).
 //!
 //! On the process backend the commit is a manifest of chunks; on a microVM it is a private copy
 //! of the guest's image, read through `walk_ext4_image` with an only-list (entry first, then
@@ -31,7 +32,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use vam_page::{CleanOptions, CleanPage, FileSource, IssueKind, PageIssue, ReadError};
 use vam_spec::app_ask::Column;
-use vam_spec::app_core::{CoreAsk, Fault};
+use vam_spec::app_core::{CoreAsk, Fault, OldTables, MAX_FAULTS};
 use vam_spec::app_files::{self, App, Files};
 use vam_spec::blocks::fit::{self, Contents};
 use vam_spec::blocks::layout;
@@ -871,6 +872,10 @@ fn app_version(
 
 // ---- an app made of files (full-apps FA-R30 to FA-R34) --------------------------------------
 
+/// The publish of an app that another publish changed since it was checked (FA-R63).
+const PUBLISHED_MEANWHILE: &str = "page_not_saved: the app was published meanwhile; publish again";
+/// The most characters of a published change file that a refusal shows (FA-R62).
+const MAX_PUBLISHED_SHOWN: usize = 4000;
 /// The publish when the machine gave no answer to the check (FA-R32).
 const NOT_CHECKED: &str =
     "page_not_saved: the app could not be checked; publish again in a few seconds";
@@ -885,7 +890,8 @@ const SMALL_DATA: &str = "data";
 /// The files of an app made of files, and what they say.
 struct SmallApp {
     files: Files,
-    app: App,
+    /// Or the reader's faults, told after those of the published change files.
+    app: Result<App, PublishError>,
     /// Relative to the workspace.
     data: DataFolder,
 }
@@ -900,6 +906,10 @@ struct Small {
     warnings: Vec<(String, String)>,
     /// Where the warnings from the app's data belong in `warnings`.
     rows_at: usize,
+    /// The newest published version of the app, if one is kept (FA-R62, FA-R63).
+    published: Option<small_app::Published>,
+    /// The page as the check saw it: its id and version, `None` before a first publish.
+    seen: Option<(String, i64)>,
 }
 
 impl Small {
@@ -1015,7 +1025,7 @@ fn read_small_app(entry: &str, files: &dyn PageFiles) -> Result<SmallApp, Publis
             fault.fix = WRITE_IT.to_string();
         }
         refused_for(&faults)
-    })?;
+    });
     Ok(SmallApp {
         files: texts,
         app,
@@ -1023,10 +1033,41 @@ fn read_small_app(entry: &str, files: &dyn PageFiles) -> Result<SmallApp, Publis
     })
 }
 
-/// Sends the check to the machine of the agent's own run, then checks the page against what it
-/// answered (FA-R32, FA-R34). Nothing is in the line and nothing is saved.
+/// Which page this is and at which version, to see whether another publish came between.
+fn version_of(page: Option<&PageRow>) -> Option<(String, i64)> {
+    page.map(|page| (page.page_id.clone(), page.current_version))
+}
+
+/// One line for each published change file that is gone, renamed or says something else, with its
+/// published text after it when that is short enough to read (FA-R62).
+fn changed_published(published: &Files, files: &Files) -> Vec<String> {
+    let kept = |name: &str, text: &str| {
+        let new = files.get(name);
+        new.is_some_and(|new| app_files::same_statements(text, new))
+    };
+    published
+        .iter()
+        .filter(|(name, text)| small_app::is_change(name) && !kept(name, text))
+        .take(MAX_FAULTS)
+        .flat_map(|(name, text)| {
+            let words = format!(
+                "{name} is published and can't change. Put it back, and add a new file for a new \
+                 change"
+            );
+            let short = text.chars().count() <= MAX_PUBLISHED_SHOWN;
+            [Some(words), short.then(|| text.trim_end().to_string())]
+        })
+        .flatten()
+        .collect()
+}
+
+/// Compares with what is published, sends the check to the machine of the agent's own run, then
+/// checks the page against what it answered (FA-R32, FA-R34, FA-R62, FA-R63). Nothing is in the
+/// line and nothing is saved.
+#[allow(clippy::too_many_arguments)]
 async fn prepare_small_app(
     store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
     session_id: &str,
     run_id: &str,
     space_id: &str,
@@ -1039,6 +1080,35 @@ async fn prepare_small_app(
         tracing::warn!(space = space_id, why, "an app could not be checked");
         typed(NOT_CHECKED)
     };
+    let page = store
+        .page_at(space_id, path)
+        .map_err(|_| fault("page_not_saved: the page could not be recorded"))?;
+    let published = match &page {
+        Some(page) => {
+            let read = || small_app::published(store, layout, space_id, page);
+            crate::app_call::off_the_runtime(read).map_err(|why| {
+                tracing::warn!(page = %page.page_id, why, "the published files were not read");
+                fault("page_not_saved: the published app could not be read")
+            })?
+        }
+        None => None,
+    };
+    let old = match &published {
+        Some(published) => {
+            let changed = changed_published(&published.files, &files);
+            if !changed.is_empty() {
+                return Err(refused(&changed));
+            }
+            let tables = published.files.get("tables.sql").cloned();
+            Some(OldTables {
+                tables: tables.unwrap_or_default(),
+                changes: published.changes,
+            })
+        }
+        None => None,
+    };
+    // After the published files: a gap that a removed one leaves is told as that (FA-R62).
+    let app = app?;
     let target = crate::use_app::press::own_machine(store, session_id, run_id, space_id)
         .map_err(|_| not_checked("the run's machine is not there".to_string()))?;
     // Nothing is saved after a check (FA-R41), also not by what an earlier request left open. A
@@ -1046,20 +1116,14 @@ async fn prepare_small_app(
     if let Some(_turn) = crate::app_queue::queues().try_idle_turn(space_id) {
         store.app_data.take_back(&target.session_id);
     }
-    let answered = small_app::ask(
-        &target,
-        path,
-        files.clone(),
-        CoreAsk::Check { old: None },
-        false,
-    )
-    .await
-    .map_err(|e| match e {
-        NoAnswer::CantRun => typed(CANT_RUN),
-        // A check has no data folder.
-        NoAnswer::NoData => not_checked("the check was answered as for data".to_string()),
-        NoAnswer::Hung(why) | NoAnswer::Unreachable(why) => not_checked(why),
-    })?;
+    let answered = small_app::ask(&target, path, files.clone(), CoreAsk::Check { old }, false)
+        .await
+        .map_err(|e| match e {
+            NoAnswer::CantRun => typed(CANT_RUN),
+            // A check has no data folder.
+            NoAnswer::NoData => not_checked("the check was answered as for data".to_string()),
+            NoAnswer::Hung(why) | NoAnswer::Unreachable(why) => not_checked(why),
+        })?;
     let columns = match small_app::judge_check(&app, &answered) {
         Some(CheckFound::Columns(columns)) => columns,
         Some(CheckFound::Wrong(lines)) => return Err(refused(&lines)),
@@ -1069,7 +1133,12 @@ async fn prepare_small_app(
         check_small_page(files, &app, &columns, data, judged_at)
     })
     .await;
-    checked.unwrap_or_else(|()| Err(typed(CHECK_FAILED)))
+    let mut version = checked.unwrap_or_else(|()| Err(typed(CHECK_FAILED)))?;
+    if let Some(small) = &mut version.small {
+        small.published = published;
+        small.seen = version_of(page.as_ref());
+    }
+    Ok(version)
 }
 
 /// Makes the `page.json` of an app made of files, checks `app.blocks` against it (FA-R34,
@@ -1130,6 +1199,8 @@ fn check_small_page(
         judged: judged_at.is_some(),
         warnings,
         rows_at,
+        published: None,
+        seen: None,
     }));
     Ok(version)
 }
@@ -1460,6 +1531,7 @@ pub async fn run(
         let read = read_with(&layout, source, &args.path, job).await?;
         prepare_small_app(
             store,
+            &layout,
             session_id,
             run_id,
             &ctx.space_id,
@@ -1483,7 +1555,10 @@ pub async fn run(
 
     // Caps (PG-R12): the cleaner enforces the version's, this checks what is about to be stored,
     // and a new page must fit the Space.
-    if prepared.asset_count > MAX_ASSETS || prepared.asset_bytes > MAX_VERSION_BYTES {
+    // The change files of an app made of files don't count towards the files (FA-R60).
+    let changes = prepared.small.as_ref();
+    let changes = changes.map_or(0, |small| small_app::change_count(&small.files) as usize);
+    if prepared.asset_count - changes > MAX_ASSETS || prepared.asset_bytes > MAX_VERSION_BYTES {
         return Err(typed(format!(
             "too_large: a version holds at most {MAX_ASSETS} files and {MAX_VERSION_BYTES} bytes"
         )));
@@ -1515,7 +1590,8 @@ pub async fn run(
     has_room(prepared.data.as_ref(), known)?;
 
     // An app made of files takes its place in the Space's line, where its data is looked at with
-    // the new files before anything is stored (FA-R35). The place is given back when this ends.
+    // the new files before anything is stored (FA-R35, FA-R73). The place is given back when this
+    // ends.
     let small = prepared.small.take();
     let in_line = in_the_line::Publishing {
         store,
@@ -1526,7 +1602,8 @@ pub async fn run(
         path: &args.path,
     };
     let mut turn = None;
-    let mut published_files = None;
+    let mut to_prepare = None;
+    let mut data_warning = None;
     if let Some(small) = small {
         turn = Some(in_the_line::turn(&ctx.space_id).await?);
         store
@@ -1534,10 +1611,16 @@ pub async fn run(
             .map_err(|e| typed(format!("page_not_saved: {e}")))?;
         // Another publish may have been here while this one waited.
         let page = page_now()?;
+        // What was compared at the check is not what is published now (FA-R63).
+        if version_of(page.as_ref()) != small.seen {
+            return Err(typed(PUBLISHED_MEANWHILE));
+        }
         (size, known) = (size_of(page.as_ref()), page.is_some());
-        let looked = in_the_line::look(&in_line, page.as_ref(), &small.files).await?;
+        let published = small.published.as_ref();
+        let looked = in_the_line::look(&in_line, page.as_ref(), published, &small.files).await?;
         // Nothing is prepared on a machine that has lost the app's data.
-        published_files = (!looked.data_missing).then(|| small.files.clone());
+        to_prepare = (!looked.data_missing).then(|| (small.files.clone(), looked.runs));
+        data_warning = looked.warning.clone();
         let root = root_of(&args.path);
         prepared.warn(small.warnings_after(root, looked).await);
         // Meanwhile another publish may have taken the folder or the Space's last place.
@@ -1592,10 +1675,15 @@ pub async fn run(
             known,
         );
     }
-    // The tables and the first screen, still in the line (FA-R38). A failure is a warning: the
-    // publish stands.
-    if let Some(files) = published_files {
-        if let Some(warning) = in_the_line::prepare(&in_line, &published.page_id, files).await {
+    // The changes, the tables and the first screen, still in the line (FA-R38, FA-R74). A failure
+    // is a warning: the publish stands.
+    if let Some((files, runs)) = to_prepare {
+        let prepared = in_the_line::prepare(&in_line, &published.page_id, files, runs).await;
+        if let Some(warning) = prepared {
+            // After a failed trial of the changes there is one warning of them (FA-R74).
+            if runs.changes && !runs.tried {
+                warnings.retain(|said| Some(said) != data_warning.as_ref());
+            }
             warnings.insert(0, warning);
             warnings.truncate(MAX_ANSWER_WARNINGS);
         }

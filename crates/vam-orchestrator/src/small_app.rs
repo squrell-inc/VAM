@@ -9,15 +9,20 @@ use std::time::Duration;
 
 use vam_spec::app_ask::Column;
 use vam_spec::app_core::{CoreAnswer, CoreAsk, CorePart, CoreRequest, MAX_ANSWER_BYTES};
-use vam_spec::app_files::{App, Files};
+use vam_spec::app_files::{self, App, Files};
 use vam_spec::app_output::{clip_chars, read_core, MAX_APP_MESSAGE_CHARS};
-use vam_spec::small_app::COMMAND;
+use vam_spec::small_app::{saved_but, unseen, COMMAND};
 use vam_spec::v1::{RunAppHandlerRequest, RunAppHandlerResponse};
 use vam_storage::Drive9Layout;
 
 use crate::app_call::{app_folder_in, guest_workspace_root, Target, GUEST_GRACE, MAX_STDOUT_BYTES};
+use crate::app_data::{CheckpointOutcome, Permit};
 use crate::driver::{self, AppHandlerCallError};
+use crate::pages::PageRow;
+use crate::workflow::SqliteWorkflowStore;
 
+/// The file that only an app made of files pins.
+const SCREEN: &str = "app.blocks";
 /// The picture, as a request names it.
 const PICTURE: &str = "data/screen.json";
 /// The data folder, in the app folder.
@@ -70,6 +75,36 @@ pub(crate) enum CheckFound {
 fn known() -> &'static Mutex<HashSet<(String, String)>> {
     static KNOWN: OnceLock<Mutex<HashSet<(String, String)>>> = OnceLock::new();
     KNOWN.get_or_init(Mutex::default)
+}
+
+/// Sends one prepare that may be saved once, as `permit` says, and takes the permit back when
+/// the request ends (FA-R38). Gives the answer and what became of the save. The caller holds the
+/// Space's turn.
+pub(crate) async fn prepare(
+    store: &SqliteWorkflowStore,
+    target: &Target,
+    page_path: &str,
+    files: Files,
+    has_data: bool,
+    permit: Permit,
+) -> (Result<Answered, NoAnswer>, Option<CheckpointOutcome>) {
+    let gate = &store.app_data;
+    let answered = {
+        let _allowed = gate.allow_save_while(&target.session_id, permit);
+        let asked = CoreAsk::Prepare {
+            data_folder: String::new(),
+        };
+        ask(target, page_path, files, asked, has_data).await
+    };
+    (answered, gate.outcome(&target.session_id))
+}
+
+/// The words of what is saved and whose screen can't be given (FA-R44).
+pub(crate) fn saved_unseen(core: &CorePart) -> String {
+    unseen(core).map_or_else(
+        || "Saved, but the screen could not be updated".to_string(),
+        |(question, why)| saved_but(&question, why),
+    )
 }
 
 /// Asks the core on `target` about the app of the page at `page_path`, with the files of a
@@ -278,6 +313,56 @@ pub(crate) fn pinned_files(
         files.insert(name, text);
     }
     Ok(files)
+}
+
+/// Whether `name`, a file of an app, is a change file.
+pub(crate) fn is_change(name: &str) -> bool {
+    app_files::is_app_file(name) && !app_files::NAMES.contains(&name)
+}
+
+/// How many of `files` are change files.
+pub(crate) fn change_count(files: &Files) -> u32 {
+    files.keys().filter(|name| is_change(name)).count() as u32
+}
+
+/// What the newest version of a page that was published as an app holds (FA-R62, FA-R63).
+pub(crate) struct Published {
+    pub files: Files,
+    /// How many change files it has.
+    pub changes: u32,
+}
+
+/// The newest version of `page` that was published as an app. The page may show a card or a
+/// document since, while the data is still that app's. `None`: no version that is kept was one.
+pub(crate) fn published(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    space_id: &str,
+    page: &PageRow,
+) -> Result<Option<Published>, String> {
+    let Some(hash) = app_version_of(store, layout, space_id, page)? else {
+        return Ok(None);
+    };
+    let files = pinned_files(layout, space_id, &hash)?;
+    let changes = change_count(&files);
+    Ok(Some(Published { files, changes }))
+}
+
+/// The stored files of that version. Only an app made of files pins an `app.blocks`.
+fn app_version_of(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    space_id: &str,
+    page: &PageRow,
+) -> Result<Option<String>, String> {
+    let versions = store.list_page_versions(&page.page_id);
+    for version in versions.map_err(|e| e.to_string())? {
+        let files = crate::page_publish::read_app_files(layout, space_id, &version.manifest_hash)?;
+        if files.iter().any(|(name, _)| name == SCREEN) {
+            return Ok(Some(version.manifest_hash));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

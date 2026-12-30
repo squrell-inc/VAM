@@ -682,3 +682,28 @@ async fn a_copy_gets_no_page_json_in_its_workspace_and_can_be_published_again() 
     again.commit_tree(&files, &[]);
     publish(&again, "call-2").await.unwrap();
 }
+
+/// Change files count in the 256 KB, but not towards the 40 files of a version (FA-R60).
+#[tokio::test]
+async fn more_than_40_change_files_are_published() {
+    let machine = guest_with_columns(columns());
+    let changes: Vec<(String, String)> = (1..=45)
+        .map(|n| {
+            let name = format!("changes/{n:03}-more.sql");
+            (name, format!("alter table items add c{n} text;\n"))
+        })
+        .collect();
+    let changes: Vec<(&str, &str)> = changes
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    for saved in BOTH {
+        let mut f = on(&machine);
+        if !save(&mut f, saved, &app_files(&changes), &[]) {
+            continue;
+        }
+        publish(&f, "call-1").await.unwrap();
+        // 45 change files, the four files and `page.json`.
+        assert_eq!(pinned(&f).len(), 50, "{saved:?}");
+    }
+}

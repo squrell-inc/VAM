@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use vam_spec::app_core::{code, CoreAsk};
 use vam_spec::app_output::{clip_chars, read_answer, read_core, HandlerAnswer, MAX_MESSAGE_CHARS};
 use vam_spec::app_press::PressedBy;
-use vam_spec::small_app::{page_data, saved_but, unseen};
+use vam_spec::small_app::page_data;
 use vam_spec::v1::{RunAppHandlerRequest, RunAppHandlerResponse};
 
 use super::{
@@ -28,8 +28,6 @@ use crate::workflow::SqliteWorkflowStore;
 /// Said after every failure that may have left the press's change saved.
 pub(crate) const MAY_BE_SAVED: &str =
     "Your change may have been saved. Look before you press again.";
-/// The message of a saved press whose answer names no question (FA-R44).
-const SAVED_UNSEEN: &str = "Saved, but the screen could not be updated";
 /// The refusal of a press on a button that began to ask while the press waited (FA-R46).
 const NOW_ASKS: &str = "this button now asks first; nothing was changed, press it again";
 
@@ -144,10 +142,7 @@ pub(super) fn answer(
                 _ => (result, None),
             };
             if state.is_none() {
-                let words = unseen(&core).map_or_else(
-                    || SAVED_UNSEEN.to_string(),
-                    |(question, why)| saved_but(&question, why),
-                );
+                let words = small_app::saved_unseen(&core);
                 if !result.is_object() {
                     result = Value::Object(Map::new());
                 }
