@@ -499,22 +499,13 @@ pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checke
         files: Some(&NoFiles),
         app: Some(app),
     };
+    if !app.screens.is_empty() {
+        return screens::page_faults(files, app, page_json, &opts);
+    }
     let schema = page_json.get("schema").cloned();
     let (checked, asking) = check_asking(program, Some(page_json), schema, &opts);
 
-    let marks = app
-        .actions
-        .iter()
-        .filter(|a| a.mark == Mark::Free && asking.contains(&a.name))
-        .map(|a| Fault {
-            file: a.file.clone(),
-            line: Some(a.line),
-            place: Some(Place::Action(a.name.clone())),
-            wrong: "marked :free, but the page asks the person there (confirm, or tone danger)"
-                .into(),
-            fix: "Write :ask, or take the confirm and the tone off.".into(),
-        });
-    let mut faults: Vec<Fault> = marks.collect();
+    let mut faults = mark_faults(app, &asking);
     match checked {
         Ok(checked) if faults.is_empty() => return Ok(checked),
         Ok(_) => {}
@@ -531,11 +522,28 @@ pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checke
     Err(faults)
 }
 
-/// An issue of the page check or of the drawing, as a fault of `app.blocks`.
+/// The actions marked `:free` that the page asks about.
+#[cfg(feature = "blocks")]
+fn mark_faults(app: &App, asking: &[String]) -> Vec<Fault> {
+    app.actions
+        .iter()
+        .filter(|a| a.mark == Mark::Free && asking.contains(&a.name))
+        .map(|a| Fault {
+            file: a.file.clone(),
+            line: Some(a.line),
+            place: Some(Place::Action(a.name.clone())),
+            wrong: "marked :free, but the page asks the person there (confirm, or tone danger)"
+                .into(),
+            fix: "Write :ask, or take the confirm and the tone off.".into(),
+        })
+        .collect()
+}
+
+/// An issue of the page check or of the drawing, as a fault of its file.
 #[cfg(feature = "blocks")]
 fn screen_fault(issue: Issue) -> Fault {
     Fault {
-        file: SCREEN.into(),
+        file: issue.file.unwrap_or_else(|| SCREEN.into()),
         line: (issue.line > 0).then_some(issue.line),
         place: None,
         wrong: issue.message,
@@ -602,6 +610,8 @@ impl FileSource for NoFiles {
 
 #[cfg(all(test, feature = "blocks"))]
 mod page_tests;
+#[cfg(feature = "blocks")]
+mod screens;
 /// The host-only run input with the names of the tools that are offered only for apps, as a
 /// JSON list (FA-R131). The host writes it, the guest reads it, and it grants nothing.
 pub const APP_TOOLS_ONLY_INPUT: &str = "app_tools_only";
