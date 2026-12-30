@@ -14,6 +14,7 @@ use serde_json::{json, Map, Value};
 
 use crate::app_ask::TableNotes;
 use crate::app_core::{Fault, Place, MAX_APP_BYTES};
+use crate::app_input::MAX_LIST_ROWS;
 use crate::app_manifest::{MAX_ACTIONS, MAX_DESCRIPTION_CHARS};
 use fault::{near, Bad, Faults};
 pub use header::slots;
@@ -101,7 +102,32 @@ pub struct Action {
 pub struct ValueDef {
     pub name: String,
     pub kind: ValueKind,
+    /// A list's default is null.
     pub default: Option<Value>,
+    /// The values of one row of a list, none of them a list; empty for any other type.
+    pub fields: Vec<ValueDef>,
+}
+
+impl ValueDef {
+    /// Adds to the definition of this value what a list takes: its rows' fields, each made by
+    /// `field`, and the most rows.
+    pub(crate) fn add_rows(&self, def: &mut Value, field: fn(&ValueDef) -> Value) {
+        if self.kind == ValueKind::List {
+            let fields = self.fields.iter().map(|f| (f.name.clone(), field(f)));
+            def["fields"] = Value::Object(fields.collect());
+            def["maxItems"] = json!(MAX_LIST_ROWS);
+        }
+    }
+
+    /// The definition as [`crate::app_input::check_input`] takes it.
+    fn input_field(&self) -> Value {
+        let mut def = json!({
+            "type": self.kind.input_type(),
+            "required": self.default.is_none(),
+        });
+        self.add_rows(&mut def, Self::input_field);
+        def
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +137,8 @@ pub enum ValueKind {
     Number,
     Date,
     Boolean,
+    /// Rows, with the fields of [`ValueDef::fields`].
+    List,
 }
 
 impl ValueKind {
@@ -122,6 +150,7 @@ impl ValueKind {
             Self::Number => "number",
             Self::Date => "date",
             Self::Boolean => "boolean",
+            Self::List => "list",
         }
     }
 }
@@ -138,13 +167,7 @@ impl Action {
         let fields: Map<String, Value> = self
             .values
             .iter()
-            .map(|value| {
-                let def = json!({
-                    "type": value.kind.input_type(),
-                    "required": value.default.is_none(),
-                });
-                (value.name.clone(), def)
-            })
+            .map(|value| (value.name.clone(), value.input_field()))
             .collect();
         Value::Object(fields)
     }

@@ -1222,3 +1222,35 @@ fn published_tables_are_cut_and_compared_without_comments() {
 }
 
 mod logic;
+
+#[test]
+fn a_value_may_be_a_list_of_rows() {
+    let action = action_of(
+        "(lines: list(what: text, amount: number = 0), more: list(on: date) = null) :free \"{lines}\"",
+        "select :lines, :more",
+    );
+    assert_eq!(action.values[0].kind, ValueKind::List);
+    assert_eq!(
+        action.input_fields(),
+        json!({
+            "lines": {"type": "list", "required": true, "maxItems": 200, "fields": {
+                "what": {"type": "string", "required": true},
+                "amount": {"type": "number", "required": false},
+            }},
+            "more": {"type": "list", "required": false, "maxItems": 200, "fields": {
+                "on": {"type": "date", "required": true},
+            }},
+        })
+    );
+    let seventeen: Vec<String> = (0..17).map(|i| format!("f{i}: text")).collect();
+    for (value, words) in [
+        (format!("list({})", seventeen.join(", ")), "at most 16"),
+        ("list(a: list(b: text))".to_string(), "inside a list"),
+        ("list()".to_string(), "has no fields"),
+        ("list".to_string(), "what a row holds"),
+        ("list(a: text) = []".to_string(), "is not null"),
+    ] {
+        let text = format!("-- name: put (l: {value}) :free\nselect :l;\n");
+        says(ACTIONS, &text, &[words]);
+    }
+}
