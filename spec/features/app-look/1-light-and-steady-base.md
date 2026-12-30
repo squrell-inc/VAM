@@ -66,7 +66,7 @@ Scenario: unit `no_matching_rule_is_left_out` (each piece alone, all golden page
 **AL-R103** WHEN an `Html` block's text holds `vam-b-` or `data-tone` THE SYSTEM SHALL send the whole style file, because such a block can use the look of any piece today.
 Scenario: unit `an_html_block_that_borrows_a_look_gets_the_whole_style`. Status: met
 
-**AL-R104** WHEN VAM draws a small widget THE SYSTEM SHALL send at most 8 KB of `css`, and for a page with every piece at most 24 KB, both counted before packing. Small widgets are the golden page `card-small` and one page for each of `Stat`, `Text`, `Badge`, `Progress`, `KeyValue`, `List` and `Table`.
+**AL-R104** WHEN VAM draws a small widget THE SYSTEM SHALL send at most 8 KB of `css`, and for a page with every piece at most 24 KB, both counted before packing. Small widgets are the golden page `card-small` and one page for each of `Stat`, `Text`, `Badge`, `Progress`, `KeyValue`, `List` and `Table`. A small widget with a chart may send 2 KB more (FA-R305), so `card-small` has at most 10 KB.
 Scenario: unit `the_style_stays_small`. Status: met
 
 ### Packed answers
@@ -206,3 +206,4 @@ Approved by Roshan with this spec, 2026-12-27, as recommended. No route, field o
 | 2026-12-28 | AL-R140 | B | Roshan, 2026-12-28 (AL6 spec, `spec/features/app-look/6-light-and-dark.md`) | AL6 | In a Blocks page the lock holds a shade of the company colour that is readable in the look that shows, and links have a shade of their own (AL-R603). |
 | 2026-12-28 | AL-R110 | B | Roshan, 2026-12-28 (AL3 spec, `spec/features/app-look/3-filter-and-pop-ups.md`) | AL3 | In a `Filter` the last line of a cut list also says that the choices miss those rows (AL-R333). |
 | 2026-12-28 | AL-R104 | B | Roshan, 2026-12-28 (AL3 spec, `spec/features/app-look/3-filter-and-pop-ups.md`) | AL3 | 32 KB for a page with every piece. The 8 KB of a small widget stay (AL-R350). |
+| 2026-12-30 | AL-R104 | B | coordinator 2026-12-30T19:24Z (FA12 spec, `spec/features/full-apps/12-charts.md`) | FA12 | A small widget with a chart, such as `card-small`, may have 10 KB: its 8 and the 2 of FA-R305. |

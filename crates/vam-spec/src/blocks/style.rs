@@ -21,10 +21,16 @@ const GAPS: &[&str] = &["gap-small", "gap-medium", "gap-large"];
 const EMPTY: &[&str] = &["empty"];
 const TABS: &[&str] = &["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
 const CHART: &[&str] = &["chart", "legend", "legend-item", "key", "note", "empty"];
+/// The width of a chart with axes, and its labels.
+const DRAWN: &[&str] = &["w320", "w720", "x", "y", "odd"];
 /// The six series colours, for charts and `Avatar`.
 const SERIES: &[&str] = &["s0", "s1", "s2", "s3", "s4", "s5"];
 const COLS: &[&str] = &["cols-1", "cols-2", "cols-3", "cols-4"];
 const ICON: &[&str] = &["icon"];
+/// The value card under the mouse.
+const TIP: &[&str] = &["at", "tip"];
+/// The classes that only a value card and what it lights up have.
+const CARD: &[&str] = &["at", "tip", "hit", "guide", "wedge"];
 const AXES: &[&str] = &["axis", "axisline", "grid-line"];
 const BOX: &[&str] = &["box-head", "box-title", "box-body"];
 const FIELD: &[&str] = &["field", "label"];
@@ -103,9 +109,16 @@ pub(super) fn classes(piece: &str) -> Option<Vec<&'static [&'static str]>> {
             EMPTY,
         ],
         "List" => &[&["listwrap", "list", "item", "more"], EMPTY],
-        "BarChart" => &[CHART, SERIES, AXES, &["bar"]],
-        "LineChart" => &[CHART, SERIES, AXES, &["line", "area", "dot"]],
-        "PieChart" => &[CHART, SERIES, &["pie", "slice"]],
+        "BarChart" => &[CHART, SERIES, AXES, DRAWN, TIP, &["bar", "hit"]],
+        "LineChart" => &[
+            CHART,
+            SERIES,
+            AXES,
+            DRAWN,
+            TIP,
+            &["line", "area", "dot", "hit", "guide"],
+        ],
+        "PieChart" => &[CHART, SERIES, TIP, &["pie", "slice", "wedge"]],
         "Form" => &[&["form", "formactions"], SUBMIT],
         "Button" => &[&["bform"], SUBMIT],
         "Ask" => &[&["bform", "btn"]],
@@ -202,9 +215,21 @@ pub(super) fn style_of(program: &Program, kind: Kind) -> String {
     static SHEET: OnceLock<Vec<Rule>> = OnceLock::new();
     let sheet = SHEET.get_or_init(|| parse(HOST_CSS));
     let allowed = allowed(program);
+    // A page that borrows a look gets the whole style, but the value cards and the sizes of a
+    // drawing are only for a chart, so their rules come with a chart alone (FA-R305).
+    let charted = Reached::of(program)
+        .calls
+        .iter()
+        .any(|c| c.name.ends_with("Chart"));
     let may = |selector: &Selector| {
         let launch = kind == Kind::App || !selector.text.contains(LAUNCH);
+        let card = selector.text.starts_with(".vam-b-chart:has")
+            || selector
+                .classes
+                .iter()
+                .any(|c| CARD.contains(&c.as_str()) || DRAWN.contains(&c.as_str()));
         launch
+            && (charted || !card)
             && allowed
                 .as_ref()
                 .is_none_or(|a| selector.classes.iter().all(|c| a.contains(c.as_str())))
