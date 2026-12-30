@@ -1053,11 +1053,11 @@ pub enum RunHold { Free(Option<RunStartGuard>), Stuck(OrchestratorError) }      
 data_sets::daily page_data`; `cargo run -p vam-e2e -- check`.
 
 ### W2: the runner's step and the scenarios (PR 2)
-- [ ] `FA-6.6` **`together`** (spec, "Scenarios"). `crates/vam-e2e/src/`: a variant beside `Flood` (`scenario.rs:269, 673`), a match arm (`engine.rs:3400`), the run in
+- [x] `FA-6.6` **`together`** (spec, "Scenarios"). `crates/vam-e2e/src/`: a variant beside `Flood` (`scenario.rs:269, 673`), a match arm (`engine.rs:3400`), the run in
   `steer.rs` after `decide_together` (`:394`: one client per request, threads), one entry in `e2e/README.md` beside `flood`. It sends 2 to 8 different requests at
   once and judges each answer; `oneOf` names fields that exactly one answer has, so either order passes. Tests: it parses; one request, nine, or an unknown field fail
   `check`; `oneOf` with none, one and two matches.
-- [ ] `FA-6.7` **The ten scenarios**, pending, and the microVM one grown: rows of W2 in "Scenario delta", what each shows in the spec's table. The last step of
+- [x] `FA-6.7` **The ten scenarios**, pending, and the microVM one grown: rows of W2 in "Scenario delta", what each shows in the spec's table. The last step of
   `only-the-owner-...` presses the old app's button.
 
 ```yaml
