@@ -181,7 +181,7 @@
     "render": {
       "x-direction": "app-to-frame",
       "x-rate": 5,
-      "description": "Swap the page body in place, keeping the shown screen, the scroll position and focus (PL-R9 to PL-R16). The frame ignores a bad one and leaves the page unchanged.",
+      "description": "Swap the page body in place, keeping the shown screen, the scroll position and focus (PL-R9 to PL-R16), unless it has `fresh`. The frame ignores a bad one and leaves the page unchanged.",
       "type": "object",
       "additionalProperties": false,
       "required": ["vam", "v", "type", "body"],
@@ -191,7 +191,16 @@
         "type": { "const": "render" },
         "body": { "type": "string", "maxLength": 1048576, "description": "The new clean body HTML, at most 1 MiB of UTF-8 (the frame checks the byte length)." },
         "clickId": { "type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", "description": "The press this render answers; frees it as an ok result does." },
-        "message": { "type": "string", "maxLength": 1024, "description": "Shown in the new body's message box of the pressed form, else the page's first one." }
+        "message": { "type": "string", "maxLength": 1024, "description": "Shown in the new body's message box of the pressed form, else the page's first one." },
+        "fresh": {
+          "type": "object",
+          "description": "The body is a new screen: nothing typed, ticked, opened or filtered is kept, pop-ups and panels close, it shows at this height and the focus is on the page (FA-R385).",
+          "additionalProperties": false,
+          "required": ["scrollY"],
+          "properties": {
+            "scrollY": { "type": "integer", "minimum": 0 }
+          }
+        }
       }
     },
     "look": {
