@@ -14,6 +14,7 @@ pub mod look;
 pub mod open;
 pub mod prepare;
 pub mod press;
+mod reading;
 pub mod rows;
 pub mod rule;
 pub mod run;
@@ -47,7 +48,7 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
         Ok(app) => app,
         Err(faults) => return answers::with_faults(faults),
     };
-    run.note_questions(&app.questions);
+    run.note_questions(&app.questions, &app.readings);
     match &request.ask {
         CoreAsk::Check { old } => check(&app, old.as_ref(), run),
         CoreAsk::Trial {
@@ -76,12 +77,13 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
 }
 
 fn check(app: &App, old: Option<&OldTables>, run: &Arc<Run>) -> CoreAnswer {
-    match check::check(app, old, &run.clock) {
-        Ok(Ok(Checked::Columns(columns))) => {
+    match check::check(app, old, run) {
+        Ok(Ok(Checked::Columns(columns, shapes))) => {
             let answer = CoreAnswer {
                 ok: true,
                 core: Some(CorePart {
                     columns,
+                    shapes,
                     ..CorePart::default()
                 }),
                 ..CoreAnswer::default()
@@ -95,7 +97,14 @@ fn check(app: &App, old: Option<&OldTables>, run: &Arc<Run>) -> CoreAnswer {
 }
 
 /// The answer of a check, unless all of it is over the size that an answer may have.
-fn within(app: &App, answer: CoreAnswer) -> CoreAnswer {
+fn within(app: &App, mut answer: CoreAnswer) -> CoreAnswer {
+    if rows::json_size(&answer) <= MAX_ANSWER_BYTES {
+        return answer;
+    }
+    // Without its shapes a page may name any field.
+    if let Some(core) = &mut answer.core {
+        core.shapes.clear();
+    }
     if rows::json_size(&answer) <= MAX_ANSWER_BYTES {
         return answer;
     }
@@ -103,7 +112,7 @@ fn within(app: &App, answer: CoreAnswer) -> CoreAnswer {
     let columns = answer.core.iter().flat_map(|core| &core.columns);
     for (name, columns) in columns {
         if let Some(question) = app.questions.iter().find(|q| q.name == *name) {
-            sizes.add(question, rows::json_size(columns));
+            sizes.add_question(question, rows::json_size(columns));
         }
     }
     answers::failed(code::TOO_MUCH_DATA, sizes.too_much().to_string())

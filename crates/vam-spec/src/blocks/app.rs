@@ -55,7 +55,7 @@ pub(crate) fn draw_app_issues(
     files: &dyn FileSource,
 ) -> Result<CleanPage, Vec<Issue>> {
     render_with_print(checked, data, theme, files, None).map_err(|mut issues| {
-        issues.iter_mut().for_each(app_words::reword);
+        issues.iter_mut().for_each(|i| app_words::reword(i, false));
         issues
     })
 }

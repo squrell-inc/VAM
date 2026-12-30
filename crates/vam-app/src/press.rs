@@ -8,14 +8,14 @@ use rusqlite::Connection;
 use serde_json::{Map, Value};
 use vam_spec::app_core::{code, By, CoreAnswer, CoreResult, Needs};
 use vam_spec::app_files::sql::Sql;
-use vam_spec::app_files::{Action, App, LIB};
+use vam_spec::app_files::{Action, App};
 use vam_spec::app_output::clip_chars;
 use vam_spec::near::nearest;
 
-use crate::logic::{self, Ended, File, Logic};
+use crate::logic::{self, Ended};
 use crate::rule::{self, List, Where};
 use crate::values::{self, Filled, MAX_NAME_CHARS};
-use crate::{answers, changes, open, prepare, rows, Run, Saved};
+use crate::{answers, changes, open, prepare, reading, rows, Run, Saved};
 
 pub fn press(
     app: &App,
@@ -105,20 +105,7 @@ fn call(
     by: By,
     run: &Run,
 ) -> Result<String, Box<CoreAnswer>> {
-    let script = |name: &str| {
-        app.scripts
-            .get_key_value(name)
-            .map(|(name, text)| File { name, text })
-    };
-    let entry = Logic {
-        lib: script(LIB),
-        // The reader names no file that is not there.
-        file: script(file).unwrap_or(File {
-            name: file,
-            text: "",
-        }),
-        function: &action.name,
-    };
+    let entry = reading::entry(app, file, &action.name);
     let sql = |e: rusqlite::Error| Box::new(answers::stopped(e.into()));
     conn.execute_batch("BEGIN IMMEDIATE").map_err(sql)?;
     let done = logic::act(conn, run, &entry, &filled.given, by)
@@ -216,7 +203,7 @@ mod tests {
         .into();
         let app = app_files::read(&files).unwrap();
         let run = Run::new(Duration::from_secs(5));
-        run.note_questions(&app.questions);
+        run.note_questions(&app.questions, &app.readings);
         let mut conn = Connection::open_in_memory().unwrap();
         // A transaction is open already, so `to_read` can't begin one.
         conn.execute_batch("BEGIN").unwrap();
