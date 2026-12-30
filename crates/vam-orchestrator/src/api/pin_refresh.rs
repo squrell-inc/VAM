@@ -1,7 +1,7 @@
 //! `POST /v1/pins/{id}/refresh` (DB-R17 to DB-R27, DB-R49): starts a card refresh run.
 //!
-//! One route, two paths (SR-R13, SR-R14): right after the owner check, a pin with a stored-call
-//! row refreshes from that call with no run and answers 200 (`stored_refresh.rs`); any other pin
+//! One route, two paths (SR-R13, SR-R14): after the owner and page checks below, a pin with a
+//! stored-call row refreshes from that call with no run and answers 200 (`stored_refresh.rs`); any other pin
 //! takes the agent-run refresh below, unchanged, and answers 202.
 //!
 //! Order of checks: the pin is the caller's (404); for a page pin, the caller may still read the
