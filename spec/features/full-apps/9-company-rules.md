@@ -4,7 +4,8 @@ code: FA
 lane: feat/full-apps
 phase: FA9 (size S), the part in VAM
 title: The company's own rules for apps, written by an admin and given to every agent
-status: approved
+status: verified
+verified: "2026-12-30: unit tests and the process scenarios; still open: a real microVM with machines kept between runs, and a real model"
 approved_by: "the coordinator, under Roshan's delegation of 2026-12-29 10:59Z: yes to all eight questions of both parts, by name"
 approved_at: 2026-12-29T12:30Z
 spec_page: https://claude.ai/artifact/KVXWrrBGLFibEc4sG8fzk9
