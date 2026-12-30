@@ -1,7 +1,7 @@
 # Building an app (vam-pages)
 
-An app is one folder of short files, for example `apps/todo/`. There is no program to write: buttons and
-questions are SQL (SQLite), and VAM runs them.
+An app is one folder of short files, `apps/<name>/` and no other, for example `apps/todo/`. A name is 1 to 64
+of `a-z`, `0-9`, `-` and `_`. There is no program: buttons and questions are SQL (SQLite), and VAM runs them.
 
 | File | What it holds |
 |---|---|
@@ -9,7 +9,7 @@ questions are SQL (SQLite), and VAM runs them.
 | `queries.sql` | The questions: what the page shows |
 | `actions.sql` | What each `Button` and `Form` does |
 | `tables.sql` | The tables, as they are now |
-| `sample.sql` | Made-up rows, for tests only. They never reach the person's data |
+| `sample.sql` | `insert`s of made-up rows, for tests only. They never reach the person's data |
 | `changes/` | One file for each later change to the tables |
 
 Write the first four, with at least one question, action and table, and `sample.sql` to test with.
@@ -23,18 +23,19 @@ connected tool or takes a list of rows: then write the whole app in that format.
 1. Write the files, starting from the to-do app below.
 2. Test with `try_app` and `path: "apps/<name>/app.blocks"`: press every button with `data: "sample"`,
    then with `"empty"`. If the app is published, also with `"copy"` (the default), a copy of the
-   person's data. Fix what failed or is in `notPressed`, and test again. No `try_app`? Publish, and tell
+   person's data. Fix `page` if it is not `ok`, and what failed or is in `notPressed`, and test again. No `try_app`? Publish, and tell
    the person that it is untested.
 3. In your **next** step, call `page_publish` with the same `path`, `kind: "app"`, `title` and `size`. Fix
    each fault it names and publish again (three tries at most). Read `warnings` too.
 4. Reply in one or two lines: the app is ready, they can press **Pin** to keep it, and which buttons you
    may press alone and which ask them first.
 
+When a button can do what the person asks, press it with `use_app`. Never change the app's data in another
+way.
+
 A fine test doesn't promise a publish, as the machine has no published version: only `page_publish`
 judges edited or removed published change files, whether old tables plus changes give `tables.sql`,
 a change too slow on the data, title, size, layout, and files that no earlier step saved.
-
-When a button does it, press it with `use_app`. Never change the app's data in another way.
 
 ## Questions
 
@@ -54,9 +55,8 @@ does, then one or more statements. All of them run, or none.
   A value with a default (`null`, or written as in JSON) may be left out. Use every value you declare.
 - Names: a small letter, then small letters, digits and `_`. No action is `back` or `go_...`, and no
   question is `here`.
-- Mark each `:ask` when the press deletes, sends, pays, approves, can't be undone or reaches other
-  people, or when the page asks (`confirm`, or tone `danger`), and `:free` otherwise. It says if an agent
-  may press alone.
+- Give each one mark: `:free` lets an agent press alone; `:ask` asks the person first. Use `:ask` when the press deletes, sends, pays, approves, can't be undone or reaches other
+  people, or when the page asks (`confirm`, or tone `danger`), and `:free` otherwise.
 - To refuse a press, use a `check` in the table, or a trigger with `raise(abort, 'Say why')`.
 
 ## Tables
@@ -83,7 +83,7 @@ alter table todo add column owner text;
   values, and leave it out of the page.
 - For what `alter table` can't do, make the table anew: create `todo_new`, copy the rows with
   `insert into ... select`, drop `todo`, rename `todo_new` to `todo`. First drop views and triggers that
-  use it, and make them again at the end.
+  use it, and make them again at the end, and the table's indexes.
 
 ## Not possible yet
 
