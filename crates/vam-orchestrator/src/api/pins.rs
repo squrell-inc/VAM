@@ -3,6 +3,8 @@
 //! so 403 by default); a pin the caller does not own is 404, exactly as a missing one.
 //! Timestamps are unix seconds, as the Squrell-App client reads them.
 
+use std::collections::HashMap;
+
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -16,6 +18,8 @@ use crate::api::auth::AuthContext;
 use crate::api::error::ApiError;
 use crate::api::{ensure_ready, json_http_response, AppState};
 use crate::error::OrchestratorError;
+use crate::page_share::{page_access, Access, Caller, Level};
+use crate::pages::PageRow;
 use crate::pins::{CreatePin, NewPin, PinRow, Place, DEFAULT_SIZE, INBOX_SIZE};
 
 const SCOPE: &str = "runs:write";
@@ -106,7 +110,38 @@ pub(crate) fn tool_card_json(state: &AppState, row: &PinRow) -> Option<Value> {
     }))
 }
 
-fn pin_json(state: &AppState, row: &PinRow) -> Value {
+/// The shared apps that the caller has pinned, by page id, for [`pin_json`].
+type SharedPages = HashMap<String, (PageRow, Level)>;
+
+fn caller_of(auth: &AuthContext) -> Caller<'_> {
+    Caller {
+        user_id: auth.owner_user_id(),
+        app_key: auth.app_key().is_some(),
+    }
+}
+
+fn shared_pages(state: &AppState, auth: &AuthContext) -> Result<SharedPages, ApiError> {
+    Ok(state.store.pinned_shared_apps(&caller_of(auth))?)
+}
+
+/// `page` of a pin: the caller's own, else a shared app they have a level on now (team-apps
+/// TA-R71). `None` for a page that is gone or that they have no level on any more (TA-R72).
+fn pinned_page(state: &AppState, row: &PinRow, shared: &SharedPages) -> Option<(Value, i64)> {
+    let page_id = row.page_id.as_deref()?;
+    let (mut json, page) = match state.store.get_page(&row.user_id, page_id) {
+        Ok(Some(page)) => (super::pages::page_json(state, &page), page),
+        _ => {
+            let (page, level) = shared.get(page_id)?;
+            let json = super::pages::shared_app_json(state, page, *level);
+            (json, page.clone())
+        }
+    };
+    json["createdAt"] = json!(page.created_at);
+    json["updatedAt"] = json!(page.updated_at);
+    Some((json, page.updated_at))
+}
+
+fn pin_json(state: &AppState, row: &PinRow, shared: &SharedPages) -> Value {
     let mut out = json!({
         "pinId": row.pin_id,
         "kind": row.kind,
@@ -126,14 +161,9 @@ fn pin_json(state: &AppState, row: &PinRow) -> Value {
         },
         "updatedAt": row.refreshed_at.unwrap_or(row.pinned_at),
     });
-    if let Some(page_id) = row.page_id.as_deref() {
-        if let Ok(Some(page)) = state.store.get_page(&row.user_id, page_id) {
-            let mut p = super::pages::page_json(state, &page);
-            p["createdAt"] = json!(page.created_at);
-            p["updatedAt"] = json!(page.updated_at);
-            out["page"] = p;
-            out["updatedAt"] = json!(row.refreshed_at.unwrap_or(page.updated_at));
-        }
+    if let Some((page, updated_at)) = pinned_page(state, row, shared) {
+        out["page"] = page;
+        out["updatedAt"] = json!(row.refreshed_at.unwrap_or(updated_at));
     }
     if row.kind == "tool_card" {
         if let Some(card) = tool_card_json(state, row) {
@@ -168,8 +198,10 @@ async fn list_pins(
     ensure_ready(&state, false)?;
     state.pdp.authorize(&auth, "ListPins", SCOPE)?;
     let rows = state.store.list_pins(auth.owner_user_id())?;
-    let body =
-        json!({ "pins": rows.iter().map(|r| pin_json(&state, r)).collect::<Vec<_>>() }).to_string();
+    // The levels after the pins, so that an answer never shows more than the caller has now.
+    let shared = shared_pages(&state, &auth)?;
+    let pins: Vec<_> = rows.iter().map(|r| pin_json(&state, r, &shared)).collect();
+    let body = json!({ "pins": pins }).to_string();
     let etag = etag_of(&body);
     let value = HeaderValue::from_str(&etag)
         .map_err(|_| OrchestratorError::Core("etag is not a header value".into()))?;
@@ -208,7 +240,17 @@ async fn create_pin(
     let place = crate::pins::parse_new_place(&body).map_err(|m| bad(&m))?;
     let user = auth.owner_user_id();
     let inserted = match &req {
-        CreatePin::Page { page_id, size } => state.store.pin_page(user, page_id, &place, *size),
+        CreatePin::Page { page_id, size } => {
+            // Asked before the pins are looked at: someone without access gets the 404 of a
+            // missing page, also when they still have a pin of it.
+            match page_access(&state.store, &caller_of(&auth), page_id)? {
+                None => return Err(OrchestratorError::NotFound("page not found".into()).into()),
+                Some(Access::Viewer(_, Some(_))) => {
+                    state.store.pin_shared_app(user, page_id, &place, *size)
+                }
+                Some(_) => state.store.pin_page(user, page_id, &place, *size),
+            }
+        }
         CreatePin::ToolCard {
             run_id,
             call_id,
@@ -245,7 +287,7 @@ async fn create_pin(
     match inserted {
         Ok(row) => Ok(json_http_response(
             StatusCode::CREATED,
-            pin_json(&state, &row).to_string(),
+            pin_json(&state, &row, &shared_pages(&state, &auth)?).to_string(),
         )),
         Err(OrchestratorError::Conflict(m)) => Ok(typed(
             StatusCode::CONFLICT,
@@ -278,7 +320,7 @@ async fn patch_pin(
         .ok_or_else(missing)?;
     Ok(json_http_response(
         StatusCode::OK,
-        pin_json(&state, &row).to_string(),
+        pin_json(&state, &row, &shared_pages(&state, &auth)?).to_string(),
     ))
 }
 
@@ -342,7 +384,170 @@ async fn delete_pin(
 
 #[cfg(test)]
 mod tests {
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt;
+
     use super::*;
+    use crate::api::tests::{Api, MEMBER};
+    use crate::page_share::{now_secs, Audience};
+    use crate::pages::NewVersion;
+
+    /// An app of `olga` in its own place, shared with nobody.
+    fn app_of_olga(api: &Api) -> String {
+        let id = api
+            .store
+            .publish_page_version(&NewVersion {
+                owner_user_id: "olga",
+                space_id: "sp_work",
+                path: "apps/snacks/app.blocks",
+                kind: "app",
+                title: "Snack money",
+                size: None,
+                refresh_note: None,
+                agent_urn: "urn:vam:agent:x",
+                agent_version: "1.0.0",
+                thread_id: "th_1",
+                manifest_hash: "h1",
+                source_manifest: None,
+                run_id: "run-1",
+                call_id: "call-1",
+                bytes_total: 1,
+                asset_count: 0,
+                clean_report: "[]",
+            })
+            .unwrap()
+            .page_id;
+        let conn = api.store.pages_conn().unwrap();
+        crate::app_place::make_place_in(&conn, "sp_place", "olga", &id).unwrap();
+        conn.execute(
+            "UPDATE pages SET space_id = 'sp_place' WHERE page_id = ?1",
+            [&id],
+        )
+        .unwrap();
+        id
+    }
+
+    /// Gives `ada` this level by name, or ends her access.
+    fn give(api: &Api, page: &str, level: Option<Level>) {
+        let to = Audience {
+            audience: if level.is_some() { "users" } else { "owner" }.into(),
+            org_level: None,
+            people: level.map(|l| ("ada".into(), Some(l))).into_iter().collect(),
+        };
+        assert!(api.store.save_page_audience("olga", page, &to).unwrap());
+    }
+
+    /// Status, `ETag` and the body byte for byte of a request of `ada`.
+    async fn ask(
+        api: &Api,
+        method: &str,
+        uri: &str,
+        body: &Value,
+        if_none_match: &str,
+    ) -> (u16, String, String) {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {MEMBER}"))
+            .header("content-type", "application/json")
+            .header("idempotency-key", "pins")
+            .header("if-none-match", if_none_match);
+        let body = match body {
+            Value::Null => Body::empty(),
+            body => Body::from(body.to_string()),
+        };
+        let answer = api.app.clone().oneshot(request.body(body).unwrap()).await;
+        let answer = answer.unwrap();
+        let status = answer.status().as_u16();
+        let etag = answer
+            .headers()
+            .get(header::ETAG)
+            .map(|v| v.to_str().unwrap().to_string())
+            .unwrap_or_default();
+        let bytes = answer.into_body().collect().await.unwrap().to_bytes();
+        (status, etag, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    async fn post(api: &Api, page: &str) -> (u16, String) {
+        let body = json!({ "kind": "page", "pageId": page });
+        let (status, _, body) = ask(api, "POST", "/v1/pins", &body, "").await;
+        (status, body)
+    }
+
+    /// The tag and the only pin of `ada`'s list.
+    async fn listed(api: &Api, if_none_match: &str) -> (String, Value) {
+        let (status, etag, body) = ask(api, "GET", "/v1/pins", &Value::Null, if_none_match).await;
+        assert_eq!(status, 200, "{body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        (etag, body["pins"][0].clone())
+    }
+
+    /// Team-apps TA-R70: without a level an app answers as no page does, with a pin or without.
+    #[tokio::test]
+    async fn a_pin_of_an_app_without_a_level_answers_as_for_no_page() {
+        let api = Api::new();
+        let app = app_of_olga(&api);
+        let unknown = post(&api, "pg_none").await;
+        assert_eq!(unknown.0, 404, "{}", unknown.1);
+        assert_eq!(post(&api, &app).await, unknown);
+
+        give(&api, &app, Some(Level::Look));
+        let (status, body) = post(&api, &app).await;
+        assert_eq!(status, 201, "{body}");
+        let (status, body) = post(&api, &app).await;
+        assert_eq!(status, 409, "{body}");
+        give(&api, &app, None);
+        assert_eq!(post(&api, &app).await, unknown);
+    }
+
+    /// Team-apps TA-R71, TA-R72: the answer and its tag follow the level and the title, and no
+    /// read is counted.
+    #[tokio::test]
+    async fn a_colleagues_pin_follows_the_level_and_counts_no_read() {
+        let api = Api::new();
+        let app = app_of_olga(&api);
+        give(&api, &app, Some(Level::Look));
+        let (status, body) = post(&api, &app).await;
+        assert_eq!(status, 201, "{body}");
+        let (look, pin) = listed(&api, "").await;
+        assert_eq!(pin["page"]["level"], "look", "{pin}");
+        assert_eq!(pin["page"]["title"], "Snack money");
+        assert!(pin["page"]["createdAt"].is_i64(), "{pin}");
+        assert_eq!(pin["updatedAt"], pin["page"]["updatedAt"]);
+        for left_out in ["spaceId", "path", "originThreadId"] {
+            assert!(pin["page"].get(left_out).is_none(), "{left_out}: {pin}");
+        }
+
+        give(&api, &app, Some(Level::Use));
+        let (used, pin) = listed(&api, &look).await;
+        assert_ne!(used, look);
+        assert_eq!(pin["page"]["level"], "use", "{pin}");
+
+        api.store
+            .pages_conn()
+            .unwrap()
+            .execute("UPDATE pages SET title = 'Tea money'", [])
+            .unwrap();
+        let (renamed, pin) = listed(&api, &used).await;
+        assert_ne!(renamed, used);
+        assert_eq!(pin["page"]["title"], "Tea money", "{pin}");
+
+        give(&api, &app, None);
+        let (ended, pin) = listed(&api, &renamed).await;
+        assert_ne!(ended, renamed);
+        assert!(pin.get("page").is_none(), "{pin}");
+        assert!(!pin.to_string().contains("money"), "{pin}");
+        assert_eq!(pin["updatedAt"], pin["pinnedAt"]);
+        let uri = format!("/v1/pins/{}", pin["pinId"].as_str().unwrap());
+        let (status, _, body) = ask(&api, "PATCH", &uri, &json!({ "size": "l" }), "").await;
+        assert_eq!(status, 200, "{body}");
+        assert!(!body.contains("money"), "{body}");
+
+        let readers = api.store.list_page_readers(&app, now_secs()).unwrap();
+        assert!(readers.is_empty(), "{readers:?}");
+    }
 
     #[test]
     fn the_etag_is_the_sha256_of_the_body_and_a_matching_tag_hits() {
