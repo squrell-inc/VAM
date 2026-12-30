@@ -167,7 +167,8 @@ fn workspace_in(
 ) -> rusqlite::Result<Option<(WorkspaceFacts, Option<String>)>> {
     let space = conn
         .query_row(
-            "SELECT label, owner_user_id, app_id, agent_urn FROM spaces WHERE space_id = ?1",
+            "SELECT label, owner_user_id, app_id, agent_urn, app_place_of IS NOT NULL
+             FROM spaces WHERE space_id = ?1",
             [space_id],
             |r| {
                 Ok((
@@ -175,11 +176,12 @@ fn workspace_in(
                     r.get::<_, String>(1)?,
                     r.get::<_, Option<String>>(2)?,
                     r.get::<_, Option<String>>(3)?,
+                    r.get::<_, bool>(4)?,
                 ))
             },
         )
         .optional()?;
-    let Some((label, owner_user_id, app_id, agent_urn)) = space else {
+    let Some((label, owner_user_id, app_id, agent_urn, app_place)) = space else {
         return Ok(None);
     };
     let app = conn
@@ -216,6 +218,7 @@ fn workspace_in(
         owner_user_id,
         app,
         ref_key,
+        app_place,
     };
     Ok(Some((facts, agent_urn.filter(|urn| !urn.is_empty()))))
 }

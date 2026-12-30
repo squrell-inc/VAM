@@ -12,6 +12,7 @@ use vam_e2e::object_storage::Fault;
 use vam_storage::copy_format::{AppList, SetList, Stored};
 use vam_storage::{ChunkStore, ManifestManager};
 
+mod app_place;
 mod choosing;
 mod damage;
 mod equal;

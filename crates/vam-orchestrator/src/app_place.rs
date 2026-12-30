@@ -83,7 +83,7 @@ pub(crate) fn make_place_in(
     space_id: &str,
     owner: &str,
     page_id: &str,
-) -> Result<(), OrchestratorError> {
+) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO spaces (space_id, owner_user_id, label, is_default, created_via, \
          created_at, last_active_at, app_place_of) VALUES (?1, ?2, ?3, 0, 'api', ?4, ?4, ?5)",
