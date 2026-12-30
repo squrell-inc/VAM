@@ -107,7 +107,7 @@ One after the other in one worktree, each in a fresh agent.
 |---|---|---|---|---|---|---|
 | **PR 1** W1 | 1.1, 1.2 | Sonnet medium | One runner step; 17 scenarios with one to copy each | none | M, 900, mostly YAML | [ ] |
 | W2 | 1.3 to 1.8 | Sonnet high | Security: decides who can reach a place | W1 | M, 900 | [x] |
-| **PR 2** W3 | 1.9 to 1.15 | Sonnet high | Moves a person's data; stops, locks and waiting presses cross | PR 1 | L, 1,000 | [ ] |
+| **PR 2** W3 | 1.9 to 1.15 | Sonnet high | Moves a person's data; stops, locks and waiting presses cross | PR 1 | L, 1,000 | [x] |
 | W4 | 1.16 to 1.20 | Sonnet high | Deletes files: a mistake loses data or leaves deleted data behind | W3 | L, 900 | [ ] |
 | W5 | 1.21 to 1.23 | Sonnet medium | Two small refusals after a pattern, then papers | W4 | S, 400 | [ ] |
 | **PR 3** W6 | 1.24 to 1.26 | Sonnet medium | One optional field and one branch in the restore | PR 2 | M, 400 | [ ] |
@@ -189,23 +189,23 @@ Nothing makes a place in production yet: tests make one with TA-1.3. Allow dead 
 requests delegation background::tests run_start copies::tests`. Scenarios: the CI line of PR 1.
 
 ### W3: the move (PR 2)
-- [ ] `TA-1.9` **The lists** (R6). New file `app_move.rs`, no change in `page_publish.rs` but a word of visibility. For each kept version (up to 20) copy `page-<hash>` **byte for byte**
+- [x] `TA-1.9` **The lists** (R6). New file `app_move.rs`, no change in `page_publish.rs` but a word of visibility. For each kept version (up to 20) copy `page-<hash>` **byte for byte**
   from the old `manifests/` to the place's, and read it back against its name. Sync each file, then `manifests/`, the place's folder and `workspaces/`. Tests: 20 versions; two versions
   with one list; a list that can't be read gives `storage_unavailable` and changes nothing.
-- [ ] `TA-1.10` **The step** (R1, R5, R6). Order: `hold_alone` 15 s; the checks and the end of the machine as `Changes::hold`; read the page again; `check_readable`, no started removal;
+- [x] `TA-1.10` **The step** (R1, R5, R6). Order: `hold_alone` 15 s; the checks and the end of the machine as `Changes::hold`; read the page again; `check_readable`, no started removal;
   `Mover::move_space` and `finish_cuts` for the old workspace; TA-1.9; then **one** `durably`: look again for `space_blocked_in` and a live session, `make_place_in`, `pages.space_id`,
   `data_sets.space_id`, `add_link_in`, the audience (`set_page_audience` split into an `_in(tx)` part), the rows of sleeping machines. Files of those machines go after the
   commit. Runs in `detached` (`turn.rs:369`). Tests: TA-R5's rows, and that no other table changes.
-- [ ] `TA-1.11` **The route** (R1, R3, R4, R10). `put_audience` (`api/pages.rs:714`): owner, body, `org_sharing_off`, then `old_format`, then: `owner`, or already in a place, changes only the
+- [x] `TA-1.11` **The route** (R1, R3, R4, R10). `put_audience` (`api/pages.rs:714`): owner, body, `org_sharing_off`, then `old_format`, then: `owner`, or already in a place, changes only the
   audience and holds nothing; else TA-1.10. Tests: each kind of run (going, waiting, paused, ending), and one that begins between the look and the step: 409.
-- [ ] `TA-1.12` **A second look after each hold** (R8). `go_back`, `delete`, `delete_page_only`, the clean-up's `thin` and `trim_big` (`cleanup.rs:280, 348`) and a second share read the
+- [x] `TA-1.12` **A second look after each hold** (R8). `go_back`, `delete`, `delete_page_only`, the clean-up's `thin` and `trim_big` (`cleanup.rs:280, 348`) and a second share read the
   page again once they hold; if it is elsewhere they let go and hold the new one. Tests: each pair of TA-R8 in both orders; a caller that hangs up.
-- [ ] `TA-1.13` **Who waited in the old line** (R9). A press: `admit` (`app_call.rs:636`) sees after its turn that the page moved, gives the turn back, waits in the new line with the time left,
+- [x] `TA-1.13` **Who waited in the old line** (R9). A press: `admit` (`app_call.rs:636`) sees after its turn that the page moved, gives the turn back, waits in the new line with the time left,
   and moves its call row's `space_id` (pattern: `move_app_call_to_version`). An open: `in_the_turn` answers "moved" and `looked` goes on in the new line with the same `until`.
   Tests: each held across the step: no machine in the old workspace, one history entry, never more than its time.
-- [ ] `TA-1.14` **What a stop leaves** (R7). At a start and in the daily clean-up, under the hold: a `page-` list goes when no page **of that workspace** uses it, also old lists after a
+- [x] `TA-1.14` **What a stop leaves** (R7). At a start and in the daily clean-up, under the hold: a `page-` list goes when no page **of that workspace** uses it, also old lists after a
   move; a workspace folder of a move that never got its row goes too. Tests: `data_sets::test_node` and the five stops of TA-R7, each version of page and data read after each.
-- [ ] `TA-1.15` **Nothing else changes** (R13). Tests only: address, versions, history, going back, deleting the data, pin, unpin, template and its copy, before and after.
+- [x] `TA-1.15` **Nothing else changes** (R13). Tests only: address, versions, history, going back, deleting the data, pin, unpin, template and its copy, before and after.
 
 **Traps**
 1. `durably` answers an error: read where the page is. In the place: sync again and go on, answer 200. In the old one: refuse, and leave the copied lists to TA-1.14. Never undo.
