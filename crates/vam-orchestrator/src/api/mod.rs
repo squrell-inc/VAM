@@ -1521,6 +1521,23 @@ async fn terminate_session(
     Ok(json_http_response(code, json))
 }
 
+/// An id that names a folder on the node: 1 to 128 ASCII letters, digits, `-`, `_`, `.` or `:`,
+/// and neither `.` nor `..`.
+fn check_folder_id(field: &str, id: &str) -> Result<(), OrchestratorError> {
+    let ok = (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+        && !matches!(id, "." | "..");
+    if ok {
+        Ok(())
+    } else {
+        Err(OrchestratorError::InvalidContract(format!(
+            "{field} must be 1 to 128 ASCII letters, digits, '-', '_', '.' or ':', and not '.' or '..'"
+        )))
+    }
+}
+
 async fn create_snapshot(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -1543,6 +1560,7 @@ async fn create_snapshot(
         .map(|r| r.urn.clone())
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| format!("snap-{}", uuid_like()));
+    check_folder_id("snapshotId", &snapshot_id)?;
     let kind = match req.kind {
         2 => SnapshotKind::Warm,
         _ => SnapshotKind::Cold,
@@ -1586,17 +1604,56 @@ async fn restore_session(
         .as_ref()
         .map(|r| r.urn.clone())
         .ok_or_else(|| OrchestratorError::InvalidContract("snapshot_id required".into()))?;
+    let meta = state
+        .store
+        .load_snapshot_for_owner(&snapshot_id, auth.owner_user_id())?;
     let new_session_id = req
         .new_session_id
         .as_ref()
         .map(|r| r.urn.clone())
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| format!("sess-restored-{}", uuid_like()));
-    state
-        .manager
-        .restore_session(snapshot_id, new_session_id.clone())
-        .await
-        .map_err(ApiError::from)?;
+    check_folder_id("newSessionId", &new_session_id)?;
+    // The row is the caller's before anything starts; the boot adopts it. An id in use is
+    // refused, also when another request inserts it first.
+    let in_use = || OrchestratorError::Conflict("newSessionId is already in use".into());
+    match state.store.create_session_with_owner(
+        &new_session_id,
+        None,
+        &format!("vm-{new_session_id}"),
+        &meta.workspace_id,
+        "default",
+        auth.owner_user_id(),
+    ) {
+        Ok(None) => {}
+        Ok(Some(_)) => return Err(in_use().into()),
+        Err(OrchestratorError::Database(e))
+            if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) =>
+        {
+            return Err(in_use().into())
+        }
+        Err(e) => return Err(e.into()),
+    }
+    // Its own task: a failed boot is recorded even when the caller goes away.
+    let (store, manager, id) = (
+        state.store.clone(),
+        state.manager.clone(),
+        new_session_id.clone(),
+    );
+    tokio::spawn(async move {
+        let restored = manager.restore_session(snapshot_id, id.clone()).await;
+        let unstarted = restored.is_err()
+            && store.load_session(&id).is_ok_and(|r| {
+                use crate::session::ObservedState::{Booting, Creating};
+                matches!(r.observed_state, Creating | Booting)
+            });
+        if unstarted {
+            let _ = store.update_observed_state(&id, crate::session::ObservedState::Failed);
+        }
+        restored
+    })
+    .await
+    .map_err(|_| OrchestratorError::Core("Tokio task panic".to_string()))??;
     let record = state.store.load_session(&new_session_id)?;
     let resp = RestoreSessionResponse {
         session: Some(to_session_status(&state.store, &record)),
