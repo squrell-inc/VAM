@@ -261,6 +261,38 @@ fn listed(pages: Vec<Value>, last: Option<i64>) -> Response {
     )
 }
 
+/// `?since=<version>.<change>`: whether the app has news, answered from the database alone: no
+/// machine, no history file, no stay and no entry among the readers (team-apps TA-R55). The access
+/// check is first, so that someone without access learns nothing from a bad `since` (TA-R46).
+fn news(
+    state: &AppState,
+    auth: &AuthContext,
+    id: &str,
+    since: &str,
+    extra: &HashMap<String, String>,
+) -> Result<Response, ApiError> {
+    let (Access::Owner(page) | Access::Viewer(page, _)) = reach(state, auth, id)?;
+    let number = |raw: &str| {
+        let digits = raw.bytes().all(|b| b.is_ascii_digit());
+        digits.then(|| raw.parse::<u64>().ok()).flatten()
+    };
+    let sent = since
+        .split_once('.')
+        .and_then(|(version, change)| Some((number(version)?, number(change)?)));
+    let alone = !extra.contains_key("version") && !extra.contains_key("dataVersion");
+    let Some(sent) = sent.filter(|_| alone && page.kind == "app") else {
+        let text = "since must be <version>.<change> of an app, with no version or dataVersion";
+        let reply = Reply::error(400, "InvalidArgument", "input_invalid", text.to_string());
+        return Ok(reply_response(reply.with("field", json!("since"))));
+    };
+    let (version, change) = (page.current_version, state.store.change_no(id)?);
+    if (Ok(sent.0), Ok(sent.1)) == (u64::try_from(version), u64::try_from(change)) {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    let body = json!({ "version": version, "change": change }).to_string();
+    Ok(json_http_response(StatusCode::OK, body))
+}
+
 async fn get_page(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -269,6 +301,9 @@ async fn get_page(
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, false)?;
     state.pdp.authorize(&auth, "GetPage", SCOPE)?;
+    if let Some(since) = extra.get("since") {
+        return news(&state, &auth, &id, since, &extra);
+    }
     let data_version = match extra.get("dataVersion") {
         None => None,
         Some(raw) => match raw.trim().parse::<u64>().ok().filter(|n| *n >= 1) {
@@ -1294,6 +1329,82 @@ mod tests {
 
     fn app_id(uri: &str) -> String {
         uri.split('/').nth(3).unwrap().to_string()
+    }
+
+    /// Team-apps TA-R55: the two numbers, from the database alone.
+    #[tokio::test]
+    async fn since_tells_news_and_writes_nothing() {
+        let api = Api::new();
+        let app = page_of_ada(&api.store, "apps/snacks/app.blocks", "app");
+        let doc = page_of_ada(&api.store, "report.html", "document");
+        let at = |page: &str, query: &str| {
+            let (api, uri) = (&api, format!("/v1/pages/{page}?{query}"));
+            async move { api.call(MEMBER, "GET", &uri, &Value::Null).await }
+        };
+        let written = || {
+            let conn = api.store.pages_conn().unwrap();
+            let sql =
+                "SELECT (SELECT COUNT(*) FROM page_reads) + (SELECT COUNT(*) FROM page_app_calls)";
+            conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap()
+        };
+
+        // An app without data has change 0. It has no stored files: `since` needs none.
+        let (status, body) = at(&app, "since=0.0").await;
+        assert_eq!((status, body), (200, json!({ "version": 1, "change": 0 })));
+        assert_eq!(at(&app, "since=1.0").await.0, 204);
+        api.store
+            .add_data_set(
+                &crate::data_sets::AppPage {
+                    page_id: app.clone(),
+                    owner_user_id: "ada".into(),
+                    space_id: format!("sp_of_{app}"),
+                    path: "apps/snacks/app.blocks".into(),
+                    version: 1,
+                    manifest_hash: "h1".into(),
+                },
+                "apps/snacks/data",
+                crate::data_sets::State::Safe,
+                None,
+            )
+            .unwrap();
+        api.store.raise_change_no(&app);
+        assert_eq!(at(&app, "since=1.2").await.0, 204);
+        // Also when the current numbers are lower than those sent.
+        for since in ["since=1.0", "since=9.9", "since=2.2"] {
+            let (status, body) = at(&app, since).await;
+            assert_eq!(body, json!({ "version": 1, "change": 2 }), "{since}");
+            assert_eq!(status, 200);
+        }
+
+        for bad in [
+            "since=",
+            "since=1",
+            "since=1.",
+            "since=.2",
+            "since=1.2.3",
+            "since=+1.2",
+            "since=-1.2",
+            "since=1.a",
+            "since=1,2",
+            "since=1.2&version=1",
+            "since=1.2&dataVersion=1",
+            "since=1.2&dataVersion=x",
+        ] {
+            let (status, body) = at(&app, bad).await;
+            assert_eq!(status, 400, "{bad}: {body}");
+            assert_eq!(body["errorCode"], "input_invalid", "{bad}");
+            assert_eq!(body["field"], "since", "{bad}");
+        }
+        assert_eq!(at(&doc, "since=1.0").await.0, 400);
+        // Without access: the answer of a missing page, also for a bad `since`.
+        let none = at("pg_none", "since=x").await;
+        assert_eq!(none.0, 404);
+        for query in ["since=x", "since=1.2", "since=1.2&dataVersion=x"] {
+            let uri = format!("/v1/pages/{app}?{query}");
+            let stranger = api.call(ADMIN, "GET", &uri, &Value::Null);
+            assert_eq!(stranger.await, none, "{query}");
+        }
+        assert_eq!(written(), 0);
     }
 
     /// DS-R312. The answers as `GET /v1/pages/{id}?dataVersion=` gives them.
