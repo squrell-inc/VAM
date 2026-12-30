@@ -1197,7 +1197,7 @@ const FATES: [(Fate, &str); 3] = [
     (Fate::Same, SAME),
 ];
 const SAME: &str = "\
-    agent_access agent_access_policy agent_access_replays agent_admins agents api_keys \
+    agent_access agent_access_policy agent_access_replays agent_admins agents api_keys app_copies \
     app_create_keys app_limits app_space_creates app_surfaces approvals apps attempts \
     background_jobs catalog_origins change_proposals connector_code_exchanges \
     connector_connections connector_releases contact_link_failures contacts dashboards data_copy_sets data_set_daily_job \
