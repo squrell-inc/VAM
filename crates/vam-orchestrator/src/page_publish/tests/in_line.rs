@@ -1,10 +1,10 @@
-//! What the publish of an app made of files does in the Space's line (full-apps FA-R35, FA-R36,
-//! FA-R38, FA-R50): on a node with real data histories, with a stand-in for the machine that
+//! What the publish of an app made of files does in the Space's line (full-apps FA-R35, FA-R38,
+//! FA-R50, FA-R73, FA-R74): on a node with real data histories, with a stand-in for the machine that
 //! writes into the session's files and asks vamd to save them, as the guest does.
 
 use std::sync::{Arc, Mutex};
 
-use vam_spec::app_core::{code, CoreRequest, Fault, Needs, Place};
+use vam_spec::app_core::{code, CoreRequest, Fault, Needs, OldTables, Place};
 use vam_spec::v1::CommitTurnResponse;
 use vam_storage::app_data_state::write_held_data;
 use vam_storage::Cause;
@@ -14,6 +14,7 @@ use crate::app_queue::queues;
 use crate::small_app::tests::{guest, old_guest, Guest, Reply};
 
 mod presses;
+mod table;
 
 const SNACKS: &str = "snacks";
 const TABLES: &str = "create table snack (id integer primary key, title text, cost integer);\n";
@@ -44,10 +45,23 @@ enum Prepares {
     CantBeSaved,
     /// Takes the data folder away, then asks for the save.
     LosesTheFolder,
+    /// Writes a row to the data, has vamd save it, and answers this.
+    Runs(Value),
     /// Never answers.
     Hangs,
     /// Saves once the test lets it.
     Waits(Arc<tokio::sync::Notify>),
+}
+
+/// What the machine does with a trial.
+#[derive(Clone)]
+enum Trials {
+    /// The changes pass on the copy.
+    Passes,
+    Says(Value),
+    /// The guest's error.
+    Fails(i32),
+    Closes,
 }
 
 /// What the machine does with a press.
@@ -80,8 +94,11 @@ struct Machine {
     saves_after_a_look: bool,
     /// Asks for a save when it is checked.
     saves_after_a_check: bool,
+    trials: Trials,
     prepares: Prepares,
-    /// The requests, as `check`, `look` and `prepare`.
+    /// What each check was to compare with.
+    old: Vec<Option<OldTables>>,
+    /// The requests, as `check`, `look`, `trial` and `prepare`.
     asked: Vec<&'static str>,
     saves: Vec<CommitTurnResponse>,
 }
@@ -150,7 +167,9 @@ impl World {
             lost: false,
             saves_after_a_look: false,
             saves_after_a_check: false,
+            trials: Trials::Passes,
             prepares: Prepares::Saves,
+            old: Vec::new(),
             asked: Vec::new(),
             saves: Vec::new(),
         }));
@@ -276,8 +295,9 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
         tree.join(data)
     };
     match &request.ask {
-        CoreAsk::Check { .. } => {
+        CoreAsk::Check { old } => {
             machine.asked.push("check");
+            machine.old.push(old.clone());
             let answer = json!({"ok": true, "core": {"columns": columns()}});
             if !machine.saves_after_a_check {
                 return Reply::Says(answer);
@@ -288,7 +308,20 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
                 Reply::Says(answer)
             }))
         }
-        CoreAsk::Trial { .. } => panic!("vamd sends no trial yet"),
+        CoreAsk::Trial { .. } => {
+            machine.asked.push("trial");
+            let ran: Vec<&String> = request
+                .files
+                .keys()
+                .filter(|name| name.starts_with("changes/"))
+                .collect();
+            match machine.trials.clone() {
+                Trials::Passes => Reply::Says(json!({"ok": true, "core": {"changes": ran}})),
+                Trials::Says(answer) => Reply::Says(answer),
+                Trials::Fails(code) => Reply::Code(code),
+                Trials::Closes => Reply::Close,
+            }
+        }
         CoreAsk::Look { data_folder } => {
             machine.asked.push("look");
             if machine.silent_look {
@@ -345,6 +378,15 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
                     let _ = std::fs::remove_dir_all(&folder);
                     saver.save().await;
                     Reply::Says(done)
+                })),
+                Prepares::Runs(answer) => Reply::After(Box::pin(async move {
+                    write(&folder);
+                    let database = folder.join("app.db");
+                    let mut rows = std::fs::read(&database).unwrap();
+                    rows.extend_from_slice(b"a change\n");
+                    std::fs::write(database, rows).unwrap();
+                    saver.save().await;
+                    Reply::Says(answer)
                 })),
                 Prepares::Hangs => Reply::After(Box::pin(std::future::pending())),
                 Prepares::Waits(go) => Reply::After(Box::pin(async move {
@@ -419,7 +461,7 @@ async fn published() -> World {
     world
 }
 
-// ---- the look (FA-R35, FA-R36) --------------------------------------------------------------
+// ---- the look (FA-R35) ----------------------------------------------------------------------
 
 #[tokio::test]
 async fn the_look_comes_after_the_check_and_before_the_version_is_stored() {
@@ -507,61 +549,6 @@ async fn each_line_of_the_look_goes_on_or_leaves_the_old_version() {
 }
 
 #[tokio::test]
-async fn other_tables_are_refused_while_the_app_has_data_or_vam_cant_tell() {
-    let mut world = published().await;
-    let damaged = says(code::DAMAGED, json!({}));
-    let repair = says(code::NEEDS_PREPARE, json!({"needs": Needs::Repair}));
-    let fails = says(code::APP_FAULTS, json!({}));
-    let slow = says(code::TOO_SLOW, json!({}));
-    let refused = says(code::REFUSED, json!({}));
-    let has = json!({"ok": true, "state": state()});
-    world.write_small(SNACKS, OTHER_TABLES);
-    for look in [
-        Some(has),
-        Some(damaged),
-        Some(repair),
-        Some(fails),
-        Some(slow),
-        Some(refused),
-        None,
-    ] {
-        world.set(|m| {
-            m.silent_look = look.is_none();
-            m.look = look.clone();
-        });
-        world.asked();
-        let text = world.publish(SNACKS).await.unwrap_err();
-        assert_eq!(
-            text,
-            "page_refused: tables.sql changed, but the app already has data. VAM can't change \
-             tables that hold data yet. Put the old tables back, or ask the owner to delete the \
-             app's data first.",
-            "{look:?}"
-        );
-        assert_eq!(world.version(SNACKS), 1);
-        assert_eq!(world.asked(), ["check", "look"]);
-        assert!(world.line_is_free());
-    }
-    // Without tables everything may change.
-    world.set(|m| {
-        m.silent_look = false;
-        m.look = Some(says(code::NEEDS_PREPARE, json!({"needs": Needs::Tables})));
-    });
-    assert_eq!(world.publish(SNACKS).await.unwrap()["version"], 2);
-}
-
-#[tokio::test]
-async fn comments_and_spaces_of_the_tables_may_change() {
-    let mut world = published().await;
-    world.write_small(
-        SNACKS,
-        "-- what was bought\ncreate table snack(\n  id integer primary key, -- its number\n  \
-         title text, /* what */ cost integer\n) ;\n",
-    );
-    assert_eq!(world.publish(SNACKS).await.unwrap()["version"], 2);
-}
-
-#[tokio::test]
 async fn data_that_vamd_cant_read_is_not_looked_at_and_not_prepared() {
     let mut world = published().await;
     // The machine was started with a note in place of data whose history can't be read.
@@ -575,10 +562,6 @@ async fn data_that_vamd_cant_read_is_not_looked_at_and_not_prepared() {
         warnings(&out),
         ["VAM could not try the app on its data: the data can't be read"]
     );
-    assert_eq!(world.asked(), ["check"]);
-    world.write_small(SNACKS, OTHER_TABLES);
-    let text = world.publish(SNACKS).await.unwrap_err();
-    assert!(text.contains("tables.sql changed"), "{text}");
     assert_eq!(world.asked(), ["check"]);
 }
 
@@ -652,12 +635,6 @@ async fn a_publish_on_a_machine_that_lost_the_data_warns_and_prepares_nothing() 
     assert_eq!(told_of_data(&world, from), [false, true]);
     assert_eq!(world.saves().len(), 0);
     assert_eq!(world.newest_data(SNACKS).0, 2);
-
-    // Other tables are refused, as for data that VAM can't tell of.
-    world.write_small(SNACKS, OTHER_TABLES);
-    let text = world.publish(SNACKS).await.unwrap_err();
-    assert!(text.contains("tables.sql changed"), "{text}");
-    assert_eq!(world.version(SNACKS), 2);
 }
 
 #[tokio::test]
@@ -1117,13 +1094,15 @@ async fn an_app_published_as_a_document_in_between_can_be_published_as_an_app_ag
         world.publish_as(SNACKS, kind).await.unwrap();
         assert_eq!(world.page(SNACKS).kind, kind);
 
-        // Other tables are refused over the same data as before.
+        // The new tables are compared with those of the version that was an app.
+        world.set(|m| m.old.clear());
         world.write_small(SNACKS, OTHER_TABLES);
-        let text = world.publish(SNACKS).await.unwrap_err();
-        assert!(text.contains("tables.sql changed"), "{kind}: {text}");
-
-        world.write_small(SNACKS, TABLES);
         let out = world.publish(SNACKS).await.unwrap();
+        let old = OldTables {
+            tables: TABLES.to_string(),
+            changes: 0,
+        };
+        assert_eq!(world.machine.lock().unwrap().old, [Some(old)], "{kind}");
         assert_eq!(out["version"], 3, "{kind}");
         assert_eq!(world.page(SNACKS).kind, "app");
         assert_eq!(world.page(SNACKS).page_id, page);
@@ -1132,7 +1111,7 @@ async fn an_app_published_as_a_document_in_between_can_be_published_as_an_app_ag
 
 /// Twenty versions of another kind prune the last one that was an app (PG-R18).
 #[tokio::test]
-async fn tables_cant_be_told_of_once_no_app_version_is_kept() {
+async fn tables_cant_be_compared_once_no_app_version_is_kept() {
     let mut world = published().await;
     for n in 0..crate::pages::MAX_VERSIONS {
         let text = format!("Closed {n}");
@@ -1143,8 +1122,15 @@ async fn tables_cant_be_told_of_once_no_app_version_is_kept() {
     let version = world.version(SNACKS);
     world.write_small(SNACKS, TABLES);
     let text = world.publish(SNACKS).await.unwrap_err();
-    assert!(text.contains("tables.sql changed"), "{text}");
+    assert_eq!(
+        text,
+        "page_refused: no published version of this app is left to compare its tables with. Ask \
+         the owner to delete the app's data first."
+    );
     assert_eq!(world.version(SNACKS), version);
+    // Without tables there is nothing to compare.
+    world.set(|m| m.look = Some(says(code::NEEDS_PREPARE, json!({"needs": Needs::Tables}))));
+    assert_eq!(world.publish(SNACKS).await.unwrap()["version"], version + 1);
 
     // A page that never was an app has no data.
     // One world at a time.

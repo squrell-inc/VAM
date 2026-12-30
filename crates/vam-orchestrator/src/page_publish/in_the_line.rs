@@ -1,34 +1,36 @@
 //! What the publish of an app made of files does in its place in the Space's line (full-apps
-//! FA-R35, FA-R36, FA-R38): a look with the new files at the app's own data, the changed tables,
-//! and after the version is stored a prepare, the one request of a publish that saves.
+//! FA-R35, FA-R38, FA-R73, FA-R74): a look with the new files at the app's own data, a trial of
+//! the changes on a copy of it, and after the version is stored a prepare, the one request of a
+//! publish that saves.
 
 use serde_json::Value;
 use vam_spec::app_core::{code, CoreAsk, Needs};
-use vam_spec::app_files::sql::{cut, tokens, Kind};
 use vam_spec::app_files::Files;
 use vam_storage::app_data_state::{read_session_data, SessionData};
 use vam_storage::{Cause, Drive9Layout};
 
-use super::{fault, typed, PublishError};
+use super::{refused, typed, PublishError};
 use crate::app_data::{CheckpointOutcome, NotDurable, Permit};
 use crate::app_queue::{queues, Turn};
 use crate::data_sets::reading;
 use crate::data_sets::saving::Why;
 use crate::pages::PageRow;
-use crate::small_app::{self, Answered, NoAnswer, CANT_RUN};
+use crate::small_app::{self, Answered, NoAnswer, Published, CANT_RUN};
 use crate::workflow::SqliteWorkflowStore;
 
 /// The publish that can't look at the data now (FA-R35).
 const BUSY: &str = "page_not_saved: the app is busy; publish again in a few seconds";
+/// The publish of new change files that got no answer about the data (FA-R73).
+const NOT_TRIED: &str = "page_not_saved: the change could not be tried on the app's data; publish \
+     again in a few seconds";
+/// The publish of new change files for data that can't be read (FA-R73).
+const CANT_TRY: &str =
+    "page_refused: the app's data can't be read now, so the change can't be tried";
+/// The publish of an app with data and no version left to compare with (FA-R63).
+const NOTHING_TO_COMPARE: &str = "page_refused: no published version of this app is left to \
+     compare its tables with. Ask the owner to delete the app's data first.";
 /// Why the app was not tried or prepared on a machine that has lost its data (DS-R238).
 const DATA_MISSING: &str = "the data is missing from the agent's machine";
-/// The publish of other tables for an app with data (FA-R36).
-const TABLES_CHANGED: &str = "page_refused: tables.sql changed, but the app already has data. \
-     VAM can't change tables that hold data yet. Put the old tables back, or ask the owner to \
-     delete the app's data first.";
-const TABLES_SQL: &str = "tables.sql";
-/// Only an app made of files pins it.
-const LAYOUT: &str = "app.blocks";
 
 /// The publish that asks, and the app it is for.
 pub(super) struct Publishing<'a> {
@@ -40,7 +42,7 @@ pub(super) struct Publishing<'a> {
     pub path: &'a str,
 }
 
-/// What the look found, for a publish that goes on.
+/// What the look and the trial found, for a publish that goes on.
 #[derive(Debug, Default)]
 pub(super) struct Looked {
     pub warning: Option<String>,
@@ -48,22 +50,44 @@ pub(super) struct Looked {
     pub data: Option<Value>,
     /// The app has data and the machine does not have it (DS-R238).
     pub data_missing: bool,
+    pub runs: Runs,
 }
 
-/// What a look says about the app's data.
+/// What the prepare after the publish has to run (FA-R74, FA-R76).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct Runs {
+    /// Change files that have not run on the data: its save is "tables_changed".
+    pub changes: bool,
+    /// They passed on a copy of the data.
+    pub tried: bool,
+}
+
+/// What a look or a trial says about the app's data.
 #[derive(Debug, PartialEq)]
 enum Data {
-    /// It can't be read, is damaged or needs a repair: why.
+    Busy,
+    /// There is none yet, or it has no tables.
+    NoTables,
+    /// A look alone: change files have not run on it.
+    Older,
+    /// A look alone: it must be repaired first; the core's words.
+    Repair(String),
+    /// It can't be read or is damaged: why.
     Unusable(String),
     /// The app has data and the run's machine does not have it (DS-R238).
     Missing,
-    /// There is none yet, or it has no tables.
-    NoTables,
-    /// The questions ran.
+    /// The look or the trial was fine, with the data of the questions when a look ran them.
     Seen(Option<Value>),
-    /// A question failed, gave too much or took too long: the core's words.
+    /// A question failed, gave too much or took too long, or the number of changes is wrong: the
+    /// core's words.
     Failed(Vec<String>),
-    Busy,
+    /// The changes failed, lost data or took too long, or there was no room for the copy.
+    Unchanged {
+        words: String,
+        /// The file that failed.
+        file: Option<String>,
+        no_room: bool,
+    },
     /// Anything else, no answer too: nothing is known of the data.
     Unknown,
 }
@@ -73,45 +97,104 @@ pub(super) async fn turn(space_id: &str) -> Result<Turn, PublishError> {
     queues().call_turn(space_id).await.map_err(|_| typed(BUSY))
 }
 
-/// Looks at the app's data with the new `files` and says whether the publish goes on (FA-R35,
-/// FA-R36). `page` is the page as it is published now. The caller holds the Space's turn.
+/// Looks at the app's data with the new `files`, tries the changes on a copy of it when they
+/// have to run, and says whether the publish goes on (FA-R73). `page` is the page as it is
+/// published now, `published` its newest version as an app. The caller holds the Space's turn.
 pub(super) async fn look(
     at: &Publishing<'_>,
     page: Option<&PageRow>,
+    published: Option<&Published>,
     files: &Files,
 ) -> Result<Looked, PublishError> {
     // Asked of vamd first: the machine shows an empty folder for data that can't be read.
     let held = page.map(|page| held_data(at, &page.page_id));
-    let data = match held {
+    let has_data = held == Some(Some(true));
+    let new_changes = small_app::change_count(files) > published.map_or(0, |p| p.changes);
+    let mut data = match held {
         Some(None) => Data::Unusable("the data can't be read".to_string()),
-        _ => ask_to_look(at, files, held == Some(Some(true))).await,
+        _ => {
+            let look = CoreAsk::Look {
+                data_folder: String::new(),
+            };
+            ask(at, files, look, has_data).await.0
+        }
     };
     if data == Data::Busy {
         return Err(typed(BUSY));
     }
-    if data != Data::NoTables {
-        if let Some(page) = page {
-            if tables_changed(at, page, files, held != Some(Some(false)))? {
-                return Err(typed(TABLES_CHANGED));
-            }
-        }
+    // Without a version to compare with, only an app without tables may be published (FA-R63).
+    let may_have_data = held.is_some_and(|held| held != Some(false));
+    if may_have_data && published.is_none() && data != Data::NoTables {
+        return Err(typed(NOTHING_TO_COMPARE));
     }
+    let mut runs = Runs {
+        changes: data == Data::Older,
+        tried: false,
+    };
+    let repair_with_new = matches!(data, Data::Repair(_)) && new_changes;
+    if data == Data::Older || repair_with_new {
+        let trial = CoreAsk::Trial {
+            data_folder: String::new(),
+            copy_folder: String::new(),
+        };
+        let (tried, ran) = ask(at, files, trial, has_data).await;
+        runs.changes |= ran;
+        runs.tried = matches!(tried, Data::Seen(_));
+        data = tried;
+    }
+    let looked = by_the_table(data, new_changes, published)?;
+    Ok(Looked { runs, ..looked })
+}
+
+/// Where the publish goes by what is known of the data: the first line of FA-R73 that fits.
+/// `new_changes`: the app has change files that are not published.
+fn by_the_table(
+    data: Data,
+    new_changes: bool,
+    published: Option<&Published>,
+) -> Result<Looked, PublishError> {
+    let warns = |why: &str| Looked {
+        warning: Some(not_tried(why)),
+        ..Looked::default()
+    };
     Ok(match data {
-        Data::Failed(lines) => return Err(super::refused(&lines)),
-        Data::Unusable(why) => Looked {
-            warning: Some(not_tried(&why)),
-            ..Looked::default()
-        },
+        Data::Busy => return Err(typed(BUSY)),
+        Data::NoTables => Looked::default(),
+        Data::Unusable(_) | Data::Repair(_) | Data::Missing if new_changes => {
+            return Err(typed(CANT_TRY))
+        }
+        Data::Unusable(why) | Data::Repair(why) => warns(&why),
         Data::Missing => Looked {
-            warning: Some(not_tried(DATA_MISSING)),
             data_missing: true,
-            ..Looked::default()
+            ..warns(DATA_MISSING)
         },
         Data::Seen(data) => Looked {
             data,
             ..Looked::default()
         },
-        Data::NoTables | Data::Busy | Data::Unknown => Looked::default(),
+        Data::Failed(lines) => return Err(refused(&lines)),
+        Data::Unchanged {
+            mut words,
+            file,
+            no_room,
+        } if new_changes => {
+            if no_room {
+                words.push_str(" The old app stays.");
+            }
+            let mut lines = vec![words];
+            // The owner went back to data that a published change doesn't fit.
+            let is_published = |file: String| {
+                small_app::is_change(&file)
+                    && published.is_some_and(|p| p.files.contains_key(&file))
+            };
+            if file.is_some_and(is_published) {
+                lines.push("go to newer data in the history first".to_string());
+            }
+            return Err(refused(&lines));
+        }
+        Data::Unchanged { words, .. } => warns(&words),
+        Data::Older | Data::Unknown if new_changes => return Err(typed(NOT_TRIED)),
+        Data::Older | Data::Unknown => Looked::default(),
     })
 }
 
@@ -140,21 +223,24 @@ fn held_data(at: &Publishing<'_>, page_id: &str) -> Option<bool> {
     reading::has_database(at.layout, &set).ok()
 }
 
-async fn ask_to_look(at: &Publishing<'_>, files: &Files, has_data: bool) -> Data {
+/// Sends a look or a trial to the run's machine. Gives what it says of the data, and whether
+/// change files ran on the copy.
+async fn ask(at: &Publishing<'_>, files: &Files, ask: CoreAsk, has_data: bool) -> (Data, bool) {
     let machine =
         crate::use_app::press::own_machine(at.store, at.session_id, at.run_id, at.space_id);
     let Ok(target) = machine else {
-        return Data::Unknown;
+        return (Data::Unknown, false);
     };
-    // Nothing is saved after a look (FA-R41), also not by what an earlier request left open.
+    // Nothing is saved after either (FA-R41), also not by what an earlier request left open.
     at.store.app_data.take_back(&target.session_id);
-    let ask = CoreAsk::Look {
-        data_folder: String::new(),
-    };
-    judge(small_app::ask(&target, at.path, files.clone(), ask, has_data).await)
+    let trial = matches!(ask, CoreAsk::Trial { .. });
+    let answered = small_app::ask(&target, at.path, files.clone(), ask, has_data).await;
+    let ran = matches!(&answered, Ok(answered) if !answered.core.changes.is_empty());
+    (judge(answered, trial), ran)
 }
 
-fn judge(answered: Result<Answered, NoAnswer>) -> Data {
+/// What the answer of a look, or of a `trial`, says about the data.
+fn judge(answered: Result<Answered, NoAnswer>, trial: bool) -> Data {
     let Answered { answer, core } = match answered {
         Ok(answered) => answered,
         Err(NoAnswer::NoData) => return Data::Missing,
@@ -169,15 +255,24 @@ fn judge(answered: Result<Answered, NoAnswer>) -> Data {
     let Some(error) = answer.error else {
         return Data::Unknown;
     };
+    let unchanged = |words| Data::Unchanged {
+        words,
+        file: core.faults.first().map(|fault| fault.file.clone()),
+        // The one failed change that has no place in a file.
+        no_room: error.code == code::CHANGE_FAILED && core.faults.is_empty(),
+    };
     match error.code.as_str() {
         code::NEEDS_PREPARE => match core.needs {
             Some(Needs::Tables) => Data::NoTables,
-            // Missing changes: W6 sends a trial. Until then, as data that must be repaired.
-            Some(Needs::Repair | Needs::Changes) => Data::Unusable(error.message),
-            None => Data::Unknown,
+            Some(Needs::Repair) if !trial => Data::Repair(error.message),
+            Some(Needs::Changes) if !trial => Data::Older,
+            _ => Data::Unknown,
         },
         code::DAMAGED | code::REFUSED => Data::Unusable(error.message),
         code::BUSY => Data::Busy,
+        code::CHANGE_FAILED => unchanged(error.message.clone()),
+        // A trial says with the files that ran that its changes had passed (FA-R70).
+        code::TOO_SLOW if trial && core.changes.is_empty() => unchanged(error.message.clone()),
         // The faults are read from their own list: the message is cut shorter.
         code::APP_FAULTS if !core.faults.is_empty() => {
             Data::Failed(core.faults.iter().map(ToString::to_string).collect())
@@ -189,72 +284,35 @@ fn judge(answered: Result<Answered, NoAnswer>) -> Data {
     }
 }
 
-/// The statements of a `tables.sql`, each as its words without comments and spaces.
-fn statements(tables: &str) -> Option<Vec<Vec<(Kind, String)>>> {
-    let parts = cut(tables, false).ok()?;
-    parts
-        .iter()
-        .flat_map(|part| &part.statements)
-        .map(|sql| {
-            let words = tokens(&sql.text).ok()?;
-            let comment = |kind| matches!(kind, Kind::LineComment | Kind::BlockComment);
-            let code = words.into_iter().filter(|word| !comment(word.kind));
-            Some(
-                code.map(|word| (word.kind, word.text.to_string()))
-                    .collect(),
-            )
-        })
-        .collect()
-}
-
-/// Whether the statements of the new `tables.sql` differ from the published ones (FA-R36).
-/// With no published app left to compare with, they count as changed if the page `may_have_data`.
-fn tables_changed(
+/// Sends the prepare that runs the missing changes, makes the tables and the picture, and allows
+/// the one save that follows it (FA-R38, FA-R74). Gives the warning of a prepare that failed.
+/// Without a data set, and with one that can't be used, nothing is sent. The caller holds the
+/// Space's turn.
+pub(super) async fn prepare(
     at: &Publishing<'_>,
-    page: &PageRow,
-    files: &Files,
-    may_have_data: bool,
-) -> Result<bool, PublishError> {
-    let unread = |why: String| {
-        tracing::warn!(page = %page.page_id, why, "the published files were not read");
-        fault("page_not_saved: the published app could not be read")
-    };
-    let Some(hash) = app_version_of(at, page).map_err(unread)? else {
-        return Ok(may_have_data);
-    };
-    let published = small_app::pinned_files(at.layout, at.space_id, &hash).map_err(unread)?;
-    let text = |files: &Files| statements(files.get(TABLES_SQL).map_or("", String::as_str));
-    Ok(text(&published) != text(files))
-}
-
-/// The stored files of the newest version that was published as an app. The page may show a
-/// card or a document since, while the data is still that app's. `None`: no version that is
-/// kept was one.
-fn app_version_of(at: &Publishing<'_>, page: &PageRow) -> Result<Option<String>, String> {
-    let versions = at.store.list_page_versions(&page.page_id);
-    for version in versions.map_err(|e| e.to_string())? {
-        let files =
-            crate::page_publish::read_app_files(at.layout, at.space_id, &version.manifest_hash)?;
-        if files.iter().any(|(name, _)| name == LAYOUT) {
-            return Ok(Some(version.manifest_hash));
-        }
-    }
-    Ok(None)
-}
-
-/// Sends the prepare that makes the tables and the picture, and allows the one save that follows
-/// it (FA-R38). Gives the warning of a prepare that failed. Without a data set, and with one that
-/// can't be used, nothing is sent. The caller holds the Space's turn.
-pub(super) async fn prepare(at: &Publishing<'_>, page_id: &str, files: Files) -> Option<String> {
+    page_id: &str,
+    files: Files,
+    runs: Runs,
+) -> Option<String> {
     if !matches!(at.store.data_set_of_page(page_id), Ok(Some(_))) {
         return None;
     }
     let has_data = held_data(at, page_id)?;
     let failed = |why: &str| {
         tracing::warn!(page = page_id, why, "an app was not prepared");
-        Some(format!(
-            "The app is published, but VAM could not make its tables and screen: {why}"
-        ))
+        Some(if runs.changes && runs.tried {
+            let end = if why.ends_with(['.', '?', '!']) {
+                ""
+            } else {
+                "."
+            };
+            format!(
+                "The change worked on a copy, but not yet on the app's data: {why}{end} VAM \
+                 tries again at the next press."
+            )
+        } else {
+            format!("The app is published, but VAM could not make its tables and screen: {why}")
+        })
     };
     let machine =
         crate::use_app::press::own_machine(at.store, at.session_id, at.run_id, at.space_id);
@@ -264,21 +322,19 @@ pub(super) async fn prepare(at: &Publishing<'_>, page_id: &str, files: Files) ->
     let permit = Permit {
         page_id: page_id.to_string(),
         why: Why {
-            cause: Cause::AgentEdit,
+            cause: if runs.changes {
+                Cause::TablesChanged
+            } else {
+                Cause::AgentEdit
+            },
             who: at.run_id.to_string(),
             press: None,
         },
     };
-    let gate = &at.store.app_data;
-    let answered = {
-        let _allowed = gate.allow_save_while(&target.session_id, permit);
-        let ask = CoreAsk::Prepare {
-            data_folder: String::new(),
-        };
-        small_app::ask(&target, at.path, files, ask, has_data).await
-    };
-    let answer = match answered {
-        Ok(answered) => answered.answer,
+    let (answered, saved) =
+        small_app::prepare(at.store, &target, at.path, files, has_data, permit).await;
+    let Answered { answer, core } = match answered {
+        Ok(answered) => answered,
         Err(NoAnswer::NoData) => return failed(DATA_MISSING),
         Err(NoAnswer::CantRun) => return failed(CANT_RUN),
         Err(NoAnswer::Hung(_) | NoAnswer::Unreachable(_)) => {
@@ -291,8 +347,11 @@ pub(super) async fn prepare(at: &Publishing<'_>, page_id: &str, files: Files) ->
     }
     // The machine asks for a save also when nothing changed, and that one is durable too, at the
     // version that was there.
-    match gate.outcome(&target.session_id) {
-        Some(CheckpointOutcome::Durable { .. }) => None,
+    match saved {
+        // The changes are saved, and a question failed after them.
+        Some(CheckpointOutcome::Durable { .. }) => (!core.changes.is_empty()
+            && answer.state.is_none())
+        .then(|| small_app::saved_unseen(&core)),
         Some(CheckpointOutcome::NotDurable(NotDurable::Failed(reason))) => {
             failed(&format!("its data was not saved ({})", reason.as_str()))
         }
@@ -320,7 +379,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        judge(Ok(Answered { answer, core }))
+        judge(Ok(Answered { answer, core }), false)
     }
 
     #[test]
@@ -341,7 +400,12 @@ mod tests {
             (
                 Some(code::NEEDS_PREPARE),
                 needs(Some(Needs::Repair)),
-                Data::Unusable(why()),
+                Data::Repair(why()),
+            ),
+            (
+                Some(code::NEEDS_PREPARE),
+                needs(Some(Needs::Changes)),
+                Data::Older,
             ),
             (Some(code::NEEDS_PREPARE), plain(), Data::Unknown),
             (Some(code::DAMAGED), plain(), Data::Unusable(why())),
@@ -359,25 +423,7 @@ mod tests {
             assert_eq!(answered(error, core), want, "{error:?}");
         }
         for no_answer in [NoAnswer::CantRun, NoAnswer::Hung("late".into())] {
-            assert_eq!(judge(Err(no_answer)), Data::Unknown);
-        }
-    }
-
-    #[test]
-    fn only_comments_and_spaces_of_tables_may_change() {
-        let old = "-- a note\ncreate table a (x integer, y text default 'a;--b');\n\
-                   create index i on a (x);";
-        let same = "create table a(x integer,y text default 'a;--b') /* more */ ;\n\n\
-                    create index i on a(x) -- for the list\n;\n-- end";
-        assert_eq!(statements(old), statements(same));
-        for other in [
-            "create table a (x integer, y text default 'a;-- b'); create index i on a (x);",
-            "create table a (x integer, y text default 'a;--b');",
-            "create table a (x integer, y text default 'a;--b', z); create index i on a (x);",
-            "create table a (x text, y text default 'a;--b'); create index i on a (x);",
-            "",
-        ] {
-            assert_ne!(statements(old), statements(other), "{other}");
+            assert_eq!(judge(Err(no_answer), false), Data::Unknown);
         }
     }
 }
