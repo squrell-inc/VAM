@@ -184,9 +184,11 @@ async fn each_request_is_filled_in_after_one_short_check() {
         CoreAsk::Check { old: None },
         CoreAsk::Look {
             data_folder: String::new(),
+            at: None,
         },
         CoreAsk::Prepare {
             data_folder: String::new(),
+            at: None,
         },
     ] {
         ask(&target, page(), files(10), ask_for, false)
@@ -211,6 +213,7 @@ async fn each_request_is_filled_in_after_one_short_check() {
             &seen[2],
             CoreAsk::Look {
                 data_folder: data.clone(),
+                at: None,
             },
             true,
             "",
@@ -220,6 +223,7 @@ async fn each_request_is_filled_in_after_one_short_check() {
             &seen[3],
             CoreAsk::Prepare {
                 data_folder: data.clone(),
+                at: None,
             },
             false,
             "data/screen.json",
@@ -246,9 +250,11 @@ async fn each_request_is_filled_in_after_one_short_check() {
 fn vamd_waits_after_the_guest_10_s_and_2_s_for_the_look_of_an_open() {
     let look = CoreAsk::Look {
         data_folder: String::new(),
+        at: None,
     };
     let prepare = CoreAsk::Prepare {
         data_folder: String::new(),
+        at: None,
     };
     let waits = [
         (look.clone(), OPEN_LOOK_GRACE, 8),
@@ -275,6 +281,7 @@ async fn a_guest_that_never_answers_the_look_of_an_open_is_given_up_after_8_s() 
     let started = tokio::time::Instant::now();
     let look = CoreAsk::Look {
         data_folder: String::new(),
+        at: None,
     };
     let got = ask_within(&target, page(), files(10), look, false, OPEN_LOOK_GRACE).await;
     assert!(matches!(got, Err(NoAnswer::Hung(_))), "{got:?}");
@@ -424,6 +431,8 @@ fn app() -> App {
     let question = |name: &str| Question {
         name: name.into(),
         many: true,
+        page: None,
+        file: "queries.sql".into(),
         sql: Sql {
             text: "select 1".into(),
             line: 2,

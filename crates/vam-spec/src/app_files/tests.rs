@@ -158,7 +158,6 @@ fn a_file_that_an_app_does_not_have_is_refused_by_name() {
             "not the name of a change file",
             "changes/001-",
         ),
-        ("screens/a.blocks", "not in this part yet", "Remove it."),
         ("parts/a.blocks", "not in this part yet", "Remove it."),
         ("logic/a.js", "not in this part yet", "Remove it."),
         ("design/a.css", "not in this part yet", "Remove it."),
@@ -322,14 +321,14 @@ fn an_action_takes_values_one_mark_a_message_and_a_description() {
 }
 
 #[test]
-fn an_app_has_at_most_32_actions_and_an_action_32_values() {
+fn an_app_has_at_most_64_actions_and_an_action_32_values() {
     let actions = |n: usize| -> String {
         (0..n)
             .map(|i| format!("-- name: a{i} :free\nselect 1;\n"))
             .collect()
     };
-    good(ACTIONS, &actions(32));
-    says(ACTIONS, &actions(33), &["line 65", "at most 32 actions"]);
+    good(ACTIONS, &actions(64));
+    says(ACTIONS, &actions(65), &["line 129", "at most 64 actions"]);
 
     let values = |n: usize| {
         let declared: Vec<String> = (0..n).map(|i| format!("v{i}: text")).collect();

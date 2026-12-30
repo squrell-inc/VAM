@@ -255,6 +255,7 @@ async fn look(
 ) -> Result<Value, Reply> {
     let asked = CoreAsk::Look {
         data_folder: String::new(),
+        at: None,
     };
     let answered = small_app::ask_within(
         target,

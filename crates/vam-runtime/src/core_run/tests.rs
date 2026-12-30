@@ -129,17 +129,25 @@ impl Machine {
         let data_folder = format!("{cwd}/data");
         let ask = match kind {
             Kind::Check => CoreAsk::Check { old: None },
-            Kind::Look => CoreAsk::Look { data_folder },
+            Kind::Look => CoreAsk::Look {
+                data_folder,
+                at: None,
+            },
             Kind::Trial => CoreAsk::Trial {
                 data_folder,
                 copy_folder: SENT_COPY_FOLDER.into(),
+                at: None,
             },
-            Kind::Prepare => CoreAsk::Prepare { data_folder },
+            Kind::Prepare => CoreAsk::Prepare {
+                data_folder,
+                at: None,
+            },
             Kind::Sample => CoreAsk::Sample { data_folder },
             Kind::Press => CoreAsk::Press {
                 data_folder,
                 action: "add".into(),
                 values: Map::new(),
+                at: None,
             },
         };
         let request = CoreRequest {
@@ -1154,12 +1162,16 @@ fn test_request(kind: Kind, copy: &TestCopy, marks: &str) -> CoreRequest {
     let data_folder = copy.path.to_str().unwrap().to_string();
     let ask = match kind {
         Kind::Check => CoreAsk::Check { old: None },
-        Kind::Prepare => CoreAsk::Prepare { data_folder },
+        Kind::Prepare => CoreAsk::Prepare {
+            data_folder,
+            at: None,
+        },
         Kind::Sample => CoreAsk::Sample { data_folder },
         _ => CoreAsk::Press {
             data_folder,
             action: "add".into(),
             values: Map::new(),
+            at: None,
         },
     };
     CoreRequest {
