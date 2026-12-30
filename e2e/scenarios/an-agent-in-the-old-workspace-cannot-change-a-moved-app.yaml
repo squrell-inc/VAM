@@ -21,6 +21,7 @@ when:
   - chat: { text: "e2e-step:look Look for the data", thread: continue }
   - expect: { run: succeeded }
 then:
+  - expect: { thread: { role: tool, contains: "sees:apps/snacks/app.blocks" } }
   - expect: { thread: { role: tool, contains: "found:0" } }
   - expect: { thread: { role: tool, contains: "wrote:2" } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k2, body: { action: add, input: { title: Nuts, cost: "5" } }, fields: { status: ok, durable: true, state.items.0.title: Tea, state.items.1.title: Nuts, state.items.2: { absent: true }, state.total.line: "Total: 15 rupees" } }
@@ -34,6 +35,7 @@ mock:
         name: run
         args:
           command: |
+            echo "sees:$(ls apps/snacks/app.blocks 2>/dev/null)"
             echo "found:$(ls apps/snacks/data 2>/dev/null | wc -l)"
             mkdir -p apps/snacks/data && echo not-a-database > apps/snacks/data/app.db && echo "wrote:$((1+1))"
   - when: { step: look }

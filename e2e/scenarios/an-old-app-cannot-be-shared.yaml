@@ -23,6 +23,7 @@ then:
   - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 400, body: { audience: users, userIds: ["{org-member.userId}"] }, contains: rebuil, fields: { errorCode: old_format } }
   - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 400, body: { audience: org }, contains: rebuil, fields: { errorCode: old_format } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/audience", status: 200, fields: { audience: owner } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.spaceId: { present: true } } }
   - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: owner }, fields: { audience: owner } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: c1, body: { action: add, input: { by: "2" } }, fields: { status: ok, state.count: 2 } }
 guards:
