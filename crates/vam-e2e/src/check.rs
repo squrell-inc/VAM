@@ -1922,6 +1922,31 @@ fn check_scenario(
                     ));
                 }
             }
+            Step::Together(t) => {
+                refer_org(errors, p, &pos, &org_aliases, t.as_.as_deref());
+                if !(2..=8).contains(&t.requests.len()) {
+                    errors.push(CheckError::new(
+                        p,
+                        "together",
+                        format!("{pos}: `together` needs 2 to 8 requests"),
+                    ));
+                }
+                for r in &t.requests {
+                    let method = r.method.as_deref().unwrap_or("post").to_ascii_lowercase();
+                    if !["get", "post", "put", "delete", "patch"].contains(&method.as_str())
+                        || (method == "get" && r.body.is_some())
+                        || !r.path.starts_with('/')
+                        || !(100..600).contains(&r.status)
+                    {
+                        errors.push(CheckError::new(
+                            p,
+                            "together",
+                            format!("{pos}: a `together` request needs a method of get, post, put, delete or patch (`body` needs a write), a path starting with `/` and an HTTP status"),
+                        ));
+                    }
+                    refer_placeholders(errors, p, &pos, &org_aliases, &r.path);
+                }
+            }
             Step::Flood(f) => {
                 refer_org(errors, p, &pos, &org_aliases, f.as_.as_deref());
                 let method_ok = f.method.as_deref().is_none_or(|m| {
