@@ -12624,6 +12624,22 @@ export interface paths {
                         "application/json": components["schemas"]["CreateSnapshotResponse"];
                     };
                 };
+                /** @description `snapshotId` must be 1 to 128 ASCII letters, digits, `-`, `_`, `.` or `:`, and not
+                 *     `.` or `..`.
+                 *      */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The snapshotId is already in use. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
             };
         };
         delete?: never;
@@ -12680,6 +12696,29 @@ export interface paths {
                     content: {
                         "application/json": components["schemas"]["RestoreSessionResponse"];
                     };
+                };
+                /** @description `newSessionId` must be 1 to 128 ASCII letters, digits, `-`, `_`, `.` or `:`, and not
+                 *     `.` or `..`.
+                 *      */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The snapshot doesn't exist or isn't the caller's. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The newSessionId is already in use. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
             };
         };
