@@ -970,7 +970,7 @@ The three scenarios of FA-R107 and `an-agent-that-may-not-run-commands-is-not-of
 - [ ] `FA-4.0` **Scenarios.** The five new ones, and the microVM one grown. Run the five once and note the red step. Traps 10 and 11.
 
 **W1: what both sides share, and the core's `sample`**
-- [ ] `FA-4.1` **One maker and one wording** (R91). To `vam-spec/src/small_app.rs`, unchanged in what they say: `CANT_RUN`, `Answered`, `CheckFound`, `judge_check`,
+- [x] `FA-4.1` **One maker and one wording** (R91). To `vam-spec/src/small_app.rs`, unchanged in what they say: `CANT_RUN`, `Answered`, `CheckFound`, `judge_check`,
   `trusted_columns`, `saved_unseen` and the reading of an answer in `judge` (`vam-orchestrator/src/small_app.rs:40, 62, 69, 105, 210, 257, 276`); `NOT_CHECKED`, `TOO_BIG`,
   `WRITE_IT`, `refused`, the not-UTF-8 fault and the fix of a missing file (`page_publish.rs:880-886, 956, 1000-1028`); making, measuring and validating `page.json`
   (`:1155-1169`). vamd calls them. Tests: `small_app` in `vam-spec`: the same files give the same `page.json` and the same words by both ways in, a file that isn't
