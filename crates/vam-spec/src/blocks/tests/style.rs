@@ -286,8 +286,7 @@ fn no_matching_rule_is_left_out() {
 fn the_table_knows_every_piece_and_every_class() {
     let mut known: HashSet<&str> = SHARED.iter().copied().collect();
     let cat = catalog().unwrap();
-    // What only an app with screens has is not drawn yet.
-    for c in cat.components.iter().filter(|c| !c.screens) {
+    for c in &cat.components {
         for option in cat.common.iter().chain(&c.props) {
             known.extend(option_classes(&c.name, &option.name));
         }
@@ -299,8 +298,10 @@ fn the_table_knows_every_piece_and_every_class() {
             assert!(known.contains(class.as_str()), "no piece brings {class}");
         }
     }
-    let tried: HashSet<&str> = PIECES.iter().map(|(name, _)| *name).collect();
-    for c in cat.components.iter().filter(|c| c.painted && !c.screens) {
+    let mut tried: HashSet<&str> = PIECES.iter().map(|(name, _)| *name).collect();
+    // These need an app with screens: `screens.rs` draws them.
+    tried.extend(["Go", "Back", "Pages"]);
+    for c in cat.components.iter().filter(|c| c.painted) {
         let field = ["Input", "Number", "Date", "Select", "Toggle"].contains(&c.name.as_str());
         assert!(field || tried.contains(c.name.as_str()), "{}", c.name);
     }
