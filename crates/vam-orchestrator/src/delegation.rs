@@ -3926,6 +3926,13 @@ pub(crate) mod tests {
 
         // The Space frees: the starter starts it, as the person, as this very run.
         free_space(&store);
+        // Not while a press runs there: the start would hold up every other one.
+        let press = crate::app_queue::queues().try_idle_turn(&space).unwrap();
+        assert!(matches!(
+            crate::api::queue::prepare_queued(&state, &row),
+            crate::api::queue::Next::Nothing
+        ));
+        drop(press);
         match crate::api::queue::prepare_queued(&state, &row) {
             crate::api::queue::Next::Start {
                 queued_run, caller, ..
@@ -4607,6 +4614,40 @@ pub(crate) mod tests {
             Some((person.clone(), ASSISTANT.to_string()))
         );
         assert!(receipt_facts(&store, &person).requested_by.is_none());
+    }
+
+    /// An app's machine in `space`, awake and with no run on it.
+    fn app_awake_in(store: &SqliteWorkflowStore, space: &str) {
+        store
+            .create_app_session(
+                &format!("s-{space}"),
+                space,
+                &format!("vm-{space}"),
+                space,
+                "u1",
+                64,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn an_apps_machine_alone_queues_no_task_and_no_report() {
+        let store = world();
+        let person = person_run(&store);
+        let kid = store
+            .default_space("u1", Some(KID), crate::spaces::DefaultKind::Released, "Kid")
+            .unwrap();
+        app_awake_in(&store, &kid.space_id);
+        let child = started_child(&store, &person, "call-1");
+        assert_eq!(state_and_reason(&store, &child).0, STATE_RUNNING);
+
+        app_awake_in(&store, &assistant_space(&store));
+        end_child(&store, &child, "SUCCEEDED", "done");
+        age_end(&store, &child);
+        assert!(queue_report_if_due(&store, &child));
+        let report = report_runs(&store, &child)[0].0.clone();
+        assert!(store.list_queued().unwrap().is_empty());
+        assert_eq!(reports_to_start(&store), vec![report]);
     }
 
     #[test]

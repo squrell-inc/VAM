@@ -49,7 +49,11 @@ pub async fn run_queue_pass(state: &AppState) -> usize {
     // Background jobs the owner approved are applied first (BG-R22): a job that waited for a
     // task is written before the pass starts queued work on its Space, and a job a crash left
     // `applying` is retried here at start (BG-R25).
-    crate::background::apply_pending(store);
+    let machines = crate::page_data::turn::Machines {
+        manager: state.manager.clone(),
+        layout: crate::manager::drive9_layout(),
+    };
+    crate::background::apply_pending(store, crate::app_queue::queues(), &machines).await;
     let mut started = super::delegate_start::start_children(state).await;
     // Background jobs recorded by `background_start` (BG-R7) start in the same pass.
     started += super::delegate_start::start_backgrounds(state).await;
@@ -237,6 +241,11 @@ pub(crate) fn prepare_queued(state: &AppState, row: &InboxRow) -> Next {
         return Next::Nothing;
     }
     if super::inbox::workspace_busy(state, &row.workspace_id) {
+        return Next::Nothing;
+    }
+    // A press runs there, or the app's machine is being put away: the start would wait for it,
+    // and every other start on the node behind it. The next pass looks again.
+    if crate::app_queue::queues().is_held(&row.workspace_id) {
         return Next::Nothing;
     }
 

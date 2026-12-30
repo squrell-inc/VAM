@@ -171,7 +171,7 @@ pub(crate) async fn post_decide(
     ensure_ready(&state, true)?;
     if id.starts_with("dnl_") {
         match state.store.get_change_row(&id)? {
-            None => return decide_denial(&state, &auth, &id, &headers, &body),
+            None => return decide_denial_to_end(state, auth, id, headers, body).await,
             // The caller's own card mid-answer (or stuck there): the claim decides whether this
             // click may take it over.
             Some(row)
@@ -180,7 +180,7 @@ pub(crate) async fn post_decide(
                     && row.requester_user_id
                         == crate::owner::resolved_owner(auth.owner_user_id()) =>
             {
-                return decide_denial(&state, &auth, &id, &headers, &body);
+                return decide_denial_to_end(state, auth, id, headers, body).await;
             }
             // The caller's own card, answered already: say so rather than "not found".
             Some(row)
@@ -398,10 +398,24 @@ fn send_checks(
     Ok(None)
 }
 
+/// [`decide_denial`] in its own task: a move of the Space can wait, and a caller that goes away
+/// meanwhile must not leave the card claimed.
+async fn decide_denial_to_end(
+    state: AppState,
+    auth: AuthContext,
+    id: String,
+    headers: HeaderMap,
+    body: String,
+) -> Result<Response, ApiError> {
+    tokio::spawn(async move { decide_denial(&state, &auth, &id, &headers, &body).await })
+        .await
+        .map_err(|e| OrchestratorError::Core(format!("the answer stopped before its end: {e}")))?
+}
+
 /// Answers the fix on a denial's card as its caller. Every reference that is not the caller's
 /// to answer (no such row, another caller's, stale, a text-only fix) gets the same 404 as an
 /// unknown id, after the same single lookup.
-fn decide_denial(
+async fn decide_denial(
     state: &AppState,
     auth: &AuthContext,
     id: &str,
@@ -544,7 +558,7 @@ fn decide_denial(
         }
         Act::Space { space, version } => {
             if let Err(e) =
-                super::space_upgrade::move_space_to_version(state, auth, &space, &version)
+                super::space_upgrade::move_space_to_version(state, auth, &space, &version).await
             {
                 // Only a move known not to have happened frees the card. One that wrote the
                 // version and failed after, or whose outcome cannot be read, keeps its claim, so
