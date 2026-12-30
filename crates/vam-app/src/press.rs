@@ -46,14 +46,14 @@ pub fn press(
     let saved = match &action.logic {
         None => match save(&mut conn, action, &filled, run) {
             Ok(()) => Ok(filled.message),
-            Err(stopped) => Err(answers::stopped(stopped)),
+            Err(stopped) => Err(Box::new(answers::stopped(stopped))),
         },
         Some(file) => call(&mut conn, app, action, file, &filled, by, run),
     };
     match saved {
         // Saved. Whatever happens now, the answer is `ok` (FA-R15).
         Ok(message) => after(&mut conn, app, message, run),
-        Err(answer) => answer,
+        Err(answer) => *answer,
     }
 }
 
@@ -104,7 +104,7 @@ fn call(
     filled: &Filled,
     by: By,
     run: &Run,
-) -> Result<String, CoreAnswer> {
+) -> Result<String, Box<CoreAnswer>> {
     let script = |name: &str| {
         app.scripts
             .get_key_value(name)
@@ -119,10 +119,10 @@ fn call(
         }),
         function: &action.name,
     };
-    let sql = |e: rusqlite::Error| answers::stopped(e.into());
+    let sql = |e: rusqlite::Error| Box::new(answers::stopped(e.into()));
     conn.execute_batch("BEGIN IMMEDIATE").map_err(sql)?;
     let done = logic::act(conn, run, &entry, &filled.given, by)
-        .map_err(ended)
+        .map_err(|why| Box::new(ended(why)))
         .and_then(|said| {
             let message = said.unwrap_or_else(|| filled.message.clone());
             run.commit(conn, message.clone()).map_err(sql)?;
