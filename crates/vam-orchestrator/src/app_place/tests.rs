@@ -340,6 +340,29 @@ async fn a_place_has_no_list_of_pages_and_its_page_names_no_workspace() {
 /// Table B, what has no route of its own: the reads of a run's start, the thread makers of a
 /// hand-off, a request, a prepared chat and a background job, a schedule's or trigger's saved
 /// place, an upgrade's binding and "Always allow".
+/// TA-R23: the pin of a moved app stays, and a refresh starts no run and takes nothing.
+#[tokio::test]
+async fn a_pin_of_a_moved_app_is_not_refreshed_by_an_agent() {
+    let old = Old::new();
+    let mut api = Api::new(old.store.clone());
+    let pin = json!({"kind": "page", "pageId": old.page});
+    let (status, made) = api.call(KEY, "POST", "/v1/pins", &pin).await;
+    assert_eq!(status, 201, "{made}");
+    let made: Value = serde_json::from_str(&made).unwrap();
+    let id = made["pinId"].as_str().unwrap().to_string();
+    old.turn();
+
+    let uri = format!("/v1/pins/{id}/refresh");
+    let (status, body) = api.call(KEY, "POST", &uri, &Value::Null).await;
+    assert_eq!(status, 422, "{body}");
+    assert!(body.contains("not_refreshable"), "{body}");
+    assert!(api.asked.try_recv().is_err());
+    let pin = old.store.get_pin(OWNER, &id).unwrap().unwrap();
+    assert_eq!(pin.refresh_state, "idle");
+    let times = old.store.refresh_run_times_since(&id, 0).unwrap();
+    assert!(times.is_empty(), "{times:?}");
+}
+
 #[test]
 fn every_way_in_by_function_is_not_found() {
     let old = Old::new();

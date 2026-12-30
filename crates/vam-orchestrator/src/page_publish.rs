@@ -59,6 +59,9 @@ mod in_the_line;
 pub const TOOL: &str = "page_publish";
 pub const MAX_TITLE_CHARS: usize = 120;
 pub const MAX_REFRESH_CHARS: usize = 1000;
+const MOVED_AWAY: &str =
+    "page_refused: this app is shared and lives in its own place; publishing to \
+                          it is not possible yet";
 /// Prefix of a page manifest's file name in the Space's manifest folder.
 pub const MANIFEST_PREFIX: &str = "page-";
 const INDEX_FILE: &str = "index.html";
@@ -1418,6 +1421,14 @@ pub async fn run(
     store
         .refuse_if_space_is_going(&ctx.space_id)
         .map_err(|e| typed(format!("page_not_saved: {e}")))?;
+    // The folder of a moved app would make a second app (TA-R16).
+    if args.kind == "app"
+        && store
+            .moved_away(&ctx.space_id, &args.path)
+            .map_err(|_| fault("page_not_saved: the page could not be recorded"))?
+    {
+        return Err(typed(MOVED_AWAY));
+    }
     if !publish_rate().allow(run_id, Instant::now()) {
         return Err(typed(format!(
             "rate_limited: a run publishes at most {MAX_PUBLISHES_PER_WINDOW} pages a minute; wait and try again"
