@@ -209,7 +209,7 @@ schemas (vam-runtime `the_size_of_the_eight_app_tools`), or roughly 1,700 tokens
 | 2026-12-30 | FA-R124 | A | coordinator 2026-12-30 05:46Z | | A file with two names gets its own copy before a write in `apps/` |
 | 2026-12-30 | FA-R121 | A | coordinator 2026-12-30 05:46Z | | A paused "Always deny": own settings decide |
 | 2026-12-30 | Scenarios | A | coordinator 2026-12-30 05:46Z | | A fourth scenario that would break, and a third new test agent |
-| 2026-12-30 | FA-R124 | A | approval pending | | Said as built: any published old app whose folder holds the file, also in a background job's main workspace |
+| 2026-12-30 | FA-R124 | A | coordinator 2026-12-30 05:46Z (wording of that answer) | | Said as built: any published old app whose folder holds the file, also in a background job's main workspace |
 
 ## Questions to the owner
 
