@@ -580,8 +580,9 @@ fn refuse(status: u16, vam_code: &str, error_code: &str, message: &str) -> Respo
 }
 
 /// `PUT /v1/pages/{id}/template {scope: "org"}` (AP-R39): the owner shares an app page as an org
-/// template. Another member's page is 403 `owner_only`, a page that is not an app 422
-/// `not_an_app`. The same call twice leaves the same page.
+/// template. Someone without access gets the 404 of a missing page (team-apps TA-R46), someone
+/// else who may read it 403 `owner_only`, a page that is not an app 422 `not_an_app`. The same
+/// call twice leaves the same page.
 async fn put_template(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -594,19 +595,14 @@ async fn put_template(
     if value.get("scope").and_then(Value::as_str) != Some("org") {
         return Err(bad("scope must be \"org\""));
     }
-    let Some(page) = state.store.get_page_any_owner(&id)? else {
-        return Err(missing());
-    };
-    if crate::owner::resolved_owner(&page.owner_user_id)
-        != crate::owner::resolved_owner(auth.owner_user_id())
-    {
+    let Access::Owner(page) = reach(&state, &auth, &id)? else {
         return Ok(refuse(
             403,
             "PermissionDenied",
             "owner_only",
             "only the owner of the page can make it a template",
         ));
-    }
+    };
     if page.kind != "app" {
         return Ok(refuse(
             422,
@@ -1041,6 +1037,72 @@ mod tests {
             .unwrap();
         }
         id
+    }
+
+    /// Team-apps TA-R46, TA-R49 on each route that says more than 404: without access, an app,
+    /// an old app, a document and no page are answered alike, and no row is kept.
+    #[tokio::test]
+    async fn without_access_every_route_answers_as_for_no_page() {
+        let api = Api::new();
+        let app = page_of_ada(&api.store, "apps/snacks/app.blocks", "app");
+        let old = page_of_ada(&api.store, "apps/old/page.json", "app");
+        let doc = page_of_ada(&api.store, "report.html", "document");
+        let routes = |page: &str| {
+            let at = |rest: &str| format!("/v1/pages/{page}/{rest}");
+            [
+                ("POST", at("calls"), json!({ "action": "add" })),
+                ("POST", at("open"), json!({})),
+                ("POST", at("open"), json!({ "stay": true })),
+                ("PUT", at("template"), json!({ "scope": "org" })),
+                (
+                    "POST",
+                    at("actions/x/start"),
+                    json!({ "values": {}, "idempotency_key": "k" }),
+                ),
+            ]
+        };
+        let of = |page: String| {
+            let (api, asked) = (&api, routes(&page));
+            async move {
+                let mut answers = Vec::new();
+                for (method, uri, body) in asked {
+                    answers.push(api.call(ADMIN, method, &uri, &body).await);
+                }
+                answers
+            }
+        };
+        let none = of("pg_none".into()).await;
+        assert!(none.iter().all(|(status, _)| *status == 404), "{none:?}");
+        for page in [&app, &old, &doc] {
+            assert_eq!(of(page.clone()).await, none, "{page}");
+            assert!(api.store.app_calls_for_page(page).unwrap().is_empty());
+        }
+        // Named without a level, as before the levels: still no access.
+        let named = Audience::without_levels("users", &["olga".to_string()]);
+        for page in [&app, &old] {
+            assert!(api.store.save_page_audience("ada", page, &named).unwrap());
+            assert_eq!(of(page.clone()).await, none, "{page}");
+        }
+        // Who may read a shared document is told what they were told before.
+        assert!(api.store.save_page_audience("ada", &doc, &named).unwrap());
+        for (status, body) in of(doc.clone()).await {
+            assert_eq!(status, 403, "{body}");
+            assert_eq!(body["errorCode"], "owner_only", "{body}");
+        }
+        // With look: no press and nothing of the owner's.
+        let look = Audience {
+            audience: "users".into(),
+            org_level: None,
+            people: vec![("olga".into(), Some(Level::Look))],
+        };
+        assert!(api.store.save_page_audience("ada", &app, &look).unwrap());
+        let seen = of(app.clone()).await;
+        assert_eq!(seen[0].1["errorCode"], "level_too_low", "{seen:?}");
+        for answer in [&seen[0], &seen[3], &seen[4]] {
+            assert_eq!(answer.0, 403, "{seen:?}");
+        }
+        assert_eq!(seen[3].1["errorCode"], "owner_only");
+        assert_eq!(seen[4].1["errorCode"], "owner_only");
     }
 
     /// Team-apps TA-R40 to TA-R42 on the route: the answer holds the levels as stored, and of

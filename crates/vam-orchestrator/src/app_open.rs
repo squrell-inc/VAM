@@ -38,6 +38,7 @@ use crate::data_sets::saving::Why;
 use crate::manager::SessionManager;
 use crate::page_calls::{status, Reply};
 use crate::page_publish::{self, AppData};
+use crate::page_share::Level;
 use crate::pages::PageRow;
 use crate::small_app::{self, Answered, OPEN_LOOK_GRACE};
 use crate::workflow::SqliteWorkflowStore;
@@ -135,8 +136,8 @@ fn opens(page: &PageRow) -> bool {
 
 /// Who may open and keep awake (FA-R150), then the rate of this route (FA-R168).
 fn at_the_door(store: &SqliteWorkflowStore, page: &PageRow, caller: &str) -> Result<(), Reply> {
-    let (owner, _) = may_press(store, page, caller, opens)?;
-    check_open_rate(limiter(), &owner, &page.page_id, std::time::Instant::now())
+    let caller = may_press(store, page, caller, Level::Look, opens)?.caller;
+    check_open_rate(limiter(), &caller, &page.page_id, std::time::Instant::now())
 }
 
 /// The buckets of opens and stays. A press has its own, so neither counts for the other.
@@ -201,7 +202,8 @@ async fn in_the_turn(job: &OpenJob, space: &str) -> Result<Seen, NotSeen> {
     if page.space_id != space {
         return Err(NotSeen::Moved(page.space_id));
     }
-    let (owner, agent) = may_press(store, &page, &job.caller, opens)?;
+    // Asked at the turn, so after any wait (team-apps TA-R45).
+    let may = may_press(store, &page, &job.caller, Level::Look, opens)?;
     let manifest = pinned_manifest(store, &page).await?;
     let layout = node_layout();
     data_before_a_start(store, &layout, &page, &manifest).await?;
@@ -209,8 +211,8 @@ async fn in_the_turn(job: &OpenJob, space: &str) -> Result<Seen, NotSeen> {
         store,
         manager: &job.manager,
         space_id: &page.space_id,
-        owner: &owner,
-        agent: &agent,
+        owner: &may.owner,
+        agent: &may.agent,
         label: crate::spaces::mint_id("app-open-"),
         cap: OPEN_CAP,
     };
