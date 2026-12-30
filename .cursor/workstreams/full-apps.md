@@ -3,7 +3,7 @@
 ```yaml
 status: active
 slug: full-apps
-current_phase: FA3
+current_phase: FA4
 design_docs:
   - design/full-apps-small-app.md
 specs: spec/features/full-apps/
@@ -42,7 +42,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 |---|---|---|---|
 | [x] | FA1 The core | | `1-the-core.md`, approved 2026-12-29 |
 | [x] | FA2 Publish and press | FA1 | `2-publish-and-press.md`, approved 2026-12-29; #619, #623, #624 |
-| [ ] | FA3 Tables that change | FA2 | `3-tables-that-change.md`, approved 2026-12-29 |
+| [x] | FA3 Tables that change | FA2 | `3-tables-that-change.md`, approved 2026-12-29; #625, #626 |
 | [ ] | FA4 Agents test and use it | FA2; its part on changed tables FA3 | `4-agents-test-and-use.md`, approved 2026-12-29 |
 | [ ] | FA5 Every agent | FA4 | `5-every-agent.md`, approved 2026-12-29 |
 | [ ] | FA6 Open and wake | FA2; FA3 for changed tables | `6-open-and-wake.md`, approved 2026-12-29 |
@@ -1060,3 +1060,4 @@ failed change being undone whole on the real data: if a test shows otherwise, st
 | 2026-12-30 | FA3 W7 | FA-3.18: a press that answers `needs: changes` gets one prepare that saves (`tables_changed`, by `vam`) and is then sent again with a permit of its own, an agent's press too. A failed prepare: the press does not run, `change_failed` is 422 `app_error` with "Go to newer data in the history, or delete the data.", and no words say that it may have been saved; an agent's row then names no machine, except for the app's own error. Asked again: 422 `handler_bad_output`. `NoAnswer::Bad` tells a core that ran and gave no usable answer (422 `handler_exit` or `handler_bad_output`) from a machine that was not reached. FA-R74, R75 and R76 met; R77 waits for W8, as do the rows of FA-R44 and R45 in spec 2. Ran: fmt, check of the workspace, clippy 1.97.0 for `vam-orchestrator`, e2e check (935), lib `page_publish small_app app_call use_app` 290, then `in_line::presses` 21 after one more test and a small change, S7 6 of 6 (the two new ones now active); two guards removed once and a test failed for each. Not run: the rest of the orchestrator's tests, other crates' tests (unchanged), a microVM, macOS, arm64; fix cycles 0 on the code (one stand-in mended in a new test) |
 | 2026-12-29 | FA3 W8 | FA-3.19 to 3.21: one test (a template with a change file, copied and published with a second one), the text of `page_publish` and `AGENTS.md` name `changes/`, spec 3's `Proves` and `Status` and the dated rows in specs 1, 2 and data-sets; FA-R36 marked gone. FA-R77 and FA-R62 met. Ran: fmt, clippy 1.97.0 for `vam-orchestrator` and `vam-runtime`, e2e check (935), `page_publish::tests::small` 19, vam-runtime `tool_words skills` 52; scenarios: none run here; not run: the rest of the tests, a microVM, macOS, arm64; fix cycles 0 |
 | 2026-12-30 | FA3 review, part 2 | A press whose second answer also asks for changes takes its save permit back. A trial's folder that can't be made is a fault of the machine ("Anything else" of FA-R73), and only a full disk says there is no room. A template copy of an app with a change file takes a second one, never pressed and pressed once, seen with a temporary scenario (not kept, no fault). Two clarifications of FA-R76 and three follow-ups. Ran: fmt, check of the workspace, clippy 1.97.0 for orchestrator and runtime, e2e check, vam-orchestrator `page_publish small_app app_call use_app` 292, vam-runtime `core_run app_ask landlock` 39, ten scenarios of 10. Not run: the rest of the orchestrator's tests, a full disk for real, a microVM, macOS and arm64; fix cycles 0 |
+| 2026-12-30 | FA3 | Verified: FA-R60 to R77 met, FA-R72's real locks wait for the microVM scenario in the release pull request. Merged with #625 and #626 |

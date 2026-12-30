@@ -4,7 +4,7 @@ code: FA
 lane: feat/full-apps
 phase: FA3 (size M)
 title: Tables that change, a new column keeps all data
-status: approved
+status: verified
 approved_by: "the coordinator, under Roshan's delegation of 2026-12-29 10:59Z: yes to all nine questions, by name"
 approved_at: 2026-12-29T11:52Z
 spec_page: https://claude.ai/artifact/3DeNo5Z2HLufv9ermNHrkX
@@ -233,8 +233,8 @@ All new and `needs: process`, with `org-admin` and `agent-that-builds-apps`. No 
 | 2026-12-29 | FA-R73 | B | coordinator 2026-12-29 22:12Z | | Data that the machine has lost counts as data that can't be read (plan question 7) |
 | 2026-12-29 | FA-R64 | B | coordinator 2026-12-29 22:57Z | | After `default` the case also counts in a bare word, in `[...]` and in backticks, as SQLite reads all of them as a text; not in SQLite's own words there |
 | 2026-12-29 | FA-R71 | B | coordinator 2026-12-29 23:37Z | | The counts are held against the start after each change file, so 001 may not clear what 002 fills again (built so) |
-| 2026-12-30 | FA-R76 | A | coordinator 2026-12-30 | | Clarifies: after a look that said `needs: repair` or gave no answer, with no new change file, the version stays an "agent edit" |
-| 2026-12-30 | FA-R76 | A | coordinator 2026-12-30 | | Clarifies: a first press that had to repair the file may add a `press` version before `tables_changed` |
+| 2026-12-30 | FA-R76 | A | none needed; told to the coordinator 2026-12-30 | | Clarifies: after a look that said `needs: repair` or gave no answer, with no new change file, the version stays an "agent edit" |
+| 2026-12-30 | FA-R76 | A | none needed; told to the coordinator 2026-12-30 | | Clarifies: a first press that had to repair the file may add a `press` version before `tables_changed` |
 
 FA-R46 stays: a press that waited runs the new version, after the prepare of FA-R74. `sample.sql` stays: it only fills the new tables.
 
