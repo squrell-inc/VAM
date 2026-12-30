@@ -51,8 +51,10 @@ pub(crate) enum NoAnswer {
     NoData,
     /// It did not answer in time.
     Hung(String),
-    /// It was not reached, or what it said can't be used.
+    /// It was not reached.
     Unreachable(String),
+    /// It ran and gave no answer that can be used: its exit code, 0 for a bad output.
+    Bad { exit_code: i32, why: String },
 }
 
 /// An answer of the core. `answer.core` is moved into `core`, cut to its limits.
@@ -224,12 +226,16 @@ fn judge(
             clip_chars(&message, MAX_APP_MESSAGE_CHARS)
         )),
     })?;
-    let unusable = |why: &str| NoAnswer::Unreachable(why.to_string());
+    let bad = |exit_code: i32, why: &str| NoAnswer::Bad {
+        exit_code,
+        why: why.to_string(),
+    };
+    let unusable = |why: &str| bad(0, why);
     if response.timed_out {
         return Err(NoAnswer::Hung("the core did not end in time".to_string()));
     }
     if response.exit_code != 0 {
-        return Err(unusable("the core failed"));
+        return Err(bad(response.exit_code, "the core failed"));
     }
     if response.stdout_truncated || response.stdout.len() > MAX_ANSWER_BYTES {
         return Err(unusable("the answer is over 256 KB"));

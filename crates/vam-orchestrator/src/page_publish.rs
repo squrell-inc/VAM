@@ -1122,7 +1122,9 @@ async fn prepare_small_app(
             NoAnswer::CantRun => typed(CANT_RUN),
             // A check has no data folder.
             NoAnswer::NoData => not_checked("the check was answered as for data".to_string()),
-            NoAnswer::Hung(why) | NoAnswer::Unreachable(why) => not_checked(why),
+            NoAnswer::Hung(why) | NoAnswer::Unreachable(why) | NoAnswer::Bad { why, .. } => {
+                not_checked(why)
+            }
         })?;
     let columns = match small_app::judge_check(&app, &answered) {
         Some(CheckFound::Columns(columns)) => columns,
