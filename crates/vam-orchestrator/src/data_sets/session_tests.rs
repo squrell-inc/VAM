@@ -466,7 +466,7 @@ async fn the_daily_job_skips_a_space_in_use() {
         conn.execute("DELETE FROM data_set_daily_job", []).unwrap();
         done.contains(SPACE)
     };
-    // A session in any state but an ended one.
+    // A session in any state but an ended one, also an app's machine, which holds no run.
     for state in ["CREATING", "RUNNING", "PAUSED", "TERMINATING"] {
         let (node, page) = unmoved();
         node.add_session(S, None);
