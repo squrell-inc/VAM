@@ -271,7 +271,9 @@ async fn a_press_reaches_its_data_folder_and_nothing_else() {
         .iter()
         .map(|p| format!("@@{}## ", p.display()))
         .collect();
-    marks.push_str(&format!("%%{}##", listener.local_addr().unwrap()));
+    marks.push_str(&format!("%%{}## ", listener.local_addr().unwrap()));
+    // The one device that the locks open, and only to read.
+    marks.push_str("@@/dev/urandom##");
 
     // Variables and an open file that the runtime itself has, without the close-on-exec flag.
     std::env::set_var("VAM_SECRET_CORE_TEST", "s3cret");
@@ -299,7 +301,8 @@ async fn a_press_reaches_its_data_folder_and_nothing_else() {
         ("tcp bind", EACCES.into()),
         ("unix", EACCES.into()),
         ("tmp", EACCES.into()),
-        ("urandom", "ok".into()),
+        ("read /dev/urandom", "ok".into()),
+        ("write /dev/urandom", EACCES.into()),
         ("other program", EACCES.into()),
         ("new process", EPERM.into()),
         ("thread", "ok".into()),
