@@ -7,7 +7,9 @@
 //! the rules of a page drawn from Blocks.
 
 use crate::issue::{IssueKind, PageIssue};
-use crate::{html, CleanOptions, CleanPage, FileSource, ReadError};
+use crate::{
+    html, CleanOptions, CleanPage, FileSource, Limits, ReadError, MAX_DRAWN_ELEMENTS, WHOLE_TIMES,
+};
 
 pub(crate) use sending::{Added, Sending};
 pub use sending::{Press, Sends};
@@ -204,8 +206,16 @@ fn checked(fragment: &str, sending: &mut Sending<'_>) -> Result<CleanPage, Vec<P
 /// question that the browser would move somewhere else is no form or question there.
 fn stable(body: &str) -> Result<(), Vec<PageIssue>> {
     let around = format!("<ul><li><section>{body}</section></li></ul>");
+    // What VAM added may pass the caps of one page; the caller counts it against the page's.
+    let caps = Limits::default();
     let options = CleanOptions {
+        limits: Limits {
+            elements: MAX_DRAWN_ELEMENTS * WHOLE_TIMES,
+            html_bytes: caps.html_bytes * WHOLE_TIMES,
+            ..caps
+        },
         drawn: true,
+        whole: true,
         ..CleanOptions::default()
     };
     match html::clean_page_as(ENTRY, &page(&around), &options, None) {
@@ -271,6 +281,17 @@ pub(crate) fn attributes(
                 "a part has no addresses; use a button with data-vam-action",
             )),
             "method" => Some(not_allowed("remove it; VAM sends the form")),
+            "aria-activedescendant"
+            | "aria-controls"
+            | "aria-describedby"
+            | "aria-details"
+            | "aria-errormessage"
+            | "aria-flowto"
+            | "aria-labelledby"
+            | "aria-owns" => Some(not_allowed(
+                "a part can't point at other elements; use aria-label",
+            )),
+            "aria-modal" => Some(not_allowed("VAM makes the pop-ups, use Dialog or Detail")),
             "name" if value.to_ascii_lowercase().starts_with("vam-") => {
                 Some(not_allowed("names that start with vam- are VAM's"))
             }

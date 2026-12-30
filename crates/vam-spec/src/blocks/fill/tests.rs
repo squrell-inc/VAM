@@ -467,3 +467,69 @@ fn a_page_at_the_limit_is_fast() {
     let most = if cfg!(debug_assertions) { 2000 } else { 200 };
     assert!(took.as_millis() < most, "{took:?}");
 }
+
+/// FA-R321: what the parts of a page are given has a limit, and shared data is made once.
+#[test]
+fn a_page_limits_what_its_parts_are_given() {
+    let part = filler(&["all", "n"], "<p>{{ n }} {{ all|length }}</p>");
+    let all = json!((0..200)
+        .map(|i| json!({"title": format!("{i:01200}")}))
+        .collect::<Vec<_>>());
+    let each = all.to_string().len();
+    let mut fills = Fills::new(theme(), Mode::Open);
+    let done = (0..4000)
+        .take_while(|n| fills.fill(&part, &[all.clone(), json!(n)]).is_ok())
+        .count();
+    assert!(
+        (MAX_PAGE_ARG_BYTES / each - 1..=MAX_PAGE_ARG_BYTES / each).contains(&done),
+        "{done}"
+    );
+    // The list once, and each number.
+    assert_eq!(fills.shared.len(), done + 1);
+    assert_eq!(fills.kept.len(), done);
+    let why = fills.fill(&part, &[json!([]), json!(0)]).unwrap_err();
+    assert!(why.message.contains("8 MB"), "{why:?}");
+}
+
+/// FA-R321: once a limit of the page is used up, nothing more is filled.
+#[test]
+fn a_spent_page_fills_no_more() {
+    let big = filler(&["s", "n"], "<p>{{ n }} {{ s }}</p>");
+    let s = json!("b".repeat(60_000));
+    let mut fills = Fills::new(theme(), Mode::Open);
+    let done = (0..100)
+        .take_while(|n| fills.fill(&big, &[s.clone(), json!(n)]).is_ok())
+        .count();
+    assert_eq!(done, 4);
+    let kept = fills.kept.len();
+    for n in 0..100 {
+        let why = fills.fill(&big, &[json!("a"), json!(n)]).unwrap_err();
+        assert!(why.message.contains("256 KB"), "{why:?}");
+    }
+    assert_eq!(fills.kept.len(), kept);
+
+    let tiny = filler(&["n"], "<p>{{ n }}</p>");
+    let mut fills = Fills::new(theme(), Mode::Open);
+    let done = (0..2000)
+        .take_while(|n| fills.fill(&tiny, &[json!(n)]).is_ok())
+        .count();
+    assert_eq!(done, MAX_PAGE_FILLS);
+    assert!(fills.fill(&tiny, &[json!(0)]).is_err());
+    assert_eq!(fills.kept.len(), MAX_PAGE_FILLS);
+    fills.draw_again();
+    fills.fill(&tiny, &[json!(0)]).unwrap();
+
+    // HTML that the page check refuses is counted too.
+    let refused = filler(&["s", "r"], "<p role=\"{{ r }}\">{{ s }}</p>");
+    let mut fills = Fills::new(theme(), Mode::Open);
+    let faults: Vec<String> = (0..50)
+        .map(|n| {
+            fills
+                .fill(&refused, &[s.clone(), json!(format!("dialog n{n}"))])
+                .unwrap_err()
+                .message
+        })
+        .collect();
+    assert!(faults[49].contains("to check"), "{}", faults[49]);
+    assert!(fills.kept.len() <= MAX_PAGE_CHECKED_BYTES / 60_000 + 1);
+}

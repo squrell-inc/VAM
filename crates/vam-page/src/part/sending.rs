@@ -116,8 +116,12 @@ impl<'f> Sending<'f> {
         let (in_button, in_form, in_p) = (inside("button"), inside("form"), inside("p"));
 
         if value(attrs, "data-vam-message").is_some() {
-            if let Some((_, message)) = self.form.as_mut() {
-                *message = true;
+            match self.form.as_mut() {
+                Some((_, message)) => *message = true,
+                None => wrong.push((
+                    "data-vam-message can stand only in a form with data-vam-action",
+                    "Move it into the form, or remove it; VAM adds the line where it is needed.",
+                )),
             }
         }
         if let (false, "input" | "select" | "textarea", Some((at, _))) = (svg, local, self.form) {

@@ -321,3 +321,28 @@ fn a_part_counts_for_the_size_of_a_widget() {
     assert!(found.list);
     assert_eq!(found.form_fields, Some(1));
 }
+
+/// FA-R321: parts that together make too many elements or bytes leave places empty, not the page.
+#[test]
+fn parts_over_the_page_limits_leave_their_places_empty() {
+    let many = "<!-- P(a) -->\n<div>{% for r in a %}<i></i>{% endfor %}</div>\n";
+    let asks = "<!-- P(a) -->\n<div>{% for r in a %}<button name=\"id\" value=\"1\" \
+        data-vam-action=\"remove\">x</button>{% endfor %}</div>\n";
+    let items = |n: usize| json!({"items": vec![json!({"id": 1}); n]});
+    let four = "P(data.items), P(data.items), P(data.items), P(data.items)";
+    for (part, uses, data, filled, word) in [
+        (many, four, items(4500), 2, "10,000 elements"),
+        (asks, "P(data.items)", items(600), 0, "256 KB"),
+    ] {
+        let mut checked = passed(&format!("{uses}, Text(\"after\")"), part);
+        let theme = Theme::new("en", "EUR", 0);
+        let faults = draw(&checked, &data, &theme, &NoFiles, None).unwrap_err();
+        assert!(faults[0].message.contains(word), "{faults:?}");
+        checked.parts.mode = Mode::Open;
+        let drawn = page(&checked, &data);
+        let body = drawn.page.body;
+        assert!(body.contains("after"), "{body}");
+        assert_eq!(body.matches("data-block=\"Part\">\n<div").count(), filled);
+        assert!(!drawn.left_empty.is_empty());
+    }
+}
