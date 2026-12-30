@@ -13,6 +13,8 @@
 //! * [`SpaceQueues::run_start`]: a run start in the Space lets the running call finish, then
 //!   holds the Space (no waiting call takes the turn) until its guard drops. It has priority
 //!   over the line. Waiting calls go on afterwards and find the run's session.
+//! * [`SpaceQueues::hold_alone`]: for work that writes the Space's files or ends its app
+//!   session. It holds the line like a run start and takes the turn too, so only one at a time.
 //! * [`SpaceQueues::try_idle_turn`]: the idle sweep takes the turn only if nobody holds it, runs
 //!   or waits. It never waits, so a sweep can neither delay a call nor deadlock with one.
 //!
@@ -21,7 +23,7 @@
 //! call out, and it takes no lock of ours). The map of Spaces has its own mutex, held only to
 //! find or add a slot, never together with a slot's. Callers take the turn first and the
 //! store's connection lock after, never the other way round: the store never calls in here.
-//! A [`Turn`] and a [`RunStartGuard`] release on drop, so a task that is cancelled or panics
+//! A [`Turn`], a [`RunStartGuard`] and a [`Hold`] release on drop, so a task that is cancelled or panics
 //! cannot leave the Space held, and every wait is bounded, so the line cannot get stuck.
 
 use std::collections::{HashMap, VecDeque};
@@ -112,6 +114,23 @@ impl Drop for RunStartGuard {
         st.blocked = st.blocked.saturating_sub(1);
         drop(st);
         self.slot.changed.notify_waiters();
+    }
+}
+
+/// The Space for one alone: the turn and the block on the line. Dropping it gives both back.
+#[must_use = "the Space is held until this is dropped"]
+pub struct Hold {
+    // In this order: the turn goes back first, while the line is still blocked.
+    turn: Turn,
+    block: RunStartGuard,
+}
+
+impl Hold {
+    /// Gives the turn back and keeps the line blocked.
+    pub fn into_run_start(self) -> RunStartGuard {
+        let Hold { turn, block } = self;
+        drop(turn);
+        block
     }
 }
 
@@ -233,6 +252,40 @@ impl SpaceQueues {
                 return Err(Busy::Timeout);
             }
         }
+    }
+
+    /// Holds the Space for one alone: blocks the line at once, as [`SpaceQueues::run_start`]
+    /// does, waits for the turn (up to `max_wait`) and takes it too. Two holds never run side by
+    /// side, and a run start waits for a hold.
+    pub async fn hold_alone(&self, space_id: &str, max_wait: Duration) -> Result<Hold, Busy> {
+        let slot = self.slot(space_id);
+        slot.lock().blocked += 1;
+        // A future that is dropped here gives the block back with this guard.
+        let block = RunStartGuard { slot: slot.clone() };
+        let deadline = Instant::now() + max_wait;
+        loop {
+            let woken = slot.changed.notified();
+            {
+                let mut st = slot.lock();
+                if !st.busy {
+                    st.busy = true;
+                    drop(st);
+                    let turn = Turn { slot: slot.clone() };
+                    return Ok(Hold { turn, block });
+                }
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || tokio::time::timeout(left, woken).await.is_err() {
+                return Err(Busy::Timeout);
+            }
+        }
+    }
+
+    /// True while a call, a sweep, a run start or a hold has the Space, or a call waits for it.
+    pub fn is_held(&self, space_id: &str) -> bool {
+        let slot = self.slot(space_id);
+        let st = slot.lock();
+        st.busy || st.blocked > 0 || !st.waiting.is_empty()
     }
 
     /// The turn for the idle sweep, or `None` when a call runs or waits or a run is starting:
@@ -422,6 +475,105 @@ mod tests {
         assert!(q.try_idle_turn("sp").is_none());
         drop(guard);
         assert_eq!(waiting_call.await.unwrap(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn two_holds_go_one_after_the_other_before_the_waiting_calls() {
+        let q = Arc::new(SpaceQueues::default());
+        let running = q.call_turn("sp").await.unwrap();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut tasks = Vec::new();
+        for i in 0..MAX_WAITING {
+            let (q, order) = (q.clone(), order.clone());
+            tasks.push(tokio::spawn(async move {
+                let _turn = q.call_turn("sp").await.unwrap();
+                order.lock().unwrap().push(format!("call {i}"));
+            }));
+            settle().await;
+        }
+        for _ in 0..2 {
+            let (q, order) = (q.clone(), order.clone());
+            tasks.push(tokio::spawn(async move {
+                let hold = q.hold_alone("sp", secs(60)).await.unwrap();
+                order.lock().unwrap().push("hold in".to_string());
+                tokio::time::sleep(secs(1)).await;
+                order.lock().unwrap().push("hold out".to_string());
+                drop(hold);
+            }));
+            settle().await;
+        }
+        assert!(order.lock().unwrap().is_empty());
+        drop(running);
+        for t in tasks {
+            t.await.unwrap();
+        }
+        let order = order.lock().unwrap();
+        assert_eq!(order[..4], ["hold in", "hold out", "hold in", "hold out"]);
+        assert_eq!(order[4..], ["call 0", "call 1", "call 2", "call 3"]);
+        assert!(!q.is_held("sp"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_start_waits_for_a_hold_and_a_hold_made_a_run_start_keeps_the_line() {
+        let q = Arc::new(SpaceQueues::default());
+        let hold = q.hold_alone("sp", secs(1)).await.unwrap();
+        assert!(q.is_held("sp"));
+        assert!(q.try_idle_turn("sp").is_none());
+        let start = {
+            let q = q.clone();
+            tokio::spawn(async move { q.run_start("sp", secs(60)).await })
+        };
+        settle().await;
+        assert!(!start.is_finished());
+        let guard = hold.into_run_start();
+        let other = start.await.unwrap().expect("the turn is free again");
+        drop(other);
+        // The line stays blocked for the run start the hold became.
+        let call = {
+            let q = q.clone();
+            tokio::spawn(async move { q.call_turn("sp").await.map(|_| ()).err() })
+        };
+        settle().await;
+        assert!(!call.is_finished());
+        drop(guard);
+        assert_eq!(call.await.unwrap(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_that_times_out_or_is_dropped_frees_the_line() {
+        let q = Arc::new(SpaceQueues::default());
+        let running = q.call_turn("sp").await.unwrap();
+        let waiting_call = {
+            let q = q.clone();
+            tokio::spawn(async move { q.call_turn("sp").await.map(|_| ()).err() })
+        };
+        settle().await;
+        assert_eq!(q.hold_alone("sp", secs(5)).await.err(), Some(Busy::Timeout));
+        // A caller that goes away while it waits for the turn.
+        let gone = {
+            let q = q.clone();
+            tokio::spawn(async move {
+                let _hold = q.hold_alone("sp", secs(60)).await;
+            })
+        };
+        settle().await;
+        gone.abort();
+        let _ = gone.await;
+        drop(running);
+        assert_eq!(waiting_call.await.unwrap(), None);
+        // A holder that is cancelled gives back the turn and the block.
+        let holder = {
+            let q = q.clone();
+            tokio::spawn(async move {
+                let _hold = q.hold_alone("sp", secs(1)).await.unwrap();
+                std::future::pending::<()>().await;
+            })
+        };
+        settle().await;
+        assert!(q.is_held("sp"));
+        holder.abort();
+        let _ = holder.await;
+        assert!(!q.is_held("sp"));
     }
 
     #[tokio::test(start_paused = true)]
