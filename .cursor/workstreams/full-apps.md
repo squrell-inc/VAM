@@ -1796,6 +1796,7 @@ export const lookChanged = ...;                           // today's isChanged. 
   - A machine's first check can take up to 21 s. It counts as starting the machine, not as part of the look.
   - An open takes back a save that an earlier press with a broken link still had open on a run's machine; the data is kept by the next save or the
     machine's end.
+- **From FA9's build, for the release check:** in a real microVM with `VAMD_SUSPEND_BETWEEN_RUNS` on, change the rules between two messages, and while a run waits for an approval. The parts have unit tests, their wiring in `manager.rs` has none.
 - **From FA9's build:** a skill other than the rules for apps that changed while a run was parked can still get into the workspace's disk template through the parked disk (read in code, not tried). The mark `no-template` closes it for the rules; widen it when suspending between runs is switched on by default.
 
 ## Progress log
@@ -1856,3 +1857,4 @@ export const lookChanged = ...;                           // today's isChanged. 
 | 2026-12-30 | FA5 W5 | FA-5.16 to 5.20: `try_app` needs `run` only for an app with `page.json`; the run input `app_tools_only`, the sentences on the tools, the "Make" line and the file advice; two scenarios in place of one; papers. FA-R120 to R134 met. The eight tools measure 6,642 bytes. Not run: the rest of the orchestrator's tests, the other process scenarios, a microVM |
 | 2026-12-30 | FA5 | Verified: FA-R120 to R134 met; all 910 process scenarios passed. Links, files with two names and the core's list of calls are shown by unit tests until the microVM scenario of the release pull request. Merged with #631 and #633 |
 | 2026-12-30 | FA9 W3 | FA-9.10: the papers for the company rules. `runtime/tools.md` and `runtime/workflow.md` (the kept-machine case, closed by 984407a4). Rows of spec 9 copied into app-look/7 (with the two Squrell-App rows), page-protocol/2, full-apps/4, harness-pages/1 and artifacts-dashboard/1; "(changed by FA-R2xx)" on six older requirements. Docs only; spec 9 stays approved, not verified. Ran: `cargo run -p vam-e2e -- check` (958 scenarios, ok); fix cycles 0 |
+| 2026-12-30 | FA9 | Verified. `vam-orchestrator` 4,979 unit tests and 194 process scenarios passed, clippy, fmt and `check:gen` clean; Squrell App 3,184 unit and 170 browser tests. A security review of W2 and a spec review of each part: all 17 requirements met. Mended: older rules could stay in a workspace after a run woke on its own parked machine. No CI, not on `main` |
