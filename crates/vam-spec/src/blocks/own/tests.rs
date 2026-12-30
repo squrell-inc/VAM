@@ -184,6 +184,51 @@ fn a_list_that_is_copied_can_not_grow_without_end() {
 }
 
 #[test]
+fn what_is_written_in_a_block_counts_too() {
+    let ones = vec!["1"; 30_000].join(",");
+    let uses = vec!["A()"; 300].join(", ");
+    let root = format!("root = Page(\"T\", [{uses}])\n");
+    let started = std::time::Instant::now();
+    wrong(&root, &format!("A() = Column([{ones}])\n"), "copy too much");
+    assert!(started.elapsed().as_secs() < 1);
+}
+
+#[test]
+fn many_arguments_do_not_copy_what_was_given_each_time() {
+    let ones = vec!["1"; 14_000].join(",");
+    let part = format!("A() = B([{ones}])\nB(x) = Text({ones})\n");
+    for n in [1, 10, 300] {
+        let uses = vec!["A()"; n].join(", ");
+        let started = std::time::Instant::now();
+        let done = frame(&format!("root = Page(\"T\", [{uses}])\n"), &part);
+        assert_eq!(done.is_ok(), n == 1);
+        assert!(started.elapsed().as_secs() < 1, "{n}");
+    }
+}
+
+#[test]
+fn one_fault_from_the_uses_of_two_screens_is_listed_once() {
+    let extra = [
+        ("app.blocks", "root = Page(\"T\", [screen])\n"),
+        ("parts/p.blocks", "A(x) = Button(\"G\", x)\n"),
+        (
+            "screens/people.blocks",
+            "route people() \"People\"\nscreen = A(\"add\")\n",
+        ),
+        (
+            "screens/tasks.blocks",
+            "route tasks() \"Tasks\"\nscreen = A(\"add\")\n",
+        ),
+    ];
+    let faults = read(&files(&extra)).unwrap_err();
+    let named: Vec<_> = faults
+        .iter()
+        .filter(|f| f.wrong.contains("name an action"))
+        .collect();
+    assert_eq!(named.len(), 1, "{faults:?}");
+}
+
+#[test]
 fn a_block_that_uses_itself_is_refused() {
     let extra = [("parts/p.blocks", "A() = Card([B()])\nB() = Card([A()])\n")];
     let faults = read(&files(&extra)).unwrap_err();

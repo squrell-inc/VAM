@@ -272,7 +272,7 @@ fn in_place(
     app: &App,
     screens: &HashSet<&str>,
     programs: &[(&str, &Program)],
-    told: &mut HashSet<(String, u32, String)>,
+    told: &mut HashSet<(String, u32, u32, String)>,
     faults: &mut Faults,
 ) -> Option<Vec<Program>> {
     if app.blocks.is_empty() {
@@ -284,7 +284,9 @@ fn in_place(
         Err(wrong) => {
             for issue in wrong {
                 let file = issue.file.unwrap_or_else(|| FRAME.to_string());
-                if told.insert((file.clone(), issue.line, issue.message.clone())) {
+                // The same fault from another use, also of another screen, is told once.
+                let words = issue.message.split(" (used in ").next().unwrap_or_default();
+                if told.insert((file.clone(), issue.line, issue.col, words.to_string())) {
                     let bad = Bad::new(issue.message, issue.fix);
                     faults.push(bad.at(&file, Some(issue.line), None));
                 }
