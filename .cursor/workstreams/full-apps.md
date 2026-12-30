@@ -1189,7 +1189,7 @@ One after the other in one worktree, each in a fresh agent.
 
 | Wave | Items | Model | Why | Needs | Size | Status |
 |---|---|---|---|---|---|---|
-| **PR 1** W1 | 5.1 to 5.3 | Sonnet medium | YAML after patterns, two fixed lines in the CLI | none | M, 450, mostly YAML | [ ] |
+| **PR 1** W1 | 5.1 to 5.3 | Sonnet medium | YAML after patterns, two fixed lines in the CLI | none | M, 450, mostly YAML | [x] |
 | W2 | 5.4 to 5.7 | Sonnet high | Which call is an app call: one wrong path form opens the workspace | W1 | M, 600 | [x] |
 | W3 | 5.8 to 5.12 | Sonnet high | The permission check of every tool call | W2 | M, 650 | [x] |
 | W4 | 5.13 to 5.15 | Sonnet high | Links, shared files and the core's locks in the machine | none | M, 450 | [x] |
@@ -1269,7 +1269,7 @@ All in `handle_tool_intent_request_gated` (`sec:1289`), between `target_row` (`:
   means own settings decide. A "deny for this run" counts too. An "allow" is not used up.
 - [x] `FA-5.10` **Old format** (R129). Where the row isn't used: both passes of the evaluation are `nothing_permits`, so the outcome is allow. `gate_use_app` then gets `rule_asks: false`. `evaluate_fs_path_limb` (`:1142`) gets the same: on `nothing_permits` for an app call the path is judged by `PERMISSIONS_PATH_LIMB_POLICY`
   (`:375`) alone, so the 10 MiB limit and the ban on `/mnt/drive9/skills` stay.
-- [x] `FA-5.11` **Record and refusal** (R123, R133). Only an allowed app call is recorded with the copied row (scope `platform`, rule `RULE`); a refused or asked one with its own row. A refusal by own settings of a marked tool that is no app call gets `limit_sentence` at the end of `d.text` (`:2337`), and keeps its `fix`. Also when the call was refused in the old format.
+- [x] `FA-5.11` **Record and refusal** (R123, R133). An allowed app call is recorded with the copied row (scope `platform`, rule `RULE`); a refused or asked one names the org, source or policy that refused or asked, and with none of those, also the copied row. A refusal by own settings of a marked tool that is no app call gets `limit_sentence` at the end of `d.text` (`:2337`), and keeps its `fix`. Also when the call was refused in the old format.
 - [x] `FA-5.12` **An old app's folder** (R124; question 3). A write in `apps/<name>/` is no app call while an app with path `apps/<name>/page.json` is published in this Space.
 
 Tests, in the test part of `sec` (`setup`, `:6791`): each limit of R121 once per kind of app call; default `ask` shows no card for an app call and one for `notes.md`; `:ask` button, someone else's words and another version still ask with default `ask` and `deny`; "Always deny" with default `deny`, `ask`, paused, unreadable, on a draft
@@ -1730,6 +1730,9 @@ None touches a route, a message or a locked decision, so "changes" below is abou
 | 2026-12-30 | FA4 | Verified: FA-R90 to R107 met, except that FA-R97 (locks) waits for the microVM scenario in the release pull request. One pull request, #627, not two. Reviews: spec and security, no serious finding, all fixed. 14 of 14 scenarios |
 | 2026-12-30 | FA6 | Wave plan written and approved by the coordinator with six defaults, two of them as dated rows in spec 6. Building |
 | 2026-12-30 | FA6 W1 | FA-6.1 to 6.5: a hold for one alone, the app's machine is put away for a file, a version, a background job and queued work. The review asked that a writer also waits for a run that is starting: done, with tests. FA-R164 met |
+| 2026-12-30 | FA5 W1 | FA-5.1 to 5.3: three test agents and rules on three old ones, three scenarios (pending), `vam policy explain` prints the line about apps |
 | 2026-12-30 | FA5 W2 | FA-5.4 to 5.7: `every_agent.rs` (the judge, the mark's rule, the sentences), `tested_app` in `vam-spec`, the row's `for_app_calls`, the offer, `explain`. The check of a call does not read the mark yet (W3). Two tests of old behaviour changed for FA-R120 (`write_file` offered under default deny; `page_publish` no longer lost by a default). T2: orchestrator 288 (2 changed, then green), spec 23, security 1, runtime 76; check of tests, fmt and clippy clean. Scenarios: none turn green before W3; fix cycles 0 |
+| 2026-12-30 | FA5 W3 | FA-5.8 to 5.12: the check of a call reads the mark, a saved "Always deny" holds for app calls, old-format policies, the record and the refusal, the folder of a published old app. The security review's points and the pull request's spec review are mended: path rules and searches read one cleaned path, the record names what asked or refused, `explain` leaves its line out where the tool is refused outright. Lib tests `security:: every_agent permissions_view use_app` 256, fmt and clippy clean. The three scenarios of W1 are still pending |
+| 2026-12-30 | FA5 W4 | FA-5.13 to 5.15: the file tools follow no link in `apps/`, a file with two names gets its own copy before a write, the core has its own list of refused calls, which covers other processes and keys too. Shown by unit tests; no microVM |
 | 2026-12-30 | FA6 W3 to W5 | Opens in the line and the clock for stays; the route `POST /v1/pages/{id}/open` with the open itself; the contract, types and papers. FA-R150 to R163 and R165 to R169 met; FA-R152 and R156 are not shown on a microVM before the release PR. The ten new process scenarios passed and are active |
 | 2026-12-30 | FA6 | Verified: FA-R150 to R169 met. FA-R152 and R156 on a real machine wait for the microVM scenario in the release pull request. Merged with #628 and #629 |

@@ -165,6 +165,33 @@ impl SessionToolTarget {
         }
     }
 
+    /// The org or the source that denies or asks, with its rule: the stricter of the two, the
+    /// org on a tie. The agent's own decision is not looked at.
+    pub(crate) fn org_or_source_holds(&self) -> Option<(String, String)> {
+        let rank = |rule| match rule {
+            ScopeRule::Deny => 3,
+            ScopeRule::AskEveryTime => 2,
+            ScopeRule::Ask => 1,
+            ScopeRule::Allow | ScopeRule::None => 0,
+        };
+        let (scope, rule, label) = if rank(self.source_rule) > rank(self.org_rule) {
+            ("source", self.source_rule, self.source_label.as_str())
+        } else {
+            ("org", self.org_rule, "")
+        };
+        if rank(rule) == 0 {
+            return None;
+        }
+        let text = if self.deciding_scope == scope {
+            &self.deciding_rule
+        } else if label.is_empty() {
+            rule.as_str()
+        } else {
+            label.rsplit_once(": ").map_or(label, |(_, rule)| rule)
+        };
+        Some((scope.to_string(), text.to_string()))
+    }
+
     /// The agent's deny is its own default (`tools.default: deny`, or a tool that needs an
     /// explicit allow rule), not a rule that names the tool. Read from the agent label the
     /// permissions resolver wrote; a test pins the wording against the resolver.

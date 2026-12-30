@@ -1533,7 +1533,8 @@ fn an_app_call_keeps_the_cards_of_use_app_and_drops_the_defaults() {
             .pop()
             .unwrap();
         assert_eq!(row.disposition, "asked");
-        assert_ne!(row.deciding_rule, crate::every_agent::RULE);
+        // The app's own button asks: no rule of the agent does.
+        assert_eq!(row.deciding_rule, crate::every_agent::RULE, "{default:?}");
 
         // Someone else's words in the chat.
         flag(&w);
