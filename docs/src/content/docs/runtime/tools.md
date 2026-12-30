@@ -220,19 +220,31 @@ Proved by `an-agent-finds-a-held-back-connection-tool`, `with-tool-search-off-ev
 ## Testing an app
 
 `try_app {path, data, presses}` tests a page app that an agent wrote, before `page_publish`. `path` is the app's
-`page.json`, `data` is `copy` (today's data, the default) or `empty`, and `presses` holds up to 40
-`{button, values}`. The guest copies the app folder out of the workspace, checks `page.json` with the rules of
-publishing, draws the page in the limited `vam-doc` child, and runs `handler.py` for each press as a real press does:
-no internet, no secrets, the same limits. The copy is the only place the handler can write to, and it is deleted when
-the call ends. Links are not copied. A test writes no app call, no receipt line of its own and no workspace file.
-`try_app` doesn't take an app made of files (`app.blocks`) yet.
+`app.blocks` (an app made of files) or its `page.json` (an app with its own handler), and `presses` holds up to 40
+`{button, values}`. A test writes no app call, no receipt line of its own and no workspace file, and the app's real data
+is never written. Links are not copied, and the copy is deleted when the call ends.
+
+**An app with `page.json`.** `data` is `copy` (today's data, the default) or `empty`. The guest copies the app folder out
+of the workspace, checks `page.json` with the rules of publishing, draws the page in the limited `vam-doc` child, and
+runs `handler.py` for each press as a real press does: no internet, no secrets, the same limits. The copy is the only
+place the handler can write to.
+
+**An app made of files.** The guest reads the files as they are now, has `vam-app` check them, makes the `page.json` that
+a publish would make and checks the page. A fault of the files, of the core's check or of making `page.json` is a tool
+error that begins `page_refused:`, as at publishing. A fault of `app.blocks` comes in `page`, without that word, and the
+presses go on. `data` is `copy` (the default; only `app.db` and its helper files, at most 64 MiB, and change files that
+have not run yet run on the copy), `empty`, or `sample` (the rows of `sample.sql`). Each press is done by `vam-app`,
+under the locks of a real press, and it gets only the copy's data folder. A test caps a written file at 100 MiB. A test
+that is fine doesn't promise a publish, because the machine has no published version. The `vam-pages` skill tells an
+agent how to write such an app (`apps.md`); `old-apps.md` is for the other kind.
 
 The answer is one JSON object:
 
 - `page`: `ok`, the text of the fault, or `not_checked`.
 - `presses`: each with `result` (`worked`, `value_refused`, `app_refused`, `failed`, `timed_out`, `no_such_button`,
   `connected_tool`, `not_run`), and with `error`, `field`, `message`, `errorOutput` and `page` where they say more.
-- `notPressed`: the buttons whose handler did not run.
+- `notPressed`: the buttons that did not run.
+- `changes`: the change files that ran on the copy, when any did (an app made of files).
 - `state`: the data at the end, or its first 16 KiB in `stateStart` with the full size in `stateBytes`.
 
 A test ends after 120 seconds, or 10 seconds before the step's own time does. The rule `builtin:try_app` decides the
