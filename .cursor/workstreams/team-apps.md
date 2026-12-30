@@ -351,7 +351,7 @@ One after the other in one worktree, each in a fresh agent.
 | **PR 1** W1 | 2.1, 2.2 | Sonnet medium | One small merge with a check to prove; 11 scenarios after a pattern | none | M, 900, mostly YAML | [x] |
 | W2 | 2.3 to 2.5 | Sonnet high | Security: who has which level | W1 | M, 700 | [x] |
 | W3 | 2.6 to 2.9 | Sonnet high | Security: each press and open is checked, also after a wait | W2 | L, 900 | [x], one scenario open (Found in W3) |
-| W4 | 2.10 to 2.12 | Sonnet medium | What a colleague reads, after an existing pattern, and the papers | W3 | M, 700 | [ ] |
+| W4 | 2.10 to 2.12 | Sonnet medium | What a colleague reads, after an existing pattern, and the papers | W3 | M, 700 | [x], one scenario open (Found in W4) |
 | **PR 2** W5 | 2.13, 2.14 | Sonnet medium | One number, raised in few places | PR 1 | M, 500 | [ ] |
 | W6 | 2.15, 2.16 | Sonnet high | Many people at once: a mistake shows old data or lets the line hang | W5 | M, 800 | [ ] |
 | W7 | 2.17 to 2.20 | Sonnet medium | One notice, two optional fields, the papers | W6 | M, 700 | [ ] |
@@ -426,10 +426,10 @@ integration tests, a microVM, many people on a real node (phase 9).
 **T3:** `cargo test -p vam-orchestrator --lib -- app_call app_open app_place page_share api::page_calls api::page_actions api::pages use_app outside_action`. Scenarios: the four of W2 and W3, the three changed.
 
 ### W4: what a colleague sees, and the papers (PR 1)
-- [ ] `TA-2.10` **Reading** (R50, R51). `get_page` for a viewer of an app: table B, read counted, no reason when it can't be drawn, `dataVersion` and older versions 404. Tests: each row of tables A and B.
-- [ ] `TA-2.11` **The list** (R52, R53). `GET /v1/pages?shared=true`: the access rule in SQL, so that a page of 50 is full. Tests: paging with apps without access between; the same answer as `page_access` for a
+- [x] `TA-2.10` **Reading** (R50, R51). `get_page` for a viewer of an app: table B, read counted, no reason when it can't be drawn, `dataVersion` and older versions 404. Tests: each row of tables A and B.
+- [x] `TA-2.11` **The list** (R52, R53). `GET /v1/pages?shared=true`: the access rule in SQL, so that a page of 50 is full. Tests: paging with apps without access between; the same answer as `page_access` for a
   set of apps with every kind of audience, so that the two can't drift apart.
-- [ ] `TA-2.12` **Papers** (R40 to R53). `docs/api/openapi.yaml`, the types made from it, the two new codes in `sdk/typescript/src/errors.ts`, `AGENTS.md`, the row in each other spec named in "Spec changes",
+- [x] `TA-2.12` **Papers** (R40 to R53). `docs/api/openapi.yaml`, the types made from it, the two new codes in `sdk/typescript/src/errors.ts`, `AGENTS.md`, the row in each other spec named in "Spec changes",
   statuses, this tracker.
 
 **Traps**
@@ -517,6 +517,10 @@ R59, R60: 2.17. R61: 2.13, 2.18, 2.19. All 22 have an item. TA-2.1 has no requir
 - A retry that is refused right before the stored answer frees no key when the first press ran: else the same key could press twice. A press refused at its own turn frees its key.
 - The core of an app made of files is told no name, for the owner either: the name (`CallContext.by`) reaches only the program of an old app, which can't be shared. `:person` is phase 6.
 - TA-R2 in `1-own-place.md` still names the removed scenario (W4, papers).
+
+### Found in W4
+- **Open.** `only-the-owner-manages-a-shared-app` stays pending, red at `then.14`: it wants `versions.0.cause` `moved_in` after a press and then the share. The move adds no data version when there is a history, so the newest stays `press` (as `sharing-an-app-moves-it-and-keeps-its-data-and-history` shows). Everything else in it passes (tried with that one field left out). TA-R51 stays pending with it.
+- `GET /v1/pages/{id}` checks access once, before it draws. TA-R45 asks no second check for a read.
 
 ## Progress log
 
