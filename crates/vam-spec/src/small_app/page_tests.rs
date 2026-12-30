@@ -514,3 +514,24 @@ fn the_mistakes_of_one_screen_and_its_marks_come_at_once() {
         "buttons for connected tools are not in this part",
     );
 }
+
+/// TA-R170: only `:approvers` is written as approvers only, and it asks first as well, so that a
+/// reader that doesn't know the field at least asks.
+#[test]
+fn each_mark_is_written_to_page_json() {
+    for (mark, asks, only) in [
+        (":free", false, false),
+        (":ask", true, false),
+        (":approvers", true, true),
+    ] {
+        let mut texts = files(SCREEN_TEXT);
+        let actions = texts.get("actions.sql").unwrap().replacen(":free", mark, 1);
+        texts.insert("actions.sql".into(), actions);
+        let made = made(&app_of(&texts));
+        let manifest = validate(&made, DEFAULT_CALL_MAX_SECS).expect("a good page.json");
+        assert_eq!(manifest.asks_first("add"), asks, "{mark}");
+        assert_eq!(manifest.approvers_only("add"), only, "{mark}");
+        assert_eq!(made["actions"]["add"].get("approversOnly").is_some(), only);
+        check_publish_rules(&manifest, &["remove".to_string()]).expect("publishable");
+    }
+}

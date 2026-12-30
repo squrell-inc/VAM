@@ -75,7 +75,7 @@ The owner picks who may press "Approve payment". A button can save who pressed i
 
 **TA-R170** WHEN the reader reads `actions.sql` THE SYSTEM SHALL take `:approvers` as a third mark beside `:free` and `:ask`, still exactly one of the three, with the faults of today for two marks, none or an unknown one.
 Proves: only-approvers-press-an-approvers-only-button; Unproven (unit test: vam-spec `app_files` each mark, two marks)
-Status: pending
+Status: met
 
 **TA-R171** WHEN a person presses an approvers-only button THE SYSTEM SHALL press it for the owner and for approvers, and answer anyone else who may press 403 `approvers_only` before the key, a stored answer and the values are looked at, and check it again at its turn by the version that runs then. "Look" gets `level_too_low`, as for every button.
 Proves: only-approvers-press-an-approvers-only-button; Unproven (unit test: vam-orchestrator an approver who is no longer one: while the press waits, and with an old key; a new version that adds the mark while a press waits)
@@ -97,7 +97,7 @@ Status: pending
 **TA-R175** WHEN VAM draws a button whose action is approvers only THE SYSTEM SHALL mark it in the page that it sends out, the same for everybody, so that an app window can grey it, and take that mark from no page source.
 Proves: Unproven (unit test: vam-page a source that writes the mark itself; vam-orchestrator the drawn page of an open, a press and a read)
 Contract: `GET /v1/pages/{id}`, `/open`, `/calls`: the `html`
-Status: pending
+Status: met
 
 ### Picking approvers
 

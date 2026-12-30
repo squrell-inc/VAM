@@ -282,6 +282,25 @@ fn an_action_takes_values_one_mark_a_message_and_a_description() {
     let bare = action_of(":free", "select 1");
     assert!(bare.values.is_empty() && bare.message.is_none());
     assert_eq!(action_of("() :ask", "select 1").mark, Mark::Ask);
+    // TA-R170: the third mark, each pair of marks, and the faults that name all three.
+    assert_eq!(action_of("() :approvers", "select 1").mark, Mark::Approvers);
+    for pair in [
+        ":free :approvers",
+        ":approvers :ask",
+        ":approvers :approvers",
+    ] {
+        says(
+            ACTIONS,
+            &format!("-- name: a {pair}\nselect 1"),
+            &["more than one mark", "`:approvers`"],
+        );
+    }
+    says(
+        ACTIONS,
+        "-- name: a\nselect 1",
+        &["no mark", "`:approvers`"],
+    );
+    says(ACTIONS, "-- name: a :now\nselect 1", &["`:approvers`"]);
     let two = good(
         ACTIONS,
         "-- name: a :free\nselect 1;\nselect 2;\n-- name: b :free\nselect 1",

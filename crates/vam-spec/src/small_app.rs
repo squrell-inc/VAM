@@ -371,7 +371,11 @@ fn action_entry(action: &Action) -> Value {
             (value.name.clone(), field)
         })
         .collect();
-    let mut entry = json!({ "askFirst": action.mark == Mark::Ask, "input": input });
+    // An approvers-only button is also `askFirst`, so that a reader of before at least asks.
+    let mut entry = json!({ "askFirst": action.mark != Mark::Free, "input": input });
+    if action.mark == Mark::Approvers {
+        entry["approversOnly"] = json!(true);
+    }
     if let Some(description) = &action.description {
         entry["description"] = json!(description);
     }
