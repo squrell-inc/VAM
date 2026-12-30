@@ -36,13 +36,22 @@ impl AppSwitches {
     }
 }
 
+/// What the "Make" line says (GN-R30, full-apps FA-R131).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Make {
+    No,
+    /// `page_publish` is offered only for apps made of files.
+    Apps,
+    All,
+}
+
 /// The facts the map is built from, all on hand at run start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
     /// `human.proposeChange` in the resolved harness.
     pub propose_change: bool,
-    /// An explicit allow or ask rule on `builtin:page_publish`.
-    pub page_publish_rule: bool,
+    /// What the agent can make with `page_publish`.
+    pub make: Make,
     /// `delegate_run` is offered (an allow or ask rule).
     pub delegate_offered: bool,
     /// The run may hand off (`delegation::may_hand_off`).
@@ -87,8 +96,12 @@ pub fn lines(facts: &Facts) -> Vec<String> {
     let can_ask = facts.ask_person_offered && ask_on;
 
     let mut out = Vec::new();
-    if facts.page_publish_rule && make_on {
-        out.push("Make: cards, documents, decks and apps with page_publish.".to_string());
+    match facts.make {
+        Make::All if make_on => {
+            out.push("Make: cards, documents, decks and apps with page_publish.".to_string());
+        }
+        Make::Apps if make_on => out.push("Make: apps with page_publish.".to_string()),
+        _ => {}
     }
     if can_delegate {
         let mut line = format!("Hand over: Agents you can hand work to: {}.", facts.agents);
@@ -175,7 +188,7 @@ mod tests {
     fn quiet() -> Facts {
         Facts {
             propose_change: false,
-            page_publish_rule: false,
+            make: Make::No,
             delegate_offered: false,
             may_hand_off: true,
             agents: 0,
@@ -189,7 +202,7 @@ mod tests {
     fn all_on() -> Facts {
         Facts {
             propose_change: true,
-            page_publish_rule: true,
+            make: Make::All,
             delegate_offered: true,
             may_hand_off: true,
             agents: 3,
@@ -249,11 +262,11 @@ mod tests {
         assert!(!page_publish_rule(None));
         let make = "Make: cards, documents, decks and apps with page_publish.";
         let mut facts = quiet();
-        facts.page_publish_rule = true;
+        facts.make = Make::All;
         assert!(lines(&facts).contains(&make.to_string()));
-        facts.page_publish_rule = false;
+        facts.make = Make::No;
         assert!(!lines(&facts).iter().any(|l| l.starts_with("Make:")));
-        facts.page_publish_rule = true;
+        facts.make = Make::All;
         facts.app = Some(AppSwitches {
             make: false,
             delegate: true,
@@ -324,6 +337,21 @@ mod tests {
         let mut web_only = all_on();
         web_only.web = false;
         assert_eq!(lines(&web_only).last().unwrap(), "Not here: web.");
+    }
+
+    /// FA-R131: the line without a rule, for apps only.
+    #[test]
+    fn make_says_apps_where_only_apps_give_the_tool() {
+        let mut facts = quiet();
+        facts.make = Make::Apps;
+        assert_eq!(lines(&facts)[0], "Make: apps with page_publish.");
+        facts.app = Some(AppSwitches {
+            make: false,
+            delegate: true,
+            ask_person: true,
+            approvals_deny: false,
+        });
+        assert!(!lines(&facts).iter().any(|l| l.starts_with("Make")));
     }
 
     #[test]

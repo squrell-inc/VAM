@@ -1,0 +1,16 @@
+piece: agent-that-may-not-use-apps
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that may not use apps
+    description: Only a rule that denies use_app; default deny
+    role: Tester
+    systemInstructions: Use the tools when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:use_app", decision: deny }

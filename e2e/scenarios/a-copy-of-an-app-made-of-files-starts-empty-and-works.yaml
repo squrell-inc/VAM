@@ -1,0 +1,79 @@
+id: a-copy-of-an-app-made-of-files-starts-empty-and-works
+title: A copy of an app made of files starts empty and works
+description: >
+  The owner's app has a row. The owner marks it as an org template and a member copies it. The copy shows none of the owner's data, the member presses add, and the owner's data stays as it was.
+tags: [chat, apps]
+needs: process
+nodeEnv:
+  VAMD_APP_IDLE_SECS: "5"
+given:
+  - org-admin
+  - agent-that-builds-apps
+  - org-member
+when:
+  - chat: "e2e-step:build Write the snack app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Snack money } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: y1, body: {"action": "add", "input": {"title": "Owner tea", "cost": "12"}}, fields: { status: ok, durable: true } }
+  - sleep: { secs: 25 }
+then:
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/template", status: 200, body: { scope: org } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/page-templates/{{pg}}/copy", status: 200, idempotencyKey: yc1, body: { label: My snacks }, remember: { field: pageId, as: pg2 }, fields: { spaceId: { present: true } } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pages/{{pg2}}", status: 200, contains: "app.blocks", lacks: "Owner tea" }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pages/{{pg2}}", status: 200, lacks: "Total: 12 rupees", fields: { version.html: { contains: "No snacks yet" } } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg2}}/calls", status: 200, idempotencyKey: yc2, body: {"action": "add", "input": {"title": "Member chips", "cost": "3"}}, fields: { status: ok, durable: true, result.message: Added Member chips, state.items.0.title: Member chips, state.items.1: { absent: true }, state.total.line: "Total: 3 rupees" } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pages/{{pg2}}", status: 200, lacks: "Owner tea", fields: { version.html: { contains: "Total: 3 rupees" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, lacks: "Member chips", fields: { version.html: { contains: "Total: 12 rupees" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/app_data.rs
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+  - vam:crates/vam-storage/src/workspace.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

@@ -183,7 +183,7 @@ Status: met
 
 ### A press
 
-**DS-R220** WHEN a machine asks to save after a press and a data folder changed THE SYSTEM SHALL add a version from the frozen image with cause "press", the caller, the press id and the page version, and answer the machine only when it is on disk.
+**DS-R220** WHEN a machine asks to save after a press and a data folder changed THE SYSTEM SHALL add a version from the frozen image with cause "press", the caller, the press id and the page version, and answer the machine only when it is on disk. A save after a prepare that ran missing changes has cause "tables changed" (FA-R76).
 Proves: app_data::press_tests::a_press_adds_one_version_with_caller_press_and_app_version; an-app-call-reply-says-durable-after-the-checkpoint; a-press-while-a-run-waits-for-approval-is-kept
 Unproven: on a microVM in the build thread (no KVM). The image path is tested on images made with `mke2fs`; the firecracker scenarios cover it at release.
 Status: met
@@ -475,3 +475,7 @@ Docs in the same phase: `storage/turn-commits.md`, `telemetry/event-catalog.md` 
 | 2026-12-25 | DS-R204 | A | the build | the DS2 build | On the process backend a publish is also refused when the page itself lies inside another app's data folder, because saved lists leave those files out. |
 | 2026-12-25 | none | A | the build | the DS2 build | Inside the node: a turn whose app data can't be copied is not committed; an image publish writes at most 16 MiB and 2,000 files into the machine; the manifest hash of a data save in the machine's log reads `version:N`; new table `data_set_daily_job` and column `run_suspend.app_data`. |
 | 2026-12-25 | none | A | the fix, told to the coordinator | the paused-press fix | No requirement changes. DS-R220 and DS-R226 were not met for a press into the machine of a run that waits for an approval: the machine had dropped the run's lease, so VAM refused the save, and nothing noted it. The machine now keeps the lease while its task waits, and a press after which no save began sets `not_saved` with reason `read_failed`. |
+| 2026-12-29 | DS-R204 | A | coordinator 2026-12-29 11:36Z | #623 | For an app made of files and an old app in one folder, the refusal names the folder and not `/dataFolder` (FA-R50). From FA2, `full-apps/2-publish-and-press.md`. |
+| 2026-12-29 | DS-R220 | B | coordinator 2026-12-29 11:36Z | #623 | A save after a publish's prepare has cause "agent edit" and the run (FA-R38). From FA2, `full-apps/2-publish-and-press.md`. |
+| 2026-12-29 | DS-R220 | B | coordinator 2026-12-29 11:52Z | | A save after a prepare that ran missing changes has cause `tables_changed` (FA-R76). From FA3, `full-apps/3-tables-that-change.md`. |
+| 2026-12-29 | DS-R220 | B | coordinator 2026-12-29 12:09Z | | An open's prepare saves with cause `tables_changed` or `agent_edit`, by `vam` (FA-R153) |

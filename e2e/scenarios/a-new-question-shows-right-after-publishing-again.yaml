@@ -1,0 +1,100 @@
+id: a-new-question-shows-right-after-publishing-again
+title: A new question shows right after publishing again
+description: >
+  The owner presses add. The agent then adds a question, publishes and stays live on an approval. The page opens with the data of the new question, not with the data of the earlier press.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:build Write the snack app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Snack money } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: n1, body: {"action": "add", "input": {"title": "Tea", "cost": "12"}}, fields: { status: ok, durable: true } }
+  - chat: { text: "e2e-step:grow Show the biggest one too", thread: continue }
+  - expect: { approval: pending, tool: delete_file }
+then:
+  - expect: { thread: { role: tool, contains: "\"version\":2" } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.version: 2, version.html: { contains: "Biggest: Tea at 12" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.html: { contains: "Total: 12 rupees" } } }
+  - expect: { approval: pending, tool: delete_file }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/api/page_calls.rs
+  - vam:crates/vam-orchestrator/src/page_calls.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { step: grow, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/queries.sql
+          content: |
+            -- name: items :many
+            select id, title, cost from snack order by id;
+
+            -- name: total :one
+            select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+
+            -- name: biggest :one
+            select 'Biggest: ' || title || ' at ' || cost as line from snack order by cost desc, id limit 1;
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/app.blocks
+            content: |
+              root = Page("Snack money", [Text(data.total.line), Text(data.biggest.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+  - when: { step: grow, toolName: write_file }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { step: grow, toolName: page_publish }
+    reply: { toolCall: { name: delete_file, args: { path: hold.txt } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+  - when: { step: grow }
+    reply: { text: Done. }
+status: active

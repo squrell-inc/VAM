@@ -237,7 +237,7 @@ async fn get_page(
         return Err(missing());
     }
     let row = version_row(&state, &page, version)?;
-    let layout = crate::manager::drive9_layout();
+    let layout = crate::app_call::node_layout();
     let (space, hash) = (page.space_id.clone(), row.manifest_hash.clone());
     // A page is drawn here from its stored sources, with the org theme and the clock.
     let theme = crate::app_call_page::node_theme(&state.store);

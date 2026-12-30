@@ -101,6 +101,12 @@ impl Drive9Layout {
         self.data_sets_dir().join(format!("{id}.db"))
     }
 
+    /// A file here says that the session's image never becomes a golden template: its skills are
+    /// not the ones the template would be keyed by.
+    pub fn no_template_path(&self, session_id: &str) -> PathBuf {
+        self.session_dir(session_id).join("no-template")
+    }
+
     pub fn session_image_path(&self, session_id: &str) -> PathBuf {
         self.session_dir(session_id).join("drive9.ext4")
     }

@@ -1,5 +1,6 @@
 //! The steps that talk to a running task: `send` (steer or queue a message), `stop` (end the
-//! task through the run's stop route) and `answer` (answer the pending question).
+//! task through the run's stop route) and `answer` (answer the pending question). Also the steps
+//! that send requests at the same moment: `decide-together` and `together`.
 //!
 //! This module is a child of `engine`, so it reads the engine's private state; the shared
 //! runner files only register the three steps.
@@ -9,6 +10,7 @@ use crate::api::seg;
 use crate::scenario::Class;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 /// `send: { text, mode: steer|queue, refused, as }`
 #[derive(Debug, Clone, Deserialize)]
@@ -75,6 +77,79 @@ pub struct DecideTogether {
     /// Alias of the `org` piece whose identity decides; the run's identity when omitted.
     #[serde(rename = "as")]
     pub as_: Option<String>,
+}
+
+/// `together: { as, requests, oneOf }`: different requests sent at the same moment.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Together {
+    /// Alias of the `org` piece whose key sends the requests; the bootstrap key when omitted.
+    #[serde(rename = "as")]
+    pub as_: Option<String>,
+    /// 2 to 8 requests.
+    pub requests: Vec<TogetherRequest>,
+    /// Fields that exactly one of the answers has, whichever it is.
+    #[serde(rename = "oneOf")]
+    pub one_of: Option<BTreeMap<String, serde_yaml::Value>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TogetherRequest {
+    /// `post` when omitted. A write goes out with a fresh `Idempotency-Key`.
+    pub method: Option<String>,
+    pub path: String,
+    /// The JSON body; without it a POST sends `{}`.
+    pub body: Option<serde_yaml::Value>,
+    /// The exact status vamd must answer.
+    pub status: u16,
+    /// Dotted paths into the JSON answer, matched as in other `fields`.
+    pub fields: Option<BTreeMap<String, serde_yaml::Value>>,
+}
+
+/// How long one request of `together` waits: a write may wait its turn in a queue, as in `flood`.
+const TOGETHER_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// One line per answer that is not what its request wants, and one when `one_of` does not hold
+/// for exactly one answer. `wants` and `replies` are in the same order.
+fn together_problems(
+    wants: &[TogetherRequest],
+    one_of: Option<&BTreeMap<String, serde_yaml::Value>>,
+    replies: &[(u16, String)],
+) -> Vec<String> {
+    let parsed: Vec<Value> = replies
+        .iter()
+        .map(|(_, body)| serde_json::from_str(body).unwrap_or(Value::Null))
+        .collect();
+    let mut bad = Vec::new();
+    for (n, ((want, (status, body)), json)) in wants.iter().zip(replies).zip(&parsed).enumerate() {
+        let at = format!("request {} ({})", n + 1, want.path);
+        if *status != want.status {
+            bad.push(format!(
+                "{at}: {status} {body} (want status {})",
+                want.status
+            ));
+        } else if let Some(fields) = &want.fields {
+            let wrong = super::field_problems(json, fields);
+            if !wrong.is_empty() {
+                bad.push(format!("{at}: {}", wrong.join("; ")));
+            }
+        }
+    }
+    if let Some(one_of) = one_of {
+        let have = parsed
+            .iter()
+            .filter(|json| super::field_problems(json, one_of).is_empty())
+            .count();
+        if have != 1 {
+            let all: Vec<&str> = replies.iter().map(|(_, b)| b.as_str()).collect();
+            bad.push(format!(
+                "`oneOf`: {have} answers have its fields, want exactly 1: {}",
+                all.join(" | ")
+            ));
+        }
+    }
+    bad
 }
 
 /// How often a parked run's approvals are read, 250 ms apart, before giving up.
@@ -501,5 +576,134 @@ impl Engine {
             })
         })
         .map_err(|e| self.wait_fail(e, "the run resumes after both decisions", Some(i)))
+    }
+
+    /// `together`: every request leaves at the same moment, then each answer is judged.
+    pub(super) fn together(&mut self, t: &Together) -> Result<(), Fail> {
+        let key = self.key_of(t.as_.as_deref())?;
+        let bearer = key.unwrap_or_else(|| self.api.key().to_string());
+        let mut wants = Vec::new();
+        let mut calls = Vec::new();
+        for r in &t.requests {
+            let method = r.method.as_deref().unwrap_or("post").to_ascii_uppercase();
+            let method = reqwest::Method::from_bytes(method.as_bytes())
+                .map_err(|e| Fail::new(Class::Scenario, "a `together` method", e.to_string()))?;
+            let path = self.expand_draft_urns(&self.expand(&r.path, true)?, true)?;
+            let body = match &r.body {
+                Some(b) => Some(serde_json::to_value(self.expand_value(b)?).map_err(|e| {
+                    Fail::new(Class::Scenario, "together body", format!("not JSON: {e}"))
+                })?),
+                None => (method == reqwest::Method::POST).then(|| json!({})),
+            };
+            let fields = match &r.fields {
+                Some(f) => Some(self.expand_fields(f)?),
+                None => None,
+            };
+            // Drawn here, in order, so the runner's counter stays on one thread.
+            let idem = (method != reqwest::Method::GET).then(|| self.api.fresh_key());
+            wants.push(TogetherRequest {
+                path: path.clone(),
+                fields,
+                ..r.clone()
+            });
+            calls.push((method, path, body, idem));
+        }
+        let one_of = match &t.one_of {
+            Some(f) => Some(self.expand_fields(f)?),
+            None => None,
+        };
+        let (base, boot_key, ca) = (
+            self.api.base().to_string(),
+            self.api.key().to_string(),
+            self.api.ca_path().map(std::path::Path::to_path_buf),
+        );
+        // One client per request: a client is not shared between threads.
+        let replies = std::thread::scope(|scope| {
+            let sent: Vec<_> = calls
+                .iter()
+                .map(|(method, path, body, idem)| {
+                    let (base, boot_key, ca, bearer) = (&base, &boot_key, &ca, &bearer);
+                    scope.spawn(move || {
+                        crate::api::Api::with_ca_path(base, boot_key, "together", ca.clone())
+                            .call_within(
+                                method.clone(),
+                                path,
+                                body.as_ref(),
+                                Some(bearer),
+                                idem.as_deref(),
+                                Some(TOGETHER_WAIT),
+                            )
+                    })
+                })
+                .collect();
+            sent.into_iter().map(|h| h.join()).collect::<Vec<_>>()
+        });
+        let mut answers = Vec::new();
+        for reply in replies {
+            let reply = reply
+                .map_err(|_| Fail::new(Class::Env, "together", "a request thread panicked"))?
+                .map_err(conn)?;
+            answers.push((reply.status, reply.body));
+        }
+        let bad = together_problems(&wants, one_of.as_ref(), &answers);
+        if bad.is_empty() {
+            return Ok(());
+        }
+        Err(Fail::new(
+            Class::Product,
+            "every request sent together is answered as expected",
+            bad.join("; "),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::Step;
+
+    fn step(yaml: &str) -> Together {
+        let Step::Together(t) = serde_yaml::from_str::<Step>(yaml).unwrap() else {
+            panic!("a together step");
+        };
+        t
+    }
+
+    #[test]
+    fn together_parses_and_takes_no_unknown_field() {
+        let t = step(
+            "together: { as: a, requests: [{ path: /x, body: {}, status: 200 }, { method: get, path: /y, status: 204 }], oneOf: { coldStart: true } }",
+        );
+        assert_eq!(t.as_.as_deref(), Some("a"));
+        assert_eq!(t.requests.len(), 2);
+        assert_eq!(t.requests[0].method, None);
+        assert!(t.one_of.is_some());
+        for bad in [
+            "together: { requests: [], oneof: {} }",
+            "together: { requests: [{ path: /x, status: 200, field: {} }] }",
+            "together: { requests: [{ path: /x }] }",
+        ] {
+            assert!(serde_yaml::from_str::<Step>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn together_judges_each_answer_and_one_of_wants_exactly_one() {
+        let t = step(
+            "together: { requests: [{ path: /x, status: 200, fields: { status: ok } }, { path: /y, status: 200 }], oneOf: { coldStart: true } }",
+        );
+        let judge = |a: (u16, &str), b: (u16, &str)| {
+            let replies = [(a.0, a.1.to_string()), (b.0, b.1.to_string())];
+            together_problems(&t.requests, t.one_of.as_ref(), &replies)
+        };
+        let cold = r#"{"status":"ok","coldStart":true}"#;
+        let warm = r#"{"status":"ok","coldStart":false}"#;
+        assert!(judge((200, cold), (200, warm)).is_empty());
+        assert!(judge((200, warm), (200, cold)).is_empty());
+        assert!(judge((200, warm), (200, warm))[0].contains("0 answers"));
+        assert!(judge((200, cold), (200, cold))[0].contains("2 answers"));
+        assert!(judge((429, cold), (200, warm))[0].contains("want status 200"));
+        let wrong = judge((200, r#"{"status":"no","coldStart":true}"#), (200, warm));
+        assert!(wrong[0].contains("status"), "{wrong:?}");
     }
 }

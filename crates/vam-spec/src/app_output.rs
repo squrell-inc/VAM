@@ -6,6 +6,7 @@
 
 use serde_json::{Map, Value};
 
+use crate::app_core::{CorePart, Place, MAX_CORE_LIST, MAX_FAULTS, MAX_WRONG_CHARS};
 use crate::v1::RunAppHandlerResponse;
 
 /// Longest `result.message` handed on, in characters.
@@ -124,6 +125,47 @@ pub fn read_answer(resp: &RunAppHandlerResponse) -> HandlerAnswer {
     }
 }
 
+/// The part that only `vam-app` gives (full-apps FA-R6), from the same output that
+/// [`read_answer`] reads: `None` without a `core`, or with one of another shape. The machine is not
+/// trusted, so lists and texts are cut to their limits.
+pub fn read_core(resp: &RunAppHandlerResponse) -> Option<CorePart> {
+    let Ok(Value::Object(mut out)) = serde_json::from_slice::<Value>(&resp.stdout) else {
+        return None;
+    };
+    let core = out.remove("core").filter(Value::is_object)?;
+    let mut core: CorePart = serde_json::from_value(core).ok()?;
+    let cut = |text: &mut String| *text = clip_chars(text, MAX_WRONG_CHARS);
+    core.more.truncate(MAX_CORE_LIST);
+    core.more.iter_mut().for_each(cut);
+    core.changes.truncate(MAX_CORE_LIST);
+    core.changes.iter_mut().for_each(cut);
+    core.faults.truncate(MAX_FAULTS);
+    for fault in &mut core.faults {
+        cut(&mut fault.file);
+        cut(&mut fault.wrong);
+        cut(&mut fault.fix);
+        match &mut fault.place {
+            Some(Place::Question(name) | Place::Action(name)) => cut(name),
+            None => {}
+        }
+    }
+    // Every question is kept: the whole answer is 256 KB at most.
+    core.columns = std::mem::take(&mut core.columns)
+        .into_iter()
+        .map(|(mut name, mut columns)| {
+            cut(&mut name);
+            columns.truncate(MAX_CORE_LIST);
+            for column in &mut columns {
+                cut(&mut column.name);
+                cut(&mut column.kind);
+                column.note.iter_mut().for_each(cut);
+            }
+            (name, columns)
+        })
+        .collect();
+    Some(core)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +257,63 @@ mod tests {
             let text = got.error_text(7).unwrap();
             assert!(text.contains(words), "{text}");
         }
+    }
+
+    #[test]
+    fn core_is_kept_for_each_kind_of_answer() {
+        let core = json!({"needs": "tables", "more": ["todos"], "columns": {
+            "todos": [{"name": "title", "type": "TEXT"}]
+        }, "faults": [{"file": "queries.sql", "line": 2, "place": {"question": "todos"},
+                       "wrong": "w", "fix": "f"}]});
+        let good = answered(json!({"ok": true, "state": {"todos": []}, "core": core}));
+        let refused = answered(json!({
+            "ok": false, "error": {"code": "needs_prepare", "message": "m"}, "core": core
+        }));
+        for resp in [good, refused] {
+            let got = read_core(&resp).unwrap();
+            assert_eq!(got.needs, Some(crate::app_core::Needs::Tables));
+            assert_eq!(got.more, ["todos"]);
+            assert_eq!(got.faults[0].place, Some(Place::Question("todos".into())));
+            assert_eq!(got.columns["todos"][0].kind, "TEXT");
+        }
+    }
+
+    #[test]
+    fn an_old_answer_reads_as_before_also_one_with_a_core_of_its_own() {
+        assert_eq!(read_core(&answered(json!({"ok": true}))), None);
+        for core in [json!("mine"), json!([1]), json!({"needs": "coffee"})] {
+            let resp = answered(json!({"ok": true, "state": {"n": 1}, "core": core}));
+            assert_eq!(read_core(&resp), None, "{core}");
+            assert_eq!(
+                read_answer(&resp),
+                HandlerAnswer::Worked {
+                    result: json!({}),
+                    state: Some(json!({"n": 1}))
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn core_is_cut_to_its_limits() {
+        let fault = json!({"file": "f", "wrong": "w".repeat(900), "fix": "x".repeat(900)});
+        let core = json!({"faults": vec![fault; 30], "more": vec!["a"; 500]});
+        let got = read_core(&answered(json!({"ok": false, "core": core}))).unwrap();
+        assert_eq!(got.faults.len(), MAX_FAULTS);
+        assert_eq!(got.faults[0].wrong.len(), MAX_WRONG_CHARS);
+        assert_eq!(got.faults[0].fix.len(), MAX_WRONG_CHARS);
+        assert_eq!(got.more.len(), MAX_CORE_LIST);
+    }
+
+    /// An app may have more questions than any other list holds, and a publish checks the page
+    /// against the columns of each.
+    #[test]
+    fn core_keeps_the_columns_of_every_question() {
+        let columns: Map<String, Value> = (0..MAX_CORE_LIST + 100)
+            .map(|i| (format!("q{i:04}"), json!([{"name": "a", "type": ""}])))
+            .collect();
+        let core = json!({"columns": columns});
+        let got = read_core(&answered(json!({"ok": true, "core": core}))).unwrap();
+        assert_eq!(got.columns.len(), MAX_CORE_LIST + 100);
     }
 }

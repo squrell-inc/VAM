@@ -27,6 +27,7 @@ when:
         - "fix: set VAMD_SUSPEND=1 in /etc/vam/vamd.env and restart vamd"
         - "unknown document reader [needed]: the base manifest does not list its tools"
         - "unknown page renderer [optional]: the base manifest does not list its tools"
+        - "unknown app core [optional]: the base manifest does not list its tools"
         - "not checked main model [needed]: needs an admin key"
         - "not checked broker memory [optional]: needs an admin key"
         - "needed features not working (3): folder sandbox, document reader, main model"

@@ -328,6 +328,142 @@ fn apply_landlock(policy: &LandlockPolicy, deny_tcp: bool) -> Result<bool, std::
     }
 }
 
+/// What the core of an app made of files may reach (full-apps FA-R42). Nothing else.
+pub(crate) struct CorePolicy<'a> {
+    /// The core's own program, which it may run and read.
+    pub program: &'a std::path::Path,
+    /// The opened data folder and whether it may be written to. `None` for a check, and for a
+    /// look whose folder is missing.
+    pub data: Option<(std::os::fd::BorrowedFd<'a>, bool)>,
+    /// The opened folder of a trial's copy, which may be written to (FA-R72).
+    pub copy: Option<std::os::fd::BorrowedFd<'a>>,
+}
+
+/// Locks the calling process to `policy` and `/dev/urandom`, with no TCP. Unlike
+/// [`apply_landlock_sandbox`] it fails closed: a kernel without Landlock ABI 4, and any rule that
+/// can't be added, is an error.
+///
+/// Safe to call from a `pre_exec` closure: it allocates nothing and reads no env.
+pub(crate) fn apply_for_core(policy: &CorePolicy<'_>) -> std::io::Result<()> {
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    {
+        let abi = probe_landlock_abi();
+        if abi < NET_ABI {
+            return Err(std::io::Error::from_raw_os_error(libc::ENOSYS));
+        }
+        // SAFETY: a plain system call.
+        if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let attr = LandlockRulesetAttr {
+            handled_access_fs: supported_fs_access_mask(abi),
+            handled_access_net: ACCESS_NET_BIND_TCP | ACCESS_NET_CONNECT_TCP,
+        };
+        // SAFETY: the pointer and the size describe `attr`.
+        let ruleset = unsafe {
+            libc::syscall(
+                SYS_LANDLOCK_CREATE_RULESET,
+                &attr as *const _,
+                std::mem::size_of::<LandlockRulesetAttr>(),
+                0u32,
+            )
+        };
+        if ruleset < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let ruleset = ruleset as i32;
+        let locked = add_core_rules(ruleset, policy).and_then(|()| {
+            // SAFETY: `ruleset` is the descriptor made above.
+            if unsafe { libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset, 0u32) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+        // SAFETY: `ruleset` is ours and is not used again.
+        unsafe { libc::close(ruleset) };
+        locked
+    }
+    #[cfg(not(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
+    {
+        let _ = (policy.program, &policy.data, &policy.copy);
+        Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn add_core_rules(ruleset: i32, policy: &CorePolicy<'_>) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let add = |parent_fd: i32, allowed_access: u64| {
+        let rule = LandlockPathBeneathAttr {
+            allowed_access,
+            parent_fd,
+        };
+        // SAFETY: the pointer is to `rule`, which lives through the call.
+        let added = unsafe {
+            libc::syscall(
+                SYS_LANDLOCK_ADD_RULE,
+                ruleset,
+                LANDLOCK_RULE_PATH_BENEATH,
+                &rule as *const _,
+                0u32,
+            )
+        };
+        if added != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    // A rule on a file may hold only rights of files, or the kernel refuses it.
+    let add_file = |path: &CStr, access: u64| {
+        // SAFETY: a C string; the result is checked.
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let added = add(fd, access);
+        // SAFETY: `fd` is ours and is not used again.
+        unsafe { libc::close(fd) };
+        added
+    };
+    // The program's path as a C string, without an allocation.
+    let mut program = [0u8; libc::PATH_MAX as usize];
+    let path = policy.program.as_os_str().as_bytes();
+    let too_long = || std::io::Error::from_raw_os_error(libc::ENAMETOOLONG);
+    program
+        .get_mut(..path.len())
+        .ok_or_else(too_long)?
+        .copy_from_slice(path);
+    let program = CStr::from_bytes_until_nul(&program).map_err(|_| too_long())?;
+
+    const READ: u64 = ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR;
+    // What SQLite does with a database and its journal.
+    const WRITE: u64 = READ
+        | ACCESS_FS_WRITE_FILE
+        | ACCESS_FS_TRUNCATE
+        | ACCESS_FS_MAKE_REG
+        | ACCESS_FS_REMOVE_FILE;
+
+    add_file(program, ACCESS_FS_EXECUTE | ACCESS_FS_READ_FILE)?;
+    add_file(c"/dev/urandom", ACCESS_FS_READ_FILE)?;
+    if let Some((folder, writable)) = &policy.data {
+        add(folder.as_raw_fd(), if *writable { WRITE } else { READ })?;
+    }
+    if let Some(folder) = &policy.copy {
+        add(folder.as_raw_fd(), WRITE)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

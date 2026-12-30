@@ -407,9 +407,9 @@ pub struct SqliteWorkflowStore {
     /// Stop requests and workspace settlement of the sessions with a run
     /// being dispatched (AR-2.6). In memory: a restart has no dispatcher.
     pub session_ends: crate::session_end::SessionEnds,
-    /// Per-session state of data checkpoints: the "handler ran" mark, the generation of the
-    /// current call and its outcome (AD-5c.5). Lane 4's call path calls
-    /// `app_data.mark_handler_ran`.
+    /// Per-session state of data checkpoints: the permit to save, the generation of the
+    /// current call and its outcome (AD-5c.5). A press and the prepare of a publish call
+    /// `app_data.allow_save`.
     pub app_data: crate::app_data::AppDataGate,
     /// vamd's database did not open and this is an empty one in memory (DS-R214).
     pub(crate) degraded: std::sync::atomic::AtomicBool,
@@ -434,6 +434,8 @@ pub struct SqliteWorkflowStore {
     pub(crate) effect_inflight: Mutex<std::collections::HashMap<String, usize>>,
     /// Paused marks that did not save yet (`whose_words`): every check reads them.
     pub(crate) unsaved_marks: crate::whose_words::UnsavedMarks,
+    /// The opens and stays that keep an app's machine awake (FA-R166).
+    pub(crate) app_use: crate::app_use::AppUse,
     /// `use_app` calls the gate cleared and the tool has not run yet (UA-R30).
     pub(crate) use_app: crate::use_app::Clearances,
     /// Woken when a run reaches a terminal state: a queued message may be able to
@@ -692,6 +694,7 @@ impl SqliteWorkflowStore {
             deferred_runs: Mutex::new(std::collections::HashMap::new()),
             effect_inflight: Mutex::new(std::collections::HashMap::new()),
             unsaved_marks: Default::default(),
+            app_use: Default::default(),
             use_app: Default::default(),
             queue_wake: tokio::sync::Notify::new(),
             resume_wake: tokio::sync::Notify::new(),
@@ -3576,6 +3579,7 @@ impl SqliteWorkflowStore {
     pub fn remove_thread_recorder(&self, session_id: &str) {
         crate::skill_cards::forget_session(session_id);
         self.app_data.forget(session_id);
+        self.app_use.forget(session_id);
         self.session_ends.forget_guest(session_id);
         if let Ok(mut lock) = self.thread_recorders.write() {
             lock.remove(session_id);
@@ -6309,6 +6313,7 @@ mod tests {
             deciding_rule: String::new(),
             always_offered: always,
             locked_reason: reason.to_string(),
+            for_app_calls: false,
         };
         store
             .record_session_tool_targets(
@@ -6413,6 +6418,7 @@ mod tests {
                         deciding_rule: String::new(),
                         always_offered: false,
                         locked_reason: stamped.to_string(),
+                        for_app_calls: false,
                     }],
                 )
                 .expect("rows");

@@ -120,6 +120,9 @@ pub(super) fn make_workspaces(layout: &Drive9Layout, plan: &Plan<'_>) -> io::Res
             .map_err(io::Error::other)?;
         let root = crate::page_publish::root_of(&back.list.page.path);
         for file in pinned.files {
+            if crate::page_publish::stays_out_of_workspace(&back.list.page.path, &file.path) {
+                continue;
+            }
             let path = format!("workspace/{root}{}", file.path);
             // Two apps may share a file when one's folder lies in the other's.
             if !files.iter().any(|known| known.path == path) {

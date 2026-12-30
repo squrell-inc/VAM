@@ -8,6 +8,7 @@
 //! through `vam_page::clean`.
 
 mod app;
+mod app_words;
 mod ask;
 mod catalog;
 mod check;
@@ -30,6 +31,7 @@ mod template;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use app::draw_app_issues;
 pub use app::{check_app_page, draw_app_page};
 pub use catalog::{
     catalog, catalog_digest, parse_catalog, Catalog, Component, PropSpec, PropType, CATALOG_JSON,
@@ -79,11 +81,18 @@ pub struct CheckOptions<'a> {
     /// The caller's read-only workspace file source: `Html` images and `Image` files are looked up
     /// in it. When absent, `Image` paths are checked for shape only and `Html` cannot load files.
     pub files: Option<&'a dyn FileSource>,
+    /// The app made of files that the program belongs to: the issues then name its files and not
+    /// those of an app with `page.json` (full-apps FA-R34).
+    pub app: Option<&'a crate::app_files::App>,
 }
 
 impl CheckOptions<'_> {
     pub fn new(kind: Kind) -> Self {
-        CheckOptions { kind, files: None }
+        CheckOptions {
+            kind,
+            files: None,
+            app: None,
+        }
     }
 }
 
@@ -99,6 +108,9 @@ pub struct Checked {
     /// The ones the page asks the person about: a `Form` or `Button` that uses the action, a row
     /// button included, has a `confirm` or the tone "danger".
     pub asking_actions: Vec<String>,
+    /// The `page.json` starts the core of an app made of files, so the data may name lists that
+    /// are cut (FA-R48). The data of other pages is theirs alone.
+    pub made_of_files: bool,
     /// Never blocking; at most [`MAX_ISSUES`].
     pub warnings: Vec<Issue>,
     /// How many warnings were left out of `warnings`.
@@ -128,9 +140,23 @@ pub(crate) fn check_with_schema(
     schema: Option<Value>,
     opts: &CheckOptions<'_>,
 ) -> Result<Checked, Failed> {
-    let fail = |issues: Vec<Issue>| {
+    check_asking(program, manifest, schema, opts).0
+}
+
+/// [`check_with_schema`], and the actions that the page asks about, which a program with errors
+/// has too.
+pub(crate) fn check_asking(
+    program: &str,
+    manifest: Option<&Value>,
+    schema: Option<Value>,
+    opts: &CheckOptions<'_>,
+) -> (Result<Checked, Failed>, Vec<String>) {
+    let fail = |mut issues: Vec<Issue>| {
+        if opts.app.is_some() {
+            issues.iter_mut().for_each(app_words::reword);
+        }
         let (issues, omitted) = issue::cap_issues(issues);
-        Failed { issues, omitted }
+        (Err(Failed { issues, omitted }), Vec::new())
     };
     let top = |code, message: String, fix: &str| {
         Issue::new(Severity::Error, code, "/", 0, 0, message, fix)
@@ -138,11 +164,11 @@ pub(crate) fn check_with_schema(
     let cat = match catalog() {
         Ok(c) => c,
         Err(e) => {
-            return Err(fail(vec![top(
+            return fail(vec![top(
                 Code::Syntax,
                 format!("the catalog file is not readable: {e}"),
                 "",
-            )]))
+            )])
         }
     };
     let mut issues: Vec<Issue> = Vec::new();
@@ -171,7 +197,7 @@ pub(crate) fn check_with_schema(
             ),
             "simplify the page",
         ));
-        return Err(fail(issues));
+        return fail(issues);
     }
     let prog = match parse(program) {
         Ok(p) => p,
@@ -185,7 +211,7 @@ pub(crate) fn check_with_schema(
                 pe.message,
                 pe.fix,
             ));
-            return Err(fail(issues));
+            return fail(issues);
         }
     };
     let mut ck = check::Checker::new(
@@ -219,18 +245,25 @@ pub(crate) fn check_with_schema(
         }
     }
     let has_error = issues.iter().any(|i| i.severity == Severity::Error);
+    if opts.app.is_some() {
+        issues.iter_mut().for_each(app_words::reword);
+    }
     let (issues, omitted) = issue::cap_issues(issues);
     if has_error {
-        return Err(Failed { issues, omitted });
+        return (Err(Failed { issues, omitted }), asking);
     }
-    Ok(Checked {
+    let checked = Checked {
         program: prog,
         kind: opts.kind,
         schema,
         actions: used,
-        asking_actions: asking,
+        asking_actions: asking.clone(),
+        made_of_files: manifest
+            .and_then(|m| m.pointer("/handler/command"))
+            .is_some_and(|c| *c == serde_json::json!([crate::small_app::COMMAND])),
         warnings: issues,
         warnings_omitted: omitted,
         catalog_digest: catalog_digest(),
-    })
+    };
+    (Ok(checked), asking)
 }

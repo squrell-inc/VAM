@@ -6,7 +6,7 @@
 use serde_json::Value;
 use vam_page::{CleanPage, FileSource};
 
-use super::{check, render_with_print, CheckOptions, Checked, Issue, Kind, Theme};
+use super::{app_words, check, render_with_print, CheckOptions, Checked, Issue, Kind, Theme};
 
 fn issues_text(issues: &[Issue]) -> String {
     issues
@@ -27,6 +27,7 @@ pub fn check_app_page(
     let opts = CheckOptions {
         kind: Kind::App,
         files: Some(files),
+        app: None,
     };
     check(program, Some(page_json), data, &opts).map_err(|f| f.to_text())
 }
@@ -43,4 +44,18 @@ pub fn draw_app_page(
     let empty = Value::Object(Default::default());
     render_with_print(checked, data.unwrap_or(&empty), theme, files, print_css)
         .map_err(|issues| issues_text(&issues))
+}
+
+/// [`draw_app_page`] for an app made of files: the issues themselves, in that app's words
+/// (full-apps FA-R92).
+pub(crate) fn draw_app_issues(
+    checked: &Checked,
+    data: &Value,
+    theme: &Theme,
+    files: &dyn FileSource,
+) -> Result<CleanPage, Vec<Issue>> {
+    render_with_print(checked, data, theme, files, None).map_err(|mut issues| {
+        issues.iter_mut().for_each(app_words::reword);
+        issues
+    })
 }

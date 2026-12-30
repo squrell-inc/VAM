@@ -3,6 +3,7 @@ title: Tools
 description: The built-in tools, how a bad call is answered, custom tools run in the guest, host tools and their size bound, and MCP connections.
 status: shipped
 proves:
+  - every-agent-gets-the-companys-rules-with-the-guide
   - skill-imports-a-package-from-its-hashed-lockfile
   - thread-history-lists-tool-results
   - tool-call-first-try-saves-a-draft
@@ -90,7 +91,7 @@ These run in the guest, against the workspace (`crates/vam-runtime/src/primitive
 | `todo_write` | keep the todo list in `.vam/agent/todos.json`; vamd mirrors it onto the thread's task board ([below](#todo_write-and-the-task-board)) |
 | `load_skill` | read a skill ([Agent loop](/runtime/agent/)) |
 | `find_tools` | find tools that are held back from the request ([below](#finding-tools-on-demand)); offered only when the run's `tools.deferred` switch is on |
-| `try_app` | press an app's buttons on a throwaway copy before publishing it ([below](#testing-an-app)); offered only beside `page_publish` and `run` |
+| `try_app` | press an app's buttons on a throwaway copy before publishing it ([below](#testing-an-app)); offered only beside `page_publish`; testing an app with `page.json` also needs `run` |
 | `choose_route` | pick how to help, with a one-line why ([below](#choose_route)); offered only when the run's `loop.triage` switch is on |
 
 The loop adds `task_complete` when a run asks for an explicit claim (`agent.rs:748`) and `start_playbook` while a
@@ -220,22 +221,39 @@ Proved by `an-agent-finds-a-held-back-connection-tool`, `with-tool-search-off-ev
 ## Testing an app
 
 `try_app {path, data, presses}` tests a page app that an agent wrote, before `page_publish`. `path` is the app's
-`page.json`, `data` is `copy` (today's data, the default) or `empty`, and `presses` holds up to 40
-`{button, values}`. The guest copies the app folder out of the workspace, checks `page.json` with the rules of
-publishing, draws the page in the limited `vam-doc` child, and runs `handler.py` for each press as a real press does:
-no internet, no secrets, the same limits. The copy is the only place the handler can write to, and it is deleted when
-the call ends. Links are not copied. A test writes no app call, no receipt line of its own and no workspace file.
+`app.blocks` (an app made of files) or its `page.json` (an app with its own handler), and `presses` holds up to 40
+`{button, values}`. A test writes no app call, no receipt line of its own and no workspace file, and the app's real data
+is never written. Links are not copied, and the copy is deleted when the call ends.
+
+**An app with `page.json`.** `data` is `copy` (today's data, the default) or `empty`. The guest copies the app folder out
+of the workspace, checks `page.json` with the rules of publishing, draws the page in the limited `vam-doc` child, and
+runs `handler.py` for each press as a real press does: no internet, no secrets, the same limits. The copy is the only
+place the handler can write to.
+
+**An app made of files.** The guest reads the files as they are now, has `vam-app` check them, makes the `page.json` that
+a publish would make and checks the page. A fault of the files, of the core's check or of making `page.json` is a tool
+error that begins `page_refused:`, as at publishing. A fault of `app.blocks` comes in `page`, without that word, and the
+presses go on. `data` is `copy` (the default; only `app.db` and its helper files, at most 64 MiB, and change files that
+have not run yet run on the copy), `empty`, or `sample` (the rows of `sample.sql`). Each press is done by `vam-app`,
+under the locks of a real press, and it gets only the copy's data folder. A test caps a written file at 100 MiB. A test
+that is fine doesn't promise a publish, because the machine has no published version. The `vam-pages` skill tells an
+agent how to write such an app (`apps.md`); `old-apps.md` is for the other kind.
 
 The answer is one JSON object:
 
 - `page`: `ok`, the text of the fault, or `not_checked`.
 - `presses`: each with `result` (`worked`, `value_refused`, `app_refused`, `failed`, `timed_out`, `no_such_button`,
   `connected_tool`, `not_run`), and with `error`, `field`, `message`, `errorOutput` and `page` where they say more.
-- `notPressed`: the buttons whose handler did not run.
+- `notPressed`: the buttons that did not run.
+- `changes`: the change files that ran on the copy, when any did (an app made of files).
 - `state`: the data at the end, or its first 16 KiB in `stateStart` with the full size in `stateBytes`.
 
 A test ends after 120 seconds, or 10 seconds before the step's own time does. The rule `builtin:try_app` decides the
-tool, and it doesn't ask because `run` asks. An agent that may not use `run` or `page_publish` never gets it.
+tool, and it doesn't ask because `run` asks. An agent that may not use `page_publish` never gets it. A test of an app
+made of files starts only the core, so it needs no `run`; a test of an app with `page.json` runs its program and is
+refused without it. For an agent with no rule on the tool, see [Permissions](/security/permissions/#defaults).
+
+**Company rules for apps.** An admin's text (`appRules` in `/v1/node/theme`) stands at the top of `apps.md` and `old-apps.md`, under "Your company's rules for apps". The first successful publish of an app in a run also answers it, as `companyRules`, once per run. It is not added in a run that only refreshes a pinned card. A run of a shared App, a session in a shared App's workspace, and a session where the rules can't be read get neither. The rules guide the agent. They give no right and remove no check. Proved by `an-admin-writes-the-companys-rules-for-apps` and `every-agent-gets-the-companys-rules-with-the-guide`.
 
 ## `todo_write` and the task board
 
@@ -453,7 +471,8 @@ Proved by `a-scheduled-round-opens-a-thread-that-waits`, `an-answered-thread-giv
 ## Using apps
 
 A run in its owner's own workspace is offered `use_app`, a host tool for the page apps of that workspace, decided like
-any built-in by the agent's rule on `builtin:use_app` or its default. A shared App's run and a background job do not get
+any built-in by the agent's rule on `builtin:use_app`. With no rule it is offered and allowed whatever the default says
+([Permissions](/security/permissions/#defaults)); its own cards stay. A shared App's run and a background job do not get
 it (`app_not_here`). It takes `app`, `button`, `values` and `query`, and nothing else:
 
 | Call | What it does |
@@ -463,7 +482,8 @@ it (`app_not_here`). It takes `app`, `button`, `values` and `query`, and nothing
 | `app`, `button`, `values` | Presses a button, as the person's own press does |
 | `app`, `query` | Asks the app's data with one SQL query, which only reads |
 
-`app` is the app's folder, the path of its `page.json`, its page id or its exact title. The host checks a press against the
+`app` is the app's folder, the path of its `page.json` (`app.blocks` for an app made of files), its page id or its
+exact title. An app made of files works here like any app; a list of buttons that is too long names its `actions.sql`. The host checks a press against the
 published version first: a fault (`app_not_found`, `button_not_found`, `input_invalid`, `input_too_large`) is answered
 with no card and nothing run. A button that calls a connected tool is refused with `button_needs_tool`: the agent calls
 that tool itself.
@@ -495,7 +515,8 @@ The answer has `query`, `columns`, `rows` and `cut`: at most 200 rows and 16 KiB
 One query runs for at most 5 seconds. Agents may ask one app 30 times a minute (10 at once), counted apart from presses.
 Questions wait in the same line as presses.
 
-The database is `database.file` of `page.json`, or without it the only SQLite file in `dataFolder`. `database.tables`
+The database is `database.file` of `page.json`, or without it the only SQLite file in `dataFolder` (`data/app.db` for
+an app made of files, with the comments of its `tables.sql` as the notes). `database.tables`
 holds the builder's notes, up to 6 KiB. Reading the app shows them with its tables, whole up to 30 tables or 8 KiB:
 
 ```json

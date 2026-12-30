@@ -18,8 +18,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::Serialize;
 use vam_security::{
     always_offered, classify_tools, explain_host, explain_tool, format_host_explain,
-    format_tool_explain, resolve_internet, resolve_tool, AlwaysOffer, DecidingScope, NamedTool,
-    ScopeExplanation, ScopeRule, SourceRule, ToolDecision, ToolEffect, ToolQuery,
+    format_tool_explain, resolve_internet, resolve_tool, AlwaysOffer, CedarPolicyEngine,
+    DecidingScope, EvaluationContext, EvaluationRequest, NamedTool, PolicyDecisionPoint,
+    PolicyMode, ScopeExplanation, ScopeRule, SourceRule, ToolDecision, ToolEffect, ToolQuery,
 };
 use vam_spec::permissions::Target;
 use vam_spec::v1::{AgentPermissions, AgentSpec, SideEffectClass, SkillManifest, Version};
@@ -344,7 +345,23 @@ fn explain_one_tool(
     query: &str,
 ) -> Result<PermissionExplanation, OrchestratorError> {
     let loaded = load_agent(store, caller, include_foreign, urn, version)?;
-    let prepared = visible_tools(store, &loaded, caller, include_foreign)?;
+    let mut prepared = visible_tools(store, &loaded, caller, include_foreign)?;
+    // Two host tools that only `explain` adds (FA-R132): the lists the apps read stay as they are.
+    for entry in [
+        crate::page_publish::catalog_entry(),
+        crate::use_app::catalog_entry(),
+    ] {
+        if !prepared
+            .iter()
+            .any(|t| t.entry.tool_name == entry.tool_name)
+        {
+            prepared.push(PreparedTool {
+                entry,
+                source: "builtin".into(),
+                mcp: None,
+            });
+        }
+    }
     let legacy = uses_legacy_policy(&loaded.spec);
     let permissions = (!legacy).then(|| permissions_of(&loaded.spec));
     let catalog = catalog_of(&prepared);
@@ -367,7 +384,107 @@ fn explain_one_tool(
         return legacy_tool_explanation(store, &loaded, urn, row, &source);
     }
     let permissions = permissions.unwrap_or_default();
-    permission_tool_explanation(&loaded, &permissions, row, &source, urn)
+    let mut explanation = permission_tool_explanation(&loaded, &permissions, row, &source, urn)?;
+    if crate::every_agent::gets(row, Some(&permissions))
+        && advanced_cedar(store, &loaded, &permissions)
+            .is_some_and(|advanced| !refused_outright(&advanced, urn, row))
+    {
+        explanation.text.push_str(APP_CALLS_LINE);
+    }
+    Ok(explanation)
+}
+
+/// The agent's advanced policies as one text. `None`: one of them can't be read.
+fn advanced_cedar(
+    store: &SqliteWorkflowStore,
+    loaded: &LoadedAgent,
+    permissions: &AgentPermissions,
+) -> Option<String> {
+    let mut all = String::new();
+    for reference in &permissions.advanced {
+        let urn = &reference.resource_id.as_ref()?.urn;
+        let pinned = reference.version.as_ref().and_then(|version| {
+            store
+                .get_policy_at_version_visible(urn, version, &loaded.resolve_owner)
+                .ok()
+        });
+        let record = match pinned {
+            Some(record) => record,
+            None if loaded.mode == ResolveMode::Draft => store
+                .get_policy_visible(urn, &loaded.resolve_owner)
+                .or_else(|_| store.get_policy(urn))
+                .ok()?,
+            None => store.get_policy(urn).ok()?,
+        };
+        all = compose_policy(&all, &record.cedar);
+    }
+    Some(all)
+}
+
+/// Whether an app call of the tool is refused even with an approval: an org or source deny, or a
+/// `forbid` of an advanced policy that no approval lifts. What can't be evaluated refuses.
+pub(crate) fn refused_outright(
+    advanced: &str,
+    urn: &str,
+    row: &crate::session_targets::SessionToolTarget,
+) -> bool {
+    let cedar = vam_security::compose_platform_policy(advanced);
+    let Ok(pdp) = CedarPolicyEngine::from_default_schema(&cedar, PolicyMode::Enforce, 1) else {
+        return true;
+    };
+    !pdp.evaluate(&EvaluationRequest {
+        principal: format!("Agent::\"{urn}\""),
+        action: "Action::\"ExecuteTool\"".to_string(),
+        resource: format!("Tool::\"{}\"", row.tool_name),
+        context: EvaluationContext {
+            side_effect: Some(row.side_effect),
+            hitl_approved: Some(true),
+            ..Default::default()
+        },
+        entities: vec![row.as_app_call().entity()],
+    })
+    .is_allowed()
+}
+
+/// Whether the agent declares a policy in the old format that the catalog lacks, as a session
+/// start would find it. FA5 gives nothing then. What can't be read counts as missing.
+pub(crate) fn declared_policy_missing(
+    store: &SqliteWorkflowStore,
+    agent: &AgentSpec,
+    owner: &str,
+    mode: ResolveMode,
+) -> bool {
+    let Some(urn) = capability_policy_urn(agent) else {
+        return false;
+    };
+    let own_draft = mode == ResolveMode::Draft && store.get_policy_visible(&urn, owner).is_ok();
+    !own_draft && store.get_policy(&urn).is_err()
+}
+
+/// What `explain` adds for a tool that every agent has for apps (FA-R132). The decision it
+/// shows stays that of own settings.
+const APP_CALLS_LINE: &str = "\n  Allowed for apps made of files: part of VAM.";
+
+/// Old format (FA-R129): whether an app call is allowed under `cedar`: the policy allows the
+/// tool, or says nothing of it. One that asks or forbids decides by itself.
+fn old_format_leaves_apps(
+    cedar: &str,
+    urn: &str,
+    row: &crate::session_targets::SessionToolTarget,
+) -> Result<bool, OrchestratorError> {
+    let pdp = CedarPolicyEngine::from_default_schema(cedar, PolicyMode::Enforce, 1)
+        .map_err(|err| OrchestratorError::InvalidContract(err.to_string()))?;
+    let request = EvaluationRequest {
+        principal: format!("Agent::\"{urn}\""),
+        action: "Action::\"ExecuteTool\"".to_string(),
+        resource: format!("Tool::\"{}\"", row.tool_name),
+        context: EvaluationContext {
+            side_effect: Some(row.side_effect),
+            ..Default::default()
+        },
+        entities: Vec::new(),
+    };
+    Ok(pdp.evaluate(&request).is_allowed() || crate::every_agent::unpermitted(&pdp, request))
 }
 
 /// A web broker's tool asked about while the agent has web off: the tool is
@@ -463,6 +580,20 @@ fn legacy_tool_explanation(
         deciding: true,
     };
     let _ = source;
+    let mut text = format!(
+        "{:<6}{}  ({})\n  legacy policy  {}  {}  (legacy policy)     <- decides",
+        effect_heading(decision.effect),
+        row.tool_name,
+        row.target,
+        scope.decision,
+        scope.rule
+    );
+    if crate::every_agent::gets(row, None)
+        && !declared_policy_missing(store, &loaded.spec, &loaded.resolve_owner, loaded.mode)
+        && old_format_leaves_apps(&cedar, urn, row)?
+    {
+        text.push_str(APP_CALLS_LINE);
+    }
     Ok(PermissionExplanation {
         urn: urn.to_string(),
         version: loaded.version_label.clone(),
@@ -471,14 +602,7 @@ fn legacy_tool_explanation(
         target: Some(row.target.clone()),
         host: None,
         decision: word,
-        text: format!(
-            "{:<6}{}  ({})\n  legacy policy  {}  {}  (legacy policy)     <- decides",
-            effect_heading(decision.effect),
-            row.tool_name,
-            row.target,
-            scope.decision,
-            scope.rule
-        ),
+        text,
         deciding: scope.clone(),
         scopes: vec![scope],
     })
@@ -1053,7 +1177,7 @@ fn permissions_of(spec: &AgentSpec) -> AgentPermissions {
     spec.permissions.clone().unwrap_or_default()
 }
 
-fn legacy_cedar(
+pub(crate) fn legacy_cedar(
     store: &SqliteWorkflowStore,
     agent: &AgentSpec,
     urn: &str,
@@ -1326,5 +1450,37 @@ mod tests {
             presets.presets[2]["permissions"]["tools"]["rules"][0]["target"],
             "builtin:read_file"
         );
+    }
+
+    /// FA-R129, FA-R132: an old-format policy that asks or forbids decides by itself, so
+    /// `explain` adds nothing about apps.
+    #[test]
+    fn an_old_format_policy_that_asks_or_forbids_gets_no_line_about_apps() {
+        let row = targets_for_agent(
+            None,
+            &RunProvenance {
+                agent_origin: "agent".into(),
+                owner_draft_run: false,
+            },
+            &[crate::use_app::catalog_entry()],
+            &[],
+        )
+        .0
+        .remove(0);
+        let leaves = |cedar: &str| old_format_leaves_apps(cedar, "urn:a", &row).unwrap();
+        let permit =
+            r#"permit (principal, action == Action::"ExecuteTool", resource == Tool::"use_app");"#;
+        let other =
+            r#"permit (principal, action == Action::"ExecuteTool", resource == Tool::"run");"#;
+        let forbid =
+            r#"forbid (principal, action == Action::"ExecuteTool", resource == Tool::"use_app");"#;
+        let ask = r#"forbid (principal, action == Action::"ExecuteTool", resource == Tool::"use_app")
+            unless { context has hitl_approved && context.hitl_approved };"#;
+        assert!(leaves(permit));
+        assert!(leaves(other));
+        assert!(!leaves(&format!("{permit} {forbid}")));
+        assert!(!leaves(&format!("{other} {forbid}")));
+        assert!(!leaves(&format!("{permit} {ask}")));
+        assert!(!leaves(&format!("{other} {ask}")));
     }
 }
