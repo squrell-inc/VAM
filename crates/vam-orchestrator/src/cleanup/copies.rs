@@ -163,7 +163,7 @@ impl Cleaner<'_> {
                 } else {
                     items::forget_gone(store, Kind::List, space_id, &[])?;
                 }
-                self.clean_copies_of_disk(space_id, &marks, deleted || moved_deleted, done)?;
+                self.clean_copies_of_disk(space_id, &marks, &moved, deleted, done)?;
                 // A copy's files could still be written back.
                 if copies.is_empty() && !self.anything_left(space_id, &[], &marks, &apps, &moved)? {
                     clear.extend(marks.iter().map(|m| m.id));
@@ -199,7 +199,7 @@ impl Cleaner<'_> {
         for tree in &trees {
             self.clean_images(&tree.space_id, &tree.head, all_images, done)?;
         }
-        self.clean_copies_of_disk(space_id, &marks, moved_deleted, done)?;
+        self.clean_copies_of_disk(space_id, &marks, &moved, false, done)?;
         self.clean_set_aside(&apps, done)?;
         self.clean_work(space_id, &apps, &copies);
         if all_held && !self.anything_left(space_id, &copies, &marks, &apps, &moved)? {
@@ -536,11 +536,13 @@ impl Cleaner<'_> {
     }
 
     /// The disk copies of snapshots made through the API. Their `meta.json` stays: it is all that
-    /// a restore reads (DS-R421).
+    /// a restore reads (DS-R421). A deleted app that moved out takes only those from before its
+    /// move without the wait (team-apps TA-R18).
     fn clean_copies_of_disk(
         &self,
         space_id: &str,
         marks: &[Removal],
+        moved: &[Moved],
         deleted: bool,
         done: &mut Cleaned,
     ) -> Result<(), OrchestratorError> {
@@ -550,7 +552,10 @@ impl Cleaner<'_> {
         for (name, path) in there {
             let now = self.counted.ms;
             let since = items::first_seen(self.store, Kind::DiskCopy, space_id, &name, now)?;
-            if marks.is_empty() && !deleted && now - since < WAIT_MS {
+            let of_deleted_app = moved
+                .iter()
+                .any(|m| m.deleted && self.disk_copy_is_from_before(&name, m.link.made_at));
+            if marks.is_empty() && !deleted && !of_deleted_app && now - since < WAIT_MS {
                 done.kept("waiting");
                 continue;
             }
@@ -560,6 +565,17 @@ impl Cleaner<'_> {
             (self.watch)(Step::DiskCopyRemoved);
         }
         Ok(())
+    }
+
+    /// Whether a disk copy was made at or before this second. In doubt it was.
+    pub(super) fn disk_copy_is_from_before(&self, id: &str, second: i64) -> bool {
+        #[derive(serde::Deserialize)]
+        struct Meta {
+            created_at: i64,
+        }
+        let meta = std::fs::read(self.places.snapshots.join(id).join("meta.json")).ok();
+        let meta: Option<Meta> = meta.and_then(|m| serde_json::from_slice(&m).ok());
+        meta.is_none_or(|meta| meta.created_at <= second)
     }
 
     pub(super) fn disk_copies(
