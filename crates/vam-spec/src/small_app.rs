@@ -58,14 +58,15 @@ pub struct ReadApp {
 /// [`app_files::too_large`] before it reads a file.
 ///
 /// Publish and `try_app` both read through this, so both refuse what is not built yet (full-apps
-/// FA10): the files of `screens/` until its W6, and a `-- moves:` line until its W5.
+/// FA10): the files of `screens/` until its W6, and a `-- moves:` line until its W5. The same for
+/// `parts/` and own blocks (FA13) until its W7.
 pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
     let screens: Vec<String> = raw
         .keys()
-        .filter(|name| name.starts_with("screens/"))
+        .filter(|name| name.starts_with("screens/") || name.starts_with("parts/"))
         .cloned()
         .collect();
-    raw.retain(|name, _| !name.starts_with("screens/"));
+    raw.retain(|name, _| !name.starts_with("screens/") && !name.starts_with("parts/"));
     let mut files = Files::new();
     let mut not_text = Vec::new();
     for (name, bytes) in raw {
@@ -109,6 +110,13 @@ pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault
     early.extend(moves.into_iter().flatten().map(|line| {
         let fix = "Remove the `-- moves:` line.";
         not_yet("tables.sql".to_string(), Some(line), fix)
+    }));
+    let own = files
+        .get("app.blocks")
+        .and_then(|text| app_files::own_block_line(text));
+    early.extend(own.map(|line| {
+        let fix = "Write the pieces where they are used.";
+        not_yet("app.blocks".to_string(), Some(line), fix)
     }));
     if !early.is_empty() {
         let mut faults = app.err().unwrap_or_default();
@@ -595,7 +603,7 @@ pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checke
 #[cfg(feature = "blocks")]
 fn screen_fault(issue: Issue) -> Fault {
     Fault {
-        file: SCREEN.into(),
+        file: issue.file.unwrap_or_else(|| SCREEN.into()),
         line: (issue.line > 0).then_some(issue.line),
         place: None,
         wrong: issue.message,
@@ -608,6 +616,7 @@ fn screen_fault(issue: Issue) -> Fault {
 #[cfg(feature = "blocks")]
 pub fn drawn(checked: &Checked, data: &Value) -> Result<CleanPage, Vec<Fault>> {
     draw_app_issues(checked, data, &Theme::default(), &NoFiles).map_err(|issues| {
+        let issues = checked.origins.resolve_all(issues);
         issues
             .into_iter()
             .take(MAX_FAULTS)
