@@ -39,12 +39,18 @@ fn attr(s: &str, name: &str) -> f64 {
     after.split_once('"').unwrap().0.parse().unwrap()
 }
 
-/// Every value card is whole inside its drawing.
+/// Every value card is whole inside its drawing, also at its largest.
 fn assert_cards_fit(body: &str) {
     let view = body.split_once("viewBox=\"0 0 ").unwrap().1;
     let view = view.split_once('"').unwrap().0;
     let (w, h) = view.split_once(' ').unwrap();
     let (w, h): (f64, f64) = (w.parse().unwrap(), h.parse().unwrap());
+    // How much the style makes a card larger in a small box; a pie's is written larger here.
+    let g = if body.contains("class=\"vam-b-pie\"") {
+        h * 0.046 / 11.0
+    } else {
+        w * 0.04 / 11.0
+    };
     let cards: Vec<&str> = body.split("class=\"vam-b-tip\" ").skip(1).collect();
     assert!(!cards.is_empty(), "{body}");
     for card in cards {
@@ -52,8 +58,12 @@ fn assert_cards_fit(body: &str) {
         let (x, y) = at.split_once(')').unwrap().0.split_once(' ').unwrap();
         let (x, y): (f64, f64) = (x.parse().unwrap(), y.parse().unwrap());
         let (cw, ch) = (attr(card, "width"), attr(card, "height"));
-        assert!(x >= 0.0 && y >= 0.0, "{x} {y}");
-        assert!(x + cw <= w + 0.1 && y + ch <= h + 0.1, "{x}+{cw} {y}+{ch}");
+        let left = x + attr(card, " x") * g;
+        assert!(left >= -0.2 && y >= 0.0, "{left} {y}");
+        assert!(
+            left + cw * g <= w + 0.2 && y + ch * g <= h + 0.2,
+            "{left}+{cw} {y}+{ch}"
+        );
     }
 }
 
@@ -181,17 +191,24 @@ fn months_and_days_are_written_in_the_pages_language() {
 
 /// Bytes of the rules that only the value cards bring.
 fn card_style(css: &str) -> usize {
+    let mut said = std::collections::HashSet::new();
     flat(css)
         .iter()
         .filter(|r| {
             r.selector.starts_with(".vam-b-chart:has")
-                || r.classes
-                    .iter()
-                    .any(|c| ["at", "tip", "hit", "guide", "wedge"].contains(&c.as_str()))
+                || r.body.iter().any(|(n, _)| n == "--b-k")
+                || r.classes.iter().any(|c| {
+                    [
+                        "at", "tip", "hit", "guide", "wedge", "w320", "w720", "x", "y", "odd",
+                    ]
+                    .contains(&c.as_str())
+                })
         })
         .map(|r| {
             let body: usize = r.body.iter().map(|(n, v)| n.len() + v.len() + 2).sum();
-            r.selector.len() + body + 1
+            // A rule with several selectors is sent with its body once.
+            let once = said.insert((r.head.clone(), r.body.clone()));
+            r.selector.len() + 2 + if once { body } else { 0 }
         })
         .sum()
 }
@@ -242,5 +259,48 @@ fn text_of_the_data_stays_text_in_a_value_card() {
         assert!(body.contains("class=\"vam-b-at\""), "{chart}");
         assert!(!body.contains("<b ") && !body.contains("<i>"), "{body}");
         assert!(body.contains("&lt;b a="), "{body}");
+    }
+}
+
+/// FA-R304: the drawing is as wide as the box's share of the columns, and the labels that a
+/// small box has no room for are marked.
+#[test]
+fn a_chart_is_drawn_for_the_share_of_the_columns_its_box_has() {
+    let data = dated(&["a", "b"]);
+    let line = "LineChart(data.rows, \"m\", \"a\")";
+    for (src, width) in [
+        (line.to_string(), 720),
+        (format!("Grid([{line}], cols: 1)"), 720),
+        (format!("Grid([{line}])"), 480),
+        (format!("Grid([{line}], cols: 3)"), 320),
+        (format!("Grid([{line}], cols: 4)"), 320),
+        (format!("Grid([{line}], cols: 3), {line}"), 320),
+        (format!("Grid([Column([{line}], span: 2)], cols: 3)"), 480),
+        (format!("Row([{line}, {line}])"), 480),
+        (format!("Row([{line}, Badge(\"b\")])"), 720),
+    ] {
+        let body = page(&src, &data).body;
+        let view = format!("viewBox=\"0 0 {width} ");
+        assert!(body.contains(&view), "{src}: {body}");
+    }
+    // A chart after a grid has the whole width again.
+    let body = page(&format!("Grid([{line}], cols: 3), {line}"), &data).body;
+    assert!(body.contains("viewBox=\"0 0 720 "), "{body}");
+
+    let many = six(12, |i| format!("Warehouse {i}"));
+    let bars = page("BarChart(data.rows, \"m\", \"a\")", &many).body;
+    assert!(count(&bars, "vam-b-x vam-b-odd") > 0, "{bars}");
+    assert!(count(&bars, "class=\"vam-b-axis vam-b-x\"") > 0, "{bars}");
+    let few = page(
+        "BarChart(data.rows, \"m\", \"a\")",
+        &six(3, |i| format!("c{i}")),
+    )
+    .body;
+    assert_eq!(count(&few, "vam-b-x vam-b-odd"), 0, "{few}");
+    // The style steps at the sizes the layout counts with.
+    let css = page(line, &data).css;
+    for k in [crate::blocks::svg::NARROW, crate::blocks::svg::WIDE] {
+        let k = format!("--b-k:{}", k.to_string().trim_start_matches('0'));
+        assert!(css.contains(&k), "{k}: {css}");
     }
 }
