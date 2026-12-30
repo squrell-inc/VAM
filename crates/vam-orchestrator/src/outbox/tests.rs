@@ -655,7 +655,7 @@ fn an_agent_with_default_deny_keeps_both_tools_and_every_call_is_decided() {
     assert!(advertised.contains(&"show".to_string()), "{advertised:?}");
     // Other tools stay denied by the default.
     assert!(!advertised.contains(&"run".to_string()));
-    assert!(!advertised.contains(&"write_file".to_string()));
+    assert!(!advertised.contains(&"grep".to_string()));
     assert!(message_ok(&fx, "hi").error.is_none());
     assert_eq!(decisions(&fx, "post_message"), ["ALLOW"]);
     let denied = intent(&fx, "run", &message_args("x"));

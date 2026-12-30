@@ -78,7 +78,20 @@ fn bad(msg: &str) -> ApiError {
     OrchestratorError::InvalidContract(msg.to_string()).into()
 }
 
+/// The page as its owner sees it. A moved app has no `spaceId`: its own place is never named
+/// (team-apps TA-R14).
 pub(crate) fn page_json(state: &AppState, row: &PageRow) -> Value {
+    let mut page = every_page_json(state, row);
+    // Left out too when the store can't say.
+    if !matches!(state.store.is_app_place(&row.space_id), Ok(false)) {
+        if let Some(o) = page.as_object_mut() {
+            o.remove("spaceId");
+        }
+    }
+    page
+}
+
+fn every_page_json(state: &AppState, row: &PageRow) -> Value {
     let name = crate::delegation::agent_label(&state.store, &row.owner_user_id, &row.agent_urn);
     let display = state.store.shown_name(&row.owner_user_id);
     json!({
@@ -186,9 +199,17 @@ async fn list_pages(
         kind,
         after,
     };
-    let mut rows = state
-        .store
-        .list_pages(auth.owner_user_id(), &filter, size + 1)?;
+    // A place is listed as a workspace that doesn't exist (team-apps TA-R22).
+    let in_a_place = match space {
+        Some(space) => state.store.is_app_place(space)?,
+        None => false,
+    };
+    let mut rows = match in_a_place {
+        true => Vec::new(),
+        false => state
+            .store
+            .list_pages(auth.owner_user_id(), &filter, size + 1)?,
+    };
     let more = rows.len() > size;
     rows.truncate(size);
     let next = match (more, rows.last()) {

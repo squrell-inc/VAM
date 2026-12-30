@@ -31,6 +31,7 @@ mod template;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use app::draw_app_issues;
 pub use app::{check_app_page, draw_app_page};
 pub use catalog::{
     catalog, catalog_digest, parse_catalog, Catalog, Component, PropSpec, PropType, CATALOG_JSON,

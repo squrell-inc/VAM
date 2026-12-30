@@ -213,6 +213,7 @@ No process scenario can exist until FA2, because nothing in VAM starts the core 
 | 2026-12-29 | FA-R10 | B | coordinator 2026-12-29 11:52Z | | A change file may also alter and drop, and foreign keys are checked before the commit (FA-R65). From FA3, `full-apps/3-tables-that-change.md`. |
 | 2026-12-29 | FA-R12, FA-R13 | B | coordinator 2026-12-29 11:52Z | | `needs: changes`; only a prepare runs changes; new tables take the number of change files (FA-R66, FA-R77). From FA3, `full-apps/3-tables-that-change.md`. |
 | 2026-12-29 | FA-R16 | B | coordinator 2026-12-29 11:52Z | | 10 s for a prepare that runs changes, and for a trial (FA-R69). From FA3, `full-apps/3-tables-that-change.md`. |
+| 2026-12-29 | FA-R6 (full-apps) | B | coordinator 2026-12-29 12:03Z | | One more kind of request, `sample`, which only a test sends (FA-R94) |
 
 ## Questions to the owner
 

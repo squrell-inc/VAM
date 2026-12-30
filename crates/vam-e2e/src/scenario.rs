@@ -242,6 +242,9 @@ pub enum Step {
     /// `space-of-app: { space, app, ref }`: stops vamd, makes a personal Space the shared App's
     /// Space of that ref, starts vamd.
     SpaceOfApp(crate::engine::cleanup::SpaceOfApp),
+    /// `place-of-app: { page, as }`: reads the `spaceId` of the app's own place from the node's
+    /// database and keeps it as `{{<as>}}`. No column or no such place is `product`.
+    PlaceOfApp(crate::engine::cleanup::PlaceOfApp),
     /// `copies-key: { as }`: the runner makes a recovery key for copies of app data and stores its
     /// check code; `{{<as>}}` is the public half.
     CopiesKey(crate::engine::copies::CopiesKey),
@@ -268,6 +271,9 @@ pub enum Step {
     WaitPool(crate::engine::effects::WaitPool),
     /// `flood: { as, path, count, method, body }`: `count` quick requests (GET unless `method`) of `path` with one identity's key.
     Flood(Flood),
+    /// `together: { as, requests: [{ method, path, body, status, fields }], oneOf }`: 2 to 8
+    /// different requests sent at once, each judged; exactly one answer has the `oneOf` fields.
+    Together(crate::engine::steer::Together),
     /// `set-node: { allowedModels, defaultModel, defaultGateway, documentReaderModel }`: the node's model settings for this scenario
     /// (`PUT /v1/node/allowed-models`); the runner restores its own at the next scenario.
     SetNode(SetNode),
@@ -661,6 +667,7 @@ impl<'de> Deserialize<'de> for Step {
             "node-files-lack" => Step::NodeFilesLack(val(v)?),
             "broker-files-lack" => Step::BrokerFilesLack(val(v)?),
             "space-of-app" => Step::SpaceOfApp(val(v)?),
+            "place-of-app" => Step::PlaceOfApp(val(v)?),
             "copies-key" => Step::CopiesKey(val(v)?),
             "copies-settings" => Step::CopiesSettings(val(v)?),
             "copies-storage" => Step::CopiesStorage(val(v)?),
@@ -671,6 +678,7 @@ impl<'de> Deserialize<'de> for Step {
             "wait-suspended" => Step::WaitSuspended(val(v)?),
             "wait-pool" => Step::WaitPool(val(v)?),
             "flood" => Step::Flood(val(v)?),
+            "together" => Step::Together(val(v)?),
             "set-node" => Step::SetNode(val(v)?),
             "fire-trigger" => Step::FireTrigger(val(v)?),
             "revoke-grant" => Step::RevokeGrant(val(v)?),

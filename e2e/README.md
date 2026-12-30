@@ -797,6 +797,11 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   words). A write goes out with a fresh `Idempotency-Key` per request, so the requests never replay
   one another. `expect: { flood: { answers: [{ status: 200, count: 5 }, { status: 429, errorCode: app_busy, count: 1 }] } }`
   checks exact counts of answers by status and, when given, the body's `errorCode` (else `code`).
+- `together: { as: <org alias>, requests: [{ method, path, body, status, fields }], oneOf }` sends
+  2 to 8 different requests at the same moment and judges each answer: `status` is exact and
+  `fields` are matched as in `identity-request`. `method` is `post` unless given, a POST without
+  `body` sends `{}`, and each write goes out with a fresh `Idempotency-Key`. Each waits up to 90 s.
+  `oneOf` names fields that exactly one of the answers has, so either order of the two passes.
 - `sleep: { secs: 12 }` waits 1 to 60 seconds, for a timer on the node such as an idle sweep.
 - `GET /v1/approvals` is read page by page (`pagination.nextPageToken` as `pageToken`) when a
   node pages it.
@@ -979,6 +984,9 @@ count. Duplicates are counted here, never by the journal under test.
 - `space-of-app: { space, app, ref }` stops vamd, makes the personal Space the shared App's Space of
   that ref, and starts vamd. A shared App's own runs can't publish a page, but Spaces from before
   App switches existed hold published apps; this makes one. A Space that isn't there is `env`.
+- `place-of-app: { page, as }` reads from the node's database the `spaceId` of the app's own place
+  (the Space whose `app_place_of` is the page), which no answer shows, and keeps it as `{{<as>}}`.
+  A database without the column, or an app with no place, is `product`.
 - `wait-suspended: {}` waits (up to 90s: the keep-warm sweep runs once a minute) until a folder
   under the node's drive9 `suspend/` is sealed (its three `.enc` files there, no plaintext file
   left), so the parked run was suspended. None is `product`.

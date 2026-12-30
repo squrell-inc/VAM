@@ -19,7 +19,7 @@ use rusqlite::auto_extension::{init_auto_extension, register_auto_extension};
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use rusqlite::{ffi, Connection};
 use serde_json::{json, Value};
-use vam_spec::app_core::{CoreRequest, Needs};
+use vam_spec::app_core::{CoreAsk, CoreRequest, Needs};
 
 /// What the next connections of this thread get.
 #[derive(Clone, Default)]
@@ -271,6 +271,37 @@ fn a_first_press_that_is_killed_leaves_no_half_of_anything() {
             got == json!([[0, null]]) || got == json!([[300, 300]]),
             "{die_after}: {got}"
         );
+    }
+}
+
+#[test]
+fn a_sample_that_is_killed_after_any_statement_leaves_all_of_it_or_no_table() {
+    let tables = large_tables();
+    let own = [
+        ("tables.sql", tables.as_str()),
+        ("sample.sql", "insert into todo (title) values ('milk');"),
+    ];
+    let sample = |folder: &Path| {
+        let data_folder = folder.to_string_lossy().into_owned();
+        request(&own, CoreAsk::Sample { data_folder })
+    };
+    let (_dir, whole) = folder();
+    let ended = run_and_kill(&sample(&whole), 0);
+    let commit = 1 + ended.iter().position(|sql| sql == "COMMIT").unwrap();
+    for die_after in 1..=ended.len() {
+        let (_dir, folder) = folder();
+        run_and_kill(&sample(&folder), die_after);
+        // Opening it undoes a write that was cut off.
+        let tables = rows(
+            &folder,
+            "select count(*) from sqlite_schema where type = 'table'",
+        );
+        if die_after < commit {
+            assert_eq!(tables, [[json!(0)]], "{die_after}");
+        } else {
+            let titles = rows(&folder, "select title from todo");
+            assert_eq!(titles, [[json!("milk")]], "{die_after}");
+        }
     }
 }
 

@@ -263,6 +263,26 @@ impl WorkspaceManager {
         self.clear_data_in(session_id)
     }
 
+    /// Makes a folder in a session that was just materialized and whose machine does not run yet:
+    /// in the tree, and in the disk image where there is one. What a folder that is there holds is
+    /// left as it is. `folder` is as manifests name it.
+    pub fn make_folder(&self, session_id: &str, folder: &str) -> Result<(), Drive9Error> {
+        crate::path::validate_manifest_path(folder)?;
+        let session_dir = self.layout.session_dir(session_id);
+        let target = session_dir.join("materialized").join(folder);
+        io_at(fs::create_dir_all(&target), "app_folder.make", &target)?;
+        if self.backend != Drive9Backend::Ext4Image {
+            return Ok(());
+        }
+        // Writing an empty folder into the image makes the folders on its way.
+        let empty = session_dir.join("empty-folder");
+        io_at(fs::create_dir_all(&empty), "app_folder.empty", &empty)?;
+        let image = self.layout.session_image_path(session_id);
+        let put = self.image_io.put_dir(&image, &empty, folder);
+        io_at(remove(&empty), "app_folder.clear", &empty)?;
+        put.map_err(|e| e.at("app_folder.put", &image))
+    }
+
     fn clear_data_in(&self, session_id: &str) -> Result<(), Drive9Error> {
         let dir = self.data_in_dir(session_id);
         io_at(remove(&dir), "app_data.clear_sources", &dir).map(|_| ())

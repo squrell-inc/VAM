@@ -1,4 +1,4 @@
-use crate::pdp::{DecisionOutcome, EvaluationRequest, PolicyDecisionPoint, PolicyMode};
+use crate::pdp::{DecisionOutcome, EvaluationRequest, PolicyDecisionPoint, PolicyMode, NO_PERMIT};
 use crate::SecurityError;
 use arc_swap::ArcSwap;
 use cedar_policy::{
@@ -222,9 +222,7 @@ impl CedarPolicyEngine {
                     }
                 } else {
                     DecisionOutcome::Deny {
-                        diagnostic_message:
-                            "Policy explicitly denied or no permit rule matched (deny-by-default)"
-                                .to_string(),
+                        diagnostic_message: NO_PERMIT.to_string(),
                         matching_policies,
                     }
                 }

@@ -13,7 +13,9 @@ use crate::choice_use::tests::{
     space, sql, text, world, World,
 };
 use crate::page_calls::{status, Begun, Finish, NewCall};
-use crate::security::permissions_mode_tests::{context, lease, permissions, AGENT, RUN, SESSION};
+use crate::security::permissions_mode_tests::{
+    context, lease, permissions, release_ver, screen_in_own_chat, setup, AGENT, RUN, SESSION,
+};
 use crate::session::ObservedState;
 use crate::users::LOCAL_USER_ID;
 use crate::whose_words::{Cause, Clear, NotCounted, Unchecked};
@@ -54,7 +56,23 @@ fn manifest(actions: Value) -> Value {
 
 /// A run in the owner's own workspace with the tool in its catalog and a running machine.
 fn desk(rules: &[(&str, PermissionDecision)]) -> World {
-    let mut w = world(rules);
+    armed(world(rules))
+}
+
+/// [`desk`] for an agent with `default` and no rule.
+fn desk_defaulting(default: vam_spec::v1::ToolDefault) -> World {
+    let mut own = permissions(&[]);
+    own.tools.as_mut().unwrap().default = default as i32;
+    let store = setup(Some(own), release_ver());
+    screen_in_own_chat(&store);
+    let ctx = context(&store);
+    armed(World {
+        store: std::sync::Arc::new(store),
+        ctx,
+    })
+}
+
+fn armed(mut w: World) -> World {
     let mut catalog = w.store.get_tool_catalog(SESSION).unwrap();
     catalog.push(catalog_entry());
     w.store.record_tool_catalog(SESSION, &catalog).unwrap();
@@ -65,7 +83,6 @@ fn desk(rules: &[(&str, PermissionDecision)]) -> World {
         [&space(&w), SESSION],
     );
     w.ctx = context(&w.store);
-    let _ = permissions;
     w
 }
 
@@ -466,6 +483,28 @@ fn an_app_is_found_by_folder_path_id_then_title() {
             find(name).unwrap_err().ours.starts_with("app_not_found: "),
             "{name}"
         );
+    }
+}
+
+/// FA-R103: an app made of files is also named by the path of its page.
+#[test]
+fn an_app_made_of_files_is_found_by_the_path_of_app_blocks() {
+    let w = desk(&[]);
+    let id = publish_app(&w, "apps/todo", "My list", &manifest(cash_actions()));
+    sql(
+        &w,
+        "UPDATE pages SET path = 'apps/todo/app.blocks' WHERE page_id = ?1",
+        [&id],
+    );
+    let place = place(&w.store, RUN).unwrap();
+    for name in [
+        "apps/todo/app.blocks",
+        "./apps/todo/app.blocks",
+        "/workspace/apps/todo/app.blocks",
+        "apps/todo",
+    ] {
+        let found = find(apps(&w.store, &place).unwrap(), name).map(|p| p.page_id);
+        assert_eq!(found.as_ref(), Ok(&id), "{name}");
     }
 }
 
@@ -1471,4 +1510,53 @@ fn an_old_table_is_upgraded_twice_without_loss() {
     let kept = w.store.app_call(&row.call_id).unwrap().unwrap();
     assert!(!kept.by_agent);
     assert_eq!((kept.status, kept.action), (row.status, row.action));
+}
+
+/// FA-R127: a default asks for no card of its own, and every card of `use_app` itself stays.
+#[test]
+fn an_app_call_keeps_the_cards_of_use_app_and_drops_the_defaults() {
+    use vam_spec::v1::ToolDefault;
+    for default in [ToolDefault::Ask, ToolDefault::Deny] {
+        let w = desk_defaulting(default);
+        publish_app(&w, CASH, "Petty cash", &manifest(cash_actions()));
+        assert_allowed(&intent(&w, "list", json!({})));
+        assert_allowed(&intent(&w, "free", add(1)));
+        let row = crate::security::permissions_mode_tests::rows(&w.store)
+            .pop()
+            .unwrap();
+        assert_eq!(row.deciding_scope, "platform", "{default:?}");
+        assert_eq!(row.deciding_rule, crate::every_agent::RULE);
+
+        // A button marked to ask.
+        card(&w, &intent(&w, "ask", delete(1)));
+        let row = crate::security::permissions_mode_tests::rows(&w.store)
+            .pop()
+            .unwrap();
+        assert_eq!(row.disposition, "asked");
+        // The app's own button asks: no rule of the agent does.
+        assert_eq!(row.deciding_rule, crate::every_agent::RULE, "{default:?}");
+
+        // Someone else's words in the chat.
+        flag(&w);
+        assert_asks(&intent(&w, "words", add(2)));
+
+        // A yes given for another version.
+        let w = desk_defaulting(default);
+        publish_app(&w, CASH, "Petty cash", &manifest(cash_actions()));
+        let asked = card(&w, &intent(&w, "first", delete(1)));
+        approve(&w, &asked);
+        publish_app(&w, CASH, "Petty cash", &manifest(cash_actions()));
+        sql(
+            &w,
+            "UPDATE page_versions SET created_at = (SELECT MAX(created_at) + 1 FROM approvals) \
+             WHERE version = ?1",
+            [2],
+        );
+        assert_asks(&intent(&w, "again", delete(1)));
+
+        let w = desk_defaulting(default);
+        publish_app(&w, CASH, "Petty cash", &manifest(cash_actions()));
+        save(&w, RULE, "deny");
+        denied(&intent(&w, "denied", add(1)));
+    }
 }

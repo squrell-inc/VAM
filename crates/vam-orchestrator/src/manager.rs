@@ -683,6 +683,10 @@ pub(crate) fn resolve_agent_identity(
             return Ok(AgentIdentity::Resolved(urn));
         }
     }
+    // A machine in an app's own place has no agent, and no file is read to find one (TA-R12).
+    if store.is_app_place(workspace_id)? {
+        return Ok(AgentIdentity::Unresolved);
+    }
     if let Some(dir) = exact_seed_dir(&seed_label(store, session_id, workspace_id)) {
         if let Some(urn) = agent_urn_from_agent_json(&dir) {
             return Ok(AgentIdentity::Resolved(urn));
@@ -2281,6 +2285,10 @@ async fn handle_create_session(
         return Err(err);
     }
 
+    // A machine in an app's own place gets nothing of the owner's workspaces, so no files of the
+    // owner's connectors (team-apps, "Safety").
+    let in_place = store.is_app_place(&workspace_id)?;
+
     reclaim_stale_workspace_lock(&store, &workspace_id, &session_id);
     let mut workspace_lease = WorkspaceLeaseGuard::new(
         workspace_manager.clone(),
@@ -2320,12 +2328,14 @@ async fn handle_create_session(
         let web_enabled = crate::web_admission::session_web_enabled(&store, &session_id, None);
         crate::hsp_store::seed_hsp_skills(&overlay_root, &store, web_enabled)?;
         crate::pages_skill::seed_or_log(&overlay_root);
-        crate::mcp_registry::seed_mcp_skills(
-            &overlay_root,
-            &store,
-            &session_id,
-            &mcp_session_owner,
-        )?;
+        if !in_place {
+            crate::mcp_registry::seed_mcp_skills(
+                &overlay_root,
+                &store,
+                &session_id,
+                &mcp_session_owner,
+            )?;
+        }
 
         if let Some(agent_urn) = store.find_agent_urn_for_session(&session_id)? {
             let session_owner = store
@@ -2468,6 +2478,12 @@ async fn handle_create_session(
             merge_shared(&timer_materialize, materialize_steps);
 
             app_data.put_in(quota)?;
+            crate::app_place::make_app_folder(
+                &store_app_data,
+                &workspace_manager_materialize,
+                &workspace_id_clone2,
+                &session_id_clone2,
+            )?;
             match crate::app_data::refused_folders(
                 &workspace_manager_materialize,
                 &workspace_id_clone2,
@@ -2524,6 +2540,9 @@ async fn handle_create_session(
             let mcp_plan = vam_storage::with_skills_writable(&skills_dir, || {
                 crate::hsp_store::seed_hsp_skills(&skills_dir, &store_catalog, web_enabled)?;
                 crate::pages_skill::seed_or_log(&skills_dir);
+                if in_place {
+                    return Ok(Vec::new());
+                }
                 crate::mcp_registry::seed_mcp_skills(
                     &skills_dir,
                     &store_catalog,
@@ -4077,12 +4096,14 @@ async fn handle_create_snapshot(
     Ok(meta)
 }
 
+fn snapshot_not_found(snapshot_id: &str) -> OrchestratorError {
+    OrchestratorError::NotFound(format!("Snapshot {snapshot_id} not found"))
+}
+
 fn read_snapshot_meta(snapshot_id: &str) -> Result<SnapshotMetadata, OrchestratorError> {
     let meta_path = snapshot_root().join(snapshot_id).join("meta.json");
     if !meta_path.exists() {
-        return Err(OrchestratorError::NotFound(format!(
-            "Snapshot {snapshot_id} not found"
-        )));
+        return Err(snapshot_not_found(snapshot_id));
     }
     let meta = std::fs::read_to_string(&meta_path)?;
     serde_json::from_str(&meta).map_err(|e| OrchestratorError::Core(e.to_string()))
@@ -4102,6 +4123,10 @@ async fn handle_restore_session(
     telemetry_capture: vam_telemetry::TelemetryCapture,
 ) -> Result<(), OrchestratorError> {
     let meta = read_snapshot_meta(&snapshot_id)?;
+    // No work starts in an app's own place: as for a snapshot that doesn't exist (TA-R22).
+    if store.is_app_place(&meta.workspace_id)? {
+        return Err(snapshot_not_found(&snapshot_id));
+    }
 
     let vm_id = format!("vm-{}", new_session_id);
     let storage_profile_id = "default".to_string();

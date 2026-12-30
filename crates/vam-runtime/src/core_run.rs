@@ -2,7 +2,8 @@
 //! command `vam:app` starts the guest's own `vam-app`, the core, for one request.
 //!
 //! The core runs SQL that an agent wrote, so it gets the agent's user, no environment, 256 MiB,
-//! no network and only the app's data folder. If one of these can't be set, it does not start.
+//! no network, only the app's data folder and its own list of system calls
+//! ([`crate::seccomp::CoreFilter`]). If one of these can't be set, it does not start.
 //! The data folder is opened from the workspace one name after another, without links, and the
 //! lock is set on the opened folder, so a folder that is swapped afterwards is not reached.
 //!
@@ -11,6 +12,8 @@
 //!
 //! An app that has data is not started on a data folder without its `app.db`: an agent may have
 //! removed it in its run, and the core would make an empty database that VAM saves (DS-R238).
+//!
+//! A test of an app (FA-R97) starts the core here too, with the same locks, on the folder of a copy.
 //!
 //! This never answers code 13: that is what a runtime answers that is too old for the command.
 
@@ -46,18 +49,49 @@ const GRACE: Duration = Duration::from_secs(1);
 #[cfg(target_os = "linux")]
 const MEMORY_BYTES: u64 = 256 * 1024 * 1024;
 /// Largest file the core may write (FA-R42).
-#[cfg(target_os = "linux")]
 const FILE_BYTES: u64 = 256 * 1024 * 1024;
+/// And in a test, whose copy lies in the machine's memory (FA-R98).
+const TEST_FILE_BYTES: u64 = 100 * 1024 * 1024;
 
 /// Runs the core once for `req`, whose `argv` is `vam:app`.
 pub(crate) async fn run(
     req: &RunAppHandlerRequest,
     workspace_root: &Path,
 ) -> Result<RunAppHandlerResponse, AppHandlerError> {
-    // Only the runtime's own places, never the workspace (FA-R18).
-    let program = crate::docs::find_helper("VAM_APP_BIN", "vam-app", ROOTFS_VAM_APP)
-        .ok_or(AppHandlerError::NoProgram)?;
+    let program = find_core().ok_or(AppHandlerError::NoProgram)?;
     run_with(&program, req, workspace_root).await
+}
+
+/// The guest's `vam-app`: only the runtime's own places, never the workspace (FA-R18).
+pub(crate) fn find_core() -> Option<PathBuf> {
+    crate::docs::find_helper("VAM_APP_BIN", "vam-app", ROOTFS_VAM_APP)
+}
+
+/// Runs the core once for a test of an app (FA-R97), under the locks of a real run but with the
+/// file limit of a test. `data` is the opened data folder of the copy, the only one the core gets,
+/// and a check gets none. No picture is written and nothing is saved. `started` is told the core's
+/// process group and ends it by saying no. Dropping this kills the core.
+pub(crate) async fn run_for_test(
+    program: &Path,
+    request: &CoreRequest,
+    data: Option<&OwnedFd>,
+    started: &(dyn Fn(u32) -> bool + Send + Sync),
+) -> Result<RunAppHandlerResponse, AppHandlerError> {
+    let input =
+        serde_json::to_vec(request).map_err(|e| unavailable(&format!("no request: {e}")))?;
+    let time = request
+        .ask
+        .limit()
+        .min(Duration::from_millis(request.limit_ms));
+    let lock = data
+        .filter(|_| request.ask.data_folder().is_some())
+        .map(|folder| (folder.as_raw_fd(), !request.ask.only_looks()));
+    let since = Instant::now();
+    let child = start(program, lock, None, TEST_FILE_BYTES)?;
+    let run = capture(child, input, since, time + GRACE, MAX_STDOUT_BYTES, started)
+        .await
+        .map_err(|e| unavailable(&e.to_string()))?;
+    Ok(response(run, false, String::new()))
 }
 
 async fn run_with(
@@ -67,6 +101,10 @@ async fn run_with(
 ) -> Result<RunAppHandlerResponse, AppHandlerError> {
     // 1. Refuse what does not fit, before anything is made or started.
     let mut request = read_request(req)?;
+    // Made-up data is for a test of an app, which vamd never asks for (FA-R94).
+    if matches!(request.ask, CoreAsk::Sample { .. }) {
+        return Err(broken("sample is for the test of an app only"));
+    }
     let writes = !request.ask.only_looks();
     // A check and a look are marked, a prepare and a press are not (FA-R41).
     if req.only_look == writes {
@@ -140,7 +178,8 @@ async fn run_with(
 
     let lock = data.as_ref().map(|folder| (folder.as_raw_fd(), writes));
     let started = Instant::now();
-    let child = start(program, lock, copy.as_ref().map(|c| c.folder.as_raw_fd()))?;
+    let copy_folder = copy.as_ref().map(|c| c.folder.as_raw_fd());
+    let child = start(program, lock, copy_folder, FILE_BYTES)?;
     let run = capture(child, input, started, time + GRACE, cap, &|_| true)
         .await
         .map_err(|e| unavailable(&e.to_string()))?;
@@ -355,12 +394,13 @@ fn has_database(folder: &OwnedFd) -> bool {
 }
 
 /// Starts `program` under the core's locks (FA-R42). `data` is the opened data folder and whether
-/// it may be written to, `copy` the opened folder of a trial's copy. A lock, a limit or a change
-/// of user that fails stops the start.
+/// it may be written to, `copy` the opened folder of a trial's copy, `file_bytes` the largest file
+/// it may write. A lock, a limit or a change of user that fails stops the start.
 fn start(
     program: &Path,
     data: Option<(RawFd, bool)>,
     copy: Option<RawFd>,
+    file_bytes: u64,
 ) -> Result<tokio::process::Child, AppHandlerError> {
     // Absolute and real: the lock and the start name the same file, and no search path is used.
     let program = program
@@ -385,10 +425,10 @@ fn start(
             // and the core needs one of its own for its clock.
             max_procs: 0,
             max_files: 64,
-            max_fsize: FILE_BYTES,
+            max_fsize: file_bytes,
         };
         // Built before the fork: the closure must not allocate.
-        let socket_filter = crate::seccomp::SocketFilter::new();
+        let filter = crate::seccomp::CoreFilter::new();
         // SAFETY: the closure allocates nothing and reads no env: everything is prepared above,
         // and it only makes system calls. `data` and `copy` name descriptors that the caller
         // holds open until the child has started.
@@ -416,7 +456,7 @@ fn start(
                         .map(|(fd, writable)| (std::os::fd::BorrowedFd::borrow_raw(fd), writable)),
                     copy: copy.map(|fd| std::os::fd::BorrowedFd::borrow_raw(fd)),
                 })?;
-                socket_filter.install()?;
+                filter.install()?;
                 // As a press: a runtime that is not root keeps its own user.
                 if libc::geteuid() == 0 {
                     check(libc::setgroups(0, std::ptr::null()).into())?;
@@ -434,7 +474,7 @@ fn start(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (command, data, copy);
+        let _ = (command, data, copy, file_bytes);
         Err(unavailable("apps made of files run on Linux guests only"))
     }
 }
@@ -454,4 +494,4 @@ fn picture(run: &Captured) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

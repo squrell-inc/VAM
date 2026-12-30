@@ -13,6 +13,8 @@ use super::*;
 use crate::app_queue::queues;
 use crate::small_app::tests::{guest, old_guest, Guest, Reply};
 
+mod app_place;
+mod opens;
 mod presses;
 mod table;
 
@@ -94,6 +96,8 @@ struct Machine {
     look: Option<Value>,
     /// Closes the connection on a look.
     silent_look: bool,
+    /// Answers a look once the test lets it.
+    look_waits: Option<Arc<tokio::sync::Notify>>,
     /// The guest of a machine that has lost the app's data: it starts no core.
     lost: bool,
     /// Asks for a save when it is looked at.
@@ -176,6 +180,7 @@ impl World {
             first: Default::default(),
             look: None,
             silent_look: false,
+            look_waits: None,
             lost: false,
             saves_after_a_look: false,
             saves_after_a_check: false,
@@ -369,6 +374,12 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
                     says(code::NEEDS_PREPARE, json!({"needs": Needs::Tables}))
                 }
             });
+            if let Some(go) = machine.look_waits.clone() {
+                return Reply::After(Box::pin(async move {
+                    go.notified().await;
+                    Reply::Says(answer)
+                }));
+            }
             if !machine.saves_after_a_look {
                 return Reply::Says(answer);
             }
@@ -378,6 +389,7 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
                 Reply::Says(answer)
             }))
         }
+        CoreAsk::Sample { .. } => unreachable!("vamd sends no sample"),
         CoreAsk::Prepare { data_folder } => {
             machine.asked.push("prepare");
             let prepares = machine.prepares.clone();
