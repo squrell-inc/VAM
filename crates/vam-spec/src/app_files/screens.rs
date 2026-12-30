@@ -10,7 +10,7 @@ use super::header::{self, is_short_line};
 use super::sql::{tokens, Kind};
 use super::{no_params, statement, App, Files, Question, ValueDef, ValueKind, SCREEN as FRAME};
 use crate::app_core::{Fault, Place};
-use crate::blocks::{parse, parse_inner, Expr, ExprKind, PathRoot, Program};
+use crate::blocks::{parse, parse_inner, Expr, ExprKind, PathRoot, Program, MAX_APP_SOURCE_BYTES};
 
 /// Most values of a route.
 const MAX_ROUTE_VALUES: usize = 16;
@@ -200,22 +200,25 @@ fn menu(program: &Program, screens: &HashSet<&str>) -> Vec<String> {
     }
     let mut found = Vec::new();
     if let Some(list) = nav {
-        entries(&list, program, screens, 0, &mut found);
+        entries(&list, program, screens, 0, &mut HashSet::new(), &mut found);
     }
     found
 }
 
+/// `followed` holds the names already gone into: each once, so that lists that name each other
+/// can't multiply.
 fn entries(
     expr: &Expr,
     program: &Program,
     screens: &HashSet<&str>,
     depth: usize,
+    followed: &mut HashSet<String>,
     found: &mut Vec<String>,
 ) {
     match &expr.kind {
         ExprKind::List(items) => {
             for item in items {
-                entries(item, program, screens, depth, found);
+                entries(item, program, screens, depth, followed, found);
             }
         }
         ExprKind::Ref(name) if screens.contains(name.as_str()) => {
@@ -223,9 +226,9 @@ fn entries(
                 found.push(name.clone());
             }
         }
-        ExprKind::Ref(name) if depth < MAX_FOLLOW => {
+        ExprKind::Ref(name) if depth < MAX_FOLLOW && followed.insert(name.clone()) => {
             if let Some(stmt) = program.stmts.iter().find(|stmt| stmt.name == *name) {
-                entries(&stmt.expr, program, screens, depth + 1, found);
+                entries(&stmt.expr, program, screens, depth + 1, followed, found);
             }
         }
         _ => {}
@@ -234,6 +237,14 @@ fn entries(
 
 /// The program of a screen or of the frame, or its fault.
 fn program(file: &str, source: &str, faults: &mut Faults) -> Option<Program> {
+    if source.len() > MAX_APP_SOURCE_BYTES {
+        let bad = Bad::new(
+            format!("the file is over {MAX_APP_SOURCE_BYTES} bytes"),
+            "Make it shorter.",
+        );
+        faults.push(bad.at(file, None, None));
+        return None;
+    }
     match parse(source) {
         Ok(program) => Some(program),
         Err(e) => {

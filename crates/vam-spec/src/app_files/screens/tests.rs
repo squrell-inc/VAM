@@ -341,3 +341,30 @@ fn an_old_app_keeps_32_actions() {
     crate::app_manifest::validate(&page(32), 30).unwrap();
     assert!(crate::app_manifest::validate(&page(33), 30).is_err());
 }
+
+#[test]
+fn lists_that_name_each_other_are_gone_into_once() {
+    let many = |name: &str| vec![name; 200].join(", ");
+    let frame = format!("root = Stack([Nav(a)])\na = [{}, people]\n", many("a"));
+    let program = parse(&frame).expect("parses");
+    let screens = HashSet::from(["people"]);
+    assert_eq!(menu(&program, &screens), ["people"]);
+}
+
+#[test]
+fn a_long_chain_of_operators_is_refused_and_not_walked() {
+    let chain = format!("root = {}1\n", "1+".repeat(20_000));
+    let mut faults = Faults::default();
+    assert!(program("screens/a.blocks", &chain, &mut faults).is_none());
+    assert!(faults.listed()[0].wrong.contains("too many operators"));
+    assert!(parse_inner(&format!("{}1", "1+".repeat(20_000))).is_err());
+    assert!(parse(&format!("root = {}1\nnext = 1+1\n", "1+".repeat(96))).is_ok());
+}
+
+#[test]
+fn a_file_over_the_page_limit_is_not_parsed() {
+    let long = format!("# {}\n", "x".repeat(MAX_APP_SOURCE_BYTES));
+    let mut faults = Faults::default();
+    assert!(program("screens/a.blocks", &long, &mut faults).is_none());
+    assert!(faults.listed()[0].wrong.contains("over 65536 bytes"));
+}

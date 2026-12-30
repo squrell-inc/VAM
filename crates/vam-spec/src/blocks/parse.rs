@@ -15,6 +15,13 @@ pub const RESERVED: [&str; 11] = [
 /// components; this only keeps the recursive parser safe on hostile input).
 const MAX_PARSE_DEPTH: usize = 96;
 
+/// Most operators of one statement. A chain like `1+1+...` nests one level for each, and what
+/// walks, copies or drops the tree goes down level by level.
+const MAX_OPERATORS: usize = 96;
+
+/// Most bytes of the program of an app page (grammar.md section 12).
+pub const MAX_APP_SOURCE_BYTES: usize = 64 * 1024;
+
 /// `[a-z][a-z0-9_]{0,39}`.
 pub fn valid_name(s: &str) -> bool {
     let mut it = s.chars();
@@ -29,6 +36,7 @@ pub fn parse(src: &str) -> Result<Program, ParseError> {
         t: toks,
         i: 0,
         depth: 0,
+        operators: 0,
     }
     .program()
 }
@@ -40,6 +48,7 @@ pub fn parse_inner(src: &str) -> Result<Expr, ParseError> {
         t: toks,
         i: 0,
         depth: 0,
+        operators: 0,
     };
     let e = p.expr()?;
     if !matches!(p.peek().tok, Tok::Nl) {
@@ -59,6 +68,7 @@ struct Parser {
     t: Vec<Token>,
     i: usize,
     depth: usize,
+    operators: usize,
 }
 
 fn describe(t: &Token) -> String {
@@ -180,6 +190,7 @@ impl Parser {
             ));
         }
         self.expect_p("=", &format!("write {name} = Component(...)"))?;
+        self.operators = 0;
         let expr = self.expr()?;
         let end = self.next();
         if !matches!(end.tok, Tok::Nl) {
@@ -240,11 +251,21 @@ impl Parser {
         Ok(c)
     }
 
-    fn binary(&mut self, op: &Token, a: Expr, b: Expr) -> Expr {
+    fn binary(&mut self, op: &Token, a: Expr, b: Expr) -> Result<Expr, ParseError> {
+        self.operators += 1;
+        if self.operators > MAX_OPERATORS {
+            return Err(ParseError::new(
+                Code::TooDeep,
+                op.line,
+                op.col,
+                "too many operators in one statement",
+                "work the value out before it reaches the page",
+            ));
+        }
         let Tok::P(p) = &op.tok else {
-            return a;
+            return Ok(a);
         };
-        Expr {
+        Ok(Expr {
             kind: ExprKind::Op {
                 op: (*p).to_string(),
                 a: Box::new(a),
@@ -252,7 +273,7 @@ impl Parser {
             },
             line: op.line,
             col: op.col,
-        }
+        })
     }
 
     fn orx(&mut self) -> Result<Expr, ParseError> {
@@ -260,7 +281,7 @@ impl Parser {
         while self.is_p("||") {
             let o = self.next();
             let b = self.andx()?;
-            a = self.binary(&o, a, b);
+            a = self.binary(&o, a, b)?;
         }
         Ok(a)
     }
@@ -270,7 +291,7 @@ impl Parser {
         while self.is_p("&&") {
             let o = self.next();
             let b = self.cmp()?;
-            a = self.binary(&o, a, b);
+            a = self.binary(&o, a, b)?;
         }
         Ok(a)
     }
@@ -283,7 +304,7 @@ impl Parser {
         {
             let o = self.next();
             let b = self.add()?;
-            return Ok(self.binary(&o, a, b));
+            return self.binary(&o, a, b);
         }
         Ok(a)
     }
@@ -293,7 +314,7 @@ impl Parser {
         while ["+", "-", "*", "/", "%"].iter().any(|p| self.is_p(p)) {
             let o = self.next();
             let b = self.unary()?;
-            a = self.binary(&o, a, b);
+            a = self.binary(&o, a, b)?;
         }
         Ok(a)
     }
