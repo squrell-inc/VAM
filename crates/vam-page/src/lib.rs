@@ -12,11 +12,15 @@ mod asset;
 mod css;
 mod html;
 mod issue;
+mod part;
 mod rules;
 mod sink;
 mod url;
 
 pub use issue::{IssueKind, PageIssue, Severity};
+pub use part::{
+    clean_part, part_class_allowed, part_style_property, PART_CLASS_PREFIXES, PART_EFFECTS,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -201,6 +205,8 @@ pub(crate) struct Cx<'a> {
     pub(crate) limits: Limits,
     /// The page comes from Blocks: its CSS is printed tight, and it may have `DRAWN_DATA_ATTRS`.
     pub(crate) drawn: bool,
+    /// One filling of an app's HTML part: the rules of `part.rs` hold too.
+    pub(crate) part: bool,
     /// The entry's workspace folder, empty or ending in `/`.
     pub(crate) root: String,
     pub(crate) issues: Vec<PageIssue>,

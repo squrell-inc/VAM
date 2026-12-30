@@ -23,6 +23,8 @@ pub mod fit;
 #[cfg(feature = "blocks")]
 mod format;
 #[cfg(feature = "blocks")]
+pub mod holes;
+#[cfg(feature = "blocks")]
 mod html;
 #[cfg(feature = "blocks")]
 mod icons;
