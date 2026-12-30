@@ -130,20 +130,11 @@ fn what_the_core_printed_is_bounded_and_judged() {
 #[test]
 fn what_is_not_built_yet_is_refused_for_publish_and_try() {
     let mut files = raw();
-    let tables = files.get_mut("tables.sql").expect("tables.sql");
-    tables.extend_from_slice(b"\n-- moves: deal.stage Lead > Won\n");
-    let line = String::from_utf8_lossy(tables).lines().count() as u32;
     files.insert("screens/a.blocks".to_string(), b"route a()".to_vec());
     let faults = read_app(files).unwrap().app.unwrap_err();
     let found: Vec<_> = faults
         .iter()
         .map(|f| (f.file.as_str(), f.line, f.wrong.as_str()))
         .collect();
-    assert_eq!(
-        found,
-        [
-            ("screens/a.blocks", None, "not in this part yet"),
-            ("tables.sql", Some(line), "not in this part yet"),
-        ]
-    );
+    assert_eq!(found, [("screens/a.blocks", None, "not in this part yet")]);
 }

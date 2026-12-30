@@ -251,7 +251,7 @@ fn judge(answered: Result<Answered, NoAnswer>, trial: bool) -> Data {
     if answer.ok {
         let data = answer
             .state
-            .map(|state| vam_spec::small_app::page_data(state, &core.more));
+            .map(|state| vam_spec::small_app::page_data(state, &core.more, &core.pages));
         return Data::Seen(data);
     }
     let Some(error) = answer.error else {

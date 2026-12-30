@@ -17,6 +17,8 @@ const PREFIX: &str = "vam-b-";
 /// The classes every page can have: the page frame of `page.html`, `sub.html`, `updated.html`.
 pub(super) const SHARED: &[&str] = &["page", "head", "title", "sub", "updated"];
 
+/// The classes that only the moves of an app with screens have.
+const MOVES: &[&str] = &["go", "goback", "pages", "pageof"];
 const GAPS: &[&str] = &["gap-small", "gap-medium", "gap-large"];
 const EMPTY: &[&str] = &["empty"];
 const TABS: &[&str] = &["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
@@ -121,6 +123,9 @@ pub(super) fn classes(piece: &str) -> Option<Vec<&'static [&'static str]>> {
         "PieChart" => &[CHART, SERIES, TIP, &["pie", "slice", "wedge"]],
         "Form" => &[&["form", "formactions"], SUBMIT],
         "Button" => &[&["bform"], SUBMIT],
+        "Go" => &[&["bform", "go", "btn", "message"]],
+        "Back" => &[&["bform", "goback", "btn", "message", "quiet"]],
+        "Pages" => &[&["pages", "pageof", "bform", "btn", "message", "quiet"]],
         "Ask" => &[&["bform", "btn"]],
         "Input" | "Number" | "Date" | "Select" => &[FIELD],
         "Toggle" => &[FIELD, &["toggle"]],
@@ -149,7 +154,7 @@ pub(super) fn option_classes(piece: &str, option: &str) -> &'static [&'static st
         ("Table", "actions") => &[],
         (_, "actions") => &["top", "acts"],
         ("Stat", "trend") => &["trend"],
-        ("Button", "quiet") => &["quiet"],
+        ("Button" | "Go", "quiet") => &["quiet"],
         ("List", "cols") => &["lgrid", "cols-1", "cols-2", "cols-3", "cols-4"],
         _ => &[],
     }
@@ -221,7 +226,10 @@ pub(super) fn style_of(program: &Program, kind: Kind) -> String {
         .calls
         .iter()
         .any(|c| c.name.ends_with("Chart"));
+    // The same for moves and an app with screens, so other pages keep their style (FA-R243).
+    let screens = screened(program);
     let may = |selector: &Selector| {
+        let moving = selector.classes.iter().any(|c| MOVES.contains(&c.as_str()));
         let launch = kind == Kind::App || !selector.text.contains(LAUNCH);
         let card = selector.text.starts_with(".vam-b-chart:has")
             || selector
@@ -230,6 +238,7 @@ pub(super) fn style_of(program: &Program, kind: Kind) -> String {
                 .any(|c| CARD.contains(&c.as_str()) || DRAWN.contains(&c.as_str()));
         launch
             && (charted || !card)
+            && (screens || !moving)
             && allowed
                 .as_ref()
                 .is_none_or(|a| selector.classes.iter().all(|c| a.contains(c.as_str())))
@@ -256,11 +265,24 @@ fn allowed(program: &Program) -> Option<HashSet<&'static str>> {
             return None;
         }
         allowed.extend(classes(&call.name)?.into_iter().flatten());
+        if call.name == "Form" && moves(program, reached.text(call, "action")) {
+            allowed.insert("go");
+        }
         for n in &call.named {
             allowed.extend(option_classes(&call.name, &n.name));
         }
     }
     Some(allowed)
+}
+
+/// Only a screen of an app has names that start with `~`.
+fn screened(program: &Program) -> bool {
+    program.stmts.iter().any(|s| s.name.starts_with('~'))
+}
+
+/// Whether a form with this action is a move.
+fn moves(program: &Program, action: Option<&str>) -> bool {
+    action.is_some_and(|a| a.starts_with("go_")) && screened(program)
 }
 
 /// The mark the app sets on `<html>` for the first drawing of an app. A card never plays the

@@ -191,7 +191,7 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-/// The name in `cache/files/` of a file with one piece.
+/// The name in `cache/files_v2/` of a file with one piece.
 fn cached(layout: &Drive9Layout, text: &str) -> PathBuf {
     let name = sha256_hex(sha256_hex(text.as_bytes()).as_bytes());
     layout.cached_files_dir().join(name)

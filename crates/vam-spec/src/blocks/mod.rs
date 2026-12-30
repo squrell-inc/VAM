@@ -63,6 +63,9 @@ pub use catalog::{
     catalog, catalog_digest, parse_catalog, Catalog, Component, PropSpec, PropType, CATALOG_JSON,
 };
 #[cfg(feature = "blocks")]
+#[cfg(feature = "blocks")]
+pub use check::screens::{check_screen, screen_targets};
+#[cfg(feature = "blocks")]
 pub use check::{Limits, MAX_CHOICES};
 pub use issue::{Code, Failed, Issue, Severity, MAX_ISSUES};
 pub use model::{Call, Define, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};
@@ -74,8 +77,8 @@ pub(crate) use parse::{
 pub use print::{print_css, PrintCssError, MAX_PRINT_CSS_BYTES};
 #[cfg(feature = "blocks")]
 pub use render::{
-    draw, draw_once, files_of_all_rows, render, render_with_print, CrowdedFilter, Drawn, Refused,
-    Theme, HOST_CSS,
+    draw, draw_once, files_of_all_rows, render, render_at, render_with_print, with_here,
+    CrowdedFilter, Drawn, Refused, Theme, HOST_CSS,
 };
 #[cfg(feature = "blocks")]
 pub use schema::infer_schema;

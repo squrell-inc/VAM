@@ -599,7 +599,8 @@ mod tests {
         let mut spans = code_spans(include_str!("../../../spec/page/blocks/reference.md"));
         spans.extend(code_spans(PIECES_MD));
         let mut missing = Vec::new();
-        for piece in &catalog.components {
+        // What only an app with screens has is taught with it (full-apps FA16).
+        for piece in catalog.components.iter().filter(|c| !c.screens) {
             let own: Vec<&&str> = (spans.iter())
                 .filter(|span| words(span).any(|word| word == piece.name))
                 .collect();
@@ -607,7 +608,8 @@ mod tests {
                 missing.push(piece.name.clone());
             }
             // The parts that a piece takes by position are shown by what goes there, not by name.
-            let options = (piece.props.iter()).filter(|p| !piece.positional.contains(&p.name));
+            let options =
+                (piece.props.iter()).filter(|p| !p.screens && !piece.positional.contains(&p.name));
             for option in options {
                 if !own.iter().any(|s| words(s).any(|w| w == option.name)) {
                     missing.push(format!("{} {}", piece.name, option.name));

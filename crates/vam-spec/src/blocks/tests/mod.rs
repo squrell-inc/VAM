@@ -16,6 +16,7 @@ mod pop_ups;
 mod print;
 mod render;
 mod rows;
+mod screens;
 mod style;
 mod syntax;
 mod usage;

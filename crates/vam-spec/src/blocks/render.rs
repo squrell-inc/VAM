@@ -22,8 +22,11 @@ use vam_page::{
     MAX_DRAWN_ELEMENTS, WHOLE_TIMES,
 };
 
+mod moves;
 mod pieces;
 mod pop_ups;
+
+pub use moves::{render_at, with_here};
 
 /// The host CSS, emitted as the page CSS.
 pub const HOST_CSS: &str = include_str!("../../../../spec/page/blocks/blocks.css");
@@ -119,6 +122,10 @@ struct R<'a> {
     share: f64,
     /// The columns of the `Grid` whose children are drawn next.
     cols: i64,
+    /// The routes of an app with screens, from `page.json`.
+    screens: Option<&'a Value>,
+    /// The menu of those, once its `Nav` is drawn.
+    menu_of_screens: Option<moves::Menu>,
 }
 
 /// One child of a list of children, as drawn.
@@ -399,6 +406,8 @@ fn draw_with(
         crowded: Vec::new(),
         share: 1.0,
         cols: 0,
+        screens: checked.schema.as_ref().and_then(|s| s.get("screens")),
+        menu_of_screens: None,
     };
     let Some(root) = r.stmts.get("root").copied() else {
         return Err(Refused::Other(vec![Issue::new(
@@ -792,12 +801,26 @@ impl<'a> R<'a> {
             .get("children")
             .map(|c| self.kids(c, sc))
             .unwrap_or_default();
-        let body = joined(&kids);
+        let mut body = joined(&kids);
+        let shell = self.menu_of_screens.take();
+        let has_shell = shell.is_some();
+        if let Some(menu) = shell {
+            let screen = fill(t::SCREEN_BODY, &[("body", h(&body))]);
+            body = fill(
+                t::NAV,
+                &[
+                    ("label", t::t(self.loc.menu())),
+                    ("items", h(&menu.items)),
+                    ("rest", h(&menu.rest)),
+                    ("screens", h(&screen)),
+                ],
+            );
+        }
         let head = self.titled(t::PAGE_TITLE, &title, &a, sc);
         let boxes = std::mem::take(&mut self.boxes);
         let icons = self.icon_shapes();
         // A menu is the only child, and it stands beside the title in a wide app.
-        let has_menu = kids.iter().any(|k| k.name == "Nav");
+        let has_menu = has_shell || kids.iter().any(|k| k.name == "Nav");
         let html = fill(
             if has_menu { t::PAGE_NAV } else { t::PAGE },
             &[
@@ -872,7 +895,8 @@ impl<'a> R<'a> {
             return false;
         };
         match call.name.as_str() {
-            "Button" | "Ask" | "Link" | "Badge" | "Icon" | "Avatar" | "Dialog" | "Menu" => true,
+            "Button" | "Go" | "Back" | "Ask" | "Link" | "Badge" | "Icon" | "Avatar" | "Dialog"
+            | "Menu" => true,
             "Row" => {
                 let Some(list) = call.pos.first().or_else(|| {
                     let named = call.named.iter().find(|n| n.name == "children");
@@ -1018,7 +1042,11 @@ impl<'a> R<'a> {
                 fill(t::GRID, &[("cls", t::t(&c)), ("body", h(&body))])
             }
             "Tabs" => self.tabs(a, sc, &cls),
+            "Nav" if self.screens.is_some() => self.moves_menu(a, sc),
             "Nav" => self.nav(a, sc),
+            "Go" => self.go(a, sc, &cls),
+            "Back" => self.back(&cls),
+            "Pages" => self.pages(a, &cls),
             "Heading" => {
                 let level = self.int(a.get("level"), 2, 1, 3);
                 let text = a.get("text").map(|x| self.text(x, sc)).unwrap_or_default();
@@ -1920,10 +1948,16 @@ impl<'a> R<'a> {
             .opt_text(a.get("submit"), sc)
             .unwrap_or_else(|| "Save".to_string());
         let submit = self.submit(a, &action, &label, sc);
+        // A move's form changes nothing (FA-R246).
+        let cls = if self.screens.is_some() && action.starts_with("go_") {
+            format!("{cls} vam-b-go")
+        } else {
+            cls.to_string()
+        };
         fill(
             t::FORM,
             &[
-                ("cls", t::t(cls)),
+                ("cls", t::t(&cls)),
                 ("action", t::t(&action)),
                 ("hidden", h(&hidden)),
                 ("fields", h(&fields)),
