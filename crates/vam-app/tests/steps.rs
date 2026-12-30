@@ -446,13 +446,15 @@ fn a_step_of_logic_is_held() {
     assert_eq!(stages(&folder), ["Lead", "Offer"]);
     assert!(rows(&folder, "select * from log").is_empty());
 
-    // Caught, all of that one `app.run` is undone and the rest goes on (FA-R288).
-    let caught = "try { app.run(\"update deal set stage = 'Won'\") } \
-                  catch (e) { app.run('insert into log (note) values (:n)', { n: e.message }) }";
+    // Caught, the press still ends and nothing of it is saved (FA-R263).
+    let caught = "app.run(\"insert into log (note) values ('x')\");\n\
+                  try { app.run(\"update deal set stage = 'Won'\") } catch (e) {}\n\
+                  try { app.run(\"insert into log (note) values ('y')\") } catch (e) {}\n\
+                  return 'ok';";
     let got = call(&folder, DEAL, caught);
-    assert!(got.ok, "{got:?}");
+    assert_eq!(error(&got), ("step_not_allowed", SENTENCE));
     assert_eq!(stages(&folder), ["Lead", "Offer"]);
-    assert_eq!(rows(&folder, "select note from log"), [[json!(SENTENCE)]]);
+    assert!(rows(&folder, "select * from log").is_empty());
 
     assert!(
         call(

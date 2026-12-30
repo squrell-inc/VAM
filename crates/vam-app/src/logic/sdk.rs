@@ -57,6 +57,8 @@ pub(super) enum End {
     Stopped(String),
     /// An error of SQL that ended the transaction.
     Sql(rule::Stopped),
+    /// A step that is not allowed, with its sentence (FA-R263).
+    Step(String),
     /// A row was saved and its call could not say so.
     Lost,
 }
@@ -174,7 +176,12 @@ impl Host {
         if !as_an_action {
             return throw(ctx, &words);
         }
-        let ended = step.map_or(Ended::Sql(stopped), Ended::Step);
+        // A refused step saves nothing of the press, also when the code catches it (FA-R263).
+        if let Some(sentence) = step {
+            self.end_with(End::Step(sentence));
+            return throw(ctx, &words);
+        }
+        let ended = Ended::Sql(stopped);
         let error = Exception::from_message(ctx.clone(), &words)?;
         let mark = self.marks.get().wrapping_add(1);
         self.marks.set(mark);

@@ -256,6 +256,7 @@ fn hosted(
     match end {
         Some(End::Stopped(message)) => return Err(Ended::Stopped(message)),
         Some(End::Sql(stopped)) => return Err(Ended::Sql(stopped)),
+        Some(End::Step(sentence)) => return Err(Ended::Step(sentence)),
         Some(End::Lost) => return Err(failed(logic, "the press has ended")),
         None => {}
     }
