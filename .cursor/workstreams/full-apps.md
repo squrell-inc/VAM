@@ -1206,13 +1206,13 @@ No Haiku wave: the mechanical parts (rules on test agents, papers) are smaller t
 - **A name to keep apart:** `app_call.rs` is a press. FA5's module is `every_agent.rs`.
 
 ### W1: scenarios, test agents, the two CLI lines (PR 1)
-- [ ] `FA-5.1` **Test agents** (R120, R121): three new pieces in `e2e/world/`, after `agent-that-only-edits-files.yaml`; the rules of the second table above.
-- [ ] `FA-5.2` **Three scenarios**, pending (R121 to R124, R134). In the first: `read_file notes.md`; `write_file` for `notes.md`, `apps/todo/handler.py`, `apps/todo/data/app.db`; `glob` without `path`; `page_publish` of a card and of a
+- [x] `FA-5.1` **Test agents** (R120, R121): three new pieces in `e2e/world/`, after `agent-that-only-edits-files.yaml`; the rules of the second table above.
+- [x] `FA-5.2` **Three scenarios**, pending (R121 to R124, R134). In the first: `read_file notes.md`; `write_file` for `notes.md`, `apps/todo/handler.py`, `apps/todo/data/app.db`; `glob` without `path`; `page_publish` of a card and of a
   `page.json`. Each refusal must hold a part of its own sentence (list in FA-5.7). `run`, `grep`, `view_page`, `todo_write` are not offered.
-- [ ] `FA-5.3` **CLI** (R132). `crates/vam-cli/src/cmd/permissions.rs`: `render_tool` (`:547`) prints the line of `text` that starts "Allowed for apps", if there is one, and no other line of `text` (the table shows the rest already).
+- [x] `FA-5.3` **CLI** (R132). `crates/vam-cli/src/cmd/permissions.rs`: `render_tool` (`:547`) prints the line of `text` that starts "Allowed for apps", if there is one, and no other line of `text` (the table shows the rest already).
   `render_effective` (`:639`) prints "Every agent may also make and use apps made of files, unless a rule names the tool." under the tool table, before `WEB`. Tests beside `:833`: both, and no line without the sentence.
 
-**Trap:** the scenario checker wants the first step that fails; run each once red against the base build and write the class down. **T1:** `cargo test -p vam-cli --bin vam -- permissions`; `cargo run -p vam-e2e -- check`.
+**Trap:** the scenario checker wants the first step that fails; run each once red against the base build and write the class down. **T1:** `cargo test -p vam-cli --lib -- permissions` (the tests are in the library); `cargo run -p vam-e2e -- check`.
 
 ### W2: what an app call is, the mark, the views (PR 1)
 - [ ] `FA-5.4` **The judge** (R122, R124, R125). New `every_agent.rs`: `is_app_call(tool, args)`, no store, no policy. File tools: `path` if it is a string, else `filepath`; `glob`: only `path`, only a string. The text is cut at `/`,
@@ -1225,6 +1225,15 @@ No Haiku wave: the mechanical parts (rules on test agents, papers) are smaller t
   `try_app_refusal` (`:1084`) ask `may_offer`, which looks at the row first and then at `row.as_app_call()`; old format: `nothing_permits` on both passes. `try_app` still needs `run` until PR 2.
 - [ ] `FA-5.7` **Sentences and `explain`** (R123, R132). `every_agent::limit_sentence(tool)`: one fixed sentence for each of eight tools (`use_app` has none), the write one as in the spec. `permissions_view.rs:339` `explain_one_tool` adds "\n  Allowed for apps made of files: part of VAM." to
   `text` if no rule names the tool; old format: unless the policy asks or forbids. `page_publish` and `use_app` get known to `explain` alone (question 5). Decision, `deciding` and `scopes` don't change.
+  The eight sentences, fixed in W1 (the scenarios hold parts of them):
+  - `read_file`: "Without a permission of its own, this agent may read only the files in apps/ and the app guide in /mnt/drive9/skills/vam-pages/."
+  - `glob`: "Without a permission of its own, this agent may search only apps/ and /mnt/drive9/skills/vam-pages/, and must give path."
+  - `write_file`: "Without a permission of its own, this agent may write only an app's files: app.blocks, queries.sql, actions.sql, tables.sql, sample.sql and changes/ in apps/<name>/."
+  - `edit_file`: "Without a permission of its own, this agent may edit only an app's files: app.blocks, queries.sql, actions.sql, tables.sql, sample.sql and changes/ in apps/<name>/."
+  - `delete_file`: "Without a permission of its own, this agent may delete only an app's files: app.blocks, queries.sql, actions.sql, tables.sql, sample.sql and changes/ in apps/<name>/."
+  - `page_publish`: "Without a permission of its own, this agent may publish only an app made of files: kind app with the path apps/<name>/app.blocks."
+  - `try_app`: "Without a permission of its own, this agent may test only an app made of files: apps/<name>/app.blocks."
+  - `load_skill`: "Without a permission of its own, this agent may load only the vam-pages skill."
 
 Tests: `every_agent`: a table with every row of R122, inside and outside, and **each way out in the list below**; the mark for defaults `deny`, `ask`, `allow`, `bySideEffect`, a `tools:*` rule, each naming rule, a shared App's run, a run in its Space, a background job, a session without a run, a skill's and an MCP tool of
 the same name; the exact list of offered tools of an agent with default `deny` (R134: the nine but `try_app`, and today's own).
