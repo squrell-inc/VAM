@@ -457,6 +457,9 @@ integration tests, a microVM, many people on a real node (phase 9).
   it in the same step, under the same lock. An open looks for it before it waits and each time it wakes, asks for access right before it answers, and checks version and age. Tests: 50 opens make one look; each reason of
   R57 alone; one removed person among the 50.
 
+  **The key.** What is kept is found by a key of its own type, `ScreenKey`, not only by the place. Today it has one value, because an app has one screen. Apps with many screens (the lane full-apps) will put
+  the screen and its values in it. So the slot holds a small map from key to answer, and whoever takes the turn drops all of it. No other change for them here.
+
 **Traps**
 1. An open that waits must not take the machine's turn only to find the shared answer.
 2. The age counts from the start of the look, not from its end.
@@ -480,6 +483,12 @@ integration tests, a microVM, many people on a real node (phase 9).
 3. `agent_of` (`copies/facts.rs:226`) takes all people for `org`. The named ones are among them already.
 
 **T7:** `cargo test -p vam-orchestrator --lib -- notifications notify_delivery page_share app_move copies restore`; `cargo test -p vam-storage --lib -- copy_format`; `cargo test -p vam-e2e --lib`. Scenarios: the CI line of PR 2.
+
+### Found in W1
+- `load_snapshot_for_owner` answers a place's snapshot as an unknown one; the check in `handle_restore_session` is gone. A new caller of `manager.restore_session` must go through it.
+- `a-removed-person-is-refused-at-the-next-click` doesn't look at the notice (R60). W7 adds that step. Adding a step is allowed, changing one is not.
+- From the first red step on, no step of the 11 has run. A step that asks for something the spec doesn't say is reported, not edited. `an-open-app-hears-...` counts on version 3 being the move of the data.
+- The reviews of both pull requests run on Opus (Roshan's coordinator, 2026-12-30); all waves stay on Sonnet.
 
 ### Risks, in order
 1. **Someone gets in who should not** (R43, R45, R46): a stored answer to an old key, a press after a wait, a shared answer, or a route that reads the audience itself. One function, W3's table tests, the security review.
