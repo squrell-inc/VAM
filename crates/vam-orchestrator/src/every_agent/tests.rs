@@ -746,8 +746,8 @@ use vam_spec::v1::tool_intent_response::Disposition;
 use vam_spec::v1::{Denial, ToolIntentRequest, ToolIntentResponse};
 
 use crate::choice_use::tests::{
-    assert_asks, assert_refused, assert_runs, count, flag, save, sql as run_sql, World,
-    DENIED_BY_CHOICE,
+    approve, assert_asks, assert_refused, assert_runs, count, flag, publish, save, sql as run_sql,
+    World, DENIED_BY_CHOICE,
 };
 use crate::security::permissions_mode_tests::{
     agent, draft_ver, lease, rows, screen_in_own_chat, setup_agent,
@@ -1182,7 +1182,8 @@ fn nothing_is_written_into_the_folder_of_a_published_old_app() {
             continue;
         }
         let refused = denial(&send(&w, tool, inside));
-        assert!(refused.text.ends_with(limit(tool)), "{}", refused.text);
+        assert!(refused.text.ends_with(IN_OLD_APP), "{}", refused.text);
+        assert!(!refused.text.contains(limit(tool)), "{}", refused.text);
     }
     assert_runs(&send(&w, "read_file", json!({ "path": BLOCKS })));
     assert_runs(&send(&w, "write_file", write_of("apps/todo2/app.blocks")));
@@ -1287,8 +1288,11 @@ fn an_old_policy_that_says_nothing_of_the_path_leaves_the_files_of_apps() {
     let w = old_world(&permit("write_file"));
     assert_runs(&write_app(&w));
     assert_recorded_as_apps(&w);
-    denial(&send(&w, "write_file", write_of("notes.md")));
+    // The tool is permitted, so the sentence about the limit would not be true.
+    let refused = denial(&send(&w, "write_file", write_of("notes.md")));
     assert_eq!(last(&w).1, "path_limb");
+    let limit = limit_sentence("write_file").expect("sentence");
+    assert!(!refused.text.contains(limit), "{}", refused.text);
 
     let big = "x".repeat(10 * 1024 * 1024 + 1);
     denial(&send(
@@ -1392,4 +1396,105 @@ fn an_app_limit_still_covers_an_old_format_app_call() {
         denial(&write_app(&w));
         assert_eq!(last(&w).1, "app_limit", "{action}");
     }
+}
+
+/// A forbid on a path holds however the path is spelled, also under an old policy.
+#[test]
+fn a_path_forbid_holds_for_every_spelling() {
+    let forbid = |action: &str, test: &str| {
+        format!(
+            "forbid (principal, action == Action::\"{action}\", resource) \
+             when {{ context has path && {test} }};"
+        )
+    };
+    let file = forbid(
+        "WriteFile",
+        "context.path == \"/mnt/drive9/workspace/apps/todo/app.blocks\"",
+    );
+    let read = forbid(
+        "ReadFile",
+        "context.path like \"/mnt/drive9/workspace/apps/todo/*\"",
+    );
+    let both = format!("{file} {read}");
+    let old = format!("{} {both}", permit("run"));
+    for (format, w) in [
+        ("permissions", with_policy(denying(&[]), &both)),
+        ("old", old_world(&old)),
+    ] {
+        for path in [
+            BLOCKS,
+            "./apps/todo/app.blocks",
+            "apps/./todo/app.blocks",
+            "apps//todo/app.blocks",
+            ".//apps/todo/app.blocks",
+            "apps/todo/app.blocks/",
+            "apps/todo/app.blocks/.",
+            "/mnt/drive9/workspace//apps/./todo/app.blocks",
+        ] {
+            denial(&send(&w, "write_file", write_of(path)));
+            assert_eq!(last(&w).1, "path_limb", "{format} {path}");
+            denial(&send(&w, "read_file", json!({ "path": path })));
+            assert_eq!(last(&w).1, "path_limb", "{format} {path}");
+        }
+        for folder in [
+            "apps/todo",
+            "apps/todo/",
+            "apps/todo/.",
+            "./apps//todo",
+            "/mnt/drive9/workspace/apps/todo/",
+        ] {
+            denial(&send(&w, "glob", json!({ "path": folder, "pattern": "*" })));
+            assert_eq!(last(&w).1, "path_limb", "{format} {folder}");
+        }
+        assert_runs(&send(&w, "write_file", write_of("apps/todo2/app.blocks")));
+        assert_runs(&send(&w, "glob", json!({ "path": "apps", "pattern": "*" })));
+    }
+}
+
+#[test]
+fn an_approved_app_call_is_recorded_as_passed_on_the_approval() {
+    let gated = "forbid (principal, action == Action::\"ExecuteTool\", \
+         resource == Tool::\"write_file\") \
+         unless { context has hitl_approved && context.hitl_approved };";
+    let org = denying(&[]);
+    run_sql(
+        &org,
+        "UPDATE session_tool_targets SET org_rule = 'ask' WHERE tool_name = ?1",
+        ["write_file"],
+    );
+    for (case, w) in [("org", org), ("forbid", with_policy(denying(&[]), gated))] {
+        let asked = assert_asks(&write_app(&w));
+        publish(&w, &asked);
+        approve(&w, &asked);
+        assert_runs(&write_app(&w));
+        assert_recorded_as_apps(&w);
+        assert!(rows(&w.store).pop().expect("a row").via_grant, "{case}");
+    }
+}
+
+#[test]
+fn a_refused_app_call_names_what_refused_it() {
+    let forbid =
+        "forbid (principal, action == Action::\"ExecuteTool\", resource == Tool::\"write_file\");";
+    let w = with_policy(denying(&[]), forbid);
+    let refused = denial(&write_app(&w));
+    assert_eq!(refused.fix, None, "{}", refused.text);
+    assert!(!refused.text.contains("default"), "{}", refused.text);
+    let (disposition, by, scope, rule) = last(&w);
+    assert_eq!(
+        (disposition.as_str(), by.as_str(), scope.as_str()),
+        ("denied", "cedar_rule", "policy")
+    );
+    assert!(!rule.is_empty() && rule != RULE, "{rule}");
+
+    let w = denying(&[]);
+    run_sql(
+        &w,
+        "UPDATE session_tool_targets SET org_rule = 'deny', deciding_scope = 'org', \
+         deciding_rule = 'no writes' WHERE tool_name = ?1",
+        ["write_file"],
+    );
+    let refused = denial(&write_app(&w));
+    assert_eq!(refused.fix, None, "{}", refused.text);
+    assert_eq!((last(&w).2, last(&w).3), ("org".into(), "no writes".into()));
 }

@@ -68,13 +68,14 @@ pub(crate) fn unpermitted(pdp: &dyn PolicyDecisionPoint, mut request: Evaluation
 }
 
 /// The session's marked row of `tool`, and whether this call of it is an app call (FA-R122,
-/// FA-R124). `None`: the tool gets nothing of FA5 here. What can't be read gives nothing.
+/// FA-R124). If it is none, the error is what a refusal by own settings adds (FA-R123), if a
+/// sentence is true. `None`: the tool gets nothing of FA5 here. What can't be read gives nothing.
 pub(crate) fn judge(
     store: &SqliteWorkflowStore,
     session_id: &str,
     tool: &str,
     args: Option<&prost_types::Struct>,
-) -> Option<(SessionToolTarget, bool)> {
+) -> Option<(SessionToolTarget, Result<(), Option<&'static str>>)> {
     let row = crate::session_targets::target_for(store, session_id, tool)
         .ok()
         .flatten()
@@ -84,9 +85,16 @@ pub(crate) fn judge(
     }
     let none = prost_types::Struct::default();
     let args = args.unwrap_or(&none);
-    let app_call = is_app_call(tool, args) && outside_old_apps(store, session_id, tool, args);
-    Some((row, app_call))
+    let call = if is_app_call(tool, args) {
+        outside_old_apps(store, session_id, tool, args)
+    } else {
+        Err(limit_sentence(tool))
+    };
+    Some((row, call))
 }
+
+/// What a refusal adds for a write into the folder of a published old app.
+pub(crate) const IN_OLD_APP: &str = "Without a permission of its own, this agent may not change files in the folder of a published app with page.json.";
 
 /// Whether no published old app's folder holds the file that a write names (FA-R124): the old
 /// app's program runs there and could read it. Any other tool writes no file.
@@ -95,14 +103,18 @@ fn outside_old_apps(
     session_id: &str,
     tool: &str,
     args: &prost_types::Struct,
-) -> bool {
+) -> Result<(), Option<&'static str>> {
     if !matches!(tool, "write_file" | "edit_file" | "delete_file") {
-        return true;
+        return Ok(());
     }
     let Some(Named::Workspace(parts)) = file_path(args).and_then(named) else {
-        return false;
+        return Err(None);
     };
-    in_an_old_app(store, session_id, &parts.join("/")).is_ok_and(|held| !held)
+    match in_an_old_app(store, session_id, &parts.join("/")) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(Some(IN_OLD_APP)),
+        Err(_) => Err(None),
+    }
 }
 
 /// Whether the folder of an old app, published in a workspace of the session, holds `file`.

@@ -634,6 +634,17 @@ fn extract_raw_path_arg(args: &serde_json::Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// `mount` and the parts of `rest`, without the empty ones and `.`, as the machine opens them
+/// (FA-R125), so that no spelling gets past a path rule. `None`: no part is left.
+fn path_below(mount: &str, rest: &str) -> Option<String> {
+    let parts: Vec<&str> = rest
+        .split('/')
+        .filter(|part| !matches!(*part, "" | "."))
+        .collect();
+    (!parts.is_empty()).then(|| format!("{mount}/{}", parts.join("/")))
+}
+
+/// The path that Cedar is asked about. A mount itself stays as it is spelled.
 pub fn normalize_cedar_path(raw: &str) -> Result<String, String> {
     if raw.is_empty() {
         return Err("path cannot be empty".to_string());
@@ -645,9 +656,9 @@ pub fn normalize_cedar_path(raw: &str) -> Result<String, String> {
         return Err("path traversal ('..') is not allowed".to_string());
     }
 
-    if raw.starts_with(SKILLS_MOUNT) {
-        if raw == SKILLS_MOUNT || raw.starts_with(&format!("{SKILLS_MOUNT}/")) {
-            return Ok(raw.to_string());
+    if let Some(rest) = raw.strip_prefix(SKILLS_MOUNT) {
+        if rest.is_empty() || rest.starts_with('/') {
+            return Ok(path_below(SKILLS_MOUNT, rest).unwrap_or_else(|| raw.to_string()));
         }
         return Err(format!(
             "path '{}' is outside the allowed skills mount",
@@ -656,7 +667,11 @@ pub fn normalize_cedar_path(raw: &str) -> Result<String, String> {
     }
 
     if raw.starts_with(WORKSPACE_MOUNT) {
-        return Ok(raw.to_string());
+        let clean = raw
+            .strip_prefix(WORKSPACE_MOUNT)
+            .filter(|rest| rest.starts_with('/'))
+            .and_then(|rest| path_below(WORKSPACE_MOUNT, rest));
+        return Ok(clean.unwrap_or_else(|| raw.to_string()));
     }
 
     if raw.starts_with('/') {
@@ -680,8 +695,8 @@ pub fn normalize_cedar_path(raw: &str) -> Result<String, String> {
         }
     }
 
-    let rel = raw.trim_start_matches("./");
-    Ok(format!("{WORKSPACE_MOUNT}/{rel}"))
+    Ok(path_below(WORKSPACE_MOUNT, raw)
+        .unwrap_or_else(|| format!("{WORKSPACE_MOUNT}/{}", raw.trim_start_matches("./"))))
 }
 
 fn resolve_fs_path_for_tool(tool_name: &str, args: &serde_json::Value) -> Result<String, String> {
@@ -1195,21 +1210,19 @@ impl SessionSecurityContext {
 
     /// The path check of a file tool. `old_app_call` is an app call under a policy in the old
     /// format: where that policy says nothing of the path, the path limb of the builtin policy
-    /// alone judges it (FA-R129), and the answer is `Ok(true)`. A refusal carries its text and
-    /// whether nothing permitted the path.
+    /// alone judges it (FA-R129), and the answer is `Ok(true)`. A refusal carries its text.
     fn evaluate_fs_path_limb(
         &self,
         tool_name: &str,
         _base_context: &EvaluationContext,
         args: &serde_json::Value,
         old_app_call: bool,
-    ) -> Result<bool, (String, bool)> {
+    ) -> Result<bool, String> {
         let Some(action) = fs_path_limb_action(tool_name) else {
             return Ok(false);
         };
 
-        let other = |why: String| (why, false);
-        let normalized_path = resolve_fs_path_for_tool(tool_name, args).map_err(other)?;
+        let normalized_path = resolve_fs_path_for_tool(tool_name, args)?;
 
         let mut path_context = EvaluationContext {
             path: Some(normalized_path.clone()),
@@ -1218,10 +1231,8 @@ impl SessionSecurityContext {
 
         if action == "WriteFile" {
             let size = write_file_size_bytes(tool_name, args).ok_or_else(|| {
-                other(
-                    "WriteFile authorization requires file_size_bytes (missing write payload)"
-                        .to_string(),
-                )
+                "WriteFile authorization requires file_size_bytes (missing write payload)"
+                    .to_string()
             })?;
             path_context.file_size_bytes = Some(size);
         }
@@ -1234,7 +1245,18 @@ impl SessionSecurityContext {
             entities: Vec::new(),
         };
 
-        let outcome = self.pdp.evaluate(&path_request);
+        let mut outcome = self.pdp.evaluate(&path_request);
+        // `glob` and `grep` search a folder: a `forbid` on what is in it also holds for the
+        // folder, however it is spelled.
+        if matches!(tool_name, "glob" | "grep") && !normalized_path.ends_with('/') {
+            let mut inside = path_request.clone();
+            inside.resource = format!("Path::\"{normalized_path}/\"");
+            inside.context.path = Some(format!("{normalized_path}/"));
+            let hit = self.pdp.evaluate(&inside);
+            if hit.is_denied() && !hit.nothing_permits() {
+                outcome = hit;
+            }
+        }
         let missing = outcome.nothing_permits();
         match outcome {
             DecisionOutcome::Allow { .. } => Ok(false),
@@ -1244,15 +1266,15 @@ impl SessionSecurityContext {
                 // A path request has no approval to ask with, so one pass tells.
                 if old_app_call && missing && path_limb_alone_allows(&path_request) {
                     if let Some(refused) = self.limited(&path_request) {
-                        return Err((refused.diagnostic_message().to_string(), false));
+                        return Err(refused.diagnostic_message().to_string());
                     }
                     return Ok(true);
                 }
-                Err((diagnostic_message, missing))
+                Err(diagnostic_message)
             }
             DecisionOutcome::Suspend {
                 diagnostic_message, ..
-            } => Err((diagnostic_message, false)),
+            } => Err(diagnostic_message),
         }
     }
 
@@ -1757,11 +1779,11 @@ impl SessionSecurityContext {
             &tool_name,
             request.arguments.as_ref(),
         );
-        // A marked tool whose arguments are no app call: a refusal says the limit (FA-R123).
-        let beyond_apps = matches!(apps, Some((_, false)));
+        // A marked tool whose call is no app call: a refusal says the limit (FA-R123).
+        let limit = apps.as_ref().and_then(|(_, call)| call.err().flatten());
         // A saved "Always deny" is read for every app call (FA-R121).
         let mut app_deny = None;
-        let mut app_row = apps.filter(|(_, app_call)| *app_call).and_then(|(row, _)| {
+        let mut app_row = apps.filter(|(_, call)| call.is_ok()).and_then(|(row, _)| {
             use crate::choice_use::AppChoice;
             let lease = request.lease.as_ref();
             match crate::choice_use::app_call_choice(store, &self.session_id, lease, &row) {
@@ -1879,12 +1901,15 @@ impl SessionSecurityContext {
         } else {
             self.pdp.evaluate(&eval_request)
         };
+        // Whether only the line below allows the call, against an old policy that says nothing.
+        let mut past_old_policy = false;
         if old_app_call && unnamed && !saved_deny && outcome.nothing_permits() {
-            outcome = self
-                .limited(&eval_request)
-                .unwrap_or(DecisionOutcome::Allow {
+            outcome = self.limited(&eval_request).unwrap_or_else(|| {
+                past_old_policy = true;
+                DecisionOutcome::Allow {
                     matching_policies: vec![],
-                });
+                }
+            });
         }
         if matches!(&outcome, DecisionOutcome::Deny { matching_policies, .. }
             if matching_policies.iter().any(|p| p == vam_security::app_limit::APP_LIMIT_POLICY_ID
@@ -2317,10 +2342,8 @@ impl SessionSecurityContext {
             }
         }
 
-        // Whether the path passed only as an app call's, and whether it was refused for want of
-        // any permission.
+        // Whether the path passed only as an app call's.
         let mut path_by_apps = false;
-        let mut path_unpermitted = false;
         if outcome.is_allowed() {
             let limb = self.evaluate_fs_path_limb(
                 &tool_name,
@@ -2329,8 +2352,7 @@ impl SessionSecurityContext {
                 old_app_call,
             );
             path_by_apps = matches!(limb, Ok(true));
-            if let Err((path_diag, unpermitted)) = limb {
-                path_unpermitted = unpermitted;
+            if let Err(path_diag) = limb {
                 let by_limit =
                     path_diag.starts_with(vam_security::app_limit::APP_LIMIT_REASON_PREFIX);
                 decided_by = if by_limit {
@@ -2465,6 +2487,31 @@ impl SessionSecurityContext {
             crate::egress::emit_ocsf(&ocsf_event);
         }
 
+        // An app call that Cedar refused: the agent's default had stepped aside, so the denial and
+        // the record name the org or the source that denies, else the policy that refused.
+        let refused_row = judged_row
+            .as_ref()
+            .filter(|_| {
+                app_row.is_some()
+                    && outcome.is_denied()
+                    && decided_by == crate::run_facts::decided_by::CEDAR_RULE
+                    && used != Some(Decision::Deny)
+            })
+            .zip(target_row.as_ref())
+            .map(|(judged, own)| {
+                let mut row = judged.clone();
+                let denies = |rule| rule == vam_security::ScopeRule::Deny;
+                if denies(own.org_rule) || denies(own.source_rule) {
+                    row.deciding_scope = own.deciding_scope.clone();
+                    row.deciding_rule = own.deciding_rule.clone();
+                } else {
+                    row.deciding_scope = "policy".to_string();
+                    row.deciding_rule = matching_policies.join(",");
+                }
+                row
+            });
+        let blamed_row = refused_row.as_ref().or(target_row.as_ref());
+
         // The typed denial, built once from the final outcome: the event and the refusal carry
         // the same one. Evidence and explanation only; it cannot change the outcome.
         let denial: Option<vam_spec::v1::Denial> = matches!(outcome, DecisionOutcome::Deny { .. })
@@ -2472,7 +2519,7 @@ impl SessionSecurityContext {
                 let (scope, _) = deciding_of(
                     decided_by,
                     guard_rule.as_deref().or(guard_denial.as_deref()),
-                    target_row.as_ref(),
+                    blamed_row,
                     &outcome,
                 );
                 let mut d = crate::denials::policy_denial(
@@ -2482,7 +2529,7 @@ impl SessionSecurityContext {
                     &tool_name,
                     decided_by,
                     &scope,
-                    target_row.as_ref(),
+                    blamed_row,
                 );
                 // A denial by an App switch tells the model which switch, in its own words
                 // (AS-R27); the App limit keeps the built-in sentence.
@@ -2512,14 +2559,15 @@ impl SessionSecurityContext {
                             && row.org_rule != vam_security::ScopeRule::Deny
                             && row.source_rule != vam_security::ScopeRule::Deny
                     }
+                    // Old format. A policy that permits the tool and not this path gets no
+                    // sentence: it would not be true.
                     None => {
-                        path_unpermitted
-                            || (decided_by == crate::run_facts::decided_by::CEDAR_RULE
-                                && outcome.nothing_permits())
+                        decided_by == crate::run_facts::decided_by::CEDAR_RULE
+                            && outcome.nothing_permits()
                     }
                 };
-                if let Some(limit) = crate::every_agent::limit_sentence(&tool_name)
-                    .filter(|_| beyond_apps && by_own_settings && used != Some(Decision::Deny))
+                if let Some(limit) =
+                    limit.filter(|_| by_own_settings && used != Some(Decision::Deny))
                 {
                     d.text = format!("{} {limit}", d.text);
                 }
@@ -2548,7 +2596,7 @@ impl SessionSecurityContext {
         });
         let by_apps = by_apps.map(|row| row.as_app_call());
         let mut recorded = eval_request.clone();
-        if by_apps.is_some() {
+        if by_apps.is_some() && past_old_policy {
             // No earlier approval is why it passed.
             recorded.context.hitl_approved = None;
         }
@@ -2556,7 +2604,7 @@ impl SessionSecurityContext {
             store,
             &recorded,
             &catalog_entry,
-            by_apps.as_ref().or(target_row.as_ref()),
+            by_apps.as_ref().or(blamed_row),
             &outcome,
             decided_by,
             guard_rule.as_deref().or(guard_denial.as_deref()),
