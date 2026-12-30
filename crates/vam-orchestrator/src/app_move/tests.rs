@@ -17,6 +17,8 @@ use crate::page_publish::{store_files, sweep_orphan_manifests};
 use crate::pages::NewVersion;
 use crate::session_end::Disposition;
 
+mod after;
+
 const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-mv";
 
 /// Ends app sessions as the idle sweep does, and can fail to save what the machine had.
@@ -809,4 +811,8 @@ async fn an_app_without_data_moves_and_can_be_deleted() {
         .delete(plain.clone(), SPACE.into(), RemovalKind::App, alice());
     assert_eq!(deleted.await, Ok(()));
     assert!(store.get_page_any_owner(&plain).unwrap().is_none());
+    // Its place went with it (TA-R15).
+    let places = "SELECT space_id FROM spaces WHERE app_place_of IS NOT NULL";
+    assert!(rig.text(places).is_empty());
+    assert!(!rig.node.layout.workspace_dir(&page.space_id).exists());
 }
