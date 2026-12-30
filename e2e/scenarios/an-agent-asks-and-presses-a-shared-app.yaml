@@ -1,0 +1,93 @@
+# Proves: TA-R100, TA-R101, TA-R102, TA-R103, TA-R104, TA-R105, TA-R106
+id: an-agent-asks-and-presses-a-shared-app
+title: An agent reads, asks and presses a shared app
+description: >
+  A member with use asks their agent about the owner's app. The list names it with owner and level. A read, a count and a free press work. The owner sees the row, the history names the member and the agent, and the receipt names the app and its owner.
+tags: [apps]
+needs: process
+status: pending
+expectFail: { step: when.9, class: product }
+given:
+  - org-admin
+  - agent-that-uses-apps
+  - { piece: org-member, as: member }
+when:
+  - chat: { text: "e2e-step:build Write the snack app" }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.title: Snack money } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: o1, body: { action: add, input: { title: Coffee, cost: "5" } }, fields: { status: ok } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, people: [{ userId: "{member.userId}", level: use }] } }
+  - chat: { text: "e2e-step:use Look at the snack money and add tea", as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: '"shared":true' } }
+then:
+  - expect: { thread: { role: tool, contains: '"level":"use"' } }
+  - expect: { thread: { role: tool, contains: '"owner":' } }
+  - expect: { thread: { role: tool, contains: '"rows":[[1]]' } }
+  - expect: { thread: { role: tool, contains: 'Added Tea' } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, contains: Tea, fields: { status: ok, page.clean.body: { contains: "Total: 8 rupees" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/data", status: 200, fields: { versions.0.cause: press, versions.0.action: add, versions.0.by.kind: agent, versions.0.by.userId: "{member.userId}", versions.0.by.displayName: { present: true }, versions.0.by.agent.name: Petty cash helper, versions.0.by.runId: { absent: true } } }
+  - expect: { receipt: { fields: { receipt.appCalls.lines.0.action: add, receipt.appCalls.lines.0.by: agent, receipt.appCalls.lines.0.title: Snack money, receipt.appCalls.lines.0.owner: { present: true }, receipt.appCalls.lines.1: { absent: true } } } }
+guards:
+  - vam:crates/vam-orchestrator/src/use_app.rs
+  - vam:crates/vam-orchestrator/src/app_call.rs
+  - vam:crates/vam-orchestrator/src/page_share.rs
+mock:
+  - when: { step: use, toolName: use_app, contains: Added Tea }
+    reply: { text: Done. }
+  - when: { step: use, toolName: use_app, contains: '"query":' }
+    reply: { toolCall: { name: use_app, args: { app: Snack money, button: add, values: { title: Tea, cost: 3 } } } }
+  - when: { step: use, toolName: use_app, contains: '"buttons":' }
+    reply: { toolCall: { name: use_app, args: { app: Snack money, query: "SELECT count(*) AS n FROM snack" } } }
+  - when: { step: use, toolName: use_app, contains: '"apps":' }
+    reply: { toolCall: { name: use_app, args: { app: Snack money } } }
+  - when: { step: use, stepStart: true }
+    reply: { toolCall: { name: use_app, args: {} } }
+  - when: { step: use }
+    reply: { text: No shared app. }
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }

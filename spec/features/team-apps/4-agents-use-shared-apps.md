@@ -11,7 +11,9 @@ design: "design/team-apps.md (approved by Roshan 2026-12-30), sections 4 and 5; 
 tracker: .cursor/workstreams/team-apps.md
 repos: [VAM]
 new_routes: []
-changed_routes: []
+changed_routes:
+  - "GET /v1/pages/{id}/data"      # `by` of an agent's press in a shared app: the person and the agent's name; no `runId` of a colleague's run
+  - "GET /v1/runs/{id}/receipt"    # a press line of a shared app gets `title` and `owner`
 new_tools: []               # `use_app` reaches more apps; its input stays
 changed_internal_messages: []
 changed_requirements: [TA-R58, UA-R20, UA-R21, UA-R25, UA-R31, UA-R32, UA-R82, UA-R84, UA-R85, UA-R39, TA-R8, TA-R14]
@@ -64,19 +66,19 @@ Status: pending
 Proves: an-agent-asks-and-presses-a-shared-app; Unproven (unit test: vam-orchestrator a sleeping place gives the data and the line)
 Status: pending
 
-**TA-R104** WHEN the agent asks a shared app's data with `query` THE SYSTEM SHALL let every level ask, run the question in the app's own place with the locks of UA-R87, start its machine if it sleeps under the limits of an open (56 places), and save nothing.
+**TA-R104** WHEN the agent asks a shared app's data with `query` THE SYSTEM SHALL let every level ask, run the question in the app's own place with the locks of UA-R87, start its machine if it sleeps under the limits of an open (56 places), and save nothing. `use_app` cannot start a machine today: this phase builds that. A full node's `node_full` is answered to the agent as `machine_unavailable`.
 Proves: an-agent-asks-and-presses-a-shared-app; an-agent-is-refused-like-its-person (with "look" it may ask); Unproven (unit test: vam-orchestrator a node with 56 awake answers `machine_unavailable`)
 Status: pending
 
-**TA-R105** WHEN the agent presses a button of a shared app THE SYSTEM SHALL refuse it with `level_too_low` and "nothing was pressed" for "look", before any card, and else press it in the app's own place like a press of the person (TA-R48), not in the machine of its run, with no look for an agent of the app.
+**TA-R105** WHEN the agent presses a button of a shared app THE SYSTEM SHALL refuse it with `level_too_low` and "nothing was pressed" for "look", before any card, and else press it in the app's own place like a press of the person (TA-R48), not in the machine of its run, with no look for an agent of the app. If the machine of the place sleeps, it is started (this phase builds that for `use_app`) under the limits of a press.
 Proves: an-agent-asks-and-presses-a-shared-app; an-agent-is-refused-like-its-person
 Status: pending
 
-**TA-R106** WHEN such a press is kept THE SYSTEM SHALL write the person's user id, `pressed_by` `agent` and the run's id in its row, and in the data history the person with the agent's name; the app gets `by` with the kind `agent` and the agent's name, as today. The receipt of the run lists the press with the app's title and its owner's name, without values.
+**TA-R106** WHEN such a press is kept THE SYSTEM SHALL write the person's user id, `pressed_by` `agent` and the run's id in its row, and in the data history `by` shows the person and the agent's name (`userId`, `displayName`, `agent: {name}`), without the `runId` when the run is a colleague's of the owner; the app gets `by` with the kind `agent` and the agent's name, as today. The receipt of the run lists the press with the app's title and its owner's name (`title`, `owner`), without values. An app made of files is told no name, so no scenario can see the app's `by`.
 Proves: an-agent-asks-and-presses-a-shared-app; Unproven (unit test: vam-orchestrator the row, the history's `by`, the receipt line)
 Status: pending
 
-**TA-R107** WHEN a call for a shared app had to wait, for a card or in the line, THE SYSTEM SHALL check again at its turn that the run still goes on, that the person still has the level, and that the version is the checked one, and else answer `run_ended`, `app_not_found`, `level_too_low` or `app_changed` with "nothing was pressed" or "nothing was changed".
+**TA-R107** WHEN a call for a shared app had to wait, for a card or in the line, THE SYSTEM SHALL check again at its turn that the run still goes on, that the person still has the level, and that the version is the checked one (the level also before the stored answer of a repeated call is given), and else answer `run_ended`, `app_not_found`, `level_too_low` or `app_changed` with "nothing was pressed" or "nothing was changed".
 Proves: an-agent-is-refused-like-its-person; Unproven (unit test: vam-orchestrator each reason alone, during the card and during the line)
 Status: pending
 
@@ -98,7 +100,7 @@ Status: pending
 Proves: a-free-button-of-a-shared-app-stays-free; Unproven (unit test: vam-orchestrator every cause; words of another shared app; words that the scan flags in a colleague's row)
 Status: pending
 
-**TA-R112** WHEN a card of `use_app` is about a shared app THE SYSTEM SHALL name it as `"Harbour CRM" (shared by Omar)`, or `(your shared app)`, on one line, and hold a yes only for the app with that page id (UA-R29).
+**TA-R112** WHEN a card of `use_app` is about a shared app THE SYSTEM SHALL name it as `"Harbour CRM" (shared by Omar)`, or `(your shared app)`, on one line, and hold a yes only for the app with that page id (UA-R29), kept in a new column `approvals.app_page_id`, NULL for every other card.
 Proves: a-free-button-of-a-shared-app-stays-free (the card of its `:ask` button); Unproven (unit test: vam-orchestrator two apps with the same title and owner: a yes for one doesn't count for the other)
 Status: pending
 
@@ -156,6 +158,14 @@ One pull request, after TA2's first two are in the lane. It can be built beside 
 | 2026-12-30 | UA-R32, UA-R84 | B | coordinator for Roshan | | For shared apps an agent's presses count with its person's (TA-R108). Hand-off of TA2 |
 | 2026-12-30 | TA-R58 | B | coordinator for Roshan | | Questions of agents wait in the line of a place too, and count among the 4 of their person (TA-R108) |
 | 2026-12-30 | UA-R39 | B | coordinator for Roshan | | The receipt names the shared app and its owner (TA-R106). In the design |
+| 2026-12-30 | TA-R106 | B | coordinator for Roshan | | The data history's `by` of an agent's press shows the person and the agent's name; optional fields of `GET /v1/pages/{id}/data` |
+| 2026-12-30 | TA-R106 | B | coordinator for Roshan | | The history leaves out the `runId` of a colleague's run |
+| 2026-12-30 | TA-R106 | B | coordinator for Roshan | | The run receipt line of a shared app has the app's title and owner |
+| 2026-12-30 | TA-R112 | B | coordinator for Roshan | | A new column `approvals.app_page_id`, so a yes holds for one app |
+| 2026-12-30 | TA-R107 | B | coordinator for Roshan | | The level is checked again before a stored answer is repeated |
+| 2026-12-30 | TA-R104, TA-R105 | B | coordinator for Roshan | | `use_app` cannot start a machine today; this phase builds it, under the limits of an open and of a press |
+| 2026-12-30 | TA-R104 | B | coordinator for Roshan | | A full node's `node_full` is answered to the agent as `machine_unavailable` |
+| 2026-12-30 | TA-R106 | B | coordinator for Roshan | | An app made of files is told no name, so the app's `by` is proved by no scenario |
 
 ## Questions to the owner
 
