@@ -70,7 +70,7 @@ Two rules carry the phase: **nothing is removed because of a date alone (DS-R400
 |---|---|---|
 | Versions in the history | By the table of DS-R21 | Gone at once (DS3) |
 | Old saved file lists `workspaces/<id>/manifests/` | 30 counted days | Next pass |
-| Pieces in `chunks/`, whole files in `cache/files/` | Pieces: when nothing uses them in two passes in a row. Whole files: next pass, when no list has that file any more | The same |
+| Pieces in `chunks/`, whole files in `cache/files_v2/` | Pieces: when nothing uses them in two passes in a row. Whole files: next pass, when no list has that file any more | The same |
 | Disk images `templates/<id>/` | Those not made for today's HEAD: next pass | Next pass, all of them. With a workspace's folder: at once |
 | Copies that background agents work on | When the job is decided, as today | Lists that aren't in use: next pass. The copy itself: when its job is decided |
 | `sessions/<id>/`, also `turns/` | When the session ends, an app's session included. A folder that an ended session left there: 30 counted days, as for `kept/` | The same. A delete is refused while a run is live or paused |
@@ -202,11 +202,11 @@ Status: met
 
 ### Pieces in the shared store
 
-**DS-R424** WHEN a file list is removed by DS-R417, a published version's list by `delete_manifest`, by emptying (DS-R436), or with a workspace's folder for any reason (`remove_space_tree_in`: deleted, idle, a background copy), THE SYSTEM SHALL first note all its pieces, and the name in `cache/files/` of each file they made up, and force the notes to disk before the list or folder goes. Only pieces and names of files in a mark's folders name that mark, or all of them for a `workspace` mark. It SHALL look at no other piece, ever.
+**DS-R424** WHEN a file list is removed by DS-R417, a published version's list by `delete_manifest`, by emptying (DS-R436), or with a workspace's folder for any reason (`remove_space_tree_in`: deleted, idle, a background copy), THE SYSTEM SHALL first note all its pieces, and the name in `cache/files_v2/` of each file they made up, and force the notes to disk before the list or folder goes. Only pieces and names of files in a mark's folders name that mark, or all of them for a `workspace` mark. It SHALL look at no other piece, ever.
 Proves: cleanup::tests::pieces_are_noted_and_on_disk_before_the_list_goes; cleanup::tests::a_piece_nobody_noted_is_never_looked_at; app_retention::tests::every_way_a_workspace_goes_notes_its_pieces; app_retention::tests::a_list_that_cant_be_read_now_keeps_the_folder; app_retention::tests::pieces_of_deleted_data_belong_to_its_mark_too (emptying too)
 Status: met
 
-**DS-R425** WHEN a noted piece is used by nothing in two passes at least 24 counted hours apart, and nobody stored it again in between, THE SYSTEM SHALL remove it. A noted whole file in `cache/files/` SHALL go in the next pass if no file list has that file any more, whatever happens to its pieces, because it is only a cache. If a pass finds it used, the count starts again; if a run record uses it, the note is dropped, because records stay.
+**DS-R425** WHEN a noted piece is used by nothing in two passes at least 24 counted hours apart, and nobody stored it again in between, THE SYSTEM SHALL remove it. A noted whole file in `cache/files_v2/` SHALL go in the next pass if no file list has that file any more, whatever happens to its pieces, because it is only a cache. If a pass finds it used, the count starts again; if a run record uses it, the note is dropped, because records stay.
 Proves: cleanup::tests::a_piece_goes_in_the_second_pass; cleanup::tests::a_piece_used_again_between_the_passes_stays; cleanup::tests::a_cached_file_goes_when_a_record_keeps_its_piece; an-app-that-was-deleted-leaves-nothing-on-the-disk
 Status: met
 

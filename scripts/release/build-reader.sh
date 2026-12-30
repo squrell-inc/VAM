@@ -32,6 +32,8 @@ toolchain="${RUST_TOOLCHAIN:-$(sed -n 's/.*RUST_TOOLCHAIN:-\([0-9.]*\)}.*/\1/p' 
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
 flags="--remap-path-prefix=$repo=/vam-src --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$rustup_home=/rustup"
+# C code too, as in build.sh: the engine in vam-app keeps the paths of its sources in assertions.
+export CFLAGS="${CFLAGS:+$CFLAGS }-ffile-prefix-map=$repo=/vam-src -ffile-prefix-map=$cargo_home=/cargo"
 if [ "$triple" = x86_64-unknown-linux-musl ]; then
   flags="-C target-feature=+crt-static $flags"
   if [ -z "${CC_x86_64_unknown_linux_musl:-}" ] && ! command -v x86_64-linux-musl-gcc >/dev/null 2>&1; then

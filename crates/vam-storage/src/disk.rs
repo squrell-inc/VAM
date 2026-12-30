@@ -10,8 +10,11 @@ use std::process::Command;
 const MIB: u64 = 1024 * 1024;
 const MIN_IMAGE_MIB: u64 = 64;
 const HEADROOM_MIB: u64 = 64;
+/// The block and inode sizes of the images.
+const BLOCK_BYTES: u64 = 4096;
+const INODE_BYTES: u64 = 256;
 
-/// Walk `dir` and return (total apparent bytes, file count).
+/// Walk `dir` and return (bytes in whole blocks, count of files and directories).
 fn dir_content_stats(dir: &Path) -> Result<(u64, u64), Drive9Error> {
     let mut total_bytes = 0u64;
     let mut file_count = 0u64;
@@ -21,9 +24,12 @@ fn dir_content_stats(dir: &Path) -> Result<(u64, u64), Drive9Error> {
             let entry = entry?;
             let meta = entry.metadata()?;
             if meta.is_dir() {
+                *total = total.saturating_add(BLOCK_BYTES);
+                *count += 1;
                 walk(&entry.path(), total, count)?;
             } else if meta.is_file() {
-                *total = total.saturating_add(meta.len());
+                let blocks = meta.len().div_ceil(BLOCK_BYTES);
+                *total = total.saturating_add(blocks.saturating_mul(BLOCK_BYTES));
                 *count += 1;
             }
         }
@@ -415,13 +421,14 @@ impl Drive9ImageIo for E2fsImageIo {
         // tree that has none).
         restore_held_vam(source_dir);
         let _hold = VamHold::take(source_dir)?;
-        let (content_bytes, file_count) = dir_content_stats(source_dir)?;
+        let (block_bytes, entry_count) = dir_content_stats(source_dir)?;
+        let inode_count = compute_inode_count(entry_count);
+        let content_bytes = block_bytes.saturating_add(inode_count.saturating_mul(INODE_BYTES));
         let image_size = if std::env::var("VAM_GOLDEN_GEOMETRY").is_ok() {
             size_bytes
         } else {
             compute_image_size(content_bytes, size_bytes)
         };
-        let inode_count = compute_inode_count(file_count);
 
         // 1. Pre-allocate target image file
         let file = std::fs::File::create(image_path)?;
@@ -441,6 +448,7 @@ impl Drive9ImageIo for E2fsImageIo {
             ))
         })?;
         let inode_str = inode_count.to_string();
+        let inode_size = INODE_BYTES.to_string();
 
         // 2. Run mke2fs
         let status = Command::new("mke2fs")
@@ -453,7 +461,7 @@ impl Drive9ImageIo for E2fsImageIo {
                 "-E",
                 "lazy_itable_init=1,nodiscard",
                 "-I",
-                "256",
+                &inode_size,
                 "-N",
                 &inode_str,
                 "-d",
@@ -640,6 +648,25 @@ mod tests {
         assert_eq!(compute_image_size(0, 1024 * MIB), 64 * MIB);
         // Large content capped by quota
         assert_eq!(compute_image_size(900 * MIB, 1024 * MIB), 964 * MIB);
+    }
+
+    #[test]
+    fn an_image_of_many_small_files_is_built() {
+        if Command::new("mke2fs").arg("-V").output().is_err() {
+            eprintln!("Skipping: mke2fs is not installed");
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        for tree in ["a", "b"] {
+            std::fs::create_dir_all(src.join(tree)).unwrap();
+            for n in 0..10_000 {
+                std::fs::write(src.join(tree).join(n.to_string()), [b'x'; 500]).unwrap();
+            }
+        }
+        E2fsImageIo::new()
+            .build_image(&src, &dir.path().join("drive.ext4"), 1024 * MIB)
+            .unwrap();
     }
 
     #[test]

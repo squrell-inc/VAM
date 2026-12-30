@@ -17,7 +17,7 @@ use std::io::ErrorKind;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ListUses {
     pub pieces: HashSet<String>,
-    /// Names in `cache/files/`, see [`cached_file_name`].
+    /// Names in `cache/files_v2/`, see [`cached_file_name`].
     pub cached_files: HashSet<String>,
 }
 
@@ -30,7 +30,7 @@ impl ListUses {
     }
 }
 
-/// The name in `cache/files/` of a file put together from its pieces.
+/// The name in `cache/files_v2/` of a file put together from its pieces.
 pub fn cached_file_name(file: &ManifestFile) -> String {
     sha256_hex(file.chunks.join(",").as_bytes())
 }
@@ -139,7 +139,24 @@ fn remove_piece(layout: &Drive9Layout, piece: &NotedPiece) -> Result<PieceFate, 
     }
 }
 
-/// Removes a file of `cache/files/` and answers its size. It is only a cache: a start that needs
+/// Removes the cache folder of earlier versions, and answers how many files it had and their
+/// size.
+pub fn remove_earlier_cached_files(layout: &Drive9Layout) -> Result<(u64, u64), Drive9Error> {
+    let dir = layout.cache_dir().join("files");
+    let (mut files, mut bytes) = (0, 0);
+    for name in names_in(&dir)? {
+        let path = dir.join(name);
+        bytes += fs::symlink_metadata(&path)?.len();
+        fs::remove_file(&path)?;
+        files += 1;
+    }
+    match fs::remove_dir(&dir) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+        _ => Ok((files, bytes)),
+    }
+}
+
+/// Removes a file of `cache/files_v2/` and answers its size. It is only a cache: a start that needs
 /// it puts it together again.
 pub fn remove_cached_file(layout: &Drive9Layout, name: &str) -> Result<Option<u64>, Drive9Error> {
     check_hash(name)?;

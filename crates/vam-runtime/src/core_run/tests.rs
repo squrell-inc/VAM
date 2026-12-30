@@ -147,6 +147,7 @@ impl Machine {
                 data_folder,
                 action: "add".into(),
                 values: Map::new(),
+                by: None,
                 at: None,
             },
         };
@@ -1174,6 +1175,7 @@ fn test_request(kind: Kind, copy: &TestCopy, marks: &str) -> CoreRequest {
             data_folder,
             action: "add".into(),
             values: Map::new(),
+            by: None,
             at: None,
         },
     };

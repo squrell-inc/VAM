@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{ffi, Connection};
 use vam_ask::Clock;
-use vam_spec::app_core::CoreAnswer;
-use vam_spec::app_files::Question;
+use vam_spec::app_core::{code, CoreAnswer};
+use vam_spec::app_files::{Question, Reading};
 
-use crate::{answers, open, place};
+use crate::{answers, logic, open, place};
 
 /// How far a request has come.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,8 +43,11 @@ pub struct Run {
     limit: Duration,
     /// The change files that passed on the copy of a trial.
     passed: OnceLock<Vec<String>>,
-    /// Each question with its line, for an answer that is given in their place.
-    questions: OnceLock<Vec<(String, u32, String)>>,
+    /// Each question and reading logic with its file and line, for an answer that is given in
+    /// their place.
+    questions: OnceLock<Vec<(String, String, u32)>>,
+    /// The logic that runs now, its file and function.
+    logic: Mutex<Option<(String, String)>>,
 }
 
 impl Run {
@@ -55,6 +58,7 @@ impl Run {
             limit,
             passed: OnceLock::new(),
             questions: OnceLock::new(),
+            logic: Mutex::new(None),
         }
     }
 
@@ -85,10 +89,15 @@ impl Run {
     }
 
     /// The questions of the app, noted before anything runs.
-    pub fn note_questions(&self, questions: &[Question]) {
+    pub fn note_questions(&self, questions: &[Question], readings: &[Reading]) {
         let named = questions
             .iter()
-            .map(|q| (q.name.clone(), q.sql.line, q.file.clone()));
+            .map(|q| (q.name.clone(), q.file.clone(), q.sql.line))
+            .chain(
+                readings
+                    .iter()
+                    .map(|r| (r.name.clone(), r.file.clone(), r.line)),
+            );
         // There is one app per request, so they are noted once.
         let _ = self.questions.set(named.collect());
     }
@@ -140,6 +149,23 @@ impl Run {
         }
     }
 
+    /// Notes the logic that runs now, its file and function, so that the watchdog can name it.
+    pub(crate) fn running_logic(&self, logic: Option<(&str, &str)>) {
+        let logic = logic.map(|(file, function)| (file.to_string(), function.to_string()));
+        *self.logic.lock().unwrap_or_else(PoisonError::into_inner) = logic;
+    }
+
+    /// The answer of a request whose time is over before anything is saved.
+    fn late(&self) -> CoreAnswer {
+        let logic = self.logic.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*logic {
+            Some((file, function)) => {
+                answers::failed(code::TOO_SLOW, logic::late_words(file, function))
+            }
+            None => answers::too_slow(),
+        }
+    }
+
     /// Keeps `answer`, which is finished, while more is worked out that it can do without
     /// (FA-R261): from here on the watchdog gives it. Nothing more is committed after this.
     pub(crate) fn keep(&self, answer: &CoreAnswer) {
@@ -164,7 +190,7 @@ impl Run {
         let answer = match &*phase {
             Phase::Working => {
                 let passed = self.passed.get().cloned().unwrap_or_default();
-                answers::with_changes(answers::too_slow(), passed)
+                answers::with_changes(self.late(), passed)
             }
             Phase::Saved { what, question } => {
                 let question = question.as_deref();
@@ -192,9 +218,9 @@ impl Run {
         let questions = self.questions.get().map(Vec::as_slice).unwrap_or_default();
         let named = questions
             .iter()
-            .find(|(name, _, _)| question.is_none_or(|wanted| wanted == name));
+            .find(|(name, ..)| question.is_none_or(|wanted| wanted == name));
         let fault =
-            named.map(|(name, line, file)| answers::fault_of(file, name, *line, wrong, fix));
+            named.map(|(name, file, line)| answers::fault_of(file, name, *line, wrong, fix));
         match what {
             Saved::Press(message) => answers::saved_without_data(message.clone(), fault),
             Saved::Changes(files) => answers::changed_without_data(files.clone(), fault),
@@ -259,7 +285,7 @@ mod tests {
                 line,
             },
         };
-        run.note_questions(&[question("first", 2), question("second", 4)]);
+        run.note_questions(&[question("first", 2), question("second", 4)], &[]);
         run
     }
 

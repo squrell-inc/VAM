@@ -4,6 +4,7 @@
 mod fault;
 mod folders;
 mod header;
+mod logic;
 mod notes;
 mod parts;
 mod screens;
@@ -17,10 +18,12 @@ use serde_json::{json, Map, Value};
 
 use crate::app_ask::TableNotes;
 use crate::app_core::{Fault, Place, MAX_APP_BYTES};
+use crate::app_input::MAX_LIST_ROWS;
 use crate::app_manifest::{MAX_DESCRIPTION_CHARS, MAX_SMALL_ACTIONS};
 use fault::{near, Bad, Faults};
 pub use folders::{screen_name, MAX_FILES, MAX_SCREENS};
 pub use header::slots;
+pub use logic::LIB;
 pub use parts::{own_block_line, Body, OwnBlock, MAX_OWN_BLOCKS, MAX_PARAMS};
 pub use screens::{questions_of, screen_source, Screen};
 pub use sql::Sql;
@@ -52,6 +55,10 @@ pub struct App {
     pub notes: TableNotes,
     /// The change files, by number.
     pub changes: Vec<Change>,
+    /// The files of `logic/`, [`LIB`] too: name and text.
+    pub scripts: Files,
+    /// The reading logic, by file and line.
+    pub readings: Vec<Reading>,
     /// The screens, by name (FA-R242). None for an app without `screens/`.
     pub screens: Vec<Screen>,
     /// The first screen: the first entry of the frame's `Nav`.
@@ -64,6 +71,19 @@ pub struct App {
     pub warnings: Vec<Fault>,
     /// The own blocks, of `parts/`, the screens and the frame (FA-R310).
     pub blocks: Vec<OwnBlock>,
+}
+
+/// One reading logic: a function of `logic/` that works out data for a screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reading {
+    pub name: String,
+    /// Without defaults.
+    pub values: Vec<ValueDef>,
+    pub description: Option<String>,
+    /// The file of the function, a key of [`App::scripts`].
+    pub file: String,
+    /// The line of its header.
+    pub line: u32,
 }
 
 /// One change file: what turns the tables of the version before into newer ones.
@@ -93,7 +113,10 @@ pub struct Action {
     pub mark: Mark,
     pub message: Option<String>,
     pub description: Option<String>,
+    /// Empty for an action in JavaScript.
     pub statements: Vec<Sql>,
+    /// The file of the function of an action in JavaScript, a key of [`App::scripts`].
+    pub logic: Option<String>,
     /// The line of its header in its file.
     pub line: u32,
     /// The file that it stands in.
@@ -105,7 +128,32 @@ pub struct Action {
 pub struct ValueDef {
     pub name: String,
     pub kind: ValueKind,
+    /// A list's default is null.
     pub default: Option<Value>,
+    /// The values of one row of a list, none of them a list; empty for any other type.
+    pub fields: Vec<ValueDef>,
+}
+
+impl ValueDef {
+    /// Adds to the definition of this value what a list takes: its rows' fields, each made by
+    /// `field`, and the most rows.
+    pub(crate) fn add_rows(&self, def: &mut Value, field: fn(&ValueDef) -> Value) {
+        if self.kind == ValueKind::List {
+            let fields = self.fields.iter().map(|f| (f.name.clone(), field(f)));
+            def["fields"] = Value::Object(fields.collect());
+            def["maxItems"] = json!(MAX_LIST_ROWS);
+        }
+    }
+
+    /// The definition as [`crate::app_input::check_input`] takes it.
+    fn input_field(&self) -> Value {
+        let mut def = json!({
+            "type": self.kind.input_type(),
+            "required": self.default.is_none(),
+        });
+        self.add_rows(&mut def, Self::input_field);
+        def
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +163,8 @@ pub enum ValueKind {
     Number,
     Date,
     Boolean,
+    /// Rows, with the fields of [`ValueDef::fields`].
+    List,
 }
 
 impl ValueKind {
@@ -126,6 +176,7 @@ impl ValueKind {
             Self::Number => "number",
             Self::Date => "date",
             Self::Boolean => "boolean",
+            Self::List => "list",
         }
     }
 }
@@ -147,13 +198,7 @@ impl Action {
 pub fn input_fields(values: &[ValueDef]) -> Value {
     let fields: Map<String, Value> = values
         .iter()
-        .map(|value| {
-            let def = json!({
-                "type": value.kind.input_type(),
-                "required": value.default.is_none(),
-            });
-            (value.name.clone(), def)
-        })
+        .map(|value| (value.name.clone(), value.input_field()))
         .collect();
     Value::Object(fields)
 }
@@ -171,14 +216,6 @@ pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
     let mut faults = Faults::default();
     check_names(files.keys().map(String::as_str), &mut faults);
     folders::count(files, &mut faults);
-    for name in NAMES.iter().filter(|name| **name != SAMPLE) {
-        let in_folder =
-            [QUERIES, ACTIONS].contains(name) && !folders::sources(files, name).is_empty();
-        if !files.contains_key(*name) && !in_folder {
-            let missing = Bad::new(MISSING, format!("Add {name}."));
-            faults.push(missing.at(name, None, None));
-        }
-    }
     let mut app = App::default();
     let has_screens = files.keys().any(|name| screen_name(name).is_some());
     app.questions = questions(&folders::sources(files, QUERIES), has_screens, &mut faults);
@@ -193,6 +230,22 @@ pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
     }
     if let Some(source) = files.get(SAMPLE) {
         app.sample = statements(SAMPLE, source, Of::Sample, &mut faults);
+    }
+    let before = faults.found();
+    logic::read(files, &mut app, &mut faults);
+    // Logic may stand for `queries.sql` or `actions.sql`. A fault in it may be what hides that.
+    let logic_wrong = faults.found() > before;
+    for name in NAMES.iter().filter(|name| **name != SAMPLE) {
+        let in_logic = match *name {
+            QUERIES => !app.readings.is_empty() || logic_wrong,
+            ACTIONS => app.actions.iter().any(|a| a.logic.is_some()) || logic_wrong,
+            _ => false,
+        } || ([QUERIES, ACTIONS].contains(name)
+            && !folders::sources(files, name).is_empty());
+        if !files.contains_key(*name) && !in_logic {
+            let missing = Bad::new(MISSING, format!("Add {name}."));
+            faults.push(missing.at(name, None, None));
+        }
     }
     // The names come in order, and so do the numbers of three digits.
     for (name, source) in files {
@@ -228,9 +281,12 @@ pub fn is_change_file(name: &str) -> bool {
 }
 
 /// Whether an app may have a file of this name: one of [`NAMES`], a change file, or a file of
-/// `screens/`, `queries/` or `actions/`.
+/// `screens/`, `queries/`, `actions/` or `logic/`.
 pub fn is_app_file(name: &str) -> bool {
-    NAMES.contains(&name) || is_change_file(name) || folders::is_folder_file(name)
+    NAMES.contains(&name)
+        || is_change_file(name)
+        || folders::is_folder_file(name)
+        || logic::is_logic_name(name)
 }
 
 /// The faults of files that are too large together, and those of their names. It goes by the
@@ -310,9 +366,15 @@ fn check_names<'a>(names: impl Iterator<Item = &'a str>, faults: &mut Faults) {
                      a-z, 0-9 and -."
                 ),
             )
+        } else if first == "logic" {
+            Bad::new(
+                "not the name of a file of logic",
+                "Name it like logic/people.js: a small letter, then at most 31 small letters, \
+                 digits and _.",
+            )
         } else if let Some(bad) = folders::wrong_name(name) {
             bad
-        } else if ["logic", "design"].contains(&first) || name == "look.json" {
+        } else if first == "design" || name == "look.json" {
             Bad::new("not in this part yet", "Remove it.")
         } else {
             Bad::new(
@@ -695,6 +757,7 @@ fn action(entry: Entry, faults: &mut Faults) -> Option<Action> {
         message: head.message,
         description,
         statements: entry.statements,
+        logic: None,
         line: entry.line,
         file,
     })

@@ -175,6 +175,7 @@ pub fn press_ask(folder: &Path, action: &str, values: Value) -> CoreAsk {
         data_folder: at(folder),
         action: action.to_string(),
         values: values.as_object().unwrap().clone(),
+        by: None,
         at: None,
     }
 }
