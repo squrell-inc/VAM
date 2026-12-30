@@ -57,6 +57,9 @@ pub use catalog::{
     catalog, catalog_digest, parse_catalog, Catalog, Component, PropSpec, PropType, CATALOG_JSON,
 };
 #[cfg(feature = "blocks")]
+#[cfg(feature = "blocks")]
+pub use check::screens::{check_screen, screen_targets};
+#[cfg(feature = "blocks")]
 pub use check::{Limits, MAX_CHOICES};
 pub use issue::{Code, Failed, Issue, Severity, MAX_ISSUES};
 pub use model::{Call, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};

@@ -286,7 +286,8 @@ fn no_matching_rule_is_left_out() {
 fn the_table_knows_every_piece_and_every_class() {
     let mut known: HashSet<&str> = SHARED.iter().copied().collect();
     let cat = catalog().unwrap();
-    for c in &cat.components {
+    // What only an app with screens has is not drawn yet.
+    for c in cat.components.iter().filter(|c| !c.screens) {
         for option in cat.common.iter().chain(&c.props) {
             known.extend(option_classes(&c.name, &option.name));
         }
@@ -299,7 +300,7 @@ fn the_table_knows_every_piece_and_every_class() {
         }
     }
     let tried: HashSet<&str> = PIECES.iter().map(|(name, _)| *name).collect();
-    for c in catalog().unwrap().components.iter().filter(|c| c.painted) {
+    for c in cat.components.iter().filter(|c| c.painted && !c.screens) {
         let field = ["Input", "Number", "Date", "Select", "Toggle"].contains(&c.name.as_str());
         assert!(field || tried.contains(c.name.as_str()), "{}", c.name);
     }
