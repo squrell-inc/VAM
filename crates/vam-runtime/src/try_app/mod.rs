@@ -383,6 +383,7 @@ impl Test<'_> {
         }
         let wall = self.setting.limits.draw.min(time_left);
         let request = AppPageRequest {
+            app: None,
             dir: self.copy.app.to_string_lossy().into_owned(),
             files: self.copy.pinned.clone(),
             program,

@@ -19,10 +19,10 @@ use crate::v1::RunAppHandlerResponse;
 #[cfg(feature = "blocks")]
 use crate::{
     app_core::MAX_FAULTS,
-    blocks::{check_asking, CheckOptions, Checked, Issue, Kind, Severity},
+    blocks::{check_asking, draw_app_issues, CheckOptions, Checked, Issue, Kind, Severity, Theme},
 };
 #[cfg(feature = "blocks")]
-use vam_page::{FileSource, ReadError};
+use vam_page::{CleanPage, FileSource, ReadError};
 
 #[cfg(feature = "blocks")]
 const SCREEN: &str = "app.blocks";
@@ -446,6 +446,19 @@ fn screen_fault(issue: Issue) -> Fault {
         wrong: issue.message,
         fix: sentence(issue.fix),
     }
+}
+
+/// Draws a page that [`page_faults`] passed with `data`: the page, or at most 20 faults of the
+/// drawing, in the same words. An app made of files has no image files.
+#[cfg(feature = "blocks")]
+pub fn drawn(checked: &Checked, data: &Value) -> Result<CleanPage, Vec<Fault>> {
+    draw_app_issues(checked, data, &Theme::default(), &NoFiles).map_err(|issues| {
+        issues
+            .into_iter()
+            .take(MAX_FAULTS)
+            .map(screen_fault)
+            .collect()
+    })
 }
 
 /// A warning of [`page_faults`] as a publish shows it: `app.blocks, line 2: what. Fix.`

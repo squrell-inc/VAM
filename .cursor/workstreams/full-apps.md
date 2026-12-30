@@ -975,7 +975,7 @@ The three scenarios of FA-R107 and `an-agent-that-may-not-run-commands-is-not-of
   `WRITE_IT`, `refused`, the not-UTF-8 fault and the fix of a missing file (`page_publish.rs:880-886, 956, 1000-1028`); making, measuring and validating `page.json`
   (`:1155-1169`). vamd calls them. Tests: `small_app` in `vam-spec`: the same files give the same `page.json` and the same words by both ways in, a file that isn't
   text, one that is missing, a `page.json` over 256 KB; vamd's own tests stay unchanged.
-- [ ] `FA-4.2` **The page of an app made of files in `vam-doc`** (R92). `vam-doc/src/app_page.rs:14` gets `app` (Interfaces), `draw` (`:96`) then takes `page_faults` and a
+- [x] `FA-4.2` **The page of an app made of files in `vam-doc`** (R92). `vam-doc/src/app_page.rs:14` gets `app` (Interfaces), `draw` (`:96`) then takes `page_faults` and a
   new `small_app::drawn`, which gives the faults of the drawing as `app.blocks, line N: ...` (trap 1). Without `app` all stays as it is. Tests in `app_page.rs`: a wrong
   column, `:free` with `confirm`, 201 rows with `_more`, a fault of the drawing without the words `page.json`, `page.blocks` or `snapshot`, an old request as before.
 - [ ] `FA-4.3` **The kind `sample`** (R94, R6). `app_core.rs:82` `CoreAsk::Sample` with its arms (`:117-160`; 5 s, writes); `vam-app/src/lib.rs:49`, `main.rs:35` (the folder must be
