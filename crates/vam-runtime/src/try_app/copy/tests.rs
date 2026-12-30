@@ -1,5 +1,6 @@
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 
+use super::super::AppFiles;
 use super::*;
 
 /// A workspace with one app made of files in `apps/todo`, a file outside it, and room for copies.
@@ -234,4 +235,346 @@ fn a_file_the_app_could_not_read_is_not_read() {
     std::fs::hard_link(&m.secret, m.folder.join("sample.sql")).unwrap();
     let files = m.app().small_files().unwrap();
     assert!(!files.contains_key("sample.sql"));
+}
+
+// ---- the copy of the data -----------------------------------------------------------------------
+
+impl Machine {
+    fn data(&self, name: &str) -> PathBuf {
+        let data = self.folder.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        data.join(name)
+    }
+
+    fn with_data(self, name: &str, text: &str) -> Self {
+        std::fs::write(self.data(name), text).unwrap();
+        self
+    }
+
+    fn scratch(&self) -> PathBuf {
+        let scratch = self.base.join("scratch");
+        if !scratch.is_dir() {
+            std::fs::create_dir(&scratch).unwrap();
+            open_to_all(&scratch);
+        }
+        scratch
+    }
+
+    fn copy_with(
+        &self,
+        with_data: bool,
+        meanwhile: &mut dyn FnMut(Step),
+    ) -> Result<SmallCopy, CopyStop> {
+        SmallCopy::make_with(
+            &self.app(),
+            with_data,
+            &self.scratch(),
+            soon(),
+            hold(),
+            meanwhile,
+        )
+    }
+
+    fn copy(&self) -> Result<SmallCopy, CopyStop> {
+        self.copy_with(true, &mut |_| ())
+    }
+
+    /// No copy is left, and none holds the secret.
+    fn nothing_left(&self) {
+        assert_eq!(std::fs::read_dir(self.scratch()).unwrap().count(), 0);
+    }
+
+    /// Every file of the workspace with its owner, mode and bytes.
+    fn workspace(&self) -> BTreeMap<PathBuf, (u32, u32, Vec<u8>)> {
+        walkdir::WalkDir::new(self.base.join("workspace"))
+            .into_iter()
+            .map(Result::unwrap)
+            .map(|entry| {
+                let meta = entry.path().symlink_metadata().unwrap();
+                let bytes = std::fs::read(entry.path()).unwrap_or_default();
+                (entry.into_path(), (meta.uid(), meta.mode(), bytes))
+            })
+            .collect()
+    }
+}
+
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(60)
+}
+
+fn files_of() -> &'static AppFiles {
+    Box::leak(Box::new(AppFiles::new()))
+}
+
+fn hold() -> Hold {
+    files_of().try_hold(true).unwrap()
+}
+
+/// The names in the copy's data folder, with their text.
+fn copied(copy: &SmallCopy) -> BTreeMap<String, String> {
+    std::fs::read_dir(&copy.path)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            (name, std::fs::read_to_string(entry.path()).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn only_the_database_and_its_helpers_are_copied_for_the_agents_user() {
+    let m = Machine::new()
+        .with_data("app.db", "rows")
+        .with_data("app.db-wal", "log")
+        .with_data("app.db-journal", "journal")
+        .with_data("app.db-shm", "shared")
+        .with_data("screen.json", "{}")
+        .with_data("notes.txt", "notes");
+    let before = m.workspace();
+    // The scratch folder is reached through a link: the core gets the real path.
+    let scratch = m.base.join("to-scratch");
+    symlink(m.scratch(), &scratch).unwrap();
+    let files = files_of();
+    let held = files.try_hold(true).unwrap();
+    let copy = SmallCopy::make(&m.app(), true, &scratch, soon(), held).unwrap();
+    assert!(files.try_hold(false).is_some(), "presses still wait");
+
+    let names: Vec<_> = copied(&copy).into_iter().collect();
+    assert_eq!(
+        names,
+        [
+            ("app.db", "rows"),
+            ("app.db-journal", "journal"),
+            ("app.db-wal", "log")
+        ]
+        .map(|(n, t)| (n.to_string(), t.to_string()))
+    );
+    assert!(copy.path.starts_with(m.scratch()) && copy.path.ends_with("app/data"));
+    assert_eq!(copy.path, copy.path.canonicalize().unwrap());
+    let opened = stat_of(&copy.folder).unwrap();
+    assert_eq!(opened.st_ino, std::fs::metadata(&copy.path).unwrap().ino());
+    if running_as_root() {
+        for path in ["", "app.db", "app.db-wal", "app.db-journal"] {
+            let meta = std::fs::metadata(copy.path.join(path)).unwrap();
+            assert_eq!((meta.uid(), meta.gid()), (AGENT_UID, AGENT_GID), "{path}");
+        }
+        // The app folder around it is not the agent's, so no one can swap the data folder.
+        let around = std::fs::metadata(copy.path.parent().unwrap()).unwrap();
+        assert_eq!((around.uid(), around.mode() & 0o022), (0, 0));
+    }
+    // Today's sweep leaves it, and a drop takes it.
+    sweep(&scratch);
+    assert!(copy.path.is_dir());
+    drop(copy);
+    m.nothing_left();
+    assert_eq!(m.workspace(), before);
+}
+
+#[test]
+fn without_a_database_or_without_data_the_copy_is_empty() {
+    let m = Machine::new();
+    assert!(copied(&m.copy().unwrap()).is_empty(), "no data folder");
+    let m = m.with_data("app.db-journal", "journal");
+    assert!(copied(&m.copy().unwrap()).is_empty(), "no app.db");
+    // With `empty` and `sample` the app's data is not even looked at.
+    let m = m.with_data("app.db", "rows");
+    m.sized("data/app.db-wal", 1 << 30);
+    let copy = m.copy_with(false, &mut |step| panic!("{step:?}")).unwrap();
+    assert!(copied(&copy).is_empty());
+}
+
+#[test]
+fn data_that_changes_while_it_is_copied_is_copied_anew() {
+    let m = Machine::new().with_data("app.db", "old rows");
+    let mut tries = 0;
+    let copy = m
+        .copy_with(true, &mut |step| {
+            if step == Step::Copied {
+                tries += 1;
+                if tries == 1 {
+                    std::fs::write(m.data("app.db"), "new rows and more").unwrap();
+                }
+            }
+        })
+        .unwrap();
+    assert_eq!(tries, 2);
+    assert_eq!(copied(&copy)["app.db"], "new rows and more");
+
+    // A helper file that comes or goes is a change too.
+    let mut tries = 0;
+    let copy = m
+        .copy_with(true, &mut |step| {
+            if step == Step::Copied {
+                tries += 1;
+                match tries {
+                    1 => std::fs::write(m.data("app.db-journal"), "journal").unwrap(),
+                    2 => std::fs::remove_file(m.data("app.db-journal")).unwrap(),
+                    _ => {}
+                }
+            }
+        })
+        .unwrap();
+    assert_eq!(tries, 3);
+    assert_eq!(copied(&copy).keys().collect::<Vec<_>>(), ["app.db"]);
+}
+
+#[test]
+fn a_file_that_grows_or_is_replaced_before_it_is_read_is_copied_anew() {
+    let m = Machine::new().with_data("app.db", "rows");
+    let mut looks = 0;
+    let copy = m
+        .copy_with(true, &mut |step| {
+            if step == Step::Looked {
+                looks += 1;
+                match looks {
+                    1 => std::fs::write(m.data("app.db"), "more rows").unwrap(),
+                    2 => {
+                        std::fs::write(m.data("new"), "other row").unwrap();
+                        std::fs::rename(m.data("new"), m.data("app.db")).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .unwrap();
+    assert_eq!(looks, 3);
+    assert_eq!(copied(&copy)["app.db"], "other row");
+    drop(copy);
+
+    // Grown past the limit: the next look refuses it before it reads.
+    let mut looks = 0;
+    let stop = m
+        .copy_with(true, &mut |step| {
+            if step == Step::Looked {
+                looks += 1;
+                m.sized("data/app.db", 1 << 30);
+            }
+        })
+        .unwrap_err();
+    assert_eq!((stop, looks), (CopyStop::SmallDataTooLarge, 1));
+    m.nothing_left();
+}
+
+#[test]
+fn a_writer_that_never_stops_ends_the_copy() {
+    let m = Machine::new().with_data("app.db", "rows");
+    let mut tries = 0;
+    let stop = m
+        .copy_with(true, &mut |step| {
+            if step == Step::Copied {
+                tries += 1;
+                std::fs::write(m.data("app.db"), "rows".repeat(tries + 1)).unwrap();
+            }
+        })
+        .unwrap_err();
+    assert_eq!((stop, tries), (CopyStop::KeptChanging, TRIES));
+    assert_eq!(
+        CopyStop::KeptChanging.text(Duration::ZERO),
+        "app_busy: the app's data kept changing while it was copied; try again later"
+    );
+    m.nothing_left();
+}
+
+#[test]
+fn a_link_a_folder_or_a_second_name_is_damaged_data() {
+    for name in ["app.db", "app.db-wal", "app.db-journal"] {
+        let m = Machine::new().with_data("app.db", "rows");
+        let path = m.data(name);
+        let _ = std::fs::remove_file(&path);
+        symlink(&m.secret, &path).unwrap();
+        let stop = m.copy().unwrap_err();
+        assert_eq!(
+            stop.text(Duration::ZERO),
+            format!("damaged: {name} is a link or a folder, not a file; no button was pressed")
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::hard_link(&m.secret, &path).unwrap();
+        assert_eq!(m.copy().unwrap_err(), stop, "a second name");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(m.copy().unwrap_err(), stop, "a folder");
+        m.nothing_left();
+    }
+}
+
+#[test]
+fn a_data_folder_that_is_a_link_or_a_file_is_not_followed() {
+    let m = Machine::new().with_data("app.db", "rows");
+    std::fs::rename(m.folder.join("data"), m.base.join("moved")).unwrap();
+    symlink(m.base.join("moved"), m.folder.join("data")).unwrap();
+    let stop = m.copy().unwrap_err();
+    assert_eq!(stop, CopyStop::NotAFile("data"));
+    assert!(stop
+        .text(Duration::ZERO)
+        .starts_with("damaged: data is a link or a file, not a folder"));
+    std::fs::remove_file(m.folder.join("data")).unwrap();
+    std::fs::write(m.folder.join("data"), "x").unwrap();
+    assert_eq!(m.copy().unwrap_err(), CopyStop::NotAFile("data"));
+    m.nothing_left();
+}
+
+#[test]
+fn a_database_the_app_could_not_read_is_not_copied() {
+    if !running_as_root() {
+        return;
+    }
+    // Moved there, not linked: one name, and still not the agent's to read.
+    let m = Machine::new();
+    std::fs::set_permissions(&m.secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::rename(&m.secret, m.data("app.db")).unwrap();
+    let stop = m.copy().unwrap_err();
+    assert!(
+        matches!(&stop, CopyStop::Failed(why) if why.starts_with("app.db")),
+        "{stop:?}"
+    );
+    m.nothing_left();
+}
+
+#[test]
+fn a_database_swapped_for_a_link_after_the_look_is_not_followed() {
+    let m = Machine::new().with_data("app.db", "rows");
+    let stop = m
+        .copy_with(true, &mut |step| {
+            if step == Step::Looked {
+                m.link("data/app.db");
+            }
+        })
+        .unwrap_err();
+    assert_eq!(stop, CopyStop::NotAFile("app.db"));
+    m.nothing_left();
+}
+
+#[test]
+fn data_over_64_mib_is_refused_by_its_size() {
+    const MIB: u64 = 1024 * 1024;
+    let m = Machine::new().with_data("app.db", "");
+    m.sized("data/app.db", 64 * MIB);
+    let copy = m.copy().unwrap();
+    assert_eq!(
+        std::fs::metadata(copy.path.join("app.db")).unwrap().len(),
+        64 * MIB
+    );
+    drop(copy);
+    m.sized("data/app.db", 65 * MIB);
+    let stop = m.copy_with(true, &mut |_| panic!("read")).unwrap_err();
+    assert_eq!(stop, CopyStop::SmallDataTooLarge);
+    assert_eq!(
+        stop.text(Duration::ZERO),
+        "data_too_large: the app's data is over 64 MiB; test with data `sample` or `empty`"
+    );
+    // The three files count together.
+    m.sized("data/app.db", 40 * MIB);
+    m.sized("data/app.db-wal", 25 * MIB);
+    assert_eq!(m.copy().unwrap_err(), CopyStop::SmallDataTooLarge);
+    m.nothing_left();
+}
+
+#[test]
+fn a_copy_stops_when_its_time_is_over() {
+    let m = Machine::new().with_data("app.db", "rows");
+    let past = Instant::now();
+    let stop = SmallCopy::make(&m.app(), true, &m.scratch(), past, hold()).unwrap_err();
+    assert_eq!(stop, CopyStop::OutOfTime);
+    m.nothing_left();
 }

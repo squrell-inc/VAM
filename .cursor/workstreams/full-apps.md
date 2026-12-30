@@ -988,7 +988,7 @@ The three scenarios of FA-R107 and `an-agent-that-may-not-run-commands-is-not-of
 - [x] `FA-4.4` **The files as they are now** (R90). `try_app/copy.rs:131` `AppFolder` gets `small_files`: names and sizes first, links and `data/` left out, at most what
   `app_files::too_large` lets through, then each file from its opened folder. Tests: a link, a folder in place of a file, 257 KB of which nothing is read, `page.json` in
   the folder, `screens/x.blocks` named, a folder with 10,001 files.
-- [ ] `FA-4.5` **The copy of the data** (R93, R98). `copy.rs`: `SmallCopy`, made by `AppCopy::empty` (`:236`), so the sweep, the name and the removal are today's. Only `app.db`, `-wal`,
+- [x] `FA-4.5` **The copy of the data** (R93, R98). `copy.rs`: `SmallCopy`, made by `AppCopy::empty` (`:236`), so the sweep, the name and the removal are today's. Only `app.db`, `-wal`,
   `-journal`; compared before and after by size, inode and both times, three tries; 64 MiB together; owned by the agent's user, in a real path (trap 3). Tests: no `app.db`, `empty`,
   a writer beside it, other files of `data/` not copied, a link and a hard link, 64 and 65 MiB (a file with holes), the hash of the real folder before and after.
 - [ ] `FA-4.6` **The core for a test** (R97, R98). `core_run.rs:360` `start` takes the file limit; new `run_for_test`, which shares only `start` and `capture` with `run_with` (`:63`: that one takes the
