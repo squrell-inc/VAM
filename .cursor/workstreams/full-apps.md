@@ -1770,7 +1770,7 @@ screens `people` (search, `:page 2`), `person` (`id` without a default) and `not
 |---|---|---|---|---|---|---|---|
 | **PR 1** W0 | 10.1, 10.2 | all 18 scenarios | Sonnet medium | YAML with patterns to copy, but each must be red for its reason | none | 1,200 YAML, 200K | [x] |
 | W1 | 10.3 to 10.7 | 240 to 242, 249 to 251 (reading), 254, 255 (rule), 263, 265 (reading) | Sonnet medium | One reader, many small rules, all in `vam-spec` | W0 | 1,200, 250K | [x] |
-| W2 | 10.8 to 10.11 | 243 to 248, 253 (screens) | Sonnet medium | The page check over frame and screen | W1 | 1,000, 250K | [ ] |
+| W2 | 10.8 to 10.11 | 243 to 248, 253 (screens) | Sonnet medium | The page check over frame and screen | W1 | 1,000, 250K | [x] |
 | W3 | 10.12 to 10.14 | 243, 244, 246, 248, 262 | Sonnet medium | Drawing after today's pieces | W2 | 800, 200K | [ ] |
 | W4 | 10.15 to 10.18 | 249 to 253, 259, 261 (core) | Sonnet high | Bound values from the page, and work after a commit | W1 | 1,000, 250K | [ ] |
 | W5 | 10.19, 10.20 | 263 to 265 | Sonnet high | A rule on a person's data that must have no way around | W4 | 500, 150K | [ ] |
@@ -1821,10 +1821,10 @@ the files of `screens/` (**W6 removes it**, 10.22) and each `-- moves:` line of 
 (**W5 removes it**, 10.19 and 10.20). Scenarios that need either stay pending.
 
 ### W2: the page check (PR 1, `vam-spec`)
-- [ ] `FA-10.8` **Frame and screen as one program** (R243), new `blocks/screens.rs`: names apart, lines that lead back to the file, today's limits for both together.
-- [ ] `FA-10.9` **`Nav` of routes** (R244) and screens that nothing leads to (R245).
-- [ ] `FA-10.10` **Moves** (R246, R247): `Go`, `Back`, `Pages` in the catalog, a `Form` named `go_...`, and their faults.
-- [ ] `FA-10.11` **`data.here`** (R248), and all faults of all screens in one answer, each once, at most 20 (R253).
+- [x] `FA-10.8` **Frame and screen as one program** (R243), new `blocks/screens.rs`: names apart, lines that lead back to the file, today's limits for both together.
+- [x] `FA-10.9` **`Nav` of routes** (R244) and screens that nothing leads to (R245).
+- [x] `FA-10.10` **Moves** (R246, R247): `Go`, `Back`, `Pages` in the catalog, a `Form` named `go_...`, and their faults.
+- [x] `FA-10.11` **`data.here`** (R248), and all faults of all screens in one answer, each once, at most 20 (R253).
 
 ### W3: the drawing (PR 1, `vam-spec`)
 - [ ] `FA-10.12` **Place in, page out:** `data.here`, `Go`, `Back`, `Pages`, a form's move, drawn with today's messages of a press (R246, R248).
