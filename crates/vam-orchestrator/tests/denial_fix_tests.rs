@@ -490,7 +490,12 @@ async fn two_clicks_at_once_answer_once() {
     let mut statuses = [a.status, b.status];
     statuses.sort();
     assert_eq!(statuses[0], StatusCode::OK, "{} / {}", a.body, b.body);
-    assert_ne!(statuses[1], StatusCode::OK, "{} / {}", a.body, b.body);
+    // The other click is refused while the first is mid-answer. Arriving after it, it is told
+    // that the request is already there. Either way one request is made.
+    let both_new = statuses[1] == StatusCode::OK
+        && !a.body.contains("\"existing\":true")
+        && !b.body.contains("\"existing\":true");
+    assert!(!both_new, "{} / {}", a.body, b.body);
     assert_eq!(w.requested("admin1").await.len(), 1);
 }
 
