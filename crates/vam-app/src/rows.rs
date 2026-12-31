@@ -261,10 +261,18 @@ pub fn add(
             }
         };
     }
+    // Only what the place names runs at it (FA-R290), so that one failing function leaves the
+    // other screens working (FA-R292).
+    let readings = app
+        .readings
+        .iter()
+        .filter(|logic| place.is_none_or(|place| place.asks(app, &logic.name)));
     reading::within_place_time(run, || {
-        for logic in &app.readings {
+        for logic in readings {
             run.running(&logic.name);
-            let worked = match reading::work_out(conn, app, run, logic) {
+            // The route's values that it takes (FA-R291), with the page that was given.
+            let given = reading::values(logic, at.as_ref());
+            let worked = match reading::work_out(conn, app, run, logic, &given) {
                 Ok(worked) => worked,
                 Err(ended) => return Err(no_reading(logic, ended)),
             };
@@ -294,6 +302,7 @@ pub fn add(
             // Until there is a picture of the first screen, this data must not be saved as one.
             core.old_picture = at.as_ref().is_some_and(|at| !place::is_first(app, at));
             core.at = at;
+            core.went = place.is_some_and(|place| place.went);
         }
         // The exact size, of all that is printed.
         if json_size(&answer) <= MAX_ANSWER_BYTES {

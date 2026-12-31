@@ -7,6 +7,7 @@ use serde_json::{json, Map, Value};
 use vam_spec::app_core::{Fault, Place, LATE, MAX_QUESTION_ROWS, MAX_WRONG_CHARS};
 use vam_spec::app_files::{App, Reading, LIB};
 use vam_spec::app_output::clip_chars;
+use vam_spec::app_place::At;
 
 use crate::logic::{self, Ended, File, Logic};
 use crate::{answers, open, Run};
@@ -53,16 +54,29 @@ pub(crate) struct Worked {
     pub more: bool,
 }
 
-/// Runs one reading logic of an app without screens: it gets no values. A list at the top keeps
-/// 200 entries.
+/// The values of the place that `reading` takes, by their names (FA-R291). The reader has seen
+/// that each screen that names it has them, with their types.
+pub(crate) fn values(reading: &Reading, at: Option<&At>) -> Map<String, Value> {
+    reading
+        .values
+        .iter()
+        .filter_map(|value| {
+            let given = at?.values.get(&value.name)?;
+            Some((value.name.clone(), given.clone()))
+        })
+        .collect()
+}
+
+/// Runs one reading logic with `values`. A list at the top keeps 200 entries.
 pub(crate) fn work_out(
     conn: &mut Connection,
     app: &App,
     run: &Run,
     reading: &Reading,
+    values: &Map<String, Value>,
 ) -> Result<Worked, Ended> {
     let logic = entry(app, &reading.file, &reading.name);
-    let mut data = logic::read(conn, run, &logic, &Map::new())?;
+    let mut data = logic::read(conn, run, &logic, values)?;
     let mut more = false;
     if let Value::Array(list) = &mut data {
         more = list.len() > MAX_QUESTION_ROWS;
@@ -163,7 +177,7 @@ fn shape_at(value: &Value, depth: usize) -> Value {
 }
 
 /// One shape for two entries of a list: all their fields, and no type where they differ.
-fn merged(a: Value, b: Value) -> Value {
+pub(crate) fn merged(a: Value, b: Value) -> Value {
     let unknown = |v: &Value| v.as_object().is_some_and(Map::is_empty);
     if a == b || unknown(&b) {
         return a;

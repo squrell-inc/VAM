@@ -69,6 +69,7 @@ impl App {
             &map(values),
             By::Agent,
             Default::default(),
+            None,
         );
         if done.is_ok() {
             self.conn.execute_batch("COMMIT").unwrap();

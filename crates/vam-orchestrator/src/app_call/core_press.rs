@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 use vam_spec::app_core::{code, By, CoreAsk, CoreError, Needs};
-use vam_spec::app_files::Files;
+use vam_spec::app_files::{self, Files};
 use vam_spec::app_output::{
     clip_chars, read_answer, read_core, HandlerAnswer, MAX_APP_CODE_CHARS, MAX_MESSAGE_CHARS,
 };
+use vam_spec::app_place;
 use vam_spec::app_press::PressedBy;
 use vam_spec::small_app::page_data;
 use vam_spec::v1::{RunAppHandlerRequest, RunAppHandlerResponse};
@@ -25,6 +26,7 @@ use super::{
     CallJob, Target, Verdict, GUEST_GRACE,
 };
 use crate::app_data::Permit;
+use crate::app_manifest::AppManifest;
 use crate::data_sets::saving::Why;
 use crate::driver::AppHandlerCallError;
 use crate::page_calls::{status, Finish, Reply};
@@ -75,6 +77,26 @@ pub(super) fn may_be_saved(mut reply: Reply, by_agent: bool) -> Reply {
 pub(super) struct Again {
     files: Files,
     has_data: bool,
+    may_move: bool,
+}
+
+impl Again {
+    /// Whether the pressed action can call `app.go`: it is in JavaScript (FA-R289). The published
+    /// files say so, not the machine.
+    pub(super) fn may_move(&self) -> bool {
+        self.may_move
+    }
+}
+
+/// See [`Again::may_move`]. The files are only read for an app with screens and logic.
+fn may_move(manifest: &AppManifest, files: &Files, action: &str) -> bool {
+    app_place::first(&manifest.value).is_some()
+        && files.keys().any(|name| name.starts_with("logic/"))
+        && app_files::read(files).is_ok_and(|app| {
+            app.actions
+                .iter()
+                .any(|a| a.name == action && a.logic.is_some())
+        })
 }
 
 /// The request of a press of an app made of files, how long the host waits for it, and what a
@@ -110,7 +132,13 @@ pub(super) async fn request(
     let cwd = app_folder_in(&root, &ctx.page.path);
     let (request, wait) =
         small_app::request(&cwd, files.clone(), ask, has_data, GUEST_GRACE).map_err(not_greeted)?;
-    Ok((request, wait, Again { files, has_data }))
+    let may_move = off_the_runtime(|| may_move(&ctx.manifest, &files, &ctx.action));
+    let again = Again {
+        files,
+        has_data,
+        may_move,
+    };
+    Ok((request, wait, again))
 }
 
 /// The answer of a press whose machine could not be asked for the core. Nothing was sent that
@@ -173,7 +201,9 @@ pub(super) async fn run_changes(
             press: None,
         },
     };
-    let Again { files, has_data } = again;
+    let Again {
+        files, has_data, ..
+    } = again;
     let (answered, _) =
         small_app::prepare(store, target, &ctx.page.path, files, has_data, None, permit).await;
     match answered {
@@ -294,6 +324,7 @@ pub(super) fn answer(
     ctx: &CallContext,
     cold_start: bool,
     by_agent: bool,
+    may_move: bool,
     resp: &RunAppHandlerResponse,
 ) -> Verdict {
     // The status, the exit code and the printed lines, as for every app.
@@ -318,7 +349,8 @@ pub(super) fn answer(
         HandlerAnswer::Worked { result, state } => {
             let core = read_core(resp).unwrap_or_default();
             let shown = matches!(state, Some(Value::Object(_)));
-            let place = press_place::answered(&ctx.manifest.value, ctx.at.as_ref(), &core, shown);
+            let place =
+                press_place::answered(&ctx.manifest.value, ctx.at.as_ref(), &core, shown, may_move);
             let Ok((gone, at)) = place else {
                 let mut wrong = bad_output(WRONG_PLACE.to_string());
                 wrong.reply = may_be_saved(wrong.reply, by_agent);
