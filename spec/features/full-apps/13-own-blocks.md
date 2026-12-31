@@ -4,7 +4,7 @@ code: FA
 lane: feat/full-apps
 phase: FA13 (size M)
 title: Own blocks, made of blocks or of HTML with holes
-status: approved
+status: verified
 approved_by: "the coordinator, who chose the recommended answers for Roshan under his message of 2026-12-30 19:08Z"
 approved_at: 2026-12-30T19:47Z
 spec_page: https://claude.ai/artifact/Vu5itAoFBNWeNAbJjtNemY
@@ -105,7 +105,7 @@ Proves: a-mistake-in-an-own-block-names-both-places; Unproven (unit test: vam-sp
 Status: met
 
 **FA-R323** WHEN a screen has HTML parts THE SYSTEM SHALL draw them without the light panel that other HTML gets in a dark app, because they have no colours of their own, and treat them in widgets and print like the pieces around them.
-Proves: Unproven (browser test: light and dark; unit test: a widget)
+Proves: Unproven (unit test: a widget, and the colour rule of a part's SVG; a throwaway Chromium script, 2026-12-31: in light and in dark a part's SVG with no `fill` takes the colour of the text, and `fill="none"` stays)
 Status: met
 
 **FA-R324** WHEN an app uses the old `Html("""…""")` THE SYSTEM SHALL keep it as it is, static and without data.
