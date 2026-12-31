@@ -1814,6 +1814,34 @@ pub enum ManagerCommand {
     },
 }
 
+/// The way from a store back to its manager, for a host tool that has to start a machine
+/// (team-apps TA-R104, TA-R105). Weak both ways: it keeps neither the manager's loop nor the
+/// store alive.
+pub(crate) struct ManagerLink {
+    cmd_tx: mpsc::WeakSender<ManagerCommand>,
+    cid_allocator: Arc<CidAllocator>,
+    store: std::sync::Weak<SqliteWorkflowStore>,
+}
+
+impl SqliteWorkflowStore {
+    /// This store, shared, and its manager. `None` where no manager runs.
+    pub(crate) fn machines(&self) -> Option<(Arc<SqliteWorkflowStore>, SessionManager)> {
+        let link = self
+            .manager_link
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let link = link.as_ref()?;
+        let store = link.store.upgrade()?;
+        let manager = SessionManager {
+            cmd_tx: link.cmd_tx.upgrade()?,
+            cid_allocator: link.cid_allocator.clone(),
+            space_moves: store.space_moves.clone(),
+            store: store.clone(),
+        };
+        Some((store, manager))
+    }
+}
+
 #[derive(Clone)]
 pub struct SessionManager {
     cmd_tx: mpsc::Sender<ManagerCommand>,
@@ -1829,6 +1857,14 @@ impl SessionManager {
         _vmm_factory: VmmFactory,
     ) -> (Self, mpsc::Receiver<ManagerCommand>) {
         let (cmd_tx, cmd_rx) = mpsc::channel(100);
+        *store
+            .manager_link
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ManagerLink {
+            cmd_tx: cmd_tx.downgrade(),
+            cid_allocator: cid_allocator.clone(),
+            store: Arc::downgrade(&store),
+        });
         (
             Self {
                 space_moves: store.space_moves.clone(),
