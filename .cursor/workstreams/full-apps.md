@@ -2038,6 +2038,21 @@ W3 can run beside W1 and W2 in its own worktree. All others go one after the oth
 
 If FA10 is late, PR 1 to 3 are finished and merged, since `parts/` is still refused; PR 4 waits.
 
+## FA14 breakdown
+
+The contract is `spec/features/full-apps/14-design.md` (approved); it wins. The six scenarios of its table are written first, `pending`.
+
+| Wave | What | Status |
+|---|---|---|
+| W0 | The six scenarios | [x] |
+| W1 | The app's colour: `look.json` and the admin's list (turns `an-app-has-its-own-colour-until-an-admin-says-no` green) | [ ] |
+| W2 | Design files and class names | [ ] |
+| W3 | House names | [ ] |
+| W4 | Style checker | [ ] |
+| W5 | The question and the page | [ ] |
+| W6 | Wiring (turns the other five green) | [ ] |
+| W7 | Papers | [ ] |
+
 ## Follow-ups
 
 - **Open from FA2, for the release PR:** `an-app-made-of-files-works-on-a-microvm` (FA-R42 stays `pending` until it is green) and
@@ -2180,3 +2195,4 @@ If FA10 is late, PR 1 to 3 are finished and merged, since `parts/` is still refu
 
 - FA15 (2026-12-31): built against a made-up node and merged (VAM #638, Squrell-App #182). Run by hand once FA10 is on the lane: `e2e/full-apps-screens.live.spec.ts` in Squrell-App, and recheck the field names (`at`, `version`, `gone`, `field`, `appAccents`). A widget move answers "This isn't possible here."
 | 2026-12-30 | FA13 | Wave plan approved by the coordinator with five defaults. W1a merged (#640). W0: five scenarios, all pending; `cargo run -p vam-e2e -- check` only, none run |
+| 2026-12-31 | FA14 W0 | Six scenarios, all pending; `vam-e2e check` green, each run once and red at `then.0`. 0 green, 6 red; fix cycles 0 |
