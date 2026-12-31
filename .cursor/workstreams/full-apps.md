@@ -56,7 +56,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 | [x] | FA10 Screens | | `10-screens.md` |
 | [ ] | FA11 Logic and lists | | `11-logic-and-lists.md` |
 | [x] | FA12 Charts | | `12-charts.md`, approved 2026-12-30. Unproven: Safari, Firefox, a real touch screen, boxes under 250 px; the browser checks were throwaway Chromium scripts |
-| [~] | FA13 Own blocks | FA10 | `13-own-blocks.md` |
+| [x] | FA13 Own blocks | FA10 | `13-own-blocks.md` |
 | [ ] | FA14 Design | FA12, FA13 | `14-design.md` |
 | [x] | FA15 Screens in Squrell App | FA10's spec | `15-screens.md` in Squrell-App, `15-new-screen.md` here (the page script) |
 | [ ] | FA16 Agents write them | FA10, FA11, FA13, FA14 | `16-agents-write-them.md` |
@@ -1929,8 +1929,8 @@ They turn green only in W7, because publish and `try_app` refuse `parts/` until 
 | W4 | 13.11, 13.12 | 318, 319 | Sonnet high | Security-critical: strangers' text | W1 | [ ] |
 | W5 | 13.13 to 13.15 | 317, 321, 322, 325 | Sonnet high | Security-critical: an engine on the host | W4 | [ ] |
 | W6 | 13.16 to 13.18 | 316, 320, 323, 324 | Sonnet high | Security-critical: buttons in an agent's HTML | W2, W3, W5, W1a | [ ] |
-| **PR 4** W7 | 13.19 to 13.21 | 310, 315, 321, 322 (wiring) | Sonnet medium | Joins what is checked already | W6, FA10 W2 to W7 | [ ] |
-| W8 | 13.22 | none | Sonnet low | Text after a pattern | W7, FA10 W8 | [ ] |
+| **PR 4** W7 | 13.19 to 13.21 | 310, 315, 321, 322 (wiring) | Sonnet medium | Joins what is checked already | W6, FA10 W2 to W7 | [x] |
+| W8 | 13.22 | none | Sonnet low | Text after a pattern | W7, FA10 W8 | [x] |
 
 W3 can run beside W1 and W2 in its own worktree. All others go one after the other.
 **Reviews** (read only): PR 1 its own; PR 2 Sonnet medium against the spec; PR 3 Sonnet high, security: FA-R317 to FA-R321; PR 4 Sonnet medium.
@@ -2024,7 +2024,7 @@ W3 can run beside W1 and W2 in its own worktree. All others go one after the oth
 **T:** `cargo test -p vam-app --test check --test look`; `cargo test -p vam-spec --lib -- small_app app_core`; `cargo test -p vam-runtime --lib -- try_app`; `cargo test -p vam-orchestrator --lib -- page_publish small_app app_open every_agent`.
 
 ### W8: papers (PR 4)
-- [ ] `FA-13.22` `spec/page/blocks/screens.md` (FA10 W8 makes it), `AGENTS.md`, the text of `page_publish`, `limit_sentence` in `every_agent.rs`, the spec's `Status`, `Proves` and "Spec changes", the tracker. The guide waits for FA16.
+- [x] `FA-13.22` `spec/page/blocks/screens.md` (FA10 W8 makes it), `AGENTS.md`, the text of `page_publish`, `limit_sentence` in `every_agent.rs`, the spec's `Status`, `Proves` and "Spec changes", the tracker. The guide waits for FA16.
 
 **Before each pull request, once:** clippy 1.97.0 of the touched crates, lib tests of the touched crates, `vam-spec` also with `--no-default-features`, the CI line.
 
@@ -2141,6 +2141,11 @@ The contract is `spec/features/full-apps/14-design.md` (approved); it wins. The 
   - Only 20 versions of a page are kept: a press from an older one gets 400 `input_invalid`, field `version`.
   - Not run for FA10: clippy 1.97 (the pinned toolchain), a microVM, the smoke set, macOS and arm64.
 - **For the release note:** a press that names a `version` can now be refused, also in old apps.
+- **From FA13's build:**
+  - Not tried in WebKit.
+  - The dark theme of HTML parts was not exercised.
+  - The question's wording in languages other than English is unchecked.
+  - FA16: the app guide does not teach own blocks or HTML parts yet.
 
 ## Progress log
 
@@ -2208,3 +2213,4 @@ The contract is `spec/features/full-apps/14-design.md` (approved); it wins. The 
 | 2026-12-31 | FA10 W8 | `openapi.yaml` and the SDK types, `AGENTS.md`, `page_publish`'s text, `screens.md`, the spec verified (FA-R240 to R266 met) and the dated rows (10.29, 10.30). Not run: clippy 1.97, a microVM, the smoke set, macOS, arm64 |
 | 2026-12-31 | FA14 W0 | Six scenarios, all pending; `vam-e2e check` green, each run once and red at `then.0`. 0 green, 6 red; fix cycles 0 |
 | 2026-12-31 | FA14 W1 | `look.json`, `appAccents` and `accent` in a drawn page. FA-R346 to R348 met; `an-app-has-its-own-colour-until-an-admin-says-no` active and green. Open, press and read share one drawing, tested there and not per caller; fix cycles 0 |
+| 2026-12-31 | FA13 W7, W8 | Publish, open and `try_app` take apps with own blocks and HTML parts (#655); the five scenarios are active. W8: `screens.md`, `AGENTS.md`, the texts of `page_publish` and of the sentence on limits, the app guide no longer calls `parts/` unavailable, follow-ups |
