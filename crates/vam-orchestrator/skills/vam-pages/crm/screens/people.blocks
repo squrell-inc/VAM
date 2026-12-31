@@ -1,0 +1,6 @@
+route people(q: text = "", page: integer = 1) "People"
+screen = Column([top, table, Pages(data.people)])
+top = Row([find, add])
+find = Form("go_people", [Input("q", "Find a person or company", value: data.here.q)], submit: "Find")
+add = Form("add_person", [Input("name", "Name", required: true), Input("company", "Company", required: true)], submit: "Add")
+table = Table(data.people, [Col("Name", item.name), Col("Company", item.company)], actions: [Go("Open", person, id: item.id)], empty: "Nobody found")

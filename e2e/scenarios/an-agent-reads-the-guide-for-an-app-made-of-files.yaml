@@ -20,7 +20,7 @@ then:
   - expect: { thread: { role: tool, contains: "-- name: done (id: integer) :free" } }
   - expect: { thread: { role: tool, contains: "insert into todo (title, due, done) values" } }
   - expect: { thread: { role: tool, contains: "apps.md" } }
-  - expect: { thread: { role: tool, contains: "old-apps.md" } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "old-apps.md", absent: true } }
 guards:
   - vam:crates/vam-orchestrator/src/pages_skill.rs
   - vam:crates/vam-orchestrator/skills/vam-pages/SKILLS.head.md

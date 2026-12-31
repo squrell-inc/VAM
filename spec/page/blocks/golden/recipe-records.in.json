@@ -1,0 +1,66 @@
+{
+  "actions": {
+    "add_customer": {
+      "description": "Adds a customer",
+      "askFirst": false,
+      "input": {
+        "name": {
+          "type": "string",
+          "required": true
+        },
+        "owner": {
+          "type": "string",
+          "required": true
+        },
+        "renews": {
+          "type": "date",
+          "required": true
+        }
+      }
+    },
+    "renew": {
+      "description": "Renews a customer for a year",
+      "askFirst": false,
+      "input": {
+        "id": {
+          "type": "integer",
+          "required": true
+        }
+      }
+    }
+  },
+  "data": {
+    "totals": {
+      "total": 2,
+      "active": 1,
+      "soon": 1,
+      "late": 1
+    },
+    "owners": [
+      {
+        "value": "Asha Rao",
+        "label": "Asha Rao"
+      },
+      {
+        "value": "Ben Okoye",
+        "label": "Ben Okoye"
+      }
+    ],
+    "customers": [
+      {
+        "id": 1,
+        "name": "Elm Bakery",
+        "owner": "Asha Rao",
+        "renews": "2027-03-01",
+        "state": "Active"
+      },
+      {
+        "id": 2,
+        "name": "Harbour Books",
+        "owner": "Ben Okoye",
+        "renews": "2026-12-01",
+        "state": "Late"
+      }
+    ]
+  }
+}

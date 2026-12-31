@@ -183,7 +183,7 @@ mod draw {
         let data = here.as_ref().unwrap_or(data);
         let drawn = app_files::read(files).and_then(|read| {
             let checked = small_app::page_faults_tried(files, &read, &req.manifest, &app.tried)?;
-            let page = small_app::drawn(&checked, data)?;
+            let page = small_app::drawn_here(files, &read, &req.manifest, &checked, data)?;
             let links = small_app::screen_links(files, &read);
             Ok((page, links, small_app::look_line(&checked)))
         });

@@ -237,7 +237,10 @@ presses go on. `data` is `copy` (the default; only `app.db` and its helper files
 have not run yet run on the copy), `empty`, or `sample` (the rows of `sample.sql`). Each press is done by `vam-app`,
 under the locks of a real press, and it gets only the copy's data folder. A test caps a written file at 100 MiB. A test
 that is fine doesn't promise a publish, because the machine has no published version. The `vam-pages` skill tells an
-agent how to write such an app (`apps.md`); `old-apps.md` is for the other kind.
+agent how to write such an app (`apps.md`, its chapters `screens.md`, `logic.md`, `parts.md` and `design.md`, and the
+example CRM in `crm.md`). The rules of `design/app.css` are checked only once the other files read well and the SQL and
+logic pass. `try_app` gives the faults of a design but not its warnings; `page_publish` gives both. The skill no longer
+teaches the older format with a `page.json`; publishing such an app still works and answers one warning.
 
 The answer is one JSON object:
 
@@ -253,7 +256,7 @@ tool, and it doesn't ask because `run` asks. An agent that may not use `page_pub
 made of files starts only the core, so it needs no `run`; a test of an app with `page.json` runs its program and is
 refused without it. For an agent with no rule on the tool, see [Permissions](/security/permissions/#defaults).
 
-**Company rules for apps.** An admin's text (`appRules` in `/v1/node/theme`) stands at the top of `apps.md` and `old-apps.md`, under "Your company's rules for apps". The first successful publish of an app in a run also answers it, as `companyRules`, once per run. It is not added in a run that only refreshes a pinned card. A run of a shared App, a session in a shared App's workspace, and a session where the rules can't be read get neither. The rules guide the agent. They give no right and remove no check. Proved by `an-admin-writes-the-companys-rules-for-apps` and `every-agent-gets-the-companys-rules-with-the-guide`.
+**Company rules for apps.** An admin's text (`appRules` in `/v1/node/theme`) stands at the top of `apps.md`, under "Your company's rules for apps". The first successful publish of an app in a run also answers it, as `companyRules`, once per run. It is not added in a run that only refreshes a pinned card. A run of a shared App, a session in a shared App's workspace, and a session where the rules can't be read get neither. The rules guide the agent. They give no right and remove no check. Proved by `an-admin-writes-the-companys-rules-for-apps` and `every-agent-gets-the-companys-rules-with-the-guide`.
 
 ## `todo_write` and the task board
 

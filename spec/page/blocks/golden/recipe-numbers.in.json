@@ -1,0 +1,58 @@
+{
+  "actions": {
+    "close_month": {
+      "description": "Closes the month and starts the next one",
+      "askFirst": true,
+      "input": {}
+    },
+    "check_done": {
+      "description": "Takes a line off the list",
+      "askFirst": false,
+      "input": {
+        "id": {
+          "type": "integer",
+          "required": true
+        }
+      }
+    }
+  },
+  "data": {
+    "now": {
+      "revenue": 18420,
+      "change": 0.08,
+      "orders": 312,
+      "average": 59.04,
+      "returned": 0.021
+    },
+    "months": [
+      {
+        "month": "Oct",
+        "revenue": 15900,
+        "target": 15500,
+        "orders": 280
+      },
+      {
+        "month": "Nov",
+        "revenue": 17050,
+        "target": 16000,
+        "orders": 303
+      },
+      {
+        "month": "Dec",
+        "revenue": 18420,
+        "target": 17000,
+        "orders": 312
+      }
+    ],
+    "checks": [
+      {
+        "id": 1,
+        "title": "Order 2041 is paid twice"
+      },
+      {
+        "id": 2,
+        "title": "Blue mugs are almost sold out"
+      }
+    ]
+  }
+}

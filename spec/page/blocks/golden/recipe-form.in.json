@@ -1,0 +1,42 @@
+{
+  "actions": {
+    "send_request": {
+      "description": "Sends a request for time off",
+      "askFirst": true,
+      "input": {
+        "kind": {
+          "type": "string",
+          "required": true
+        },
+        "first_day": {
+          "type": "date",
+          "required": true
+        },
+        "last_day": {
+          "type": "date",
+          "required": true
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "data": {
+    "days": {
+      "remaining": 13
+    },
+    "requests": [
+      {
+        "first_day": "2026-12-22",
+        "last_day": "2026-12-31",
+        "state": "Waiting"
+      },
+      {
+        "first_day": "2026-08-03",
+        "last_day": "2026-08-14",
+        "state": "Approved"
+      }
+    ]
+  }
+}

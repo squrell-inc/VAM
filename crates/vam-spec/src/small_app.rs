@@ -27,8 +27,8 @@ use crate::app_place::At;
 use crate::blocks::fill::NOT_THERE;
 #[cfg(feature = "blocks")]
 use crate::blocks::{
-    check_asking, design, draw_app_issues, with_here, CheckOptions, Checked, Code, Issue, Kind,
-    Severity, Theme,
+    check_asking, check_screen, design, draw_app_issues, with_here, CheckOptions, Checked, Code,
+    Issue, Kind, Severity, Theme,
 };
 use crate::v1::RunAppHandlerResponse;
 #[cfg(feature = "blocks")]
@@ -726,6 +726,51 @@ pub fn drawn(checked: &Checked, data: &Value) -> Result<CleanPage, Vec<Fault>> {
             .map(screen_fault)
             .collect()
     })
+}
+
+/// [`drawn`] of the screen that `data.here` names (FA-R394). `checked` of an app with screens is
+/// the program of its first screen, so each other screen is checked for its own.
+#[cfg(feature = "blocks")]
+pub fn drawn_here(
+    files: &Files,
+    app: &App,
+    page_json: &Value,
+    checked: &Checked,
+    data: &Value,
+) -> Result<CleanPage, Vec<Fault>> {
+    let name = data.pointer("/here/screen").and_then(Value::as_str);
+    let first = app.first.as_deref();
+    let first = first.or(app.screens.first().map(|s| s.name.as_str()));
+    let other = app.screens.iter().find(|s| Some(s.name.as_str()) == name);
+    let Some(screen) = other.filter(|s| Some(s.name.as_str()) != first) else {
+        return drawn(checked, data);
+    };
+    let text = |file: &str| files.get(file).map(String::as_str).unwrap_or_default();
+    let opts = CheckOptions {
+        kind: Kind::App,
+        files: Some(&NoFiles),
+        app: Some(app),
+        // A draw of a page that passed the check, as a draw of a published one.
+        stored: true,
+    };
+    let (own, _) = check_screen(
+        text(SCREEN),
+        text(&screen.file),
+        &screen.name,
+        page_json,
+        &opts,
+    );
+    match own {
+        Ok(own) => drawn(&own, data),
+        Err(failed) => {
+            let errors = failed.issues.into_iter();
+            Err(errors
+                .filter(|i| i.severity == Severity::Error)
+                .take(MAX_FAULTS)
+                .map(screen_fault)
+                .collect())
+        }
+    }
 }
 
 /// The warning of [`page_faults`] that a try shows too: the screens can't share one look
