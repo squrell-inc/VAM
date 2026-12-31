@@ -2,7 +2,7 @@
 id: only-the-owner-can-start-confirm-or-cancel-an-outside-action
 title: Only the owner can start, confirm or cancel an outside action
 description: >
-  An org administrator who does not own the page starts the action and is answered 403 owner_only.
+  An org administrator who does not own the page starts the action and is answered 404, as for a page that does not exist.
   The owner starts it. The administrator confirms and cancels that confirm id and is answered 404,
   as for an unknown confirm id, and the record is unchanged. The owner then cancels: 200
   cancelled. The mock Linear server sees no save_issue.
@@ -26,7 +26,7 @@ when:
   - expect: { run: succeeded }
   - identity-request: { as: org-member, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Tickets } }
 then:
-  - identity-request: { as: org-administrator, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/mark_done/start", status: 403, body: { values: { ticket: "ENG-12" }, idempotency_key: o0 }, fields: { errorCode: owner_only } }
+  - identity-request: { as: org-administrator, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/mark_done/start", status: 404, body: { values: { ticket: "ENG-12" }, idempotency_key: o0 }, fields: { errorCode: page_not_found } }
   - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/mark_done/start", status: 200, body: { values: { ticket: "ENG-12" }, idempotency_key: k1 }, fields: { confirm_id: { matches: "^oc_" }, expires_at: { present: true }, confirm.action_label: Mark the ticket done, confirm.effect: write, confirm.args.0.name: id, confirm.args.0.value: ENG-12 }, remember: { field: confirm_id, as: cid } }
   - identity-request: { as: org-administrator, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/confirm/{{cid}}", status: 404, body: { decision: confirm }, fields: { errorCode: { present: true } } }
   - identity-request: { as: org-administrator, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/confirm/{{cid}}", status: 404, body: { decision: cancel }, fields: { errorCode: { present: true } } }

@@ -88,6 +88,7 @@ fn a_press_that_is_saved_stays_saved_when_reading_logic_fails() {
         values: json!({"title": "Milk"}).as_object().unwrap().clone(),
         by: None,
         at: None,
+        person: None,
     };
     let got = answer(&request(&files(bad, &[]), press));
     assert!(got.ok && got.state.is_none(), "{got:?}");

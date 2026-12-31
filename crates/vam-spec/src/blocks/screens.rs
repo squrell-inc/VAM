@@ -448,6 +448,7 @@ pub(crate) fn check_screen_own(
         asking_actions: asking.clone(),
         made_of_files: true,
         asked_first: crate::blocks::marked_ask(manifest),
+        approver_actions: crate::blocks::marked_approvers(manifest),
         warnings: issues,
         warnings_omitted: 0,
         origins: origins.unwrap_or_else(|| Origins::of_screen(frame_lines, file.clone())),

@@ -4925,6 +4925,90 @@ mod tests {
         assert_eq!(versions(&layout, &page), 2);
     }
 
+    /// Shares the app of a main Space, which moves it into its own place.
+    fn move_out(
+        store: &std::sync::Arc<SqliteWorkflowStore>,
+        layout: &vam_storage::Drive9Layout,
+        page: &str,
+    ) {
+        let changes = crate::page_data::turn::Changes {
+            store: store.clone(),
+            layout: layout.clone(),
+            queues: Box::leak(Box::default()),
+            machines: crate::app_idle::made_up::Machines::stuck(),
+        };
+        // The test's apps are of `alice`; a share needs the app and its workspace to be one
+        // person's.
+        let owner = "UPDATE pages SET owner_user_id = 'u1'";
+        store.pages_conn().unwrap().execute_batch(owner).unwrap();
+        let row = store.get_page_any_owner(page).unwrap().unwrap();
+        let old = row.space_id.clone();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime
+            .block_on(changes.share(row, crate::page_share::Audience::without_levels("org", &[])))
+            .unwrap();
+        let now = store.get_page_any_owner(page).unwrap().unwrap();
+        assert_ne!(now.space_id, old);
+    }
+
+    /// Team-apps TA-R19: the app moved into its own place while the copy was out, so the register
+    /// names it in the main Space no more.
+    #[test]
+    fn a_copy_from_before_a_move_brings_no_data_back() {
+        let (store, space) = world();
+        let store = std::sync::Arc::new(store);
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let page = space_with_an_app(&store, &layout, &space);
+        let job = start_job(&store, &layout, "call-1", None);
+        for (path, body) in [
+            ("workspace/report.txt", "the report"),
+            ("workspace/apps/bills/data/a.txt", "test"),
+            ("workspace/apps/bills/data/junk.txt", "test"),
+        ] {
+            write_in(&layout, &job.copy_space_id, path, body);
+        }
+        move_out(&store, &layout, &page);
+        let job = reach_review(&store, &layout, &job, "Wrote the report.");
+        let listed = job.changed_files.as_deref().unwrap();
+        assert!(!listed.contains("/data/"), "{listed}");
+        approve_review(&store, &layout, &job);
+        assert_eq!(
+            apply::apply_one(&store, &layout, &job.job_id),
+            apply::Outcome::Applied(1)
+        );
+        assert!(head_files(&layout, &space).contains_key("workspace/report.txt"));
+        assert!(data_paths(&layout, &space).is_empty());
+        assert_eq!(versions(&layout, &page), 1);
+    }
+
+    /// Team-apps TA-R19: a copy made after the move has ordinary files under the old name.
+    #[test]
+    fn a_copy_from_after_a_move_keeps_its_own_data_folder() {
+        let (store, space) = world();
+        let store = std::sync::Arc::new(store);
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let page = space_with_an_app(&store, &layout, &space);
+        move_out(&store, &layout, &page);
+        let data = "workspace/apps/bills/data/a.txt";
+        write_in(&layout, &space, data, "mine");
+        let job = start_job(&store, &layout, "call-1", None);
+        write_in(&layout, &job.copy_space_id, data, "theirs");
+        let job = reach_review(&store, &layout, &job, "Changed my file.");
+        let listed = job.changed_files.as_deref().unwrap();
+        assert!(listed.contains(data), "{listed}");
+        approve_review(&store, &layout, &job);
+        assert_eq!(
+            apply::apply_one(&store, &layout, &job.job_id),
+            apply::Outcome::Applied(1)
+        );
+        assert_eq!(
+            head_files(&layout, &space)[data],
+            chunk_of(&layout, "theirs")
+        );
+    }
+
     /// DS-R334: the app was deleted while a copy waited for its review.
     #[test]
     fn apply_never_brings_back_a_deleted_apps_data() {

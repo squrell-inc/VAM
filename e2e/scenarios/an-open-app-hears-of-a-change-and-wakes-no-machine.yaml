@@ -1,0 +1,98 @@
+# Proves: TA-R54, TA-R55
+id: an-open-app-hears-of-a-change-and-wakes-no-machine
+title: An open app hears of a change and wakes no machine
+description: >
+  A colleague asks for news and gets the two numbers, then 204 for the same ones. A colleague's press, going back and deleting the data each give new numbers. After asking for 25 seconds the next open starts a machine.
+tags: [workspace, apps]
+needs: process
+status: active
+nodeEnv:
+  VAMD_APP_IDLE_SECS: "10"
+given:
+  - org-admin
+  - agent-that-builds-apps
+  - { piece: org-member, as: ann }
+when:
+  - chat: { text: "e2e-step:build Write the snack app" }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Snack money } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: o1, body: { action: add, input: { title: Tea, cost: "12" } }, fields: { status: ok, durable: true } }
+then:
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, people: [{ userId: "{ann.userId}", level: use }] }, fields: { audience: users, "users.userId={ann.userId}.level": use } }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages/{{pg}}?since=0.0", status: 200, remember: { field: change, as: c1 }, fields: { version: 1, change: { present: true }, page: { absent: true } } }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages/{{pg}}?since=1.{{c1}}", status: 204 }
+  - identity-request: { as: ann, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: a1, body: { action: add, input: { title: Nuts, cost: "5" } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages/{{pg}}?since=1.{{c1}}", status: 200, remember: { field: change, as: c2 }, fields: { version: 1, change: { present: true }, page: { absent: true } } }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages/{{pg}}?since=1.{{c2}}", status: 204 }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/data/restore", status: 200, body: { version: 3 }, fields: { restoredFrom: 3, changed: true } }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages/{{pg}}?since=1.{{c2}}", status: 200, remember: { field: change, as: c3 }, fields: { version: 1, change: { present: true }, page: { absent: true } } }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages/{{pg}}?since=1.{{c3}}", status: 204 }
+  - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pages/{{pg}}/data", status: 204 }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages/{{pg}}?since=1.{{c3}}", status: 200, remember: { field: change, as: c4 }, fields: { version: 1, change: { present: true }, page: { absent: true } } }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages/{{pg}}?since=1.{{c4}}", status: 204 }
+  # An open of the emptied app may make its tables again, which is a change of its own.
+  - identity-request: { as: ann, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, fields: { status: ok } }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages/{{pg}}?since=0.0", status: 200, remember: { field: change, as: c5 }, fields: { version: 1, change: { present: true }, page: { absent: true } } }
+  - sleep: { secs: 5 }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages/{{pg}}?since=1.{{c5}}", status: 204 }
+  - sleep: { secs: 5 }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages/{{pg}}?since=1.{{c5}}", status: 204 }
+  - sleep: { secs: 5 }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages/{{pg}}?since=1.{{c5}}", status: 204 }
+  - sleep: { secs: 5 }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages/{{pg}}?since=1.{{c5}}", status: 204 }
+  - sleep: { secs: 5 }
+  - identity-request: { as: ann, credential: key, path: "/v1/pages/{{pg}}?since=1.{{c5}}", status: 204 }
+  - identity-request: { as: ann, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, fields: { status: ok, coldStart: true } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+  - vam:crates/vam-orchestrator/src/data_sets/saving.rs
+  - vam:crates/vam-orchestrator/src/page_data.rs
+  - vam:crates/vam-orchestrator/src/app_idle.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }

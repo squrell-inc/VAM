@@ -3,6 +3,8 @@ title: Tools
 description: The built-in tools, how a bad call is answered, custom tools run in the guest, host tools and their size bound, and MCP connections.
 status: shipped
 proves:
+  - an-agent-asks-and-presses-a-shared-app
+  - an-agent-is-refused-like-its-person
   - every-agent-gets-the-companys-rules-with-the-guide
   - skill-imports-a-package-from-its-hashed-lockfile
   - thread-history-lists-tool-results
@@ -473,7 +475,8 @@ Proved by `a-scheduled-round-opens-a-thread-that-waits`, `an-answered-thread-giv
 
 ## Using apps
 
-A run in its owner's own workspace is offered `use_app`, a host tool for the page apps of that workspace, decided like
+A run in its owner's own workspace is offered `use_app`, a host tool for the page apps of that workspace and for
+[shared apps](#shared-apps), decided like
 any built-in by the agent's rule on `builtin:use_app`. With no rule it is offered and allowed whatever the default says
 ([Permissions](/security/permissions/#defaults)); its own cards stay. A shared App's run and a background job do not get
 it (`app_not_here`). It takes `app`, `button`, `values` and `query`, and nothing else:
@@ -498,7 +501,8 @@ an agent can send.
 The host checks a press against the
 published version first: a fault (`app_not_found`, `button_not_found`, `input_invalid`, `input_too_large`) is answered
 with no card and nothing run. A button that calls a connected tool is refused with `button_needs_tool`: the agent calls
-that tool itself.
+that tool itself. A button marked `:approvers` is for people only: reading the app shows the mark, and a press is
+refused with `approvers_only` before any card, also in the owner's private app.
 
 A press shows the person a card with "Allow once" and "Deny" when the button is not marked `askFirst: false`, when the
 check of whose words are in the chat does not come back clear, or when the agent's rule is `ask`. The card names the
@@ -515,6 +519,30 @@ with the source `vam:app`; data is cut at 16 KiB and a result at 4 KiB. The pres
 Proved by `an-agent-finds-reads-and-presses-an-app`, `an-agent-press-asks-where-the-app-is-marked`,
 `an-agent-press-with-bad-values-shows-no-card`, `an-agent-press-asks-after-the-chat-reads-flagged-text`,
 `an-agent-sees-why-a-press-failed` and `a-shared-app-and-a-background-job-get-no-use-app`.
+
+### Shared apps
+
+`use_app` also reaches the apps that are shared with the person the run works for, their own shared ones included. A
+shared app lives in its own place, not in the run's workspace. The agent has the person's level, never more, and the
+host reads it again on every call and after every wait. An app without a level answers `app_not_found`, like one that
+doesn't exist.
+
+* **The list** has the workspace's apps first, then the shared ones, newest first in each, at most 50. A shared app has
+  `app` (its page id), `title`, `shared`, `owner` and `level`.
+* **Levels.** `look` reads and asks. `use` and `change` also press; with `look` a press is `level_too_low` before any
+  card.
+* **The machine** is the app's, not the run's. A question or a press starts it if it sleeps (on a full node:
+  `machine_unavailable`). A reading starts none, so the tables are left out while it sleeps.
+* **The line and the count** are the person's: their own presses in the app and their agents' share 30 a minute and 4
+  places in the line. A press waits at most 15 seconds there.
+* **Cards** name the app as `"Harbour CRM" (shared by Omar)` or `(your shared app)`, and one yes holds for that app
+  only. A `:free` button shows no card when the only reason to ask is the words of this app, or of a list of apps.
+  See [When choices pause](/security/permissions/#when-choices-pause).
+* **Records.** The press is in the data history under the person and the agent's name, and on the receipt with the
+  app's title and owner.
+
+Proved by `an-agent-asks-and-presses-a-shared-app`, `an-agent-is-refused-like-its-person` and
+`a-free-button-of-a-shared-app-stays-free`.
 
 ### Asking an app's data
 

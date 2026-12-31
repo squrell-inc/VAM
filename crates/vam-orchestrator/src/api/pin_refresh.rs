@@ -1,10 +1,12 @@
 //! `POST /v1/pins/{id}/refresh` (DB-R17 to DB-R27, DB-R49): starts a card refresh run.
 //!
-//! One route, two paths (SR-R13, SR-R14): right after the owner check, a pin with a stored-call
-//! row refreshes from that call with no run and answers 200 (`stored_refresh.rs`); any other pin
+//! One route, two paths (SR-R13, SR-R14): after the owner and page checks below, a pin with a
+//! stored-call row refreshes from that call with no run and answers 200 (`stored_refresh.rs`); any other pin
 //! takes the agent-run refresh below, unchanged, and answers 202.
 //!
-//! Order of checks: the pin is the caller's (404), it is not the Inbox (422 `not_refreshable`),
+//! Order of checks: the pin is the caller's (404); for a page pin, the caller may still read the
+//! page and it is their own or an app in its own place (404), and it is not such an app (422
+//! `not_refreshable`); then the stored call, if the pin has one; it is not the Inbox (422),
 //! the `Idempotency-Key` was not seen for this pin (the first `{runId}` again), the pin is not
 //! already `running` (409 `refresh_running`), the hourly cap (429 `refresh_cap`), then the start
 //! with `skip_if_busy` (409 `space_busy`). Every refusal starts nothing and leaves the pin as it
@@ -27,6 +29,7 @@ use crate::api::auth::AuthContext;
 use crate::api::error::ApiError;
 use crate::card_refresh as cr;
 use crate::error::OrchestratorError;
+use crate::page_share::{page_access, Access, Caller};
 use crate::pins::PinRow;
 use crate::stored_refresh as sr;
 
@@ -76,6 +79,27 @@ fn target_of(state: &AppState, user: &str, pin: &PinRow) -> Result<Target, ApiEr
         page_id: None,
         thread_label: format!("Refresh: {tool}"),
     })
+}
+
+/// Refuses the refresh of a page pin that can't have one, before the refresh looks at anything
+/// else. No run can start in an app's own place, whoever asks (TA-R23, TA-R74); someone without a
+/// level there gets the 404 of a missing pin, as does anyone but the owner of any other page.
+fn check_pinned_page(state: &AppState, auth: &AuthContext, page_id: &str) -> Result<(), ApiError> {
+    let caller = Caller {
+        user_id: auth.owner_user_id(),
+        app_key: auth.app_key().is_some(),
+    };
+    match page_access(&state.store, &caller, page_id)? {
+        Some(Access::Owner(page) | Access::Viewer(page, Some(_)))
+            if state.store.is_app_place(&page.space_id)? =>
+        {
+            Err(not_refreshable(
+                "this app is shared and lives in its own place; an agent can't refresh it yet",
+            ))
+        }
+        Some(Access::Owner(_)) => Ok(()),
+        _ => Err(missing()),
+    }
 }
 
 fn not_refreshable(why: &str) -> ApiError {
@@ -154,6 +178,9 @@ pub(crate) async fn refresh_pin(
     state.pdp.authorize(&auth, "RefreshPin", SCOPE)?;
     let user = auth.owner_user_id().to_string();
     let pin = state.store.get_pin(&user, &id)?.ok_or_else(missing)?;
+    if let Some(page_id) = pin.page_id.as_deref() {
+        check_pinned_page(&state, &auth, page_id)?;
+    }
     // A pin with a stored call refreshes from it, with no run (SR-R13, SR-R14); any other pin
     // takes the agent-run refresh below, unchanged.
     if let Some(row) = state.store.get_stored_call(&pin.pin_id)? {

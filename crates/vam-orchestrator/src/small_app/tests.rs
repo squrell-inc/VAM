@@ -81,6 +81,19 @@ fn listen(old: bool, reply: impl Fn(&CoreRequest) -> Reply + Send + 'static) -> 
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     );
+    listen_at(vm, old, reply)
+}
+
+/// [`guest`] for the machine `vm`.
+pub(crate) fn guest_at(vm: &str, reply: impl Fn(&CoreRequest) -> Reply + Send + 'static) -> Guest {
+    listen_at(vm.to_string(), false, reply)
+}
+
+fn listen_at(
+    vm: String,
+    old: bool,
+    reply: impl Fn(&CoreRequest) -> Reply + Send + 'static,
+) -> Guest {
     let socket = vam_core::jail::vsock_uds_path(&vm);
     let _ = std::fs::create_dir_all(socket.parent().unwrap());
     let _ = std::fs::remove_file(&socket);

@@ -8,6 +8,8 @@ proves:
   - a-workspace-deleted-with-keep-still-runs-its-app
   - an-idle-workspace-with-an-app-is-emptied-and-the-app-still-works
   - a-run-can-still-be-exported-after-its-workspace-was-cleaned
+  - a-moved-app-outlives-its-old-workspace
+  - deleting-a-moved-app-leaves-nothing-on-the-disk
 description: "What goes, when it goes and what stays when an app's data, an app or a workspace is deleted, and how long old versions are kept."
 ---
 
@@ -30,6 +32,10 @@ vam apps spaces delete app_01 sp_01 --app-data delete
 ```
 
 A Space that is only idle for too long is never deleted with its apps' data. VAM empties it, as `keep` does. After a shared App has been switched off for 30 days its apps are for looking only: a press answers 403 `agent_not_runnable`.
+
+## An app that was shared
+
+The first time you share an app made of files, it moves out of its workspace into a place of its own, with its data and history. From then on, emptying or deleting that workspace doesn't touch the app, and the workspace's choice between `keep` and `delete` isn't about it. Only deleting the app or its data does. The workspace keeps the app's files without its data, and saved copies from before the move are cleaned as described below.
 
 ## Old copies
 

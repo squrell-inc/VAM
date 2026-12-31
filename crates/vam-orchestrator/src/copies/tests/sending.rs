@@ -82,6 +82,58 @@ fn taking_a_reader_away_reaches_the_copy() {
     assert_eq!(list.agent.user_ids, ["alice", "bob"]);
 }
 
+/// The levels are part of the copy, also of the people named beside the company (team-apps
+/// TA-R61).
+#[test]
+fn a_new_level_alone_reaches_the_copy() {
+    use crate::page_share::{Audience, Level};
+    let lab = CopiesLab::with_copies();
+    lab.add_user("bob");
+    let page = lab.app("bills", &[("a", b"1")]);
+    let share = |org: Level, bob: Level| {
+        let to = Audience {
+            audience: "org".into(),
+            org_level: Some(org),
+            people: vec![("bob".to_string(), Some(bob)).into()],
+        };
+        assert!(lab.store.save_page_audience("alice", &page, &to).unwrap());
+        lab.good_round();
+        let list = lab.opened(&page).list.page;
+        assert_eq!(list.audience_user_ids, ["bob"]);
+        (list.org_level, list.audience_levels["bob"].clone())
+    };
+    let said = |org: &str, bob: &str| (Some(org.to_string()), bob.to_string());
+    assert_eq!(share(Level::Look, Level::Use), said("look", "use"));
+    assert_eq!(share(Level::Look, Level::Change), said("look", "change"));
+    assert_eq!(share(Level::Use, Level::Change), said("use", "change"));
+}
+
+/// Who approves is part of the copy: a new pick alone sends a new list (team-apps TA-R178).
+#[test]
+fn a_new_approver_alone_reaches_the_copy() {
+    use crate::page_share::{Audience, Level, Named};
+    let lab = CopiesLab::with_copies();
+    lab.add_user("bob");
+    let page = lab.app("bills", &[("a", b"1")]);
+    let share = |approver: bool| {
+        let to = Audience {
+            audience: "users".into(),
+            org_level: None,
+            people: vec![Named {
+                user_id: "bob".into(),
+                level: Some(Level::Use),
+                approver,
+            }],
+        };
+        assert!(lab.store.save_page_audience("alice", &page, &to).unwrap());
+        lab.good_round();
+        lab.opened(&page).list.page.approvers
+    };
+    assert!(share(false).is_empty());
+    assert_eq!(share(true), ["bob".to_string()].into());
+    assert!(share(false).is_empty());
+}
+
 #[test]
 fn a_new_publish_replaces_the_files_piece() {
     let lab = CopiesLab::with_copies();
@@ -466,4 +518,67 @@ fn the_agent_entry_has_exactly_these_fields() {
         "agent app dataSet files format history listId page set setSeq vamVersion workspace \
          writtenAt"
     );
+}
+
+// ---- a move into the app's own place (team-apps TA-R8) -----------------------------------------
+
+/// The app's list on the storage names the place, and has its newest data.
+fn copied_from_its_place(lab: &CopiesLab, page: &str, place: &str, newest: &[u8]) {
+    let set = lab.current().name;
+    let opened = lab.open_with(&set, &lab.key);
+    let app = &opened.apps[page];
+    assert_eq!(app.list.workspace.space_id, place);
+    assert!(app.list.workspace.app_place);
+    assert_eq!(app.list.page.audience, "org");
+    assert_eq!(app.newest()["a"], newest);
+    assert!(!app.files.is_empty());
+}
+
+#[test]
+fn a_round_before_or_after_a_move_copies_the_app_whole() {
+    for round_first in [true, false] {
+        let lab = CopiesLab::with_copies();
+        let page = lab.app("bills", &[("a", b"one")]);
+        let old_list = round_first.then(|| {
+            lab.good_round();
+            let opened = lab.open_with(&lab.current().name, &lab.key);
+            let list = &opened.apps[&page].list;
+            assert!(!list.workspace.app_place);
+            list.list_id.clone()
+        });
+        let place = lab.move_out(&page, std::sync::Arc::new(|_| true));
+        lab.good_round();
+        copied_from_its_place(&lab, &page, &place, b"one");
+        let opened = lab.open_with(&lab.current().name, &lab.key);
+        assert_ne!(Some(&opened.apps[&page].list.list_id), old_list.as_ref());
+        lab.save(&page, &[("a", b"two")]);
+        lab.good_round();
+        copied_from_its_place(&lab, &page, &place, b"two");
+    }
+}
+
+#[test]
+fn a_round_while_an_app_moves_copies_it_whole() {
+    let lab = CopiesLab::with_copies();
+    let page = lab.app("bills", &[("a", b"one")]);
+    let (there, reached) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (there, wait) = (std::sync::Mutex::new(there), std::sync::Mutex::new(wait));
+    let watch: crate::app_move::Watch = std::sync::Arc::new(move |step| {
+        if step == crate::app_move::MoveStep::Listed {
+            there.lock().unwrap().send(()).unwrap();
+            let limit = std::time::Duration::from_secs(30);
+            let _ = wait.lock().unwrap().recv_timeout(limit);
+        }
+        true
+    });
+    let place = std::thread::scope(|threads| {
+        let moving = threads.spawn(|| lab.move_out(&page, watch));
+        reached.recv().unwrap();
+        lab.good_round();
+        go.send(()).unwrap();
+        moving.join().unwrap()
+    });
+    lab.good_round();
+    copied_from_its_place(&lab, &page, &place, b"one");
 }

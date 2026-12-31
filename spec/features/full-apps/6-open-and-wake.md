@@ -270,6 +270,8 @@ All new and `needs: process`, with `org-admin` and `agent-that-builds-apps`. No 
 | 2026-12-30 | FA-R164 | B | coordinator 2026-12-30 02:49Z | | A file for an app's data folder is refused only after the machine was put away, so a refused upload may put the app to sleep. The next open or press wakes it |
 | 2026-12-30 | FA-R167 | B | coordinator 2026-12-30 02:49Z | | A machine that an outside action started has no press and no open: its 30 minutes count from its start |
 | 2026-12-30 | FA-R151, FA-R152 | B | coordinator 2026-12-30T19:20Z | | The body may have `at`; the look is for one place (FA-R256). From FA10, `full-apps/10-screens.md`. |
+| 2026-12-30 | FA-R150 | B | Roshan 2026-12-30 04:20Z | | A moved app needs no agent, and its machine has the node's image and size (TA-R11, TA-R12). From `team-apps/1-own-place.md`. |
+| 2026-12-30 | FA-R159 | B | Roshan 2026-12-30 04:20Z | | A press or an open that waits during the move goes on in the new place (TA-R9). From `team-apps/1-own-place.md`. |
 
 FA-R164 changes no requirement: PA-R215 (delegation) and BG-R22 (background jobs) speak of a live task, and the app's machine is none.
 
@@ -303,3 +305,5 @@ a second route or a message to the machine.
 9. May these small rules hold? (a) At most 20 calls of this route at once, and stays count in the 120. (b) An open of a workspace whose run
    waits without a machine answers "busy" at once. (c) VAM gives up on a look 2 s after the machine should have. **Recommended: yes**
    (FA-R168, FA-R162, FA-R156).
+| 2026-12-30 | FA-R150, FA-R155 | B | Roshan 2026-12-30 18:53Z | | Colleagues with a level open and stay; 404 without access (TA-R46, TA-R47). From `team-apps/2-levels.md`. |
+| 2026-12-30 | FA-R159, FA-R160 | B | Roshan 2026-12-30 18:53Z | | Opens of an app in a place share an answer (TA-R56), and its line takes 30, 4 from one person, with 15 s from joining or from the end of an open (TA-R58). From `team-apps/2-levels.md`. |

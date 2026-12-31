@@ -81,6 +81,10 @@ pub struct CoreRequest {
     pub files: Files,
     pub ask: CoreAsk,
     pub limit_ms: u64,
+    /// The answer may hold no value of the app's data: SQLite's words that could hold one are
+    /// left out (team-apps TA-R139).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_values: bool,
 }
 
 /// What is asked of the core. `data_folder` is absolute.
@@ -126,6 +130,10 @@ pub enum CoreAsk {
         /// The place to work out; none is the first screen (FA-R255).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<At>,
+        /// Who pressed, as `:person` in the action is filled in (TA-R179). The host sets it from
+        /// its own records; never one of the `values`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person: Option<String>,
     },
 }
 
@@ -403,6 +411,7 @@ mod tests {
     fn each_kind_has_its_time_and_says_whether_it_only_looks() {
         let data_folder = || "/d".to_string();
         let press = CoreAsk::Press {
+            person: None,
             data_folder: data_folder(),
             action: "a".into(),
             values: Map::new(),

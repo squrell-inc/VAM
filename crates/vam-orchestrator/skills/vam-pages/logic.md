@@ -55,11 +55,11 @@ function add_member({ name }) {
   app.go('person', { id });
 }
 
-// name: add_notes (person: integer, lines: list(body: text)) :free "{lines} notes added"
+// name: add_notes (contact: integer, lines: list(body: text)) :free "{lines} notes added"
 // Adds many notes to one person
-function add_notes({ person, lines }) {
+function add_notes({ contact, lines }) {
   for (const line of lines)
-    app.run('insert into note (person, body) values (:person, :body)', { person, body: line.body });
+    app.run('insert into note (person, body) values (:contact, :body)', { contact, body: line.body });
 }
 
 // name: summary () :read

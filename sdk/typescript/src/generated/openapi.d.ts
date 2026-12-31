@@ -1986,7 +1986,13 @@ export interface paths {
         /**
          * List the caller's pages
          * @description The pages the caller owns, most recently updated first. Another member's page is never
-         *     listed, and neither is a page shared with the caller. Filter by `spaceId` and `kind`. Scope `runs:write`; an App key is refused (403).
+         *     listed, and neither is a page shared with the caller, except with `shared=true`: then the
+         *     list holds the apps on which the caller has a level now, by name or through the whole
+         *     company, and none of their own. Each has `level` and no `spaceId`, `path` or
+         *     `originThreadId`; with a `spaceId`, or a `kind` other than `app`, the list is empty.
+         *     Filter by `spaceId` and `kind`. An app
+         *     that moved into its own place (`PUT /v1/pages/{id}/audience`) is listed with no `spaceId`,
+         *     and no `spaceId` filter finds it. Scope `runs:write`; an App key is refused (403).
          *
          */
         get: {
@@ -1994,6 +2000,8 @@ export interface paths {
                 query?: {
                     spaceId?: string;
                     kind?: "card" | "document" | "deck" | "app";
+                    /** @description The apps shared with the caller */
+                    shared?: boolean;
                     pageSize?: number;
                     pageToken?: string;
                 };
@@ -2071,6 +2079,16 @@ export interface paths {
          *     on every call. A viewer's page read is counted once per reader per UTC day (assets are
          *     not), shown to the owner on `GET /v1/pages/{id}/audience`.
          *
+         *     A shared app is read by a colleague with a level: `audience` `users` or `org` with them
+         *     named, or `org` with the node's `orgSharing` on, also after the owner's account is
+         *     closed. `page` then has `level` and no `originThreadId`, `version` has no `files` and an
+         *     empty `effects`, and no machine is started.
+         *
+         *     For a small app `page.approver` says whether the caller may press its approvers-only
+         *     buttons, and `page.typedValuesNote` is there for the owner and "use" and "change" while the
+         *     app is shared. In `html` and `clean` VAM marks an approvers-only button
+         *     `data-vam-approvers="true"`, the same for everybody; a page source can't write that mark.
+         *
          *     `?dataVersion=n`, owner only, draws an app with an older version of its data (see
          *     `GET /v1/pages/{id}/data`) and adds `data`. Nothing is started, stored or changed.
          *
@@ -2083,6 +2101,9 @@ export interface paths {
                 query?: {
                     version?: number;
                     dataVersion?: number;
+                    /** @description `<version>.<change>` of an app: asks only whether there is news. Everyone who may read the app may ask. Answered from the database alone: no machine is started and nothing is counted as a read. Not with `version` or `dataVersion`.
+                     *      */
+                    since?: string;
                 };
                 header?: never;
                 path: {
@@ -2092,16 +2113,23 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description The page and the version. */
+                /** @description The page and the version. With `since`, the two numbers as they are now. */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["PageRead"];
+                        "application/json": components["schemas"]["PageRead"] | components["schemas"]["PageNews"];
                     };
                 };
-                /** @description `version` is not a whole number from 1; or `input_invalid`: `dataVersion` is not. */
+                /** @description With `since`: the numbers sent are the current ones. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `version` is not a whole number from 1; or `input_invalid`: `dataVersion` is not, or `since` is not `<version>.<change>` of an app alone. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -2196,7 +2224,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description Only for an app with data. `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, four others already wait, or the app's machine couldn't be stopped. */
+                /** @description Only for an app with data. `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, the line is full (4 in a workspace; in a shared app's own place 30, 4 of one person), or the app's machine couldn't be stopped. */
                 409: {
                     headers: {
                         "Retry-After"?: number;
@@ -2351,7 +2379,7 @@ export interface paths {
                         "application/json": components["schemas"]["PageDataError"];
                     };
                 };
-                /** @description `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, four others already wait, or the app's machine couldn't be stopped. */
+                /** @description `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, the line is full (4 in a workspace; in a shared app's own place 30, 4 of one person), or the app's machine couldn't be stopped. */
                 409: {
                     headers: {
                         "Retry-After"?: number;
@@ -2458,7 +2486,7 @@ export interface paths {
                         "application/json": components["schemas"]["PageDataError"];
                     };
                 };
-                /** @description `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, four others already wait, or the app's machine couldn't be stopped. */
+                /** @description `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, the line is full (4 in a workspace; in a shared app's own place 30, 4 of one person), or the app's machine couldn't be stopped. */
                 409: {
                     headers: {
                         "Retry-After"?: number;
@@ -2495,7 +2523,8 @@ export interface paths {
         get?: never;
         /**
          * Share an app page as an org template
-         * @description Body `{"scope": "org"}`. Only the page owner may (403 `owner_only`); the page must be an
+         * @description Body `{"scope": "org"}`. Only the page owner may (403 `owner_only` for who else may read
+         *     it, 404 without access); the page must be an
          *     app (422 `not_an_app`). Returns the page with `templateScope`. Scope `runs:write`; an App
          *     key is refused (403). Error bodies carry `errorCode`.
          *
@@ -2784,7 +2813,9 @@ export interface paths {
         };
         /**
          * List a page's versions
-         * @description Newest first. Scope `runs:write`.
+         * @description Newest first. Scope `runs:write`. Of an app in its own place, `runId` is left out of a
+         *     version that somebody else's run published, for example one of an earlier owner.
+         *
          */
         get: {
             parameters: {
@@ -2808,7 +2839,7 @@ export interface paths {
                                 version: number;
                                 /** Format: date-time */
                                 createdAt: string;
-                                runId: string;
+                                runId?: string;
                                 bytesTotal: number;
                             }[];
                         };
@@ -2954,10 +2985,20 @@ export interface paths {
          *     `Idempotency-Key` is required and any string of 1 to 255 printable characters: a retry with
          *     the same key and the same action and input returns the stored answer (an error after the
          *     gate included) and waits for it while the first call runs; the same key with another input
-         *     is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) or a refusal over unusable data (`app_data_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time in a Space, up to 4 wait in order (each at most 15 s once it is next), and the next gets 429 `app_busy`.
-         *     Only the owner of the Space may call, an org admin included (403 `owner_only`). Every error
+         *     is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) or a refusal over unusable data (`app_data_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time. In a workspace up to 4 wait in order (each at most 15 s once it is next). In a shared app's own place up to 30 wait, 4 of one person, each at most 15 s from joining the line; behind a running open one more may wait, with 15 s from the end of the open. The next gets 429 `app_busy`.
+         *     The owner of the page may call, and for a shared app a colleague with the level `use` or
+         *     `change`; their press counts against their own limit, and their user id goes into the data
+         *     history. `look` is 403 `level_too_low`. A button marked `:approvers` is pressed only by the
+         *     owner and the approvers (else 403 `approvers_only`, asked again when the press gets its turn);
+         *     of the presses refused before they reach the machine at most 30 a minute are kept per person
+         *     and app. An action that uses `:person` gets the presser's name from VAM, and a sent value
+         *     `person` is 400 `input_invalid`. Without access the answer is 404 `page_not_found`,
+         *     as for no page. Access is asked again when the press gets its turn and before a stored
+         *     answer is given. Every error
          *     body is the VamError shape plus `errorCode`. The call row keeps the input's hash and size,
-         *     never the input. String input for a number, integer or boolean field is converted first. With
+         *     never the input. While an app is shared, VAM keeps the typed values apart, for 90 days, with
+         *     secrets and key-like texts as `[secret]`, for the owner's activity list; if they can't be
+         *     kept the press does not run (503). String input for a number, integer or boolean field is converted first. With
          *     `Accept-Encoding: gzip` a body of 1 KB or more comes packed (`Content-Encoding: gzip`).
          *
          */
@@ -3003,7 +3044,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description Missing `sessions:write`, or an App key; `owner_only` (the caller is not the Space owner); `agent_not_runnable`. */
+                /** @description Missing `sessions:write`, or an App key; `level_too_low` (the caller may only look); `approvers_only` (the button is for the owner and approvers); `owner_only` (they may read this page, which is not a shared app); `agent_not_runnable`. */
                 403: {
                     headers: {
                         [name: string]: unknown;
@@ -3102,9 +3143,9 @@ export interface paths {
          * @description For an app made of files (`app.blocks`). An open wakes the app's machine, takes one look at
          *     the data with the files of the published version and answers with the page drawn again. It
          *     saves only when tables, changes or a repair were missing. With `"stay": true` it only says
-         *     that the app is still in view: it never starts a machine or waits, and answers 204. The same
-         *     caller as for a press: scope `sessions:write`, only the owner of the Space; an App key is
-         *     refused (403). No `Idempotency-Key` is needed. A person may make 120 calls a minute on one
+         *     that the app is still in view: it never starts a machine or waits, and answers 204. Scope
+         *     `sessions:write`; an App key is refused (403). The owner and every colleague with a level,
+         *     `look` too; without access 404 `page_not_found`. No `Idempotency-Key` is needed. A person may make 120 calls a minute on one
          *     page, opens and stays together (20 at once), apart from the count of presses. An open goes
          *     last in the Space's line, takes none of its waiting places and waits at most 15 s. An open
          *     writes no call row. A failed open changes no saved picture. Errors have the shape of a
@@ -3158,7 +3199,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description Missing `sessions:write`, or an App key; `owner_only`; `agent_not_runnable`. */
+                /** @description Missing `sessions:write`, or an App key; `owner_only` (the caller may read this page, which is not a shared app); `agent_not_runnable`. */
                 403: {
                     headers: {
                         [name: string]: unknown;
@@ -3220,6 +3261,88 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Who did what in a small app
+         * @description Owner only, 50 at a time, newest first. Presses, publishes, changes of the sharing and of a
+         *     person's level or approver pick, going back in the data and deleting it. No run, chat,
+         *     workspace or agent id is named. No machine is started. Scope `runs:write`; an App key is
+         *     refused (403).
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description The `next` of the answer before. */
+                    before?: string;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description One page of the list. `next` is left out at the end. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppActivity"];
+                    };
+                };
+                /** @description `input_invalid` with `field` `before`: not a `next` that VAM gave for this app. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `owner_only` (a person with a level); also missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `page_not_found` (without access, an admin too) or `not_an_app`. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3293,6 +3416,15 @@ export interface paths {
          *     `org` is refused with 403 `org_sharing_off` while the node's `orgSharing` switch is off.
          *     Scope `runs:write`; an App key is refused (403).
          *
+         *     The first `users` or `org` for an app made of files moves it out of its workspace into a
+         *     place of its own, with its data, history, versions and address, and answers once that is
+         *     done. From then on only the audience changes. An app in the older format can't be
+         *     shared (`old_format`). A refused request changes nothing.
+         *
+         *     The body of an app has no `userIds`: `people` gives each person a `level` (1 to 50 with
+         *     `users`, 0 to 50 with `org`), and `org` needs `orgLevel`, `look` or `use`. A person may have
+         *     `approver` (without it `false`); with `look` it is refused. Any other field is refused.
+         *
          */
         put: {
             parameters: {
@@ -3318,12 +3450,14 @@ export interface paths {
                         "application/json": components["schemas"]["PageAudience"];
                     };
                 };
-                /** @description `audience_invalid`: an unknown audience, `users` without 1 to 50 `userIds`, or an id that is unknown, deactivated, the owner's own, a seeded row or a `marketplace:` row. Nothing is changed. */
+                /** @description `level_not_allowed` (the message starts with it): `orgLevel` is `change`. `audience_invalid`: an unknown audience, a body of an app that isn't as above, `users` without 1 to 50 `userIds`, or an id that is unknown, deactivated, the owner's own, a seeded row or a `marketplace:` row. Or `errorCode` `old_format`: `users` or `org` for an app in the older format, which must be rebuilt first. Nothing is changed. */
                 400: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
                 };
                 /** @description Missing or invalid bearer token. */
                 401: {
@@ -3345,6 +3479,140 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content?: never;
+                };
+                /** @description Only for the share that moves an app. `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`runId` names it when known); or `app_busy` (`retryable`, `Retry-After`): the workspace wasn't free after 15 s, for example because of a long press. */
+                409: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description Only for the share that moves an app. `app_data_not_saved` with `reason`: the app's last changes can't be saved; `app_data_unavailable` with `reason`: the history can't be read, or a delete of the data was cut off and isn't finished; or `storage_unavailable`: a published version can't be read or copied, or VAM's own store fails. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}/owner": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Pass a shared app on to a new owner
+         * @description The owner, or a person with `users:admin` for an app whose owner's account is closed,
+         *     makes another active person its owner. The app keeps its id, address, versions, data,
+         *     history, pins and everyone's level. An old owner whose account is open has the level
+         *     `change` afterwards. The call saves the app's data and puts its machine away first, so it
+         *     can wait up to 15 s. The same request again, from the person who passed it on, answers
+         *     200 and changes nothing while the named person still has the app. An
+         *     `Idempotency-Key` is taken and not needed. Scope `runs:write`; an App key is refused.
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        userId: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Passed on. Nothing else about the app is answered, because an admin may be asking. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            pageId: string;
+                            title: string;
+                            owner: {
+                                userId: string;
+                                displayName: string;
+                            };
+                        };
+                    };
+                };
+                /** @description `input_invalid`: another body, or the person is the owner already. `person_not_active`: the person doesn't exist, is closed, or is one of VAM's own accounts. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `owner_only`: a person with a level who isn't the owner. Also a missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `page_not_found`: without access, also an admin while the owner's account is open. `not_an_app`: no small app. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `not_shared`: the app is still in a workspace, or, for an admin, nobody but its closed owner has it. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `app_busy` (`retryable`, `Retry-After`): the app was in use for longer than 15 s. Nothing changed. */
+                429: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description `app_data_unavailable` with `reason`: the app's last changes can't be saved now, or a delete has begun; or `storage_unavailable`. Nothing changed. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
                 };
             };
         };
@@ -3485,7 +3753,7 @@ export interface paths {
          *     writes a call record of kind `outside_action` with status `awaiting_confirm`, and answers
          *     with the confirm text; it sends nothing to the tool. The confirm is valid for 5 minutes
          *     (`expires_at`). Only the owner of the Space may start, an org admin included (403
-         *     `owner_only`). Scope `sessions:write`; an App key is refused (403).
+         *     `owner_only` for who may read the page, 404 without access). Scope `sessions:write`; an App key is refused (403).
          *
          *     A repeat of `idempotency_key` for the same page and caller returns the first confirm and
          *     writes no second record; the same key with another name or other values is 409
@@ -4066,6 +4334,9 @@ export interface paths {
          *     page's size, else 2 by 1; a tool card pin 2 by 1; the Inbox 1 by 1; the request's own
          *     size wins. A tool card pin copies the call's arguments from the run's thread log.
          *
+         *     A page pin is for a page of the caller's own, or an app on which the caller has a level
+         *     now. Such a pin of a shared app is the caller's alone and counts no read.
+         *
          *     Where it goes: with neither `dashboardId` nor `sidebar` it is on the main dashboard, and an
          *     app is also in the sidebar. With one of the two it is only there. It goes to the end, or to
          *     `position` and `sidebarPosition`, where the pins at or after that number move one on.
@@ -4115,7 +4386,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description A page, run or dashboard the caller does not own, or a `callId` with no stored card event. */
+                /** @description A page that is neither the caller's own nor an app on which the caller has a level now, a run or dashboard the caller does not own, or a `callId` with no stored card event. */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -4368,7 +4639,10 @@ export interface paths {
          *     when it published (or posted a new card), `failed` with a short `refresh.error` when it
          *     failed, was stopped or ended without either. Scope `runs:write`.
          *
-         *     Checks, in order: the pin is the caller's (404), it is not the Inbox (422), the
+         *     Checks, in order: the pin is the caller's (404); for a page pin, the page is the caller's
+         *     own or an app in its own place on which the caller has a level now (404), and it is not
+         *     an app that moved into its own place when it was shared (422 `not_refreshable`); then a
+         *     stored call, if the pin has one; it is not the Inbox (422 `not_refreshable`), the
          *     `Idempotency-Key` was not seen for this pin (it returns the first `{runId}`), the pin is
          *     not already running (409), the per-card hourly cap (429), then the Space is free (409).
          *     Every refusal starts nothing. `Idempotency-Key` is optional; without one each call is a
@@ -4377,7 +4651,7 @@ export interface paths {
          *     "agent no longer available".
          *
          *     A pin whose owner agreed to a stored call (`PUT /v1/pins/{id}/stored-call`) refreshes
-         *     from that call instead, right after the owner check, with no run and no model, and
+         *     from that call instead, right after the pin and page checks, with no run and no model, and
          *     answers 200: vamd re-checks consent, the arguments' digest, the connection, the tool's
          *     read class, sign-in, the connection's `ask_tools`, the broker, the person's access to the
          *     agent and the agent's current policy, in that order, then the floor between vendor calls
@@ -4463,7 +4737,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description No such pin, or the caller does not own it (or the agent is hidden). */
+                /** @description No such pin, or the caller does not own it, or it shows a page the caller can't reach (or the agent is hidden). */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -4479,7 +4753,7 @@ export interface paths {
                         "application/json": components["schemas"]["PinError"];
                     };
                 };
-                /** @description `not_refreshable`: the Inbox tile has nothing to refresh. */
+                /** @description `not_refreshable`: the Inbox tile has nothing to refresh, or the pinned app moved into its own place, where no agent can refresh it. */
                 422: {
                     headers: {
                         [name: string]: unknown;
@@ -5619,7 +5893,9 @@ export interface paths {
          * Deactivate a control-plane user
          * @description Org admin (`users:admin`) marks the user inactive and revokes their API
          *     keys and session tokens. **Does not unpublish** catalog versions.
-         *     Idempotent. Cannot deactivate `operator`.
+         *     Idempotent. Cannot deactivate `operator`. `sharedApps` lists the apps of this person that
+         *     are shared with anyone now, to pass on with `PUT /v1/pages/{id}/owner`; the same request
+         *     again gives what is still to pass on.
          *
          */
         post: {
@@ -16630,6 +16906,14 @@ export interface components {
         };
         DeactivateUserResponse: {
             user?: components["schemas"]["UserAccount"];
+            /** @description The apps of this person that are shared with anyone now; empty when there are none. */
+            sharedApps?: {
+                pageId: string;
+                title: string;
+                /** @description The active people named with a level. */
+                people: number;
+                wholeCompany: boolean;
+            }[];
         };
         ResetUserPasswordRequest: {
             /**
@@ -18872,7 +19156,7 @@ export interface components {
             title: string;
             /** @enum {string|null} */
             size?: "s" | "m" | "l" | null;
-            /** @description The owner's Space. Left out when a viewer reads the page. */
+            /** @description The owner's Space. Left out when a viewer reads the page, and for an app that moved into its own place when it was first shared. */
             spaceId?: string;
             /** @description The workspace path it was published from. Left out when a viewer reads the page. */
             path?: string;
@@ -18885,8 +19169,17 @@ export interface components {
                 displayName?: string;
             };
             currentVersion: number;
-            /** @description The thread the page was first published from; empty when unknown. */
+            /** @description The thread the page was first published from; empty when unknown. Left out when a colleague reads a shared app, and for an app in its own place when that thread is not in a workspace of its owner, as after the app was passed on. */
             originThreadId?: string;
+            /**
+             * @description The caller's level, only when a colleague reads a shared app, alone, in the list with `shared=true` or in a pin.
+             * @enum {string}
+             */
+            level?: "look" | "use" | "change";
+            /** @description A small app on `GET /v1/pages/{id}` only: the caller may press its approvers-only buttons. Always true for the owner. */
+            approver?: boolean;
+            /** @description A shared small app on `GET /v1/pages/{id}` only, for the owner, "use" and "change": true until their own first press whose values were kept. */
+            typedValuesNote?: boolean;
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -18996,7 +19289,7 @@ export interface components {
                 /** @description Unix seconds. */
                 refreshedAt?: number | null;
             };
-            /** @description Kind `page`. Same fields as `Page`, but `createdAt` and `updatedAt` are unix seconds. */
+            /** @description Kind `page`. Same fields as `Page`, but `createdAt` and `updatedAt` are unix seconds. For an app of somebody else it is as `Page` for a colleague, with `level`. Left out when the page is gone or the caller has no level any more. */
             page?: components["schemas"]["Page"];
             /** @description Kind `tool_card`; absent when the run or its card event is gone. */
             toolCard?: {
@@ -19022,6 +19315,12 @@ export interface components {
                 /** @description Unix seconds. */
                 createdAt: number;
             };
+        };
+        PageNews: {
+            /** @description The app's current version. */
+            version: number;
+            /** @description A number that goes up when the app's data changes; 0 for an app without data. */
+            change: number;
         };
         PageRead: {
             /**
@@ -19096,11 +19395,16 @@ export interface components {
             by: {
                 /** @enum {string} */
                 kind: "user" | "agent" | "vam";
-                /** @description With `user`. */
+                /** @description With `user`, and with an `agent` that pressed in a shared app: the person it works for. */
                 userId?: string;
-                /** @description With `user`. */
+                /** @description With `userId`. */
                 displayName?: string;
-                /** @description With `agent`. */
+                /** @description With an `agent` that pressed in a shared app. */
+                agent?: {
+                    /** @description Empty when the agent is gone. */
+                    name: string;
+                };
+                /** @description With `agent`. Left out for a press in a shared app by a colleague's run. */
                 runId?: string;
             };
             /** @description The button's name in `page.json`, for a press of this app. */
@@ -19111,7 +19415,7 @@ export interface components {
         };
         PageDataError: components["schemas"]["ApiError"] & {
             /** @enum {string} */
-            errorCode: "input_invalid" | "page_not_found" | "data_version_gone" | "app_in_use" | "app_busy" | "app_data_unavailable" | "app_data_not_saved" | "storage_unavailable";
+            errorCode: "input_invalid" | "page_not_found" | "data_version_gone" | "app_in_use" | "app_busy" | "app_data_unavailable" | "app_data_not_saved" | "storage_unavailable" | "old_format";
             /** @description With `input_invalid`. */
             field?: string;
             /** @description With `app_data_unavailable` and `app_data_not_saved`. */
@@ -19383,11 +19687,64 @@ export interface components {
             /** @description With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. */
             stderrTail?: string;
         };
+        AppActivity: {
+            items: components["schemas"]["AppActivityItem"][];
+            next?: string;
+        };
+        AppActivityItem: {
+            /** @enum {string} */
+            kind: "press" | "published" | "went_back" | "shared" | "level" | "owner" | "data_went_back" | "data_deleted";
+            /** Format: date-time */
+            at: string;
+            user: components["schemas"]["Person"];
+            /** @description `press` by an agent: its name only. */
+            agent?: {
+                name: string;
+            };
+            /** @description `press`: the button. Left out when what was sent is no button name. */
+            action?: string;
+            /**
+             * @description `press` only.
+             * @enum {string}
+             */
+            result?: "done" | "refused" | "failed" | "unknown" | "running";
+            errorCode?: string;
+            /** @description `press` of a shared app: the typed values as an object, or the text `not kept`. */
+            values?: unknown;
+            /** @description `press`: the values were kept and are deleted. */
+            valuesGone?: boolean;
+            /** @description `published` and `went_back` only. */
+            version?: number;
+            /** @description `published` and `went_back`: the version it was made from, when VAM kept it. */
+            madeFrom?: number;
+            about?: components["schemas"]["Person"];
+            /** @description `shared`: `{audience, orgLevel}`. `level`: the level before, `null` for none. `owner`: the owner before, as a person (`{userId, displayName}`). */
+            from?: unknown;
+            /** @description As `from`, after the change. */
+            to?: unknown;
+            approverFrom?: boolean;
+            approverTo?: boolean;
+            /** @description `data_deleted` by an admin, or `owner`: whether an admin passed the app on. */
+            asAdmin?: boolean;
+        };
         PageAudience: {
             /** @enum {string} */
             audience: "owner" | "users" | "org";
-            /** @description The active people the page is shared with by name (empty unless `audience` is `users`). */
-            users: components["schemas"]["Person"][];
+            /** @description The active people the page is shared with by name (empty unless `audience` is `users`, or `org` on an app). */
+            users: (components["schemas"]["Person"] & {
+                /**
+                 * @description Apps only. Left out for a person named before there were levels.
+                 * @enum {string}
+                 */
+                level?: "look" | "use" | "change";
+                /** @description Apps only: may press the approvers-only buttons. */
+                approver?: boolean;
+            })[];
+            /**
+             * @description An app with `org` only: the level of the whole company. Left out for an app shared before there were levels.
+             * @enum {string}
+             */
+            orgLevel?: "look" | "use";
             /** @description The node switch. While it is off an `org` page reads as `owner`. */
             orgSharing: boolean;
             shareUrl: string | null;
@@ -19412,8 +19769,21 @@ export interface components {
         PutPageAudienceRequest: {
             /** @enum {string} */
             audience: "owner" | "users" | "org";
-            /** @description Required for `users`; ignored for `owner` and `org`. */
+            /** @description Not for an app. Required for `users`; ignored for `owner` and `org`. */
             userIds?: string[];
+            /** @description Apps only. Required for `users` (at least 1), optional for `org`, not for `owner`. */
+            people?: {
+                userId: string;
+                /** @enum {string} */
+                level: "look" | "use" | "change";
+                /** @description May press the approvers-only buttons. Not with `look`. */
+                approver?: boolean;
+            }[];
+            /**
+             * @description Apps only. Required for `org`, not for any other audience.
+             * @enum {string}
+             */
+            orgLevel?: "look" | "use";
         };
         ThemeFont: {
             name: string;

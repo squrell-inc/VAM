@@ -247,6 +247,7 @@ fn a_value_holds_1_mb() {
 fn each_kind_of_request_has_its_time_or_less_if_it_says_so() {
     let data_folder = "/d".to_string();
     let press = CoreAsk::Press {
+        person: None,
         data_folder: data_folder.clone(),
         action: "a".into(),
         values: serde_json::Map::new(),

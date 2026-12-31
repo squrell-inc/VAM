@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 use vam_spec::app_core::{code, By, CoreAsk, CoreError, Needs};
-use vam_spec::app_files::{self, Files};
+use vam_spec::app_files::{self, Files, PERSON_PARAM};
 use vam_spec::app_output::{
     clip_chars, read_answer, read_core, HandlerAnswer, MAX_APP_CODE_CHARS, MAX_MESSAGE_CHARS,
 };
@@ -21,9 +21,9 @@ use vam_storage::Cause;
 
 use super::{
     action_in, app_busy, app_folder_in, by_agent, data_missing, end, error_verdict,
-    guest_workspace_root, has_data, input_for, interpret, machine_unavailable, node_layout,
-    off_the_runtime, pinned_manifest, press_place, storage_unavailable, worked, CallContext,
-    CallJob, Target, Verdict, GUEST_GRACE,
+    guest_workspace_root, has_data, input_for, interpret, machine_unavailable, may_press_marked,
+    node_layout, off_the_runtime, pinned_manifest, press_place, storage_unavailable, worked,
+    CallContext, CallJob, Target, Verdict, GUEST_GRACE,
 };
 use crate::app_data::Permit;
 use crate::app_manifest::AppManifest;
@@ -58,6 +58,7 @@ pub(super) fn now_asks() -> Reply {
 
 /// `reply` with [`MAY_BE_SAVED`] after its words. An agent's press is told by its own answer.
 pub(super) fn may_be_saved(mut reply: Reply, by_agent: bool) -> Reply {
+    reply.unsure = true;
     if by_agent {
         return reply;
     }
@@ -127,6 +128,7 @@ pub(super) async fn request(
         values: ctx.input.clone(),
         by: Some(if by_agent(ctx) { By::Agent } else { By::Person }),
         at: ctx.at.clone(),
+        person: person(store, &ctx.caller, &files)?,
     };
     let root = guest_workspace_root(&target.session_id);
     let cwd = app_folder_in(&root, &ctx.page.path);
@@ -139,6 +141,30 @@ pub(super) async fn request(
         may_move,
     };
     Ok((request, wait, again))
+}
+
+/// What `:person` is in this press: whoever presses now, for an agent's press its person
+/// (TA-R179). A press that needs it and can't name the person is not sent.
+fn person(
+    store: &SqliteWorkflowStore,
+    caller: &str,
+    files: &Files,
+) -> Result<Option<String>, Reply> {
+    match crate::run_person::name_of(store, caller) {
+        Ok(name) => Ok(Some(name)),
+        Err(e) => {
+            let needed = files
+                .get("actions.sql")
+                .is_some_and(|sql| sql.contains(PERSON_PARAM));
+            match needed {
+                true => {
+                    tracing::warn!("who pressed was not read: {e}");
+                    Err(storage_unavailable())
+                }
+                false => Ok(None),
+            }
+        }
+    }
 }
 
 /// The answer of a press whose machine could not be asked for the core. Nothing was sent that
@@ -399,8 +425,9 @@ pub(super) fn answer(
 /// Whether `page` was published again while a press of it waited in the line, as an app made of
 /// files (FA-R46), or as any app when the press names the version it saw (FA-R260). The press then
 /// runs the new version: the button, the values and the place are looked at again, and a button
-/// that began to ask first is refused. The agent and the rate are not looked
-/// at again. `Err` is the refusal.
+/// that began to ask first is refused. The agent and the rate are not looked at again. Published
+/// again or not, who may press a button for approvers only is asked here, by the version that runs
+/// and before its values (team-apps TA-R171). `Err` is the refusal.
 pub(super) async fn published_since(
     job: &CallJob,
     ctx: &mut CallContext,
@@ -409,16 +436,19 @@ pub(super) async fn published_since(
     if (!vam_spec::small_app::is_small_app(&page.path) && job.version.is_none())
         || page.current_version == ctx.page.current_version
     {
-        return Ok(());
+        return may_press_marked(&job.store, &page, &job.caller, &ctx.manifest, &job.action);
     }
     let manifest = pinned_manifest(&job.store, &page).await?;
     action_in(&manifest, &job.action)?;
+    may_press_marked(&job.store, &page, &job.caller, &manifest, &job.action)?;
     let input = input_for(&manifest, &job.action, &job.input)?;
     let by_person = matches!(ctx.by, PressedBy::Person { .. });
-    // A press that names its version is measured from that one, not from here.
+    // A press that names its version is measured from that one, not from here. A button for
+    // approvers only is marked "asks first" for older readers alone.
     let began_to_ask = job.version.is_none()
         && !ctx.manifest.asks_first(&job.action)
-        && manifest.asks_first(&job.action);
+        && manifest.asks_first(&job.action)
+        && !manifest.approvers_only(&job.action);
     if by_person && began_to_ask {
         return Err(now_asks());
     }
@@ -430,4 +460,19 @@ pub(super) async fn published_since(
     ctx.manifest = manifest;
     ctx.input = input;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// TA-R179: a button that writes `:person` is not sent for a person who can't be named.
+    #[test]
+    fn a_press_that_needs_the_person_is_not_sent_without_one() {
+        let store = SqliteWorkflowStore::open(":memory:").unwrap();
+        let files = |sql: &str| Files::from([("actions.sql".to_string(), sql.to_string())]);
+        let refused = person(&store, "nobody", &files("select :person")).unwrap_err();
+        assert_eq!(refused.http_status, 503);
+        assert_eq!(person(&store, "nobody", &files("select 1")).unwrap(), None);
+    }
 }

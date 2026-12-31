@@ -198,6 +198,8 @@ impl ValueKind {
 pub enum Mark {
     Free,
     Ask,
+    /// Only the owner and approvers press it (TA-R170).
+    Approvers,
 }
 
 impl Action {
@@ -340,6 +342,20 @@ pub fn is_app_file(name: &str) -> bool {
         || is_change_file(name)
         || folders::is_folder_file(name)
         || logic::is_logic_name(name)
+}
+
+/// The largest request that puts an app's folder into a machine (TA-R132).
+pub const MAX_NEW_FOLDER_BYTES: usize = 2 * 1024 * 1024;
+
+/// The name of a folder that a machine takes as new: `apps/<name>`, where the name is 1 to 64
+/// small letters, digits and `-` (TA-R132). `None` for every other path.
+pub fn new_folder_name(folder: &str) -> Option<&str> {
+    let name = folder.strip_prefix("apps/")?;
+    let good = (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    good.then_some(name)
 }
 
 /// The faults of files that are too large together, and those of their names. It goes by the
@@ -492,6 +508,11 @@ fn change(file: &str, source: &str, faults: &mut Faults) -> Change {
     }
 }
 
+/// The value that VAM fills in with who pressed (TA-R179). No action declares a value of this name.
+pub const PERSON: &str = "person";
+/// [`PERSON`] as a statement writes it.
+pub const PERSON_PARAM: &str = ":person";
+
 /// Cuts a file; a text that is not closed is its one fault.
 fn cut(file: &str, source: &str, headers: bool, faults: &mut Faults) -> Option<Vec<sql::Part>> {
     match sql::cut(source, headers) {
@@ -523,6 +544,13 @@ fn no_params(file: &str, sql: &Sql, place: Option<&Place>, faults: &mut Faults) 
             format!("`{param}` is a value, and only an action takes values"),
             "Write the text or number itself.",
         );
+        let bad = match param.as_str() {
+            PERSON_PARAM => Bad::new(
+                "`:person` is filled in only for a button",
+                "Use it in an action of actions.sql.",
+            ),
+            _ => bad,
+        };
         faults.push(bad.at(file, Some(line), place.cloned()));
     }
 }
@@ -747,6 +775,13 @@ fn action(entry: Entry, faults: &mut Faults) -> Option<Action> {
         }
     };
 
+    if head.values.iter().any(|value| value.name == PERSON) {
+        faults.push(header(Bad::new(
+            "the name `person` is kept free",
+            "Give the value another name. `:person` is who pressed, and is not declared.",
+        )));
+    }
+
     let declared: HashSet<&str> = head.values.iter().map(|v| v.name.as_str()).collect();
     let mut used: HashSet<&str> = head
         .message
@@ -763,6 +798,10 @@ fn action(entry: Entry, faults: &mut Faults) -> Option<Action> {
                 .filter(|name| name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
             if let Some(known) = value.and_then(|value| declared.get(value)) {
                 used.insert(known);
+                continue;
+            }
+            // VAM fills it in (TA-R179).
+            if param == PERSON_PARAM {
                 continue;
             }
             if !undeclared.insert(param.clone()) {
@@ -791,7 +830,7 @@ fn action(entry: Entry, faults: &mut Faults) -> Option<Action> {
     // A value that is written wrongly is likely the one that looks unused.
     if undeclared.is_empty() && !entry.statements.is_empty() {
         for value in &head.values {
-            if !used.contains(value.name.as_str()) {
+            if !used.contains(value.name.as_str()) && value.name != PERSON {
                 let value = &value.name;
                 faults.push(header(Bad::new(
                     format!("the value `{value}` is declared but not used"),

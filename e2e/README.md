@@ -984,6 +984,9 @@ count. Duplicates are counted here, never by the journal under test.
 - `space-of-app: { space, app, ref }` stops vamd, makes the personal Space the shared App's Space of
   that ref, and starts vamd. A shared App's own runs can't publish a page, but Spaces from before
   App switches existed hold published apps; this makes one. A Space that isn't there is `env`.
+- `place-of-app: { page, as }` reads from the node's database the `spaceId` of the app's own place
+  (the Space whose `app_place_of` is the page), which no answer shows, and keeps it as `{{<as>}}`.
+  A database without the column, or an app with no place, is `product`.
 - `wait-suspended: {}` waits (up to 90s: the keep-warm sweep runs once a minute) until a folder
   under the node's drive9 `suspend/` is sealed (its three `.enc` files there, no plaintext file
   left), so the parked run was suspended. None is `product`.

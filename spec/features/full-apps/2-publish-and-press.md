@@ -265,6 +265,9 @@ stand-in is needed.
 | 2026-12-30 | FA-R42 | A | coordinator 2026-12-30 05:46Z | | The core also has its own list of refused system calls: no signal to another process, no new process or session, no change of a file's mode, owner, times or attributes, no new namespace, and no `bpf`, `perf_event_open`, `userfaultfd` or `keyctl`; `clone3` answers `ENOSYS`; threads start |
 | 2026-12-30 | FA-R43 | B | coordinator 2026-12-30T19:20Z | | After a press only the questions of the place run (FA-R249, FA-R258). From FA10, `full-apps/10-screens.md`. |
 | 2026-12-30 | FA-R46 | B | coordinator 2026-12-30T19:20Z | | Also for a press that names an older version, and for old apps (FA-R260). From FA10, `full-apps/10-screens.md`. |
+| 2026-12-30 | FA-R43 | B | Roshan 2026-12-30 04:20Z | | A moved app needs no agent, and its machine has the node's image and size (TA-R11, TA-R12). From `team-apps/1-own-place.md`. |
+| 2026-12-30 | FA-R46 | B | Roshan 2026-12-30 04:20Z | | A press or an open that waits during the move goes on in the new place (TA-R9). From `team-apps/1-own-place.md`. |
+| 2026-12-30 | FA-R30 | B | Roshan 2026-12-30 04:20Z | | The old folder of a moved app can't publish (TA-R16). From `team-apps/1-own-place.md`. |
 
 ## Questions to the owner
 

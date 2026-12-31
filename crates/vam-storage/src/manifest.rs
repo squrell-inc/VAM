@@ -53,6 +53,14 @@ pub struct ManifestFile {
     pub chunks: Vec<String>,
 }
 
+/// Unix seconds, as `created_at` holds them.
+fn now_secs() -> String {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs().to_string())
+        .unwrap_or_default()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MerkleManifest {
     pub manifest_version: u32,
@@ -64,17 +72,27 @@ pub struct MerkleManifest {
 
 impl MerkleManifest {
     pub fn new(workspace_id: String, parent_manifest_hash: Option<String>) -> Self {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs().to_string())
-            .unwrap_or_default();
         Self {
             manifest_version: 1,
             workspace_id,
             parent_manifest_hash,
-            created_at: now,
+            created_at: now_secs(),
             files: Vec::new(),
         }
+    }
+
+    /// Says that the list is made now. For one that is made from an older list and may hold
+    /// files that the older one didn't: [`made_not_after`](Self::made_not_after) reads it.
+    pub fn stamp_now(&mut self) {
+        self.created_at = now_secs();
+    }
+
+    /// Whether the list was made at or before this unix second. One without a readable time
+    /// counts as made before.
+    pub fn made_not_after(&self, secs: i64) -> bool {
+        self.created_at
+            .parse::<i64>()
+            .map_or(true, |made| made <= secs)
     }
 
     /// Takes out every file at or under one of `folders`. Answers whether there was one.

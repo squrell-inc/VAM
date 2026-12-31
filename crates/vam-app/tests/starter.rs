@@ -40,6 +40,7 @@ fn ask(files: &Files, ask: CoreAsk) -> CoreAnswer {
         files: files.clone(),
         ask,
         limit_ms: 30_000,
+        no_values: false,
     });
     assert!(got.ok, "{got:?}");
     got
@@ -53,6 +54,7 @@ fn press(files: &Files, folder: &std::path::Path, action: &str, values: Value) -
     ask(
         files,
         CoreAsk::Press {
+            person: None,
             data_folder: at(folder),
             action: action.to_string(),
             values: values.as_object().unwrap().clone(),
@@ -292,12 +294,12 @@ fn the_crm_publishes_draws_each_screen_and_takes_each_button() {
         ),
         (
             "add_deal",
-            json!({"person": 3, "title": "Yearly plan", "value": 700}),
+            json!({"contact": 3, "title": "Yearly plan", "value": 700}),
             "Deal added",
         ),
         (
             "add_note",
-            json!({"person": 3, "what": "Called"}),
+            json!({"contact": 3, "what": "Called"}),
             "Note saved",
         ),
         ("offer_deal", json!({"id": 1}), "Moved to Offer"),
@@ -437,10 +439,10 @@ fn the_examples_of_the_chapters_run_on_rows() {
     for (action, values, message) in [
         ("add_person", json!({"name": "Ada"}), "Ada added"),
         ("add_member", json!({"name": "Ben"}), "Ben joined"),
-        ("add_note", json!({"person": 1, "body": "Met"}), "Noted"),
+        ("add_note", json!({"contact": 1, "body": "Met"}), "Noted"),
         (
             "add_notes",
-            json!({"person": 2, "lines": [{"body": "Paid"}, {"body": "Came"}]}),
+            json!({"contact": 2, "lines": [{"body": "Paid"}, {"body": "Came"}]}),
             "2 notes added",
         ),
         ("set_stage", json!({"id": 2, "stage": "Left"}), "Now Left"),
@@ -499,6 +501,7 @@ fn the_examples_of_the_chapters_run_on_rows() {
             .clone(),
         by: None,
         at: None,
+        person: None,
     }));
     assert!(got.ok, "{got:?}");
     assert_eq!(
@@ -602,6 +605,7 @@ fn the_guides_change_file_and_a_table_made_anew_lose_no_row() {
             at: None,
         },
         limit_ms: 30_000,
+        no_values: false,
     });
     let why = refused.error.expect("the change is refused").message;
     assert!(why.contains("open_todo"), "{why}");
@@ -630,6 +634,7 @@ fn the_guides_change_file_and_a_table_made_anew_lose_no_row() {
             }),
         },
         limit_ms: 30_000,
+        no_values: false,
     });
     assert!(!refused.ok, "{refused:?}");
     let faults = refused.core.expect("the faults").faults;

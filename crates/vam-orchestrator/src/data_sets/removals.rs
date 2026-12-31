@@ -5,6 +5,8 @@
 //! folder out of every saved file list until the last old copies are cleaned up, which also
 //! removes it.
 
+use std::collections::BTreeSet;
+
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use vam_storage::Drive9Layout;
 
@@ -227,7 +229,13 @@ impl SqliteWorkflowStore {
 
     /// Takes a mark back: its delete has changed nothing.
     pub(crate) fn take_back_removal(&self, id: i64) -> Result<(), OrchestratorError> {
-        self.durably(|conn| conn.execute("DELETE FROM data_removals WHERE id = ?1", [id]))?;
+        self.durably(|conn| {
+            let tx = conn.transaction()?;
+            // Its line in the activity list goes with it (team-apps TA-R186).
+            crate::app_events::delete_of_removal_in(&tx, id)?;
+            tx.execute("DELETE FROM data_removals WHERE id = ?1", [id])?;
+            tx.commit()
+        })?;
         Ok(())
     }
 
@@ -242,12 +250,27 @@ impl SqliteWorkflowStore {
     /// The folders of marks that still count: no data set of the Space has taken the place
     /// (DS-R334). An app whose data alone was deleted lives on, and its data set says which folder
     /// it uses, so its mark counts only until the delete is done. Relative to the workspace.
+    ///
+    /// An app that moved out took its data set with it. A mark from before its move would wake
+    /// then and cut what an agent writes there afterwards, so for its folder that mark counts no
+    /// more (team-apps TA-R17).
     pub fn marked_folders(&self, space_id: &str) -> Result<Vec<String>, OrchestratorError> {
         let sets = self.data_sets_in_space(space_id)?;
+        let mut before_a_move = BTreeSet::new();
+        for link in self.links_of_space(space_id)? {
+            let data = link.data_folder();
+            let marks = self.marks_before(space_id, link.made_at)?;
+            before_a_move.extend(
+                marks
+                    .into_iter()
+                    .filter_map(|(id, folder)| overlaps(&data, &folder).then_some(id)),
+            );
+        }
         let mut folders: Vec<String> = self
             .removals_in_space(space_id)?
             .into_iter()
             .filter(|mark| !mark.done || mark.kind == RemovalKind::App)
+            .filter(|mark| !mark.done || !before_a_move.contains(&mark.id))
             .map(|mark| mark.folder)
             .filter(|folder| !folder.is_empty())
             .filter(|folder| !sets.iter().any(|set| overlaps(&set.folder, folder)))
@@ -255,6 +278,29 @@ impl SqliteWorkflowStore {
         folders.sort();
         folders.dedup();
         Ok(folders)
+    }
+
+    /// The marks of a Space's apps that were written at or before this second, with their folder.
+    pub(crate) fn marks_before(
+        &self,
+        space_id: &str,
+        at: i64,
+    ) -> Result<Vec<(i64, String)>, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, folder FROM data_removals
+             WHERE kind IN ('data', 'app') AND space_id = ?1 AND created_at < (?2 + 1) * 1000",
+        )?;
+        let rows = stmt.query_map(params![space_id, at], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The marks of one app's data, in whatever Space they were written.
+    pub(crate) fn removals_of_page(
+        &self,
+        page_id: &str,
+    ) -> Result<Vec<Removal>, OrchestratorError> {
+        self.removals("page_id = ?1", page_id)
     }
 
     /// The folders whose data was deleted since `since` (seconds): a copy of the Space made before

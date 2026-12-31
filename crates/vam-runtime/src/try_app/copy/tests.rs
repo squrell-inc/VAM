@@ -659,6 +659,7 @@ async fn the_core_of_a_test_works_in_the_copy_and_leaves_the_data_alone() {
             at: None,
         },
         limit_ms: 5_000,
+        no_values: false,
     };
     let out = crate::core_run::run_for_test(&core, &request, Some(&copy.folder), &|_| true)
         .await

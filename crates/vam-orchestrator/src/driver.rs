@@ -7,10 +7,11 @@ use tokio::time::sleep;
 use vam_spec::app_ask::{
     AskAnswer, MAX_ANSWER_BYTES, MAX_DETAIL_CHARS, MAX_ROWS, MAX_ROWS_BYTES, MAX_TABLES_BYTES,
 };
+use vam_spec::app_files::MAX_NEW_FOLDER_BYTES;
 use vam_spec::v1::{
     AskAppDataRequest, AskAppDataResponse, ExecuteTaskRequest, ExecuteTaskResponse, ExecutionLease,
-    PromptAction, RunAppHandlerRequest, RunAppHandlerResponse, ShutdownRequest, ShutdownResponse,
-    TaskOutcome, VsockEnvelope,
+    PromptAction, PutNewFolderRequest, RunAppHandlerRequest, RunAppHandlerResponse,
+    ShutdownRequest, ShutdownResponse, TaskOutcome, VsockEnvelope,
 };
 use vam_vsock::frame::{split_payload, Frame, FrameType, MessageReassembler, MAX_PAYLOAD_SIZE};
 use vam_vsock::host_dial;
@@ -241,6 +242,10 @@ pub enum AppHandlerCallError {
 /// The prefix of the guest's error message for [`AppHandlerCallError::MachineUnavailable`]
 /// (`vam_runtime::app_handler::MACHINE_UNAVAILABLE`).
 const APP_HANDLER_MACHINE_UNAVAILABLE: &str = "machine_unavailable";
+/// `VamErrorCode::INVALID_ARGUMENT`.
+const VAM_CODE_INVALID_ARGUMENT: i32 = 3;
+/// `VamErrorCode::ALREADY_EXISTS`.
+const VAM_CODE_ALREADY_EXISTS: i32 = 6;
 /// `VamErrorCode::UNAVAILABLE`.
 const VAM_CODE_UNAVAILABLE: i32 = 14;
 /// `VamErrorCode::UNIMPLEMENTED`.
@@ -287,6 +292,77 @@ pub async fn ask_app_data_on_guest<P: AsRef<Path>>(
         .await
         .map_err(|e| AppHandlerCallError::Dial(e.to_string()))?;
     ask_app_data_over(&mut stream, req, wait).await
+}
+
+/// Why a `PutNewFolder` exchange did not end with "done" (team-apps TA-R132). Only
+/// [`PutFolderCallError::NoAnswer`] leaves it open whether the folder is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PutFolderCallError {
+    /// The machine could not be reached, and the files were not sent.
+    NotSent(String),
+    /// The machine does not know the message: its image is older. Nothing was written.
+    Unknown,
+    /// Something of this name is there already. Nothing was written.
+    Taken,
+    /// The machine refused, or the request is too large to send. Nothing was written.
+    Refused { code: i32, message: String },
+    /// The files were sent and no answer that can be read came: the folder may be there.
+    NoAnswer(String),
+}
+
+/// Dials the guest and puts a folder of an app's files into its workspace. No retry: after
+/// [`PutFolderCallError::NoAnswer`] the folder may be there. The caller picks the machine,
+/// which must be the one of the agent's own live run.
+pub async fn put_new_folder_on_guest<P: AsRef<Path>>(
+    vsock_uds_path: P,
+    req: &PutNewFolderRequest,
+    wait: Duration,
+) -> Result<(), PutFolderCallError> {
+    let mut stream = host_dial(vsock_uds_path.as_ref(), 52)
+        .await
+        .map_err(|e| PutFolderCallError::NotSent(e.to_string()))?;
+    put_new_folder_over(&mut stream, req, wait).await
+}
+
+/// The `PutNewFolder` exchange over an open guest connection. `wait` is for each of its two
+/// requests.
+pub async fn put_new_folder_over<S>(
+    stream: &mut S,
+    req: &PutNewFolderRequest,
+    wait: Duration,
+) -> Result<(), PutFolderCallError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use PutFolderCallError as Not;
+    if req.encoded_len() > MAX_NEW_FOLDER_BYTES {
+        return Err(Not::Refused {
+            code: VAM_CODE_INVALID_ARGUMENT,
+            message: "the files are too large".to_string(),
+        });
+    }
+    // An older machine drops the connection on a request in pieces, without an answer. So it is
+    // asked first with an empty request, for which no machine writes anything.
+    match app_exchange(stream, "PutNewFolder", Vec::new(), wait).await {
+        Err(AppHandlerCallError::Guest {
+            code: VAM_CODE_INVALID_ARGUMENT,
+            ..
+        }) => {}
+        Err(AppHandlerCallError::Guest {
+            code: VAM_CODE_UNIMPLEMENTED,
+            ..
+        }) => return Err(Not::Unknown),
+        other => return Err(Not::NotSent(format!("{other:?}"))),
+    }
+    match app_exchange(stream, "PutNewFolder", req.encode_to_vec(), wait).await {
+        Ok(_) => Ok(()),
+        Err(AppHandlerCallError::Guest {
+            code: VAM_CODE_ALREADY_EXISTS,
+            ..
+        }) => Err(Not::Taken),
+        Err(AppHandlerCallError::Guest { code, message }) => Err(Not::Refused { code, message }),
+        Err(e) => Err(Not::NoAnswer(format!("{e:?}"))),
+    }
 }
 
 /// The `AskAppData` exchange over an open guest connection.
@@ -344,8 +420,8 @@ where
 
 /// One request about an app over an open guest connection, and the payload of its answer: one
 /// frame out, one back (or a chunked stream when the response is over one 64 KiB frame; the
-/// handler's stdout cap is 256 KiB). A `RunAppHandler` request over one frame goes in pieces too
-/// (FA-R41), up to 2 MiB.
+/// handler's stdout cap is 256 KiB). A `RunAppHandler` or `PutNewFolder` request over one frame
+/// goes in pieces too (FA-R41, TA-R132), up to 2 MiB.
 async fn app_exchange<S>(
     stream: &mut S,
     method: &str,
@@ -364,7 +440,8 @@ where
         trace_context: None,
     };
     let bytes = env.encode_to_vec();
-    let frames = if method == "RunAppHandler" && bytes.len() > MAX_PAYLOAD_SIZE {
+    let in_pieces = matches!(method, "RunAppHandler" | "PutNewFolder");
+    let frames = if in_pieces && bytes.len() > MAX_PAYLOAD_SIZE {
         if bytes.len() > MAX_REQUEST_ENVELOPE_BYTES {
             return Err(AppHandlerCallError::Protocol(
                 "The request is too large to send".to_string(),
@@ -1444,6 +1521,112 @@ mod app_handler_client_tests {
             ask(None).await,
             Err(AppHandlerCallError::Timeout(_))
         ));
+    }
+
+    /// What a machine does with the files: answers a code (0 is done), stays silent, or goes.
+    #[derive(Clone, Copy)]
+    enum Takes {
+        Answer(i32),
+        Nothing,
+        Gone,
+    }
+
+    /// TA-R132: a machine that knows the message, gets the request whole also when long, and
+    /// one that doesn't, that never answers, or goes away after the message.
+    #[tokio::test]
+    async fn a_new_folder_is_made_or_says_why_not() {
+        let sent = PutNewFolderRequest {
+            folder: "apps/todo".into(),
+            files: vec![vam_spec::v1::NewFolderFile {
+                name: "app.blocks".into(),
+                content: vec![b'x'; 200_000],
+            }],
+        };
+        // `old` is a machine with an image from before the message.
+        let put = |old: bool, takes: Takes| {
+            let sent = sent.clone();
+            async move {
+                let (mut host, mut guest) = tokio::io::duplex(1 << 16);
+                let machine = tokio::spawn(async move {
+                    let mut got = Vec::new();
+                    while let Ok(frame) = Frame::read_from(&mut guest).await {
+                        let env = vam_runtime::app_handler::read_request(&mut guest, frame)
+                            .await
+                            .unwrap();
+                        assert_eq!(env.method, "PutNewFolder");
+                        let req = PutNewFolderRequest::decode(&*env.payload).unwrap();
+                        let probe = req.files.is_empty();
+                        got.push(req);
+                        let code = match (old, probe, takes) {
+                            (true, ..) => VAM_CODE_UNIMPLEMENTED,
+                            (false, true, _) => VAM_CODE_INVALID_ARGUMENT,
+                            (false, false, Takes::Answer(code)) => code,
+                            (false, false, Takes::Nothing) => return std::future::pending().await,
+                            (false, false, Takes::Gone) => break,
+                        };
+                        let out = VsockEnvelope {
+                            method: "PutNewFolderResponse".into(),
+                            correlation_id: env.correlation_id,
+                            payload: Vec::new(),
+                            error: (code != 0).then(|| ErrorStatus {
+                                code,
+                                ..Default::default()
+                            }),
+                            trace_context: None,
+                        };
+                        for frame in vam_runtime::app_handler::response_frames(&out) {
+                            frame.write_to(&mut guest).await.unwrap();
+                        }
+                    }
+                    got
+                });
+                let answer =
+                    put_new_folder_over(&mut host, &sent, Duration::from_millis(500)).await;
+                drop(host);
+                let got = match takes {
+                    Takes::Nothing if !old => {
+                        machine.abort();
+                        Vec::new()
+                    }
+                    _ => machine.await.unwrap(),
+                };
+                (answer, got)
+            }
+        };
+        let (answer, got) = put(false, Takes::Answer(0)).await;
+        assert_eq!(answer, Ok(()));
+        assert_eq!(got, [PutNewFolderRequest::default(), sent.clone()]);
+        let (answer, got) = put(true, Takes::Answer(0)).await;
+        assert_eq!(answer, Err(PutFolderCallError::Unknown));
+        assert_eq!(got.len(), 1, "no file went to it");
+        let taken = put(false, Takes::Answer(VAM_CODE_ALREADY_EXISTS)).await.0;
+        assert_eq!(taken, Err(PutFolderCallError::Taken));
+        let refused = put(false, Takes::Answer(8)).await.0;
+        assert!(
+            matches!(refused, Err(PutFolderCallError::Refused { code: 8, .. })),
+            "{refused:?}"
+        );
+        for takes in [Takes::Nothing, Takes::Gone] {
+            let answer = put(false, takes).await.0;
+            assert!(
+                matches!(answer, Err(PutFolderCallError::NoAnswer(_))),
+                "{answer:?}"
+            );
+        }
+        // Too large is not sent at all, and a machine that says nothing got no file.
+        let (mut host, _guest) = tokio::io::duplex(1 << 16);
+        let mut large = sent.clone();
+        large.files[0].content = vec![b'x'; MAX_NEW_FOLDER_BYTES];
+        let answer = put_new_folder_over(&mut host, &large, Duration::from_millis(100)).await;
+        assert!(
+            matches!(answer, Err(PutFolderCallError::Refused { code: 3, .. })),
+            "{answer:?}"
+        );
+        let answer = put_new_folder_over(&mut host, &sent, Duration::from_millis(100)).await;
+        assert!(
+            matches!(answer, Err(PutFolderCallError::NotSent(_))),
+            "{answer:?}"
+        );
     }
 
     #[tokio::test]

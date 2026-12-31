@@ -18,6 +18,10 @@ use crate::image_read::{
 /// Names the data folders of a workspace's data sets, such as `workspace/apps/bills/data`.
 pub type DataFolders = Arc<dyn Fn(&str) -> Result<Vec<String>, Drive9Error> + Send + Sync>;
 
+/// Names the data folders of the apps that moved out of a workspace into their own place, as
+/// manifests name them, each with the unix second of its move.
+pub type MovedFolders = Arc<dyn Fn(&str) -> Result<Vec<(String, i64)>, Drive9Error> + Send + Sync>;
+
 /// Up to here a folder is written into a ready image. A larger one would eat the room the guest
 /// has, and a new image is made for it.
 const PUT_MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -178,6 +182,30 @@ impl WorkspaceManager {
             .map_or_else(|| Ok(Vec::new()), |find| find(workspace_id))
     }
 
+    /// Tells the manager how to find the folders that moved apps had their data in. The first
+    /// call counts.
+    pub fn set_moved_folders(&self, folders: MovedFolders) {
+        let _ = self.moved_folders.set(folders);
+    }
+
+    /// Takes all app data out of a saved list that a new HEAD is about to start from. Beside the
+    /// workspace's data folders, a list from before an app moved out still holds that app's data,
+    /// which is not the workspace's any more (team-apps TA-R17). A list from after the move
+    /// keeps what an agent wrote there. Answers whether there was such a file.
+    pub fn leave_out_of_base(
+        &self,
+        workspace_id: &str,
+        list: &mut crate::manifest::MerkleManifest,
+    ) -> Result<bool, Drive9Error> {
+        let mut folders = self.data_folders(workspace_id)?;
+        if let Some(moved) = self.moved_folders.get() {
+            let moved = moved(workspace_id)?.into_iter();
+            let old = moved.filter(|(_, at)| list.made_not_after(*at));
+            folders.extend(old.map(|(folder, _)| folder));
+        }
+        Ok(list.leave_out(&folders))
+    }
+
     /// Where a caller puts files of a session that no guest sees.
     pub fn data_in_dir(&self, session_id: &str) -> PathBuf {
         self.layout.session_dir(session_id).join("data-in")
@@ -261,6 +289,26 @@ impl WorkspaceManager {
             ));
         }
         self.clear_data_in(session_id)
+    }
+
+    /// Makes a folder in a session that was just materialized and whose machine does not run yet:
+    /// in the tree, and in the disk image where there is one. What a folder that is there holds is
+    /// left as it is. `folder` is as manifests name it.
+    pub fn make_folder(&self, session_id: &str, folder: &str) -> Result<(), Drive9Error> {
+        crate::path::validate_manifest_path(folder)?;
+        let session_dir = self.layout.session_dir(session_id);
+        let target = session_dir.join("materialized").join(folder);
+        io_at(fs::create_dir_all(&target), "app_folder.make", &target)?;
+        if self.backend != Drive9Backend::Ext4Image {
+            return Ok(());
+        }
+        // Writing an empty folder into the image makes the folders on its way.
+        let empty = session_dir.join("empty-folder");
+        io_at(fs::create_dir_all(&empty), "app_folder.empty", &empty)?;
+        let image = self.layout.session_image_path(session_id);
+        let put = self.image_io.put_dir(&image, &empty, folder);
+        io_at(remove(&empty), "app_folder.clear", &empty)?;
+        put.map_err(|e| e.at("app_folder.put", &image))
     }
 
     fn clear_data_in(&self, session_id: &str) -> Result<(), Drive9Error> {

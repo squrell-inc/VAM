@@ -791,6 +791,15 @@ impl ActionHost for LiveHost {
         {
             return Err("data_deleted".to_string());
         }
+        // A share may have moved the app into its own place while this waited: nothing runs in
+        // the workspace that it left (team-apps TA-R8).
+        let now = store.get_page_any_owner(&row.page_id);
+        if now
+            .map_err(|_| "storage_unavailable".to_string())?
+            .is_some_and(|page| page.space_id != row.space_id)
+        {
+            return Err("page_gone".to_string());
+        }
         let (session_id, run_id, expires_at) = match resume {
             Some(resume) => {
                 // The approval was raised in this session; its grant is on it. A session that
@@ -1069,6 +1078,8 @@ mod tests {
                 bytes_total: 10,
                 asset_count: 0,
                 clean_report: "[]",
+                published_by: None,
+                made_from: None,
             })
             .unwrap();
         World {

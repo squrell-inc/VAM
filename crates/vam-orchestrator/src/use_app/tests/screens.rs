@@ -46,6 +46,8 @@ fn publish_club(w: &World, page_json: &Value) -> String {
             run_id: "run-publish",
             call_id: "call-publish",
             bytes_total: 1,
+            published_by: None,
+            made_from: None,
             asset_count: 0,
             clean_report: "{}",
         })

@@ -13,10 +13,15 @@ use super::*;
 use crate::app_queue::queues;
 use crate::small_app::tests::{guest, old_guest, Guest, Reply};
 
+mod app_owner;
+mod app_place;
+mod approvers;
+mod levels;
 mod opens;
 mod places;
 mod presses;
 mod table;
+mod values;
 
 const SNACKS: &str = "snacks";
 const TABLES: &str = "create table snack (id integer primary key, title text, cost integer);\n";
@@ -801,6 +806,8 @@ async fn a_space_that_filled_up_while_the_publish_waited_refuses_it() {
                     bytes_total: 0,
                     asset_count: 0,
                     clean_report: "[]",
+                    published_by: None,
+                    made_from: None,
                 })
                 .unwrap();
         }
@@ -1028,6 +1035,8 @@ async fn an_app_with_no_data_set_yet_gets_one_at_the_next_start_and_its_first_pr
             bytes_total: stored.bytes_total,
             asset_count: stored.asset_count,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         })
         .unwrap();
     let page = published.page_id;

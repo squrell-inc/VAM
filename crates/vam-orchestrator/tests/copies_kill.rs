@@ -289,6 +289,8 @@ impl Node {
             bytes_total: stored.bytes_total,
             asset_count: stored.asset_count,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         });
         let page = published.unwrap().page_id;
         let chunks = ChunkStore::new(layout.clone());

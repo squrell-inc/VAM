@@ -200,6 +200,14 @@ pub fn initialize_hitl_schema(connection: &Connection) -> Result<(), Orchestrato
     // and the call that used the retry up.
     crate::spaces::add_column_if_missing(connection, "approvals", "share_covers", "TEXT")?;
     crate::spaces::add_column_if_missing(connection, "approvals", "share_retried_by", "TEXT")?;
+    // The shared app that a `use_app` card is about, so that its yes holds for that app alone
+    // (team-apps TA-R112). `NULL` for every other card. A card waits in `hitl_pending` first.
+    crate::spaces::add_column_if_missing(connection, "hitl_pending", "app_page_id", "TEXT")?;
+    crate::spaces::add_column_if_missing(connection, "approvals", "app_page_id", "TEXT")?;
+    // What a card of a publish to a shared app showed, as JSON (team-apps TA-R137): its yes holds
+    // for that alone. `NULL` for every other card.
+    crate::spaces::add_column_if_missing(connection, "hitl_pending", "publish_plan", "TEXT")?;
+    crate::spaces::add_column_if_missing(connection, "approvals", "publish_plan", "TEXT")?;
     Ok(())
 }
 

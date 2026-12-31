@@ -44,6 +44,8 @@ fn new_version<'a>(space: &'a str, path: &'a str, hash: &'a str) -> crate::pages
         bytes_total: 10,
         asset_count: 0,
         clean_report: "[]",
+        published_by: None,
+        made_from: None,
     }
 }
 
@@ -707,6 +709,77 @@ fn deleting_a_page_drops_its_pins_and_only_those() {
         .map(|p| p.pin_id)
         .collect();
     assert_eq!(left, vec![keep.pin_id, inbox_pin.pin_id]);
+}
+
+/// Team-apps TA-R73: two people pin one app, and what one of them does stays theirs.
+#[test]
+fn two_people_pin_one_app_and_each_change_touches_one_of_them() {
+    let s = store();
+    let app = publish(&s, "a", "app");
+    let report = publish(&s, "b", "document");
+    let mine = s.pin_page("local", &app, &Place::default(), None).unwrap();
+    s.insert_pin(&inbox()).unwrap();
+    let theirs = s
+        .pin_shared_app("bob", &app, &Place::default(), None)
+        .unwrap();
+    assert_eq!(theirs.dashboard_id, main_id());
+    assert_eq!((theirs.position, theirs.sidebar_position), (0, Some(0)));
+    let tile = s
+        .insert_pin(&NewPin {
+            user_id: "bob",
+            ..inbox()
+        })
+        .unwrap();
+    for refused in [&report, "pg_none"] {
+        assert!(matches!(
+            s.pin_shared_app("bob", refused, &Place::default(), None),
+            Err(OrchestratorError::NotFound(_))
+        ));
+    }
+    assert!(matches!(
+        s.pin_shared_app("bob", &app, &Place::default(), None),
+        Err(OrchestratorError::Conflict(_))
+    ));
+
+    let my_pins = s.list_pins("local").unwrap();
+    let their_pins = || s.list_pins("bob").unwrap();
+    let board = s.create_dashboard("bob", "Theirs").unwrap().dashboard_id;
+    let moved = s
+        .change_pin("bob", &theirs.pin_id, &on(Some(&board)), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(moved.dashboard_id.as_deref(), Some(board.as_str()));
+    resize(&s, "bob", &theirs.pin_id, WidgetSize::LARGE).unwrap();
+    let order = [tile.pin_id.clone(), theirs.pin_id.clone()];
+    assert!(s.set_pin_order("bob", &order).unwrap());
+    assert!(s
+        .set_sidebar_order("bob", std::slice::from_ref(&theirs.pin_id))
+        .unwrap());
+    assert_eq!(s.list_pins("local").unwrap(), my_pins);
+    assert!(s
+        .change_pin("local", &theirs.pin_id, &on(None), None)
+        .unwrap()
+        .is_none());
+    assert!(!s.delete_pin("local", &theirs.pin_id).unwrap());
+
+    let before = their_pins();
+    resize(&s, "local", &mine.pin_id, WidgetSize::SMALL).unwrap();
+    s.change_pin("local", &mine.pin_id, &on(None), None)
+        .unwrap()
+        .unwrap();
+    assert!(s.delete_pin("local", &mine.pin_id).unwrap());
+    assert_eq!(their_pins(), before);
+    assert!(s.delete_pin("bob", &theirs.pin_id).unwrap());
+    assert_eq!(their_pins().len(), 1);
+
+    s.pin_page("local", &app, &Place::default(), None).unwrap();
+    s.pin_shared_app("bob", &app, &Place::default(), None)
+        .unwrap();
+    s.delete_page("local", &app).unwrap().unwrap();
+    for user in ["local", "bob"] {
+        let left = s.list_pins(user).unwrap();
+        assert!(left.iter().all(|p| p.kind == "inbox"), "{user}: {left:?}");
+    }
 }
 
 #[test]

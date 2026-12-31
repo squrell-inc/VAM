@@ -1063,6 +1063,7 @@ fn bypass(src: &str) -> Checked {
         schema: None,
         actions: vec![],
         asking_actions: vec![],
+        approver_actions: vec![],
         warnings: vec![],
         warnings_omitted: 0,
         catalog_digest: String::new(),
@@ -1816,5 +1817,61 @@ mod more_rows {
             let b = draw(BOTH, &data(1, &json!(["items"])), "vam:app", language);
             assert_eq!(count(&b, line), 2, "{language}: {b}");
         }
+    }
+}
+
+/// TA-R175: the forms of an approvers-only button carry a mark, a row button and a menu button
+/// included, and a source can't write it.
+mod approvers {
+    use super::*;
+
+    const MARK: &str = " data-vam-approvers=\"true\"";
+
+    fn page(src: &str, only: Value) -> Result<String, String> {
+        let manifest = json!({"format": "blocks/1", "actions": {
+            "approve": {"askFirst": true, "approversOnly": only,
+                "input": {"id": {"type": "integer"}}},
+            "add": {"askFirst": false, "input": {"n": {"type": "string"}}},
+        }, "schema": {"type": "object", "properties": {"rows": {"type": "array",
+            "items": {"type": "object", "properties": {"id": {"type": "integer"}}}}}}});
+        let opts = CheckOptions::new(Kind::App);
+        let checked = check(src, Some(&manifest), None, &opts).map_err(|f| f.to_text())?;
+        let data = json!({"rows": [{"id": 1}]});
+        render(&checked, &data, &theme(), &Files::default())
+            .map(|page| page.body)
+            .map_err(|issues| format!("{issues:?}"))
+    }
+
+    #[test]
+    fn only_the_marked_actions_get_the_mark() {
+        let src = "root = Page(\"T\", [Form(\"approve\", [Number(\"id\", \"Id\")]), \
+                   Button(\"Ok\", \"approve\", values: {id: 1}), Form(\"add\", [Input(\"n\", \"N\")]), \
+                   Button(\"Add\", \"add\"), Menu([Button(\"Ok\", \"approve\", values: {id: 2})], label: \"More\")])\n";
+        let body = page(src, json!(true)).unwrap();
+        assert_eq!(body.matches(MARK).count(), 3, "{body}");
+        assert_eq!(
+            body.matches(&format!("data-vam-action=\"approve\"{MARK}"))
+                .count(),
+            3,
+            "{body}"
+        );
+        assert!(!page(src, json!(false))
+            .unwrap()
+            .contains("data-vam-approvers"));
+    }
+
+    #[test]
+    fn a_row_button_is_marked_too() {
+        let src = "root = Page(\"T\", [Table(data.rows, [Col(\"n\", item.id)], \
+                   actions: [Button(\"Ok\", \"approve\", values: {id: item.id})])])\n";
+        let body = page(src, json!(true)).unwrap();
+        assert!(body.contains(MARK), "{body}");
+    }
+
+    #[test]
+    fn an_html_block_cannot_write_the_mark() {
+        let src = "root = Page(\"T\", [Html(\"\"\"<p data-vam-approvers=\"true\">x</p>\"\"\")])\n";
+        let said = page(src, json!(true)).unwrap_err();
+        assert!(said.contains("data-vam-"), "{said}");
     }
 }

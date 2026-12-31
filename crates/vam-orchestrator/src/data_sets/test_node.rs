@@ -256,6 +256,29 @@ impl Node {
         (node, page)
     }
 
+    /// Puts the app in its own place, as a share does: only there does a level count.
+    pub fn to_own_place(&self, page: &str) {
+        let conn = self.store.connection.lock().unwrap();
+        let (owner, from): (String, String) = conn
+            .query_row(
+                "SELECT owner_user_id, space_id FROM pages WHERE page_id = ?1",
+                [page],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        // The published files go along, as in a move.
+        copy_files(
+            &self.layout.workspace_dir(&from),
+            &self.layout.workspace_dir("sp_own_place"),
+        );
+        crate::app_place::make_place_in(&conn, "sp_own_place", &owner, page).unwrap();
+        conn.execute(
+            "UPDATE pages SET space_id = 'sp_own_place' WHERE page_id = ?1",
+            [page],
+        )
+        .unwrap();
+    }
+
     /// Damages an app's history so that it can't be read.
     pub fn damage(&self, page: &str) {
         std::fs::write(self.history_path(page), b"not a history").unwrap();
@@ -271,6 +294,19 @@ impl Node {
         LastSave {
             run: run.to_string(),
             round,
+        }
+    }
+}
+
+fn copy_files(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).into_iter().flatten() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_files(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
         }
     }
 }

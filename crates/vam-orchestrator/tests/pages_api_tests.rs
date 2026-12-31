@@ -178,6 +178,8 @@ fn publish_at(w: &World, owner: &str, png: &[u8], path: &str) -> String {
             bytes_total: stored.bytes_total,
             asset_count: 1,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         })
         .unwrap()
         .page_id
@@ -322,6 +324,8 @@ fn publish_app(w: &World, owner: &str) -> String {
             bytes_total: stored.bytes_total,
             asset_count: 1,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         })
         .unwrap()
         .page_id
@@ -372,6 +376,8 @@ fn publish_broken(w: &World, owner: &str, kind: &str) -> (String, String) {
             bytes_total: stored.bytes_total,
             asset_count: 0,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         })
         .unwrap()
         .page_id;
@@ -435,7 +441,12 @@ async fn vam_orchestrator_an_app_with_a_stored_audience_still_reads_as_missing()
     let alice = key(&w, "alice", MEMBER_SCOPES);
     let bob = key(&w, "bob", MEMBER_SCOPES);
     let app = publish_app(&w, "alice");
-    share_with(&w, &alice, &app, &["bob"]).await;
+    // Stored as before apps had levels: the route takes another body for an app now.
+    let stored = ["bob".to_string()];
+    assert!(w
+        .store
+        .set_page_audience("alice", &app, "users", &stored)
+        .unwrap());
     let (s, v, _) = get_json(&w, &format!("/v1/pages/{app}"), &alice).await;
     assert_eq!(
         (s, &v["audience"]),
@@ -977,7 +988,7 @@ async fn org_sharing_off_hides_org_pages_and_refuses_choosing_org() {
 
 // AP-R39, AP-R41, AP-R42: mark, list and unmark a template.
 #[tokio::test]
-async fn template_delete_is_owner_or_admin_and_put_is_owner_only() {
+async fn template_delete_is_owner_or_admin_and_put_is_the_owners() {
     let w = world();
     let alice = key(&w, "alice", MEMBER_SCOPES);
     let bob = key(&w, "bob", MEMBER_SCOPES);
@@ -990,11 +1001,11 @@ async fn template_delete_is_owner_or_admin_and_put_is_owner_only() {
     let uri = format!("/v1/pages/{app}/template");
     let org = r#"{"scope":"org"}"#;
 
-    // Refusals: another member 403 owner_only, a card 422 not_an_app, a missing page 404.
+    // Refusals: a member without access 404, a card 422 not_an_app, a missing page 404.
     let (s, v, _) = send_json(&w, "PUT", &uri, &bob, org).await;
     assert_eq!(
-        (s, v["errorCode"].as_str()),
-        (StatusCode::FORBIDDEN, Some("owner_only"))
+        (s, v["message"].as_str()),
+        (StatusCode::NOT_FOUND, Some("page not found"))
     );
     let (s, v, _) = send_json(
         &w,

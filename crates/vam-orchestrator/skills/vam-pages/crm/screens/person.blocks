@@ -2,6 +2,6 @@ route person(id: integer) "Person"
 screen = Column([Heading(data.person.name), Text(data.person.company), body])
 body = Grid([Column([theirs, talks], span: 2), Column([add_deal, note], span: 1)], cols: 3, gap: "large")
 theirs = List(data.deals_of, DealCard(item), empty: "No deals yet")
-add_deal = Form("add_deal", [Input("title", "Deal", required: true), Number("value", "Worth", required: true)], values: {person: data.person.id}, submit: "Add deal")
-note = Form("add_note", [Input("what", "Write a note", required: true)], values: {person: data.person.id}, submit: "Save note")
+add_deal = Form("add_deal", [Input("title", "Deal", required: true), Number("value", "Worth", required: true)], values: {contact: data.person.id}, submit: "Add deal")
+note = Form("add_note", [Input("what", "Write a note", required: true)], values: {contact: data.person.id}, submit: "Save note")
 talks = List(data.talks, Talk(item), empty: "Nothing yet")

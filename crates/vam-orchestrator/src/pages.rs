@@ -9,6 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use vam_spec::widget_size::WidgetSize;
 
 use crate::error::OrchestratorError;
+use crate::page_share::{page_access_in, reach_in, Access, Caller, Level, Reach};
 use crate::workflow::SqliteWorkflowStore;
 
 pub const PAGE_PREFIX: &str = "pg_";
@@ -105,9 +106,18 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         "TEXT NOT NULL DEFAULT 'person'",
     )?;
     crate::spaces::add_column_if_missing(connection, "page_app_calls", "run_id", "TEXT")?;
+    // Team-apps TA-R186: a failed press that may have been saved, and the list's order.
+    crate::spaces::add_column_if_missing(
+        connection,
+        "page_app_calls",
+        "unsure",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
     connection.execute_batch(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_page_app_calls_confirm
              ON page_app_calls(confirm_id) WHERE confirm_id IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_page_app_calls_page
+             ON page_app_calls(page_id, created_at);
          CREATE INDEX IF NOT EXISTS idx_page_app_calls_run
              ON page_app_calls(run_id) WHERE run_id IS NOT NULL;",
     )?;
@@ -140,6 +150,20 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         CREATE INDEX IF NOT EXISTS idx_page_reads_day ON page_reads(day);
         ",
     )?;
+    // Team-apps TA-R40: the levels on an app. Empty in every row from before, which opens nothing.
+    crate::spaces::add_column_if_missing(connection, "pages", "org_level", "TEXT")?;
+    crate::spaces::add_column_if_missing(connection, "page_audience_users", "level", "TEXT")?;
+    // Team-apps TA-R176: who the owner picked to approve. Nobody in every row from before.
+    crate::spaces::add_column_if_missing(
+        connection,
+        "page_audience_users",
+        "approver",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    // Team-apps TA-R182, TA-R185: what people typed, and who has been told that it is kept.
+    crate::app_values::create_tables(connection)?;
+    crate::spaces::add_column_if_missing(connection, "page_versions", "published_by", "TEXT")?;
+    crate::spaces::add_column_if_missing(connection, "page_versions", "made_from", "INTEGER")?;
     Ok(())
 }
 
@@ -191,8 +215,20 @@ pub(crate) fn delete_page_rows(
         "DELETE FROM restored_agents WHERE page_id = ?1",
         params![page_id],
     )?;
+    // TA-R184: what people typed goes with the app.
+    crate::app_values::delete_rows_in(tx, page_id)?;
+    // The folders of copies are ordinary folders again (team-apps TA-R144). The link of a moved
+    // app stays while old saves need it.
+    tx.execute(
+        "DELETE FROM app_copies WHERE page_id = ?1 AND kind = 'copy'",
+        params![page_id],
+    )?;
     // DB-R15: every pin of the page goes in the same transaction.
     crate::pins::delete_rows_of_page(tx, page_id)?;
+    crate::app_events::delete_rows_of_page(tx, page_id)?;
+    // The open notices about the share go with the app (team-apps TA-R60).
+    crate::notifications::resolve_app_shared(tx, page_id, None, "deleted")?;
+    crate::notifications::resolve_app_passed_on(tx, page_id, "deleted")?;
     tx.execute("DELETE FROM pages WHERE page_id = ?1", params![page_id])?;
     Ok(hashes)
 }
@@ -304,10 +340,14 @@ pub struct VersionRow {
     pub asset_count: i64,
     pub clean_report: String,
     pub created_at: i64,
+    /// The person who published it. `None` for a version from before, or from a restore.
+    pub published_by: Option<String>,
+    /// The version that the folder was copied from, or that was gone back to.
+    pub made_from: Option<i64>,
 }
 
 const VERSION_COLUMNS: &str = "page_id, version, manifest_hash, source_manifest, run_id, \
-     call_id, bytes_total, asset_count, clean_report, created_at";
+     call_id, bytes_total, asset_count, clean_report, created_at, published_by, made_from";
 
 fn version_from_row(r: &Row<'_>) -> rusqlite::Result<VersionRow> {
     Ok(VersionRow {
@@ -321,7 +361,15 @@ fn version_from_row(r: &Row<'_>) -> rusqlite::Result<VersionRow> {
         asset_count: r.get(7)?,
         clean_report: r.get(8)?,
         created_at: r.get(9)?,
+        published_by: r.get(10)?,
+        made_from: r.get(11)?,
     })
+}
+
+/// The title and the audience of a shared app as its person was shown them.
+pub(crate) struct Shown<'a> {
+    pub title: &'a str,
+    pub people: Reach,
 }
 
 /// What a publish writes. Owner, Space and agent come from the leased run.
@@ -344,6 +392,9 @@ pub struct NewVersion<'a> {
     pub bytes_total: i64,
     pub asset_count: i64,
     pub clean_report: &'a str,
+    pub published_by: Option<&'a str>,
+    /// Only a publish from a linked folder and a going back set it.
+    pub made_from: Option<i64>,
 }
 
 /// The page and version a publish wrote.
@@ -421,8 +472,8 @@ fn publish_in(tx: &Transaction<'_>, v: &NewVersion<'_>) -> Result<Published, Orc
     )?;
     tx.execute(
         "INSERT INTO page_versions (page_id, version, manifest_hash, source_manifest, run_id,
-            call_id, bytes_total, asset_count, clean_report, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            call_id, bytes_total, asset_count, clean_report, created_at, published_by, made_from)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             page_id,
             version,
@@ -433,7 +484,9 @@ fn publish_in(tx: &Transaction<'_>, v: &NewVersion<'_>) -> Result<Published, Orc
             v.bytes_total,
             v.asset_count,
             v.clean_report,
-            now
+            now,
+            v.published_by,
+            v.made_from
         ],
     )?;
     tx.execute(
@@ -495,6 +548,58 @@ impl SqliteWorkflowStore {
         let out = publish_in(&tx, v)?;
         tx.commit()?;
         Ok(out)
+    }
+
+    /// Adds the next version to the shared app `page_id` and makes it the base of the linked
+    /// `folder` it came from, in one transaction (team-apps TA-R140). `None`, and nothing is
+    /// written, when the page is not at `(v.space_id, v.path)` at the version `v.made_from`, or
+    /// the folder is not linked to it at that version, or the publisher may no longer change it,
+    /// or it has another title or is for more people than `shown`. It never adds a page.
+    pub(crate) fn publish_to_shared_app(
+        &self,
+        v: &NewVersion<'_>,
+        page_id: &str,
+        folder_space: &str,
+        folder: &str,
+        shown: &Shown<'_>,
+    ) -> Result<Option<Published>, OrchestratorError> {
+        let mut conn = self.pages_conn()?;
+        let tx = conn.transaction()?;
+        // Level, title and audience in the same transaction as the write (TA-R138).
+        let publisher = Caller {
+            user_id: v.published_by.unwrap_or_default(),
+            app_key: false,
+        };
+        let title = match page_access_in(&tx, &publisher, page_id)? {
+            Some(Access::Owner(page)) => page.title,
+            Some(Access::Viewer(page, Some(Level::Change))) => page.title,
+            _ => return Ok(None),
+        };
+        if title != shown.title || reach_in(&tx, page_id)? > shown.people {
+            return Ok(None);
+        }
+        let there: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM pages WHERE page_id = ?1 AND space_id = ?2 AND path = ?3 \
+                 AND current_version = ?4",
+                params![page_id, v.space_id, v.path, v.made_from],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if there.is_none() {
+            return Ok(None);
+        }
+        let out = publish_in(&tx, v)?;
+        let based = tx.execute(
+            "UPDATE app_copies SET base_version = ?4 WHERE space_id = ?1 AND path = ?2 \
+             AND page_id = ?3 AND base_version = ?5 AND state = 'made'",
+            params![folder_space, folder, page_id, out.version, v.made_from],
+        )?;
+        if based != 1 {
+            return Ok(None);
+        }
+        tx.commit()?;
+        Ok(Some(out))
     }
 
     /// The page of `(space_id, path)`, when it has one: a publish to it adds a version and is not
@@ -837,6 +942,8 @@ mod tests {
             bytes_total: 10,
             asset_count: 1,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         }
     }
 
@@ -953,6 +1060,35 @@ mod tests {
             .publish_page_version(&new_version("sp_a", "r.html", "h3"))
             .unwrap();
         assert_eq!(third.version, 3);
+    }
+
+    /// TA-R140, TA-R148: who published and from what; a version from before or from a restore
+    /// has neither, and no run.
+    #[test]
+    fn a_version_may_be_without_publisher_base_and_run() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let mut v = new_version("sp_a", "r.html", "h1");
+        v.published_by = Some("bo");
+        v.made_from = Some(4);
+        let page = store.publish_page_version(&v).unwrap().page_id;
+        let row = store.get_page_version(&page, 1).unwrap().unwrap();
+        assert_eq!(
+            (row.published_by.as_deref(), row.made_from),
+            (Some("bo"), Some(4))
+        );
+        store
+            .pages_conn()
+            .unwrap()
+            .execute(
+                "UPDATE page_versions SET published_by = NULL, made_from = NULL, run_id = ''",
+                [],
+            )
+            .unwrap();
+        let row = store.get_page_version(&page, 1).unwrap().unwrap();
+        assert_eq!(
+            (row.published_by, row.made_from, row.run_id.as_str()),
+            (None, None, "")
+        );
     }
 
     #[test]
@@ -1221,12 +1357,12 @@ mod tests {
                 .map(|c| c.unwrap())
                 .collect()
         };
-        for want in ["audience", "audience_updated_at"] {
+        for want in ["audience", "audience_updated_at", "org_level"] {
             assert!(cols("pages").contains(&want.to_string()), "pages.{want}");
         }
         assert_eq!(
             cols("page_audience_users"),
-            vec!["page_id", "user_id", "added_at"]
+            vec!["page_id", "user_id", "added_at", "level", "approver"]
         );
         assert_eq!(
             cols("page_reads"),
