@@ -3747,6 +3747,9 @@ export interface paths {
          *     page's size, else 2 by 1; a tool card pin 2 by 1; the Inbox 1 by 1; the request's own
          *     size wins. A tool card pin copies the call's arguments from the run's thread log.
          *
+         *     A page pin is for a page of the caller's own, or an app on which the caller has a level
+         *     now. Such a pin of a shared app is the caller's alone and counts no read.
+         *
          *     Where it goes: with neither `dashboardId` nor `sidebar` it is on the main dashboard, and an
          *     app is also in the sidebar. With one of the two it is only there. It goes to the end, or to
          *     `position` and `sidebarPosition`, where the pins at or after that number move one on.
@@ -3796,7 +3799,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description A page, run or dashboard the caller does not own, or a `callId` with no stored card event. */
+                /** @description A page that is neither the caller's own nor an app on which the caller has a level now, a run or dashboard the caller does not own, or a `callId` with no stored card event. */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -4049,8 +4052,10 @@ export interface paths {
          *     when it published (or posted a new card), `failed` with a short `refresh.error` when it
          *     failed, was stopped or ended without either. Scope `runs:write`.
          *
-         *     Checks, in order: the pin is the caller's (404), it is not the Inbox and not an app that
-         *     moved into its own place when it was shared (422 `not_refreshable`), the
+         *     Checks, in order: the pin is the caller's (404); for a page pin, the page is the caller's
+         *     own or an app in its own place on which the caller has a level now (404), and it is not
+         *     an app that moved into its own place when it was shared (422 `not_refreshable`); then a
+         *     stored call, if the pin has one; it is not the Inbox (422 `not_refreshable`), the
          *     `Idempotency-Key` was not seen for this pin (it returns the first `{runId}`), the pin is
          *     not already running (409), the per-card hourly cap (429), then the Space is free (409).
          *     Every refusal starts nothing. `Idempotency-Key` is optional; without one each call is a
@@ -4059,7 +4064,7 @@ export interface paths {
          *     "agent no longer available".
          *
          *     A pin whose owner agreed to a stored call (`PUT /v1/pins/{id}/stored-call`) refreshes
-         *     from that call instead, right after the owner check, with no run and no model, and
+         *     from that call instead, right after the pin and page checks, with no run and no model, and
          *     answers 200: vamd re-checks consent, the arguments' digest, the connection, the tool's
          *     read class, sign-in, the connection's `ask_tools`, the broker, the person's access to the
          *     agent and the agent's current policy, in that order, then the floor between vendor calls
@@ -4145,7 +4150,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description No such pin, or the caller does not own it (or the agent is hidden). */
+                /** @description No such pin, or the caller does not own it, or it shows a page the caller can't reach (or the agent is hidden). */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -18514,7 +18519,7 @@ export interface components {
             /** @description The thread the page was first published from; empty when unknown. Left out when a colleague reads a shared app. */
             originThreadId?: string;
             /**
-             * @description The caller's level, only when a colleague reads a shared app, alone or in the list with `shared=true`.
+             * @description The caller's level, only when a colleague reads a shared app, alone, in the list with `shared=true` or in a pin.
              * @enum {string}
              */
             level?: "look" | "use" | "change";
@@ -18627,7 +18632,7 @@ export interface components {
                 /** @description Unix seconds. */
                 refreshedAt?: number | null;
             };
-            /** @description Kind `page`. Same fields as `Page`, but `createdAt` and `updatedAt` are unix seconds. */
+            /** @description Kind `page`. Same fields as `Page`, but `createdAt` and `updatedAt` are unix seconds. For an app of somebody else it is as `Page` for a colleague, with `level`. Left out when the page is gone or the caller has no level any more. */
             page?: components["schemas"]["Page"];
             /** @description Kind `tool_card`; absent when the run or its card event is gone. */
             toolCard?: {

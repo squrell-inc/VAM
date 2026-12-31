@@ -41,26 +41,26 @@ A colleague puts a shared app in their own sidebar and on their own dashboard, l
 **TA-R70** WHEN a person pins an app on which they have a level now, with `POST /v1/pins` THE SYSTEM SHALL add the pin as for an app of their own, and answer 404 as for a missing page when they have none.
 Proves: a-colleague-pins-a-shared-app
 Contract: `POST /v1/pins`, 201, 404, 409
-Status: pending
+Status: met
 
 **TA-R71** WHEN a pin of an app that the caller doesn't own is answered THE SYSTEM SHALL show `page` with what table B of TA2 lets a colleague see, with `level` and without `spaceId`, `path` and `originThreadId`, and count no read (SL-R13).
 Proves: a-colleague-pins-a-shared-app
 Contract: `GET`, `POST`, `PATCH /v1/pins`; schema `Pin`
-Status: pending
+Status: met
 
 **TA-R72** WHEN the person has no level any more THE SYSTEM SHALL answer the pin without `page`, as for a page that is gone, keep the pin and its place, and show `page` again if they get a level again. The `ETag` changes with a new level, a new title and a lost access.
 Proves: a-pin-of-a-shared-app-ends-with-the-access
 Contract: `GET /v1/pins`, 200, 304
-Status: pending
+Status: met
 
 **TA-R73** WHEN a pin of a shared app is moved, resized, ordered or removed THE SYSTEM SHALL do it for that person alone, also without a level. When the app is deleted all its pins go (DB-R15).
 Proves: a-pin-of-a-shared-app-ends-with-the-access; Unproven (unit test: vam-orchestrator two people pin one app, each change touches one of them; deleting the app)
-Status: pending
+Status: met
 
 **TA-R74** WHEN a colleague asks for a refresh of such a pin THE SYSTEM SHALL answer 422 `not_refreshable`, as for the owner (TA-R23), or 404 without a level, and start no run.
 Proves: Unproven (unit test: vam-orchestrator both answers, no run and no change of the hourly count)
 Contract: `POST /v1/pins/{pin_id}/refresh`, 404, 422
-Status: pending
+Status: met
 
 ## Notes for the builder
 

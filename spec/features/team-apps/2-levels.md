@@ -246,7 +246,7 @@ Status: met
 | `POST .../actions/{name}/start` | 403 `owner_only` | 403 `owner_only` | 404: a small app has no outside action | 404, question 2 |
 | `POST .../actions/confirm/{id}` | 404 | 404 | 404 | 404 |
 | `GET .../assets/{path}` | 404 | 404 | 404: an app has none | 404 |
-| `POST /v1/pins` with the app | 404 until phase 3 | 404 until phase 3 | yes | 404 |
+| `POST /v1/pins` with the app | yes | yes | yes | 404 |
 
 `GET /v1/page-templates` and `.../{id}/copy` stay as they are: when the owner makes an app a template, the company sees its title and owner and may copy it without its data. The owner chose that, and a level neither gives nor takes it. An App key is refused on every one of these routes, as today.
 
@@ -369,6 +369,7 @@ Must stay green: `a-page-shared-with-named-people-reads-for-them-only`, `an-org-
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
 | 2026-12-30 | TA-R2, TA-R12 | B | Roshan 2026-12-30 18:53Z | | Colleagues with a level get in, and the line of a place is 30 (TA-R43, TA-R58). In the design |
+| 2026-12-30 | TA-R51 | B | coordinator for Roshan 2026-12-30 19:18Z | | Table A, POST /v1/pins: "404 until phase 3" ends (TA-R70). From team-apps/3-pins-of-shared-apps.md |
 | 2026-12-30 | SL-R2, SL-R3, SL-R10, SL-R17, SL-R19, SL-R20, SL-R21 | B | Roshan 2026-12-30 18:53Z | | For apps: levels, people beside `org`, a closed owner's account, and what a colleague sees (TA-R40 to TA-R43, TA-R50, TA-R53). In the design |
 | 2026-12-30 | SL-R37 | B | Roshan 2026-12-30 18:53Z | | `?shared=true` lists shared apps (TA-R52). In the design |
 | 2026-12-30 | SL-R6 | B | Roshan 2026-12-30 18:53Z | | For apps, named people keep their level when the switch is off (TA-R44). **Question 3** |
