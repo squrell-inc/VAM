@@ -97,7 +97,8 @@ pub(crate) fn page_json(state: &AppState, row: &PageRow) -> Value {
             let theirs = state
                 .store
                 .owns_thread(&row.owner_user_id, &row.origin_thread_id);
-            if !matches!(theirs, Ok(true)) {
+            // An empty id names no chat, so it stays.
+            if !row.origin_thread_id.is_empty() && !matches!(theirs, Ok(true)) {
                 o.remove("originThreadId");
             }
         }
