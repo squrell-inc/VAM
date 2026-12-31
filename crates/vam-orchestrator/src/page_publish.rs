@@ -595,6 +595,7 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
         .map_err(|e| invalid_at("", format!("page.json is not valid JSON ({e})")))?;
     let manifest = am::validate(&value).map_err(manifest_error)?;
     let print_file = manifest.print_css.clone().map_err(manifest_error)?;
+    manifest.accent.clone().map_err(manifest_error)?;
 
     // The files to pin (AP-R6); every one counts against the version caps.
     let skip_dir = manifest.data_folder.as_ref().map(|d| format!("{d}/"));
@@ -3014,7 +3015,13 @@ pub fn read_app_rendered(
     };
     let outcome = draw();
     let page = files.0.settle(outcome)?;
-    let clean = serde_json::to_value(&page).map_err(|e| e.to_string())?;
+    let mut clean = serde_json::to_value(&page).map_err(|e| e.to_string())?;
+    // The app's colour, if the company allows that name now (FA-R347).
+    if let Ok(Some(accent)) = &app.accent {
+        if theme.accents.contains(accent) {
+            clean["accent"] = Value::from(accent.as_str());
+        }
+    }
     Ok(StoredVersion {
         html: index_html(&page),
         assets: assets_of(&clean),
@@ -4701,6 +4708,35 @@ more = Card([Text("More")])
 
     fn css_of(v: &StoredVersion) -> String {
         v.clean["css"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn an_app_carries_its_colour_only_while_the_company_allows_it() {
+        let mut m = app_manifest();
+        m["accent"] = json!("teal");
+        let (f, out) = publish_app(&m, APP_PAGE, &[]).await;
+        let hash = hash_of(&f, &out.unwrap());
+        let drawn = |theme: &vam_spec::blocks::Theme| {
+            let path = "apps/c/page.json";
+            read_app_rendered(&f.layout, "sp_one", &hash, path, &AppData::Head, theme)
+                .unwrap()
+                .clean
+        };
+        let mut theme = vam_spec::blocks::Theme::default();
+        assert_eq!(drawn(&theme)["accent"], "teal");
+        theme.accents = vec!["red".into()];
+        assert!(drawn(&theme).get("accent").is_none());
+
+        for wrong in [json!("Teal"), json!("turquoise"), json!(3)] {
+            m["accent"] = wrong;
+            let (f, out) = publish_app(&m, APP_PAGE, &[]).await;
+            let text = text_of(out);
+            assert!(text.starts_with("manifest_invalid: /accent"), "{text}");
+            assert!(f.store.page_versions_for_run(&f.run).unwrap().is_empty());
+        }
+        // A version pinned before the field had a meaning still opens.
+        let parsed = crate::app_manifest::validate(&m).unwrap();
+        assert!(parsed.accent.is_err());
     }
 
     #[tokio::test]

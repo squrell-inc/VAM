@@ -2068,7 +2068,7 @@ paths:
             `#RRGGBB`, text on surface or brandText on brand under 4.5:1 contrast, a font token that
             names a font that is neither bundled nor uploaded, a logo over 64 KiB or not a `data:`
             PNG, JPEG, WebP, GIF, AVIF or SVG, `locked` naming anything but `logo` or `brand`, a
-            bad `locale` or `currency`, an `appRules` that is no text, over 4,096 bytes or with a
+            bad `locale` or `currency`, an `appAccents` that is no list of the colour names, each once, an `appRules` that is no text, over 4,096 bytes or with a
             control character, a body over 96 KiB, or a missing Idempotency-Key.
         "401":
           description: Missing or invalid bearer token.
@@ -13020,6 +13020,11 @@ components:
           enum: [normal, calm, none]
           default: normal
           description: How much apps move.
+        appAccents:
+          type: array
+          uniqueItems: true
+          items: { type: string, enum: [amber, blue, green, grey, pink, red, teal, violet] }
+          description: The colours that apps may use. Left out means all eight, empty means none.
         appRules:
           type: string
           description: |
@@ -13031,7 +13036,7 @@ components:
 
     NodeTheme:
       type: object
-      required: [tokens, locked, locale, currency, motion, appRules, fonts, bundledFonts]
+      required: [tokens, locked, locale, currency, motion, appAccents, appRules, fonts, bundledFonts]
       properties:
         tokens:
           $ref: "#/components/schemas/ThemeTokens"
@@ -13049,6 +13054,11 @@ components:
         motion:
           type: string
           enum: [normal, calm, none]
+        appAccents:
+          type: array
+          uniqueItems: true
+          items: { type: string, enum: [amber, blue, green, grey, pink, red, teal, violet] }
+          description: The colours that apps may use. Empty means none.
         appRules:
           type: string
           description: The company's rules for apps, `""` when there are none.
@@ -13227,7 +13237,7 @@ components:
               items: { type: string }
             clean:
               type: object
-              description: The lane 1 `CleanPage` (format, title, lang, css, body, assets, fonts, actions, warnings).
+              description: The lane 1 `CleanPage` (format, title, lang, css, body, assets, fonts, actions, warnings). An app page also has `accent`, the name of its colour, while the company allows that name.
               additionalProperties: true
             assets:
               type: array
