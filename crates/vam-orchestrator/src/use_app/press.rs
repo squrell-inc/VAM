@@ -188,7 +188,7 @@ async fn run_press(
     press: CheckedPress,
 ) -> Answer {
     let page = &press.app.page;
-    let begun = store.begin_app_call(&NewCall {
+    let new = NewCall {
         page_id: &page.page_id,
         version: page.current_version,
         space_id: &page.space_id,
@@ -198,7 +198,9 @@ async fn run_press(
         input_sha256: &press.input_sha256,
         input_bytes: press.input_bytes,
         agent_run: Some(call.run_id),
-    });
+    };
+    // `page` is the one that the gate checked.
+    let begun = store.begin_checked_app_call(&new, Some(&page.owner_user_id));
     let call_id = match begun {
         Ok(Begun::New { call_id }) => call_id,
         Ok(Begun::Existing(row)) => {

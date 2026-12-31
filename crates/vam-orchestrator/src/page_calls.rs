@@ -295,6 +295,17 @@ impl SqliteWorkflowStore {
     /// already holds `(page, user, key)`. The check and the insert are one step under the
     /// connection lock, so two calls with one key never both run (AP-R18).
     pub fn begin_app_call(&self, call: &NewCall<'_>) -> Result<Begun, OrchestratorError> {
+        self.begin_checked_app_call(call, None)
+    }
+
+    /// [`Self::begin_app_call`] for a press that was checked while `checked_owner` owned the
+    /// app. When that was the presser and the owner is another by now, the row gets no hash of
+    /// what was sent, so no values are kept for it either (team-apps TA-R184, TA-R202).
+    pub(crate) fn begin_checked_app_call(
+        &self,
+        call: &NewCall<'_>,
+        checked_owner: Option<&str>,
+    ) -> Result<Begun, OrchestratorError> {
         let conn = self.spaces_conn()?;
         if let Some(key) = call.key {
             let existing = conn
@@ -313,13 +324,16 @@ impl SqliteWorkflowStore {
         }
         let call_id = crate::spaces::mint_id(CALL_PREFIX);
         // The row is written before the gate: keep an unchecked action name small.
+        // One statement reads the owner of now and writes the row.
         let action: String = call.action.chars().take(MAX_ACTION_CHARS).collect();
         conn.execute(
             "INSERT INTO page_app_calls (call_id, kind, page_id, version, space_id, user_id, \
              action, idempotency_key, input_sha256, input_bytes, status, cold_start, created_at, \
              pressed_by, run_id) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'running', 0, ?11, \
-             CASE WHEN ?12 IS NULL THEN 'person' ELSE 'agent' END, ?12)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
+             CASE WHEN ?13 = ?6 AND ?13 <> (SELECT owner_user_id FROM pages WHERE page_id = ?3) \
+             THEN NULL ELSE ?9 END, \
+             ?10, 'running', 0, ?11, CASE WHEN ?12 IS NULL THEN 'person' ELSE 'agent' END, ?12)",
             params![
                 call_id,
                 KIND_APP_CALL,
@@ -333,6 +347,7 @@ impl SqliteWorkflowStore {
                 call.input_bytes,
                 now_secs(),
                 call.agent_run,
+                checked_owner,
             ],
         )?;
         Ok(Begun::New { call_id })

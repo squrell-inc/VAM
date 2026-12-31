@@ -357,6 +357,38 @@ fn only_an_app_shared_with_someone_keeps_values() {
     }
 }
 
+/// TA-R184, TA-R202: the row of a press is written after the app was passed on.
+#[test]
+fn a_press_checked_under_the_earlier_owner_follows_the_change() {
+    let node = node();
+    node.give("users", None, &[("bob", Level::Use), ("cat", Level::Use)]);
+    // Checked while bob owned the app, which is alice's when the row is written.
+    let begin = |user: &str, key: &str, checked: &str| {
+        let call = NewCall {
+            page_id: &node.app,
+            version: 1,
+            space_id: "sp_place",
+            user_id: user,
+            action: "add",
+            key: Some(key),
+            input_sha256: "h",
+            input_bytes: 1,
+            agent_run: None,
+        };
+        let begun = node.store.begin_checked_app_call(&call, Some(checked));
+        let Begun::New { call_id } = begun.unwrap() else {
+            panic!("a new row")
+        };
+        node.press(&call_id, user, true, json!({ "t": key }));
+        (node.hash(&call_id), node.row(&call_id).unwrap().0)
+    };
+    assert_eq!(begin("bob", "theirs", "bob"), (None, GONE.to_string()));
+    let kept = (Some("h".to_string()), KEPT.to_string());
+    // Somebody else's press, and one of an owner who still is.
+    assert_eq!(begin("cat", "other", "bob"), kept);
+    assert_eq!(begin("alice", "same", "alice"), kept);
+}
+
 /// TA-R185: each level, an app that isn't shared, and after the first kept press.
 #[test]
 fn the_note_is_said_until_the_first_kept_press_of_a_person() {
