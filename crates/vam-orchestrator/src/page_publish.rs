@@ -1109,8 +1109,9 @@ async fn prepare_small_app(
         None => return Err(not_checked("the answer can't be used".to_string())),
     };
     let shapes = small_app_rules::trusted_shapes(&app, &answered);
+    let tried = answered.core.tried;
     let checked = guarded(CHECK_BUDGET * 5, move || {
-        check_small_page(files, &app, &columns, &shapes, data, judged_at)
+        check_small_page(files, &app, &columns, &shapes, &tried, data, judged_at)
     })
     .await;
     let mut version = checked.unwrap_or_else(|()| Err(typed(CHECK_FAILED)))?;
@@ -1128,6 +1129,7 @@ fn check_small_page(
     app: &App,
     columns: &BTreeMap<String, Vec<Column>>,
     shapes: &BTreeMap<String, Value>,
+    tried: &[serde_json::Map<String, Value>],
     data: DataFolder,
     judged_at: Option<WidgetSize>,
 ) -> Result<Prepared, PublishError> {
@@ -1147,8 +1149,8 @@ fn check_small_page(
     let mut page_json = small_app_rules::page_json(app, columns, max_secs);
     small_app_rules::shaped(&mut page_json, shapes);
     let first = vam_spec::app_place::first(&page_json);
-    let checked =
-        small_app_rules::page_faults(&files, app, &page_json).map_err(|faults| refused(&faults))?;
+    let checked = small_app_rules::page_faults_tried(&files, app, &page_json, tried)
+        .map_err(|faults| refused(&faults))?;
     am::check_publish_rules(&manifest, &checked.asking_actions).map_err(|e| broken(e.text()))?;
 
     let mut warnings: Vec<(String, String)> = layout::warnings_of(&checked, "app.blocks")
@@ -2994,7 +2996,7 @@ fn render_app(
     look: Look,
 ) -> Result<StoredVersion, DrawError> {
     use vam_spec::blocks::{
-        check_app_page, check_app_screen, draw_app_page, share_look, with_here,
+        check_app_page, check_app_screen, draw_app_open, share_look, with_here,
     };
     let manifest = load_manifest(layout, space_id, manifest_hash)?;
     let chunks = ChunkStore::new(layout.clone());
@@ -3025,12 +3027,32 @@ fn render_app(
         }
         None => None,
     };
+    // The own blocks of an app made of files, from the files that the version pins.
+    let blocks = match vam_spec::small_app::is_small_app(page_path) {
+        true => {
+            let mut sources = app_files::Files::new();
+            for file in &manifest.files {
+                let name = file.path.as_str();
+                let holds_blocks =
+                    name.starts_with("parts/") || name.starts_with("screens/") || name == app.page;
+                if holds_blocks {
+                    if let Some(bytes) = read_file(&chunks, &manifest, name)? {
+                        let text =
+                            String::from_utf8(bytes).map_err(|e| DrawError::Page(e.to_string()))?;
+                        sources.insert(name.to_string(), text);
+                    }
+                }
+            }
+            app_files::own_blocks(&sources)
+        }
+        false => Vec::new(),
+    };
     // The print style reads through its own source, so a fault in it never counts against the page.
     let print_files = PinnedFiles(Listed::new(&chunks, &manifest));
     let draw = || {
         let mut checked = match &screen {
-            Some((name, text)) => check_app_screen(&program, text, name, &value, &files),
-            None => check_app_page(&program, &value, snapshot.as_ref(), &files),
+            Some((name, text)) => check_app_screen(&program, text, name, &value, &files, &blocks),
+            None => check_app_page(&program, &value, snapshot.as_ref(), &files, &blocks),
         }
         .map_err(DrawError::Page)?;
         if let (Look::AllScreens, Some((open, _))) = (look, &screen) {
@@ -3050,15 +3072,27 @@ fn render_app(
                     continue;
                 };
                 let text = String::from_utf8_lossy(&bytes);
-                if let Ok(other) = check_app_screen(&program, &text, name, &value, &files) {
+                if let Ok(other) = check_app_screen(&program, &text, name, &value, &files, &blocks) {
                     all.push((name.clone(), other));
                 }
             }
             share_look(&mut checked, all);
         }
         let render = |source: &PinnedFiles<'_>, print: Option<&str>| {
-            draw_app_page(&checked, snapshot.as_ref(), theme, source, print)
-                .map_err(DrawError::Page)
+            let (page, left_empty) =
+                draw_app_open(&checked, snapshot.as_ref(), theme, source, print)
+                    .map_err(DrawError::Page)?;
+            // Never the words of a fault: they could quote the app's data.
+            for issue in left_empty {
+                tracing::warn!(
+                    page = page_path,
+                    file = issue.file.as_deref().unwrap_or_default(),
+                    line = issue.line,
+                    code = ?issue.code,
+                    "a place of an HTML part was left empty"
+                );
+            }
+            Ok(page)
         };
         // A page that is too big keeps its print style and shows fewer rows (AL-R114). A print
         // style that breaks another cap never stops the page from opening (CO-R210).

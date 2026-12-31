@@ -87,17 +87,62 @@ pub(super) fn list(items: Vec<Value>) -> Value {
     })
 }
 
+/// What stands for a null in a second try of a filling: each of its names is nothing again, so
+/// reading through it is no missing name. A filter and a hole get it as null ([`plain`]).
+#[derive(Debug)]
+struct Null;
+
+impl Object for Null {
+    fn repr(self: &Arc<Self>) -> ObjectRepr {
+        ObjectRepr::Seq
+    }
+
+    fn get_value(self: &Arc<Self>, _key: &Value) -> Option<Value> {
+        Some(Value::from_object(Null))
+    }
+
+    fn enumerate(self: &Arc<Self>) -> Enumerator {
+        Enumerator::Seq(0)
+    }
+}
+
+pub(super) fn plain(value: Value) -> Value {
+    match value.downcast_object_ref::<Null>() {
+        Some(_) => Value::from(()),
+        None => value,
+    }
+}
+
+pub(super) fn has_null(data: &serde_json::Value) -> bool {
+    match data {
+        serde_json::Value::Null => true,
+        serde_json::Value::Array(items) => items.iter().any(has_null),
+        serde_json::Value::Object(fields) => fields.values().any(has_null),
+        _ => false,
+    }
+}
+
 /// A value of the page's data.
 pub(super) fn value(data: &serde_json::Value) -> Value {
+    read(data, false)
+}
+
+/// [`value`], with each null as one that can be read through.
+pub(super) fn through_nulls(data: &serde_json::Value) -> Value {
+    read(data, true)
+}
+
+fn read(data: &serde_json::Value, through: bool) -> Value {
     match data {
-        serde_json::Value::Array(items) => list(items.iter().map(value).collect()),
+        serde_json::Value::Array(items) => list(items.iter().map(|v| read(v, through)).collect()),
         serde_json::Value::Object(fields) => Value::from_object(Fields {
             fields: fields
                 .iter()
-                .map(|(name, v)| (name.clone(), value(v)))
+                .map(|(name, v)| (name.clone(), read(v, through)))
                 .collect(),
             text: OnceLock::new(),
         }),
+        serde_json::Value::Null if through => Value::from_object(Null),
         plain => Value::from_serialize(plain),
     }
 }

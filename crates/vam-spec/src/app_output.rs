@@ -6,7 +6,9 @@
 
 use serde_json::{Map, Value};
 
-use crate::app_core::{CorePart, Place, MAX_CORE_LIST, MAX_FAULTS, MAX_WRONG_CHARS};
+use crate::app_core::{
+    CorePart, Place, MAX_CORE_LIST, MAX_FAULTS, MAX_TRIED_ROWS, MAX_WRONG_CHARS,
+};
 use crate::app_place::MAX_AT_BYTES;
 use crate::v1::RunAppHandlerResponse;
 
@@ -16,6 +18,29 @@ pub const MAX_MESSAGE_CHARS: usize = 200;
 pub const MAX_APP_MESSAGE_CHARS: usize = 1000;
 /// Longest `error.code` of an app that refused, in characters.
 pub const MAX_APP_CODE_CHARS: usize = 100;
+
+/// Rounds of `core.tried` kept, and the bytes of their data together. `vam-app` gives two rounds
+/// of 48 KB.
+const MAX_TRIED_ROUNDS: usize = 2;
+const MAX_TRIED_BYTES: usize = 128 * 1024;
+
+fn cut_tried(rounds: &mut Vec<Map<String, Value>>) {
+    rounds.truncate(MAX_TRIED_ROUNDS);
+    let mut room = MAX_TRIED_BYTES;
+    for round in rounds {
+        round.retain(|name, found| {
+            if let Value::Array(rows) = found {
+                rows.truncate(MAX_TRIED_ROWS);
+            }
+            let size = name.len() + found.to_string().len();
+            let fits = size <= room;
+            if fits {
+                room -= size;
+            }
+            fits
+        });
+    }
+}
 
 /// `text` cut to `max` characters.
 pub fn clip_chars(text: &str, max: usize) -> String {
@@ -157,6 +182,7 @@ pub fn read_core(resp: &RunAppHandlerResponse) -> Option<CorePart> {
         cut(&mut at.screen);
         at.menu.iter_mut().for_each(cut);
     }
+    cut_tried(&mut core.tried);
     // The guest takes the picture out before the answer leaves the machine.
     core.picture = None;
     core.faults.truncate(MAX_FAULTS);
@@ -323,6 +349,17 @@ mod tests {
         assert_eq!(got.faults[0].wrong.len(), MAX_WRONG_CHARS);
         assert_eq!(got.faults[0].fix.len(), MAX_WRONG_CHARS);
         assert_eq!(got.more.len(), MAX_CORE_LIST);
+    }
+
+    #[test]
+    fn core_cuts_the_tried_rows() {
+        let round = json!({"a": vec![1; 50], "b": "x".repeat(100_000), "c": "x".repeat(100_000)});
+        let core = json!({"tried": vec![round; 5]});
+        let got = read_core(&answered(json!({"ok": true, "core": core}))).unwrap();
+        assert_eq!(got.tried.len(), MAX_TRIED_ROUNDS);
+        assert_eq!(got.tried[0]["a"].as_array().unwrap().len(), MAX_TRIED_ROWS);
+        let kept: usize = got.tried.iter().map(|r| json!(r).to_string().len()).sum();
+        assert!(kept <= MAX_TRIED_BYTES + 100, "{kept}");
     }
 
     /// An app may have more questions than any other list holds, and a publish checks the page
