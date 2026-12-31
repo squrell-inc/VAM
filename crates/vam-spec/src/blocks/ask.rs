@@ -33,6 +33,27 @@ fn hidden(c: char) -> bool {
             | '\u{e0000}'..='\u{e03ff}')
 }
 
+/// Whether nothing of `words` can be seen.
+pub(super) fn blank(words: &str) -> bool {
+    words.chars().all(|c| {
+        c.is_whitespace()
+            || hidden(c)
+            || matches!(
+                c,
+                '\u{34f}'
+                    | '\u{115f}'
+                    | '\u{1160}'
+                    | '\u{17b4}'
+                    | '\u{17b5}'
+                    | '\u{200c}'
+                    | '\u{200d}'
+                    | '\u{2800}'
+                    | '\u{3164}'
+                    | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}'
+            )
+    })
+}
+
 /// Why `words` may not be used, if so.
 pub(super) fn fault(words: &str, max: usize) -> Option<Fault> {
     if words.trim().is_empty() {

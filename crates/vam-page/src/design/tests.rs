@@ -1320,3 +1320,138 @@ fn what_is_drawn_beside_a_thing_takes_no_press() {
     assert_eq!(css.matches("pointer-events").count(), 2, "{css}");
     refused(".hot::after { pointer-events: auto }");
 }
+
+/// The selectors of `css` that the rule with `declaration` is written under.
+fn written_under<'a>(css: &'a str, declaration: &str) -> &'a str {
+    let at = css.find(declaration).unwrap_or_else(|| panic!("{css}"));
+    let head = &css[..css[..at].rfind('{').unwrap_or_default()];
+    head.rsplit(['{', '}']).next().unwrap_or_default()
+}
+
+#[test]
+fn what_takes_a_box_leaves_alone_what_holds_an_open_question() {
+    let around = selector::NOT_AROUND_A_QUESTION;
+    for selector in [
+        ".hot",
+        ".hot:hover",
+        ".at-x form:has(div:hover)",
+        ".at-x:has(div button:focus-visible)",
+        ".at-x:has(p:active) .hot",
+        ".hot:not(:hover)",
+        ".hot:not(:has(:focus-visible))",
+        ".at-x:is(:has(> div > p:hover), .deco) form",
+        ".hot:has(:hover) ~ .deco",
+    ] {
+        for value in ["none", "table-column", "table-column-group"] {
+            let css = passes(&format!("{selector} {{ display: {value} }}")).css(Motion::Full);
+            let under = written_under(&css, "display:");
+            assert!(under.contains(around), "{selector} {value}: {css}");
+        }
+    }
+    let css = passes(":root { --d: none } .hot { display: var(--d) }").css(Motion::Full);
+    assert!(written_under(&css, "display:").contains(around), "{css}");
+    for value in ["grid", "block", "inline flex", "contents", "inherit"] {
+        let css = passes(&format!(".hot:hover {{ display: {value} }}")).css(Motion::Full);
+        assert!(!css.contains(around), "{value}: {css}");
+    }
+}
+
+#[test]
+fn only_what_takes_a_box_is_written_apart() {
+    let around = selector::NOT_AROUND_A_QUESTION;
+    let css =
+        passes(".hot, .at-x::after { width: 1px; display: none; height: 1px }").css(Motion::Full);
+    assert!(!written_under(&css, "width:").contains(around), "{css}");
+    assert!(written_under(&css, "display:").contains(around), "{css}");
+    assert!(!written_under(&css, "height:").contains(around), "{css}");
+    assert!(
+        css.find("width:") < css.find("display:") && css.find("display:") < css.find("height:"),
+        "{css}"
+    );
+}
+
+#[test]
+fn a_motion_that_takes_a_box_is_named_apart() {
+    let around = selector::NOT_AROUND_A_QUESTION;
+    for named in ["animation: out 1s forwards", "animation-name: out"] {
+        let css = passes(&format!(
+            "@keyframes out {{ to {{ display: none }} }} .hot:hover {{ {named} }}"
+        ))
+        .css(Motion::Full);
+        let property = named.split(':').next().unwrap_or_default();
+        let under = written_under(&css, &format!("{property}:"));
+        assert!(under.contains(around), "{css}");
+    }
+    let css = passes("@keyframes in { from { opacity: 0 } } .hot:hover { animation: in 1s }")
+        .css(Motion::Full);
+    assert!(!css.contains(around), "{css}");
+}
+
+#[test]
+fn the_gate_wants_what_takes_a_box_written_apart() {
+    let guard = selector::guard();
+    let around = selector::NOT_AROUND_A_QUESTION;
+    assert!(gate::passes(
+        &format!(".hot{around}{guard}{{display:none}}"),
+        false
+    ));
+    let may = "@media (prefers-reduced-motion:no-preference)";
+    let out = "@keyframes vam-app-out{to{display:none}}";
+    let named = format!("{may}{{.hot{around}{guard}{{animation:1s vam-app-out}}}}");
+    assert!(gate::passes(&format!("{out}{named}"), false));
+    for bad in [
+        format!(".hot{guard}{{display:none}}"),
+        format!(".hot{guard}{{display:table-column}}"),
+        format!(".hot{guard}{around}{{display:none}}"),
+        format!("{out}{may}{{.hot{guard}{{animation:1s vam-app-out}}}}"),
+    ] {
+        assert!(!gate::passes(&bad, false), "{bad}");
+    }
+}
+
+#[test]
+fn a_transition_names_properties_and_nothing_else() {
+    for fine in [
+        "transition: color 1s",
+        "transition: all var(--h-fast) var(--h-ease)",
+        "transition: outline-offset 1s, display 0.2s",
+        "transition: none",
+        "transition: 1s --mine",
+        "transition-property: none",
+        "transition-property: color, object-fit",
+    ] {
+        passes(&format!(".hot {{ {fine} }}"));
+    }
+    for bad in [
+        "transition: allow-discrete 1s",
+        "transition: 1s allow-discrete",
+        "transition: display 1s allow-discrete",
+        "transition: 1s ALLOW-Discrete",
+        "transition: 1s \\61llow-discrete",
+        "transition: color 1s, allow-discrete 0s 2s",
+        "transition: 1s glow",
+        "transition-property: allow-discrete",
+        "transition-property: color, glow",
+        "transition-behavior: allow-discrete",
+        "--t: allow-discrete; transition: 1s var(--t)",
+        "transition: 1s var(--none, allow-discrete)",
+    ] {
+        refused(&format!(".hot {{ {bad} }}"));
+    }
+}
+
+#[test]
+fn the_gate_lets_no_display_wait() {
+    let guard = selector::guard();
+    let may = "@media (prefers-reduced-motion:no-preference)";
+    let rule = |said: &str| format!("{may}{{.hot{guard}{{{said}}}}}");
+    assert!(gate::passes(&rule("transition:display 1s"), false));
+    for bad in [
+        "transition:allow-discrete 1s",
+        "transition:display 1s allow-discrete",
+        "transition-behavior:allow-discrete",
+        "--t:allow-discrete",
+    ] {
+        assert!(!gate::passes(&rule(bad), false), "{bad}");
+    }
+}

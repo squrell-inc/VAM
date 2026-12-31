@@ -4,6 +4,7 @@
 //! beyond the struct itself on the stack.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -173,5 +174,130 @@ pub fn finish_shared(timer: &Option<SharedPhaseTimer>) {
         if let Ok(mut guard) = t.lock() {
             guard.finish();
         }
+    }
+}
+
+/// Where the time of one open or press of an app went (full-apps FA-R421). `Line` is the wait for
+/// the Space's turn, `Machine` the start or wake of the machine (with the first greeting of its
+/// core), `Core` what the machine took to answer, `Drawing` the page. What is left of the total is
+/// VAM's own checking and saving.
+#[derive(Debug, Clone, Copy)]
+pub enum AppPart {
+    Line,
+    Machine,
+    Core,
+    Drawing,
+}
+
+/// The times of one open or press. Numbers and ids only: nothing of an app is kept.
+#[derive(Debug)]
+pub struct AppTimer {
+    kind: &'static str,
+    page: String,
+    start: Instant,
+    parts: [AtomicU64; 4],
+    cold: AtomicBool,
+}
+
+tokio::task_local! {
+    static APP_TIMER: Arc<AppTimer>;
+}
+
+impl AppTimer {
+    /// `None` without `VAM_TIMING=1`: nothing is then measured or written.
+    pub fn start(kind: &'static str, page: &str) -> Option<Arc<AppTimer>> {
+        (std::env::var("VAM_TIMING").ok().as_deref() == Some("1")).then(|| {
+            Arc::new(AppTimer {
+                kind,
+                page: page.to_string(),
+                start: Instant::now(),
+                parts: Default::default(),
+                cold: AtomicBool::new(false),
+            })
+        })
+    }
+
+    fn line(&self, status: u16) -> String {
+        let total = self.start.elapsed().as_micros() as u64;
+        let [line, machine, core, drawing] =
+            std::array::from_fn(|n| self.parts[n].load(Ordering::Relaxed));
+        let checking = total.saturating_sub(line + machine + core + drawing);
+        format!(
+            "app timing: kind={} page={} status={status} cold={} line_us={line} \
+             machine_us={machine} core_us={core} drawing_us={drawing} checking_us={checking} \
+             total_us={total}",
+            self.kind,
+            self.page,
+            self.cold.load(Ordering::Relaxed),
+        )
+    }
+}
+
+/// Runs `work` with `timer` as the one that [`app_part`] adds to.
+pub async fn app_timed<F: std::future::Future>(timer: Option<Arc<AppTimer>>, work: F) -> F::Output {
+    match timer {
+        Some(timer) => APP_TIMER.scope(timer, work).await,
+        None => work.await,
+    }
+}
+
+/// Adds the time since `since` to `part` of the open or press that is being timed.
+pub fn app_part(part: AppPart, since: Instant) {
+    let _ = APP_TIMER.try_with(|timer| {
+        let us = since.elapsed().as_micros() as u64;
+        timer.parts[part as usize].fetch_add(us, Ordering::Relaxed);
+    });
+}
+
+/// The open or press that is being timed started a machine.
+pub fn app_cold() {
+    let _ = APP_TIMER.try_with(|timer| timer.cold.store(true, Ordering::Relaxed));
+}
+
+/// Writes the one line of `timer`, with the status that the route answers.
+pub fn app_finish(timer: &Option<Arc<AppTimer>>, status: u16) {
+    if let Some(timer) = timer {
+        tracing::info!(target: "vam.timing", "{}", timer.line(status));
+    }
+}
+
+#[cfg(test)]
+mod app_timer_tests {
+    use super::*;
+
+    fn timer() -> Arc<AppTimer> {
+        Arc::new(AppTimer {
+            kind: "press",
+            page: "pg_1".to_string(),
+            start: Instant::now() - std::time::Duration::from_millis(50),
+            parts: Default::default(),
+            cold: AtomicBool::new(false),
+        })
+    }
+
+    #[tokio::test]
+    async fn parts_add_up_and_what_is_left_is_checking() {
+        let t = timer();
+        app_timed(Some(t.clone()), async {
+            let ago = Instant::now() - std::time::Duration::from_millis(10);
+            app_part(AppPart::Core, ago);
+            app_part(AppPart::Core, ago);
+            app_cold();
+        })
+        .await;
+        // Outside of a timed open or press nothing is added.
+        app_part(
+            AppPart::Line,
+            Instant::now() - std::time::Duration::from_secs(9),
+        );
+        let line = t.line(200);
+        assert!(line.starts_with("app timing: kind=press page=pg_1 status=200 cold=true"));
+        let get = |key: &str| -> u64 {
+            let rest = line.split(&format!(" {key}=")).nth(1).expect(key);
+            rest.split(' ').next().unwrap().parse().expect(key)
+        };
+        assert_eq!(get("line_us"), 0);
+        assert!(get("core_us") >= 20_000);
+        assert!(get("total_us") >= get("core_us") + get("checking_us"));
     }
 }

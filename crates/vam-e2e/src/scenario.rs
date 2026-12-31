@@ -54,6 +54,10 @@ pub struct Scenario {
     /// Names start with `VAMD_` or `VAM_`; `check` refuses any other.
     #[serde(default)]
     pub node_env: std::collections::BTreeMap<String, String>,
+    /// `onlyNamed: true`: run only when `--scenarios` names it: never by `--all`, `--smoke`,
+    /// `--tags` or the microVM lane's own selection. When named it runs on either lane.
+    #[serde(default)]
+    pub only_named: bool,
 }
 
 /// The `model` block of a benchmark task. The trial passes when every `then` holds.
@@ -77,6 +81,8 @@ pub struct ModelBlock {
     /// The one right route of a route task (`vam_spec::triage::ROUTES`); the bench scores the
     /// first pick against it. Optional: a block without it is scored as before.
     pub route: Option<String>,
+    /// The task's money guards: a paid run of it can't start without them (FA-R430).
+    pub money: Option<crate::bench::Money>,
 }
 
 impl ModelBlock {

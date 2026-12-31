@@ -1031,8 +1031,9 @@ mod confirm_popover {
         assert_eq!(count(b, "type=\"submit\""), 1);
         assert!(b.contains("Approve order 12?") && b.contains("Cancel"));
         assert!(b.contains("popovertargetaction=\"hide\""));
-        // No runtime attribute is added for it: only the form carries data-vam-action.
-        assert_eq!(count(b, "data-vam-action"), 1);
+        // Only the form names the action, in the attribute of a form that asks (FA-R320).
+        assert_eq!(count(b, "data-vam-asks=\"approve\""), 1);
+        assert_eq!(count(b, "data-vam-action"), 0);
         assert!(!b.contains("data-vam-confirm") && !b.contains("data-vam-popover"));
         // A Form with confirm works the same way.
         let p = app("root = Page(\"T\", [Form(\"add\", [Input(\"note\", \"Note\")], confirm: \"Sure?\")])\n");
@@ -1698,7 +1699,7 @@ mod golden {
         assert_eq!(count(&p.body, "role=\"tab\""), 2);
         assert_eq!(count(&p.body, "role=\"tabpanel\""), 2);
         assert!(
-            p.body.contains("data-vam-action=\"approve\"")
+            p.body.contains("data-vam-asks=\"approve\"")
                 && p.body.contains("name=\"id\" value=\"ord_1\"")
         );
         assert!(p.body.contains("popovertarget") && count(&p.body, "type=\"submit\"") == 1);

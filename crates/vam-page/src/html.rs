@@ -1120,7 +1120,9 @@ impl<'w, 'a, 's> Walker<'w, 'a, 's> {
             );
             return None;
         }
-        if !RESERVED_DATA_ATTRS.contains(&name) {
+        // The action of a form that asks first (FA-R320), which only a drawn page has.
+        let asks = name == "data-vam-asks" && self.cx.drawn;
+        if !asks && !RESERVED_DATA_ATTRS.contains(&name) {
             self.issue(
                 IssueKind::ReservedAttribute,
                 line,
@@ -1130,7 +1132,7 @@ impl<'w, 'a, 's> Walker<'w, 'a, 's> {
             return None;
         }
         match name {
-            "data-vam-action" => {
+            "data-vam-action" | "data-vam-asks" => {
                 if valid_action(value) {
                     self.cx.add_action(value);
                     Some((name.to_string(), value.to_string()))

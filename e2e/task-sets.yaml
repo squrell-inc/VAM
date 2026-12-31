@@ -135,7 +135,8 @@ sets:
       - aa5-settled-in-memory
       - aa5-move-files-to-an-archive-folder
       - aa5-second-step-after-a-yes-in-this-chat
-  # 0.8.0 plus the five memory jobs of ME7 (save and follow, correct, look up, forget, tools beside the note).
+  # 0.8.0 plus the five memory jobs of ME7 (save and follow, correct, look up, forget, tools beside the note)
+  # and the CRM from one message (full-apps FA-R428, R429).
   - version: 0.9.0
     tasks:
       - first-try-tool-use
@@ -177,6 +178,7 @@ sets:
       - memory-job-looks-a-fact-up
       - memory-job-forgets-a-fact
       - memory-job-uses-tools-beside-the-note
+      - fa8-crm-from-one-message
   # Proves the runner lane on the mock. Not a benchmark, not publishable.
   - version: 0.0.0-lane
     tasks:

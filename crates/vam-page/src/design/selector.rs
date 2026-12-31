@@ -11,6 +11,44 @@ const KEPT: &str = ".vam-b-confirm,.vam-b-confirm *,[data-vam-message],[data-vam
 /// `:opening` as a page has it: the mark that the page wears while a screen opens (FA-R340).
 pub(super) const OPENING: &str = ":root[data-vam-opening]";
 
+/// What a declaration that may take a box away also has before [`guard`]: it leaves alone what
+/// holds an open question. It weighs nothing.
+pub(super) const NOT_AROUND_A_QUESTION: &str = ":not(:where(:has(.vam-b-confirm:popover-open)))";
+
+/// The values of `display` that keep the box and what it holds.
+const BOXES: [&str; 22] = [
+    "block",
+    "inline",
+    "inline-block",
+    "flow",
+    "flow-root",
+    "flex",
+    "inline-flex",
+    "grid",
+    "inline-grid",
+    "contents",
+    "list-item",
+    "table",
+    "inline-table",
+    "table-row",
+    "table-cell",
+    "table-row-group",
+    "table-header-group",
+    "table-footer-group",
+    "table-caption",
+    "ruby",
+    "inherit",
+    "unset",
+];
+
+/// Whether `value` of `display` may leave a thing and what it holds without a box. Every word
+/// that is not known to keep it counts, a `var()` too.
+pub(super) fn takes_box(value: &str) -> bool {
+    !value
+        .split_whitespace()
+        .all(|word| BOXES.iter().any(|b| word.eq_ignore_ascii_case(b)))
+}
+
 /// What every subject of a written selector ends with. It weighs nothing.
 pub(super) fn guard() -> String {
     format!(":not(:where({KEPT}))")
@@ -272,11 +310,19 @@ impl Written<'_> {
     /// `complex` with VAM's selectors for the pieces and the guard on its subject.
     pub(super) fn guarded(&self, complex: &Complex) -> String {
         let mut out = String::new();
-        self.complex(complex, true, &mut out);
+        self.complex(complex, Some(""), &mut out);
         out
     }
 
-    fn complex(&self, complex: &Complex, guarded: bool, out: &mut String) {
+    /// As [`Self::guarded`], for declarations that may take a box away.
+    pub(super) fn guarded_around(&self, complex: &Complex) -> String {
+        let mut out = String::new();
+        self.complex(complex, Some(NOT_AROUND_A_QUESTION), &mut out);
+        out
+    }
+
+    /// `subject` is given for the selector of a rule: what its subject has before the guard.
+    fn complex(&self, complex: &Complex, subject: Option<&str>, out: &mut String) {
         for (i, (comb, compound)) in complex.parts.iter().enumerate() {
             out.push_str(match comb {
                 Comb::Start => "",
@@ -285,11 +331,12 @@ impl Written<'_> {
                 Comb::Next => "+",
                 Comb::Later => "~",
             });
-            self.compound(compound, guarded && i + 1 == complex.parts.len(), out);
+            let last = i + 1 == complex.parts.len();
+            self.compound(compound, subject.filter(|_| last), out);
         }
     }
 
-    fn compound(&self, compound: &Compound, guarded: bool, out: &mut String) {
+    fn compound(&self, compound: &Compound, subject: Option<&str>, out: &mut String) {
         if let Some(tag) = &compound.tag {
             out.push_str(tag);
         }
@@ -326,13 +373,14 @@ impl Written<'_> {
                         if i > 0 {
                             out.push(',');
                         }
-                        self.complex(complex, false, out);
+                        self.complex(complex, None, out);
                     }
                     out.push(')');
                 }
             }
         }
-        if guarded {
+        if let Some(more) = subject {
+            out.push_str(more);
             out.push_str(&guard());
         }
         if let Some(pseudo) = compound.pseudo {
