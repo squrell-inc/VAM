@@ -24,7 +24,7 @@ pub(super) const ADMIN: &str = "key-of-an-org-admin";
 pub(super) const MEMBER: &str = "key-of-a-member";
 
 pub(super) struct Api {
-    app: axum::Router,
+    pub app: axum::Router,
     pub store: Arc<SqliteWorkflowStore>,
     pub vault: Arc<SecretsVault>,
     asked: std::cell::Cell<u32>,
