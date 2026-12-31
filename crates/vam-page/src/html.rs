@@ -3,6 +3,7 @@
 //! attribute names come from the tables, values and text are escaped on the way out.
 
 use crate::asset::{At, UrlUse};
+use crate::block;
 use crate::css::{self, CssChunk};
 use crate::issue::{IssueKind, PageIssue};
 use crate::part::{Added, Sending};
@@ -25,17 +26,40 @@ pub(crate) fn clean_page(
     files: &dyn FileSource,
     opts: &CleanOptions,
 ) -> Result<CleanPage, Vec<PageIssue>> {
-    clean_page_as(entry, files, opts, None)
+    clean_page_as(entry, files, opts, Rules::Page).map(|(page, _)| page)
 }
 
-/// [`clean_page`]; with `part`, the rules for an app's HTML part hold too, and `part` takes what
-/// the fragment sends.
+/// [`clean_page`] for the fragment of an `Html` block; with [`Mode::Place`], its CSS apart.
+pub(crate) fn clean_block(
+    entry: &str,
+    files: &dyn FileSource,
+    opts: &CleanOptions,
+    mode: block::Mode,
+) -> Result<(CleanPage, Vec<block::Placed>), Vec<PageIssue>> {
+    clean_page_as(entry, files, opts, Rules::Block(mode))
+}
+
+/// Which rules hold on top of the page check.
+pub(crate) enum Rules<'a, 's> {
+    Page,
+    /// Those of an app's HTML part; it takes what the fragment sends.
+    Part(&'a mut Sending<'s>),
+    /// Those of an `Html` block.
+    Block(block::Mode),
+}
+
+/// [`clean_page`] under `rules`.
 pub(crate) fn clean_page_as(
     entry: &str,
     files: &dyn FileSource,
     opts: &CleanOptions,
-    part: Option<&mut Sending<'_>>,
-) -> Result<CleanPage, Vec<PageIssue>> {
+    rules: Rules<'_, '_>,
+) -> Result<(CleanPage, Vec<block::Placed>), Vec<PageIssue>> {
+    let (part, block) = match rules {
+        Rules::Page => (None, None),
+        Rules::Part(sending) => (Some(sending), None),
+        Rules::Block(mode) => (None, Some(mode)),
+    };
     let limits = opts.effective_limits();
     let entry_path = match resolve("", entry) {
         Ok(p) => p,
@@ -83,23 +107,14 @@ pub(crate) fn clean_page_as(
     };
 
     let mut cx = Cx {
-        files,
-        limits,
         drawn: opts.drawn,
         part: part.is_some(),
+        stored: opts.stored,
+        designed: opts.designed,
+        block,
         root: dir_of(&entry_path),
-        issues: Vec::new(),
-        warnings: Vec::new(),
-        assets: Vec::new(),
-        asset_total: 0,
-        assets_capped: false,
-        named_fonts: Vec::new(),
-        declared_fonts: Vec::new(),
         allowed_fonts: opts.allowed_fonts.clone(),
-        actions: Vec::new(),
-        chromium_warned: Vec::new(),
-        failed_reads: Default::default(),
-        refused_assets: Default::default(),
+        ..Cx::new(files, limits)
     };
     let parsed = sink::parse(text, &limits);
     if let Some((kind, line)) = parsed.stopped {
@@ -109,10 +124,11 @@ pub(crate) fn clean_page_as(
     walk.sending = part;
     walk.document();
     let done = walk.finish();
+    let mut placed = Vec::new();
     let css = if done.css_too_large {
         String::new()
     } else {
-        css::sheets(&mut cx, &done.css)
+        css::sheets(&mut cx, &done.css, &mut placed)
     };
     let fonts = cx.finish_fonts();
     if !cx.issues.is_empty() {
@@ -120,7 +136,7 @@ pub(crate) fn clean_page_as(
         all.append(&mut cx.warnings);
         return Err(all);
     }
-    Ok(CleanPage {
+    let page = CleanPage {
         format: FORMAT,
         title: done.title.unwrap_or_default(),
         lang: done.lang,
@@ -130,7 +146,8 @@ pub(crate) fn clean_page_as(
         fonts,
         actions: std::mem::take(&mut cx.actions),
         warnings: std::mem::take(&mut cx.warnings),
-    })
+    };
+    Ok((page, placed))
 }
 
 /// The issue for a parse stopped early because the input is far past a cap.
@@ -935,6 +952,37 @@ impl<'w, 'a, 's> Walker<'w, 'a, 's> {
                     self.attr_not_allowed(&name, local, line);
                 }
                 continue;
+            }
+            // VAM makes the pop-ups: a block has none of its own.
+            if let Some(mode) = self.cx.block {
+                if matches!(
+                    lower.as_str(),
+                    "popover" | "popovertarget" | "popovertargetaction"
+                ) {
+                    if mode == block::Mode::Refuse {
+                        self.issue(
+                            IssueKind::AttributeNotAllowed,
+                            line,
+                            format!("`{name}` is not allowed in an `Html` block"),
+                            "VAM makes the pop-ups, use Dialog or Detail",
+                        );
+                    }
+                    continue;
+                }
+            }
+            // VAM's own ids are `vam-…`: a block takes none and points at none.
+            if let Some(mode) = self.cx.block {
+                if name == "id" && value.starts_with("vam-") {
+                    if mode == block::Mode::Refuse {
+                        self.issue(
+                            IssueKind::ReservedAttribute,
+                            line,
+                            format!("`{name}=\"{value}\"`: ids that start with vam- are VAM's"),
+                            "use another id",
+                        );
+                    }
+                    continue;
+                }
             }
             if GLOBAL_ATTRS.contains(&name.as_str()) {
                 out.push((name, value));

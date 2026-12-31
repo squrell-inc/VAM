@@ -139,6 +139,9 @@ pub struct CheckOptions<'a> {
     /// The app made of files that the program belongs to: the issues then name its files and not
     /// those of an app with `page.json` (full-apps FA-R34).
     pub app: Option<&'a crate::app_files::App>,
+    /// The program was published before and is checked again to be drawn: what only the writing
+    /// of a page refuses in an `Html` block is left out of the drawing instead.
+    pub stored: bool,
 }
 
 #[cfg(feature = "blocks")]
@@ -148,6 +151,7 @@ impl CheckOptions<'_> {
             kind,
             files: None,
             app: None,
+            stored: false,
         }
     }
 }
@@ -186,6 +190,9 @@ pub struct Checked {
     pub classes: std::collections::BTreeSet<String>,
     /// Whether the app's design reads a house name, so the page gets them (full-apps FA-R337).
     pub house_names: bool,
+    /// The app's design as the checker passed it, the same for every screen of a version
+    /// (full-apps FA-R343): only [`design::check`] makes one.
+    pub design: Option<vam_page::Design>,
     /// The programs of all screens by name, of an app with screens: the page gets the look of
     /// them all (full-apps FA-R267). Empty: the look of `program` alone.
     pub look: Vec<(String, Program)>,
@@ -379,6 +386,8 @@ pub(crate) fn check_asking(
         .and_then(|m| m.pointer("/handler/command"))
         .is_some_and(|c| *c == serde_json::json!([crate::small_app::COMMAND]));
     ck.classes = made_of_files || opts.app.is_some();
+    ck.stored = opts.stored;
+    ck.designed = opts.app.is_some_and(|app| app.design.is_some());
     ck.run();
     let found = origins.resolve_all(std::mem::take(&mut ck.issues));
     let used = ck.used_actions.clone();
@@ -432,6 +441,7 @@ pub(crate) fn check_asking(
         parts,
         classes,
         house_names,
+        design: None,
         look: Vec::new(),
     };
     (Ok(checked), asking)

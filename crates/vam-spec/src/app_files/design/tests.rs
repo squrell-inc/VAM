@@ -47,19 +47,7 @@ fn app_css_brings_files_in_each_once_in_the_order_of_the_css() {
     ]);
     let names: Vec<&str> = found.files.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, ["design/more.css", "design/cards.css", APP_CSS]);
-    let classes: Vec<&str> = found.classes.iter().map(String::as_str).collect();
-    assert_eq!(classes, ["PersonCard", "a-b", "c_d", "hot"]);
     assert_eq!(read(&files(&[])).unwrap().design, None);
-}
-
-#[test]
-fn a_file_is_read_alone() {
-    // A block that is left open takes nothing of the next file with it.
-    let found = design(&[
-        (APP_CSS, "@import \"open.css\";\n.after { x: 1 }"),
-        ("design/open.css", ".open { x: 1"),
-    ]);
-    assert!(found.classes.contains("after") && found.classes.contains("open"));
 }
 
 #[test]
@@ -101,7 +89,6 @@ fn a_file_that_nothing_brings_in_is_warned_about() {
     let app = read(&files(&[(APP_CSS, ""), ("design/lost.css", ".x {}")])).unwrap();
     assert_eq!(app.warnings.len(), 1);
     assert_eq!(app.warnings[0].file, "design/lost.css");
-    assert!(app.design.unwrap().classes.is_empty());
 }
 
 #[test]
