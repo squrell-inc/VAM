@@ -375,3 +375,4 @@ Put into both specs in the same commit as this file. DS6 isn't built yet.
 | 2026-12-25 | DS-R718 | A | the build | see tracker | Until the agent is installed again, the next copies carry the facts that came back, so a second restore keeps them too |
 | 2026-12-25 | DS-R709, R713, R714, R716 | A | the build | see tracker | `restore_equal` and `restore_kill` are the unit test modules `restore::tests::equal` and `restore::tests::kill`, because they need the inside of vamd. The 300 random histories with damage are in `vam-storage`. `use-machine` is a fourth e2e step |
 | 2026-12-29 | DS-R716 | B | coordinator 2026-12-29 19:22Z | #623 | A workspace made again gets no `page.json` of an app made of files (full-apps FA-R39) |
+| 2026-12-30 | DS-R716 | B | Roshan 2026-12-30 18:53Z | the build's PR | The people of an app come back with their levels; a list without levels brings it back for its owner alone (team-apps TA-R61) |

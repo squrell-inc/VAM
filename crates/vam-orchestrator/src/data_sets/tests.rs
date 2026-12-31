@@ -346,7 +346,7 @@ fn the_table_is_added_to_an_old_database_and_nothing_else_changes() {
     let conn = store.connection.lock().unwrap();
     let add = |id: &str, page: &str| {
         conn.execute(
-            "INSERT INTO data_sets VALUES (?1, ?2, 'o', 's', 'f', 'safe', NULL, 1, 1)",
+            "INSERT INTO data_sets VALUES (?1, ?2, 'o', 's', 'f', 'safe', NULL, 1, 1, 1)",
             [id, page],
         )
     };

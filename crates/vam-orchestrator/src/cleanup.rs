@@ -341,7 +341,15 @@ impl Cleaner<'_> {
 
     /// The workspace's turn for app calls, waited for like a press does (DS-R414).
     fn wait_for_turn(&self, space_id: &str) -> Option<Turn> {
-        let turn = self.queues.call_turn(space_id);
+        // In an app's own place it is one of those who wait, and no person (team-apps TA-R58).
+        let in_place = self.store.is_app_place(space_id).ok()?;
+        let turn = async {
+            if in_place {
+                self.queues.place_turn(space_id, None, Instant::now()).await
+            } else {
+                self.queues.call_turn(space_id).await
+            }
+        };
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => runtime.block_on(turn).ok(),
             Err(_) => tokio::runtime::Builder::new_current_thread()

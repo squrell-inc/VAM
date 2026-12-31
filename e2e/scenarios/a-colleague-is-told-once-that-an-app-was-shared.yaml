@@ -5,8 +5,7 @@ description: >
   The member who is named gets one notice with the owner and the title. A new level, the same list again and sharing with the whole org add none, and a member who gets in only through the org gets none. Removing the person clears it, and naming them again writes a new one.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
 given:
   - org-admin
   - agent-that-builds-apps

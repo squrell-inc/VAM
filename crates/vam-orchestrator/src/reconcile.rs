@@ -133,6 +133,9 @@ pub fn run_startup_reconciliation(
         tracing::warn!("[reconcile] {failed_calls} app call(s) running at the stop set failed");
     }
 
+    // Before any request is served (team-apps TA-R54).
+    store.raise_every_change_no()?;
+
     let mut adopted_sessions = 0;
     let mut reaped_orphans = 0;
     let mut repaired_transitions = 0;
