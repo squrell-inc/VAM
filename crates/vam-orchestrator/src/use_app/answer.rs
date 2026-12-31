@@ -283,8 +283,10 @@ fn fit_tables(mut tables: Tables, room: usize) -> Tables {
 }
 
 /// The answer of a press, built from its row alone, so a repeat of the call reads the same
-/// (UA-R33 to UA-R35). `snapshot` is the app's data file.
-pub(crate) fn pressed(row: &CallRow, snapshot: Option<&str>) -> Answer {
+/// (UA-R33 to UA-R35). `snapshot` is the app's data file. A `shared` app's owner is somebody
+/// else: only the code of a failure and fixed words are VAM's own (TA-R109), and the agent gets
+/// what the logic printed only where the person's reply has it.
+pub(crate) fn pressed(row: &CallRow, snapshot: Option<&str>, shared: bool) -> Answer {
     // The row names the machine only from the moment the press was handed to it.
     let sent = row.session_id.is_some();
     let Some(reply) = row.reply() else {
@@ -325,7 +327,11 @@ pub(crate) fn pressed(row: &CallRow, snapshot: Option<&str>) -> Answer {
         );
     }
     let code = reply.error_code().unwrap_or("machine_unavailable");
-    let printed = row.stderr_tail.as_deref().unwrap_or_default();
+    let printed = if shared {
+        text("stderrTail")
+    } else {
+        row.stderr_tail.as_deref().unwrap_or_default()
+    };
     let printed = Some(printed).filter(|p| !p.trim().is_empty());
     if row.status == status::APP_ERROR {
         let said = json!({ "code": text("appCode"), "message": text("appMessage") });
@@ -339,7 +345,14 @@ pub(crate) fn pressed(row: &CallRow, snapshot: Option<&str>) -> Answer {
             words: None,
         };
     }
-    let reason = refused(code, text("message"));
+    // VAM's own refusals have fixed words. Any other failure's words come from the app or its
+    // machine, and may name what the owner wrote.
+    let theirs = shared && row.status != status::REFUSED;
+    let reason = if theirs {
+        refused(code, failure_of(code))
+    } else {
+        refused(code, text("message"))
+    };
     let mut ours = if sent {
         format!("{reason}; {MAY_HAVE_SAVED}")
     } else {
@@ -348,13 +361,38 @@ pub(crate) fn pressed(row: &CallRow, snapshot: Option<&str>) -> Answer {
     if let (Some(secs), false) = (reply.retry_after, sent) {
         ours.push_str(&format!("; wait {secs} seconds"));
     }
-    if printed.is_some() {
-        ours.push_str(". The end of what the app's logic printed as error:");
-    }
+    let app = if theirs {
+        ours.push_str(". What was said of it:");
+        match printed {
+            Some(printed) => format!(
+                "{}\nprinted as error, the end of it:\n{printed}",
+                text("message")
+            ),
+            None => text("message").to_string(),
+        }
+    } else {
+        if printed.is_some() {
+            ours.push_str(". The end of what the app's logic printed as error:");
+        }
+        printed.unwrap_or_default().to_string()
+    };
     Answer {
         ours,
-        app: printed.unwrap_or_default().to_string(),
+        app,
         failed: true,
         words: None,
+    }
+}
+
+/// VAM's words for a failure of a shared app's press.
+fn failure_of(code: &str) -> &'static str {
+    match code {
+        "handler_timeout" => "the app's logic did not answer in time",
+        "handler_exit" => "the app's logic ended with an error",
+        "handler_bad_output" => "the app's answer can't be read",
+        "output_too_large" => "the app's answer is too long",
+        "machine_unavailable" => "the app's machine could not run the press",
+        "app_busy" => "the app is busy, try again soon",
+        _ => "the press failed",
     }
 }

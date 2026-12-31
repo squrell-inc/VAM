@@ -550,7 +550,15 @@ fn check_button(
         let field = card::one_line(&e.field, 80);
         // For a bad row the message names it: "row 3, amount: must be a number".
         let message = card::one_line(&e.message, 300);
-        refused("input_invalid", format!("{field}: {message}"))
+        let wrong = format!("{field}: {message}");
+        match app.shared {
+            // The field names are words of the app's owner (TA-R109).
+            Some(_) => Answer {
+                app: wrong,
+                ..Answer::refusal(refused("input_invalid", "a value is wrong"))
+            },
+            None => refused("input_invalid", wrong).into(),
+        }
     })?;
     Ok(CheckedPress {
         input_sha256: press_hash(app_name, button, values),

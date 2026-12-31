@@ -1218,7 +1218,7 @@ fn a_press_that_works_answers_with_the_result_and_the_new_data() {
     let w = with_cash(&[]);
     let ok = |call: &str, body: Value| {
         let row = ended(&w, call, &add(5), true, status::OK, &Reply::ok(body));
-        answer::pressed(&row, Some("apps/petty-cash/snapshot.json"))
+        answer::pressed(&row, Some("apps/petty-cash/snapshot.json"), false)
     };
     let both = ok(
         "c1",
@@ -1250,7 +1250,7 @@ fn each_failure_starts_with_its_code_and_says_what_may_have_happened() {
     let mut fail = |sent: bool, status: &'static str, reply: Reply| {
         n += 1;
         let row = ended(&w, &format!("c{n}"), &add(5), sent, status, &reply);
-        answer::pressed(&row, None)
+        answer::pressed(&row, None, false)
     };
     for code in [
         "handler_exit",
@@ -1298,7 +1298,7 @@ fn what_the_logic_printed_comes_with_the_failure() {
     let own = Reply::error(422, "X", "app_error", "m").with("appCode", json!("no_money"));
     let mut row = ended(&w, "c0", &add(5), true, status::APP_ERROR, &own);
     row.stderr_tail = Some("Traceback: line 3".to_string());
-    let told = answer::pressed(&row, None);
+    let told = answer::pressed(&row, None, false);
     assert!(
         told.app.starts_with(r#"{"code":"no_money""#),
         "{}",
@@ -1321,13 +1321,48 @@ fn what_the_logic_printed_comes_with_the_failure() {
         &reply,
         Some("KeyError: 'row'"),
     );
-    let told = answer::pressed(&w.store.app_call(&row.call_id).unwrap().unwrap(), None);
+    let told = answer::pressed(
+        &w.store.app_call(&row.call_id).unwrap().unwrap(),
+        None,
+        false,
+    );
     assert!(told.ours.ends_with("printed as error:"), "{}", told.ours);
     let text = told.text(&w.store, SESSION, RUN);
     assert!(
         text.starts_with("handler_exit: ") && text.contains("KeyError: 'row'"),
         "{text}"
     );
+}
+
+#[test]
+fn a_shared_apps_failure_says_and_prints_only_what_the_persons_reply_does() {
+    let w = with_cash(&[]);
+    let mut n = 0;
+    let mut told = |status: &'static str, reply: Reply| {
+        n += 1;
+        let row = ended(&w, &format!("c{n}"), &add(5), true, status::RUNNING, &reply);
+        finish(&w, &row.call_id, status, &reply, Some("secret line"));
+        let row = w.store.app_call(&row.call_id).unwrap().unwrap();
+        answer::pressed(&row, None, true)
+    };
+    let failure = |code: &str| Reply::error(422, "X", code, "no column `do this`");
+    for (status, reply) in [
+        (status::APP_ERROR, failure("app_error")),
+        (status::TIMEOUT, failure("handler_timeout")),
+        (status::FAILED, failure("output_too_large")),
+    ] {
+        let told = told(status, reply);
+        assert!(!told.app.contains("secret line"), "{}", told.app);
+        assert!(!told.ours.contains("do this"), "{}", told.ours);
+    }
+    // A bad exit: the person is shown the printed lines too.
+    for code in ["handler_exit", "handler_bad_output"] {
+        let reply = failure(code).with("stderrTail", json!("secret line"));
+        let told = told(status::FAILED, reply);
+        assert!(told.app.ends_with("secret line"), "{}", told.app);
+        assert!(told.app.starts_with("no column `do this`"), "{}", told.app);
+        assert!(!told.ours.contains("do this"), "{}", told.ours);
+    }
 }
 
 #[test]
@@ -1343,7 +1378,11 @@ fn a_row_cut_short_by_a_restart_tells_which_side_it_was_on() {
             &Reply::ok(json!({})),
         );
         w.store.fail_running_app_calls(0).unwrap();
-        let told = answer::pressed(&w.store.app_call(&row.call_id).unwrap().unwrap(), None);
+        let told = answer::pressed(
+            &w.store.app_call(&row.call_id).unwrap().unwrap(),
+            None,
+            false,
+        );
         assert!(
             told.ours.starts_with("machine_unavailable: "),
             "{}",

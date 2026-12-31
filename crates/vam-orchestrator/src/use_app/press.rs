@@ -208,9 +208,10 @@ async fn run_press(
         Err(_) => return Answer::refusal(not_pressed(unavailable())),
     };
     // The files of a shared app's place are not the agent's, so no path of them is named.
-    let snapshot = answer::snapshot_file(page, press.app.manifest.snapshot.as_deref())
-        .filter(|_| press.app.shared.is_none());
-    if press.app.shared.is_some() {
+    let shared = press.app.shared.is_some();
+    let snapshot =
+        answer::snapshot_file(page, press.app.manifest.snapshot.as_deref()).filter(|_| !shared);
+    if shared {
         shared::press(store, call, place, press, &call_id).await;
     } else {
         let guard = RowGuard {
@@ -220,7 +221,7 @@ async fn run_press(
         go(store, call, place, press, &guard.call_id).await;
     }
     match store.app_call(&call_id) {
-        Ok(Some(row)) => answer::pressed(&row, snapshot.as_deref()),
+        Ok(Some(row)) => answer::pressed(&row, snapshot.as_deref(), shared),
         // The press may have run and its record can't be read.
         _ => Answer::refusal(format!("{}; {}", unavailable(), answer::MAY_HAVE_SAVED)),
     }
@@ -416,7 +417,7 @@ async fn repeat(
         shared::may_repeat(store, place, &row)?;
     }
     let snapshot = snapshot_of(store, &row).filter(|_| !placed);
-    Ok(answer::pressed(&row, snapshot.as_deref()))
+    Ok(answer::pressed(&row, snapshot.as_deref(), placed))
 }
 
 /// The data file of the app version a press ran on.
