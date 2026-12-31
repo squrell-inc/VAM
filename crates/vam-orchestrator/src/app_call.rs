@@ -51,6 +51,7 @@ use crate::page_calls::{
 use crate::pages::PageRow;
 use crate::session::{AppSessionError, LiveSession, ObservedState};
 use crate::small_app;
+use crate::timing::{app_cold, app_finish, app_part, app_timed, AppPart, AppTimer};
 use crate::workflow::SqliteWorkflowStore;
 
 mod core_press;
@@ -167,15 +168,23 @@ pub async fn handle(job: CallJob) -> Reply {
                 None => continue,
             },
             Ok(Begun::New { call_id }) => {
+                let timer = AppTimer::start("press", &job.page.page_id);
                 let task = {
                     let job = job.clone();
                     let call_id = call_id.clone();
-                    tokio::spawn(async move { run_new(&job, &call_id).await })
+                    tokio::spawn(app_timed(timer.clone(), async move {
+                        run_new(&job, &call_id).await
+                    }))
                 };
                 return match task.await {
                     // The task took and dropped the Space's turn: the page is drawn after it
                     // (PL-R3), and only here, never on the replay path (PL-R4).
-                    Ok(reply) => crate::app_call_page::attach_page(&job, reply).await,
+                    Ok(reply) => {
+                        let drawing = crate::app_call_page::attach_page(&job, reply);
+                        let reply = app_timed(timer.clone(), drawing).await;
+                        app_finish(&timer, reply.http_status);
+                        reply
+                    }
                     Err(_) => {
                         let reply = unknown_end(
                             &job.page,
@@ -650,7 +659,10 @@ pub struct Target {
 }
 
 async fn admit(job: &CallJob, mut ctx: CallContext) -> Reply {
-    let _turn: Turn = match queues().call_turn(&ctx.space_id).await {
+    let asked_at = std::time::Instant::now();
+    let turn = queues().call_turn(&ctx.space_id).await;
+    app_part(AppPart::Line, asked_at);
+    let _turn: Turn = match turn {
         Ok(turn) => turn,
         Err(busy) => {
             // Never ran: a refusal. The row keeps its key, so a retry replays this answer.
@@ -678,8 +690,16 @@ async fn admit(job: &CallJob, mut ctx: CallContext) -> Reply {
     if let Err(reply) = data_before_a_start(&job.store, &layout, &ctx.page, &ctx.manifest).await {
         return refuse(&job.store, &ctx.call_id, reply);
     }
-    let target = match ensure_session(job, &ctx).await {
-        Ok(t) => t,
+    let starting = std::time::Instant::now();
+    let ensured = ensure_session(job, &ctx).await;
+    app_part(AppPart::Machine, starting);
+    let target = match ensured {
+        Ok(t) => {
+            if t.cold_start {
+                app_cold();
+            }
+            t
+        }
         Err(reply) => {
             return finish_capacity(&job.store, &ctx, None, false, reply);
         }
