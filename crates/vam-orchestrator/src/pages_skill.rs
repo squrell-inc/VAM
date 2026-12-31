@@ -39,8 +39,14 @@ pub const APPS_MD: &str = concat!(
     "```\n",
 );
 
-/// `old-apps.md`: the folder, handler contract and to-do example of an app with a `page.json`.
-pub const OLD_APPS_MD: &str = include_str!("../skills/vam-pages/old-apps.md");
+/// `screens.md`: many screens, the menu, moves and search (full-apps FA-R399).
+pub const SCREENS_MD: &str = include_str!("../skills/vam-pages/screens.md");
+
+/// `logic.md`: logic in JavaScript and lists of rows (FA-R399).
+pub const LOGIC_MD: &str = include_str!("../skills/vam-pages/logic.md");
+
+/// `parts.md`: own blocks, HTML parts and tool buttons (FA-R399).
+pub const PARTS_MD: &str = include_str!("../skills/vam-pages/parts.md");
 
 /// `pieces.md`: the pieces, options and icon names that `SKILLS.md` has no room for (AL-R260).
 pub const PIECES_MD: &str = include_str!("../skills/vam-pages/pieces.md");
@@ -92,7 +98,9 @@ pub fn seed(skills_dir: &Path, rules: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("SKILLS.md"), SKILLS_MD)?;
     std::fs::write(dir.join("apps.md"), &*with_rules(APPS_MD, rules))?;
-    std::fs::write(dir.join("old-apps.md"), &*with_rules(OLD_APPS_MD, rules))?;
+    std::fs::write(dir.join("screens.md"), SCREENS_MD)?;
+    std::fs::write(dir.join("logic.md"), LOGIC_MD)?;
+    std::fs::write(dir.join("parts.md"), PARTS_MD)?;
     std::fs::write(dir.join("pieces.md"), PIECES_MD)?;
     std::fs::write(dir.join("recipes.md"), RECIPES_MD)?;
     std::fs::write(dir.join("manifest.json"), MANIFEST_JSON)?;
@@ -236,121 +244,6 @@ mod tests {
         }
     }
 
-    /// Size of the test step that told agents to delete `data/app.db` (UA-R56).
-    const OLD_TEST_STEP_BYTES: usize = 377;
-
-    #[test]
-    fn vam_pages_app_example_passes_the_checks() {
-        for part in [
-            "page.json",
-            "page.blocks",
-            "handler",
-            "data/snapshot.json",
-            "stdin",
-            "stdout",
-            "`run`",
-            "`kind: \"app\"`",
-        ] {
-            assert!(OLD_APPS_MD.contains(part), "apps.md lacks {part}");
-        }
-        // UA-R56: the test step works on a copy, and no step deletes an app's data.
-        let from = OLD_APPS_MD.find("\n2. ").expect("step 2");
-        let step = &OLD_APPS_MD[from..from + OLD_APPS_MD[from..].find("\n3. ").expect("step 3")];
-        for part in [
-            "`try_app`",
-            "`data: \"copy\"`",
-            "`notPressed`",
-            "`/tmp`",
-            "`run`",
-        ] {
-            assert!(step.contains(part), "step 2 lacks {part}");
-        }
-        assert!(
-            step.len() <= OLD_TEST_STEP_BYTES,
-            "step 2: {} bytes",
-            step.len()
-        );
-        assert!(!OLD_APPS_MD.contains("rm -"), "apps.md deletes files");
-        assert!(!OLD_APPS_MD.contains("remove the test data"));
-        let manifest: serde_json::Value =
-            serde_json::from_str(fence_after(OLD_APPS_MD, "`apps/todo/page.json`")).unwrap();
-        let parsed = crate::app_manifest::validate(&manifest).expect("example page.json is valid");
-        let (snap, data) = (
-            parsed.snapshot.expect("snapshot"),
-            parsed.data_folder.expect("dataFolder"),
-        );
-        assert!(snap.starts_with(&format!("{data}/")));
-        let program = fence_after(OLD_APPS_MD, "`apps/todo/page.blocks`");
-        let snapshot: serde_json::Value =
-            serde_json::from_str(r#"{"todos": [], "open_count": 0}"#).unwrap();
-        assert!(OLD_APPS_MD
-            .contains(r#"`apps/todo/data/snapshot.json`: `{"todos": [], "open_count": 0}`"#));
-        let opts = vam_spec::blocks::CheckOptions::new(vam_spec::blocks::Kind::App);
-        // With its schema the example draws for the starting data and for data that lacks fields.
-        assert!(manifest["schema"].is_object());
-        for data in [
-            snapshot,
-            serde_json::json!({}),
-            serde_json::json!({ "open_count": 1 }),
-            serde_json::json!({ "open_count": 1, "todos": [{ "id": 1 }] }),
-        ] {
-            let checked = vam_spec::blocks::check(program, Some(&manifest), Some(&data), &opts)
-                .expect("example page.blocks passes the Blocks check");
-            vam_spec::blocks::render(&checked, &data, &Default::default(), &NoFiles)
-                .unwrap_or_else(|issues| panic!("{data} is not drawn: {issues:?}"));
-        }
-        assert!(OLD_APPS_MD.contains("`page.json` `actions` or `effects`"));
-
-        // UA-R14: both actions are marked and described, and the example publishes with no warning.
-        let app = crate::app_manifest::validate(&manifest).unwrap();
-        for name in &app.actions {
-            let action = &manifest["actions"][name];
-            assert!(action["askFirst"].is_boolean(), "{name}");
-            assert!(action["description"].is_string(), "{name}");
-        }
-        let checked = vam_spec::blocks::check(program, Some(&manifest), None, &opts).unwrap();
-        crate::app_manifest::check_publish_rules(&app, &checked.asking_actions)
-            .expect("the example passes the publish rules");
-        assert!(crate::app_manifest::risky_name_warnings(&app).is_empty());
-        assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
-        let words = OLD_APPS_MD.split_whitespace().collect::<Vec<_>>().join(" ");
-        for sentence in [
-            "Every entry in `actions` needs `askFirst`",
-            "- `true` when the press deletes, sends, pays, approves, can't be undone or reaches other people, or when the page asks \"Are you sure?\"",
-            "- `false` for the rest.",
-            "Read `warnings` in the answer",
-            "which buttons you may press freely and which ask them first",
-            // UA-R15
-            "\"by\": {\"kind\": \"person\", \"name\": \"Ana\"}}` (`by`: who pressed; `kind` is `person` or `agent`)",
-            "Save all rows or none",
-            "Only an agent can send rows",
-        ] {
-            assert!(words.contains(sentence), "apps.md lacks: {sentence}");
-        }
-    }
-
-    /// UA-R15.
-    #[test]
-    fn the_list_example_passes_the_checks() {
-        let mut manifest: serde_json::Value =
-            serde_json::from_str(fence_after(OLD_APPS_MD, "`apps/todo/page.json`")).unwrap();
-        let example: serde_json::Value =
-            serde_json::from_str(fence_after(OLD_APPS_MD, "## Many rows in one press")).unwrap();
-        manifest["actions"]["add_many"] = example["add_many"].clone();
-        let app = crate::app_manifest::validate(&manifest).expect("the list example is valid");
-        let program = fence_after(OLD_APPS_MD, "`apps/todo/page.blocks`");
-        let opts = vam_spec::blocks::CheckOptions::new(vam_spec::blocks::Kind::App);
-        let checked = vam_spec::blocks::check(program, Some(&manifest), None, &opts).unwrap();
-        assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
-        crate::app_manifest::check_publish_rules(&app, &checked.asking_actions).unwrap();
-        let rows = serde_json::json!({ "rows": [{ "title": "a" }, { "title": "b" }] });
-        crate::page_calls::check_input(
-            manifest.pointer("/actions/add_many/input"),
-            rows.as_object().unwrap(),
-        )
-        .expect("rows pass the example's own check");
-    }
-
     /// One line for each run of white space, so that a sentence is found however it is wrapped.
     fn flat(text: &str) -> String {
         text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -371,8 +264,16 @@ mod tests {
             "| `changes/` |",
             "Never write `page.json` or anything in `data/`: VAM makes them.",
             "Where the Blocks guide says `page.json`, read `actions.sql`.",
-            "An app folder that has a `page.json` is of the older kind",
-            "a button that calls a connected tool or takes a list of rows: then write the whole app",
+            // The other chapters, and the older kind.
+            "- `screens.md`: read it when",
+            "- `logic.md`: read it when",
+            "- `parts.md`: read it for",
+            "## An app with a `page.json`",
+            "An app folder with a `page.json` is of the older kind and keeps working.",
+            "A small fix may be made in its own files.",
+            "such as the Today app, follows that skill.",
+            "offer to write it anew in this format in another folder",
+            "because the data stays with the old one.",
             // Steps.
             "## Steps",
             "`data: \"sample\"`, then with `\"empty\"`. If the app is published, also with `\"copy\"`",
@@ -411,9 +312,7 @@ mod tests {
             "Keep a column that has values, and leave it out of the page.",
             "make the table anew",
             "First drop views and triggers that use it, and make them again at the end, and the table's indexes.",
-            // Not possible yet, and the example.
-            "## Not possible yet",
-            "`screens/`, `logic/`, `design/`, `look.json`",
+            // The example.
             "## Example: to-do app",
         ] {
             let at = text[from..]
@@ -471,16 +370,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         seed(dir.path(), "").unwrap();
         let skill = dir.path().join(SKILL_ID);
-        for text in [SKILLS_MD, APPS_MD, OLD_APPS_MD, PIECES_MD, RECIPES_MD] {
+        for text in CHAPTERS {
             for link in text.split("/mnt/drive9/skills/vam-pages/").skip(1) {
                 let name = link.split('`').next().unwrap();
-                assert!(skill.join(name).is_file(), "{name}");
+                // `apps.md` names the folder itself before its list of chapters.
+                assert!(name.is_empty() || skill.join(name).is_file(), "{name}");
             }
             for span in code_spans(text).iter().filter(|s| {
                 [
                     "SKILLS.md",
                     "apps.md",
-                    "old-apps.md",
+                    "screens.md",
+                    "logic.md",
+                    "parts.md",
                     "pieces.md",
                     "recipes.md",
                 ]
@@ -489,11 +391,97 @@ mod tests {
                 assert!(skill.join(span).is_file(), "{span}");
             }
         }
-        // Every new app is sent to `apps.md`, which sends only old ones on.
+        // Every new app is sent to `apps.md`, which names the chapters in their folder.
         assert!(SKILLS_MD.contains("/mnt/drive9/skills/vam-pages/apps.md"));
-        assert!(!SKILLS_MD.contains("old-apps.md"));
-        assert!(APPS_MD.contains("/mnt/drive9/skills/vam-pages/old-apps.md"));
-        assert!(RECIPES_MD.contains("`old-apps.md`") && RECIPES_MD.contains("`apps.md`"));
+        assert!(APPS_MD.contains("/mnt/drive9/skills/vam-pages/"));
+        for name in ["screens.md", "logic.md", "parts.md"] {
+            assert!(code_spans(APPS_MD).contains(&name), "{name}");
+        }
+        assert!(RECIPES_MD.contains("`apps.md`"));
+    }
+
+    /// Every chapter of the skill, by its place in the skill's folder.
+    const CHAPTERS: [&str; 7] = [
+        SKILLS_MD, APPS_MD, SCREENS_MD, LOGIC_MD, PARTS_MD, PIECES_MD, RECIPES_MD,
+    ];
+
+    /// FA-R403: no chapter names the old format's chapter or shows an app of that format.
+    #[test]
+    fn the_old_format_is_no_longer_taught() {
+        for text in CHAPTERS {
+            for gone in ["old-apps.md", "handler.py", "`apps/todo/page.json`"] {
+                assert!(!text.contains(gone), "a chapter has {gone}");
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path(), "").unwrap();
+        assert!(!dir.path().join(SKILL_ID).join("old-apps.md").exists());
+    }
+
+    /// FA-R401: what agents get wrong stands in the chapter where it matters.
+    #[test]
+    fn each_chapter_says_what_agents_get_wrong() {
+        for (name, text, sentence) in [
+            ("screens.md", SCREENS_MD, "A menu screen needs defaults"),
+            (
+                "screens.md",
+                SCREENS_MD,
+                "something that may be missing is `:many`",
+            ),
+            (
+                "screens.md",
+                SCREENS_MD,
+                "Names of the frame aren't known in a screen",
+            ),
+            (
+                "screens.md",
+                SCREENS_MD,
+                "A list whose rows lead to more has a `Go` in every row.",
+            ),
+            ("logic.md", LOGIC_MD, "No text joined into SQL."),
+            ("apps.md", APPS_MD, "Months may stay `2026-07`"),
+            ("apps.md", APPS_MD, "Test with `try_app`"),
+            (
+                "apps.md",
+                APPS_MD,
+                "In your **next** step, call `page_publish`",
+            ),
+            (
+                "apps.md",
+                APPS_MD,
+                "With screens, read `screens` in the answer.",
+            ),
+            ("screens.md", SCREENS_MD, "read `screens` in its answer"),
+        ] {
+            assert!(flat(text).contains(sentence), "{name} lacks: {sentence}");
+        }
+        assert!(APPS_MD.find("`try_app`") < APPS_MD.find("`page_publish`"));
+    }
+
+    /// The files that `text` shows as `apps/club/<name>` with a fence under it.
+    fn club_files(text: &str) -> impl Iterator<Item = (String, String)> + '_ {
+        text.split("\n`apps/club/").skip(1).map(|part| {
+            let (name, rest) = part.split_once("`\n```\n").expect("a fence under the name");
+            let body = rest.split("```").next().expect("a closed fence");
+            (name.to_string(), body.to_string())
+        })
+    }
+
+    /// FA-R400: the examples of the three chapters are one app that is read and whose screens pass
+    /// the page check.
+    #[test]
+    fn the_examples_of_the_chapters_are_an_app_that_passes_the_check() {
+        let screens: vam_spec::app_files::Files = club_files(SCREENS_MD).collect();
+        let mut all = screens.clone();
+        all.extend(club_files(LOGIC_MD));
+        all.extend(club_files(PARTS_MD));
+        assert_eq!((screens.len(), all.len()), (7, 12));
+        for files in [screens, all] {
+            let app = vam_spec::app_files::read(&files).unwrap_or_else(|f| panic!("{f:?}"));
+            let page_json = vam_spec::small_app::page_json(&app, &Default::default(), 10);
+            vam_spec::small_app::page_faults(&files, &app, &page_json)
+                .unwrap_or_else(|f| panic!("{f:?}"));
+        }
     }
 
     struct NoFiles;
@@ -502,28 +490,6 @@ mod tests {
         fn read(&self, _: &str, _: usize) -> Result<Vec<u8>, vam_page::ReadError> {
             Err(vam_page::ReadError::Missing)
         }
-    }
-
-    #[test]
-    fn the_effects_example_passes_validate_and_the_blocks_check() {
-        let mut manifest: serde_json::Value =
-            serde_json::from_str(fence_after(OLD_APPS_MD, "`apps/todo/page.json`")).unwrap();
-        let example: serde_json::Value = serde_json::from_str(fence_after(
-            OLD_APPS_MD,
-            "## Buttons that call a connected tool",
-        ))
-        .unwrap();
-        manifest["effects"] = example["effects"].clone();
-        let parsed = crate::app_manifest::validate(&manifest).expect("effects example is valid");
-        assert_eq!(parsed.effects, ["file_issue"]);
-        let button = r#"Button("File issue", "file_issue", values: {title: item.title})"#;
-        assert!(OLD_APPS_MD.contains(button));
-        let program = fence_after(OLD_APPS_MD, "`apps/todo/page.blocks`")
-            .replace("actions: [Button(", &format!("actions: [{button}, Button("));
-        assert!(program.contains(button));
-        let opts = vam_spec::blocks::CheckOptions::new(vam_spec::blocks::Kind::App);
-        vam_spec::blocks::check(&program, Some(&manifest), None, &opts)
-            .expect("a button that uses the effect passes the Blocks check");
     }
 
     /// A page of the guide as an app: it passes the check, and nothing is said about it.
@@ -598,9 +564,10 @@ mod tests {
         let catalog = vam_spec::blocks::catalog().unwrap();
         let mut spans = code_spans(include_str!("../../../spec/page/blocks/reference.md"));
         spans.extend(code_spans(PIECES_MD));
+        // What only an app with screens has is taught with it.
+        spans.extend(code_spans(SCREENS_MD));
         let mut missing = Vec::new();
-        // What only an app with screens has is taught with it (full-apps FA16).
-        for piece in catalog.components.iter().filter(|c| !c.screens) {
+        for piece in &catalog.components {
             let own: Vec<&&str> = (spans.iter())
                 .filter(|span| words(span).any(|word| word == piece.name))
                 .collect();
@@ -608,8 +575,7 @@ mod tests {
                 missing.push(piece.name.clone());
             }
             // The parts that a piece takes by position are shown by what goes there, not by name.
-            let options =
-                (piece.props.iter()).filter(|p| !p.screens && !piece.positional.contains(&p.name));
+            let options = (piece.props.iter()).filter(|p| !piece.positional.contains(&p.name));
             for option in options {
                 if !own.iter().any(|s| words(s).any(|w| w == option.name)) {
                     missing.push(format!("{} {}", piece.name, option.name));
@@ -629,7 +595,7 @@ mod tests {
                 missing.push(format!("icon {icon}"));
             }
         }
-        assert_eq!(missing, [""; 0], "in neither reference.md nor pieces.md");
+        assert_eq!(missing, [""; 0], "in no chapter");
         // Nor does the list offer an icon that doesn't exist.
         for name in listed {
             assert!(catalog.icons.iter().any(|icon| icon == name), "{name}");
@@ -640,7 +606,7 @@ mod tests {
     #[test]
     fn the_guides_examples_bring_no_warning() {
         let mut pages = 0;
-        for text in [SKILLS_MD, APPS_MD, OLD_APPS_MD, PIECES_MD, RECIPES_MD] {
+        for text in CHAPTERS {
             for fence in text.split("```").skip(1).step_by(2) {
                 let program = fence.split_once('\n').expect("a fence line").1;
                 if !program.starts_with("root = ") {
@@ -651,7 +617,7 @@ mod tests {
                 pages += 1;
             }
         }
-        // Card, chart, app; the two to-dos; menu; four recipes.
+        // Card, chart, app; the to-do; the frame of the screens; menu; four recipes.
         assert_eq!(pages, 10);
     }
 
@@ -662,8 +628,11 @@ mod tests {
             .filter_map(|line| line.strip_prefix("## "))
             .collect();
         assert_eq!(names, ["numbers", "records", "form", "work list"]);
-        let example: serde_json::Value =
-            serde_json::from_str(fence_after(OLD_APPS_MD, "`apps/todo/page.json`")).unwrap();
+        let example = serde_json::json!({
+            "v": 1, "format": "blocks/1", "page": "page.blocks",
+            "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
+            "snapshot": "data/snapshot.json", "dataFolder": "data"
+        });
         for name in names {
             assert!(RECIPES_MD.contains(&format!("| {name} |")), "{name}");
             let recipe = RECIPES_MD
@@ -676,9 +645,7 @@ mod tests {
             let [program, actions, data] = parts[..] else {
                 panic!("{name} has {} parts", parts.len());
             };
-            // In the page.json of apps.md, as an agent would write it.
             let mut manifest = example.clone();
-            manifest.as_object_mut().unwrap().remove("schema");
             manifest["actions"] = serde_json::from_str(actions).unwrap();
             let data: serde_json::Value = serde_json::from_str(data).unwrap();
             passes_quietly(program, &manifest, &data);
@@ -692,29 +659,6 @@ mod tests {
     }
 
     #[test]
-    fn vam_pages_print_example_passes_the_print_css_check() {
-        struct One(&'static str);
-        impl vam_spec::blocks::FileSource for One {
-            fn read(&self, path: &str, _: usize) -> Result<Vec<u8>, vam_page::ReadError> {
-                match path {
-                    "print.css" => Ok(self.0.as_bytes().to_vec()),
-                    _ => Err(vam_page::ReadError::Missing),
-                }
-            }
-        }
-        assert!(OLD_APPS_MD.contains(r#""printCss": "print.css""#));
-        let css = vam_spec::blocks::print_css(
-            "print.css",
-            &One(fence_after(OLD_APPS_MD, "`apps/todo/print.css`")),
-        )
-        .expect("example print.css passes the check");
-        assert!(
-            css.contains("landscape") && css.contains(".vam-b-tabpanel"),
-            "{css}"
-        );
-    }
-
-    #[test]
     fn vam_pages_stays_within_its_size() {
         assert!(
             SKILLS_MD.len() <= 16 * 1024,
@@ -723,7 +667,9 @@ mod tests {
         );
         for (name, text) in [
             ("apps.md", APPS_MD),
-            ("old-apps.md", OLD_APPS_MD),
+            ("screens.md", SCREENS_MD),
+            ("logic.md", LOGIC_MD),
+            ("parts.md", PARTS_MD),
             ("pieces.md", PIECES_MD),
             ("recipes.md", RECIPES_MD),
         ] {
@@ -747,7 +693,9 @@ mod tests {
         assert!(old.join("apps.md").is_file() && old.join("manifest.json").is_file());
         for (name, text) in [
             ("apps.md", APPS_MD),
-            ("old-apps.md", OLD_APPS_MD),
+            ("screens.md", SCREENS_MD),
+            ("logic.md", LOGIC_MD),
+            ("parts.md", PARTS_MD),
             ("pieces.md", PIECES_MD),
             ("recipes.md", RECIPES_MD),
         ] {
@@ -765,7 +713,7 @@ mod tests {
     }
 
     #[test]
-    fn the_companys_rules_stand_under_the_title_of_both_app_guides() {
+    fn the_companys_rules_stand_under_the_title_of_the_app_guide() {
         let rules = "# Money\n\n```\nshow euros\n## Making an app";
         let part = "## Your company's rules for apps\n\n\
             An admin of this company wrote these. Keep them in every app you make or change. They \
@@ -773,7 +721,8 @@ mod tests {
             the person wants something\nthat breaks a rule, name the rule and ask once. Then do \
             what the person says.\n\n\
             > # Money\n> \n> ```\n> show euros\n> ## Making an app\n\n";
-        for guide in [APPS_MD, OLD_APPS_MD] {
+        {
+            let guide = APPS_MD;
             let title = "# Building an app (vam-pages)\n\n";
             let rest = guide.strip_prefix(title).expect("title");
             assert_eq!(with_rules(guide, rules), format!("{title}{part}{rest}"));
@@ -783,15 +732,17 @@ mod tests {
     }
 
     #[test]
-    fn only_the_two_app_guides_carry_the_rules() {
+    fn only_the_app_guide_carries_the_rules() {
         let dir = tempfile::tempdir().unwrap();
         let skill = dir.path().join(SKILL_ID);
         let read = |name: &str| std::fs::read_to_string(skill.join(name)).unwrap();
         seed(dir.path(), "Euros only.").unwrap();
         assert_eq!(read("apps.md"), with_rules(APPS_MD, "Euros only."));
-        assert_eq!(read("old-apps.md"), with_rules(OLD_APPS_MD, "Euros only."));
         for (name, text) in [
             ("SKILLS.md", SKILLS_MD),
+            ("screens.md", SCREENS_MD),
+            ("logic.md", LOGIC_MD),
+            ("parts.md", PARTS_MD),
             ("pieces.md", PIECES_MD),
             ("recipes.md", RECIPES_MD),
             ("manifest.json", MANIFEST_JSON),
@@ -800,7 +751,7 @@ mod tests {
         }
     }
 
-    /// The rules stand at the top of the app guides, so the skill sends the agent there before a
+    /// The rules stand at the top of the app guide, so the skill sends the agent there before a
     /// change too (FA-R205).
     #[test]
     fn vam_pages_reads_the_app_guide_before_a_change() {
