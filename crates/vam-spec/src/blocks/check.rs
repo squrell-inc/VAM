@@ -120,6 +120,8 @@ pub(crate) struct Checker<'a> {
     pub(crate) used_actions: Vec<String>,
     /// Actions a Form or Button asks about: it has a `confirm`, or the tone "danger".
     pub(crate) asking_actions: Vec<String>,
+    /// The actions whose button or form has a `confirm`.
+    pub(crate) confirming_actions: Vec<String>,
     reached: HashSet<String>,
     nodes: usize,
     depth: usize,
@@ -221,6 +223,7 @@ impl<'a> Checker<'a> {
             seen: HashSet::new(),
             used_actions: Vec::new(),
             asking_actions: Vec::new(),
+            confirming_actions: Vec::new(),
             reached: HashSet::new(),
             nodes: 0,
             depth: 0,
@@ -2618,9 +2621,13 @@ impl<'a> Checker<'a> {
         if !self.used_actions.contains(&aname) {
             self.used_actions.push(aname.clone());
         }
-        let asks = get("confirm")
+        let confirms = get("confirm")
             .and_then(|c| self.deref_quiet(c))
-            .is_some_and(|c| !matches!(c.kind, ExprKind::Null))
+            .is_some_and(|c| !matches!(c.kind, ExprKind::Null));
+        if confirms && !self.confirming_actions.contains(&aname) {
+            self.confirming_actions.push(aname.clone());
+        }
+        let asks = confirms
             || get("tone")
                 .and_then(|t| self.deref_quiet(t))
                 .is_some_and(|t| is_str(t) == Some("danger"));
