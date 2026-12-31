@@ -44,8 +44,10 @@ select id, title from to_check order by id;
 `actions.sql`
 ```
 -- name: close_month () :ask "Month closed"
+-- Clears the checks
 delete from to_check;
 -- name: check_done (id: integer) :free "Done"
+-- Takes off one check
 delete from to_check where id = :id;
 ```
 `tables.sql`
@@ -97,8 +99,10 @@ select distinct owner as value, owner as label from customer order by owner;
 `actions.sql`
 ```
 -- name: add_customer (name: text, owner: text, renews: date) :free "{name} added"
+-- A new customer
 insert into customer (name, owner, renews) values (:name, :owner, :renews);
 -- name: renew (id: integer) :free "Renewed"
+-- One year more
 update customer set renews = date(renews, '+1 year'), state = 'Active' where id = :id;
 ```
 `tables.sql`
@@ -132,13 +136,14 @@ request = Row([Text("{date(item.first_day)} to {date(item.last_day)}"), Badge(it
 `queries.sql`
 ```
 -- name: days :one
-select 25 - count(*) as remaining from request where state = 'Approved';
+select cast(25 - total(julianday(last_day) - julianday(first_day) + 1) as integer) as remaining from request where state = 'Approved';
 -- name: requests :many
 select first_day, last_day, state from request order by first_day desc;
 ```
 `actions.sql`
 ```
 -- name: send_request (kind: text, first_day: date, last_day: date, note: text = "") :ask "Request sent"
+-- Asks for time off
 insert into request (kind, first_day, last_day, note) values (:kind, :first_day, :last_day, :note);
 ```
 `tables.sql`
@@ -184,8 +189,10 @@ select distinct customer as value, customer as label from orders order by custom
 `actions.sql`
 ```
 -- name: add_order (what: text, customer: text, note: text = "") :free "Order added"
+-- Due in a week
 insert into orders (what, customer, note, due) values (:what, :customer, :note, date('now', '+7 days'));
 -- name: pack_order (id: integer) :free "Packed"
+-- Marks it packed
 update orders set state = 'Packed' where id = :id;
 ```
 `tables.sql`
