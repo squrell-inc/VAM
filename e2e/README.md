@@ -245,6 +245,12 @@ not killed), writes `bench-results.json` with `stoppedAt: "max-usd"`, `maxUsd` a
 whose cost is unknown stops the run too (`stoppedAt: "cost-missing"`). A stopped result is never copied to `bench/results`.
 Under `--mock` the cap counts 1 micro-USD per token, so it can be tried for free.
 
+`--stop-run-usd <amount>` (with `--bench`) also stops a running trial through `POST /v1/runs/{id}/stop`, once the calls it
+has made cost that much or one has no known cost. `--reserve-usd <amount>` (with `--max-usd`) starts no trial unless that
+much of the cap is left (`stoppedAt: "reserve-usd"`, exit 3). `bench.yml` takes both as `stop_run_usd` and `reserve_usd`.
+The CRM from one message (task set 0.9.0) runs with `--stop-run-usd 0.90 --reserve-usd 1`; its mock is free:
+`scripts/e2e/run.sh --bench --mock --scenarios a-model-builds-a-crm-from-one-message`.
+
 `--grid <names>` (with `--bench`) runs each trial as the control and then once per name with one switch changed
 (`loop-detect`, `repair-budget`, `thinking-keep`, `tool-search`, `capability-map`, `judge`; see
 `crates/vam-e2e/src/grid.rs`). An unknown name, or one whose change the profile already has, is refused before any

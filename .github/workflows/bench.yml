@@ -47,6 +47,14 @@ on:
         description: "Spend cap per job in USD (the runner stops starting trials past it)"
         required: false
         default: "2"
+      stop_run_usd:
+        description: "Stop a running trial once its calls cost this many USD, or one has no known cost (e.g. 0.90). Empty: no stop. Not with slices"
+        required: false
+        default: ""
+      reserve_usd:
+        description: "Start no trial unless this many USD of max_usd_per_job are left (e.g. 1). Empty: no reserve. Not with slices"
+        required: false
+        default: ""
       scenarios:
         description: "Comma list of scenario ids (default: the 0.1.0 bench scenarios)"
         required: false
@@ -141,6 +149,8 @@ jobs:
       TASK_SET: ${{ inputs.task_set || '0.1.0' }}
       K: ${{ inputs.k || '5' }}
       MAX_USD: ${{ inputs.max_usd_per_job || '2' }}
+      STOP_RUN_USD: ${{ inputs.stop_run_usd }}
+      RESERVE_USD: ${{ inputs.reserve_usd }}
       SCENARIOS_IN: ${{ inputs.scenarios }}
       GRID: ${{ inputs.grid }}
       SLICES: ${{ inputs.slices }}
@@ -281,6 +291,9 @@ jobs:
             # The switch grid (HH-R97): the control, then one variant per name; --max-usd covers all of it.
             GRID="$(tr -d ' ' <<<"$GRID")"
             [ -z "$GRID" ] || args+=(--grid "$GRID")
+            # The money guards of a paid run (full-apps FA-R430).
+            [ -z "$STOP_RUN_USD" ] || args+=(--stop-run-usd "$STOP_RUN_USD")
+            [ -z "$RESERVE_USD" ] || args+=(--reserve-usd "$RESERVE_USD")
           fi
           rc=0
           if [ "$IS_MOCK" = "true" ]; then
@@ -429,6 +442,10 @@ jobs:
             fi
             g="$RUNNER_TEMP/bench/bench-grid.md"
             if [ -f "$g" ]; then echo; cat "$g"; fi
+            # The CRM judge's nine points (full-apps FA-R429), after the key grep.
+            for j in "$RUNNER_TEMP"/bench/crm-judge/*/judge.md; do
+              if [ -f "$j" ]; then echo; cat "$j"; fi
+            done
           } | tee -a "$GITHUB_STEP_SUMMARY"
           # The rows in the job log as well (after the key grep), for readers who cannot fetch the artifact.
           if [ -f "$f" ]; then
@@ -470,6 +487,7 @@ jobs:
             ${{ runner.temp }}/bench/bench-cases.jsonl
             ${{ runner.temp }}/bench/summary.json
             ${{ runner.temp }}/bench/briefs/
+            ${{ runner.temp }}/bench/crm-judge/
             ${{ runner.temp }}/bench/vamd/vamd.log
             ${{ runner.temp }}/vmlogs/
           if-no-files-found: warn

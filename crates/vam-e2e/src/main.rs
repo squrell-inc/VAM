@@ -108,6 +108,13 @@ enum Cmd {
         /// cost is unknown stops the run too. A running trial is not killed.
         #[arg(long)]
         max_usd: Option<f64>,
+        /// With --bench: stop a running trial through `POST /v1/runs/{id}/stop` once its calls
+        /// so far cost this many USD, or one has no known cost.
+        #[arg(long)]
+        stop_run_usd: Option<f64>,
+        /// With --bench and --max-usd: start no trial unless this many USD of the cap are left.
+        #[arg(long)]
+        reserve_usd: Option<f64>,
         /// With --bench: run each trial as the control and once per grid name with that one
         /// switch changed (loop-detect, repair-budget, thinking-keep, tool-search,
         /// capability-map, judge). Repeat or comma-separate. `--max-usd` covers the whole grid.
@@ -293,6 +300,8 @@ fn main() -> ExitCode {
             k,
             profile,
             max_usd,
+            stop_run_usd,
+            reserve_usd,
             grid,
             live,
             only,
@@ -302,6 +311,14 @@ fn main() -> ExitCode {
             cases,
             resume,
         } => {
+            if (stop_run_usd.is_some() || reserve_usd.is_some())
+                && (slice.is_some() || live.is_some())
+            {
+                eprintln!(
+                    "vam-e2e run: --stop-run-usd and --reserve-usd are not for --slice or --live"
+                );
+                return ExitCode::from(2);
+            }
             if slice.is_some() || cases.is_some() || resume.is_some() {
                 let flags = vam_e2e::run_cmd::SliceFlags {
                     bench,
@@ -473,14 +490,33 @@ fn main() -> ExitCode {
                 || task_set_version.is_some()
                 || profile.is_some()
                 || max_usd.is_some()
+                || stop_run_usd.is_some()
+                || reserve_usd.is_some()
                 || !grid.is_empty();
             if flags && !bench {
-                eprintln!("vam-e2e run: --mock, --real, --model, --provider, --recorded, --task-set-version, --profile, --max-usd, --grid and -k need --bench");
+                eprintln!("vam-e2e run: --mock, --real, --model, --provider, --recorded, --task-set-version, --profile, --max-usd, --stop-run-usd, --reserve-usd, --grid and -k need --bench");
                 return ExitCode::from(2);
             }
             let max_usd_micro = match max_usd.map(vam_e2e::bench::parse_max_usd).transpose() {
                 Ok(v) => v,
                 Err(e) => {
+                    eprintln!("vam-e2e run: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            if reserve_usd.is_some() && max_usd.is_none() {
+                eprintln!("vam-e2e run: --reserve-usd needs --max-usd");
+                return ExitCode::from(2);
+            }
+            let usd = |flag: &str, v: Option<f64>| {
+                v.map(|v| vam_e2e::bench::parse_usd(flag, v)).transpose()
+            };
+            let (stop_run_micro, reserve_micro) = match (
+                usd("--stop-run-usd", stop_run_usd),
+                usd("--reserve-usd", reserve_usd),
+            ) {
+                (Ok(a), Ok(b)) => (a, b),
+                (Err(e), _) | (_, Err(e)) => {
                     eprintln!("vam-e2e run: {e}");
                     return ExitCode::from(2);
                 }
@@ -495,6 +531,8 @@ fn main() -> ExitCode {
                 k,
                 profile,
                 max_usd_micro,
+                stop_run_micro,
+                reserve_micro,
                 grid,
             });
             let budget = match vam_e2e::run_cmd::parse_budget(&budget) {
