@@ -10,6 +10,7 @@ use super::model::{Call, Expr, ExprKind, PathRoot, Stmt};
 use super::parse::{parse_inner, valid_name};
 use super::schema::{nearest, num_type, stype};
 use super::{ask, Kind};
+use crate::app_files::design::is_class_arg;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -21,6 +22,9 @@ pub(super) mod screens;
 
 #[path = "part_use.rs"]
 mod part_use;
+
+#[path = "class_use.rs"]
+mod class_use;
 
 pub(crate) const MAX_COLS: usize = 12;
 pub(crate) const MAX_ROW_ACTIONS: usize = 3;
@@ -125,6 +129,8 @@ pub(crate) struct Checker<'a> {
     screens: Option<screens::Screens<'a>>,
     /// The HTML parts of the app.
     pub(crate) parts: Option<&'a super::parts::Parts>,
+    /// The app is made of files, so a piece takes `class:` (full-apps FA-R330).
+    pub(crate) classes: bool,
 }
 
 fn relocate(e: &mut Expr, line: u32, col: u32) {
@@ -219,6 +225,7 @@ impl<'a> Checker<'a> {
             aborted: false,
             screens: None,
             parts: None,
+            classes: false,
         }
     }
 
@@ -1840,6 +1847,7 @@ impl<'a> Checker<'a> {
                 return;
             }
         }
+        self.class_args(call, path, ctx);
         if self.screen_comp(call, e, path, ctx) {
             return;
         }
@@ -1914,6 +1922,10 @@ impl<'a> Checker<'a> {
         for n in &call.named {
             let k = n.name.as_str();
             let loc = (n.line, n.col);
+            // Checked by `class_args`.
+            if self.classes && is_class_arg(k) {
+                continue;
+            }
             if given.iter().any(|(g, _, _)| g == k) {
                 self.err(
                     Code::DuplicateProp,

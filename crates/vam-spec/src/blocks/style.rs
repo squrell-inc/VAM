@@ -9,6 +9,7 @@ use super::model::{Call, Expr, ExprKind, Program};
 use super::parts::Parts;
 use super::render::HOST_CSS;
 use super::Kind;
+use crate::app_files::design::{CLASS, EFFECTS, USE_CLASS};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -207,7 +208,11 @@ impl<'a> Reached<'a> {
     /// The text of a piece's first argument, or of the one named `name`.
     pub(super) fn text(&self, call: &'a Call, name: &str) -> Option<&'a str> {
         let named = call.named.iter().find(|n| n.name == name);
-        let mut e = named.map(|n| &n.value).or_else(|| call.pos.first())?;
+        self.value_text(named.map(|n| &n.value).or_else(|| call.pos.first())?)
+    }
+
+    /// The text that `e` is, also through statements.
+    fn value_text(&self, mut e: &'a Expr) -> Option<&'a str> {
         for _ in 0..64 {
             match &e.kind {
                 ExprKind::Ref(next) => e = self.stmts.get(next.as_str()).copied()?,
@@ -219,8 +224,57 @@ impl<'a> Reached<'a> {
     }
 }
 
-/// The part of [`HOST_CSS`] that `program` can use, in the file's order.
-pub(super) fn style_of(program: &Program, kind: Kind, parts: &Parts) -> String {
+/// The house names and the effects, sent only when used (full-apps FA-R337, FA-R341).
+pub(super) const HOUSE_CSS: &str = include_str!("../../../../spec/page/blocks/house.css");
+
+/// The effects that the pieces and parts of `program` use.
+pub(super) fn effects_of(program: &Program, parts: &Parts) -> Vec<&'static str> {
+    let reached = Reached::of(program);
+    let classes = reached.calls.iter().flat_map(|call| {
+        call.named
+            .iter()
+            .filter(|n| n.name == CLASS || n.name == USE_CLASS)
+            .filter_map(|n| reached.value_text(&n.value))
+    });
+    let classes: Vec<&str> = classes.flat_map(str::split_whitespace).collect();
+    let filled: Vec<&str> = parts_of(&reached, parts).collect();
+    EFFECTS
+        .into_iter()
+        .filter(|fx| classes.contains(fx) || filled.iter().any(|html| html.contains(fx)))
+        .collect()
+}
+
+/// The HTML of each part that the program uses.
+fn parts_of<'p>(reached: &Reached<'p>, parts: &'p Parts) -> impl Iterator<Item = &'p str> {
+    let names: HashSet<&str> = reached.calls.iter().map(|c| c.name.as_str()).collect();
+    let used = names.into_iter().filter_map(|name| parts.get(name));
+    used.map(|part| part.filler.html.as_str())
+}
+
+/// The rules of [`HOUSE_CSS`] for this page. `designed` when the app's design reads a house name.
+fn house_rules(program: &Program, parts: &Parts, designed: bool) -> Vec<Rule> {
+    static SHEET: OnceLock<Vec<Rule>> = OnceLock::new();
+    let names =
+        designed || parts_of(&Reached::of(program), parts).any(|html| html.contains(HOUSE_PREFIX));
+    let effects = effects_of(program, parts);
+    if !names && effects.is_empty() {
+        return Vec::new();
+    }
+    let may = |selector: &Selector| match EFFECTS.iter().find(|fx| selector.text.contains(*fx)) {
+        Some(fx) => effects.contains(fx),
+        None => names,
+    };
+    let mut kept = keep(SHEET.get_or_init(|| parse(HOUSE_CSS)), &may);
+    kept.retain(|rule| !matches!(rule, Rule::Group { rules, .. } if rules.is_empty()));
+    kept
+}
+
+/// How every house name starts.
+pub(super) const HOUSE_PREFIX: &str = "--h-";
+
+/// The part of [`HOST_CSS`] that `program` can use, in the file's order, and what it needs of
+/// [`HOUSE_CSS`].
+pub(super) fn style_of(program: &Program, kind: Kind, parts: &Parts, designed: bool) -> String {
     static SHEET: OnceLock<Vec<Rule>> = OnceLock::new();
     let sheet = SHEET.get_or_init(|| parse(HOST_CSS));
     let allowed = allowed(program, parts);
@@ -254,6 +308,8 @@ pub(super) fn style_of(program: &Program, kind: Kind, parts: &Parts) -> String {
                 .is_none_or(|a| selector.classes.iter().all(|c| a.contains(c.as_str())))
     };
     let mut kept = keep(sheet, &may);
+    // Before the helpers are dropped, as these read some.
+    kept.extend(house_rules(program, parts, designed));
     drop_unread(&mut kept);
     let mut out = String::new();
     write(&kept, &mut out);

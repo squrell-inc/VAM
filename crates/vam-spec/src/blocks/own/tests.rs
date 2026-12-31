@@ -31,7 +31,7 @@ fn frame(app: &str, part: &str) -> Result<Program, Vec<Issue>> {
     let read = app_of(&extra);
     let blocks: Vec<_> = read.blocks.iter().collect();
     let (program, _) = crate::blocks::parse_blocks(app).unwrap();
-    expand(&blocks, &HashSet::new(), &[("app.blocks", &program)])
+    expand(&blocks, &HashSet::new(), &[("app.blocks", &program)], false)
         .map(|mut done| done.programs.remove(0))
 }
 
