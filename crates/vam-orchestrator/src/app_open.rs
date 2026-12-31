@@ -428,6 +428,13 @@ async fn prepare(
         tracing::warn!(page = %page.page_id, ?saved, "what an open prepared was not saved");
     }
     let core = answered.core.clone();
+    // The record can be gone only after the changes ran (FA-R257).
+    if core.gone {
+        return Err(core_refusal(Some(CoreError {
+            code: code::NOT_THERE.to_string(),
+            message: "This is no longer here.".to_string(),
+        })));
+    }
     // Without data, the changes are saved and a question failed after them (FA-R44).
     screen(answered).ok_or_else(|| {
         core_refusal(Some(CoreError {

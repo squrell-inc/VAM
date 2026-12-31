@@ -100,6 +100,24 @@ pub(super) fn refused(job: &CallJob, ctx: &CallContext) -> Result<(), Reply> {
     }
 }
 
+/// An old app is published without the Space's turn, so a press that names a version is looked
+/// at once more after the machine started.
+pub(super) async fn published_while_starting(
+    job: &CallJob,
+    ctx: &mut CallContext,
+) -> Result<(), Reply> {
+    if job.version.is_none() || vam_spec::small_app::is_small_app(&ctx.page.path) {
+        return Ok(());
+    }
+    let now = job
+        .store
+        .get_page_any_owner(&ctx.page.page_id)
+        .map_err(|_| storage_unavailable())?
+        .ok_or_else(crate::page_data::page_not_found)?;
+    core_press::published_since(job, ctx, now).await?;
+    refused(job, ctx)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

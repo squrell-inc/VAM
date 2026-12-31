@@ -2123,6 +2123,7 @@ If FA10 is late, PR 1 to 3 are finished and merged, since `parts/` is still refu
   - FA16: `try_app` and `use_app` get a place; join `spec/page/blocks/screens.md` to the guide and drop the mark `screens` in the catalog.
   - Team apps: share an answer only for the same place (add it to the key of TA-R56).
   - A button that gains only a page `confirm:`, its action still `:free`, still runs from an older page version.
+  - Only 20 versions of a page are kept: a press from an older one gets 400 `input_invalid`, field `version`.
   - Not run for FA10: clippy 1.97 (the pinned toolchain), a microVM, the smoke set, macOS and arm64.
 - **For the release note:** a press that names a `version` can now be refused, also in old apps.
 

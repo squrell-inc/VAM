@@ -674,17 +674,20 @@ async fn admit(job: &CallJob, mut ctx: CallContext) -> Reply {
         }
         Err(_) => return refuse(&job.store, &ctx.call_id, storage_unavailable()),
     }
-    let ctx = &ctx;
     let layout = node_layout();
     if let Err(reply) = data_before_a_start(&job.store, &layout, &ctx.page, &ctx.manifest).await {
         return refuse(&job.store, &ctx.call_id, reply);
     }
-    let target = match ensure_session(job, ctx).await {
+    let target = match ensure_session(job, &ctx).await {
         Ok(t) => t,
         Err(reply) => {
-            return finish_capacity(&job.store, ctx, None, false, reply);
+            return finish_capacity(&job.store, &ctx, None, false, reply);
         }
     };
+    if let Err(reply) = older_page::published_while_starting(job, &mut ctx).await {
+        return refuse(&job.store, &ctx.call_id, reply);
+    }
+    let ctx = &ctx;
     if let Err(reply) = data_in_the_session(
         &job.store,
         &layout,
