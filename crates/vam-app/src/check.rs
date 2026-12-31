@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use vam_ask::Clock;
 use vam_spec::app_ask::{Column, Stop};
 use vam_spec::app_core::{
-    code, Fault, OldTables, Place, MAX_FAULTS, MAX_QUESTION_ROWS, MAX_WRONG_CHARS,
+    code, Fault, OldTables, Place, MAX_FAULTS, MAX_QUESTION_ROWS, MAX_TRIED_ROWS, MAX_WRONG_CHARS,
 };
 use vam_spec::app_files::sql::Sql;
 use vam_spec::app_files::{self, App, Body, Question, Reading, Screen, ValueDef, ValueKind, LIB};
@@ -35,7 +35,6 @@ pub type Shapes = BTreeMap<String, Value>;
 pub type Tried = Vec<Map<String, Value>>;
 
 /// Most rows of a question in [`Tried`], and most bytes of one round of it.
-const TRIED_ROWS: usize = 20;
 const TRIED_BYTES: usize = 48 * 1024;
 
 /// What a check of sound files gives.
@@ -450,9 +449,10 @@ fn tried_questions(
         let Some(values) = runs.first() else {
             continue;
         };
-        let asked = rows::ask(conn, question, values, &HashSet::new(), TRIED_BYTES);
-        if let Ok(Ok(asked)) = asked {
-            keep(data, &question.name, asked.data);
+        // Cut to the rows first, so that long rows beyond them take no room.
+        let found = rows::first_rows(conn, question, values, MAX_TRIED_ROWS as u64, TRIED_BYTES);
+        if let Ok(Some(found)) = found {
+            keep(data, &question.name, found);
         }
     }
 }
@@ -460,12 +460,14 @@ fn tried_questions(
 /// Puts `found` into a round, a list cut to the rows that still fit.
 fn keep(data: &mut Map<String, Value>, name: &str, mut found: Value) {
     if let Value::Array(list) = &mut found {
-        list.truncate(TRIED_ROWS);
+        list.truncate(MAX_TRIED_ROWS);
     }
     let room = TRIED_BYTES.saturating_sub(rows::json_size(data));
     while rows::json_size(&found) > room {
         match &mut found {
-            Value::Array(list) if !list.is_empty() => list.truncate(list.len() / 2),
+            Value::Array(list) if !list.is_empty() => {
+                list.pop();
+            }
             _ => return,
         }
     }

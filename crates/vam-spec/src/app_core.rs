@@ -216,6 +216,9 @@ pub struct CoreError {
     pub message: String,
 }
 
+/// Rows of each question in [`CorePart::tried`].
+pub const MAX_TRIED_ROWS: usize = 20;
+
 /// The part of an answer that only the core gives.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

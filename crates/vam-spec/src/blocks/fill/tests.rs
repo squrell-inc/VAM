@@ -135,6 +135,18 @@ fn a_name_that_is_not_there() {
         ),
         "<p>-</p>"
     );
+    // Reading through a null is nothing too, as with a `:one` question without a row.
+    assert_eq!(
+        filled(
+            "<p>{{ s.title }}{{ s.a.b|upper }}{% if s.title %}y{% endif %}{% for x in s.l %}z{% endfor %}.</p>",
+            json!({"s": null})
+        ),
+        "<p>.</p>"
+    );
+    assert!(
+        fault("<p>{{ s.a }}{{ r.stgae }}</p>", json!({"s": null, "r": {}}))
+            .contains("not in its data")
+    );
     assert!(fault("<p>{{ s }}</p>", json!({"s": [1]})).contains("list"));
     assert_eq!(open("<p>{{ s }}.</p>", json!({"s": {"a": 1}})), "<p>.</p>");
 }
