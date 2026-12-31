@@ -708,6 +708,8 @@ pub fn drawn_here(
         kind: Kind::App,
         files: Some(&NoFiles),
         app: Some(app),
+        // A draw of a page that passed the check, as a draw of a published one.
+        stored: true,
     };
     let (own, _) = check_screen(
         text(SCREEN),
