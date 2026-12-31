@@ -436,12 +436,19 @@ async fn a_refused_move_leaves_the_app_as_it_was() {
     assert_eq!(rig.share().await, Err(Refusal::NotSaved("disk_full")));
     rig.stayed();
 
-    // VAM's own store fails.
+    // VAM's own store fails. A share that is refused tells nobody (team-apps TA-R59).
     let rig = Rig::new();
+    let to = Audience {
+        audience: "users".into(),
+        org_level: None,
+        people: vec![("bob".into(), Some(Level::Use))],
+    };
     let shared = rig
-        .share_watched(rig.row(), stop_at(MoveStep::Commit))
+        .changes
+        .share_watched(rig.row(), to, stop_at(MoveStep::Commit))
         .await;
     assert_eq!(shared, Err(Refusal::Storage));
+    assert!(rig.text("SELECT * FROM notifications").is_empty());
     rig.stayed();
     rig.whole();
     assert_eq!(rig.share().await, Ok(()));

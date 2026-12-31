@@ -50,7 +50,8 @@ const BACK: [(&str, &str, &[&str]); 9] = [
         ],
     ),
     ("page_audience_users", "1", &["added_at"]),
-    ("data_sets", "1", &["state_since"]),
+    // A restored app's change number is the time of the restore (team-apps TA-R54).
+    ("data_sets", "1", &["state_since", "change_no"]),
     ("node_sharing_settings", "1", &["updated_at"]),
 ];
 
@@ -246,6 +247,8 @@ fn a_restored_machine_equals_the_source() {
         assert!(differs.is_empty(), "seed {seed}: {differs}");
         for page in &pages {
             assert_same_data(&old, &new, page);
+            // The time of the restore in seconds, one up at each start since (TA-R54).
+            assert!(new.store.change_no(page).unwrap() > 1_700_000_000);
             assert_eq!(published(&new, page), published(&old, page));
         }
         assert!(new.row(&gone).is_none());

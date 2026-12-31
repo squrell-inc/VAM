@@ -425,8 +425,8 @@ impl Rows<'_> {
         tx.execute(
             "INSERT INTO pages (page_id, owner_user_id, space_id, path, kind, title, size,
                 refresh_note, agent_urn, agent_version, current_version, created_at, updated_at,
-                seq, template_scope, audience)
-             VALUES (?1, ?2, ?3, ?4, 'app', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                seq, template_scope, audience, org_level)
+             VALUES (?1, ?2, ?3, ?4, 'app', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 page.page_id,
                 page.owner_user_id,
@@ -442,7 +442,8 @@ impl Rows<'_> {
                 page.updated_at,
                 i64::try_from(seq).unwrap_or(i64::MAX),
                 page.template_scope,
-                page.audience
+                page.audience,
+                page.org_level
             ],
         )?;
         if let Some(stored) = &back.stored {
@@ -460,23 +461,28 @@ impl Rows<'_> {
                 ],
             )?;
         }
+        // A list without levels opens nothing: the app comes back for its owner (TA-R61). No
+        // notice is sent for a restore (TA-R60).
         for user in &page.audience_user_ids {
             tx.execute(
-                "INSERT INTO page_audience_users (page_id, user_id, added_at) VALUES (?1, ?2, ?3)",
-                params![page.page_id, user, self.now],
+                "INSERT INTO page_audience_users (page_id, user_id, added_at, level)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![page.page_id, user, self.now, page.audience_levels.get(user)],
             )?;
         }
         tx.execute(
             "INSERT INTO data_sets (data_set_id, page_id, owner_user_id, space_id, folder, state,
-                state_since, created_at)
-             VALUES (?1, ?1, ?2, ?3, ?4, 'safe', ?5, ?6)",
+                state_since, created_at, change_no)
+             VALUES (?1, ?1, ?2, ?3, ?4, 'safe', ?5, ?6, ?7)",
             params![
                 page.page_id,
                 page.owner_user_id,
                 list.workspace.space_id,
                 list.data_set.folder,
                 now_ms(),
-                list.data_set.created_at
+                list.data_set.created_at,
+                // In seconds, which is above any count of changes (team-apps TA-R54).
+                self.now
             ],
         )?;
         tx.execute(

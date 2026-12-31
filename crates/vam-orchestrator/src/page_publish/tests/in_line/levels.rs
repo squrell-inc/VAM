@@ -372,3 +372,232 @@ async fn the_core_is_told_who_presses() {
     assert_eq!(said(&refused), (400, "input_invalid"), "{}", refused.body);
     assert_eq!(refused.body["field"], "person");
 }
+
+// ---- the shared answer (team-apps TA-R56, TA-R57) --------------------------------------------
+
+/// TA-R56: 50 opens of different people after one press make one look. Each is checked right
+/// before it is answered: one who was removed while all waited gets 404.
+#[tokio::test]
+async fn fifty_opens_after_a_press_make_one_look() {
+    let people: Vec<String> = (0..49).map(|n| format!("m{n}")).collect();
+    let (world, id, _) = shared(&people.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    let store = world.chat.node.store.clone();
+    let name = |left_out: &str| {
+        let named = people.iter().filter(|who| *who != left_out);
+        let to = Audience {
+            audience: "users".into(),
+            org_level: None,
+            people: named.map(|who| (who.clone(), Some(Level::Look))).collect(),
+        };
+        let owner = owner(&world, &id);
+        assert!(store.save_page_audience(&owner, &id, &to).unwrap());
+    };
+    name("");
+    let owner = owner(&world, &id);
+    let pressed = press(&world, &id, &owner, Some("k1")).await;
+    assert_eq!(said(&pressed), (200, ""), "{}", pressed.body);
+    world.asked();
+    let go = Arc::new(tokio::sync::Notify::new());
+    world.set(|m| m.look_waits = Some(go.clone()));
+    let everyone = std::iter::once(&owner).chain(&people);
+    let opens: Vec<_> = everyone
+        .map(|who| tokio::spawn(app_open::open(open_of(&world, &id, who))))
+        .collect();
+    until(|| was_asked(&world, "look")).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    name("m30");
+    go.notify_one();
+    for (n, open) in opens.into_iter().enumerate() {
+        let opened = open.await.unwrap();
+        if n == 31 {
+            assert_eq!(said(&opened), (404, "page_not_found"));
+            assert!(opened.body.get("page").is_none());
+            continue;
+        }
+        assert_eq!(said(&opened), (200, ""), "{n}: {}", opened.body);
+        assert_eq!(opened.body["coldStart"], false);
+        let drawn = opened.body["page"]["clean"]["body"].as_str().unwrap();
+        assert!(drawn.contains("tea"), "{drawn}");
+    }
+    assert_eq!(world.asked(), ["look"]);
+}
+
+/// The owner's open: what the machine was asked for it.
+async fn open_asks(world: &World, id: &str) -> Vec<&'static str> {
+    let owner = owner(world, id);
+    let opened = app_open::open(open_of(world, id, &owner)).await;
+    assert_eq!(said(&opened), (200, ""), "{}", opened.body);
+    world.asked()
+}
+
+/// A look, and then an open that is answered from it.
+async fn looked_and_kept(world: &World, id: &str, why: &str) {
+    assert_eq!(open_asks(world, id).await.first(), Some(&"look"), "{why}");
+    assert!(open_asks(world, id).await.is_empty(), "after {why}");
+}
+
+/// The app's machine is stopped by marking it, and runs again with [`run_again`].
+#[derive(Clone)]
+struct Marks(Arc<SqliteWorkflowStore>);
+
+impl crate::page_data::turn::EndAppSession for Marks {
+    async fn end(&self, _session: String, _space: String) -> Result<(), crate::OrchestratorError> {
+        let conn = self.0.connection.lock().unwrap();
+        let sql = "UPDATE sessions SET observed_state = 'TERMINATED' WHERE session_id = ?1";
+        conn.execute(sql, [SESSION]).unwrap();
+        Ok(())
+    }
+}
+
+fn run_again(world: &World) {
+    let conn = world.chat.node.store.connection.lock().unwrap();
+    let sql = "UPDATE sessions SET observed_state = 'RUNNING' WHERE session_id = ?1";
+    conn.execute(sql, [SESSION]).unwrap();
+}
+
+/// TA-R57, each reason alone.
+#[tokio::test]
+async fn what_ends_a_shared_answer() {
+    let (world, id, place) = shared(&[]).await;
+    let owner = owner(&world, &id);
+    looked_and_kept(&world, &id, "nothing").await;
+
+    let pressed = press(&world, &id, &owner, Some("k1")).await;
+    assert_eq!(said(&pressed), (200, ""), "{}", pressed.body);
+    world.asked();
+    looked_and_kept(&world, &id, "a press").await;
+
+    // A press that did not save: its turn is enough.
+    world.set(|m| m.first = [Presses::Fails(1)].into());
+    let failed = press(&world, &id, &owner, Some("k2")).await;
+    assert_ne!(failed.http_status, 200, "{}", failed.body);
+    world.asked();
+    looked_and_kept(&world, &id, "a press that failed").await;
+
+    let changes = crate::page_data::turn::Changes {
+        store: world.chat.node.store.clone(),
+        layout: world.chat.node.wm.layout().clone(),
+        queues: queues(),
+        machines: Marks(world.chat.node.store.clone()),
+    };
+    let restored = changes
+        .go_back(moved_page(&world, &id), 1, owner.clone())
+        .await;
+    assert!(restored.is_ok_and(|r| r.changed));
+    run_again(&world);
+    world.asked();
+    looked_and_kept(&world, &id, "going back").await;
+
+    let asker = crate::data_sets::removals::Asker {
+        user_id: owner.clone(),
+        as_admin: false,
+    };
+    let data = crate::data_sets::removals::RemovalKind::Data;
+    let deleted = changes.delete(id.clone(), place.clone(), data, asker).await;
+    assert!(deleted.is_ok());
+    run_again(&world);
+    world.asked();
+    looked_and_kept(&world, &id, "deleting the data").await;
+
+    let store = &world.chat.node.store;
+    // An idle machine has no run: the one of these tests ends for the sweep.
+    {
+        let conn = store.connection.lock().unwrap();
+        conn.execute_batch("UPDATE runs SET state = 'SUCCEEDED'")
+            .unwrap();
+    }
+    let later = crate::spaces::now() + 100_000;
+    let slept =
+        crate::app_idle::sweep_idle_app_sessions_with(store, queues(), later, 60, |_| async {
+            Ok(())
+        });
+    assert_eq!(slept.await.unwrap(), 1);
+    looked_and_kept(&world, &id, "the machine put to sleep").await;
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(11)).await;
+    tokio::time::resume();
+    looked_and_kept(&world, &id, "11 seconds").await;
+
+    // A look that failed is shared with no one: the next open looks again.
+    drop(queues().call_turn(&place).await.unwrap());
+    world.set(|m| m.look = Some(says(code::APP_FAULTS, json!({}))));
+    for _ in 0..2 {
+        let failed = app_open::open(open_of(&world, &id, &owner)).await;
+        assert_eq!(failed.http_status, 422, "{}", failed.body);
+        assert_eq!(world.asked(), ["look"]);
+    }
+    world.set(|m| m.look = None);
+    looked_and_kept(&world, &id, "a failed look").await;
+
+    // Another version is published than the one that was looked at.
+    {
+        let conn = store.connection.lock().unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TEMP TABLE newer AS SELECT * FROM page_versions WHERE page_id = '{id}';
+             UPDATE newer SET version = 2;
+             INSERT INTO page_versions SELECT * FROM newer;
+             DROP TABLE newer;
+             UPDATE pages SET current_version = 2 WHERE page_id = '{id}';"
+        ))
+        .unwrap();
+    }
+    looked_and_kept(&world, &id, "a new version").await;
+}
+
+/// TA-R58: a place's line lets more than four wait and four of one person, the owner too; the
+/// owner's work on the data waits there as well. A private app in a workspace keeps four.
+#[tokio::test]
+async fn who_waits_decides_in_a_place_and_not_in_a_workspace() {
+    let (world, id, place) = shared(&["col"]).await;
+    give(&world, &id, "col", Some(Level::Use));
+    let owner = owner(&world, &id);
+    let turn = queues().call_turn(&place).await.unwrap();
+    let mut waiting = Vec::new();
+    for n in 0..4 {
+        let key = format!("o{n}");
+        let job = press_of(&world, &id, &owner, Some(&key));
+        waiting.push(tokio::spawn(app_call::handle(job)));
+    }
+    until(|| queues().waiting(&place) == 4).await;
+    let fifth = press(&world, &id, &owner, Some("o4")).await;
+    assert_eq!(said(&fifth), (429, "app_busy"));
+    assert!(fifth.retry_after.is_some());
+    let job = press_of(&world, &id, "col", Some("c0"));
+    waiting.push(tokio::spawn(app_call::handle(job)));
+    until(|| queues().waiting(&place) == 5).await;
+    let changes = crate::page_data::turn::Changes {
+        store: world.chat.node.store.clone(),
+        layout: world.chat.node.wm.layout().clone(),
+        queues: queues(),
+        machines: Marks(world.chat.node.store.clone()),
+    };
+    let held = tokio::spawn({
+        let place = place.clone();
+        async move { changes.hold(&place, None).await.map(drop) }
+    });
+    until(|| queues().waiting(&place) == 6).await;
+    drop(turn);
+    for press in waiting {
+        let pressed = press.await.unwrap();
+        assert_eq!(said(&pressed), (200, ""), "{}", pressed.body);
+    }
+    assert!(held.await.unwrap().is_ok());
+    drop(world);
+
+    let world = pressing().await;
+    let turn = queues().call_turn(SPACE).await.unwrap();
+    let waiting: Vec<_> = (0..4)
+        .map(|n| {
+            let job = super::presses::job(&world, &format!("w{n}"), "add", json!({"title": "t"}));
+            tokio::spawn(app_call::handle(job))
+        })
+        .collect();
+    until(|| queues().waiting(SPACE) == 4).await;
+    let job = super::presses::job(&world, "w4", "add", json!({"title": "t"}));
+    assert_eq!(said(&app_call::handle(job).await), (429, "app_busy"));
+    drop(turn);
+    for press in waiting {
+        assert_eq!(press.await.unwrap().http_status, 200);
+    }
+}

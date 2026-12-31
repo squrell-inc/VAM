@@ -360,6 +360,67 @@ async fn unsaved_changes_become_a_version_before_going_back() {
     assert_eq!(rig.read("sess-next", A).unwrap(), b"one");
 }
 
+/// Team-apps TA-R54: each row of table C that a save, going back, deleting and a start reach.
+#[tokio::test]
+async fn each_change_to_the_data_raises_its_number_once() {
+    let rig = Rig::new();
+    let number = |rig: &Rig| rig.store.change_no(&rig.page).unwrap();
+    assert_eq!(rig.store.change_no("pg_none").unwrap(), 0);
+    // The rig's version 2 went into the history beside VAM: the number is the new row's.
+    assert_eq!(number(&rig), 1);
+    rig.start(S, None);
+    rig.write(S, A, b"three");
+    rig.press(S, None, &rig.page, "c1").await;
+    assert_eq!(number(&rig), 2);
+    // A press that changed nothing.
+    rig.press(S, None, &rig.page, "c2").await;
+    assert_eq!(number(&rig), 2);
+    // A change that no press saved is saved at the end of the machine.
+    rig.write(S, A, b"four");
+    rig.node.end(S, Disposition::Live);
+    assert_eq!(number(&rig), 3);
+
+    assert!(!rig.go_back(4).await.unwrap().changed);
+    assert_eq!(number(&rig), 3);
+    assert!(rig.go_back(1).await.unwrap().changed);
+    assert_eq!(number(&rig), 4);
+    rig.delete(RemovalKind::Data).await.unwrap();
+    assert_eq!(number(&rig), 5);
+    rig.delete(RemovalKind::Data).await.unwrap();
+    assert_eq!(number(&rig), 5);
+
+    rig.store.raise_every_change_no().unwrap();
+    assert_eq!(number(&rig), 6);
+}
+
+/// Team-apps TA-R54: VAM stopped between a change and its number. The start counts it.
+#[tokio::test]
+async fn a_stop_between_a_save_and_its_number_hides_nothing() {
+    let rig = Rig::new();
+    // As a stop leaves it: the history has a change and the number is the old one.
+    rig.node.add_version(&rig.page, &a_file(b"three"));
+    assert_eq!(rig.store.change_no(&rig.page).unwrap(), 1);
+    let cids = vam_core::CidAllocator::default();
+    crate::reconcile::run_startup_reconciliation(&rig.store, &cids, Some(vec![]), None).unwrap();
+    assert_eq!(rig.store.change_no(&rig.page).unwrap(), 2);
+}
+
+/// Team-apps TA-R54: a delete that was cut off raises the number in one of its two halves.
+#[tokio::test]
+async fn a_cut_off_delete_raises_the_number() {
+    for step in [Step::Marked, Step::Emptied] {
+        let rig = Rig::new();
+        let before = rig.store.change_no(&rig.page).unwrap();
+        rig.cut_off(RemovalKind::Data, step);
+        turn::finish_where_free(&rig.store, &rig.layout, &SpaceQueues::default()).unwrap();
+        assert_eq!(
+            rig.store.change_no(&rig.page).unwrap(),
+            before + 1,
+            "{step:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_failed_last_save_stops_the_first_try_only() {
     let rig = Rig::new();

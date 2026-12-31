@@ -200,6 +200,8 @@ pub(crate) fn delete_page_rows(
     crate::app_values::delete_rows_in(tx, page_id)?;
     // DB-R15: every pin of the page goes in the same transaction.
     crate::pins::delete_rows_of_page(tx, page_id)?;
+    // The open notices about the share go with the app (team-apps TA-R60).
+    crate::notifications::resolve_app_shared(tx, page_id, None, "deleted")?;
     tx.execute("DELETE FROM pages WHERE page_id = ?1", params![page_id])?;
     Ok(hashes)
 }

@@ -1353,7 +1353,7 @@ mod machine {
                 .await
                 .expect("its own line"),
         );
-        // Four wait in its own line, and the next is refused.
+        // Its own line is free of the old one's. (A place's own rules are `place_turn`'s.)
         let own = line(rig.place.clone()).await;
         for (turn, waiting) in [old, own] {
             drop(turn);

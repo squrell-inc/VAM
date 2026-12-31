@@ -794,6 +794,18 @@ features:
       - deleted-app-data-is-gone-and-the-app-starts-empty
       - deleting-an-app-deletes-its-data
       - a-failed-save-tells-the-owner-once
+  - id: apps-shared-with-colleagues
+    area: "Workspaces and storage"
+    surface: "API PUT /v1/pages/{id}/audience with levels, GET /v1/pages?shared=true, GET /v1/pages/{id}?since=; notification kind app.shared"
+    dev: []
+    arch: [orchestrator/notifications]
+    proves:
+      - sharing-an-app-takes-a-level-for-each-person
+      - a-colleague-opens-and-presses-a-shared-app
+      - a-removed-person-is-refused-at-the-next-click
+      - an-app-shared-with-you-is-in-your-list
+      - an-open-app-hears-of-a-change-and-wakes-no-machine
+      - a-colleague-is-told-once-that-an-app-was-shared
   - id: deleting-app-data
     area: "Workspaces and storage"
     surface: "API DELETE /v1/apps/{id}/spaces/{space}?appData, POST /v1/admin/reap; CLI vam apps spaces delete --app-data; notification kind workspace.removal_stuck"

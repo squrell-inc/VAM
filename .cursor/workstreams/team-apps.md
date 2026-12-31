@@ -352,9 +352,9 @@ One after the other in one worktree, each in a fresh agent.
 | W2 | 2.3 to 2.5 | Sonnet high | Security: who has which level | W1 | M, 700 | [x] |
 | W3 | 2.6 to 2.9 | Sonnet high | Security: each press and open is checked, also after a wait | W2 | L, 900 | [x] |
 | W4 | 2.10 to 2.12 | Sonnet medium | What a colleague reads, after an existing pattern, and the papers | W3 | M, 700 | [x] |
-| **PR 2** W5 | 2.13, 2.14 | Sonnet medium | One number, raised in few places | PR 1 | M, 500 | [ ] |
-| W6 | 2.15, 2.16 | Sonnet high | Many people at once: a mistake shows old data or lets the line hang | W5 | M, 800 | [ ] |
-| W7 | 2.17 to 2.20 | Sonnet medium | One notice, two optional fields, the papers | W6 | M, 700 | [ ] |
+| **PR 2** W5 | 2.13, 2.14 | Sonnet medium | One number, raised in few places | PR 1 | M, 500 | [x] |
+| W6 | 2.15, 2.16 | Sonnet high | Many people at once: a mistake shows old data or lets the line hang | W5 | M, 800 | [x] |
+| W7 | 2.17 to 2.20 | Sonnet medium | One notice, two optional fields, the papers | W6 | M, 700 | [ [x] |
 
 The spec's "Delivery" says three pull requests. Two save one full test run (35 to 40 minutes), and the security part still stands alone in PR 1. No Haiku wave, as in phase 1.
 
@@ -439,9 +439,9 @@ integration tests, a microVM, many people on a real node (phase 9).
 **T4:** `cargo test -p vam-orchestrator --lib -- api::pages page_share pages::`; `npm run check:gen` and the tests in `sdk/typescript`. Scenarios: the CI line of PR 1.
 
 ### W5: anything new? (PR 2)
-- [ ] `TA-2.13` **`change_no`** (R54). The column; one function that raises it; called in `save_held` right after the history has the version, whatever fails after that (fact 4), in `go_back_locked` and
+- [x] `TA-2.13` **`change_no`** (R54). The column; one function that raises it; called in `save_held` right after the history has the version, whatever fails after that (fact 4), in `go_back_locked` and
   `carry_out`; all rows once in `run_startup_reconciliation`, before a request is served; the seconds of the restore in `restore/switch.rs`. Tests: each row of table C, and a stop between the save and the number.
-- [ ] `TA-2.14` **`?since=`** (R55). In `get_page`, right after the access check and before all else. Tests: bad values, with `version` and `dataVersion`, a document, an app without data (0), nothing written.
+- [x] `TA-2.14` **`?since=`** (R55). In `get_page`, right after the access check and before all else. Tests: bad values, with `version` and `dataVersion`, a document, an app without data (0), nothing written.
 
 **Traps**
 1. A delete finished after a stop finds the data already gone. The number has gone up at the start, so it need not again; it must have gone up in one of the two.
@@ -451,9 +451,9 @@ integration tests, a microVM, many people on a real node (phase 9).
 **T5:** `cargo test -p vam-orchestrator --lib -- data_sets page_data api::pages reconcile restore`. Scenario: the one of W5.
 
 ### W6: one answer, and the line (PR 2)
-- [ ] `TA-2.15` **The line of a place** (R58). `call_turn` gets who waits and the rules of the place: 30, 4 for each person, one more of both behind an open, and an end 15 s after joining or after the
+- [x] `TA-2.15` **The line of a place** (R58). `call_turn` gets who waits and the rules of the place: 30, 4 for each person, one more of both behind an open, and an end 15 s after joining or after the
   open that ran, whichever is later. A workspace keeps its rules to the letter. A press that moves on after a move keeps what is left of its time. Tests: the list in the spec.
-- [ ] `TA-2.16` **The shared answer** (R56, R57). The data of the last good look lives in the place's slot in `app_queue.rs`, put there while the open still has its turn. Whoever takes the turn and is no open drops
+- [x] `TA-2.16` **The shared answer** (R56, R57). The data of the last good look lives in the place's slot in `app_queue.rs`, put there while the open still has its turn. Whoever takes the turn and is no open drops
   it in the same step, under the same lock. An open looks for it before it waits and each time it wakes, asks for access right before it answers, and checks version and age. Tests: 50 opens make one look; each reason of
   R57 alone; one removed person among the 50.
 
@@ -470,12 +470,12 @@ integration tests, a microVM, many people on a real node (phase 9).
 **T6:** `cargo test -p vam-orchestrator --lib -- app_queue app_open app_call app_idle page_data::turn cleanup`. Scenarios: the four of PR 1 that open or press.
 
 ### W7: the notice, copies, papers (PR 2)
-- [ ] `TA-2.17` **`app.shared`** (R59, R60). A new `Kind`, `info`; written in `set_page_audience_in`, which reads first who had a level by name. An open old one is resolved before a new one. Cleared when a save ends the
+- [x] `TA-2.17` **`app.shared`** (R59, R60). A new `Kind`, `info`; written in `set_page_audience_in`, which reads first who had a level by name. An open old one is resolved before a new one. Cleared when a save ends the
   person's access, and in `delete_page_rows`. `vam-e2e`'s list of notices. Tests: the list in R59; from `users` to `org` with the person dropped from the names: access stays, so does the notice.
-- [ ] `TA-2.18` **Copies** (R61). `PageFacts` (`vam-storage/src/copy_format/lists.rs`): `orgLevel` and the levels by person, left out when empty, format number 1. `copies/facts.rs:134`: the named people with `org` too.
+- [x] `TA-2.18` **Copies** (R61). `PageFacts` (`vam-storage/src/copy_format/lists.rs`): `orgLevel` and the levels by person, left out when empty, format number 1. `copies/facts.rs:134`: the named people with `org` too.
   Tests: lists with and without; other apps' lists keep their checksum; a new level alone sends a new list.
-- [ ] `TA-2.19` **Restore** (R61). `restore/switch.rs:463` writes the levels, sends no notice, and a list without them opens nothing. The changed scenario.
-- [ ] `TA-2.20` **Papers** (R54 to R61). `openapi.yaml`, `docs/src/content/docs/orchestrator/notifications.md`, `e2e/docs-features.yaml`, statuses, this tracker, and the whole-phase review.
+- [x] `TA-2.19` **Restore** (R61). `restore/switch.rs:463` writes the levels, sends no notice, and a list without them opens nothing. The changed scenario.
+- [x] `TA-2.20` **Papers** (R54 to R61). `openapi.yaml`, `docs/src/content/docs/orchestrator/notifications.md`, `e2e/docs-features.yaml`, statuses, this tracker, and the whole-phase review.
 
 **Traps**
 1. `NewNotification` wants an agent's label. It stays empty here: no agent is named. Look what a mail then writes as sender (`notify_delivery.rs:1368`).
@@ -521,6 +521,24 @@ R59, R60: 2.17. R61: 2.13, 2.18, 2.19. All 22 have an item. TA-2.1 has no requir
 ### Found in W4
 - **Closed 2026-12-30** (the step now asks for `press`). `only-the-owner-manages-a-shared-app` stayed pending, red at `then.14`: it wants `versions.0.cause` `moved_in` after a press and then the share. The move adds no data version when there is a history, so the newest stays `press` (as `sharing-an-app-moves-it-and-keeps-its-data-and-history` shows). Everything else in it passes (tried with that one field left out). TA-R51 stays pending with it.
 - `GET /v1/pages/{id}` checks access once, before it draws. TA-R45 asks no second check for a read.
+
+### Found in W5
+- `?since=` asks `page_access` through `reach`, not `let_in`: every level may ask, and a refusal is the 404 of a missing page. A 204 has no body.
+- `change_no` is raised by `raise_change_no` (`data_sets.rs`) alone, forced to disk. W6 and W7 add no save path. A new way to write a history must call it.
+- A delete that fails after its history changed raises the number too (`carry_out`), as the history may be empty by then.
+- `openapi.yaml` has no `since` yet (W7, TA-2.20).
+
+### Found in W6
+- A place's line is `place_turn`, a workspace's stays `call_turn`: the caller says which, by `is_app_place`. A new way to wait for an app that may be in a place (phase 4's agents) must use `place_turn` with the person.
+- A press that moved keeps the time from its first join; behind an open in the new place its 15 s begin when the open ends (TA-R58).
+- An admin's delete of an app's data waits as the admin's own, not the owner's.
+- A kept answer is dropped by every turn that is no open, and by a run start. Code that changes a place's data without the turn would leave an old screen for 10 s.
+- `openapi.yaml` still says that up to 4 wait (the description of the calls route): W7, TA-2.20.
+
+### Found in W7
+- The notice is written and closed in `set_page_audience_in`; "no access left" is read from what is stored, not from the org switch.
+- `app.shared` alone leaves `agentUrn` and `agentLabel` out of the answer; other kinds with no agent keep the empty strings.
+- The whole-phase review of TA-2.20 is the pull request's review, not a wave's.
 
 ## Phase 3 (VAM) breakdown
 
@@ -763,5 +781,6 @@ R170, R175: W1. R174, R179, R180, R181, **R48**: W2. R176, R177, R178: W3. R171,
 | 2026-12-30 | 1 | W1 to W5: the 17 scenarios and the `place-of-app` step; an app's own place; the move on the first share; deleting, old saves and the old workspace; the refusals of a publish from the old folder and of a pin refresh; the papers. W6 (copies and restore) is left. Scoreboard: 15 of the new scenarios green, 2 pending (W6); fix cycles and wall time not recorded |
 | 2026-12-30 | 1 | W6: the mark of an app's own place in its list, the restore that makes the place again, the papers. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |
 | 2026-12-30 | 1 | Verified, with the last review points: the report of a restore for an app in its own place, the missing tests and the spec changes found in the build. Pull requests 632 and 635; waves 3 to 6 are in one pull request. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |
+| 2026-12-30 | 2 | W7: the `app.shared` notice, the levels in the copies and the restore, the papers. Scoreboard: the 3 scenarios of the wave green; wall time not recorded |
 | 2026-12-30 | 3 (VAM) | W1 and W2: pins of shared apps and the papers. Scoreboard: the 2 new scenarios are no longer pending and pass. Also passed: lib tests for pins, page_share, pin_refresh, pin_app, app_place (113); pin_refresh_api, pin_stored_call_api; vam-e2e check; 7 scenarios; openapi_yaml (16); sdk (25). Not run: CI, full workspace, microVM; fix cycles and wall time not recorded |
 | 2026-12-30 | 6 | W5, built before W3 and W4 (no code of theirs is needed): the values of presses of a shared app are kept with stored secrets and key shapes hidden, deleted after 90 days, with the data and with the app; `typedValuesNote`. The marketplaces' access keys are hidden too, not only `host_secrets`. TA-R182 to TA-R185 met by unit tests. Scoreboard: the three scenarios of W5 stop at the activity list (W6); 0 fix cycles of the code, wall time not recorded |

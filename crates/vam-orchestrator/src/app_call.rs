@@ -41,7 +41,7 @@ use vam_storage::app_data_state::{read_session_data, HeldSet, SessionData};
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_manifest::{self, AppManifest};
 use crate::app_place::Home;
-use crate::app_queue::{queues, Busy, Turn, HEAD_WAIT};
+use crate::app_queue::{queues, Busy, Turn};
 use crate::data_sets::pressing::{unreadable_word, PressBlock, DELETING};
 use crate::data_sets::reading;
 use crate::driver::AppHandlerCallError;
@@ -773,7 +773,8 @@ pub(crate) fn read_pinned_manifest(
 
 // ---- admit, session, forward ---------------------------------------------------------------
 
-// The Space's turn is `app_queue` (one call at a time, 4 waiting, 15 s at the front).
+// The Space's turn is `app_queue` (one call at a time; in a workspace 4 waiting, 15 s at the
+// front; in an app's own place 30 waiting, 4 of one person, 15 s from joining).
 
 /// What a call needs from the machine it runs on.
 pub struct Target {
@@ -834,10 +835,18 @@ async fn admit(job: &CallJob, mut ctx: CallContext) -> Reply {
 /// with it (team-apps TA-R9).
 async fn turn_where_the_app_is(job: &CallJob, ctx: &mut CallContext) -> Result<Turn, Reply> {
     let began = tokio::time::Instant::now();
-    let mut turn = queues()
-        .call_turn(&ctx.space_id)
-        .await
-        .map_err(busy_reply)?;
+    // Who waits, in the line of a place (team-apps TA-R58).
+    let who = crate::owner::resolved_owner(&job.caller);
+    let in_place = job
+        .store
+        .is_app_place(&ctx.space_id)
+        .map_err(|_| storage_unavailable())?;
+    let mut turn = if in_place {
+        queues().place_turn(&ctx.space_id, Some(who), began).await
+    } else {
+        queues().call_turn(&ctx.space_id).await
+    }
+    .map_err(busy_reply)?;
     loop {
         // A page that is gone is told by the caller.
         let now = job
@@ -858,10 +867,10 @@ async fn turn_where_the_app_is(job: &CallJob, ctx: &mut CallContext) -> Result<T
         ctx.agent = may.agent;
         ctx.space_id.clone_from(&now.space_id);
         ctx.page.space_id = now.space_id;
-        let left = HEAD_WAIT.saturating_sub(began.elapsed());
-        turn = tokio::time::timeout(left, queues().call_turn(&ctx.space_id))
+        // A move goes into the app's own place, and the time goes on from `began`.
+        turn = queues()
+            .place_turn(&ctx.space_id, Some(who), began)
             .await
-            .unwrap_or(Err(Busy::Timeout))
             .map_err(busy_reply)?;
     }
 }
