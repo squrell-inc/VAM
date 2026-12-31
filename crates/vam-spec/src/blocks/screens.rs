@@ -453,6 +453,7 @@ pub(crate) fn check_screen_own(
         classes,
         house_names,
         design: None,
+        look: Vec::new(),
     };
     (Ok(checked), asking)
 }
