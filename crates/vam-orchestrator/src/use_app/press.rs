@@ -16,7 +16,8 @@ use super::ask;
 use super::shared;
 use super::{
     earlier_press, is_copy, is_question, not_changed, not_here, not_pressed, parse, place,
-    press_hash, press_key, refused, unavailable, CheckedPress, Cleared, Place, Published, Request,
+    press_hash, press_key, refused, reply_fault, unavailable, CheckedPress, Cleared, Place,
+    Published, Request,
 };
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_call::{
@@ -165,12 +166,13 @@ pub(super) struct RowGuard<'a> {
 impl Drop for RowGuard<'_> {
     fn drop(&mut self) {
         // A row that already ended is left alone.
-        let reply = Reply::error(
+        let mut reply = Reply::error(
             503,
             "Unavailable",
             "machine_unavailable",
             "the press was cut short because the machine or VAM stopped",
         );
+        reply.unsure = true;
         let cut_short = Finish {
             status: status::FAILED,
             error_code: Some("machine_unavailable"),
@@ -193,7 +195,7 @@ async fn run_press(
     press: CheckedPress,
 ) -> Answer {
     let page = &press.app.page;
-    let begun = store.begin_app_call(&NewCall {
+    let new = NewCall {
         page_id: &page.page_id,
         version: page.current_version,
         space_id: &page.space_id,
@@ -203,7 +205,9 @@ async fn run_press(
         input_sha256: &press.input_sha256,
         input_bytes: press.input_bytes,
         agent_run: Some(call.run_id),
-    });
+    };
+    // `page` is the one that the gate checked.
+    let begun = store.begin_checked_app_call(&new, Some(&page.owner_user_id));
     let call_id = match begun {
         Ok(Begun::New { call_id }) => call_id,
         Ok(Begun::Existing(row)) => {
@@ -217,63 +221,55 @@ async fn run_press(
     let shared = press.app.shared.is_some();
     let snapshot =
         answer::snapshot_file(page, press.app.manifest.snapshot.as_deref()).filter(|_| !shared);
-    if shared {
-        shared::press(store, call, place, press, &call_id).await;
+    let refusal = if shared {
+        shared::press(store, call, place, press, &call_id).await
     } else {
         let guard = RowGuard {
             store,
             call_id: call_id.clone(),
         };
-        go(store, call, place, press, &guard.call_id).await;
-    }
-    match store.app_call(&call_id) {
-        Ok(Some(row)) => answer::pressed(&row, snapshot.as_deref(), shared),
+        go(store, call, place, press, &guard.call_id).await
+    };
+    match (store.app_call(&call_id), refusal) {
+        (Ok(Some(row)), _) => answer::pressed(&row, snapshot.as_deref(), shared),
+        // A refused press over the limit leaves no row (team-apps TA-R172).
+        (Ok(None), Some(reply)) => Answer::refusal(not_pressed(reply_fault(&reply))),
         // The press may have run and its record can't be read.
         _ => Answer::refusal(format!("{}; {}", unavailable(), answer::MAY_HAVE_SAVED)),
     }
 }
 
-/// Runs the press and ends its row.
+/// Runs the press and ends its row. Gives the answer of one that was refused.
 async fn go(
     store: &SqliteWorkflowStore,
     call: &Call<'_>,
     place: &Place,
     press: CheckedPress,
     call_id: &str,
-) {
+) -> Option<Reply> {
     let page = press.app.page;
     let agent = match app_call::runnable_agent(store, &page) {
         Ok(agent) => agent,
-        Err(reply) => {
-            refuse(store, call_id, reply);
-            return;
-        }
+        Err(reply) => return Some(refuse(store, call_id, reply)),
     };
     if let Err(reply) = check_rate(rate_limiter(), &place.owner, &page.page_id, Instant::now()) {
-        refuse(store, call_id, too_many_presses(reply));
-        return;
+        return Some(refuse(store, call_id, too_many_presses(reply)));
     }
     let _turn = match queues().call_turn(&page.space_id).await {
         Ok(turn) => turn,
-        Err(busy) => {
-            refuse(store, call_id, busy_reply(busy));
-            return;
-        }
+        Err(busy) => return Some(refuse(store, call_id, busy_reply(busy))),
     };
     // Looked at only now: the press may have waited in line for a while.
     let target = match own_machine(store, call.session_id, call.run_id, &page.space_id) {
         Ok(target) => target,
-        Err(reply) => {
-            refuse(store, call_id, reply);
-            return;
-        }
+        Err(reply) => return Some(refuse(store, call_id, reply)),
     };
     match store.get_page_any_owner(&page.page_id) {
         // Not either when a share moved the app meanwhile: no agent reaches it there.
         Ok(Some(now))
             if now.current_version == page.current_version && now.space_id == page.space_id => {}
         Ok(_) => {
-            refuse(
+            return Some(refuse(
                 store,
                 call_id,
                 Reply::error(
@@ -282,20 +278,15 @@ async fn go(
                     "app_changed",
                     "the app was published again or deleted since VAM checked this press, call again",
                 ),
-            );
-            return;
+            ));
         }
-        Err(_) => {
-            refuse(store, call_id, app_call::storage_unavailable());
-            return;
-        }
+        Err(_) => return Some(refuse(store, call_id, app_call::storage_unavailable())),
     }
     let session = &target.session_id;
     if let Err(reply) =
         data_in_the_session(store, &super::layout(), &page, &press.app.manifest, session)
     {
-        refuse(store, call_id, reply);
-        return;
+        return Some(refuse(store, call_id, reply));
     }
     let ctx = CallContext {
         call_id: call_id.to_string(),
@@ -312,7 +303,17 @@ async fn go(
         },
         page,
     };
-    forward(store, &ctx, &target).await;
+    unsent(forward(store, &ctx, &target).await)
+}
+
+/// What `forward` answered, if it can have left no row: only a row that is gone is answered from
+/// this, a refusal of the press before it was sent.
+pub(super) fn unsent(reply: Reply) -> Option<Reply> {
+    matches!(
+        reply.error_code(),
+        Some("app_data_unavailable" | "approvers_only")
+    )
+    .then_some(reply)
 }
 
 /// The name of the run's agent, or "" when it can't be read (UA-R30).
@@ -371,6 +372,17 @@ async fn repeat(
     place: &Place,
     mut row: CallRow,
 ) -> Result<Answer, String> {
+    // What was sent has been deleted, so this can't be told from another press.
+    if row.input_sha256.is_none() {
+        return Err(format!(
+            "{}; {}",
+            refused(
+                "app_bad_request",
+                "this call id was already used, and what it sent is deleted"
+            ),
+            answer::MAY_HAVE_SAVED
+        ));
+    }
     let same = match parse(call.args) {
         Ok(Request::Press {
             app,
@@ -412,11 +424,19 @@ async fn repeat(
             ));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
-        row = store
-            .app_call(&row.call_id)
-            .ok()
-            .flatten()
-            .ok_or_else(|| format!("{}; {}", unavailable(), answer::MAY_HAVE_SAVED))?;
+        let may_have_saved = || format!("{}; {}", unavailable(), answer::MAY_HAVE_SAVED);
+        row = match store.app_call(&row.call_id) {
+            Ok(Some(next)) => next,
+            // The app is there and the row is not: a refused press over the limit (team-apps
+            // TA-R172).
+            Ok(None) if app_is_there(store, &row) => {
+                return Err(not_pressed(refused(
+                    "rate_limited",
+                    "the press was refused, as were many of this app in the last minute",
+                )))
+            }
+            _ => return Err(may_have_saved()),
+        };
     }
     // And the level may have gone while this waited.
     if placed {
@@ -424,6 +444,12 @@ async fn repeat(
     }
     let snapshot = snapshot_of(store, &row).filter(|_| !placed);
     Ok(answer::pressed(&row, snapshot.as_deref(), placed))
+}
+
+/// Whether the app that `row` was made for still exists.
+fn app_is_there(store: &SqliteWorkflowStore, row: &CallRow) -> bool {
+    let page = row.page_id.as_deref();
+    page.is_some_and(|id| matches!(store.get_page_any_owner(id), Ok(Some(_))))
 }
 
 /// The data file of the app version a press ran on.

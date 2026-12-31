@@ -222,7 +222,7 @@ All in VAM's own database. VAM alone writes it.
 - **A person without access gets "not found"**, so nobody learns that an app exists.
 - **Change is full trust.** That person can also remove the "approvers only" mark by publishing. The activity list shows who published.
 - **What the machine gets:** the published files of one request and the app's data. No secrets, no internet, nobody's files.
-- **Typed values:** VAM replaces every secret it knows, and text that looks like a key, with "[secret]". It can't recognise an ordinary password typed into a normal field.
+- **Typed values:** VAM replaces the presser's own secrets, long company keys typed whole (not for the app's owner), and text that looks like a key, with "[secret]". It can't recognise an ordinary password typed into a normal field.
 - **Receipt:** an agent's press or publish is on its run's receipt, as today, with the app and its owner. The typed values are not.
 
 **Limits**

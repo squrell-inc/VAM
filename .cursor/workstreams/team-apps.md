@@ -37,10 +37,10 @@ Do not re-litigate without editing this list. All are from the design, approved 
 ## Phases
 
 - [x] 1, the app's own place: built and verified 2026-12-30 (`1-own-place.md`).
-- [x] 2, levels: built and verified (`2-levels.md`). TA-R48 stays pending until `:person` (phase 6).
+- [x] 2, levels: built and verified (`2-levels.md`). TA-R48 met by phase 6 (`:person`).
 - [x] 4, your agent uses shared apps: built 2026-12-31 (`4-agents-use-shared-apps.md`), security review done.
 - [ ] 5, change a shared app: planned 2026-12-31 (`5-change-a-shared-app.md`), breakdown below.
-- [x] 7, pass a shared app on: built 2026-12-31 (`7-owners.md`); the review of its own is not done yet, and `app_told` waits for phase 6.
+- [x] 7, pass a shared app on: built 2026-12-31 (`7-owners.md`); the review of its own is not done yet.
 - [ ] 3 to 9: see section 8 of the design.
 
 The lane is not released before phase 5: until then no agent can change a shared app.
@@ -551,6 +551,234 @@ The contract is `spec/features/team-apps/3-pins-of-shared-apps.md` (TA-R70 to TA
 
 - [x] W1, code: a colleague pins a shared app; two scenarios.
 - [x] W2, docs: `openapi.yaml` and its types, the spec changes, statuses, this tracker.
+
+## Phase 6 breakdown
+
+Contract: `spec/features/team-apps/6-approvers-and-activity.md` (TA-R170 to R187), and TA-R48 of `2-levels.md`. Read in code at `f577ef1c`; line numbers are from that commit. `O/` = `crates/vam-orchestrator/src/`, `S/` = `crates/vam-spec/src/`.
+Every wave agent reads: this head, "Decided for all waves", its own brief, "Rules for every wave" of phase 1, and only its TA-R ids in the spec.
+
+### Facts checked in code
+
+1. **The manifest keeps only `askFirst`** (`S/small_app.rs:374`): confirmed. `:approvers` needs its own field, else it is published as a free button.
+2. `published_since` (`O/app_call/core_press.rs:343`) refuses a waiting press when a button "began to ask". If `:approvers` is stored with `askFirst: true`, an approver would hit that by mistake.
+3. `at_the_door` (`O/app_call.rs:240`) is sync and reads no manifest. The mark needs the published version's manifest, which is an async file read.
+4. **A refused press stores an unchecked action name** of up to 128 characters (`page_calls.rs:305`), from anyone with a level, "look" too. The activity list would show it: a way around the "[secret]" step and into the owner's screen.
+5. A replay that finds its row gone answers 503 (`replay`, `:393`), and the agent's press then says "may have saved" (`use_app/press.rs`, end of `run_press`). Both matter once refused rows are left out (R172).
+6. `forward` (`app_call.rs:1419`) is the one way to the machine for a person and for an agent: the one place for R182.
+7. The search for secrets of the live text (`O/live_reply.rs:564`, `hash_rows` `:422`) is the pattern R183 needs, but it reads only the company's and one person's secrets. R183 wants everybody's.
+8. `chores.rs:570` `looks_like_a_key` knows key shapes but only says yes or no.
+9. **There is no `published_by` or `made_from`** in `page_versions`: they come with phase 5. Versions name a run, and a run its owner. Only 20 versions are kept (`pages.rs:363`).
+10. **The data history is a file of its own**, so `data_went_back` can't be in the same commit as the change (R186). Deleting begins with a mark in VAM's database, and that mark can be taken back (`take_back_removal`).
+11. A row doesn't say "may have been saved": a time-out that undid everything and a broken link can have the same code. The stored answer, which has the words, is gone after 24 h. `result: unknown` needs a field.
+12. Display names can't hold line breaks or text-direction signs, and login names no spaces or brackets (`users.rs:1601, 1647`), so `Name (login)` can't be faked. Two people may share a display name.
+13. `agent_display_name` can be set by who starts a run (`run_context.rs:253`: only filled when missing). The name for `try_app` must not be made that way.
+14. The database has `secure_delete` on. `forget_calls_in` (`page_calls.rs:865`) runs in the first commit of a data delete, `delete_page_rows` (`pages.rs:168`) in the last of an app delete.
+
+### Scenario delta
+
+All six are new, `needs: process`, landed `status: pending` with `expectFail: { step, class: product }`. Base: the snack app of `a-colleague-opens-and-presses-a-shared-app`. What each shows is in the spec's table.
+
+| Scenario | Proves (TA-R) | Red today at | Green in |
+|---|---|---|---|
+| `only-approvers-press-an-approvers-only-button` | 170, 171, 176, 177 | the publish: `:approvers` is no mark | W4 |
+| `an-agent-never-presses-an-approvers-only-button` | 173, 174 | the publish (the test before it fails) | W4 |
+| `a-button-saves-who-pressed-it` | 179, 180, 181, 48 | the publish: `:person` isn't declared | W2 |
+| `the-owner-sees-who-did-what` | 172, 182, 185, 186, 187 | `typedValuesNote` is missing | W6 |
+| `a-secret-that-was-typed-is-not-kept` | 183 | the activity: 404 | W6 |
+| `what-people-typed-goes-with-the-data` | 182, 184 | the activity: 404 | W6 |
+
+R175 and R178 have unit tests only, as the spec says. No scenario changes or goes. **Benchmark delta:** none.
+
+### Waves
+
+One pull request into `feat/team-apps`, one worktree, waves one after the other, each a fresh agent.
+
+| Wave | Items | Model, effort | Why | Depends on | Status |
+|---|---|---|---|---|---|
+| W0 | 6.1 the six scenarios | Sonnet low | Follows a pattern (playbook's row for wave 0) | none | [x] |
+| W1 | 6.2 mark, 6.3 manifest, 6.4 drawn mark | Sonnet medium | Three crates, a field in a stored format | W0 | [x] |
+| W2 | 6.5 `:person` in the files, 6.6 filled in, 6.7 in tests | Sonnet medium | Reader, core, host and guest | W1 | [x] |
+| W3 | 6.8 stored and shown, 6.9 copies | Sonnet medium | A column, two routes, the copy format | W1, **TA2's W5 to W7 merged** | [x] |
+| W4 | 6.10 the check, 6.11 the limit, 6.12 agents | Sonnet **high** | Security: decides who may approve | W3 | [x] |
+| W5 | 6.13 keeping, 6.14 hiding secrets, 6.15 deleting, 6.16 the note | Sonnet **high** | Security: secrets and people's words | W4 | [x] |
+| W6 | 6.17 events, 6.18 the list | Sonnet medium | A new route and table; the review reads it | W5 | [x] |
+| W7 | 6.19 papers | Sonnet low | Docs, types, statuses | W6 | [x] |
+
+No Haiku wave: the only mechanical part (types made from `openapi.yaml`) is one command in W7. No Opus.
+**Can start now:** W0 to W2. They touch none of TA2's open files. W3 waits for TA2's second pull request, because it changes the same function (`set_page_audience_in`, W7 of TA2) and the same copy fields.
+
+**Once, before the merge, by one Sonnet agent and not by a wave** (tracker, "Once per pull request"): `cargo test --lib` of `vam-spec`, `vam-app`, `vam-page`, `vam-runtime`, `vam-storage`, `vam-orchestrator` (35 to 40 minutes); clippy with `cargo +1.97.0 clippy -p <crate> --all-targets -- -D warnings`; `cargo fmt --all --check`; `npm run check:gen` and `npm test` in `sdk/typescript`;
+`scripts/e2e/run.sh --scenarios` with the six and: `a-colleague-opens-and-presses-a-shared-app,a-person-with-look-opens-but-cannot-press,a-removed-person-is-refused-at-the-next-click,sharing-an-app-takes-a-level-for-each-person,only-the-owner-manages-a-shared-app,a-colleague-is-told-once-that-an-app-was-shared,an-agent-uses-an-app-made-of-files,an-agent-tests-an-app-made-of-files-with-made-up-data,an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it,the-owner-goes-back-in-the-data-of-a-moved-app,deleting-a-moved-app-leaves-nothing-on-the-disk,a-moved-app-comes-back-in-its-own-place-after-a-restore`.
+Not run until the release, and named so in the pull request: `vam-orchestrator`'s integration tests, a microVM.
+
+### Decided for all waves
+
+- **Manifest:** `actions.<name>.approversOnly: true`, only written for `:approvers`, next to `askFirst: true` (an older reader then at least asks). `AppManifest::approvers_only(action)` is the only reader; a value that is there and isn't `false` counts as yes.
+- **Who may press it** is one function, `may_press_marked(store, page, caller, manifest, action)`, called after the level check: the owner, or a row in `page_audience_users` with `approver = 1` **and** its own `level` `use` or `change`. The company's level never helps. Nothing is cached.
+- **Stored:** `page_audience_users.approver INTEGER NOT NULL DEFAULT 0`. `Audience.people` becomes a list of a struct `Named { user_id, level, approver }`, not a longer tuple.
+- **`app_values(call_id TEXT PRIMARY KEY, page_id TEXT NOT NULL, state TEXT NOT NULL, values_json TEXT, created_at INTEGER NOT NULL)`**, `state` = `kept`, `not_kept` or `gone`. Deleting empties `values_json` and sets `gone`; that is how the list knows `valuesGone`. The row itself goes with the app.
+- **`app_told(page_id, user_id, at, PRIMARY KEY (page_id, user_id))`.**
+- **`app_events(id INTEGER PRIMARY KEY AUTOINCREMENT, page_id TEXT NOT NULL, user_id TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL)`**, index `(page_id, at, id)`, seconds, `detail` a JSON object, in a new file `O/app_events.rs` with one `add_event_in(tx, page_id, user_id, kind, &detail)`. **Phase 7 uses exactly this.** Whoever is first makes the file; the second adds only its kinds. `CREATE TABLE IF NOT EXISTS` in both.
+- **"Shared with anyone at that moment"** is one function in `page_share.rs`: the app is in its own place and at least one active person who isn't the owner has a level now (named, or by the company while its switch is on).
+- **`typedValuesNote`** is a boolean for the owner, "use" and "change", and left out for "look". A press whose values were `not_kept` doesn't end the note.
+- New code goes into new files where it can (`app_events.rs`, `app_values.rs`, `key_shapes.rs`, `api/page_activity.rs`), with one-line calls in the shared ones: TA2, TA3 and TA4 work there too.
+
+### Rules
+
+Those of phase 1 in the tracker ("Rules for every wave": the `export` line, never the full `--lib` of `vam-orchestrator`, never edit a `then`), and: pull the lane before each wave; commits with `Signed-off-by`, no AI lines (`AGENTS.md` §7); the spec wins over this plan; two failed fix cycles and you stop and report. At the end of each wave: `cargo fmt --all --check`, `cargo check --workspace`, the **T** line.
+
+### Briefs
+
+### W0: scenarios (Sonnet low)
+- **6.1** The six files in `e2e/scenarios/`, pending. What each shows: the spec's table "Scenarios". Requirement ids in the first comment line.
+- Read: `e2e/scenarios/a-colleague-opens-and-presses-a-shared-app.yaml` (copy it), `a-removed-person-is-refused-at-the-next-click.yaml` (old key), `an-agent-uses-an-app-made-of-files.yaml` (use_app steps), `a-secret-card-waits-for-the-right-secret.yaml` (a stored secret), `e2e/README.md` only for a step you miss.
+- App: snack app plus `approve (id: integer) :approvers` whose SQL sets `approved_by = :person`. The secret scenario needs a free text value. `a-button-saves-...` uses a `:free` button with `:person`, so that it can go green in W2, before approvers can be picked (W3).
+- Two colleagues: `org-member` twice (`as: asha`, `as: omar`). In `a-button-saves-...` a **colleague** presses, not only the owner: this is what TA-R48 lacks today.
+- The list's JSON is in the spec under "Allowed routes" and in question 3 below.
+- Traps: `went_back` can't be shown before phase 5, so use a second publish. A red publish shows as a failed tool answer, so put `expectFail` on the first request that needs the page. The agent scenario uses the owner's private app: phase 4 isn't there.
+- Typed "looks like a key" text: one that the repository's secret scan allows (`.gitleaks.toml`), put together as other scenarios do.
+- **T0:** `cargo run -p vam-e2e -- check`; `scripts/e2e/run.sh --scenarios <the six>` once: each red at its named step, class `product`.
+
+### W1: the mark (Sonnet medium). TA-R170, R175
+- **6.2** `Mark::Approvers` in `S/app_files/mod.rs:108` and `header.rs:75-110`: exactly one of three, the three fault texts name all three.
+- **6.3** `approversOnly` in `action_entry` (`S/small_app.rs:357`), `AppManifest::approvers_only` (beside `asks_first`, `S/app_manifest.rs:97`), and a check in `check_publish_rules` that it is a boolean.
+- **6.4** The drawn mark `data-vam-approvers`: `Checked` (`S/blocks/mod.rs:101`) gets the marked actions from `page.json`; `button` (`render.rs:1809`) and `form` (`:1860`) write it; `DRAWN_DATA_ATTRS` (`crates/vam-page/src/rules.rs:72`) allows it for drawn pages only, value fixed.
+- Look at the other places that match on the mark: `small_app.rs:450, 523` (they warn about free buttons; an approvers-only one with `confirm` is fine).
+- Traps: a source document, a card and an `Html` block that write `data-vam-approvers` themselves must be refused (`html.rs:967`, `render.rs:2097`). Escape nothing by hand. The picture is the same for everybody: don't pass the reader in. Row buttons and menus go through `button` too: test one.
+- The lane `feat/full-apps` changes `header.rs`, `mod.rs`, `small_app.rs`, `render.rs`: smallest possible edits, no moving of code.
+- Tests: each mark and each pair; the manifest of each; the faults; the page source that forges the mark; the drawn page of a read, an open and a press (`app_call_page` and `app_open` tests).
+- **T1:** `cargo test -p vam-spec --lib -- app_files small_app app_manifest blocks`; `cargo test -p vam-page --lib`; `cargo test -p vam-app --test check --test faults --test starter`; `cargo test -p vam-orchestrator --lib -- app_call_page app_open small_app`.
+
+### W2: `:person` (Sonnet medium). TA-R179, R180, R181, R174, R48
+- **6.5** Reader (`S/app_files/mod.rs:575-630`, `header.rs`): `:person` in an action needs no declaration; a value named `person` is a fault, as `here` is for a question; in a question, `tables.sql`, `sample.sql` or a change it stays a fault, with words that say only a button can use it. **Second lock:** `unknown_param` in `crates/vam-app/src/check.rs:237`.
+- **6.6** `CoreAsk::Press` (`S/app_core.rs:123`) gets `person: Option<String>` with `serde(default)`. `vam-app/src/press.rs:88` binds it as text under the name `person`, never from `values`. The host fills it in `core_press::request`, from `ctx.caller` at its turn: `Asha Rao (asha)`, or `asha`. If the person can't be read: 503, nothing pressed.
+- **6.7** `try_app` (`crates/vam-runtime/src/try_app/mod.rs:569`): the person of the run. The host puts it in a new run input that it **always overwrites** and that is in `HOST_INPUT_FIELDS` (`O/run_context.rs:31`). R174: a test that an approvers-only button runs there like any other.
+- Traps: don't use `pressed_by_person` (`app_call.rs:115`): it gives an empty name when the read fails. An agent's press gives its **person**, not the agent. `:Person`, `@person` and `$person` stay faults. `{person}` in a message isn't in the spec: still a fault. The core must stop, and not bind null, when the name is missing.
+- A press that sends `person` gets 400 `input_invalid` from `check_input` already: a test, for the person's and the agent's way.
+- Tests: each fault; `Robert'); drop table--` as a display name is only text; somebody else's display name; an agent's press; an owner.
+- **T2:** `cargo test -p vam-spec --lib -- app_files app_core app_input`; `cargo test -p vam-app`; `cargo test -p vam-runtime --lib -- try_app core_run`; `cargo test -p vam-orchestrator --lib -- app_call run_context use_app`. Scenario: `a-button-saves-who-pressed-it`.
+
+### W3: picking approvers (Sonnet medium). TA-R176, R177, R178
+- **6.8** The column (`O/pages.rs:147`), `Named`, `set_page_audience_in` (`O/page_share.rs:306`), `parse_app_audience` (`O/api/pages.rs:790`: `approver` true or false, left out is false, `null` is 400, "look" with true is 400 `audience_invalid`), `audience_body` (`:700`: always there for an app, nowhere else), and `page.approver` in `get_page` only: the owner always true, a colleague as stored.
+- **6.9** Copies: next to the levels that TA2 brought into `PageFacts` (`crates/vam-storage/src/copy_format/lists.rs`), `O/copies/facts.rs`, `O/restore/switch.rs:463`. Left out when nobody is one; format number stays 1; a list without the field gives nobody.
+- Traps: the first share writes the audience through `app_move.rs` in the move's own commit: it must carry the approvers too. A person who goes down to "look" can't keep the pick: every save replaces the whole list. `page_share.rs` test `:740` writes `level = 'approver'`: that word stays unknown. Tests that list columns: `pages.rs:1228`.
+- The list (`shared=true`) and the pins don't get `approver`: not in the contract.
+- Tests: each refusal and their order with `level_not_allowed`; `users` and `org` with named people; the move; a database from before; a copy with and without the field; a new approver alone sends a new list; other lists keep their checksum.
+- **T3:** `cargo test -p vam-orchestrator --lib -- page_share app_move api::pages pages:: copies restore`; `cargo test -p vam-storage --lib -- copy_format`.
+
+### W4: who may press it (Sonnet high). TA-R171, R172, R173
+- **6.10** `may_press_marked` (see "Decided"). Called: at the door after the level (`O/app_call.rs:240`), before a stored answer is given (`replay`, `:365`), at its turn with the manifest of the version that runs (`admit`, `:712`, and `published_since`), and in `refuse_or_free`. Answer 403 `approvers_only`. At the door: a refused row without key and values. At its turn: the key is freed (`refuse_and_free`).
+- Read the manifest at the door only for a caller who isn't the owner. If it can't be read: 503, never through.
+- **6.11** At most 30 refused rows a minute for each person and app, counted from the table (`status = 'refused'`, kind `app_call`), agents' presses with their person's. Over it: no row, same answer. Nothing counts against the 30 real presses.
+- **6.12** `check_press` (`O/use_app.rs:534`): right after the button is found, before values and card, `approvers_only: a person must press this button in the app; nothing was pressed`, for the owner's agent too. Again in `go` (`use_app/press.rs`). `answer.rs:150`: `approversOnly: true` on the button, only when it is.
+- Traps: fact 2: "began to ask" doesn't count for an approvers-only button. Fact 5: when a refused row is taken out, a retry that waits on it must start over and not say 503, and an agent must hear "nothing was pressed". "Look" gets `level_too_low` first. An unknown action stays 404 for everyone. A press that runs already ends.
+- If phase 4 is in the lane: its press of a shared app must go through the same `check_press`. If not, leave a line in the tracker for phase 4.
+- **For phase 4 (not in the lane when W4 was built):** its press of a shared app must go through `check_press` (`use_app.rs`), which refuses an approvers-only button to every agent (TA-R173).
+- Tests: a table with owner, approver with "use" and "change", "use" alone, company "use", named "look" under company "use", closed account, removed; each at the door, with an old key, and while waiting; a version that adds the mark while a press waits, and one that takes it away; 31 refusals, then the same key.
+- **T4:** `cargo test -p vam-orchestrator --lib -- app_call page_calls page_share use_app app_place api::page_calls`. Scenarios: `only-approvers-...`, `an-agent-never-...`, `a-removed-person-is-refused-at-the-next-click`, `an-agent-uses-an-app-made-of-files`.
+
+### W5: typed values (Sonnet high). TA-R182, R183, R184, R185
+- **6.13** `O/app_values.rs`: at the top of `forward` (`O/app_call.rs:1419`) for a small app that is shared now, for a person and an agent. Prepare the text outside the database lock, then one commit: shared still? then insert, and `app_told` for a person's `kept` press. An error: 503, nothing sent.
+- **6.14** First hide, then cut at 2,000 characters with "…". All secrets of everybody: a new read of **all** rows of `host_secrets` (`O/secrets.rs:1627` filters by person), `masking_values`, one `SecretRedactor` with "[secret]" kept in memory and made anew when the hash of the rows changes (pattern: `O/live_reply.rs:564`). Then key shapes: move `looks_like_a_key` (`O/chores.rs:570`) to `O/key_shapes.rs` as "where are they", with GitHub's other prefixes, Slack and private key blocks added; `chores` keeps its answers.
+- One secret that can't be opened, or no vault while rows exist: `not_kept`. No rows at all: nothing to hide.
+- **6.15** 90 days in `sweep_app_call_retention` (`O/page_calls.rs:748`); the owner's delete in `forget_calls_in` (`:865`); the app in `delete_page_rows` (`O/pages.rs:168`, `app_told` too). `O/copies/tests/secrecy.rs:350`: name `app_values`, `app_told` among the tables that must be filled and not copied; `O/app_retention/tests.rs:1249` lists the tables of a page.
+- **6.16** `typedValuesNote` in `get_page`, from "shared now" and `app_told`.
+- Traps: hide in keys and nested values too. Never use `DefaultRedactor` (it takes out e-mail addresses). No values in a log line, an error text or `Debug`. Checking 6.14 is no "use" of a secret. A second send after `run_changes` keeps nothing twice. Reading the page doesn't end the note.
+- Tests: the spec's "Unproven" lists of R182 to R185, each its own test; a secret of a third person; one across the cut; base64, URL form, split by spaces.
+- **T5:** `cargo test -p vam-orchestrator --lib -- app_values key_shapes chores app_call page_calls secrets live_reply api::pages page_data app_retention copies::tests::secrecy`. Scenarios: none green yet (they need W6); run the three once and see them stop at the activity.
+
+### W6: events and the list (Sonnet medium). TA-R186, R187
+- **6.17** `O/app_events.rs` (see "Decided"; skip the table if phase 7 made it). `shared` and `level` inside `set_page_audience_in`, by comparing before and after there: covers the first share too, and an equal save writes nothing. `data_deleted` in the mark's commit (`O/page_data.rs:539`), taken out again in `take_back_removal` (`O/data_sets/removals.rs:231`); `asAdmin` from the asker. `data_went_back` in the commit that raises TA2's `change_no` after going back. `delete_page_rows` removes them.
+- **6.18** `O/api/page_activity.rs`, route in `api/pages.rs:63`. Order: access (404), level (403 `owner_only`), small app (404 `not_an_app`), `before` (400). Three reads of 51 rows each (presses, versions, events), merged by `(at, source, row)` descending. `before` = `paging::token("activity", [page id, at, source, row])`; another app's or a broken one is 400 `input_invalid`, `field` `before`.
+- `result`: a new column `unsure` on `page_app_calls`, set where `MAY_BE_SAVED` is said (`core_press::may_be_saved` also for an agent, `unknown_end`, `fail_running_app_calls`); `failed` with it reads `unknown`. Index `(page_id, created_at)`.
+- Traps: **fact 4**: show `action` only if it is a well-formed action name, else leave it out. The agent's name is read as its person sees it, one line, cut; no agent id, run, chat or workspace. A closed account keeps its name. `not_kept` gives `"values": "not kept"`. A retried delete writes one event. An admin without access gets 404.
+- `published`: the person is the owner of the version's run (question 2); not known: leave the row out.
+- Tests: the spec's lists for R186 and R187; a row added between two pages; one name in a refused press that is a secret text.
+- **T6:** `cargo test -p vam-orchestrator --lib -- app_events api::page_activity page_share app_move page_data page_calls app_call pages:: copies::tests::secrecy app_retention`. Scenarios: `the-owner-sees-...`, `a-secret-that-was-typed-...`, `what-people-typed-...`, `the-owner-goes-back-in-the-data-of-a-moved-app`.
+
+### W7: papers (Sonnet low)
+- **6.19** `docs/api/openapi.yaml` (new route, `approver`, `typedValuesNote`, 403 `approvers_only`, the drawn mark), types with `npm run gen`, `sdk/typescript/src/errors.ts:92` and its test, `docs/src/content/docs/runtime/tools.md:473-495`, `crates/vam-orchestrator/skills/vam-pages/apps.head.md:51-60` (at most 300 bytes for both the mark and `:person`; the whole guide at most 8 KiB), `e2e/docs-features.yaml` if a doc page asks for it, `AGENTS.md` only one sentence.
+- Statuses of R170 to R187. TA-R48: status `met`, its note replaced by "met by TA-R179", `a-button-saves-who-pressed-it` added to its Proves. The rows of "Spec changes" also in the other specs named there (FA-R3, UA-R25, TA-R40, R41, R49, R61). Tracker: boxes, progress row with the scoreboard, "Found in W…".
+- Traps: write what is there, not what the design says. Phase 4 also adds up to 300 bytes to `apps.md` (TA-R113). Merge the lane first: the generated file conflicts easily, so make it again and never merge it by hand.
+- **T7:** `npm run check:gen` and `npm test` in `sdk/typescript`; `cargo test -p vam-orchestrator --lib -- pages_skill`; `cargo run -p vam-e2e -- check`.
+
+### Security points for the builders and the final review
+
+One review of its own, read-only, on the whole pull request, against R171, R173, R183 and R187 first. The orchestrator reads `may_press_marked`, its callers and `app_values.rs` itself.
+
+**Who may approve**
+1. **Lost right, old key:** pressed as approver, pick taken away, same key again: 403, not the stored answer. The same with the level, the account and the share.
+2. **Lost right while waiting:** in the line, after a move of the app, and while a machine starts. Checked at its turn, from the store.
+3. **The mark appears while a press waits:** the new version's mark counts. When it goes away, nobody was let in before.
+4. **By the company:** company "use" never makes an approver, and neither does a stored `approver` next to "look", no level or an unknown word.
+5. **Naming oneself:** only the owner's save sets it. "Change" can't, but can publish without the mark. The list must show that publish.
+6. **Fail closed:** the manifest, the row or the switch can't be read: 503, no press. A broken `approversOnly` counts as marked.
+7. **Order:** no access 404, "look" `level_too_low`, then `approvers_only`, then key and values. No answer tells a non-approver whether a key was used or a value was right.
+
+**Agents**
+8. The owner's own agent, `:free` rule on `use_app`, a saved "always", a yes on a card, a repeated call: all refused, no card made.
+9. A cleared press whose version changes: `app_changed` as today. Phase 4's way into shared apps must use the same check.
+10. **Known and accepted by the spec:** an agent with a private app can publish it without the mark and then press. See question 5.
+11. The drawn mark can't come from a page source, an `Html` block, data or a name, and never decides anything in VAM.
+
+**The name**
+12. `person` sent as a value, declared, in other case, with `@` or `$`; a display name with quotes, brackets or somebody's login name; two people with one name; a person who can't be read: never an empty or wrong name, and never SQL.
+13. In `try_app` the name comes from VAM, also if the run's own inputs carry that field.
+
+**Secrets and typed words**
+14. Any person's secret, typed by any other; every form that the redactor knows; across the cut; in a key; in a nested value. The search is made anew after a secret is added, changed or deleted, also between two presses.
+15. A secret split over two fields, or sent as a number, isn't found. The spec speaks of texts: write it down, don't claim more.
+16. **The action name** of a refused press (fact 4), an agent's name and a title are other people's text too.
+17. Values in no receipt, run event, log, error, `Debug` or copy; `not kept` when the vault fails, and never the raw text.
+18. An app that stops being shared, and is shared again; the note after that (stays told).
+
+**The list**
+19. Another app's `before`, a made-up one, very large numbers; a colleague with "change"; an admin; an app deleted between two pages.
+20. Flooding: 31 refusals a minute; by a person with "look"; by an agent. Rows for real presses are never pushed out.
+21. No run id, chat, workspace, place or agent id of a colleague, also not in `detail`.
+22. One event for one change: failed save, equal save, a delete that is finished later, a move that is cut off before and after its commit.
+
+### Conflicts with what runs beside this
+
+| Work | Where | What to do |
+|---|---|---|
+| **TA2, W5 to W7** (not pushed yet at the time of reading) | `page_share.rs` `set_page_audience_in`, `app_call.rs` (the line), `page_data.rs` `go_back_locked`, `copies/facts.rs`, `restore/switch.rs`, `copy_format/lists.rs`, `get_page` | W0 to W2 before it, W3 and later only after its merge |
+| **TA4** | `use_app.rs` `check_press`, `use_app/press.rs`, `answer.rs`, `app_call.rs`, `apps.md`, `tools.md` | W4 changes about 15 lines there. If TA4 merges first, W4 puts the check into its shared path. If TA6 is first, TA4 must run its press through `check_press` |
+| **TA3 pins** | `delete_page_rows`, `openapi.yaml`, table tests | One-line edits |
+| **TA7** | `app_events.rs`, `app_told` (emptied at a new owner), `page_audience_users` (new owner's row goes, old owner isn't an approver), `openapi.yaml` | The table above is the agreement. The second one in adds only kinds |
+| **TA5** | `published_by`, `made_from`, `went_back` | It changes one function, `who_published`, and adds one kind |
+| **`feat/full-apps`** (other lane) | `app_files/header.rs`, `mod.rs`, `small_app.rs`, `app_core.rs`, `blocks/render.rs`, `rules.rs` | Large changes there. W1 and W2 keep edits small; the merge comes when both lanes meet in `main`. Then check that own blocks and screens carry the drawn mark, and that `:person` is refused in the logic of screens |
+
+`openapi.yaml`, the generated types, the tracker and `apps.md` are touched in W7 only.
+
+### TA-R48: does phase 6 cover it?
+
+**Yes.** TA-R179 fills in the person who pressed, for the owner, a colleague and an agent's person, "in every small app". So the open part of TA-R48, "their name goes to the app", is met once W2 is in. The spec doesn't say so. **Smallest addition:** no new requirement, only one row in "Spec changes" of phase 6 ("TA-R48, met by TA-R179") and the scenario `a-button-saves-who-pressed-it`, pressed by a colleague, in TA-R48's Proves. An app gets the name only in SQL that uses `:person`; no other way of telling it is added.
+
+### Open questions
+
+| No | Question | Default | Changes behaviour, a route or a decision against the spec? |
+|---|---|---|---|
+| 1 | R186 wants `data_went_back` in the same commit as the change. The data history is its own file, so that can't be. | Write it right after, with TA2's change number: once more on an error, then only a log line. The change stands | **Yes, wording of R186** |
+| 2 | Who published, before phase 5 brings `published_by`? And versions beyond the 20 kept? | The owner of the version's run. Not known, as after a restore: not in the list. Deleted versions leave the list | No, but the list isn't complete for old versions: tell the owner |
+| 3 | The spec shows no JSON for `shared`, for a changed approver, and for a delete by an admin. | `shared`: `from` and `to` as `{audience, orgLevel}`. `level`: `from` and `to` (`null` for none), plus `approverFrom`, `approverTo`. `published`: `version`, `madeFrom` if known. `data_deleted`: `asAdmin` | **Route detail**, adds to the example |
+| 4 | `unknown` and `valuesGone` can't be told from today's rows. | One column `unsure`, and `state` in `app_values`. Presses from before read `failed` | No, storage only (design's table gets one field more) |
+| 5 | An agent can publish its owner's private app without the mark and press then. | Accept, as the spec does for "change". The list shows the publish | No. Closing it would be new behaviour |
+| 6 | Do agents' refused presses count in the 30 kept a minute of their person? | Yes: "for each person and app". A repeat of a call without a row is checked anew | No |
+| 7 | A waiting press by an approver, when `:free` became `:approvers` meanwhile: refuse as "now asks" (FA-R46)? | No, it is pressed: R171 is the newer rule | Reading of R171 against FA-R46 |
+| 8 | One pull request in place of the two in "Delivery"? | One: one full test run less. The review reads W4 and W5 as two parts | Only delivery |
+
+### Coverage
+
+R170, R175: W1. R174, R179, R180, R181, **R48**: W2. R176, R177, R178: W3. R171, R172, R173: W4. R182, R183, R184, R185: W5. R186, R187: W6. All 18 and R48 are in exactly one wave.
+**Not here, by the spec:** the grey button, the note, the list on the screen and picking in the Share window (phase 8, Squrell App); `went_back` rows (phase 5 makes them); the kind `owner` (phase 7); R173 for shared apps, if phase 4 merges later than this (one check, already shared).
+
+### Risks, in order
+
+1. An old key or a waiting press approves after the right was taken away (R171). W4's table tests, the review.
+2. A secret or a person's words end where they shouldn't (R183, R184, fact 4).
+3. The door now reads a file for each colleague's press. Only for non-owners, off the async threads.
+4. The merge with `feat/full-apps` in the reader and the drawing.
 
 ## Phase 4 breakdown
 
@@ -1085,6 +1313,18 @@ R200: 7.2, 7.6. R201: 7.3 to 7.5. R202: 7.4, 7.5. R203: 7.10. R204: 7.1, 7.2. R2
 | 2026-12-31 | 4 | W0 to W4: agents find, read, ask and press shared apps; history, receipt, tool and guide texts, docs, openapi. All 14 requirements met. Scoreboard: the 3 new scenarios green, 0 red; fix cycles and wall time not recorded |
 | 2026-12-31 | 2 | Verified. Scoreboard: all 13 scenarios of the phase green; 5092 lib tests; two reviews on Opus; the app spec `team-apps.live` passed. Next: plan and build phase 4 (`4-agents-use-shared-apps.md`); phase 3 in Squrell App is its own work. The lane is not released before phase 5 |
 | 2026-12-31 | 5 | W0: plan and six default answers approved (coordinator for Roshan); the eight scenarios and `agent-that-changes-shared-apps`, pending; the `:approvers` rule in spec 5. Scoreboard: 0 green, 8 red for the right reason, 0 fix cycles |
-| 2026-12-31 | 7 | W3: the notice, no earlier chat or run for the new owner, `openapi.yaml`, docs. Phase 4 merged in. Scoreboard: `an-owner-passes-an-app-on` active; the CI line (11) and phase 4's 4 shared-app scenarios pass; lib tests of the wave green; fmt, `cargo check --workspace`, clippy of `vam-orchestrator` and `vam-e2e` clean; wall time not recorded |
 | 2026-12-31 | 5 | W4: the card of a publish to a shared app and its yes (`page_publish/card.rs`). The old-folder scenario approves the card. Scoreboard: 5 delta scenarios red at later steps (W5, W6), old-folder, W3's two and `a-wrong-change` green; lib tests of the wave green; clippy of `vam-orchestrator` clean; wall time not recorded |
 | 2026-12-31 | 5 | W5: a publish from a linked folder goes to the shared app, checked, tried and stored in the app's own place (`page_publish/shared.rs`); the old-folder refusal and its scenario are gone. Scoreboard: 4 more delta scenarios green, 4 red (W6, W8); 94 app and sharing scenarios pass; 884 affected lib tests; clippy and fmt of `vam-orchestrator` clean; no CI, no microVM; wall time not recorded |
+| 2026-12-30 | 6 | W5, built before W3 and W4 (no code of theirs is needed): the values of presses of a shared app are kept with stored secrets and key shapes hidden, deleted after 90 days, with the data and with the app; `typedValuesNote`. The marketplaces' access keys are hidden too, not only `host_secrets`. TA-R182 to TA-R185 met by unit tests. Scoreboard: the three scenarios of W5 stop at the activity list (W6); 0 fix cycles of the code, wall time not recorded |
+| 2026-12-31 | 6 | W3: the owner picks approvers (`approver` on each named person, told back by the audience route and as `page.approver`), kept in the copies and brought back by a restore. TA-R176 to TA-R178 met by unit tests; `openapi.yaml` is W7's. No scenario run; fix cycles 0, wall time not recorded |
+| 2026-12-31 | 6 | W4: only the owner and approvers press an approvers-only button, checked at the door, before a stored answer and at its turn; at most 30 refused presses a minute are kept; an agent never presses one. `audience_invalid` of the audience route now also comes as `errorCode`. TA-R171 to TA-R173 met. Scoreboard: `only-approvers-...` and `an-agent-never-...` active and green; `the-owner-sees-who-did-what` (also TA-R172) waits for W6 |
+| 2026-12-31 | 6 | W6: `app_events` and `GET /v1/pages/{id}/activity` (TA-R186, TA-R187); `openapi.yaml` is W7's. Scoreboard: `a-secret-that-was-typed-...` and `what-people-typed-...` active and green; `the-owner-sees-who-did-what` stays pending, it presses faster than the limit of calls allows (green with the burst lifted by hand); 1 fix cycle, wall time not recorded |
+| 2026-12-31 | 6 | W7: `openapi.yaml` and its types, `LevelError` for `approvers_only`, docs, the pages guide, statuses, spec changes. `the-owner-sees-who-did-what` waits 21 s between presses, so the real limit holds; now active and green. Scoreboard: T7 and that scenario green; wall time not recorded |
+| 2026-12-31 | 6 | Security review fixes: a typed secret is hidden whole only, the owner's press is searched for their own secrets (TA-R183 reworded); a refused press keeps no values; the hash of what was sent goes with the values; the activity list names only buttons of the pressed version. Unit tests added for each |
+| 2026-12-31 | 6 | Narrowed which secrets typed values are checked against (TA-R183 reworded; replaces the rule of the row above). An approvers-only button is also refused to an agent in a shared app before its machine is started. Unit tests updated and added |
+| 2026-12-31 | 7 | W3: the notice, no earlier chat or run for the new owner, `openapi.yaml`, docs. Phase 4 merged in. Scoreboard: `an-owner-passes-an-app-on` active; the CI line (11) and phase 4's 4 shared-app scenarios pass; lib tests of the wave green; fmt, `cargo check --workspace`, clippy of `vam-orchestrator` and `vam-e2e` clean; wall time not recorded |
+| 2026-12-31 | 6 | Phase 7 merged in: one `app_events`, the `owner` entry names people, `app_told` is emptied with a new owner (TA-R205), TA-R183 reworded |
+| 2026-12-31 | 6, 7 | TA-R183: the 16 characters are counted without whitespace. TA-R184, TA-R202: passing an app on deletes the values and hashes of the old owner's own presses. Unit tests added |
+
+### Found in W7 (phase 6)
+- A scenario that presses more than 10 times in a row has to wait: 30 a minute per person, 10 at once.

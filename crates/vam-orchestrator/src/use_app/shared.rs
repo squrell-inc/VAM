@@ -16,7 +16,9 @@ use vam_spec::app_press::PressedBy;
 use super::answer::{self, Answer};
 use super::ask;
 use super::card::one_line;
-use super::press::{agent_name, own_machine, run_has_ended, too_many_presses, Call, RowGuard};
+use super::press::{
+    agent_name, own_machine, run_has_ended, too_many_presses, unsent, Call, RowGuard,
+};
 use super::{
     apps, folder, not_changed, not_pressed, plain_path, published, refused, unavailable,
     CheckedPress, Cleared, Place, Published, MAX_LISTED,
@@ -502,14 +504,20 @@ async fn there(
 
 /// Presses in the app's own place, like a press of the person (TA-R105), and ends the row
 /// `call_id`. The whole press runs in a task of its own, so a dropped call leaves neither half a
-/// machine nor an open row, and a stopped run does not end a press that already runs.
+/// machine nor an open row, and a stopped run does not end a press that already runs. Gives the
+/// answer of a press that was refused.
 pub(super) async fn press(
     store: &SqliteWorkflowStore,
     call: &Call<'_>,
     place: &Place,
     press: CheckedPress,
     call_id: &str,
-) {
+) -> Option<Reply> {
+    // Asked again at the press, before anything is counted or a machine started (TA-R173).
+    if press.app.manifest.approvers_only(&press.button) {
+        let reply = app_call::approvers_only(app_call::PERSON_MUST_PRESS);
+        return Some(refuse(store, call_id, reply));
+    }
     // One count with the person's own presses in the app (TA-R108).
     let counted = check_rate(
         app_call::rate_limiter(),
@@ -518,12 +526,10 @@ pub(super) async fn press(
         Instant::now(),
     );
     if let Err(reply) = counted {
-        refuse(store, call_id, too_many_presses(reply));
-        return;
+        return Some(refuse(store, call_id, too_many_presses(reply)));
     }
     let Some((store, manager)) = store.machines() else {
-        refuse(store, call_id, no_manager());
-        return;
+        return Some(refuse(store, call_id, no_manager()));
     };
     let asker = Asker::new(call, place);
     let call_id = call_id.to_string();
@@ -532,11 +538,12 @@ pub(super) async fn press(
             store: &store,
             call_id,
         };
-        press_there(&store, &manager, &asker, press, &guard.call_id).await;
+        press_there(&store, &manager, &asker, press, &guard.call_id).await
     });
-    if let Err(e) = task.await {
+    task.await.unwrap_or_else(|e| {
         tracing::error!("a press of a shared app stopped unexpectedly: {e}");
-    }
+        None
+    })
 }
 
 async fn press_there(
@@ -545,7 +552,7 @@ async fn press_there(
     asker: &Asker,
     press: CheckedPress,
     call_id: &str,
-) {
+) -> Option<Reply> {
     let got = there(
         store,
         manager,
@@ -563,8 +570,7 @@ async fn press_there(
                 NoMachine::Busy(busy) => busy_reply(busy),
                 NoMachine::No(reply) => reply,
             };
-            refuse(store, call_id, reply);
-            return;
+            return Some(refuse(store, call_id, reply));
         }
     };
     let mut page = press.app.page;
@@ -584,8 +590,9 @@ async fn press_there(
         },
         page,
     };
-    forward(store, &ctx, &target).await;
+    let reply = forward(store, &ctx, &target).await;
     drop(turn);
+    unsent(reply)
 }
 
 /// The turn and the machine for a question, which any level may ask (TA-R104): started if it

@@ -69,7 +69,11 @@ fn asked(app: &App, ask: &CoreAsk, run: &Arc<Run>) -> CoreAnswer {
             data_folder,
             action,
             values,
-        } => press::press(app, Path::new(data_folder), action, values, run),
+            person,
+        } => {
+            let person = person.as_deref();
+            press::press(app, Path::new(data_folder), action, values, person, run)
+        }
     }
 }
 

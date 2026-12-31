@@ -229,7 +229,13 @@ impl SqliteWorkflowStore {
 
     /// Takes a mark back: its delete has changed nothing.
     pub(crate) fn take_back_removal(&self, id: i64) -> Result<(), OrchestratorError> {
-        self.durably(|conn| conn.execute("DELETE FROM data_removals WHERE id = ?1", [id]))?;
+        self.durably(|conn| {
+            let tx = conn.transaction()?;
+            // Its line in the activity list goes with it (team-apps TA-R186).
+            crate::app_events::delete_of_removal_in(&tx, id)?;
+            tx.execute("DELETE FROM data_removals WHERE id = ?1", [id])?;
+            tx.commit()
+        })?;
         Ok(())
     }
 

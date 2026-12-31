@@ -56,7 +56,7 @@ const BACK: [(&str, &str, &[&str]); 9] = [
 ];
 
 /// Tables with rows on the old machine or the new one that don't come back, and why.
-const NOT_BACK: [&str; 16] = [
+const NOT_BACK: [&str; 17] = [
     // Passwords don't come back. The two of the copies are made anew.
     "host_secrets",
     // A start of VAM writes these itself.
@@ -67,6 +67,8 @@ const NOT_BACK: [&str; 16] = [
     "node_marketplaces",
     // What was deleted, and is in no copy.
     "data_removals",
+    // An app's activity list is in no copy.
+    "app_events",
     // What a machine still has to clean up on its own disk.
     "cleanup_items",
     // The new machine has copies of its own: `assert_copied`.
@@ -186,10 +188,11 @@ fn a_restored_machine_equals_the_source() {
             let page = old.app(&format!("app{n}"), &[("a.db", &data)]);
             if random.below(2) == 0 {
                 old.sql(&format!(
-                    "INSERT INTO page_audience_users (page_id, user_id, added_at)
-                     VALUES ('{page}', 'ben', 1);
+                    "INSERT INTO page_audience_users (page_id, user_id, added_at, level, approver)
+                     VALUES ('{page}', 'ben', 1, 'use', {});
                      UPDATE pages SET audience = 'users', size = 'm', refresh_note = 'daily'
-                     WHERE page_id = '{page}'"
+                     WHERE page_id = '{page}'",
+                    n % 2
                 ));
             }
             pages.push(page);

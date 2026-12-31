@@ -110,6 +110,8 @@ struct Setting<'a> {
     /// The `vam-app` binary, which runs an app made of files; `None` can't test one.
     core: Option<PathBuf>,
     agent_name: &'a str,
+    /// The person of the run, for `:person` in an app made of files; empty when not known.
+    person: &'a str,
     /// The lease the running press is registered under, so that a stopped run stops the test.
     lease: Option<&'a str>,
     files: &'static AppFiles,
@@ -121,6 +123,7 @@ struct Setting<'a> {
 pub async fn run(
     args: &Struct,
     agent_name: &str,
+    person: &str,
     lease: Option<&str>,
     remaining: Duration,
 ) -> Result<String, String> {
@@ -130,6 +133,7 @@ pub async fn run(
         reader: crate::docs::find_vam_doc(),
         core: crate::core_run::find_core(),
         agent_name,
+        person,
         lease,
         files: &APP_FILES,
         limits: Limits::default(),

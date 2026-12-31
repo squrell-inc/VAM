@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use serde_json::{Map, Value};
 use vam_spec::app_core::{code, CoreAnswer, CoreResult, Needs};
 use vam_spec::app_files::sql::Sql;
-use vam_spec::app_files::{Action, App};
+use vam_spec::app_files::{Action, App, PERSON_PARAM};
 use vam_spec::app_output::clip_chars;
 use vam_spec::near::nearest;
 
@@ -20,6 +20,7 @@ pub fn press(
     data_folder: &Path,
     name: &str,
     sent: &Map<String, Value>,
+    person: Option<&str>,
     run: &Arc<Run>,
 ) -> CoreAnswer {
     // Nothing is opened, made or repaired for a press that can't run.
@@ -40,7 +41,7 @@ pub fn press(
         Ok([]) => {}
         Ok(_) => return answers::needs(Needs::Changes),
     }
-    if let Err(stopped) = save(&mut conn, action, &filled, run) {
+    if let Err(stopped) = save(&mut conn, action, &filled, person, run) {
         return answers::stopped(stopped);
     }
     // Saved. Whatever happens now, the answer is `ok` (FA-R15).
@@ -65,6 +66,7 @@ fn save(
     conn: &mut Connection,
     action: &Action,
     filled: &Filled,
+    person: Option<&str>,
     run: &Run,
 ) -> Result<(), rule::Stopped> {
     let done = conn
@@ -75,7 +77,7 @@ fn save(
             // later statement would be kept.
             let mut list = List::default();
             for sql in &action.statements {
-                step(conn, &mut list, sql, filled)?;
+                step(conn, &mut list, sql, filled, person)?;
             }
             Ok(run.commit(conn, filled.message.clone())?)
         });
@@ -90,18 +92,23 @@ fn step(
     list: &mut List,
     sql: &Sql,
     filled: &Filled,
+    person: Option<&str>,
 ) -> Result<(), rule::Stopped> {
     list.under(conn, Where::Action, |conn| {
         let mut statement = conn.prepare(&sql.text)?;
         for at in 1..=statement.parameter_count() {
             let name = statement.parameter_name(at).unwrap_or_default();
+            // SQLite would take a value that is not given as null.
+            let missing = || rusqlite::Error::InvalidParameterName(name.to_string());
+            // Who pressed is the host's word, never one of the values (TA-R179).
+            if name == PERSON_PARAM {
+                statement.raw_bind_parameter(at, person.ok_or_else(missing)?)?;
+                continue;
+            }
             let value = name
                 .strip_prefix(':')
                 .and_then(|name| filled.values.get(name));
-            // SQLite would take a value that is not given as null.
-            let Some(value) = value else {
-                return Err(rusqlite::Error::InvalidParameterName(name.to_string()));
-            };
+            let value = value.ok_or_else(missing)?;
             statement.raw_bind_parameter(at, value)?;
         }
         let mut rows = statement.raw_query();
