@@ -16,6 +16,9 @@ const PAGE: &str = "root = Page(\"T\", [Text(\"a\", class: \"hero\"), \
 
 /// The fixed look starts so.
 const FIXED: &str = ".vam-b-confirm{all:initial";
+/// What holds an open question has its box at once.
+const AT_ONCE: &str =
+    ":where(:has(.vam-b-confirm:popover-open)){transition-behavior:normal!important}";
 const MOTION: &str = "@media (prefers-reduced-motion:no-preference){";
 
 /// The page CSS of the app with these files beside [`PAGE`], with the company's `motion`.
@@ -94,6 +97,7 @@ fn the_question_has_its_fixed_look_with_every_design_and_without_none() {
             css.contains(".vam-b-confirm[popover]:not(:popover-open){display:none!important}"),
             "{css}"
         );
+        assert!(css.contains(AT_ONCE), "{css}");
         // What the fixed look reads is there.
         assert!(
             css.contains("--b-raised:") && css.contains("--b-wide:"),
@@ -102,6 +106,7 @@ fn the_question_has_its_fixed_look_with_every_design_and_without_none() {
     }
     let plain = css_of(&[], "normal", None);
     assert!(!plain.contains(FIXED), "{plain}");
+    assert!(!plain.contains("transition-behavior"), "{plain}");
     assert!(!plain.contains("-webkit-text-security"), "{plain}");
 }
 
