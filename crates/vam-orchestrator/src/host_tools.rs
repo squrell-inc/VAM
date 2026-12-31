@@ -8410,6 +8410,7 @@ permit (principal, action == Action::"ExecuteTool", resource == Tool::"echo");
             ("page_publish.rs", include_str!("page_publish.rs")),
             ("memory_tool.rs", include_str!("memory_tool.rs")),
             ("use_app.rs", include_str!("use_app.rs")),
+            ("app_copy.rs", include_str!("app_copy.rs")),
             ("use_app/press.rs", include_str!("use_app/press.rs")),
             ("use_app/ask.rs", include_str!("use_app/ask.rs")),
             ("use_app/shared.rs", include_str!("use_app/shared.rs")),

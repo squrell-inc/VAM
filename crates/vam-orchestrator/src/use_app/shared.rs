@@ -176,7 +176,8 @@ fn linked_from(
 }
 
 /// The one text for a wrong name, an app without a level and one whose level went away.
-const NO_SUCH_APP: &str = "there is no app of that name; call use_app with nothing to list them";
+pub(crate) const NO_SUCH_APP: &str =
+    "there is no app of that name; call use_app with nothing to list them";
 
 fn not_found() -> Answer {
     refused("app_not_found", NO_SUCH_APP).into()
@@ -252,7 +253,7 @@ fn unclear(same: &[(PageRow, Option<Shared>)]) -> Answer {
 }
 
 /// [`find`], with the published version. A fault after the app was found carries its words.
-pub(super) fn open(
+pub(crate) fn open(
     store: &SqliteWorkflowStore,
     place: &Place,
     name: &str,
@@ -362,14 +363,14 @@ pub(super) fn may_repeat(
 }
 
 /// Who asks, apart from the call, so that a task of its own can hold it.
-pub(super) struct Asker {
+pub(crate) struct Asker {
     session_id: String,
     run_id: String,
     place: Place,
 }
 
 impl Asker {
-    pub(super) fn new(call: &Call<'_>, place: &Place) -> Self {
+    pub(crate) fn new(call: &Call<'_>, place: &Place) -> Self {
         Asker {
             session_id: call.session_id.to_string(),
             run_id: call.run_id.to_string(),
@@ -381,7 +382,7 @@ impl Asker {
 /// What is asked again after any wait, in this order (TA-R107): the run goes on (in its own
 /// machine, never the app's), the person still has the level, and the app is the checked version
 /// in the checked place.
-pub(super) fn check_again(
+pub(crate) fn check_again(
     store: &SqliteWorkflowStore,
     asker: &Asker,
     app: &Published,
@@ -685,7 +686,7 @@ pub(super) fn only_its_words(words: &Verdict, page_id: &str) -> bool {
 
 impl Published {
     /// The words that an answer about this app may hold.
-    pub(super) fn words(&self) -> Option<Cause> {
+    pub(crate) fn words(&self) -> Option<Cause> {
         self.shared.as_ref().map(|_| words_of(&self.page.page_id))
     }
 
@@ -698,7 +699,7 @@ impl Published {
 impl Cleared {
     fn app(&self) -> Option<&Published> {
         match self {
-            Cleared::Read(app) => Some(app),
+            Cleared::Read(app) | Cleared::Copy(app) => Some(app),
             Cleared::Press(press) => Some(&press.app),
             Cleared::Ask(question) => Some(&question.app),
             Cleared::Fault(_) | Cleared::List | Cleared::Repeat => None,

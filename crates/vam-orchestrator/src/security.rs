@@ -1156,6 +1156,10 @@ impl SessionSecurityContext {
                 "{TRY_APP_TOOL} is not available to this agent, because it may not use {missing}"
             ));
         }
+        // The data of a linked folder's app is not in this machine (team-apps TA-R134).
+        if let Some(refusal) = crate::app_copy::try_app_refusal(store, &self.session_id, args) {
+            return Some(refusal);
+        }
         // A test of an app made of files starts only the core. A path that names no app gets
         // the limit of `try_app` (FA-R123).
         let path = args.and_then(|a| match a.fields.get("path")?.kind.as_ref()? {

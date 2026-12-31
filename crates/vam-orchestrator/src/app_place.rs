@@ -228,6 +228,42 @@ impl SqliteWorkflowStore {
             .optional()?)
     }
 
+    /// Links `folder` as a copy of the app that is "being made" (team-apps TA-R132). `false`: a
+    /// link has the folder already, of any app, and nothing is written.
+    pub(crate) fn begin_copy(&self, link: &Link) -> Result<bool, OrchestratorError> {
+        let written = self.spaces_conn()?.execute(
+            "INSERT INTO app_copies (space_id, path, page_id, base_version, made_at, kind, state) \
+             SELECT ?1, ?2, ?3, ?4, ?5, 'copy', 'being_made' WHERE NOT EXISTS \
+             (SELECT 1 FROM app_copies WHERE space_id = ?1 AND path = ?2)",
+            params![
+                link.space_id,
+                link.path,
+                link.page_id,
+                link.base_version,
+                link.made_at
+            ],
+        )?;
+        Ok(written == 1)
+    }
+
+    /// Ends a link of [`Self::begin_copy`]: the machine has the folder (`made`), or it has not
+    /// and the link goes. Whether the link was still there.
+    pub(crate) fn end_copy(&self, link: &Link, made: bool) -> Result<bool, OrchestratorError> {
+        let change = if made {
+            "UPDATE app_copies SET state = 'made'"
+        } else {
+            "DELETE FROM app_copies"
+        };
+        let ended = self.spaces_conn()?.execute(
+            &format!(
+                "{change} WHERE space_id = ?1 AND path = ?2 AND page_id = ?3 \
+                 AND kind = 'copy' AND state = 'being_made'"
+            ),
+            params![link.space_id, link.path, link.page_id],
+        )?;
+        Ok(ended == 1)
+    }
+
     /// The workspaces that an app moved out of.
     pub(crate) fn moved_from(&self) -> Result<Vec<String>, OrchestratorError> {
         let conn = self.spaces_conn()?;
