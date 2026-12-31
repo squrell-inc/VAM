@@ -631,3 +631,100 @@ fn many_long_refusals_and_change_files_still_fit() {
     let notes = answer["notes"].to_string();
     assert!(notes.contains("first 5 change files"), "{notes}");
 }
+
+/// FA-R394: an app with two screens, where `person` takes a record.
+fn with_screens(app: &Small, marks: &[(&str, &str)]) {
+    let marks: String = marks
+        .iter()
+        .map(|(key, answer)| format!("# ANSWER {key} {answer}##\n"))
+        .collect();
+    let entry = format!("root = Page(\"Club\", [menu, screen])\nmenu = Nav([people])\n{marks}");
+    app.app.write("app.blocks", entry);
+    std::fs::create_dir_all(app.app.folder.join("screens")).unwrap();
+    app.app.write(
+        "screens/people.blocks",
+        "route people(q: text = \"\") \"People\"\n\
+         screen = Column([Table(data.people, [Col(\"Name\", item.name)], \
+         actions: [Go(\"Open\", person, id: item.id)])])\n",
+    );
+    app.app.write(
+        "screens/person.blocks",
+        "route person(id: integer) \"Person\"\n\
+         screen = Column([Heading(data.person.name), \
+         Button(\"Delete\", \"add\", values: {id: data.person.id})])\n",
+    );
+    app.app.write(
+        "queries.sql",
+        "-- name: people :many\nselect id, title as name from todo where title like :q;\n\
+         -- name: person :one\nselect id, title as name from todo where id = :id;\n",
+    );
+    app.app.write(
+        "actions.sql",
+        "-- name: add (id: integer) :free \"Done\"\ndelete from todo where id = :id;\n\
+         -- name: refuse (id: integer) :free \"Done\"\ndelete from todo where id = :id;\n",
+    );
+    give_to_agent(&app.app.workspace);
+}
+
+const COLUMNS: &str = r#"{"ok":true,"core":{"columns":{"people":[{"name":"id","type":"INTEGER"},{"name":"name","type":"TEXT"}],"person":[{"name":"id","type":"INTEGER"},{"name":"name","type":"TEXT"}]}}}"#;
+
+#[tokio::test]
+async fn a_press_from_a_place_says_where_it_led() {
+    let Some(mut app) = Small::new() else { return };
+    // The drawn screen can send `add` and nothing else.
+    app.app = app
+        .app
+        .with_reader("cat >/dev/null; echo '{\"shown\":[\"add\"]}'");
+    let person =
+        |id: u32| json!({"screen": "person", "values": {"id": id}, "menu": null, "back": false});
+    // `app.go` to another record.
+    let went = json!({"ok": true, "result": {"message": "Added"}, "state": {"other": 1},
+        "core": {"at": person(7), "went": true}});
+    let gone = json!({"ok": true, "result": {"message": "Deleted"}, "core": {"gone": true}});
+    let looked = json!({"ok": true, "state": {"person": {"id": 1, "name": "Ada"}}});
+    with_screens(
+        &app,
+        &[
+            ("check", COLUMNS),
+            ("prepare", START),
+            ("look", &looked.to_string()),
+            ("press:add", &went.to_string()),
+            ("press:refuse", &gone.to_string()),
+        ],
+    );
+    let at = |id: u32| json!({"screen": "person", "values": {"id": id}});
+    let args = json!({"path": "apps/todo/app.blocks", "presses": [
+        {"button": "add", "values": {"id": 1}, "at": at(1)},
+        {"button": "refuse", "values": {"id": 2}, "at": at(2)},
+        {"at": {"screen": "people", "values": {"q": "Ad"}}},
+        {"button": "add", "values": {"id": 1}, "at": {"screen": "nobody"}},
+        {"at": {"screen": "person", "values": {"id": "one"}}},
+    ]});
+    let setting = app.setting(Some(app.core.clone()), None);
+    let answer = app.run(args, &setting).await.unwrap();
+    let presses = &answer["presses"];
+    assert_eq!(presses[0]["at"], at(7), "{answer}");
+    assert_eq!(presses[0].get("note"), None);
+    assert_eq!(presses[1]["gone"], true);
+    assert_eq!(presses[1].get("at"), None);
+    assert_eq!(presses[1]["note"], "the button is not on that screen");
+    assert_eq!(
+        presses[2],
+        json!({"result": "worked", "at": {"screen": "people", "values": {"q": "Ad"}}})
+    );
+    assert_eq!(presses[3]["field"], "at.screen");
+    assert_eq!(presses[4]["field"], "at.values.id");
+    assert_eq!(answer["state"]["person"]["name"], "Ada");
+}
+
+#[tokio::test]
+async fn an_app_without_screens_takes_no_place() {
+    let Some(app) = Small::new() else { return };
+    let args = json!({"path": "apps/todo/app.blocks", "presses": [{"at": {"screen": "people"}}]});
+    let setting = app.setting(Some(app.core.clone()), None);
+    let answer = app.run(args, &setting).await.unwrap();
+    assert_eq!(answer["presses"][0]["field"], "at");
+    let args = json!({"path": "apps/todo/app.blocks", "presses": [{"values": {}}]});
+    let error = app.run(args, &setting).await.unwrap_err();
+    assert!(error.contains("must name a button"), "{error}");
+}

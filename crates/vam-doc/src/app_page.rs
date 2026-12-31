@@ -36,6 +36,10 @@ pub struct SmallPage {
     /// The data of the core's check, which HTML parts are also tried with.
     #[serde(default)]
     pub tried: Vec<serde_json::Map<String, serde_json::Value>>,
+    /// The place to draw, already checked against `page.json` (full-apps FA-R394). `None` is the
+    /// first screen, or the whole app when it has no screens.
+    #[serde(default)]
+    pub at: Option<Value>,
 }
 
 /// Whether the page opens.
@@ -43,6 +47,9 @@ pub struct SmallPage {
 #[serde(rename_all = "lowercase")]
 pub enum AppPageExport {
     Ok,
+    /// An app made of files that opens, with the names that its drawn screen can send
+    /// (FA-R394).
+    Shown(Vec<String>),
     /// The fault's text, as a page open words it.
     Fault(String),
 }
@@ -131,14 +138,19 @@ mod draw {
         let files = &app.files;
         let empty = serde_json::Value::Object(Default::default());
         let data = req.data.as_ref().unwrap_or(&empty);
-        // An app with screens is tried on its first screen, at that place (full-apps FA-R256).
-        let here = app_place::first(&req.manifest).map(|at| with_here(data, &at));
+        // An app with screens is drawn at a place, the first screen without one (FA-R256).
+        let sent = app
+            .at
+            .clone()
+            .and_then(|at| serde_json::from_value(at).ok());
+        let at = sent.or_else(|| app_place::first(&req.manifest));
+        let here = at.map(|at| with_here(data, &at));
         let data = here.as_ref().unwrap_or(data);
         let drawn = app_files::read(files)
             .and_then(|read| small_app::page_faults_tried(files, &read, &req.manifest, &app.tried))
             .and_then(|checked| small_app::drawn(&checked, data));
         match drawn {
-            Ok(_) => AppPageExport::Ok,
+            Ok(page) => AppPageExport::Shown(page.actions),
             Err(faults) => {
                 let lines: Vec<String> = faults.iter().map(ToString::to_string).collect();
                 AppPageExport::Fault(lines.join("\n"))

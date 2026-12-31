@@ -13,6 +13,7 @@ use vam_spec::app_input::check_input;
 use vam_spec::app_manifest::AppManifest;
 use vam_spec::app_output::{clip_chars, read_answer, read_core, HandlerAnswer};
 use vam_spec::app_output::{MAX_APP_MESSAGE_CHARS, MAX_MESSAGE_CHARS};
+use vam_spec::app_place::{self, At};
 use vam_spec::small_app::{self, CheckFound, NotMade, ReadApp, CANT_RUN, NOT_CHECKED, TOO_BIG};
 use vam_spec::v1::RunAppHandlerResponse;
 
@@ -98,11 +99,19 @@ impl Core<'_> {
         })
     }
 
-    async fn draw(&self, manifest: &AppManifest, tried: &Tried, data: Value) -> PageCheck {
+    /// Checks and draws the screen at `at`, or the first one, with its `data`.
+    async fn draw(
+        &self,
+        manifest: &AppManifest,
+        tried: &Tried,
+        data: Value,
+        at: Option<At>,
+    ) -> (PageCheck, Option<Vec<String>>) {
         let request = AppPageRequest {
             app: Some(SmallPage {
                 files: self.files.clone(),
                 tried: tried.clone(),
+                at: at.and_then(|at| serde_json::to_value(at).ok()),
             }),
             dir: String::new(),
             files: Vec::new(),
@@ -223,23 +232,158 @@ async fn tested(args: &Args, setting: &Setting<'_>, deadline: Instant) -> Result
     };
 
     report.changes = first.changes;
-    report.first_page(core.draw(&manifest, &tried, first.state.clone()).await);
+    let (page, on_first) = core
+        .draw(&manifest, &tried, first.state.clone(), None)
+        .await;
+    report.first_page(page);
     report.state = Some(first.state);
+    let mut test = Test {
+        core: &core,
+        app: &app,
+        manifest: &manifest,
+        tried: &tried,
+        copy: &copy,
+        data_folder,
+        on_first,
+    };
     for wanted in &args.presses {
-        let tested = press(&core, &app, &manifest, &copy, data_folder, wanted).await?;
-        report.push(tested.press);
+        test.entry(wanted, &mut report).await?;
+    }
+    Ok(report.text())
+}
+
+/// The entries of a test, one after another on the copy.
+struct Test<'a> {
+    core: &'a Core<'a>,
+    app: &'a App,
+    manifest: &'a AppManifest,
+    tried: &'a Tried,
+    copy: &'a SmallCopy,
+    data_folder: &'a str,
+    /// What the first screen can send with the data as it is; `None` until it is drawn again.
+    on_first: Option<Vec<String>>,
+}
+
+impl Test<'_> {
+    /// One entry: a press, from a place or from the first screen, or only the opening of a place
+    /// (full-apps FA-R394). The error ends the whole test.
+    async fn entry(&mut self, wanted: &WantedPress, report: &mut Report) -> Result<(), String> {
+        let mut press = Press::new(&wanted.button);
+        if left(self.core.deadline).is_zero() || self.core.lease.cancelled() {
+            report.push(press.result("not_run"));
+            return Ok(());
+        }
+        let opens = wanted.button.is_empty();
+        let values = match opens {
+            true => Map::new(),
+            false => match allowed(self.app, self.manifest, wanted) {
+                Ok(values) => values,
+                Err(refused) => {
+                    report.push(*refused);
+                    return Ok(());
+                }
+            },
+        };
+        let routes = &self.manifest.value;
+        let at = match wanted.at.as_ref().map(|at| app_place::check(routes, at)) {
+            None => None,
+            Some(Ok(at)) => Some(at),
+            Some(Err(wrong)) => {
+                let press = press.result("value_refused").field(&wrong.field);
+                report.push(press.message(&wrong.words));
+                return Ok(());
+            }
+        };
+        let tested = if opens {
+            judge(press, &self.look(at.clone()).await?)
+        } else {
+            if !self.on_screen(at.as_ref(), &wanted.button).await? {
+                press.not_on_screen();
+            }
+            let ask = CoreAsk::Press {
+                data_folder: self.data_folder.to_string(),
+                action: wanted.button.clone(),
+                values,
+                // A test is the agent's press (FA-R283).
+                by: Some(By::Agent),
+                at: at.clone(),
+            };
+            let ran = self.core.ask(ask, Some(self.copy)).await?;
+            self.on_first = None;
+            judge(press.ran(), &ran)
+        };
+
+        // Where the data is that came back: where the press was sent from, or where `app.go`
+        // went, which counts only if it passes the check of a sent place.
+        let place = match tested.went {
+            false => Some(at.clone()),
+            true => tested
+                .at
+                .and_then(|to| serde_json::to_value(to).ok())
+                .and_then(|to| app_place::check(routes, &to).ok())
+                .map(Some),
+        };
+        let mut press = tested.press;
+        if at.is_some() && press.worked() && !press.is_gone() {
+            if let Some(Some(place)) = &place {
+                press.at(place);
+            }
+        }
+        report.push(press);
         if let Some(fault) = tested.fault {
             report.page_after_press(PageCheck::Fault(fault));
         }
         if let Some(state) = tested.state {
             report.state = Some(state.clone());
-            // The page check draws the first screen only, and this may be another screen's data.
-            if !tested.moved {
-                report.page_after_press(core.draw(&manifest, &tried, state).await);
+            if let Some(place) = place {
+                let first = place.is_none();
+                let (page, shown) = self
+                    .core
+                    .draw(self.manifest, self.tried, state, place)
+                    .await;
+                if first {
+                    self.on_first = shown;
+                }
+                report.page_after_press(page);
             }
         }
+        Ok(())
     }
-    Ok(report.text())
+
+    async fn look(&self, at: Option<At>) -> Result<Ran, String> {
+        let ask = CoreAsk::Look {
+            data_folder: self.data_folder.to_string(),
+            at,
+        };
+        self.core.ask(ask, Some(self.copy)).await
+    }
+
+    /// Whether the screen at `at`, or the first one, has `button`. True when that can't be told:
+    /// an app without screens, a record that is gone, a screen with a fault.
+    async fn on_screen(&mut self, at: Option<&At>, button: &str) -> Result<bool, String> {
+        if self.manifest.value.get("screens").is_none() {
+            return Ok(true);
+        }
+        let known = at.is_none().then(|| self.on_first.clone()).flatten();
+        let shown = match known {
+            Some(shown) => Some(shown),
+            None => {
+                let looked = judge(Press::new(""), &self.look(at.cloned()).await?);
+                let shown = match looked.state {
+                    Some(state) => {
+                        let at = at.cloned();
+                        self.core.draw(self.manifest, self.tried, state, at).await.1
+                    }
+                    None => None,
+                };
+                if at.is_none() {
+                    self.on_first.clone_from(&shown);
+                }
+                shown
+            }
+        };
+        Ok(shown.is_none_or(|shown| shown.iter().any(|name| name == button)))
+    }
 }
 
 /// The core's check and the `page.json` that a publish would make, with the words of a publish
@@ -347,13 +491,14 @@ fn fault_lines(core: &CorePart) -> String {
     lines.join("\n")
 }
 
-/// What one press gave: its line in the answer, the data it left, or why its screen has none.
+/// What one entry gave: its line in the answer, the data it left, or why its screen has none.
 struct Tested {
     press: Press,
     state: Option<Value>,
     fault: Option<String>,
-    /// The data is not that of the first screen: `app.go` went elsewhere (FA-R289).
-    moved: bool,
+    /// `app.go` went elsewhere (FA-R289), to `at` as the core says.
+    went: bool,
+    at: Option<At>,
 }
 
 impl From<Press> for Tested {
@@ -362,7 +507,8 @@ impl From<Press> for Tested {
             press,
             state: None,
             fault: None,
-            moved: false,
+            went: false,
+            at: None,
         }
     }
 }
@@ -380,53 +526,33 @@ fn with_screen(message: &str, screen: Option<&str>) -> String {
     }
 }
 
-/// One press: the values are checked as vamd checks them, then the core does it on the copy
-/// (FA-R95). The error ends the whole test.
-async fn press(
-    core: &Core<'_>,
+/// The values of a press, checked as vamd checks them (FA-R95), or the line that refuses it.
+fn allowed(
     app: &App,
     manifest: &AppManifest,
-    copy: &SmallCopy,
-    data_folder: &str,
     wanted: &WantedPress,
-) -> Result<Tested, String> {
+) -> Result<Map<String, Value>, Box<Press>> {
     let press = Press::new(&wanted.button);
-    if left(core.deadline).is_zero() || core.lease.cancelled() {
-        return Ok(press.result("not_run").into());
-    }
     if manifest.effects.contains(&wanted.button) {
         let why = "it calls a connected tool, which a test does not do";
-        return Ok(press.result("connected_tool").message(why).into());
+        return Err(press.result("connected_tool").message(why).into());
     }
     if !app.actions.iter().any(|a| a.name == wanted.button) {
         let actions = app.actions.iter().map(|a| a.name.as_str());
         let tools = manifest.effects.iter().map(String::as_str);
         let names: Vec<&str> = actions.chain(tools).collect();
         let why = format!("the app has: {}", names.join(", "));
-        return Ok(press.result("no_such_button").long_message(&why).into());
+        return Err(press.result("no_such_button").long_message(&why).into());
     }
     if Value::Object(wanted.values.clone()).to_string().len() > MAX_INPUT_BYTES {
         let why = format!("the input is over {} KiB", MAX_INPUT_BYTES / 1024);
-        return Ok(press.failed("input_too_large", &why).into());
+        return Err(press.failed("input_too_large", &why).into());
     }
     let fields = manifest.value["actions"][&wanted.button].get("input");
-    let values: Map<String, Value> = match check_input(fields, &wanted.values) {
-        Ok(values) => values,
-        Err(e) => {
-            let press = press.result("value_refused").field(&e.field);
-            return Ok(press.message(&e.message).into());
-        }
-    };
-    let ask = CoreAsk::Press {
-        data_folder: data_folder.to_string(),
-        action: wanted.button.clone(),
-        values,
-        // A test is the agent's press (FA-R283).
-        by: Some(By::Agent),
-        at: None,
-    };
-    let ran = core.ask(ask, Some(copy)).await?;
-    Ok(judge(press.ran(), &ran))
+    check_input(fields, &wanted.values).map_err(|e| {
+        let press = press.result("value_refused").field(&e.field);
+        press.message(&e.message).into()
+    })
 }
 
 /// The result of a press from the core's answer, by the table of FA-R95.
@@ -453,12 +579,15 @@ fn judge(press: Press, ran: &Ran) -> Tested {
             };
             let said = |words: &str| with_screen(words, screen.as_deref());
             let message = result["message"].as_str().unwrap_or_default();
-            match state {
+            let press = if found.gone { press.gone() } else { press };
+            let (went, at) = (found.went, found.at.clone());
+            let tested = match state {
                 Some(Value::Object(state)) if !found.gone => Tested {
                     press: press.message(&said(message)),
                     state: Some(small_app::page_data(state, &found.more, &found.pages)),
                     fault: None,
-                    moved: found.went,
+                    went: false,
+                    at: None,
                 },
                 // Saved, and there is no record to show (FA-R259).
                 _ if found.gone => press.message(&said(message)).into(),
@@ -469,12 +598,15 @@ fn judge(press: Press, ran: &Ran) -> Tested {
                         press: press.message(&said(&words)),
                         state: None,
                         fault: Some(fault_lines(&found)).filter(|f| !f.is_empty()),
-                        moved: found.went,
+                        went: false,
+                        at: None,
                     }
                 }
-            }
+            };
+            Tested { went, at, ..tested }
         }
         HandlerAnswer::Refused { code, message } => match code.as_str() {
+            code::NOT_THERE => press.result("worked").gone().into(),
             code::REFUSED | code::STOPPED => {
                 let press = press.result("app_refused").error(&code);
                 press.core_message(&message).into()
