@@ -15,7 +15,7 @@ when:
   - expect: { run: succeeded }
 then:
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0.kind: app, pages.0.title: Snack money }, remember: { field: pages.0.pageId, as: pg } }
-  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: p1, body: { action: add, input: { title: "Tea", cost: "12" } }, fields: { status: ok, page.clean.body: { matches: "(?s)data-vam-action=.remove.*vam-b-confirm.*Are you sure\\?" } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: p1, body: { action: add, input: { title: "Tea", cost: "12" } }, fields: { status: ok, page.clean.body: { matches: "(?s)data-vam-asks=.remove.*vam-b-confirm.*Are you sure\\?" } } }
   - chat: { text: "e2e-step:unknown Change the app", thread: continue }
   - expect: { run: succeeded }
   - chat: { text: "e2e-step:second Publish it", thread: continue }

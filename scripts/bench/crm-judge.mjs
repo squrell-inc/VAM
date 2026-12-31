@@ -68,7 +68,9 @@ const textOf = (html) => unescapeHtml(html.replace(/<[^>]*>/g, " ")).replace(/\s
 function forms(html) {
   const found = [];
   for (const m of html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/g)) {
-    const action = attrs(m[1])["data-vam-action"];
+    // A form that asks first names its action in `data-vam-asks` (FA-R320).
+    const named = attrs(m[1]);
+    const action = named["data-vam-action"] ?? named["data-vam-asks"];
     if (!action) continue;
     const fixed = {};
     const fields = [];
@@ -242,30 +244,38 @@ const inputFor = (f, stage) => {
   return input;
 };
 
-/** Moves the first deal from Lead to Offer to Won, and tries to win a Lead straight away. */
+/** The app's own no: a rule of its data or its logic. A bad request, a limit or a fault is none. */
+const byRule = (r) => r.status === 422 && ["step_not_allowed", "stopped", "refused"].includes(r.json?.appCode);
+
+/**
+ * Moves the first deal from Lead to Offer to Won, then presses what won it on a second deal that is
+ * a Lead. Refused means: that very press, aimed at the second deal, was answered by the app (ok,
+ * or no by a rule) and the deal is still a Lead.
+ */
 async function deals() {
   const seen = [];
   let lead = await about(MARK.deal);
   if (!lead) return point("a deal moves and a forbidden step is refused", false, "the added deal is shown nowhere");
-  const offered = (a) => a.moves.map((f) => f.action);
   const forward = (a, words) =>
     a.moves.find((f) => stageField(f)) ??
     a.moves.find((f) => words.test(`${f.action} ${f.words}`)) ??
     a.moves.find((f) => !/lost|lose|cancel|reject/i.test(`${f.action} ${f.words}`));
   let moved = 0;
   let wins = null;
+  let wonWith = null;
   let now = lead;
   for (const [stage, words] of [["Offer", /offer|advance|next|send|quote/i], ["Won", /won|win|close/i]]) {
     const f = forward(now, words);
     if (!f) break;
-    const r = await press(f.action, inputFor(f, stage), now.at);
+    const sent = inputFor(f, stage);
+    const r = await press(f.action, sent, now.at);
     const after = await about(MARK.deal);
     if (r.status !== 200 || !after || !new RegExp(`\\b${stage}\\b`, "i").test(after.words)) {
       seen.push(`${f.action} did not give ${stage}: ${r.status === 200 ? after?.words.slice(0, 120) : r.text.slice(0, 120)}`);
       break;
     }
     moved++;
-    if (stage === "Won") wins = f;
+    if (stage === "Won") [wins, wonWith] = [f, sent];
     seen.push(`${f.action} gave ${stage}`);
     now = after;
   }
@@ -273,17 +283,24 @@ async function deals() {
   let refused = false;
   const second = await add("deal", MARK.second);
   const other = second?.ok ? await about(MARK.second) : null;
-  if (!other) seen.push("no second deal to try a forbidden step on");
+  if (!wins) seen.push("no press won the first deal, so there is none to try on a Lead");
+  else if (!other) seen.push("no second deal to try a forbidden step on");
   else {
-    const f = wins ?? other.moves.find((m) => stageField(m)) ?? other.moves.find((m) => !offered(lead).includes(m.action));
-    if (!f) seen.push("the app never offered a step that a Lead can't take");
+    // What tells the two deals apart: the values that differ in the forms both offered as a Lead.
+    const aim = {};
+    for (const m of other.moves) {
+      const first = lead.moves.find((x) => x.action === m.action);
+      for (const [k, v] of Object.entries(m.fixed)) if (first && first.fixed[k] !== v && k in wonWith) aim[k] = v;
+    }
+    if (!Object.keys(aim).length) seen.push(`${wins.action} could not be aimed at the second deal`);
     else {
-      const own = other.moves.find((m) => Object.keys(m.fixed).length)?.fixed ?? {};
-      const input = { ...inputFor(f, "Won"), ...own };
-      const r = await press(f.action, input, other.at);
+      const r = await press(wins.action, { ...wonWith, ...aim }, other.at);
       const after = await about(MARK.second);
-      refused = after !== null && !/\bWon\b/.test(after.words);
-      seen.push(`${f.action} on a Lead: ${r.status}, ${refused ? "still not Won" : "it became Won"}`);
+      const answered = (r.status === 200 && r.json?.status === "ok") || byRule(r);
+      const stayed = after !== null && /\bLead\b/.test(after.words) && !/\bWon\b/.test(after.words);
+      refused = answered && stayed;
+      const what = byRule(r) ? `refused (${r.json.appCode})` : answered ? "ok" : `not an answer of the app: ${r.status} ${r.text.slice(0, 120)}`;
+      seen.push(`${wins.action} on a Lead: ${what}, ${stayed ? "still a Lead" : "not shown as a Lead"}`);
     }
   }
   point("a deal moves and a forbidden step is refused", moved > 0 && refused, seen.join("; "));
@@ -397,7 +414,8 @@ async function judge() {
   const warnings = [...(got?.version?.clean?.warnings ?? []), ...(/"warnings":\[(?!\])/.test(published) ? [published.slice(0, 200)] : [])];
   point("own design without a fault", own.length && !warnings.length, `${own.join(", ") || "no file in design/"}${warnings.length ? `; warnings: ${JSON.stringify(warnings).slice(0, 250)}` : ""}`);
   const silent = [...saved.deletes].filter(([, asks]) => !asks).map(([a]) => a);
-  point("every delete asks first", !silent.length, saved.deletes.size ? `${[...saved.deletes.keys()].join(", ")}${silent.length ? `; without a question: ${silent.join(", ")}` : ""}` : "the app offers no delete");
+  // An app that deletes nothing has not shown that it asks first.
+  point("every delete asks first", saved.deletes.size && !silent.length, saved.deletes.size ? `${[...saved.deletes.keys()].join(", ")}${silent.length ? `; without a question: ${silent.join(", ")}` : ""}` : "no screen that was reached offers a delete");
   await keep(page);
 }
 

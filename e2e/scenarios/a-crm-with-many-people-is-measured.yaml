@@ -7,9 +7,10 @@ description: >
   them. Then `scripts/bench/apps-speed.mjs` measures the speed goals and, without goals, the seven
   things of FA-R422, and writes `apps-speed.json` and `apps-speed.md` into the run's folder. It
   passes when everything could be measured; whether a goal is met is in the results. It runs on
-  either lane; only the microVM lane's numbers count.
+  the microVM lane, whose numbers are the only ones that count (FA-R420). To try the script with
+  process guests, run a copy of this file under another id with `needs: process`.
 tags: [apps, slow]
-needs: process
+needs: firecracker
 onlyNamed: true
 nodeEnv:
   VAMD_APP_IDLE_SECS: "5"

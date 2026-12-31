@@ -263,11 +263,11 @@ pub fn payload(ev: &Value) -> Value {
     }
 }
 
-fn event_is(ev: &Value, name: &str) -> bool {
+pub(crate) fn event_is(ev: &Value, name: &str) -> bool {
     crate::events::bare(ev["eventType"].as_str().unwrap_or_default()) == name
 }
 
-fn int(v: &Value) -> i64 {
+pub(crate) fn int(v: &Value) -> i64 {
     v.as_i64()
         .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
         .unwrap_or(0)

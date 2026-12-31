@@ -115,6 +115,10 @@ enum Cmd {
         /// With --bench and --max-usd: start no trial unless this many USD of the cap are left.
         #[arg(long)]
         reserve_usd: Option<f64>,
+        /// With --bench: what earlier dispatches of a task with a money total spent, in USD. A
+        /// paid run of such a task needs it (0 for the first).
+        #[arg(long)]
+        spent_usd: Option<f64>,
         /// With --bench: run each trial as the control and once per grid name with that one
         /// switch changed (loop-detect, repair-budget, thinking-keep, tool-search,
         /// capability-map, judge). Repeat or comma-separate. `--max-usd` covers the whole grid.
@@ -302,6 +306,7 @@ fn main() -> ExitCode {
             max_usd,
             stop_run_usd,
             reserve_usd,
+            spent_usd,
             grid,
             live,
             only,
@@ -492,9 +497,10 @@ fn main() -> ExitCode {
                 || max_usd.is_some()
                 || stop_run_usd.is_some()
                 || reserve_usd.is_some()
+                || spent_usd.is_some()
                 || !grid.is_empty();
             if flags && !bench {
-                eprintln!("vam-e2e run: --mock, --real, --model, --provider, --recorded, --task-set-version, --profile, --max-usd, --stop-run-usd, --reserve-usd, --grid and -k need --bench");
+                eprintln!("vam-e2e run: --mock, --real, --model, --provider, --recorded, --task-set-version, --profile, --max-usd, --stop-run-usd, --reserve-usd, --spent-usd, --grid and -k need --bench");
                 return ExitCode::from(2);
             }
             let max_usd_micro = match max_usd.map(vam_e2e::bench::parse_max_usd).transpose() {
@@ -521,6 +527,11 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
+            if spent_usd.is_some_and(|v| !v.is_finite() || v < 0.0) {
+                eprintln!("vam-e2e run: --spent-usd must be 0 or above");
+                return ExitCode::from(2);
+            }
+            let spent_before_micro = spent_usd.map(|v| (v * 1_000_000.0).round() as i64);
             let bench = bench.then(|| vam_e2e::run_cmd::BenchOpts {
                 mock,
                 real,
@@ -533,6 +544,7 @@ fn main() -> ExitCode {
                 max_usd_micro,
                 stop_run_micro,
                 reserve_micro,
+                spent_before_micro,
                 grid,
             });
             let budget = match vam_e2e::run_cmd::parse_budget(&budget) {
