@@ -82,7 +82,13 @@ pub(super) fn another_started(conn: &Connection, run_id: &str) -> bool {
                 waiting.extend(joined_children(conn, &run_id).unwrap_or_default());
                 waiting.push(child);
             }
-            _ => {}
+            Origin::Paused(
+                Cause::SharedApp | Cause::SuspiciousText | Cause::Others | Cause::AppWords(_),
+            )
+            | Origin::From(Link::Schedule)
+            | Origin::Owner
+            | Origin::Unchecked(_)
+            | Origin::NotCounted(_) => {}
         }
     }
     false
