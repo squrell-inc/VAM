@@ -291,6 +291,8 @@ async fn get_page(
             hash,
             page.path.clone(),
             data,
+            // A page read, and so a widget, shows the first screen (FA-R261).
+            None,
             theme,
         )
         .await;
