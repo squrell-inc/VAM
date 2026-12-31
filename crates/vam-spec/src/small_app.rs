@@ -4,6 +4,7 @@
 //! pinned with them (FA-R37) and the faults of the screen (FA-R34). vamd and the test in the
 //! agent's machine read the files, ask the core and word the faults with these (FA-R91).
 
+use crate::workspace_path::{place, Place as PathPlace, SKILLS_MOUNT};
 use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{json, Map, Value};
@@ -306,34 +307,23 @@ pub fn is_small_app(page_path: &str) -> bool {
     app_name(page_path).is_some()
 }
 
-/// Where the workspace is mounted in an agent's machine.
-const WORKSPACE_ROOT: &str = "/mnt/drive9/workspace";
-
 /// The app folder a `path` of `try_app` names, as its parts, and whether it is an app made of
 /// files: `apps/<name>/app.blocks` is one, and a `page.json` is an app with its own logic. `None`
 /// for any other path. The test in the agent's machine and the permission check both read the
-/// path here (FA-R125, FA-R126); it takes what [`crate::validation::entry_path`] takes, and the
-/// workspace's own mount.
+/// path here (FA-R125, FA-R126): by [`crate::validation::entry_path`], then as a file tool's path
+/// is read (BA-R100).
 pub fn tested_app(path: &str) -> Option<(Vec<String>, bool)> {
-    let relative = crate::validation::entry_path(path);
-    let relative = relative
-        .strip_prefix(WORKSPACE_ROOT)
-        .and_then(|rest| rest.strip_prefix('/'))
-        .unwrap_or(relative);
-    if relative.starts_with('/') || relative.contains('\0') {
+    let Ok(PathPlace::Workspace(relative)) =
+        place(crate::validation::entry_path(path), SKILLS_MOUNT)
+    else {
         return None;
-    }
-    let mut names: Vec<String> = relative
-        .split('/')
-        .filter(|name| !matches!(*name, "" | "."))
-        .map(str::to_string)
-        .collect();
-    let small = is_small_app(&names.join("/"));
+    };
+    let small = is_small_app(&relative);
+    let mut names: Vec<String> = relative.split('/').map(str::to_string).collect();
     let file = names.pop();
     if (!small && file.as_deref() != Some(app_manifest::MANIFEST_FILE))
         || names.is_empty()
         || names[0] == ".vam"
-        || names.iter().any(|name| name == "..")
     {
         return None;
     }

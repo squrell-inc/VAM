@@ -309,7 +309,13 @@ struct Args {
 impl Args {
     fn read(args: &Struct) -> Result<Self, String> {
         let args = vam_spec::harness::struct_to_json(args);
-        let path = match &args["path"] {
+        // `path`, else `filepath`, as the other file tools and the node read them (BA-R100).
+        let key = match (&args["path"], &args["filepath"]) {
+            (Value::String(_), _) => "path",
+            (_, Value::String(_)) => "filepath",
+            _ => "path",
+        };
+        let path = match &args[key] {
             Value::String(path) if !path.is_empty() => path,
             Value::Null | Value::String(_) => return Err("try_app: path is required".to_string()),
             _ => return Err("try_app: path must be a string".to_string()),

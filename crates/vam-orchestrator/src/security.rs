@@ -20,13 +20,12 @@ use vam_spec::v1::{
     ResourceId, ToolIntentRequest, ToolIntentResponse,
 };
 use vam_spec::validation::{TRY_APP_NEEDS, TRY_APP_TOOL};
+use vam_spec::workspace_path::{place, Place, SKILLS_MOUNT, WORKSPACE_MOUNT};
 use vam_storage::ChunkStore;
 use vam_telemetry::TelemetryCapture;
 
 pub(crate) mod about_you;
 
-const WORKSPACE_MOUNT: &str = "/mnt/drive9/workspace";
-const SKILLS_MOUNT: &str = "/mnt/drive9/skills";
 /// The session catalog entry of the memory broker's `remember` export: the adapter id
 /// `list_hsp_catalog_entries` writes for broker `vam.memory`, tool `remember`.
 const REMEMBER_ENTRYPOINT: &str = "hosted:vam.memory:remember";
@@ -623,99 +622,22 @@ fn path_limb_alone_allows(request: &EvaluationRequest) -> bool {
         .is_ok_and(|engine| engine.evaluate(request).is_allowed())
 }
 
+/// The path of a file tool, as the machine reads it: `path` if it is a string, else `filepath`.
 fn extract_raw_path_arg(args: &serde_json::Value) -> Option<String> {
-    let serde_json::Value::Object(map) = args else {
-        return None;
-    };
-    map.get("path")
-        .or_else(|| map.get("filepath"))
-        .and_then(|v| v.as_str())
+    ["path", "filepath"]
+        .iter()
+        .find_map(|key| args.get(key)?.as_str())
         .filter(|p| !p.is_empty())
         .map(str::to_string)
 }
 
-/// `mount` and the parts of `rest`, without the empty ones and `.`, as the machine opens them
-/// (FA-R125), so that no spelling gets past a path rule. `None`: no part is left.
-fn path_below(mount: &str, rest: &str) -> Option<String> {
-    let parts: Vec<&str> = rest
-        .split('/')
-        .filter(|part| !matches!(*part, "" | "."))
-        .collect();
-    (!parts.is_empty()).then(|| format!("{mount}/{}", parts.join("/")))
-}
-
-/// `raw` without empty parts and `.`, for the path of the `ExecuteTool` request. A relative path
-/// stays relative. A folder that is searched keeps a given trailing slash.
-fn clean_path(raw: &str, searched: bool) -> String {
-    let parts: Vec<&str> = raw
-        .split('/')
-        .filter(|part| !matches!(*part, "" | "."))
-        .collect();
-    if parts.is_empty() {
-        return raw.to_string();
-    }
-    let root = if raw.starts_with('/') { "/" } else { "" };
-    let slash = if searched && raw.ends_with('/') {
-        "/"
-    } else {
-        ""
-    };
-    format!("{root}{}{slash}", parts.join("/"))
-}
-
-/// The path that Cedar is asked about. A mount itself stays as it is spelled.
+/// The path that Cedar is asked about: the full address of what [`place`] reads, the one rule
+/// that the machine reads it with too (BA-R100). A folder itself has its trailing slash.
 pub fn normalize_cedar_path(raw: &str) -> Result<String, String> {
-    if raw.is_empty() {
-        return Err("path cannot be empty".to_string());
-    }
-    if raw.contains('\0') {
-        return Err("path contains null byte".to_string());
-    }
-    if raw.split('/').any(|c| c == "..") {
-        return Err("path traversal ('..') is not allowed".to_string());
-    }
-
-    if let Some(rest) = raw.strip_prefix(SKILLS_MOUNT) {
-        if rest.is_empty() || rest.starts_with('/') {
-            return Ok(path_below(SKILLS_MOUNT, rest).unwrap_or_else(|| raw.to_string()));
-        }
-        return Err(format!(
-            "path '{}' is outside the allowed skills mount",
-            raw
-        ));
-    }
-
-    if raw.starts_with(WORKSPACE_MOUNT) {
-        let clean = raw
-            .strip_prefix(WORKSPACE_MOUNT)
-            .filter(|rest| rest.starts_with('/'))
-            .and_then(|rest| path_below(WORKSPACE_MOUNT, rest));
-        return Ok(clean.unwrap_or_else(|| raw.to_string()));
-    }
-
-    if raw.starts_with('/') {
-        return Err(format!(
-            "absolute path '{}' outside allowed mounts is not allowed",
-            raw
-        ));
-    }
-
-    use std::path::{Component, Path};
-    let p = Path::new(raw);
-    for component in p.components() {
-        match component {
-            Component::ParentDir => {
-                return Err("path traversal ('..') is not allowed".to_string());
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return Err("absolute paths outside the workspace jail are not allowed".to_string());
-            }
-            _ => {}
-        }
-    }
-
-    Ok(path_below(WORKSPACE_MOUNT, raw)
-        .unwrap_or_else(|| format!("{WORKSPACE_MOUNT}/{}", raw.trim_start_matches("./"))))
+    Ok(match place(raw, SKILLS_MOUNT).map_err(|e| e.to_string())? {
+        Place::Workspace(rel) => format!("{WORKSPACE_MOUNT}/{rel}"),
+        Place::Skills(rel) => format!("{SKILLS_MOUNT}/{rel}"),
+    })
 }
 
 fn resolve_fs_path_for_tool(tool_name: &str, args: &serde_json::Value) -> Result<String, String> {
@@ -1698,14 +1620,26 @@ impl SessionSecurityContext {
             if let Some(serde_json::Value::String(ref p)) =
                 map.get("path").or_else(|| map.get("filepath"))
             {
-                // Only for a path of files: another tool's `path` may be anything.
-                let of_files = tool_name == crate::page_publish::TOOL
-                    || fs_path_limb_action(&tool_name).is_some();
-                eval_context.path = Some(if of_files {
-                    clean_path(p, matches!(tool_name.as_str(), "glob" | "grep"))
-                } else {
-                    p.clone()
-                });
+                eval_context.path = Some(p.clone());
+            }
+        }
+
+        // A path of files is judged in one form, however it is written (BA-R102): a file tool's
+        // as the check on the file has it, `page_publish`'s as the tool reads it. Another tool's
+        // `path` may be anything and stays as sent.
+        if tool_name == crate::page_publish::TOOL {
+            if let Some(path) = &mut eval_context.path {
+                if let Ok(read) = crate::page_publish::normalize_entry_path(path) {
+                    *path = read;
+                }
+            }
+        } else if tool_name != "todo_write"
+            && fs_path_limb_action(&tool_name).is_some()
+            && extract_raw_path_arg(&canonical_args_json).is_some()
+        {
+            // A refused path stays as sent: the check on the file says why.
+            if let Ok(full) = resolve_fs_path_for_tool(&tool_name, &canonical_args_json) {
+                eval_context.path = Some(full);
             }
         }
 
@@ -10198,6 +10132,7 @@ pub(crate) mod tests {
     use super::permissions_mode_tests as pm;
     use super::*;
     use crate::connector_park::{ConnectorGate, RefuseKind};
+    use serde_json::json;
     use vam_spec::v1::PermissionDecision;
 
     type Asked = (
@@ -10235,6 +10170,142 @@ pub(crate) mod tests {
             ctx,
             request(pm::MCP_TOOL, None, "call-mcp"),
         )
+    }
+
+    /// A session that allows every tool, under `forbid` as a company's own rule.
+    fn forbidding(forbid: &str) -> (SqliteWorkflowStore, SessionSecurityContext) {
+        let mut allow = pm::permissions(&[]);
+        allow.tools.as_mut().expect("tools").default = vam_spec::v1::ToolDefault::Allow as i32;
+        let store = pm::setup(Some(allow), pm::draft_ver());
+        let resolved =
+            resolve_session_policy(&store, pm::SESSION, Some(pm::AGENT)).expect("resolve");
+        let ctx = SessionSecurityContext::new(
+            pm::SESSION.to_string(),
+            pm::AGENT.to_string(),
+            &format!("{}\n{forbid}", resolved.cedar),
+            PolicyMode::Enforce,
+            1,
+            ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]),
+            None,
+            Arc::new(SessionBudget::new(None)),
+        )
+        .expect("context")
+        .with_policy_mode(resolved.mode);
+        (store, ctx)
+    }
+
+    /// A builtin call of `tool` with `args`, and whether it runs.
+    fn runs(
+        (store, ctx): &(SqliteWorkflowStore, SessionSecurityContext),
+        tool: &str,
+        args: serde_json::Value,
+    ) -> bool {
+        let mut call = request(tool, vam_spec::harness::json_to_struct(&args), "");
+        if let Some(digest) = &mut call.script_digest {
+            digest.hex_hash = vam_spec::validation::builtin_tool_digest(tool);
+        }
+        let answer = ctx.handle_tool_intent_request(store, call);
+        answer.disposition == Disposition::Authorized as i32
+    }
+
+    fn forbid(action: &str, test: &str) -> String {
+        format!(
+            "forbid (principal, action == Action::\"{action}\", resource) \
+             when {{ context has path && {test} }};"
+        )
+    }
+
+    #[test]
+    fn a_path_rule_holds_for_every_spelling() {
+        let secret = "context.path like \"/mnt/drive9/workspace/apps/secret/*\"";
+        let spellings = |file: &str| {
+            [
+                format!("apps/secret/{file}"),
+                format!("./apps/secret/{file}"),
+                format!("apps//secret/./{file}"),
+                format!("/mnt/drive9/workspace/apps/secret/{file}"),
+                format!("/mnt/drive9/workspace//apps/./secret/{file}"),
+                format!("//mnt/drive9/workspace/apps/secret/{file}/"),
+            ]
+        };
+        // One case per check: the one on the tool, then the one on the file.
+        for (check, rule) in [
+            ("tool", forbid("ExecuteTool", secret)),
+            (
+                "file",
+                format!(
+                    "{} {}",
+                    forbid("ReadFile", secret),
+                    forbid("WriteFile", secret)
+                ),
+            ),
+        ] {
+            let w = forbidding(&rule);
+            for path in spellings("page.json") {
+                for tool in ["read_file", "view_page", "try_app", "glob", "grep"] {
+                    assert!(
+                        !runs(&w, tool, json!({ "path": path })),
+                        "{check} {tool} {path}"
+                    );
+                }
+                for key in ["path", "filepath"] {
+                    for (tool, mut args) in [
+                        ("write_file", json!({ "content": "x" })),
+                        ("edit_file", json!({ "old_string": "a", "new_string": "b" })),
+                        ("delete_file", json!({})),
+                    ] {
+                        args[key] = json!(path);
+                        assert!(!runs(&w, tool, args), "{check} {tool} {key} {path}");
+                    }
+                }
+            }
+            for path in ["apps/todo/a", "/mnt/drive9/workspace/apps/todo/a"] {
+                assert!(
+                    runs(&w, "read_file", json!({ "path": path })),
+                    "{check} {path}"
+                );
+            }
+        }
+        // Another tool's `path` is left as it is sent.
+        let sent = forbid("ExecuteTool", "context.path == \"./notes//a\"");
+        let w = forbidding(&sent);
+        assert!(!runs(&w, "load_skill", json!({ "path": "./notes//a" })));
+        assert!(runs(&w, "load_skill", json!({ "path": "notes/a" })));
+    }
+
+    #[test]
+    fn a_root_form_may_be_read_as_a_folder() {
+        let w = forbidding("");
+        for path in [
+            ".",
+            "./",
+            "/mnt/drive9/workspace",
+            "/mnt/drive9/workspace/",
+            "/mnt/drive9/skills",
+            "/mnt/drive9/skills/",
+        ] {
+            for tool in ["read_file", "glob", "grep"] {
+                assert!(runs(&w, tool, json!({ "path": path })), "{tool} {path}");
+            }
+        }
+        for path in [
+            "/mnt/drive9",
+            "/mnt/drive9/workspacefoo",
+            "/mnt/drive9/workspacefoo/a",
+            "/mnt/drive9/skillsfoo",
+        ] {
+            for tool in ["read_file", "glob", "grep"] {
+                assert!(!runs(&w, tool, json!({ "path": path })), "{tool} {path}");
+            }
+        }
+        // A rule that denies a folder still does, by every spelling of it.
+        let w = forbidding(&forbid(
+            "ReadFile",
+            "context.path like \"/mnt/drive9/skills/*\"",
+        ));
+        for path in ["/mnt/drive9/skills", "/mnt/drive9/skills/"] {
+            assert!(!runs(&w, "read_file", json!({ "path": path })), "{path}");
+        }
     }
 
     /// A call the policy allows.

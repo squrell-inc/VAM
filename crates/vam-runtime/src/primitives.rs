@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::ffi::{CString, OsString};
 use std::fs;
 use std::io::{Read as _, Write as _};
@@ -14,6 +13,7 @@ use prost_types::Struct;
 use regex::Regex;
 use vam_spec::v1::{SideEffectClass, ToolSpec};
 use vam_spec::validation::reserved_builtin_tool_names;
+use vam_spec::workspace_path::{place, Place};
 use walkdir::WalkDir;
 
 use crate::exec::SubprocessToolResult;
@@ -76,26 +76,42 @@ fn get_bool(args: &Struct, key: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The path argument of a file tool: `path`, else `filepath`.
+pub(crate) fn path_arg(args: &Struct) -> Option<String> {
+    get_string(args, "path").or_else(|| get_string(args, "filepath"))
+}
+
+/// The path of a file tool as every later step takes it, read by the rule the node reads it with
+/// (BA-R100): relative to the workspace (`.` for the workspace itself), or in the skills folder
+/// this machine was given.
+pub(crate) fn tool_path(raw: &str) -> Result<String, String> {
+    let skills = skills_mount_root();
+    let found = place(raw, &skills.to_string_lossy()).map_err(|e| e.to_string())?;
+    Ok(match found {
+        Place::Workspace(rel) if rel.is_empty() => ".".to_string(),
+        Place::Workspace(rel) => rel,
+        Place::Skills(rel) if rel.is_empty() => skills.display().to_string(),
+        Place::Skills(rel) => skills.join(rel).display().to_string(),
+    })
+}
+
+/// [`tool_path`] of a path that must be in the workspace.
 fn normalize_rel_path(path: &str) -> Result<PathBuf, String> {
-    if path.is_empty() {
-        return Err("path cannot be empty".to_string());
+    let rel = PathBuf::from(tool_path(path)?);
+    if rel.is_absolute() {
+        return Err(vam_spec::workspace_path::Refused::Outside.to_string());
     }
-    if path.contains('\0') {
-        return Err("path contains null byte".to_string());
-    }
-    let p = Path::new(path);
-    for component in p.components() {
-        match component {
-            Component::ParentDir => {
-                return Err("path traversal ('..') is not allowed".to_string());
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return Err("absolute paths outside the workspace jail are not allowed".to_string());
-            }
-            _ => {}
-        }
-    }
-    Ok(p.to_path_buf())
+    Ok(rel)
+}
+
+/// Why `read_file` gives nothing for a folder, and what lists it (BA-R140). `path` is as sent.
+fn is_a_folder(path: &str, in_skills: bool) -> String {
+    let list = if in_skills {
+        "glob with this path"
+    } else {
+        "glob"
+    };
+    format!("'{path}' is a folder, not a file. Use {list} to list its files.")
 }
 
 pub(crate) fn skills_mount_root() -> PathBuf {
@@ -177,7 +193,7 @@ pub fn resolve_read_path(path: &str) -> Result<PathBuf, String> {
             .canonicalize()
             .map_err(|e| format!("failed to resolve path '{}': {}", path, e))?;
         if canonical.starts_with(&skills_canonical) {
-            if !canonical.is_file() {
+            if !canonical.is_file() && !canonical.is_dir() {
                 return Err(format!("failed to resolve path '{}': file not found", path));
             }
             return Ok(canonical);
@@ -187,10 +203,10 @@ pub fn resolve_read_path(path: &str) -> Result<PathBuf, String> {
     resolve_jailed_path(path, false)
 }
 
-/// Base directory for glob/grep: optional `path` (workspace-relative or skills mount), else workspace root.
-fn search_root_from_args(args: &Struct) -> Result<PathBuf, String> {
-    if let Some(path) = get_string(args, "path") {
-        let p = Path::new(&path);
+/// Base directory for glob/grep: `path` as [`tool_path`] gives it, else the workspace root.
+fn search_root(path: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(path) = path {
+        let p = Path::new(path);
         if p.is_absolute() {
             let skills_root = skills_mount_root();
             let skills_canonical = skills_root
@@ -210,7 +226,7 @@ fn search_root_from_args(args: &Struct) -> Result<PathBuf, String> {
             }
             return Ok(canonical);
         }
-        let resolved = resolve_jailed_path(&path, false)?;
+        let resolved = resolve_jailed_path(path, false)?;
         if !resolved.is_dir() {
             return Err(format!("path '{}' is not a directory", path));
         }
@@ -498,23 +514,9 @@ fn is_a_link(at: &Path) -> String {
 
 /// FA-R125: refuses a path in `apps/` that goes through a link, also at `apps` itself. vamd can't
 /// see links, and what it judged is the path. Each part down to the first missing one is looked at.
-/// The workspace's own absolute path counts too: through a link it can reach a skill's file.
 fn no_link_in_apps(path: &str) -> Result<(), String> {
     let root = workspace_root();
-    let given = Path::new(path);
-    let rel = if given.is_absolute() {
-        let real = root.canonicalize().unwrap_or_else(|_| root.clone());
-        match given
-            .strip_prefix(&root)
-            .or_else(|_| given.strip_prefix(&real))
-        {
-            Ok(rel) => rel,
-            Err(_) => return Ok(()),
-        }
-    } else {
-        given
-    };
-    let Some(names) = apps_names(rel) else {
+    let Some(names) = apps_names(Path::new(path)) else {
         return Ok(());
     };
     let mut at = root;
@@ -760,9 +762,9 @@ fn replace_file(
 }
 
 fn read_file(args: &Struct) -> Result<String, String> {
-    let path = get_string(args, "path")
-        .or_else(|| get_string(args, "filepath"))
-        .ok_or_else(|| "read_file requires 'path'".to_string())?;
+    let sent = path_arg(args).ok_or_else(|| "read_file requires 'path'".to_string())?;
+    let path = tool_path(&sent)?;
+    let folder = || is_a_folder(&sent, Path::new(&path).is_absolute());
     let offset = get_i64(args, "offset").unwrap_or(1).max(1) as usize;
     let limit = get_i64(args, "limit").map(|l| l.max(1) as usize);
     let pages = get_selector(args, "pages");
@@ -773,6 +775,7 @@ fn read_file(args: &Struct) -> Result<String, String> {
     no_link_in_apps(&path)?;
     let (resolved, bytes) = match apps_names(Path::new(&path)) {
         Some(names) => read_in_apps(&names)?.map_err(|e| match e.kind() {
+            std::io::ErrorKind::IsADirectory => folder(),
             std::io::ErrorKind::NotFound => {
                 format!("failed to resolve path '{path}': file not found")
             }
@@ -780,6 +783,9 @@ fn read_file(args: &Struct) -> Result<String, String> {
         })?,
         None => {
             let resolved = resolve_read_path(&path)?;
+            if resolved.is_dir() {
+                return Err(folder());
+            }
             let bytes =
                 fs::read(&resolved).map_err(|e| format!("failed to read '{}': {}", path, e))?;
             (resolved, bytes)
@@ -937,9 +943,8 @@ fn image_dimensions(b: &[u8]) -> Option<(u32, u32)> {
 }
 
 fn write_file(args: &Struct) -> Result<String, String> {
-    let path = get_string(args, "path")
-        .or_else(|| get_string(args, "filepath"))
-        .ok_or_else(|| "write_file requires 'path'".to_string())?;
+    let path = path_arg(args).ok_or_else(|| "write_file requires 'path'".to_string())?;
+    let path = tool_path(&path)?;
     let bytes = match (
         get_string(args, "content"),
         get_string(args, "content_base64"),
@@ -1124,9 +1129,8 @@ pub(crate) fn binary_mime(bytes: &[u8], path: &str) -> &'static str {
 }
 
 fn edit_file(args: &Struct) -> Result<String, String> {
-    let path = get_string(args, "path")
-        .or_else(|| get_string(args, "filepath"))
-        .ok_or_else(|| "edit_file requires 'path'".to_string())?;
+    let path = path_arg(args).ok_or_else(|| "edit_file requires 'path'".to_string())?;
+    let path = tool_path(&path)?;
     let old_string = get_string(args, "old_string")
         .ok_or_else(|| "edit_file requires 'old_string'".to_string())?;
     let new_string = get_string(args, "new_string").unwrap_or_default();
@@ -1184,9 +1188,8 @@ fn edit_file(args: &Struct) -> Result<String, String> {
 }
 
 fn delete_file(args: &Struct) -> Result<String, String> {
-    let path = get_string(args, "path")
-        .or_else(|| get_string(args, "filepath"))
-        .ok_or_else(|| "delete_file requires 'path'".to_string())?;
+    let path = path_arg(args).ok_or_else(|| "delete_file requires 'path'".to_string())?;
+    let path = tool_path(&path)?;
 
     no_link_in_apps(&path)?;
     let folder = || format!("'{path}' is a directory; delete_file only removes files");
@@ -1240,7 +1243,7 @@ fn glob_search(args: &Struct) -> Result<String, String> {
     let pattern = Pattern::new(&pattern_str)
         .map_err(|e| format!("invalid glob pattern '{}': {}", pattern_str, e))?;
 
-    let path = get_string(args, "path");
+    let path = path_arg(args).map(|p| tool_path(&p)).transpose()?;
     if let Some(path) = &path {
         no_link_in_apps(path)?;
     }
@@ -1253,7 +1256,7 @@ fn glob_search(args: &Struct) -> Result<String, String> {
             let at = PathBuf::from(format!("/proc/self/fd/{}/.", folder.as_raw_fd()));
             (at, Some(folder))
         }
-        _ => (search_root_from_args(args)?, None),
+        (path, _) => (search_root(path.as_deref())?, None),
     };
 
     let mut matches: Vec<(SystemTime, PathBuf)> = Vec::new();
@@ -1321,7 +1324,8 @@ fn grep_search(args: &Struct) -> Result<String, String> {
     let re =
         Regex::new(&pattern_str).map_err(|e| format!("invalid regex '{}': {}", pattern_str, e))?;
 
-    let root_canonical = search_root_from_args(args)?;
+    let path = path_arg(args).map(|p| tool_path(&p)).transpose()?;
+    let root_canonical = search_root(path.as_deref())?;
 
     let mut results: Vec<String> = Vec::new();
     'walk: for entry in WalkDir::new(&root_canonical)
@@ -1397,13 +1401,13 @@ fn todo_write(args: &Struct) -> Result<String, String> {
             .map_err(|e| format!("failed to create todo directory: {}", e))?;
     }
 
-    let mut existing: HashMap<String, TodoItem> = HashMap::new();
+    // In the order the steps were written (BA-R130): a known id is updated where it stands, a
+    // new one goes after the steps already there.
+    let mut merged: Vec<TodoItem> = Vec::new();
     if todo_path.is_file() {
         if let Ok(content) = fs::read_to_string(&todo_path) {
             if let Ok(parsed) = serde_json::from_str::<Vec<TodoItem>>(&content) {
-                for item in parsed {
-                    existing.insert(item.id.clone(), item);
-                }
+                merged = parsed;
             }
         }
     }
@@ -1413,17 +1417,19 @@ fn todo_write(args: &Struct) -> Result<String, String> {
     // allowed, even when another thread (or an older build) left the file over the cap.
     let mut adds_new_id = false;
     for item in items {
-        adds_new_id |= !existing.contains_key(&item.id);
-        existing.insert(item.id.clone(), item);
+        match merged.iter_mut().find(|known| known.id == item.id) {
+            Some(known) => *known = item,
+            None => {
+                adds_new_id = true;
+                merged.push(item);
+            }
+        }
     }
-    if adds_new_id && existing.len() > vam_spec::call_check::TODO_STEPS_MAX {
-        return Err(vam_spec::call_check::todo_board_full_error(existing.len())
+    if adds_new_id && merged.len() > vam_spec::call_check::TODO_STEPS_MAX {
+        return Err(vam_spec::call_check::todo_board_full_error(merged.len())
             .message()
             .to_string());
     }
-
-    let mut merged: Vec<TodoItem> = existing.into_values().collect();
-    merged.sort_by(|a, b| a.id.cmp(&b.id));
 
     let json = serde_json::to_string_pretty(&merged)
         .map_err(|e| format!("failed to serialize todos: {}", e))?;
@@ -1694,9 +1700,12 @@ mod tests {
         let (_dir, ws) = setup_workspace();
         app_and_outside(&ws);
         std::os::unix::fs::symlink("../../real", ws.join("apps/todo/dir")).unwrap();
-        let full = ws.join("apps/todo/dir/actions.sql");
-        let err = call("read_file", &[("path", full.to_str().unwrap())]).unwrap_err();
+        let full = "/mnt/drive9/workspace/apps/todo/dir/actions.sql";
+        let err = call("read_file", &[("path", full)]).unwrap_err();
         assert_eq!(err, "apps/todo/dir is a link. Use the real path");
+        // Where a test's workspace really is, is not an address of it.
+        let real = ws.join("apps/todo/dir/actions.sql");
+        assert!(call("read_file", &[("path", real.to_str().unwrap())]).is_err());
     }
 
     /// The look at the path can be overtaken; the way to the file follows no link by itself.
@@ -1724,6 +1733,182 @@ mod tests {
         let err = open_folder_in_apps("apps/todo/dir", &names("apps/todo/dir")).unwrap_err();
         assert_eq!(err, "apps/todo/dir is a link. Use the real path");
         assert_eq!(tree(&ws.join("real")), before);
+    }
+
+    #[test]
+    fn a_new_file_is_handed_over_by_either_address() {
+        let _guard = test_guard();
+        for (long, short) in [
+            ("/mnt/drive9/workspace/new/dir/a.txt", "new/dir/a.txt"),
+            (
+                "/mnt/drive9/workspace//.vam/agent/a.txt",
+                ".vam/agent/a.txt",
+            ),
+            ("/mnt/drive9/workspace/apps/new/b/c", "apps/new/b/c"),
+        ] {
+            let (_dir, ws) = setup_workspace();
+            let out = call("write_file", &[("path", long), ("content", "x")]).unwrap();
+            assert_eq!(out, format!("Wrote 1 bytes to {short}"));
+            assert_eq!(fs::read_to_string(ws.join(short)).unwrap(), "x");
+            // SAFETY: geteuid has no preconditions.
+            if unsafe { libc::geteuid() } == 0 {
+                // The runtime's own folder stays root's.
+                let owner = if short.starts_with(".vam/") {
+                    (0, 0)
+                } else {
+                    (AGENT_UID, AGENT_GID)
+                };
+                let mut made = ws.clone();
+                for part in Path::new(short).components() {
+                    made.push(part);
+                    let meta = fs::symlink_metadata(&made).unwrap();
+                    assert_eq!((meta.uid(), meta.gid()), owner, "{}", made.display());
+                }
+            }
+        }
+    }
+
+    /// Each file tool that runs here, on `path`, with `filepath` for the ones that take it.
+    fn every_tool(path: &str) -> Vec<(String, Result<String, String>)> {
+        let mut answers = Vec::new();
+        for key in ["path", "filepath"] {
+            for (tool, rest) in [
+                ("read_file", &[][..]),
+                ("view_page", &[]),
+                ("write_file", &[("content", "two")]),
+                ("edit_file", &[("old_string", "one"), ("new_string", "two")]),
+                ("delete_file", &[]),
+                ("glob", &[("pattern", "*")]),
+                ("grep", &[("pattern", "one")]),
+            ] {
+                let mut fields = vec![(key, path)];
+                fields.extend_from_slice(rest);
+                answers.push((format!("{tool} by {key}"), call(tool, &fields)));
+            }
+        }
+        answers
+    }
+
+    #[test]
+    fn the_long_address_opens_nothing_protected() {
+        use std::os::unix::fs::symlink;
+        let _guard = test_guard();
+        let skills = tempfile::tempdir().unwrap();
+        std::env::set_var("VAM_SKILLS_MOUNT", skills.path());
+        let (dir, ws) = setup_workspace();
+        app_and_outside(&ws);
+        fs::create_dir_all(dir.path().join("away")).unwrap();
+        fs::write(dir.path().join("away/secret"), "one").unwrap();
+        for folder in [".vam/threads", ".vam/docs/abc"] {
+            fs::create_dir_all(ws.join(folder)).unwrap();
+        }
+        for file in [
+            ".vam/workspace.json",
+            ".vam/SYSTEM.md",
+            ".vam/threads/t.jsonl",
+            ".vam/docs/abc/card.md",
+        ] {
+            fs::write(ws.join(file), "one").unwrap();
+        }
+        symlink(dir.path().join("away"), ws.join("out")).unwrap();
+        symlink("../../real", ws.join("apps/todo/dir")).unwrap();
+        symlink("../../.vam", ws.join("apps/todo/vam")).unwrap();
+        let before = tree(dir.path());
+        let write = |path: &str| call("write_file", &[("path", path), ("content", "two")]);
+        for short in [
+            ".vam/workspace.json",
+            ".vam/SYSTEM.md",
+            ".vam/threads/t.jsonl",
+            ".vam/docs/abc/card.md",
+            ".vam/docs/abc/new.md",
+            "apps/todo/vam/SYSTEM.md",
+        ] {
+            let long = format!("/mnt/drive9/workspace//./{short}");
+            let refused = write(short).unwrap_err();
+            assert_eq!(write(&long), Err(refused), "{short}");
+        }
+        for short in ["out/secret", "out/new", "apps/todo/dir/actions.sql"] {
+            let long = format!("/mnt/drive9/workspace/{short}");
+            for ((tool, on_short), (_, on_long)) in
+                every_tool(short).into_iter().zip(every_tool(&long))
+            {
+                assert!(on_long.is_err(), "{tool} {long}: {on_long:?}");
+                assert_eq!(on_long, on_short, "{tool} {long}");
+            }
+        }
+        for path in [
+            "/mnt/drive9",
+            "/mnt/drive9/workspacefoo",
+            "/mnt/drive9/workspace-old/a",
+            "/mnt/drive9/workspace/../away/secret",
+            ws.join("real/actions.sql").to_str().unwrap(),
+        ] {
+            for (tool, answer) in every_tool(path) {
+                assert!(answer.is_err(), "{tool} {path}: {answer:?}");
+            }
+        }
+        assert_eq!(tree(dir.path()), before);
+        std::env::remove_var("VAM_SKILLS_MOUNT");
+    }
+
+    #[test]
+    fn reading_a_folder_says_to_use_glob() {
+        let _guard = test_guard();
+        let skills = tempfile::tempdir().unwrap();
+        fs::create_dir_all(skills.path().join("db")).unwrap();
+        std::env::set_var("VAM_SKILLS_MOUNT", skills.path());
+        let (_dir, ws) = setup_workspace();
+        app_and_outside(&ws);
+        for path in [
+            ".",
+            "./",
+            "real",
+            "real/",
+            "apps",
+            "apps/todo",
+            "/mnt/drive9/workspace",
+            "/mnt/drive9/workspace/",
+            "/mnt/drive9/workspace/apps/todo",
+        ] {
+            assert_eq!(
+                call("read_file", &[("path", path)]),
+                Err(format!(
+                    "'{path}' is a folder, not a file. Use glob to list its files."
+                ))
+            );
+        }
+        let mount = skills.path().display().to_string();
+        for path in [mount.clone(), format!("{mount}/"), format!("{mount}/db")] {
+            assert_eq!(
+                call("read_file", &[("path", &path)]),
+                Err(format!(
+                    "'{path}' is a folder, not a file. Use glob with this path to list its files."
+                ))
+            );
+        }
+        std::env::remove_var("VAM_SKILLS_MOUNT");
+    }
+
+    #[test]
+    fn a_search_takes_the_long_address_and_filepath() {
+        let _guard = test_guard();
+        let (_dir, ws) = setup_workspace();
+        app_and_outside(&ws);
+        for tool in ["glob", "grep"] {
+            let search = |key: &str, folder: &str| {
+                let pattern = if tool == "glob" { "actions.sql" } else { "one" };
+                call(tool, &[(key, folder), ("pattern", pattern)])
+            };
+            for (short, long) in [
+                (".", "/mnt/drive9/workspace"),
+                ("real", "/mnt/drive9/workspace/real/"),
+                ("apps/todo", "/mnt/drive9/workspace/apps/todo"),
+            ] {
+                let found = search("path", short).unwrap();
+                assert_eq!(search("path", long), Ok(found.clone()), "{tool} {long}");
+                assert_eq!(search("filepath", long), Ok(found), "{tool} {long}");
+            }
+        }
     }
 
     #[test]

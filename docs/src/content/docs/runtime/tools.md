@@ -97,6 +97,10 @@ These run in the guest, against the workspace (`crates/vam-runtime/src/primitive
 | `try_app` | press an app's buttons on a throwaway copy before publishing it ([below](#testing-an-app)); offered only beside `page_publish`; testing an app with `page.json` also needs `run` |
 | `choose_route` | pick how to help, with a one-line why ([below](#choose_route)); offered only when the run's `loop.triage` switch is on |
 
+A file tool takes a path below the workspace or its full address, `/mnt/drive9/workspace/...`, and reads
+`path` and `filepath` alike. The bare address is the workspace itself. `..` and any other absolute path outside
+the skills folder are refused. `read_file` of a folder answers that it is one and that `glob` lists its files.
+
 The loop adds `task_complete` when a run asks for an explicit claim (`agent.rs:748`) and `start_playbook` while a
 playbook may be started. Three more come from the talk-back path: `post_message`, `show` (only with the `human.jig`
 switch) and `ask_user` ([Jig](/runtime/jig/), [Inbox and outbox](/runtime/inbox-outbox/)). A call that names none
@@ -166,6 +170,10 @@ Proved by `a-run-with-triage-on-records-its-route`, `a-route-that-is-not-open-is
 (`route_tests`) and `run_facts.rs`.
 
 ## Finding tools on demand
+
+A connection's or broker's note in the instructions (and the `load_skill` answer for it) names only the tools this
+agent is offered when the run starts, held-back ones included; with none of them offered the note is left out. vamd
+writes every name and the guest filters.
 
 With `tools.deferred` on, vamd puts the read-only built-in `find_tools` in the session's catalog (an agent on
 `tools.default: deny` also needs a `builtin:find_tools` allow rule; with the switch off the PEP denies a call to it).
@@ -266,8 +274,8 @@ refused without it. For an agent with no rule on the tool, see [Permissions](/se
 
 `todo_write {todos: [...]}` merges steps by `id` into the agent's own note, `.vam/agent/todos.json`. Each item has
 `id` (non-empty), `content` (at most 500 characters) and `status`, and optionally `assignee` and `note` (at most 200
-characters). A call replaces the whole item with the same `id`; a step the call does not name stays as it was. A
-list holds at most 50 steps.
+characters). A call replaces the whole item with the same `id`, in its place; a step the call does not name stays as
+it was; new steps go after the others, in the order written. A list holds at most 50 steps.
 
 The file belongs to the thread, not the Space: when a session starts, vamd writes it from the board of the run's own
 thread (`[]` for a thread with no steps), so one thread never starts with another thread's plan.

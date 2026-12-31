@@ -100,6 +100,10 @@ pub struct SkillsRuntime {
     tools: Vec<ToolSpec>,
     /// The skill's name (its connection, for an MCP skill) for each tool it registered.
     tool_skill: std::collections::HashMap<String, String>,
+    /// The tools of each connected service (a preloaded skill), by skill id.
+    service_tools: std::collections::BTreeMap<String, Vec<String>>,
+    /// The tools this run advertises, held-back ones included. `None` names every tool.
+    offered: Option<HashSet<String>>,
 }
 
 impl SkillsRuntime {
@@ -108,12 +112,33 @@ impl SkillsRuntime {
         self.tool_skill.get(tool_name).cloned()
     }
 
+    /// Fixes the tools this run advertises: a connected service's note then names only these.
+    pub fn set_offered(&mut self, names: &[String]) {
+        self.offered = Some(names.iter().cloned().collect());
+    }
+
     pub fn extensions_text(&self) -> String {
         self.extensions
-            .values()
-            .cloned()
+            .iter()
+            .filter_map(|(skill_id, body)| self.note_for(skill_id, body))
             .collect::<Vec<_>>()
             .join("\n\n")
+    }
+
+    /// The skill's text as the model reads it. The note of a connected service names only
+    /// offered tools, and is left out when none of its tools is offered (BA-R110, BA-R111).
+    fn note_for(&self, skill_id: &str, body: &str) -> Option<String> {
+        let (Some(offered), Some(tools)) = (&self.offered, self.service_tools.get(skill_id)) else {
+            return Some(body.to_string());
+        };
+        let denied: Vec<&String> = tools.iter().filter(|t| !offered.contains(*t)).collect();
+        if denied.is_empty() {
+            return Some(body.to_string());
+        }
+        if denied.len() == tools.len() {
+            return None;
+        }
+        Some(without_tools(body, &denied))
     }
 
     pub fn loaded_tools(&self) -> &[ToolSpec] {
@@ -154,6 +179,37 @@ impl SkillsRuntime {
     pub fn load(&mut self, skill_id: &str) -> Result<String, String> {
         load_at(self, skill_id, &skills_mount_path())
     }
+}
+
+/// Takes `denied` out of the two lists vamd writes: a broker's one line of names, and the
+/// bullet list that closes a connection's note. Other text, the vendor's included, stays.
+fn without_tools(body: &str, denied: &[&String]) -> String {
+    const BROKER_LINE: &str = "These tools are ready; call them by name: ";
+    let quoted: Vec<String> = denied.iter().map(|name| format!("`{name}`")).collect();
+    let mut lines: Vec<String> = body.lines().map(str::to_string).collect();
+    let mut at = lines.len();
+    while at > 0 && (lines[at - 1].starts_with("- `") || lines[at - 1].is_empty()) {
+        at -= 1;
+        if lines[at]
+            .strip_prefix("- ")
+            .is_some_and(|name| quoted.iter().any(|q| q == name))
+        {
+            lines.remove(at);
+        }
+    }
+    for line in &mut lines {
+        if let Some(names) = line
+            .strip_prefix(BROKER_LINE)
+            .and_then(|rest| rest.strip_suffix('.'))
+        {
+            let kept: Vec<&str> = names
+                .split(", ")
+                .filter(|name| !quoted.iter().any(|q| q == name))
+                .collect();
+            *line = format!("{BROKER_LINE}{}.", kept.join(", "));
+        }
+    }
+    lines.join("\n")
 }
 
 pub fn format_skills_catalog(entries: &[SkillCatalogEntry]) -> String {
@@ -1228,10 +1284,10 @@ fn load_at(runtime: &mut SkillsRuntime, skill_id: &str, mount: &Path) -> Result<
     if runtime.loaded_ids.contains(skill_id) {
         let dir = skill_dir_at(skill_id, mount)?;
         let body = read_skills_body(&dir)?;
-        return Ok(format!(
-            "Skill '{}' is already loaded.\n\n{}",
-            skill_id, body
-        ));
+        return Ok(match runtime.note_for(skill_id, &body) {
+            Some(note) => format!("Skill '{skill_id}' is already loaded.\n\n{note}"),
+            None => format!("Skill '{skill_id}' is already loaded."),
+        });
     }
     let dir = skill_dir_at(skill_id, mount)?;
     if skill_doc_path(&dir).is_none() {
@@ -1263,11 +1319,20 @@ fn load_at(runtime: &mut SkillsRuntime, skill_id: &str, mount: &Path) -> Result<
             .tool_skill
             .insert(tool.name.clone(), skill_name.clone());
     }
+    if manifest_is_preloaded(&dir) {
+        runtime.service_tools.insert(
+            skill_id.to_string(),
+            manifest_tools.iter().map(|t| t.name.clone()).collect(),
+        );
+    }
     runtime.tools.extend(manifest_tools);
     // Sorted so the tool list is the same whatever order skills were loaded in,
     // including after a resume (stable prompt prefix).
     runtime.tools.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(format!("Loaded skill '{}'.\n\n{}", skill_id, body))
+    Ok(match runtime.note_for(skill_id, &body) {
+        Some(note) => format!("Loaded skill '{skill_id}'.\n\n{note}"),
+        None => format!("Loaded skill '{skill_id}'."),
+    })
 }
 
 #[cfg(test)]
@@ -1415,6 +1480,54 @@ mod tests {
         assert!(body.contains("grep INDEX.md"));
         assert!(runtime.is_loaded("plain"));
         assert!(runtime.is_loaded("oracle-sql"));
+    }
+
+    #[test]
+    fn load_skill_names_only_offered_tools() {
+        let base = tempfile::tempdir().unwrap();
+        let tools = |names: &[&str]| {
+            let tools: Vec<_> = names
+                .iter()
+                .map(|n| serde_json::json!({"name": n, "description": "d"}))
+                .collect();
+            serde_json::json!({"preloaded": true, "tools": tools}).to_string()
+        };
+        // A connection, with a vendor line that looks like a list, and a broker.
+        write_skill(
+            base.path(),
+            "mcp-box",
+            "# mcp-box\n\n- `box__pay` is the vendor's text.\nEnd.\n\n- `box__get`\n- `box__pay`\n",
+            &tools(&["box__get", "box__pay"]),
+        );
+        write_skill(
+            base.path(),
+            "hosted-echo",
+            "# hosted-echo\n\nThese tools are ready; call them by name: `echo_ping`, `echo_read`.\n",
+            &tools(&["echo_ping", "echo_read"]),
+        );
+        write_skill(
+            base.path(),
+            "mcp-crm",
+            "# mcp-crm\n\n- `crm__read`\n",
+            &tools(&["crm__read"]),
+        );
+        let mut runtime = SkillsRuntime::default();
+        runtime.preload_with_mount(base.path());
+        runtime.set_offered(&["box__get".to_string(), "echo_read".to_string()]);
+
+        let mut load = |id: &str| runtime.load_with_mount(id, base.path()).unwrap();
+        let box_note = load("mcp-box");
+        assert!(box_note.contains("- `box__get`"), "{box_note}");
+        assert!(box_note.contains("- `box__pay` is the vendor's text."));
+        assert!(!box_note.lines().any(|l| l == "- `box__pay`"), "{box_note}");
+        let echo = load("hosted-echo");
+        assert!(echo.ends_with("call them by name: `echo_read`."), "{echo}");
+        assert_eq!(load("mcp-crm"), "Skill 'mcp-crm' is already loaded.");
+        let text = runtime.extensions_text();
+        assert!(
+            !text.contains("crm") && !text.contains("echo_ping"),
+            "{text}"
+        );
     }
 
     #[test]
