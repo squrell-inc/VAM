@@ -570,7 +570,7 @@ One pull request into `feat/team-apps`, one worktree, waves one after the other,
 | W2 | 6.5 `:person` in the files, 6.6 filled in, 6.7 in tests | Sonnet medium | Reader, core, host and guest | W1 | [x] |
 | W3 | 6.8 stored and shown, 6.9 copies | Sonnet medium | A column, two routes, the copy format | W1, **TA2's W5 to W7 merged** | [ ] |
 | W4 | 6.10 the check, 6.11 the limit, 6.12 agents | Sonnet **high** | Security: decides who may approve | W3 | [ ] |
-| W5 | 6.13 keeping, 6.14 hiding secrets, 6.15 deleting, 6.16 the note | Sonnet **high** | Security: secrets and people's words | W4 | [ ] |
+| W5 | 6.13 keeping, 6.14 hiding secrets, 6.15 deleting, 6.16 the note | Sonnet **high** | Security: secrets and people's words | W4 | [x] |
 | W6 | 6.17 events, 6.18 the list | Sonnet medium | A new route and table; the review reads it | W5 | [ ] |
 | W7 | 6.19 papers | Sonnet low | Docs, types, statuses | W6 | [ ] |
 
@@ -756,3 +756,4 @@ R170, R175: W1. R174, R179, R180, R181, **R48**: W2. R176, R177, R178: W3. R171,
 | 2026-12-30 | 1 | W1 to W5: the 17 scenarios and the `place-of-app` step; an app's own place; the move on the first share; deleting, old saves and the old workspace; the refusals of a publish from the old folder and of a pin refresh; the papers. W6 (copies and restore) is left. Scoreboard: 15 of the new scenarios green, 2 pending (W6); fix cycles and wall time not recorded |
 | 2026-12-30 | 1 | W6: the mark of an app's own place in its list, the restore that makes the place again, the papers. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |
 | 2026-12-30 | 1 | Verified, with the last review points: the report of a restore for an app in its own place, the missing tests and the spec changes found in the build. Pull requests 632 and 635; waves 3 to 6 are in one pull request. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |
+| 2026-12-30 | 6 | W5, built before W3 and W4 (no code of theirs is needed): the values of presses of a shared app are kept with stored secrets and key shapes hidden, deleted after 90 days, with the data and with the app; `typedValuesNote`. The marketplaces' access keys are hidden too, not only `host_secrets`. TA-R182 to TA-R185 met by unit tests. Scoreboard: the three scenarios of W5 stop at the activity list (W6); 0 fix cycles of the code, wall time not recorded |

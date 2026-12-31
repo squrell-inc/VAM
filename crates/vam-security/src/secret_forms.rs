@@ -400,14 +400,11 @@ impl SecretRedactor {
         }
     }
 
-    /// [`Self::redact_bytes`] for text. A run that starts or ends inside a multi-byte
-    /// character takes the whole character, so the result is valid UTF-8.
-    pub fn redact_str<'a>(&self, input: &'a str) -> Cow<'a, str> {
-        let ranges = self.ranges(input.as_bytes());
-        if ranges.is_empty() {
-            return Cow::Borrowed(input);
-        }
-        let widened = ranges
+    /// The byte ranges of `input` that are redacted, in order and apart from each other. A run
+    /// that starts or ends inside a multi-byte character takes the whole character.
+    pub fn ranges_str(&self, input: &str) -> Vec<(usize, usize)> {
+        let widened = self
+            .ranges(input.as_bytes())
             .into_iter()
             .map(|(mut start, mut end)| {
                 while !input.is_char_boundary(start) {
@@ -419,9 +416,19 @@ impl SecretRedactor {
                 (start, end)
             })
             .collect();
+        merge(widened)
+    }
+
+    /// [`Self::redact_bytes`] for text. A run that starts or ends inside a multi-byte
+    /// character takes the whole character, so the result is valid UTF-8.
+    pub fn redact_str<'a>(&self, input: &'a str) -> Cow<'a, str> {
+        let ranges = self.ranges_str(input);
+        if ranges.is_empty() {
+            return Cow::Borrowed(input);
+        }
         let mut out = String::with_capacity(input.len());
         let mut at = 0;
-        for (start, end) in merge(widened) {
+        for (start, end) in ranges {
             out.push_str(&input[at..start]);
             out.push_str(&String::from_utf8_lossy(&self.replacement));
             at = end;

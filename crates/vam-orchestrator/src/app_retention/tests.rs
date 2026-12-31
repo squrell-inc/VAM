@@ -1246,8 +1246,8 @@ const FATES: [(Fate, &str); 3] = [
     (Fate::Space, "snapshots space_create_keys spaces"),
     (
         Fate::App,
-        "data_copies data_sets page_app_calls page_audience_users page_reads page_versions pages \
-         pin_stored_calls pins restored_agents",
+        "app_told app_values data_copies data_sets page_app_calls page_audience_users page_reads \
+         page_versions pages pin_stored_calls pins restored_agents",
     ),
     (Fate::Same, SAME),
 ];

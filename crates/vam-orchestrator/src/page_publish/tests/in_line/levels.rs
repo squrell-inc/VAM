@@ -18,7 +18,7 @@ use crate::page_calls::Reply;
 use crate::page_share::{Audience, Level};
 
 /// The published app in its own place, and these people, who have no level on it yet.
-async fn shared(people: &[&str]) -> (World, String, String) {
+pub(super) async fn shared(people: &[&str]) -> (World, String, String) {
     let world = pressing().await;
     let id = world.page(SNACKS).page_id;
     let place = move_out(&world);
@@ -30,7 +30,7 @@ async fn shared(people: &[&str]) -> (World, String, String) {
     (world, id, place)
 }
 
-fn owner(world: &World, id: &str) -> String {
+pub(super) fn owner(world: &World, id: &str) -> String {
     moved_page(world, id).owner_user_id
 }
 
@@ -42,7 +42,7 @@ fn newest(world: &World, id: &str) -> (u64, String) {
 }
 
 /// Names `who` with `level`, or nobody.
-fn give(world: &World, id: &str, who: &str, level: Option<Level>) {
+pub(super) fn give(world: &World, id: &str, who: &str, level: Option<Level>) {
     let to = match level {
         Some(level) => Audience {
             audience: "users".into(),
@@ -70,7 +70,7 @@ fn company(world: &World, id: &str, level: Level) {
 }
 
 /// A press of `who`, with a key or without one.
-fn press_of(world: &World, id: &str, who: &str, key: Option<&str>) -> CallJob {
+pub(super) fn press_of(world: &World, id: &str, who: &str, key: Option<&str>) -> CallJob {
     let store = world.chat.node.store.clone();
     let factory: crate::VmmFactory = Arc::new(|_, _| Box::new(MockVmm::new()));
     // The app's machine is there, so no press asks for a new one.
@@ -87,7 +87,7 @@ fn press_of(world: &World, id: &str, who: &str, key: Option<&str>) -> CallJob {
     }
 }
 
-async fn press(world: &World, id: &str, who: &str, key: Option<&str>) -> Reply {
+pub(super) async fn press(world: &World, id: &str, who: &str, key: Option<&str>) -> Reply {
     app_call::handle(press_of(world, id, who, key)).await
 }
 
@@ -106,7 +106,7 @@ fn stay(world: &World, id: &str, who: &str) -> Option<Reply> {
     app_open::stay(&world.chat.node.store, &page, who, crate::spaces::now())
 }
 
-fn said(reply: &Reply) -> (u16, &str) {
+pub(super) fn said(reply: &Reply) -> (u16, &str) {
     (reply.http_status, reply.error_code().unwrap_or_default())
 }
 
@@ -125,7 +125,7 @@ fn was_asked(world: &World, what: &str) -> bool {
     world.machine.lock().unwrap().asked.contains(&what)
 }
 
-async fn until(what: impl Fn() -> bool) {
+pub(super) async fn until(what: impl Fn() -> bool) {
     tokio::time::timeout(Duration::from_secs(10), async {
         while !what() {
             tokio::time::sleep(Duration::from_millis(5)).await;

@@ -1421,6 +1421,11 @@ pub(crate) async fn forward(
     ctx: &CallContext,
     target: &Target,
 ) -> Reply {
+    // Kept before the machine gets anything of the press; without that it doesn't run
+    // (team-apps TA-R182).
+    if let Err(reply) = crate::app_values::keep(store, ctx) {
+        return finish_capacity(store, ctx, None, target.cold_start, reply);
+    }
     let small = vam_spec::small_app::is_small_app(&ctx.page.path);
     // An app made of files has no program of its own: its core is asked (FA-R40).
     let (req, wait, again) = if small {

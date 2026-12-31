@@ -18,6 +18,7 @@ mod levels;
 mod opens;
 mod presses;
 mod table;
+mod values;
 
 const SNACKS: &str = "snacks";
 const TABLES: &str = "create table snack (id integer primary key, title text, cost integer);\n";

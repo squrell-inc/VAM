@@ -82,7 +82,7 @@ fn message(answer: &Answer) -> &str {
 }
 
 impl World {
-    fn pressing_does(&self, presses: Presses) {
+    pub(super) fn pressing_does(&self, presses: Presses) {
         self.set(|m| m.presses = presses);
     }
 

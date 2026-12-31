@@ -25,6 +25,7 @@ use crate::api::run_start::{RunCaller, RunSource};
 use crate::change_proposal::{plain, ChangeRow, Planned, SCOPE_LASTING};
 use crate::connectors::CallerState;
 use crate::error::OrchestratorError;
+use crate::key_shapes::looks_like_a_key;
 use crate::secrets::{HostSecretMetadata, SecretKind, SecretScope};
 use crate::tool_failure::ToolFailure;
 use crate::whose_words::{Cause, Verdict};
@@ -565,41 +566,6 @@ fn holds_a_key(value: &Value) -> bool {
             .any(|(name, value)| looks_like_a_key(name) || holds_a_key(value)),
         _ => false,
     }
-}
-
-fn looks_like_a_key(text: &str) -> bool {
-    /// How many bytes at the start of `text` are ones that `ok` takes.
-    fn run(text: &str, ok: impl Fn(u8) -> bool) -> &str {
-        let end = text.bytes().position(|b| !ok(b)).unwrap_or(text.len());
-        text.get(..end).unwrap_or("")
-    }
-    let token = |b: u8| b.is_ascii_alphanumeric() || b"-._~+/=".contains(&b);
-    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
-    let capital = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit();
-    let starts = std::iter::once(0).chain(
-        text.char_indices()
-            .filter(|(_, c)| !c.is_alphanumeric())
-            .map(|(at, c)| at + c.len_utf8()),
-    );
-    starts.filter_map(|at| text.get(at..)).any(|rest| {
-        let after = |prefix: &str| rest.strip_prefix(prefix);
-        let bearer = rest
-            .get(..7)
-            .filter(|w| w.eq_ignore_ascii_case("bearer "))
-            .and_then(|_| rest.get(7..))
-            .map(|t| run(t.trim_start(), token));
-        bearer.is_some_and(|t| t.len() >= 16 && !t.starts_with("vamsec_"))
-            || after("sk-").is_some_and(|t| {
-                let t = run(t, word);
-                t.len() >= 20 && t.bytes().any(|b| b.is_ascii_digit())
-            })
-            || after("ghp_").is_some_and(|t| run(t, |b| b.is_ascii_alphanumeric()).len() >= 36)
-            || ["AKIA", "ASIA"]
-                .iter()
-                .any(|p| after(p).is_some_and(|t| run(t, capital).len() >= 16))
-            || after("vam_sk_").is_some()
-            || after("vam_rg_").is_some()
-    })
 }
 
 // ---- the card ------------------------------------------------------------------------------

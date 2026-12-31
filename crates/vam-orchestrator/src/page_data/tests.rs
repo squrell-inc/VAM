@@ -977,6 +977,21 @@ async fn a_cut_off_delete_is_finished_by_the_next_start() {
     }
 }
 
+/// What people typed is gone in the step that marks the delete (team-apps TA-R184).
+#[tokio::test]
+async fn a_cut_off_delete_has_already_dropped_the_typed_values() {
+    let rig = Rig::new();
+    let sql = |text: &str| {
+        let connection = rig.store.connection.lock().unwrap();
+        connection.execute(text, [&rig.page]).unwrap()
+    };
+    sql("INSERT INTO app_values VALUES ('c1', ?1, 'kept', '{}', 1)");
+    rig.cut_off(RemovalKind::Data, Step::Marked);
+    let gone = "UPDATE app_values SET state = state
+                WHERE page_id = ?1 AND state = 'gone' AND values_json IS NULL";
+    assert_eq!(sql(gone), 1);
+}
+
 #[tokio::test]
 async fn a_cut_off_delete_never_touches_newer_data() {
     // The app's own newer data: a machine that starts first finishes the delete.
