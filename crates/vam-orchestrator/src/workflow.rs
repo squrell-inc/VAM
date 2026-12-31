@@ -440,6 +440,8 @@ pub struct SqliteWorkflowStore {
     pub(crate) app_use: crate::app_use::AppUse,
     /// `use_app` calls the gate cleared and the tool has not run yet (UA-R30).
     pub(crate) use_app: crate::use_app::Clearances,
+    /// Bound by [`crate::manager::SessionManager::new`]: how `use_app` starts a machine.
+    pub(crate) manager_link: std::sync::RwLock<Option<crate::manager::ManagerLink>>,
     /// Woken when a run reaches a terminal state: a queued message may be able to
     /// start (AR-3.8). A permit is kept, so a wake with no waiter is not lost.
     pub queue_wake: tokio::sync::Notify,
@@ -699,6 +701,7 @@ impl SqliteWorkflowStore {
             unsaved_marks: Default::default(),
             app_use: Default::default(),
             use_app: Default::default(),
+            manager_link: Default::default(),
             queue_wake: tokio::sync::Notify::new(),
             resume_wake: tokio::sync::Notify::new(),
             queue_starting: Mutex::new(HashSet::new()),

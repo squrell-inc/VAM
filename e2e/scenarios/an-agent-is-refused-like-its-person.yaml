@@ -5,8 +5,7 @@ description: >
   With look the agent may ask and may not press, with no card. A level taken away while a card waits stops the press. An app that was never shared reads as a wrong name.
 tags: [apps]
 needs: process
-status: pending
-expectFail: { step: when.13, class: product }
+status: active
 given:
   - org-admin
   - agent-that-uses-apps

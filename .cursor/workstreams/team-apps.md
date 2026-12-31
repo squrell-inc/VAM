@@ -595,7 +595,7 @@ One pull request into `feat/team-apps`. One wave after the other in one worktree
 | W0 | 4.1 | Sonnet low | Three scenarios after a pattern | `e2e/scenarios/` | none | S, 350 YAML | [ ] |
 | W1 | 4.2, 4.3 | Sonnet high | Security: one wrong order lets a mail press a button | `whose_words.rs`, `whose_words/links.rs`, `choice_use.rs`, `chores.rs`, `open_thread.rs` | W0 | M, 500 | [ ] |
 | W2 | 4.4 to 4.7 | Sonnet high | Security: which apps, which words, which card | `use_app.rs`, `use_app/{answer,card,press}.rs`, new `use_app/shared.rs`, `page_share.rs`, `hitl.rs`, `security.rs` (`gate_use_app`) | W1 | L, 800 | [x] |
-| W3 | 4.8 to 4.11 | Sonnet high | Security and concurrency: checks after a wait, a start that may be dropped | `use_app/{press,ask,shared}.rs`, `manager.rs` (a few lines), `workflow.rs` (one field), `app_call.rs` | W2, **TA2 PR 2** | L, 900 | [ ] |
+| W3 | 4.8 to 4.11 | Sonnet high | Security and concurrency: checks after a wait, a start that may be dropped | `use_app/{press,ask,shared}.rs`, `manager.rs` (a few lines), `workflow.rs` (one field), `app_call.rs` | W2, **TA2 PR 2** | L, 900 | [x] |
 | W4 | 4.12 to 4.14 | Sonnet medium | A changed answer, and the texts in two crates | `page_data/looking.rs`, `app_call.rs` (`receipt_lines`), `openapi.yaml`, `vam-runtime/src/skills.rs`, `apps.head.md`, docs | W3 | M, 400 | [ ] |
 
 **After W2 and before W3** no agent can press or ask a shared app: `runnable_agent` still answers `app_changed`. So a stop between waves is safe.
@@ -659,12 +659,12 @@ W1 and W2 may be built before TA2's second PR merges (coordinator for Roshan, 20
 
 ### W3: the machine of the place
 First merge the lane in, so that TA2's line (TA-2.15) is there.
-- [ ] `TA-4.8` **The way to a machine** (R104, R105). The store holds a weak link to the manager, bound in `SessionManager::new` (weak sender, weak store); from it the tool gets both for a start. None there: `machine_unavailable`. Start, wait and press run in a
+- [x] `TA-4.8` **The way to a machine** (R104, R105). The store holds a weak link to the manager, bound in `SessionManager::new` (weak sender, weak store); from it the tool gets both for a start. None there: `machine_unavailable`. Start, wait and press run in a
   task of their own, so a dropped call leaves neither half a machine nor an open row (fact 2). Tests: the call dropped during the start; no manager.
-- [ ] `TA-4.9` **Questions and tables** (R103, R104). In the place: its line, `data_before_a_start`, `ensure_session_for` with `OPEN_CAP`, `node_full` as `machine_unavailable`, then today's question. After it `take_back`, as an open does. The tables only when a
+- [x] `TA-4.9` **Questions and tables** (R103, R104). In the place: its line, `data_before_a_start`, `ensure_session_for` with `OPEN_CAP`, `node_full` as `machine_unavailable`, then today's question. After it `take_back`, as an open does. The tables only when a
   machine is awake. Tests: the spec's.
-- [ ] `TA-4.10` **Presses** (R105, R106's row). `caller` is the person, `owner` the page's, `by` the agent; the person's limiter of `app_call`; `ensure_session_for` with `SESSION_CAP`; then `forward`. Tests: the row, the history's `who`, `by`.
-- [ ] `TA-4.11` **After a wait** (R107, R108). At the turn, in this order: the run goes on (its own machine, looked up by the run's workspace), the level, the version and place. The line with the person's id and 15 s in all, a question too. The repeat. Tests:
+- [x] `TA-4.10` **Presses** (R105, R106's row). `caller` is the person, `owner` the page's, `by` the agent; the person's limiter of `app_call`; `ensure_session_for` with `SESSION_CAP`; then `forward`. Tests: the row, the history's `who`, `by`.
+- [x] `TA-4.11` **After a wait** (R107, R108). At the turn, in this order: the run goes on (its own machine, looked up by the run's workspace), the level, the version and place. The line with the person's id and 15 s in all, a question too. The repeat. Tests:
   each reason alone, during the card and during the line; 20 presses by hand and 11 by the agent; the fifth waiting call; the sum of the waits against 630 s, with a start.
 
 **Traps**

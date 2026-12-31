@@ -1,7 +1,8 @@
 //! Running a cleared `use_app` call (UA-R30 to UA-R35). A press takes the same path as a press by
 //! the person: one at a time per workspace, the same time limit and the same saving of data. It
 //! differs in where it may run, which is only the machine of the agent's own run, and in being
-//! counted and recorded apart.
+//! counted and recorded apart. A shared app's press runs in the app's own place instead, and
+//! counts with the person's ([`shared::press`]).
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -25,6 +26,7 @@ use crate::app_call::{
 use crate::app_queue::queues;
 use crate::page_calls::{status, Begun, CallRow, Finish, NewCall, Reply};
 use crate::page_publish;
+use crate::page_share::Level;
 use crate::session::ObservedState;
 use crate::workflow::SqliteWorkflowStore;
 
@@ -54,7 +56,7 @@ async fn answer(store: &SqliteWorkflowStore, call: &Call<'_>) -> Result<Answer, 
     let asking = is_question(call.args);
     if !asking {
         if let Some(row) = earlier_press(store, call.run_id, call.call_id).map_err(not_pressed)? {
-            return repeat(store, call, row).await;
+            return repeat(store, call, &place, row).await;
         }
     }
     let cleared = store
@@ -78,7 +80,7 @@ async fn answer(store: &SqliteWorkflowStore, call: &Call<'_>) -> Result<Answer, 
             shared::mark(store, call.session_id, listed.words)?;
             Ok(listed)
         }
-        Some(Cleared::Read(app)) => read(store, call, *app).await,
+        Some(Cleared::Read(app)) => read(store, call, &place, *app).await,
         Some(Cleared::Ask(question)) => Ok(ask::run(store, call, &place, *question).await),
         Some(Cleared::Press(press)) => Ok(run_press(store, call, &place, *press).await),
         // The gate saw a row that is gone, or VAM restarted since the check.
@@ -101,18 +103,18 @@ async fn answer(store: &SqliteWorkflowStore, call: &Call<'_>) -> Result<Answer, 
 async fn read(
     store: &SqliteWorkflowStore,
     call: &Call<'_>,
+    place: &Place,
     app: Published,
 ) -> Result<Answer, String> {
-    // A shared app's place is not looked into until a reading can see whether it is awake
-    // (TA-4.9).
     let tables = match app.shared {
-        Some(_) => app
-            .manifest
-            .data_folder
-            .as_ref()
-            .map(|_| Err(shared::ASLEEP)),
+        Some(_) => shared::tables(store, call, place, &app).await,
         None => ask::tables(store, call, &app).await,
     };
+    // After a card or the line the person may have lost the app (TA-R107).
+    if app.shared.is_some() {
+        shared::check_again(store, &shared::Asker::new(call, place), &app, Level::Look)
+            .map_err(|reply| not_changed(super::reply_fault(&reply)))?;
+    }
     let data = crate::app_call_page::open_data(store, &app.page).map_err(|_| unavailable())?;
     let layout = super::layout();
     tokio::task::spawn_blocking(move || {
@@ -140,11 +142,18 @@ fn rate_limiter() -> &'static PerUserLimiter {
     LIMITER.get_or_init(PerUserLimiter::new)
 }
 
+pub(super) fn too_many_presses(mut reply: Reply) -> Reply {
+    reply.body["message"] = json!(
+        "too many presses of this app in a minute; if the button takes a list, send many rows in one press"
+    );
+    reply
+}
+
 /// Ends the row of a press whose task was dropped before it had an answer, so that a repeat of
 /// the call is told and does not wait.
-struct RowGuard<'a> {
-    store: &'a SqliteWorkflowStore,
-    call_id: String,
+pub(super) struct RowGuard<'a> {
+    pub(super) store: &'a SqliteWorkflowStore,
+    pub(super) call_id: String,
 }
 
 impl Drop for RowGuard<'_> {
@@ -192,7 +201,7 @@ async fn run_press(
     let call_id = match begun {
         Ok(Begun::New { call_id }) => call_id,
         Ok(Begun::Existing(row)) => {
-            return repeat(store, call, *row)
+            return repeat(store, call, place, *row)
                 .await
                 .unwrap_or_else(Answer::refusal)
         }
@@ -201,7 +210,9 @@ async fn run_press(
     // The files of a shared app's place are not the agent's, so no path of them is named.
     let snapshot = answer::snapshot_file(page, press.app.manifest.snapshot.as_deref())
         .filter(|_| press.app.shared.is_none());
-    {
+    if press.app.shared.is_some() {
+        shared::press(store, call, place, press, &call_id).await;
+    } else {
         let guard = RowGuard {
             store,
             call_id: call_id.clone(),
@@ -232,11 +243,7 @@ async fn go(
         }
     };
     if let Err(reply) = check_rate(rate_limiter(), &place.owner, &page.page_id, Instant::now()) {
-        let mut reply = reply;
-        reply.body["message"] = json!(
-            "too many presses of this app in a minute; if the button takes a list, send many rows in one press"
-        );
-        refuse(store, call_id, reply);
+        refuse(store, call_id, too_many_presses(reply));
         return;
     }
     let _turn = match queues().call_turn(&page.space_id).await {
@@ -336,14 +343,16 @@ pub(crate) fn own_machine(
         vm_id: live.vm_id,
         cold_start: false,
     })
-    .ok_or_else(|| {
-        Reply::error(
-            409,
-            "FailedPrecondition",
-            "run_ended",
-            "the run was stopped or has ended",
-        )
-    })
+    .ok_or_else(run_has_ended)
+}
+
+pub(super) fn run_has_ended() -> Reply {
+    Reply::error(
+        409,
+        "FailedPrecondition",
+        "run_ended",
+        "the run was stopped or has ended",
+    )
 }
 
 // ---- the same call again (UA-R33) -----------------------------------------------------------
@@ -352,6 +361,7 @@ pub(crate) fn own_machine(
 async fn repeat(
     store: &SqliteWorkflowStore,
     call: &Call<'_>,
+    place: &Place,
     mut row: CallRow,
 ) -> Result<Answer, String> {
     let same = match parse(call.args) {
@@ -372,6 +382,10 @@ async fn repeat(
     let placed = store
         .is_app_place(&row.space_id)
         .map_err(|_| format!("{}; {}", unavailable(), answer::MAY_HAVE_SAVED))?;
+    // Who has lost the level gets no stored answer, and the chat no mark (TA-R107).
+    if placed {
+        shared::may_repeat(store, place, &row)?;
+    }
     let words = row
         .page_id
         .as_deref()
@@ -396,6 +410,10 @@ async fn repeat(
             .ok()
             .flatten()
             .ok_or_else(|| format!("{}; {}", unavailable(), answer::MAY_HAVE_SAVED))?;
+    }
+    // And the level may have gone while this waited.
+    if placed {
+        shared::may_repeat(store, place, &row)?;
     }
     let snapshot = snapshot_of(store, &row).filter(|_| !placed);
     Ok(answer::pressed(&row, snapshot.as_deref()))

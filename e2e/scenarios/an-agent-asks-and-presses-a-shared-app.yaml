@@ -6,7 +6,7 @@ description: >
 tags: [apps]
 needs: process
 status: pending
-expectFail: { step: then.2, class: product }
+expectFail: { step: then.5, class: product }
 given:
   - org-admin
   - agent-that-uses-apps
