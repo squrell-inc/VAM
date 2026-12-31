@@ -43,6 +43,8 @@ pub struct SmallPage {
 #[serde(rename_all = "lowercase")]
 pub enum AppPageExport {
     Ok,
+    /// The page draws, with something the agent should know.
+    Warned(String),
     /// The fault's text, as a page open words it.
     Fault(String),
 }
@@ -136,9 +138,12 @@ mod draw {
         let data = here.as_ref().unwrap_or(data);
         let drawn = app_files::read(files)
             .and_then(|read| small_app::page_faults_tried(files, &read, &req.manifest, &app.tried))
-            .and_then(|checked| small_app::drawn(&checked, data));
+            .and_then(|checked| {
+                small_app::drawn(&checked, data).map(|_| small_app::look_line(&checked))
+            });
         match drawn {
-            Ok(_) => AppPageExport::Ok,
+            Ok(Some(warning)) => AppPageExport::Warned(warning),
+            Ok(None) => AppPageExport::Ok,
             Err(faults) => {
                 let lines: Vec<String> = faults.iter().map(ToString::to_string).collect();
                 AppPageExport::Fault(lines.join("\n"))

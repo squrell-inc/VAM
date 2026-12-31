@@ -388,6 +388,8 @@ fn read_manifest(folder: &AppFolder) -> Result<AppManifest, String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PageCheck {
     Opens,
+    /// It opens, with a warning.
+    Warned(String),
     Fault(String),
     NotChecked,
 }
@@ -415,6 +417,7 @@ async fn draw_page(
     match drawn {
         Ok(Ok(out)) => match serde_json::from_slice::<AppPageExport>(&out) {
             Ok(AppPageExport::Ok) => PageCheck::Opens,
+            Ok(AppPageExport::Warned(text)) => PageCheck::Warned(text),
             Ok(AppPageExport::Fault(text)) => PageCheck::Fault(text),
             Err(_) => PageCheck::Fault("the page check gave no answer".to_string()),
         },

@@ -3072,7 +3072,8 @@ fn render_app(
                     continue;
                 };
                 let text = String::from_utf8_lossy(&bytes);
-                if let Ok(other) = check_app_screen(&program, &text, name, &value, &files, &blocks) {
+                if let Ok(other) = check_app_screen(&program, &text, name, &value, &files, &blocks)
+                {
                     all.push((name.clone(), other));
                 }
             }

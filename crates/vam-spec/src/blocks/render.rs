@@ -517,7 +517,7 @@ fn draw_with(
                     html: doc_of(&specimen(&look)).into_bytes(),
                     others: files,
                 };
-                if !one_look(&mut page, &look, &mem) {
+                if one_look(&mut page, &look, &mem).is_err() {
                     r.left_empty.push(Issue::new(
                         Severity::Warning,
                         Code::TooMany,
@@ -2346,25 +2346,46 @@ fn specimen(look: &Look) -> String {
     body
 }
 
-/// Gives `page` the look of the specimen in `mem`. `false`, and the page keeps its own, when the
-/// cleaner refuses all screens together.
-fn one_look(page: &mut CleanPage, look: &Look, mem: &Mem) -> bool {
-    let opts = CleanOptions {
+/// What the cleaner holds against the look of all screens of `checked`, if anything
+/// (full-apps FA-R267): over an asset, font or CSS limit, each screen keeps its own.
+pub(super) fn look_refused(checked: &Checked, files: &dyn FileSource) -> Option<String> {
+    let look = Look::of(&checked.look, &checked.parts);
+    let programs: Vec<&Program> = checked.look.iter().map(|(_, program)| program).collect();
+    let style = style_of(&programs, checked.kind, &checked.parts, checked.house_names);
+    let body = specimen(&look);
+    let mem = Mem {
+        html: format!("<!doctype html><html lang=\"en\"><head><title>x</title><style>{style}</style></head><body>{body}</body></html>").into_bytes(),
+        others: files,
+    };
+    let said: Vec<String> = clean(ENTRY, &mem, &look_options())
+        .err()?
+        .into_iter()
+        .filter(|i| !i.kind.is_warning())
+        .map(|i| format!("{}: {}", i.kind, i.message))
+        .collect();
+    (!said.is_empty()).then(|| said.join("; "))
+}
+
+fn look_options() -> CleanOptions {
+    CleanOptions {
         limits: Limits {
             elements: MAX_DRAWN_ELEMENTS * WHOLE_TIMES,
             ..Limits::default()
         },
         drawn: true,
         ..CleanOptions::default()
-    };
-    let Ok(all) = clean(ENTRY, mem, &opts) else {
-        return false;
-    };
+    }
+}
+
+/// Gives `page` the look of the specimen in `mem`. An error, and the page keeps its own, when the
+/// cleaner refuses all screens together.
+fn one_look(page: &mut CleanPage, look: &Look, mem: &Mem) -> Result<(), Vec<PageIssue>> {
+    let all = clean(ENTRY, mem, &look_options())?;
     page.css = all.css;
     page.assets = all.assets;
     page.fonts = all.fonts;
     page.actions = look.actions.iter().cloned().collect();
-    true
+    Ok(())
 }
 
 // ---- Html CSS scoping (BK-R61)
