@@ -8,6 +8,7 @@ use super::issue::{Code, Issue, Severity};
 use super::model::{Call, Expr, ExprKind, MapEntry, Named, PathRoot, Program, Stmt};
 use super::origin::{Origins, Site};
 use super::parse::parse_inner_in;
+use crate::app_files::design::{made_small, USE_CLASS, USE_NAME};
 use crate::app_files::{Body, OwnBlock};
 
 /// Most uses on one screen with its frame, and most of them inside each other (FA-R313).
@@ -46,6 +47,7 @@ pub(crate) fn expand(
     blocks: &[&OwnBlock],
     screens: &HashSet<&str>,
     programs: &[(&str, &Program)],
+    named: bool,
 ) -> Result<Expanded, Vec<Issue>> {
     let mut walk = Walk {
         blocks: blocks.iter().map(|b| (b.name.as_str(), *b)).collect(),
@@ -57,6 +59,8 @@ pub(crate) fn expand(
         values: 0,
         text: 0,
         stopped: false,
+        named,
+        in_class: false,
     };
     let mut done = Vec::new();
     for (file, program) in programs {
@@ -298,6 +302,11 @@ struct Walk<'a> {
     text: usize,
     /// A limit is reached: nothing more is made, so a small file can't grow without end.
     stopped: bool,
+    /// Each use leaves the name of its block on what it makes, for the app's design
+    /// (full-apps FA-R330).
+    named: bool,
+    /// Inside a `class:`, where what is filled in is made small.
+    in_class: bool,
 }
 
 impl<'a> Walk<'a> {
@@ -410,12 +419,16 @@ impl<'a> Walk<'a> {
     }
 
     fn named(&mut self, arg: &Named, sc: &Scope<'_>) -> Named {
-        Named {
+        let outer = self.in_class;
+        self.in_class |= arg.name == "class";
+        let made = Named {
             name: arg.name.clone(),
             line: self.origins.line(sc.file, None, arg.line),
             col: arg.col,
             value: self.expr(&arg.value, sc),
-        }
+        };
+        self.in_class = outer;
+        made
     }
 
     /// A piece of VAM, or an HTML part.
@@ -436,12 +449,15 @@ impl<'a> Walk<'a> {
         for arg in &call.named {
             let written = WRITTEN.iter().any(|w| w.0 == name && w.2 == arg.name);
             let inside = sc.in_list || (list && arg.name != "rows");
+            let outer = self.in_class;
+            self.in_class |= arg.name == "class";
             named.push(Named {
                 name: arg.name.clone(),
                 line: self.origins.line(sc.file, None, arg.line),
                 col: arg.col,
                 value: self.argument(name, written, inside, &arg.value, sc),
             });
+            self.in_class = outer;
         }
         Call {
             name: call.name.clone(),
@@ -556,7 +572,12 @@ impl<'a> Walk<'a> {
                 continue;
             };
             done.push_str(&text[from..start]);
-            done.push_str(&filled);
+            // A `{...}` that stays is made small when the page is drawn.
+            if self.in_class && !filled.contains('{') {
+                done.push_str(&made_small(&filled));
+            } else {
+                done.push_str(&filled);
+            }
             from = end;
             if done.len() > MAX_TEXT_BYTES {
                 break;
@@ -677,6 +698,12 @@ impl<'a> Walk<'a> {
                     extra.push(self.named(arg, &caller));
                     continue;
                 }
+                None if arg.name == "class" => {
+                    let mut class = self.named(arg, &caller);
+                    class.name = USE_CLASS.to_string();
+                    extra.push(class);
+                    continue;
+                }
                 None => format!("`{}` has no value `{}`", block.name, arg.name),
             };
             let fix = format!("It is `{shown}`.");
@@ -691,6 +718,17 @@ impl<'a> Walk<'a> {
             let fix = format!("It is `{shown}`.");
             self.fault(Code::MissingProp, sc, at, wrong, fix);
             return empty;
+        }
+        if self.named && matches!(block.body, Body::Blocks(_)) {
+            extra.push(Named {
+                name: USE_NAME.to_string(),
+                line: empty.line,
+                col: empty.col,
+                value: Expr {
+                    kind: ExprKind::Str(block.name.clone()),
+                    ..empty.clone()
+                },
+            });
         }
         let Body::Blocks(body) = &block.body else {
             // An HTML part is filled when the page is drawn: the use stays, with what it gets.
@@ -725,6 +763,11 @@ impl<'a> Walk<'a> {
 
 /// `when` and `span` of a use go to the outermost piece; both `when`s must hold.
 fn add(piece: &mut Call, more: Named) {
+    // The classes of each use stand beside each other.
+    if more.name.starts_with('~') {
+        piece.named.push(more);
+        return;
+    }
     let Some(own) = piece.named.iter_mut().find(|a| a.name == more.name) else {
         piece.named.push(more);
         return;

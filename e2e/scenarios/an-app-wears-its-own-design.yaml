@@ -16,7 +16,7 @@ when:
 then:
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0.title: Club, pages.0.kind: app }, remember: { field: pages.0.pageId, as: pg } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: seed, body: { action: seed, input: {} }, fields: { status: ok, durable: true } }
-  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, fields: { status: ok, at.screen: people, page.clean.body: { matches: "(?s)class=\"[^\"]*\\bat-people\\b.*class=\"[^\"]*\\bPersonCard\\b.*class=\"[^\"]*\\bpeople_table\\b.*class=\"[^\"]*\\blast-talk\\b" } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, fields: { status: ok, at.screen: people, page.clean.body: { matches: "(?s)class=\"[^\"]*\\bat-people\\b.*class=\"[^\"]*\\bPersonCard\\b.*class=\"[^\"]*(people_table\\b[^\"]*\\bhot|hot\\b[^\"]*\\bpeople_table)\\b.*class=\"[^\"]*\\blast-talk\\b" } } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, fields: { page.clean.body: { matches: "class=\"[^\"]*\\bhot\\b" } } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, fields: { page.clean.css: { matches: "(?s)\\.PersonCard.*\\.at-people.*\\.last-talk.*\\.hot" } } }
 guards:

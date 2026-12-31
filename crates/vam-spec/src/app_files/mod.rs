@@ -1,6 +1,9 @@
 //! The reader of an app made of files (full-apps FA-R1), shared by vamd and `vam-app`. It never
 //! runs SQL and needs no SQLite. [`read`] gives all that the files say, or their faults (FA-R4).
 
+// The class rules are read by the drawing and the page check, which the core does not have.
+#[cfg_attr(not(feature = "blocks"), allow(dead_code))]
+pub mod design;
 mod fault;
 mod folders;
 mod header;
@@ -74,6 +77,8 @@ pub struct App {
     pub blocks: Vec<OwnBlock>,
     /// The colour of `look.json` (FA-R346).
     pub colour: Option<String>,
+    /// The files of `design/` (FA-R333). None for an app without them.
+    pub design: Option<design::Design>,
 }
 
 /// One reading logic: a function of `logic/` that works out data for a screen.
@@ -261,6 +266,8 @@ pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
     }
     parts::read(files, &mut app, &mut faults);
     screens::read(files, &mut app, &mut faults);
+    // After the screens, which set the warnings.
+    design::read(files, &mut app, &mut faults);
     if faults.found() == 0 {
         Ok(app)
     } else {
@@ -287,7 +294,7 @@ pub fn is_change_file(name: &str) -> bool {
 }
 
 /// Whether an app may have a file of this name: one of [`NAMES`], `look.json`, a change file, or a
-/// file of `screens/`, `queries/`, `actions/` or `logic/`.
+/// file of `screens/`, `queries/`, `actions/`, `parts/`, `design/` or `logic/`.
 pub fn is_app_file(name: &str) -> bool {
     NAMES.contains(&name)
         || name == look::LOOK
@@ -381,8 +388,6 @@ fn check_names<'a>(names: impl Iterator<Item = &'a str>, faults: &mut Faults) {
             )
         } else if let Some(bad) = folders::wrong_name(name) {
             bad
-        } else if first == "design" {
-            Bad::new("not in this part yet", "Remove it.")
         } else {
             Bad::new(
                 "an app has no file of this name",

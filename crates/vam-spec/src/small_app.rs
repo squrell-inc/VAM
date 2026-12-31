@@ -57,8 +57,14 @@ pub struct ReadApp {
 
 /// Reads the files of an app, by name inside its folder, as the shared reader judges them. The
 /// error is one fault for each file that is not text, the first [`MAX_FAULTS`] by name. The caller asks
-/// [`app_files::too_large`] before it reads a file. Publish and `try_app` both read through this.
-pub fn read_app(raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
+/// [`app_files::too_large`] before it reads a file.
+///
+/// Publish and `try_app` both read through this, so both refuse what is not built yet: `design/`,
+/// until FA14 W6.
+pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
+    let later = |name: &str| name.starts_with("design/");
+    let not_built: Vec<String> = raw.keys().filter(|name| later(name)).cloned().collect();
+    raw.retain(|name, _| !later(name));
     let mut files = Files::new();
     let mut not_text = Vec::new();
     for (name, bytes) in raw {
@@ -79,12 +85,25 @@ pub fn read_app(raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
     if !not_text.is_empty() {
         return Err(not_text);
     }
-    let app = app_files::read(&files).map_err(|mut faults| {
+    let mut app = app_files::read(&files).map_err(|mut faults| {
         for fault in faults.iter_mut().filter(|f| f.wrong == app_files::MISSING) {
             fault.fix = WRITE_IT.to_string();
         }
         faults
     });
+    if !not_built.is_empty() {
+        let mut faults = app.err().unwrap_or_default();
+        faults.extend(not_built.into_iter().map(|file| Fault {
+            file: clip_chars(&file, MAX_WRONG_CHARS),
+            line: None,
+            place: None,
+            wrong: "not in this part yet".to_string(),
+            fix: "Remove it.".to_string(),
+        }));
+        faults.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
+        faults.truncate(MAX_FAULTS);
+        app = Err(faults);
+    }
     Ok(ReadApp { files, app })
 }
 
