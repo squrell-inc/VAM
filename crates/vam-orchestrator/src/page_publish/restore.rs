@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use vam_spec::app_files::Files;
+use vam_spec::app_files::{self, Files};
 use vam_spec::small_app::{self as small_app_rules, ReadApp};
 use vam_storage::Drive9Layout;
 
@@ -20,8 +20,11 @@ use crate::pages::{NewVersion, PageRow};
 use crate::small_app;
 use crate::workflow::SqliteWorkflowStore;
 
-/// The files that come from the asked version. The rest is the newest one's.
-const FROM_THE_ASKED: [&str; 3] = ["app.blocks", "queries.sql", "actions.sql"];
+/// Whether `name` comes from the newest version: what says how the data is. All other files,
+/// with the screens, parts, logic and design, come from the asked one.
+fn of_the_data(name: &str) -> bool {
+    name == app_files::TABLES || name == app_files::SAMPLE || small_app::is_change(name)
+}
 
 /// A going back that has its call row and its place in the rate.
 pub(crate) struct GoingBack<'a> {
@@ -82,15 +85,13 @@ fn mixed(at: &GoingBack<'_>, page: &PageRow) -> Result<Files, Reply> {
             app_call::storage_unavailable()
         })
     };
-    let asked = read(at.version)?;
-    let mut files = read(page.current_version)?;
-    for name in FROM_THE_ASKED {
-        match asked.get(name) {
-            Some(text) => files.insert(name.to_string(), text.clone()),
-            None => files.remove(name),
-        };
-    }
-    Ok(files)
+    Ok(mix(read(at.version)?, read(page.current_version)?))
+}
+
+fn mix(asked: Files, mut newest: Files) -> Files {
+    newest.retain(|name, _| of_the_data(name));
+    newest.extend(asked.into_iter().filter(|(name, _)| !of_the_data(name)));
+    newest
 }
 
 /// The buttons that are for approvers in the newest version and would not be in the asked one,
@@ -314,4 +315,35 @@ async fn fit(
         files: small.files,
         version,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mix, Files};
+
+    #[test]
+    fn a_going_back_takes_every_screen_of_the_asked_version_and_the_newest_tables() {
+        let files = |of: &str, names: &[&str]| -> Files {
+            names
+                .iter()
+                .map(|name| (name.to_string(), of.to_string()))
+                .collect()
+        };
+        let asked = files(
+            "asked",
+            &["app.blocks", "screens/a.blocks", "tables.sql", "logic/x.js"],
+        );
+        let newest = files(
+            "newest",
+            &[
+                "app.blocks",
+                "screens/b.blocks",
+                "tables.sql",
+                "changes/001-a.sql",
+            ],
+        );
+        let mut want = files("asked", &["app.blocks", "screens/a.blocks", "logic/x.js"]);
+        want.extend(files("newest", &["tables.sql", "changes/001-a.sql"]));
+        assert_eq!(mix(asked, newest), want);
+    }
 }

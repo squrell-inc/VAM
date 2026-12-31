@@ -47,6 +47,8 @@ fn app(folder: &str) -> PutNewFolderRequest {
             ("app.blocks", "screen"),
             ("changes/001-due.sql", "alter"),
             ("changes/002-who.sql", "alter"),
+            ("logic/due.js", "js"),
+            ("screens/people.blocks", "people"),
         ],
     )
 }
@@ -89,6 +91,10 @@ async fn a_new_folder_has_all_files_and_is_the_agents() {
         ("apps/snack-money/changes", "/"),
         ("apps/snack-money/changes/001-due.sql", "alter"),
         ("apps/snack-money/changes/002-who.sql", "alter"),
+        ("apps/snack-money/logic", "/"),
+        ("apps/snack-money/logic/due.js", "js"),
+        ("apps/snack-money/screens", "/"),
+        ("apps/snack-money/screens/people.blocks", "people"),
     ];
     let want: BTreeMap<_, _> = want
         .iter()
