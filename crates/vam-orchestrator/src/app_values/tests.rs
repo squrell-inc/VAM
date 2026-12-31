@@ -1,6 +1,8 @@
 use serde_json::json;
 
 use super::*;
+use crate::app_call::refuse;
+use crate::page_calls::{status, Begun, NewCall};
 use crate::page_share::Audience;
 use crate::pages::NewVersion;
 use crate::secrets::{SecretKind, SecretsVault};
@@ -98,11 +100,48 @@ impl Node {
         .unwrap();
     }
 
+    /// `person` pressed; without one, an agent of bob, a colleague, did.
     fn keep(&self, call: &str, person: Option<&str>, values: Value) {
+        self.press(call, person.unwrap_or("bob"), person.is_some(), values);
+    }
+
+    fn press(&self, call: &str, presser: &str, by_person: bool, values: Value) {
         let values = values.as_object().unwrap().clone();
         self.store
-            .keep_values(&self.app, call, person, &values)
+            .keep_values(&self.app, call, presser, by_person, &values)
             .unwrap();
+    }
+
+    /// The text kept for `typed`, pressed by `presser` or their agent.
+    fn typed(&self, call: &str, presser: &str, by_person: bool, typed: &str) -> String {
+        self.press(call, presser, by_person, json!({ "t": typed }));
+        let (state, values) = self.row(call).expect("a row");
+        assert_eq!(state, KEPT, "{call}");
+        values.unwrap()["t"].as_str().unwrap().to_string()
+    }
+
+    /// A press of bob's on the gate's side: its row, `running`.
+    fn call(&self, key: &str) -> String {
+        let call = NewCall {
+            page_id: &self.app,
+            version: 1,
+            space_id: "sp_place",
+            user_id: "bob",
+            action: "add",
+            key: Some(key),
+            input_sha256: "h",
+            input_bytes: 1,
+            agent_run: None,
+        };
+        let Begun::New { call_id } = self.store.begin_app_call(&call).unwrap() else {
+            panic!("a new row")
+        };
+        call_id
+    }
+
+    /// The hash of what a call was sent with.
+    fn hash(&self, call_id: &str) -> Option<String> {
+        self.store.app_call(call_id).unwrap().unwrap().input_sha256
     }
 
     /// The state of a call's row and its values, `None` without a row.
@@ -149,8 +188,9 @@ fn every_secret_of_everybody_is_hidden_in_every_form() {
         let (a, b) = secret.split_at(10);
         let split = node.kept(&format!("{n}-split"), &format!("{a} \n {b}"));
         assert_eq!(split, HIDDEN);
-        let part = node.kept(&format!("{n}-part"), &format!("ab {}", &secret[3..20]));
-        assert_eq!(part, format!("ab {HIDDEN}"));
+        // A part of a secret stays: hiding it would confirm a guess.
+        let part = format!("ab {}", &secret[3..20]);
+        assert_eq!(node.kept(&format!("{n}-part"), &part), part);
     }
     let nested = json!({
         "rows": [{ "name": third, "deep": [{ "x": format!("is {own}") }] }],
@@ -241,10 +281,10 @@ fn secrets_that_cannot_be_read_keep_no_value() {
         )
         .unwrap();
     let typed = json!({ "t": "lunch" });
-    node.keep("broken", Some("alice"), typed.clone());
+    node.keep("broken", Some("bob"), typed.clone());
     assert_eq!(node.row("broken"), Some((NOT_KEPT.into(), None)));
     // Not told: nothing of theirs was kept.
-    assert_eq!(node.note("alice", None), Some(true));
+    assert_eq!(node.note("bob", Some(Level::Use)), Some(true));
     // No vault while rows exist.
     node.vault.delete_secret("broken").unwrap();
     let Node { store, vault, app } = node;
@@ -254,13 +294,13 @@ fn secrets_that_cannot_be_read_keep_no_value() {
         store,
         app,
     };
-    node.keep("no-vault", Some("alice"), typed.clone());
+    node.keep("no-vault", Some("bob"), typed.clone());
     assert_eq!(node.row("no-vault"), Some((NOT_KEPT.into(), None)));
     // No stored secret at all: nothing to hide, and no vault is needed.
     node.vault.delete_secret("good").unwrap();
-    node.keep("empty", Some("alice"), typed.clone());
+    node.keep("empty", Some("bob"), typed.clone());
     assert_eq!(node.row("empty"), Some((KEPT.into(), Some(typed))));
-    assert_eq!(node.note("alice", None), Some(false));
+    assert_eq!(node.note("bob", Some(Level::Use)), Some(false));
 }
 
 /// TA-R182: only an app that someone else has a level on now.
@@ -307,7 +347,7 @@ fn only_an_app_shared_with_someone_keeps_values() {
             .unwrap();
         let values = typed.as_object().unwrap();
         node.store
-            .keep_values(&page, path, Some("alice"), values)
+            .keep_values(&page, path, "alice", true, values)
             .unwrap();
         assert!(node.row(path).is_none(), "{path}");
     }
@@ -377,4 +417,116 @@ fn values_go_with_their_age_the_data_and_the_app() {
             .unwrap();
         assert_eq!(left, 0, "{table}");
     }
+}
+
+/// TA-R183: what the owner or their agent typed is searched for the owner's own secrets only.
+#[test]
+fn the_owners_press_is_searched_for_the_owners_secrets_only() {
+    let node = Node::shared();
+    let (company, own, third) = (value("company"), value("alices"), value("of cat"));
+    node.secret(None, "company/key", &company);
+    node.secret(Some("alice"), "alice/key", &own);
+    node.secret(Some("cat"), "cat/key", &third);
+    for by_person in [true, false] {
+        let call = |what: &str| format!("{what}-{by_person}");
+        assert_eq!(node.typed(&call("own"), "alice", by_person, &own), HIDDEN);
+        for (what, other) in [("company", &company), ("third", &third)] {
+            assert_eq!(node.typed(&call(what), "alice", by_person, other), *other);
+        }
+    }
+    for (n, secret) in [&company, &own, &third].into_iter().enumerate() {
+        let got = node.typed(&format!("colleague-{n}"), "bob", false, secret);
+        assert_eq!(got, HIDDEN);
+    }
+}
+
+/// TA-R183: a secret under 8 characters is looked for only in what its own person typed.
+#[test]
+fn a_short_secret_is_hidden_from_its_own_person_only() {
+    let node = Node::shared();
+    let (company, cats, bobs, alices) = ("co7#kq2", "ct4!mz9", "bb8?wd3", "al5%tj6");
+    node.secret(None, "company/pin", company);
+    node.secret(Some("cat"), "cat/pin", cats);
+    node.secret(Some("bob"), "bob/pin", bobs);
+    node.secret(Some("alice"), "alice/pin", alices);
+    node.secret(None, "company/eight", "ei8ht$xy");
+    for (n, other) in [company, cats, alices].into_iter().enumerate() {
+        assert_eq!(node.typed(&format!("bob-{n}"), "bob", true, other), other);
+    }
+    assert_eq!(node.typed("bob-own", "bob", true, bobs), HIDDEN);
+    assert_eq!(node.typed("alice-own", "alice", true, alices), HIDDEN);
+    assert_eq!(node.typed("alice-bob", "alice", true, bobs), bobs);
+    assert_eq!(node.typed("eight", "bob", true, "ei8ht$xy"), HIDDEN);
+}
+
+/// TA-R183: guessing a secret of somebody else piece by piece, and watching for "[secret]",
+/// finds nothing.
+#[test]
+fn a_secret_cant_be_guessed_piece_by_piece() {
+    let node = Node::shared();
+    let secret = "h3Jq8Lw2Nf5Rt9Yb4Ck7Md1Px6Sv0Ga";
+    node.secret(Some("cat"), "cat/key", secret);
+    node.secret(None, "company/key", &value("company"));
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    for presser in ["alice", "bob"] {
+        // The first 11 characters and each possible 12th, then on from there, one more each time.
+        let mut guesses: Vec<String> = alphabet
+            .chars()
+            .map(|c| format!("{}{c}", &secret[..11]))
+            .collect();
+        guesses.extend((12..secret.len()).map(|to| secret[..to].to_string()));
+        // Every 12 characters of it.
+        guesses.extend((0..=secret.len() - 12).map(|at| secret[at..at + 12].to_string()));
+        for (n, guess) in guesses.iter().enumerate() {
+            let got = node.typed(&format!("{presser}-{n}"), presser, true, guess);
+            assert_eq!(got, *guess, "{presser} learned something");
+        }
+    }
+    assert_eq!(node.typed("whole", "bob", true, secret), HIDDEN);
+}
+
+/// A press refused after its values were written keeps none (TA-R172), also one over the limit,
+/// which leaves no row.
+#[test]
+fn a_refused_press_keeps_no_values() {
+    let node = Node::shared();
+    let mut dropped = false;
+    for n in 0..=40 {
+        let call_id = node.call(&format!("k{n}"));
+        node.keep(&call_id, Some("bob"), json!({ "t": "x" }));
+        assert!(node.row(&call_id).is_some(), "{n}");
+        let reply = Reply::error(403, "PermissionDenied", "approvers_only", "no");
+        refuse(&node.store, &call_id, reply);
+        assert_eq!(node.row(&call_id), None, "{n}");
+        match node.store.app_call(&call_id).unwrap() {
+            Some(row) => assert_eq!(row.status, status::REFUSED, "{n}"),
+            None => dropped = true,
+        }
+    }
+    assert!(dropped, "the limit was never reached");
+}
+
+/// The hash of what was sent goes where the values go: it would confirm a guess.
+#[test]
+fn the_hash_of_what_was_sent_goes_with_the_values() {
+    let node = Node::shared();
+    let now = 1_000 * DAY;
+    let [young, old] = [("young", 89), ("old", 91)].map(|(key, age)| {
+        let call_id = node.call(key);
+        node.store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE page_app_calls SET created_at = ?2 WHERE call_id = ?1",
+                params![call_id, now - age * DAY],
+            )
+            .unwrap();
+        call_id
+    });
+    node.store.sweep_app_call_retention(now).unwrap();
+    assert_eq!(node.hash(&old), None);
+    assert_eq!(node.hash(&young).as_deref(), Some("h"));
+    crate::page_calls::forget_calls_in(&node.store.pages_conn().unwrap(), &node.app).unwrap();
+    assert_eq!(node.hash(&young), None);
 }

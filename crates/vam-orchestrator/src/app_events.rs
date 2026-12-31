@@ -160,6 +160,8 @@ pub(crate) enum Happened {
     Press {
         user_id: String,
         action: Option<String>,
+        /// The version that the press was for.
+        version: Option<i64>,
         status: String,
         error_code: Option<String>,
         unsure: bool,
@@ -224,7 +226,7 @@ impl SqliteWorkflowStore {
 
         let mut presses = conn.prepare(
             "SELECT c.created_at, c.rowid, c.user_id, c.action, c.status, c.error_code,
-                    c.unsure, c.run_id, c.pressed_by = 'agent', v.state, v.values_json
+                    c.unsure, c.run_id, c.pressed_by = 'agent', v.state, v.values_json, c.version
              FROM page_app_calls c LEFT JOIN app_values v ON v.call_id = c.call_id
              WHERE c.page_id = ?1 AND c.kind = ?6 AND (c.created_at, ?7, c.rowid) < (?2, ?3, ?4)
              ORDER BY c.created_at DESC, c.rowid DESC LIMIT ?5",
@@ -243,6 +245,7 @@ impl SqliteWorkflowStore {
                     Happened::Press {
                         user_id: r.get(2)?,
                         action: r.get(3)?,
+                        version: r.get(11)?,
                         status: r.get(4)?,
                         error_code: r.get(5)?,
                         unsure: r.get(6)?,

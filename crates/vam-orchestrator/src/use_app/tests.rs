@@ -1215,6 +1215,19 @@ async fn a_dropped_press_ends_its_row() {
 
 // ---- the answer (UA-R34 to UA-R36) ------------------------------------------------------------
 
+#[tokio::test]
+async fn a_repeat_of_a_press_whose_input_was_deleted_says_so() {
+    let w = with_cash(&[]);
+    let ok = Reply::ok(json!({}));
+    let row = ended(&w, "c1", &add(5), true, status::OK, &ok);
+    let page = row.page_id.unwrap();
+    crate::page_calls::forget_calls_in(&w.store.pages_conn().unwrap(), &page).unwrap();
+    let (text, failed) = execute(&w, "c1", add(5)).await;
+    assert!(failed, "{text}");
+    assert!(text.contains("what it sent is deleted"), "{text}");
+    assert!(!text.contains("nothing was pressed"), "{text}");
+}
+
 #[test]
 fn a_press_that_works_answers_with_the_result_and_the_new_data() {
     let w = with_cash(&[]);
