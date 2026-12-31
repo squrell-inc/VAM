@@ -339,6 +339,8 @@ struct Check<'n> {
     vars: Vars,
     /// Each `@keyframes` name, and whether it has a step that hides.
     keyframes: BTreeMap<String, bool>,
+    /// Whether a step of some motion may take a box away.
+    unboxing: bool,
     /// Where a motion turns back, which one that hides can't.
     turning: Vec<(String, u32)>,
     animations: motion::Sum,
@@ -363,6 +365,7 @@ impl<'n> Check<'n> {
             classes: BTreeSet::new(),
             vars: Vars::new(),
             keyframes: BTreeMap::new(),
+            unboxing: false,
             turning: Vec::new(),
             animations: motion::Sum::default(),
             transitions: motion::Sum::default(),
@@ -467,6 +470,11 @@ impl<'n> Check<'n> {
                 CssRule::Keyframes(rule) => {
                     let name = crate::block::keyframes_name(&rule.name).to_string();
                     let low = self.hides(rule);
+                    self.unboxing |= rule.keyframes.iter().any(|frame| {
+                        declarations(&frame.declarations)
+                            .iter()
+                            .any(|(name, value)| name == "display" && selector::takes_box(value))
+                    });
                     *self.keyframes.entry(name).or_default() |= low;
                 }
                 _ => {}
@@ -793,10 +801,26 @@ impl<'n> Check<'n> {
         let names = self.names;
         let class = move |name: &str| names.class(name).ok().and_then(|c| c.selector);
         let writer = Written { class: &class };
-        out.push(Item::Rule {
-            selectors: list.iter().map(|c| writer.guarded(c)).collect(),
-            declarations: kept,
-        });
+        // What may take a box away, itself or as the motion that it names, is written apart, so
+        // that it leaves alone what holds an open question (FA-R334). The order stays.
+        let around = |(name, value): &(String, String)| {
+            (name == "display" && selector::takes_box(value))
+                || (self.unboxing && matches!(name.as_str(), "animation" | "animation-name"))
+        };
+        for run in kept.chunk_by(|a, b| around(a) == around(b)) {
+            let apart = run.first().is_some_and(around);
+            let selectors = list.iter().map(|c| {
+                if apart {
+                    writer.guarded_around(c)
+                } else {
+                    writer.guarded(c)
+                }
+            });
+            out.push(Item::Rule {
+                selectors: selectors.collect(),
+                declarations: run.to_vec(),
+            });
+        }
         // What is drawn beside a thing can reach far past it: it takes no press.
         let beside: Vec<String> = list
             .iter()
