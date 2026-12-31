@@ -154,6 +154,8 @@ pub struct CleanOptions {
     /// `limits.html_bytes` may go up to [`WHOLE_TIMES`] those of a drawn page. The result is
     /// never stored or shown.
     pub whole: bool,
+    /// The page is drawn with an app's design: an `Html` block registers no property.
+    pub designed: bool,
 }
 
 impl CleanOptions {
@@ -272,6 +274,8 @@ pub(crate) struct Cx<'a> {
     pub(crate) stored: bool,
     /// The fragment of an `Html` block: the rules of `block.rs` hold too.
     pub(crate) block: Option<block::Mode>,
+    /// See [`CleanOptions::designed`].
+    pub(crate) designed: bool,
     /// The entry's workspace folder, empty or ending in `/`.
     pub(crate) root: String,
     pub(crate) issues: Vec<PageIssue>,
@@ -303,6 +307,7 @@ impl<'a> Cx<'a> {
             part: false,
             stored: false,
             block: None,
+            designed: false,
             root: String::new(),
             issues: Vec::new(),
             warnings: Vec::new(),

@@ -107,6 +107,8 @@ struct R<'a> {
     made_of_files: bool,
     /// See [`Checked::asked_first`].
     asked_first: &'a [String],
+    /// The page wears the app's design.
+    designed: bool,
     loc: &'static Locale,
     currency: String,
     now: i64,
@@ -439,6 +441,7 @@ fn draw_with(
         data: snapshot,
         made_of_files: checked.made_of_files,
         asked_first: &checked.asked_first,
+        designed: checked.design.is_some(),
         loc: format::locale(&theme.locale),
         currency,
         now: theme.now,
@@ -542,7 +545,7 @@ fn draw_with(
         Ok(mut page) => {
             if !checked.look.is_empty() {
                 let mem = Mem {
-                    html: doc_of(&specimen(&look, files)).into_bytes(),
+                    html: doc_of(&specimen(&look, files, design.is_some())).into_bytes(),
                     others: files,
                 };
                 if one_look(&mut page, &look, &mem, design.is_some()).is_err() {
@@ -2331,7 +2334,7 @@ impl<'a> R<'a> {
             |at| at as u32 + 1,
         );
         let wrap = html_box(number);
-        let block = match place_html(&src, self.files) {
+        let block = match place_html(&src, self.files, self.designed) {
             Ok(block) => block,
             Err(why) => {
                 self.issues.push(issue(
@@ -2380,11 +2383,11 @@ fn html_box(number: u32) -> String {
 }
 
 /// A body with all that the screens bring besides the style of the host and the app's design.
-fn specimen(look: &Look, files: &dyn FileSource) -> String {
+fn specimen(look: &Look, files: &dyn FileSource, designed: bool) -> String {
     let mut body = String::from("<p>x</p>");
     for (at, src) in look.html.iter().enumerate() {
         // A piece that is refused fails the drawing of its own screen.
-        if let Ok(block) = place_html(src, files) {
+        if let Ok(block) = place_html(src, files, designed) {
             let css = block.css(&html_box(at as u32 + 1));
             body.push_str(&block.body);
             if !css.is_empty() {
@@ -2411,7 +2414,7 @@ pub(super) fn look_refused(checked: &Checked, files: &dyn FileSource) -> Option<
         motion: Motion::Full,
     };
     let style = style_of(&programs, checked.kind, &checked.parts, wears);
-    let body = specimen(&look, files);
+    let body = specimen(&look, files, design.is_some());
     let own = design.map_or_else(String::new, |d| {
         format!(
             "<style>{}</style><style>{}</style>",

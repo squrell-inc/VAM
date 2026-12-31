@@ -78,6 +78,11 @@ fn a_rule_of_a_block_stays_inside_the_block() {
         "@property --b-x { syntax: '*'; inherits: false }",
         "@property --H-x { syntax: '*'; inherits: false }",
         "@media (width > 1px) { @keyframes VAM-x { to { top: 0 } } }",
+        "@keyframes x { to { --b-ink: red; top: 0 } }",
+        "@keyframes x { from { --H-ink: red } to { top: 0 } }",
+        "@media (width > 1px) { @keyframes x { 50% { top: 0; --b-ink: red } } }",
+        "@page { margin-top: 0 }",
+        "@media print { @page { margin-top: 0 } }",
     ] {
         let fragment = format!("<style>{css} i {{ top: 2px }}</style>");
         refused(&fragment);
@@ -158,5 +163,28 @@ fn a_block_has_no_pop_ups_of_its_own() {
         let (body, _) = placed(fragment);
         assert!(!body.to_ascii_lowercase().contains("popover"), "{body}");
         assert!(!body.is_empty(), "{fragment}");
+    }
+}
+
+#[test]
+fn a_block_of_a_page_with_a_design_registers_no_property() {
+    let designed = CleanOptions {
+        designed: true,
+        ..CleanOptions::default()
+    };
+    for css in [
+        "@property --w { syntax: '*'; inherits: false }",
+        "@media (width > 1px) { @property --w { syntax: '*'; inherits: false } }",
+    ] {
+        let page = doc(&format!("<style>{css} i {{ top: 2px }}</style>"));
+        check_block("a.html", &page, &designed).expect_err(css);
+        check_block("a.html", &page, &CleanOptions::default()).expect(css);
+        let again = CleanOptions {
+            stored: true,
+            ..designed.clone()
+        };
+        let out = place_block("a.html", &page, &again).expect(css).css("x");
+        assert!(out.contains("top: 2px"), "{css}: {out}");
+        assert!(!out.contains("@property"), "{css}: {out}");
     }
 }

@@ -380,6 +380,7 @@ pub(crate) fn check_screen_own(
     ck.lim.actions = crate::app_manifest::MAX_SMALL_ACTIONS;
     ck.classes = true;
     ck.stored = opts.stored;
+    ck.designed = opts.app.is_some_and(|app| app.design.is_some());
     ck.parts = Some(&parts);
     ck.screens = Some(Screens {
         all,

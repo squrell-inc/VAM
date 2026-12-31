@@ -43,6 +43,11 @@ const MAX_WEIGHT: usize = 40_000;
 /// The most text that the values of own names add up to, put in.
 const MAX_WORK: usize = 1024 * 1024;
 const MAX_FAULTS: usize = 20;
+/// What VAM adds to each `::before` and `::after` of a design.
+const NO_PRESS: (&str, &str) = ("pointer-events", "none");
+/// How VAM writes the name of a design's `@keyframes`: a start that no CSS of an agent can
+/// define, as `vam-` is VAM's.
+const MOTION_PREFIX: &str = "vam-app-";
 
 /// One file of a design.
 #[derive(Debug, Clone, Copy)]
@@ -266,6 +271,8 @@ fn finish(
 /// The page check that all CSS of a page goes through (FA-R336), on what was written.
 fn page_check_passes(css: &str) -> bool {
     let mut cx = Cx::new(&NoFiles, Limits::default());
+    // The names that VAM wrote itself pass, as when a stored page is read again.
+    cx.stored = true;
     let chunk = CssChunk {
         file: "design.css".to_string(),
         line: 1,
@@ -790,6 +797,18 @@ impl<'n> Check<'n> {
             selectors: list.iter().map(|c| writer.guarded(c)).collect(),
             declarations: kept,
         });
+        // What is drawn beside a thing can reach far past it: it takes no press.
+        let beside: Vec<String> = list
+            .iter()
+            .filter(|c| c.subject().is_some_and(|s| s.pseudo.is_some()))
+            .map(|c| writer.guarded(c))
+            .collect();
+        if !beside.is_empty() {
+            out.push(Item::Rule {
+                selectors: beside,
+                declarations: vec![(NO_PRESS.0.to_string(), NO_PRESS.1.to_string())],
+            });
+        }
     }
 
     /// Whether more may be put in and read again.
@@ -855,6 +874,14 @@ impl<'n> Check<'n> {
         } else {
             text.to_string()
         };
+        // Where a motion is named, only own names that the design sets: any other gets its value
+        // from outside of the design.
+        if matches!(name, "animation" | "animation-name") {
+            if let Err(wrong) = value::all_set(&written, &self.vars) {
+                self.wrong(line, wrong);
+                return None;
+            }
+        }
         let all = match value::expand(&written, &self.vars) {
             Ok(all) => all,
             Err(wrong) => {
@@ -903,7 +930,7 @@ impl<'n> Check<'n> {
             }
         };
         for named in &said.names {
-            let defined = named.strip_prefix("app-");
+            let defined = named.strip_prefix(MOTION_PREFIX);
             if self.keyframes.contains_key(named) && defined.is_none() {
                 self.fault(
                     line,
@@ -964,7 +991,7 @@ impl<'n> Check<'n> {
             };
             if let cssparser::Token::Ident(word) = &token {
                 if self.keyframes.contains_key(&**word) {
-                    out.push_str("app-");
+                    out.push_str(MOTION_PREFIX);
                 }
             }
             // A block is passed whole: no name stands in one.
@@ -1066,7 +1093,7 @@ impl<'n> Check<'n> {
             );
         }
         out.push(Item::Keyframes {
-            name: format!("app-{name}"),
+            name: format!("{MOTION_PREFIX}{name}"),
             steps,
         });
     }

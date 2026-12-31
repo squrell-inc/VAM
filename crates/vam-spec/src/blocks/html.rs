@@ -50,21 +50,26 @@ fn document(fragment: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// How a stored page is read again.
-fn stored_options() -> CleanOptions {
+/// How a stored page is read again. `designed` when it wears an app's design.
+fn stored_options(designed: bool) -> CleanOptions {
     CleanOptions {
         stored: true,
+        designed,
         ..CleanOptions::default()
     }
 }
 
 /// The fragment as it goes into the drawn page, or the cleaner's first refusal.
-pub(crate) fn place_html(fragment: &str, files: &dyn FileSource) -> Result<Block, String> {
+pub(crate) fn place_html(
+    fragment: &str,
+    files: &dyn FileSource,
+    designed: bool,
+) -> Result<Block, String> {
     let mem = Mem {
         html: document(fragment),
         others: Some(files),
     };
-    place_block(ENTRY, &mem, &stored_options()).map_err(|issues| {
+    place_block(ENTRY, &mem, &stored_options(designed)).map_err(|issues| {
         issues
             .iter()
             .find(|i| !i.kind.is_warning())
@@ -72,11 +77,13 @@ pub(crate) fn place_html(fragment: &str, files: &dyn FileSource) -> Result<Block
     })
 }
 
-/// What is wrong in a fragment. `stored` when its page was published before.
+/// What is wrong in a fragment. `stored` when its page was published before, `designed` when
+/// its app has a design.
 pub(crate) fn check_html(
     fragment: &str,
     files: Option<&dyn FileSource>,
     stored: bool,
+    designed: bool,
 ) -> Vec<HtmlProblem> {
     let mut out = Vec::new();
     let low = fragment.to_lowercase();
@@ -105,9 +112,13 @@ pub(crate) fn check_html(
         others: files,
     };
     let checked = if stored {
-        clean(ENTRY, &mem, &stored_options())
+        clean(ENTRY, &mem, &stored_options(designed))
     } else {
-        check_block(ENTRY, &mem, &CleanOptions::default())
+        let options = CleanOptions {
+            designed,
+            ..CleanOptions::default()
+        };
+        check_block(ENTRY, &mem, &options)
     };
     match checked {
         Ok(page) => {

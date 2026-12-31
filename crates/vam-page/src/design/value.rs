@@ -374,6 +374,63 @@ pub(super) fn sampled(value: &str) -> String {
 /// The values of own names, as written anywhere in the design.
 pub(super) type Vars = BTreeMap<String, BTreeSet<String>>;
 
+/// Whether every own name that `value` reads, also through other names, is one that is set.
+pub(super) fn all_set(value: &str, vars: &Vars) -> Result<(), Wrong> {
+    let mut texts = vec![value];
+    let mut seen = BTreeSet::new();
+    while let Some(text) = texts.pop() {
+        let mut names = Vec::new();
+        let mut input = ParserInput::new(text);
+        read_names(&mut Parser::new(&mut input), &mut names, 0)?;
+        for name in names.into_iter().filter(|n| !reserved(n)) {
+            let Some((key, values)) = vars.get_key_value(&name) else {
+                return Err(wrong(
+                    format!("`{name}` is never set, and a motion reads only own names that are"),
+                    "set it in the design, or write the value here",
+                ));
+            };
+            if seen.insert(key) {
+                texts.extend(values.iter().map(String::as_str));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The names that the `var()`s of a value read, their fallbacks too.
+fn read_names(
+    parser: &mut Parser<'_, '_>,
+    names: &mut Vec<String>,
+    depth: usize,
+) -> Result<(), Wrong> {
+    let unreadable = || wrong("this value can't be read", "write it simpler");
+    while let Ok(token) = parser.next_including_whitespace_and_comments().cloned() {
+        let is_var = matches!(&token, Token::Function(n) if n.eq_ignore_ascii_case("var"));
+        if matches!(
+            token,
+            Token::Function(_)
+                | Token::ParenthesisBlock
+                | Token::SquareBracketBlock
+                | Token::CurlyBracketBlock
+        ) {
+            if depth >= 16 {
+                return Err(unreadable());
+            }
+            parser
+                .parse_nested_block(|p| {
+                    if is_var {
+                        if let Ok(name) = p.try_parse(|p| p.expect_ident_cloned()) {
+                            names.push(name.to_string());
+                        }
+                    }
+                    Ok::<_, cssparser::ParseError<'_, ()>>(read_names(p, names, depth + 1))
+                })
+                .map_err(|_| unreadable())??;
+        }
+    }
+    Ok(())
+}
+
 /// Every text that `value` can stand for, own names put in. House names stay as written.
 pub(super) fn expand(value: &str, vars: &Vars) -> Result<Vec<String>, Wrong> {
     let mut input = ParserInput::new(value);

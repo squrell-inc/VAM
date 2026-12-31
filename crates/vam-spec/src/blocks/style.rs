@@ -274,7 +274,7 @@ fn house_rules(programs: &[&Program], parts: &Parts, wears: Wears) -> Vec<Rule> 
     }
     let may = |selector: &Selector| match EFFECTS.iter().find(|fx| selector.text.contains(*fx)) {
         Some(fx) => effects.contains(*fx),
-        None if selector.text.starts_with(QUESTION) => wears.design,
+        None if FIXED.iter().any(|f| selector.text.starts_with(f)) => wears.design,
         None => names,
     };
     let mut kept = keep(SHEET.get_or_init(|| parse(HOUSE_CSS)), &may);
@@ -282,15 +282,20 @@ fn house_rules(programs: &[&Program], parts: &Parts, wears: Wears) -> Vec<Rule> 
     kept
 }
 
-/// How the rules of the question's fixed look start.
-const QUESTION: &str = ".vam-b-confirm";
+/// How the rules of the fixed look start: the question, VAM's messages and its marks.
+const FIXED: [&str; 4] = [
+    ".vam-b-confirm",
+    "[data-vam-message]",
+    ".vam-b-more",
+    ".vam-b-updated",
+];
 
 /// What a page wears beside VAM's pieces.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Wears {
     /// The app's design reads a house name (FA-R337).
     pub(super) house_names: bool,
-    /// The page has a design, so the question has its own fixed look (FA-R334).
+    /// The page has a design, so what is VAM's own has a fixed look (FA-R334).
     pub(super) design: bool,
     pub(super) motion: Motion,
 }

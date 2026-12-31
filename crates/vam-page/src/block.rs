@@ -3,7 +3,7 @@
 //! read, never on the text, and what is not known here is not kept.
 
 use crate::css::NESTING_CAP;
-use lightningcss::rules::keyframes::KeyframesName;
+use lightningcss::rules::keyframes::{KeyframesName, KeyframesRule};
 use lightningcss::rules::style::StyleRule;
 use lightningcss::rules::{CssRule, CssRuleList};
 use lightningcss::stylesheet::{ParserOptions, PrinterOptions, StyleSheet};
@@ -52,9 +52,14 @@ pub(crate) fn keyframes_name<'a>(name: &'a KeyframesName<'_>) -> &'a str {
     }
 }
 
-/// Keeps the rules that stay inside the box, and prints them apart as [`Placed`].
-pub(crate) fn place(sheet: &mut StyleSheet<'_>, held: &mut Vec<Held>) -> Option<Placed> {
-    hold(&mut sheet.rules, true, held);
+/// Keeps the rules that stay inside the box, and prints them apart as [`Placed`]. `designed`
+/// when the page wears an app's design.
+pub(crate) fn place(
+    sheet: &mut StyleSheet<'_>,
+    designed: bool,
+    held: &mut Vec<Held>,
+) -> Option<Placed> {
+    hold(&mut sheet.rules, true, designed, held);
     let (free, nested): (Vec<_>, Vec<_>) = std::mem::take(&mut sheet.rules.0)
         .into_iter()
         .partition(stands_free);
@@ -88,11 +93,11 @@ pub(crate) fn wrapped(free: &str, nested: &str, wrap: &str) -> Option<String> {
             CssRule::Style(style) => {
                 let selector = style.selectors.to_css_string(PrinterOptions::default());
                 outside |= selector.ok()? != box_selector;
-                hold(&mut style.rules, true, &mut held);
+                hold(&mut style.rules, true, false, &mut held);
             }
             rule if stands_free(rule) => {
                 let mut one = CssRuleList(vec![rule.clone()]);
-                hold(&mut one, true, &mut held);
+                hold(&mut one, true, false, &mut held);
             }
             _ => outside = true,
         }
@@ -109,67 +114,80 @@ fn stands_free(rule: &CssRule<'_>) -> bool {
         CssRule::Keyframes(_)
             | CssRule::Property(_)
             | CssRule::CounterStyle(_)
-            | CssRule::Page(_)
             | CssRule::LayerStatement(_)
             | CssRule::Ignored
     )
 }
 
 /// Drops what can't be in a block. `boxed` says that the rules' `&` may be the box itself.
-fn hold(rules: &mut CssRuleList<'_>, boxed: bool, held: &mut Vec<Held>) {
+fn hold(rules: &mut CssRuleList<'_>, boxed: bool, designed: bool, held: &mut Vec<Held>) {
     rules.0.retain_mut(|rule| match rule {
-        CssRule::Style(style) => hold_style(style, boxed, held),
-        CssRule::Nesting(rule) => hold_style(&mut rule.style, boxed, held),
+        CssRule::Style(style) => hold_style(style, boxed, designed, held),
+        CssRule::Nesting(rule) => hold_style(&mut rule.style, boxed, designed, held),
         CssRule::Media(rule) => {
-            hold(&mut rule.rules, boxed, held);
+            hold(&mut rule.rules, boxed, designed, held);
             true
         }
         CssRule::Supports(rule) => {
-            hold(&mut rule.rules, boxed, held);
+            hold(&mut rule.rules, boxed, designed, held);
             true
         }
         CssRule::Container(rule) => {
-            hold(&mut rule.rules, boxed, held);
+            hold(&mut rule.rules, boxed, designed, held);
             true
         }
         CssRule::LayerBlock(rule) => {
-            hold(&mut rule.rules, boxed, held);
+            hold(&mut rule.rules, boxed, designed, held);
             true
         }
         CssRule::StartingStyle(rule) => {
-            hold(&mut rule.rules, boxed, held);
+            hold(&mut rule.rules, boxed, designed, held);
             true
         }
         CssRule::Property(rule) => {
             let name = rule.name.0.to_string();
-            let keep = !reserved_property(&name);
-            if !keep {
-                let loc = (rule.loc.line, rule.loc.column);
+            let why = if reserved_property(&name) {
+                Some("VAM keeps this name")
+            } else {
+                designed.then_some("an app with a design registers none in an `Html` block")
+            };
+            if let Some(why) = why {
                 held.push(Held {
-                    at: loc,
-                    why: format!("`@property {name}`: VAM keeps this name"),
+                    at: (rule.loc.line, rule.loc.column),
+                    why: format!("`@property {name}`: {why}"),
                 });
             }
-            keep
+            why.is_none()
         }
         CssRule::Keyframes(rule) => {
             let name = keyframes_name(&rule.name);
-            let keep = !reserved_keyframes(name);
-            if !keep {
+            let why = if reserved_keyframes(name) {
+                Some("VAM keeps this name")
+            } else {
+                sets_reserved(rule).then_some("its steps set a name that VAM keeps")
+            };
+            if let Some(why) = why {
                 held.push(Held {
                     at: (rule.loc.line, rule.loc.column),
-                    why: format!("`@keyframes {name}`: VAM keeps this name"),
+                    why: format!("`@keyframes {name}`: {why}"),
                 });
             }
-            keep
+            why.is_none()
         }
         CssRule::NestedDeclarations(_)
         | CssRule::LayerStatement(_)
         | CssRule::CounterStyle(_)
-        | CssRule::Page(_)
         | CssRule::Ignored => true,
         // The page check refuses these two by itself.
         CssRule::Import(_) | CssRule::Namespace(_) => true,
+        // It styles the printout of the whole page.
+        CssRule::Page(rule) => {
+            held.push(Held {
+                at: (rule.loc.line, rule.loc.column),
+                why: "`@page` is not allowed in an `Html` block".to_string(),
+            });
+            false
+        }
         CssRule::FontFace(rule) => {
             held.push(Held {
                 at: (rule.loc.line, rule.loc.column),
@@ -187,7 +205,24 @@ fn hold(rules: &mut CssRuleList<'_>, boxed: bool, held: &mut Vec<Held>) {
     });
 }
 
-fn hold_style(style: &mut StyleRule<'_>, boxed: bool, held: &mut Vec<Held>) -> bool {
+/// Whether a step of the motion sets a custom property that VAM works out.
+fn sets_reserved(rule: &KeyframesRule<'_>) -> bool {
+    rule.keyframes.iter().any(|frame| {
+        let block = &frame.declarations;
+        let mut all = block
+            .declarations
+            .iter()
+            .chain(&block.important_declarations);
+        all.any(|property| reserved_property(property.property_id().name()))
+    })
+}
+
+fn hold_style(
+    style: &mut StyleRule<'_>,
+    boxed: bool,
+    designed: bool,
+    held: &mut Vec<Held>,
+) -> bool {
     let selector = style.selectors.to_css_string(PrinterOptions::default());
     let inside = selector
         .as_deref()
@@ -203,7 +238,7 @@ fn hold_style(style: &mut StyleRule<'_>, boxed: bool, held: &mut Vec<Held>) -> b
         });
         return false;
     };
-    hold(&mut style.rules, inner_boxed, held);
+    hold(&mut style.rules, inner_boxed, designed, held);
     true
 }
 
