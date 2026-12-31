@@ -1,7 +1,7 @@
 id: an-app-made-of-files-with-mistakes-is-not-published-and-each-has-a-fix
 title: An app made of files with mistakes is not published and each mistake has a fix
 description: >
-  One publish per stage. A missing file, a folder that does not work yet and a page.json are named at once. Then a wrong column in the SQL, then a wrong column, a button that does not exist and a free button that asks on the screen. Each answer names the file, the line and the fix, no app is listed until all is right, and then the publish works.
+  One publish per stage. A missing file, a screen without its route and a page.json are named at once. Then a wrong column in the SQL, then a wrong column, a button that does not exist and a free button that asks on the screen. Each answer names the file, the line and the fix, no app is listed until all is right, and then the publish works.
 tags: [chat, apps]
 needs: process
 given:
@@ -14,7 +14,7 @@ when:
   - expect: { run: succeeded }
   - expect: { thread: { role: tool, contains: "page_refused:" } }
   - expect: { thread-records: { kind: message, role: tool, contains: "tables.sql: the file is missing", and: "then publish in a later step", min: 1, fields: { kind: message } } }
-  - expect: { thread-records: { kind: message, role: tool, contains: "screens/more.blocks: not in this part yet", and: "page.json: VAM makes it", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "screens/more.blocks, line 1: the first line is not the route", and: "page.json: VAM makes it", min: 1, fields: { kind: message } } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0: { absent: true } } }
   - chat: { text: "e2e-step:sql Write the app", thread: continue }
   - expect: { run: succeeded }
