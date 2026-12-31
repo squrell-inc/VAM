@@ -407,12 +407,17 @@ fn message(
         lines.push(format!("New title: \"{}\"", quoted(&plan.title)));
     }
     if !loosened.is_empty() {
-        lines.push(format!(
-            "Anyone who may press can now press: {}",
-            one_line(&loosened.join(", "), MAX_TITLE)
-        ));
+        lines.push(now_pressable(loosened));
     }
     lines.join("\n")
+}
+
+/// Every name, never cut: the owner's yes opens them all (TA-R137). An app's limits bound it.
+fn now_pressable(loosened: &[String]) -> String {
+    format!(
+        "Anyone who may press can now press: {}",
+        one_line(&loosened.join(", "), usize::MAX)
+    )
 }
 
 /// Keeps what a card showed with its row. Without it the yes counts for nothing.
@@ -470,5 +475,18 @@ impl Cleared {
     pub(crate) fn take(&self, session_id: &str, call_id: &str) -> Option<PublishPlan> {
         let key = (session_id.to_string(), call_id.to_string());
         self.0.lock().ok()?.remove(&key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_owners_card_names_every_loosened_button() {
+        let names: Vec<String> = (0..32).map(|i| format!("{i:_>40}")).collect();
+        let line = now_pressable(&names);
+        assert!(names.iter().all(|name| line.contains(name)), "{line}");
+        assert!(!line.contains('…'), "{line}");
     }
 }

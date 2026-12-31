@@ -239,6 +239,7 @@ Three pull requests: (1) the message, the copy and links; (2) publishing back; (
 | 2026-12-30 | UA-R45, FA-R93 | B | coordinator for Roshan | | No `copy` of data for a linked folder (TA-R134). In the design |
 | 2026-12-30 | TA-R51 | B | coordinator for Roshan | | The versions open to "change" (TA-R150). In the design |
 | 2026-12-31 | TA-R137, TA-R146 | B | coordinator for Roshan | | Only the owner removes or loosens `:approvers` on a shared app, deleting the button included; the owner's card names what anyone may now press |
+| 2026-12-31 | TA-R150 | B | coordinator for Roshan 2026-12-31 | | `only-the-owner-manages-a-shared-app` then.1: a person with "change" reads the versions, 200 in place of 404; "look" and "use" stay 404 |
 | 2026-12-30 | TA-R109 | B | coordinator for Roshan | | A list marks the chat too when someone else published the person's own app last |
 
 ## Questions to the owner
