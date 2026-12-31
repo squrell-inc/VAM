@@ -7,10 +7,13 @@
 //! the rules of a page drawn from Blocks.
 
 use crate::house::{HOUSE_COLOURS, HOUSE_SIZES};
+use crate::html::Rules;
 use crate::issue::{IssueKind, PageIssue};
+use crate::sink;
 use crate::{
     html, CleanOptions, CleanPage, FileSource, Limits, ReadError, MAX_DRAWN_ELEMENTS, WHOLE_TIMES,
 };
+use markup5ever_rcdom::{Handle, NodeData};
 
 pub(crate) use sending::{Added, Sending};
 pub use sending::{Press, Sends};
@@ -147,6 +150,70 @@ pub fn clean_part(fragment: &str) -> Result<CleanPage, Vec<PageIssue>> {
     checked(fragment, &mut Sending::new(None))
 }
 
+/// What a person presses or writes in.
+const PRESSED: [&str; 10] = [
+    "a", "button", "details", "dialog", "form", "input", "label", "select", "summary", "textarea",
+];
+
+/// Each `class` value of a part's HTML as written, with whether its element is, holds or sits in
+/// something to press (full-apps FA-R335). Read from the parsed tree.
+pub fn part_class_places(fragment: &str) -> Vec<(String, bool)> {
+    let document = page(fragment).0;
+    let text = String::from_utf8_lossy(&document);
+    let parsed = sink::parse(&text, &Limits::default());
+    let mut found = Vec::new();
+    class_places(&parsed.document, false, 0, &mut found);
+    if parsed.stopped.is_some() {
+        found.iter_mut().for_each(|(_, pressed)| *pressed = true);
+    }
+    found
+}
+
+/// Whether a part's HTML has anything to press.
+pub fn part_holds_pressed(fragment: &str) -> bool {
+    let document = page(fragment).0;
+    let text = String::from_utf8_lossy(&document);
+    let parsed = sink::parse(&text, &Limits::default());
+    parsed.stopped.is_some() || class_places(&parsed.document, false, 0, &mut Vec::new())
+}
+
+/// Whether `node` is or holds something to press.
+fn class_places(
+    node: &Handle,
+    inside: bool,
+    depth: usize,
+    found: &mut Vec<(String, bool)>,
+) -> bool {
+    let (mut pressed, mut class) = (false, None);
+    if let NodeData::Element { name, attrs, .. } = &node.data {
+        pressed = PRESSED.contains(&&*name.local);
+        for attr in attrs.borrow().iter() {
+            let key = &*attr.name.local;
+            if key == "class" {
+                class = Some(attr.value.to_string());
+            }
+            pressed |=
+                key.starts_with("data-vam") || key.starts_with("popover") || key == "tabindex";
+        }
+    }
+    let at = found.len();
+    let classed = class.is_some();
+    if let Some(class) = class {
+        found.push((class, inside || pressed));
+    }
+    let mut holds = pressed;
+    // As deep as the parser lets a page be.
+    if depth < 128 {
+        for child in node.children.borrow().iter() {
+            holds |= class_places(child, inside || pressed, depth + 1, found);
+        }
+    }
+    if let (true, true, Some(own)) = (holds, classed, found.get_mut(at)) {
+        own.1 = true;
+    }
+    holds
+}
+
 /// The forms and buttons of a part that send, in the order of the text.
 pub fn part_presses(fragment: &str) -> Result<Vec<Press>, Vec<PageIssue>> {
     let mut sending = Sending::new(None);
@@ -187,15 +254,15 @@ fn as_written(html: &str) -> Result<String, Vec<PageIssue>> {
         drawn: true,
         ..CleanOptions::default()
     };
-    html::clean_page_as(ENTRY, &page(html), &options, None).map(|page| page.body)
+    html::clean_page_as(ENTRY, &page(html), &options, Rules::Page).map(|(page, _)| page.body)
 }
 
 fn checked(fragment: &str, sending: &mut Sending<'_>) -> Result<CleanPage, Vec<PageIssue>> {
-    let checked = html::clean_page_as(
+    let (checked, _) = html::clean_page_as(
         ENTRY,
         &page(fragment),
         &CleanOptions::default(),
-        Some(sending),
+        Rules::Part(sending),
     )?;
     // The question goes in after this, so what stands here must read the same again.
     if sending.adds() {
@@ -221,8 +288,8 @@ fn stable(body: &str) -> Result<(), Vec<PageIssue>> {
         whole: true,
         ..CleanOptions::default()
     };
-    match html::clean_page_as(ENTRY, &page(&around), &options, None) {
-        Ok(again) if again.body == around => Ok(()),
+    match html::clean_page_as(ENTRY, &page(&around), &options, Rules::Page) {
+        Ok((again, _)) if again.body == around => Ok(()),
         _ => Err(vec![PageIssue::new(
             IssueKind::ElementNotAllowed,
             ENTRY,

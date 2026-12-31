@@ -1,7 +1,8 @@
-//! `Html(...)` blocks at check time: the fragment is wrapped in a document and goes through
-//! `vam_page::clean` (the 1b cleaner), so the same rules apply as for a hand-written page.
+//! `Html(...)` blocks: the fragment is wrapped in a document and goes through the page cleaner,
+//! so the same rules apply as for a hand-written page, and its CSS stays inside its block
+//! (BK-R61). At publishing the cleaner refuses; a drawing of an older page leaves out.
 
-use vam_page::{clean, CleanOptions, FileSource, ReadError};
+use vam_page::{check_block, clean, place_block, Block, CleanOptions, FileSource, ReadError};
 
 const ENTRY: &str = "blocks-html.html";
 
@@ -41,7 +42,49 @@ fn line_of(text: &str, needle: &str) -> u32 {
         .unwrap_or(1)
 }
 
-pub(crate) fn check_html(fragment: &str, files: Option<&dyn FileSource>) -> Vec<HtmlProblem> {
+/// The fragment as the document that the cleaner reads.
+fn document(fragment: &str) -> Vec<u8> {
+    format!(
+        "<!doctype html><html lang=\"en\"><head><title>block</title></head><body>{fragment}</body></html>"
+    )
+    .into_bytes()
+}
+
+/// How a stored page is read again. `designed` when it wears an app's design.
+fn stored_options(designed: bool) -> CleanOptions {
+    CleanOptions {
+        stored: true,
+        designed,
+        ..CleanOptions::default()
+    }
+}
+
+/// The fragment as it goes into the drawn page, or the cleaner's first refusal.
+pub(crate) fn place_html(
+    fragment: &str,
+    files: &dyn FileSource,
+    designed: bool,
+) -> Result<Block, String> {
+    let mem = Mem {
+        html: document(fragment),
+        others: Some(files),
+    };
+    place_block(ENTRY, &mem, &stored_options(designed)).map_err(|issues| {
+        issues
+            .iter()
+            .find(|i| !i.kind.is_warning())
+            .map_or_else(|| "refused".to_string(), |i| i.message.clone())
+    })
+}
+
+/// What is wrong in a fragment. `stored` when its page was published before, `designed` when
+/// its app has a design.
+pub(crate) fn check_html(
+    fragment: &str,
+    files: Option<&dyn FileSource>,
+    stored: bool,
+    designed: bool,
+) -> Vec<HtmlProblem> {
     let mut out = Vec::new();
     let low = fragment.to_lowercase();
     for tag in ["<html", "<head", "<body", "</body", "<title"] {
@@ -64,14 +107,20 @@ pub(crate) fn check_html(fragment: &str, files: Option<&dyn FileSource>) -> Vec<
             line: line_of(fragment, "data-vam-"),
         });
     }
-    let doc = format!(
-        "<!doctype html><html lang=\"en\"><head><title>block</title></head><body>{fragment}</body></html>"
-    );
     let mem = Mem {
-        html: doc.into_bytes(),
+        html: document(fragment),
         others: files,
     };
-    match clean(ENTRY, &mem, &CleanOptions::default()) {
+    let checked = if stored {
+        clean(ENTRY, &mem, &stored_options(designed))
+    } else {
+        let options = CleanOptions {
+            designed,
+            ..CleanOptions::default()
+        };
+        check_block(ENTRY, &mem, &options)
+    };
+    match checked {
         Ok(page) => {
             for w in page.warnings {
                 out.push(HtmlProblem {

@@ -8,12 +8,13 @@
 use super::catalog::{catalog, Catalog, Component};
 use super::fill::{Fills, Mode};
 use super::format::{self, Locale, DASH};
+use super::html::place_html;
 use super::issue::{Code, Issue, Severity};
 use super::look::Look;
 use super::model::{Call, Expr, ExprKind, PathRoot, Program};
 use super::parse::parse_inner;
 use super::parts::Parts;
-use super::style::style_of;
+use super::style::{style_of, Wears};
 use super::svg;
 use super::template::{self as t, fill, h, Slot};
 use super::{ask, Checked, Kind, TONES};
@@ -21,8 +22,8 @@ use pop_ups::row_is;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use vam_page::{
-    clean, CleanOptions, CleanPage, FileSource, IssueKind, Limits, PageIssue, ReadError,
-    MAX_DRAWN_ELEMENTS, WHOLE_TIMES,
+    clean, CleanOptions, CleanPage, FileSource, IssueKind, Limits, Motion, PageIssue, ReadError,
+    MAX_DESIGNED_CSS_BYTES, MAX_DRAWN_ELEMENTS, WHOLE_TIMES,
 };
 
 mod classes;
@@ -106,6 +107,8 @@ struct R<'a> {
     made_of_files: bool,
     /// See [`Checked::asked_first`].
     asked_first: &'a [String],
+    /// The page wears the app's design.
+    designed: bool,
     loc: &'static Locale,
     currency: String,
     now: i64,
@@ -151,6 +154,8 @@ struct R<'a> {
     names: classes::Names<'a>,
     /// The places of parts that this drawing left empty, for the log.
     left_empty: Vec<Issue>,
+    /// Where an `Html` block's images are read from.
+    files: &'a dyn FileSource,
 }
 
 /// One child of a list of children, as drawn.
@@ -436,6 +441,7 @@ fn draw_with(
         data: snapshot,
         made_of_files: checked.made_of_files,
         asked_first: &checked.asked_first,
+        designed: checked.design.is_some(),
         loc: format::locale(&theme.locale),
         currency,
         now: theme.now,
@@ -464,6 +470,7 @@ fn draw_with(
         used: &checked.classes,
         names: classes::names(checked),
         left_empty: Vec::new(),
+        files,
     };
     let Some(root) = r.stmts.get("root").copied() else {
         return Err(Refused::Other(vec![Issue::new(
@@ -481,16 +488,39 @@ fn draw_with(
         return Err(Refused::Other(r.issues));
     }
     let lang = r.loc.lang;
-    let print = print_css.map_or_else(String::new, |css| format!("<style>{css}</style>"));
+    // The design comes after all of VAM's CSS and before the print style (FA-R343). Its type is
+    // made by the checker alone, so no other CSS can stand here.
+    let design = checked.design.as_ref();
+    let motion = Motion::of(&theme.motion);
+    let styled = |css: String| {
+        if css.is_empty() {
+            css
+        } else {
+            format!("<style>{css}</style>")
+        }
+    };
+    let own = styled(design.map_or_else(String::new, |d| d.css(motion)));
+    // `design/print.css` is the app's print style when it has one (FA-R345).
+    let paper = design.map(|d| d.print_css()).filter(|css| !css.is_empty());
+    let print = styled(
+        paper
+            .or_else(|| print_css.map(str::to_string))
+            .unwrap_or_default(),
+    );
+    let wears = Wears {
+        house_names: checked.house_names,
+        design: design.is_some(),
+        motion,
+    };
     // With screens, the style is that of all of them.
     let programs: Vec<&Program> = match checked.look.as_slice() {
         [] => vec![&checked.program],
         all => all.iter().map(|(_, program)| program).collect(),
     };
-    let style = style_of(&programs, checked.kind, &checked.parts, checked.house_names);
+    let style = style_of(&programs, checked.kind, &checked.parts, wears);
     let doc_of = |body: &str| {
         format!(
-            "<!doctype html><html lang=\"{lang}\"><head><title>{}</title><style>{style}</style></head><body>{body}{print}</body></html>",
+            "<!doctype html><html lang=\"{lang}\"><head><title>{}</title><style>{style}</style></head><body>{body}{own}{print}</body></html>",
             t::esc(&title),
         )
     };
@@ -504,6 +534,7 @@ fn draw_with(
         limits: Limits {
             elements: MAX_DRAWN_ELEMENTS * times,
             html_bytes: Limits::default().html_bytes * times,
+            css_bytes: css_room(design.is_some()),
             ..Limits::default()
         },
         drawn: true,
@@ -514,10 +545,10 @@ fn draw_with(
         Ok(mut page) => {
             if !checked.look.is_empty() {
                 let mem = Mem {
-                    html: doc_of(&specimen(&look)).into_bytes(),
+                    html: doc_of(&specimen(&look, files, design.is_some())).into_bytes(),
                     others: files,
                 };
-                if one_look(&mut page, &look, &mem).is_err() {
+                if one_look(&mut page, &look, &mem, design.is_some()).is_err() {
                     r.left_empty.push(Issue::new(
                         Severity::Warning,
                         Code::TooMany,
@@ -2303,7 +2334,24 @@ impl<'a> R<'a> {
             |at| at as u32 + 1,
         );
         let wrap = html_box(number);
-        let body = scope_styles(&src, &wrap);
+        let block = match place_html(&src, self.files, self.designed) {
+            Ok(block) => block,
+            Err(why) => {
+                self.issues.push(issue(
+                    Code::HtmlInvalid,
+                    &format!("/{}/html", self.cur),
+                    e,
+                    why,
+                    "fix the Html block",
+                ));
+                return String::new();
+            }
+        };
+        let css = block.css(&wrap);
+        let mut body = block.body;
+        if !css.is_empty() {
+            body = format!("{body}<style>{css}</style>");
+        }
         fill(
             t::HTML,
             &[("wrap", t::t(&format!("{wrap}{cls}"))), ("body", h(&body))],
@@ -2334,11 +2382,18 @@ fn html_box(number: u32) -> String {
     format!("vam-b-html-{number}")
 }
 
-/// A body with all that the screens bring besides the style of the host.
-fn specimen(look: &Look) -> String {
+/// A body with all that the screens bring besides the style of the host and the app's design.
+fn specimen(look: &Look, files: &dyn FileSource, designed: bool) -> String {
     let mut body = String::from("<p>x</p>");
     for (at, src) in look.html.iter().enumerate() {
-        body.push_str(&scope_styles(src, &html_box(at as u32 + 1)));
+        // A piece that is refused fails the drawing of its own screen.
+        if let Ok(block) = place_html(src, files, designed) {
+            let css = block.css(&html_box(at as u32 + 1));
+            body.push_str(&block.body);
+            if !css.is_empty() {
+                body.push_str(&format!("<style>{css}</style>"));
+            }
+        }
     }
     for src in look.images.iter().filter(|src| safe_asset(src)) {
         body.push_str(&format!("<img src=\"{}\" alt=\"\">", t::esc(src)));
@@ -2351,13 +2406,27 @@ fn specimen(look: &Look) -> String {
 pub(super) fn look_refused(checked: &Checked, files: &dyn FileSource) -> Option<String> {
     let look = Look::of(&checked.look, &checked.parts);
     let programs: Vec<&Program> = checked.look.iter().map(|(_, program)| program).collect();
-    let style = style_of(&programs, checked.kind, &checked.parts, checked.house_names);
-    let body = specimen(&look);
+    let design = checked.design.as_ref();
+    // All motion, which is the most CSS that a company's choice can give.
+    let wears = Wears {
+        house_names: checked.house_names,
+        design: design.is_some(),
+        motion: Motion::Full,
+    };
+    let style = style_of(&programs, checked.kind, &checked.parts, wears);
+    let body = specimen(&look, files, design.is_some());
+    let own = design.map_or_else(String::new, |d| {
+        format!(
+            "<style>{}</style><style>{}</style>",
+            d.css(wears.motion),
+            d.print_css()
+        )
+    });
     let mem = Mem {
-        html: format!("<!doctype html><html lang=\"en\"><head><title>x</title><style>{style}</style></head><body>{body}</body></html>").into_bytes(),
+        html: format!("<!doctype html><html lang=\"en\"><head><title>x</title><style>{style}</style></head><body>{body}{own}</body></html>").into_bytes(),
         others: files,
     };
-    let said: Vec<String> = clean(ENTRY, &mem, &look_options())
+    let said: Vec<String> = clean(ENTRY, &mem, &look_options(design.is_some()))
         .err()?
         .into_iter()
         .filter(|i| !i.kind.is_warning())
@@ -2366,10 +2435,19 @@ pub(super) fn look_refused(checked: &Checked, files: &dyn FileSource) -> Option<
     (!said.is_empty()).then(|| said.join("; "))
 }
 
-fn look_options() -> CleanOptions {
+/// A design has its own room for CSS beside VAM's (FA-R343).
+fn css_room(designed: bool) -> usize {
+    match designed {
+        true => MAX_DESIGNED_CSS_BYTES,
+        false => Limits::default().css_bytes,
+    }
+}
+
+fn look_options(designed: bool) -> CleanOptions {
     CleanOptions {
         limits: Limits {
             elements: MAX_DRAWN_ELEMENTS * WHOLE_TIMES,
+            css_bytes: css_room(designed),
             ..Limits::default()
         },
         drawn: true,
@@ -2379,84 +2457,18 @@ fn look_options() -> CleanOptions {
 
 /// Gives `page` the look of the specimen in `mem`. An error, and the page keeps its own, when the
 /// cleaner refuses all screens together.
-fn one_look(page: &mut CleanPage, look: &Look, mem: &Mem) -> Result<(), Vec<PageIssue>> {
-    let all = clean(ENTRY, mem, &look_options())?;
+fn one_look(
+    page: &mut CleanPage,
+    look: &Look,
+    mem: &Mem,
+    designed: bool,
+) -> Result<(), Vec<PageIssue>> {
+    let all = clean(ENTRY, mem, &look_options(designed))?;
     page.css = all.css;
     page.assets = all.assets;
     page.fonts = all.fonts;
     page.actions = look.actions.iter().cloned().collect();
     Ok(())
-}
-
-// ---- Html CSS scoping (BK-R61)
-
-/// Rewrites the content of every `<style>` element of the fragment so its rules sit inside one
-/// nested rule under `.wrap`. Rules that cannot nest (`@keyframes`, `@font-face`, ...) stay as
-/// they are; the cleaner judges them.
-fn scope_styles(fragment: &str, wrap: &str) -> String {
-    let low = fragment.to_ascii_lowercase();
-    let mut out = String::with_capacity(fragment.len() + 64);
-    let mut pos = 0;
-    while let Some(rel) = low[pos..].find("<style") {
-        let start = pos + rel;
-        let after = start + "<style".len();
-        let next = low.as_bytes().get(after).copied();
-        if !matches!(
-            next,
-            Some(b'>')
-                | Some(b'/')
-                | Some(b' ')
-                | Some(b'\t')
-                | Some(b'\n')
-                | Some(b'\r')
-                | Some(0x0c)
-        ) {
-            out.push_str(&fragment[pos..after]);
-            pos = after;
-            continue;
-        }
-        let Some(gt) = low[after..].find('>').map(|i| after + i + 1) else {
-            break;
-        };
-        let Some(end) = low[gt..].find("</style").map(|i| gt + i) else {
-            break;
-        };
-        out.push_str(&fragment[pos..gt]);
-        out.push_str(&scope_css(&fragment[gt..end], wrap));
-        pos = end;
-    }
-    out.push_str(&fragment[pos..]);
-    out
-}
-
-fn scope_css(css: &str, wrap: &str) -> String {
-    let mut nested = String::new();
-    let mut free = String::new();
-    for rule in split_rules(css) {
-        let r = rule.trim_start();
-        let lower = r.to_ascii_lowercase();
-        let keep = [
-            "@keyframes",
-            "@-webkit-keyframes",
-            "@font-face",
-            "@property",
-            "@layer",
-            "@import",
-            "@namespace",
-            "@charset",
-            "@page",
-        ]
-        .iter()
-        .any(|p| lower.starts_with(p));
-        if keep {
-            free.push_str(&rule);
-            free.push('\n');
-        } else {
-            nested.push_str(&rule);
-            nested.push('\n');
-        }
-    }
-    format!("{free}.{wrap} {{\n{nested}}}\n")
 }
 
 /// Top-level rules of a stylesheet: each up to its closing `}` or `;`, comments dropped.
@@ -2493,7 +2505,7 @@ pub(super) fn split_rules(css: &str) -> Vec<String> {
             continue;
         }
         if c == '}' && depth == 0 {
-            // A stray closing brace would close the scoping wrapper early: drop it.
+            // A stray closing brace ends no rule: drop it.
             i += 1;
             continue;
         }
