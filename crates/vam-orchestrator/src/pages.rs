@@ -9,6 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use vam_spec::widget_size::WidgetSize;
 
 use crate::error::OrchestratorError;
+use crate::page_calls::Reply;
 use crate::page_share::{page_access_in, reach_in, Access, Caller, Level, Reach};
 use crate::workflow::SqliteWorkflowStore;
 
@@ -580,6 +581,52 @@ impl SqliteWorkflowStore {
         }
         tx.commit()?;
         Ok(Some(out))
+    }
+
+    /// Adds the version that a going back made and ends its call row `call_id` with `reply`, in
+    /// one transaction (team-apps TA-R148): a request that is cut off later is answered again,
+    /// not run again. `None`, and nothing is written, when the publisher may no longer change
+    /// the app, or the app is not at the version or title that `v` was made from.
+    pub(crate) fn publish_restored_version(
+        &self,
+        v: &NewVersion<'_>,
+        page_id: &str,
+        newest: i64,
+        call_id: &str,
+        reply: impl FnOnce(i64) -> Reply,
+    ) -> Result<Option<(Published, Reply)>, OrchestratorError> {
+        let mut conn = self.pages_conn()?;
+        let tx = conn.transaction()?;
+        let publisher = Caller {
+            user_id: v.published_by.unwrap_or_default(),
+            app_key: false,
+        };
+        if !matches!(
+            page_access_in(&tx, &publisher, page_id)?,
+            Some(Access::Owner(_) | Access::Viewer(_, Some(Level::Change)))
+        ) {
+            return Ok(None);
+        }
+        let there: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM pages WHERE page_id = ?1 AND space_id = ?2 AND path = ?3 \
+                 AND current_version = ?4 AND title = ?5",
+                params![page_id, v.space_id, v.path, newest, v.title],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if there.is_none() {
+            return Ok(None);
+        }
+        let out = publish_in(&tx, v)?;
+        let reply = reply(out.version);
+        tx.execute(
+            "UPDATE page_app_calls SET status = 'ok', response_json = ?2, finished_at = ?3 \
+             WHERE call_id = ?1 AND status = 'running'",
+            params![call_id, reply.to_stored(), now_secs()],
+        )?;
+        tx.commit()?;
+        Ok(Some((out, reply)))
     }
 
     /// The page of `(space_id, path)`, when it has one: a publish to it adds a version and is not

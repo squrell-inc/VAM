@@ -18,6 +18,7 @@ mod app_place;
 mod levels;
 mod opens;
 mod presses;
+mod restore;
 mod table;
 
 const SNACKS: &str = "snacks";

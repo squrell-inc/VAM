@@ -5,8 +5,7 @@ description: >
   Version 2 drops an empty column that version 1 shows. Going back is refused with the file and the column, and nothing is stored.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: when.10, class: product }
+status: active
 given:
   - org-admin
   - agent-that-changes-shared-apps

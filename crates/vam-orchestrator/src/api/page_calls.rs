@@ -22,6 +22,7 @@ use crate::app_call::{self, CallJob};
 use crate::app_open::{self, OpenJob};
 use crate::error::OrchestratorError;
 use crate::page_calls::Reply;
+use crate::page_restore::{self, RestoreJob};
 use crate::pages::PageRow;
 
 const SCOPE: &str = "sessions:write";
@@ -36,6 +37,7 @@ pub fn routes() -> Router<AppState> {
             "/v1/pages/{id}/open",
             post(post_open).layer(super::pages::packed()),
         )
+        .route("/v1/pages/{id}/versions/restore", post(post_restore))
 }
 
 pub(super) fn reply_response(reply: Reply) -> Response {
@@ -122,6 +124,55 @@ async fn post_open(
     })
     .await;
     Ok(reply_response(reply))
+}
+
+/// The `version` and `newest` of the body of a going back; `Err` is the field and the words.
+fn restore_body(body: &[u8]) -> Result<(i64, Option<i64>), (&'static str, &'static str)> {
+    let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(body) else {
+        return Err(("", "the body must be a JSON object"));
+    };
+    let number = |name: &str| fields.get(name).map(|v| v.as_i64().filter(|n| *n > 0));
+    let words = "version and newest are whole numbers above 0";
+    let version = number("version").flatten().ok_or(("version", words))?;
+    let newest = match number("newest") {
+        None => None,
+        Some(newest) => Some(newest.ok_or(("newest", words))?),
+    };
+    Ok((version, newest))
+}
+
+async fn post_restore(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Path(page_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    ensure_ready(&state, true)?;
+    state.pdp.authorize(&auth, "CallApp", SCOPE)?;
+
+    let caller = auth.owner_user_id().to_string();
+    if let Err(reply) = page_restore::may_go_back(&state.store, &page_id, &caller) {
+        return Ok(reply_response(reply));
+    }
+    let (version, newest) = match restore_body(&body) {
+        Ok(body) => body,
+        Err((field, words)) => return Ok(bad_request(field, words)),
+    };
+    let key = match call_key(&headers) {
+        Ok(key) => key,
+        Err(reply) => return Ok(reply_response(reply)),
+    };
+    let job = RestoreJob {
+        store: state.store.clone(),
+        manager: state.manager.clone(),
+        page_id,
+        caller,
+        key,
+        version,
+        newest,
+    };
+    Ok(reply_response(page_restore::go_back(job).await))
 }
 
 async fn post_call(

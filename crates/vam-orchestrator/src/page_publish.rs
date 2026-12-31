@@ -58,6 +58,7 @@ use vam_spec::small_app::{self as small_app_rules, NotMade, ReadApp, NOT_CHECKED
 
 pub(crate) mod card;
 mod in_the_line;
+pub(crate) mod restore;
 mod shared;
 
 pub const TOOL: &str = "page_publish";

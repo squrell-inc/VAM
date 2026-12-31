@@ -5,8 +5,7 @@ description: >
   Version 2 adds a column and rows are added. Going back to 1 makes version 3 with the old screen and all rows. The same key again makes no new version.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: when.10, class: product }
+status: active
 given:
   - org-admin
   - agent-that-changes-shared-apps
