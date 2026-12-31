@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::ffi::{CString, OsString};
 use std::fs;
 use std::io::{Read as _, Write as _};
@@ -1402,13 +1401,13 @@ fn todo_write(args: &Struct) -> Result<String, String> {
             .map_err(|e| format!("failed to create todo directory: {}", e))?;
     }
 
-    let mut existing: HashMap<String, TodoItem> = HashMap::new();
+    // In the order the steps were written (BA-R130): a known id is updated where it stands, a
+    // new one goes after the steps already there.
+    let mut merged: Vec<TodoItem> = Vec::new();
     if todo_path.is_file() {
         if let Ok(content) = fs::read_to_string(&todo_path) {
             if let Ok(parsed) = serde_json::from_str::<Vec<TodoItem>>(&content) {
-                for item in parsed {
-                    existing.insert(item.id.clone(), item);
-                }
+                merged = parsed;
             }
         }
     }
@@ -1418,17 +1417,19 @@ fn todo_write(args: &Struct) -> Result<String, String> {
     // allowed, even when another thread (or an older build) left the file over the cap.
     let mut adds_new_id = false;
     for item in items {
-        adds_new_id |= !existing.contains_key(&item.id);
-        existing.insert(item.id.clone(), item);
+        match merged.iter_mut().find(|known| known.id == item.id) {
+            Some(known) => *known = item,
+            None => {
+                adds_new_id = true;
+                merged.push(item);
+            }
+        }
     }
-    if adds_new_id && existing.len() > vam_spec::call_check::TODO_STEPS_MAX {
-        return Err(vam_spec::call_check::todo_board_full_error(existing.len())
+    if adds_new_id && merged.len() > vam_spec::call_check::TODO_STEPS_MAX {
+        return Err(vam_spec::call_check::todo_board_full_error(merged.len())
             .message()
             .to_string());
     }
-
-    let mut merged: Vec<TodoItem> = existing.into_values().collect();
-    merged.sort_by(|a, b| a.id.cmp(&b.id));
 
     let json = serde_json::to_string_pretty(&merged)
         .map_err(|e| format!("failed to serialize todos: {}", e))?;

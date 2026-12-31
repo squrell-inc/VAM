@@ -168,6 +168,10 @@ Proved by `a-run-with-triage-on-records-its-route`, `a-route-that-is-not-open-is
 
 ## Finding tools on demand
 
+A connection's or broker's note in the instructions (and the `load_skill` answer for it) names only the tools this
+agent is offered when the run starts, held-back ones included; with none of them offered the note is left out. vamd
+writes every name and the guest filters.
+
 With `tools.deferred` on, vamd puts the read-only built-in `find_tools` in the session's catalog (an agent on
 `tools.default: deny` also needs a `builtin:find_tools` allow rule; with the switch off the PEP denies a call to it).
 At run start or resume the guest looks at the tools the host advertised. When `find_tools` is advertised and 10 or
@@ -263,8 +267,8 @@ refused without it. For an agent with no rule on the tool, see [Permissions](/se
 
 `todo_write {todos: [...]}` merges steps by `id` into the agent's own note, `.vam/agent/todos.json`. Each item has
 `id` (non-empty), `content` (at most 500 characters) and `status`, and optionally `assignee` and `note` (at most 200
-characters). A call replaces the whole item with the same `id`; a step the call does not name stays as it was. A
-list holds at most 50 steps.
+characters). A call replaces the whole item with the same `id`, in its place; a step the call does not name stays as
+it was; new steps go after the others, in the order written. A list holds at most 50 steps.
 
 The file belongs to the thread, not the Space: when a session starts, vamd writes it from the board of the run's own
 thread (`[]` for a thread with no steps), so one thread never starts with another thread's plan.
