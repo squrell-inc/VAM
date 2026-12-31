@@ -109,6 +109,16 @@ impl AppManifest {
             .and_then(|a| a.get(action))
             .is_some_and(approvers_only)
     }
+
+    /// The buttons that only the owner and approvers may press, by name.
+    pub fn approvers_only_buttons(&self) -> Vec<&str> {
+        let actions = self.value.get("actions").and_then(Value::as_object);
+        let actions = actions.into_iter().flatten();
+        actions
+            .filter(|(_, def)| approvers_only(def))
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
 }
 
 /// Longest `description` of an action, in characters.

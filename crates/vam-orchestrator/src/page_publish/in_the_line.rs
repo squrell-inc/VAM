@@ -180,6 +180,41 @@ pub(super) async fn look(
     Ok(Looked { runs, ..looked })
 }
 
+/// What a look at today's data says of the files of an older version (team-apps TA-R147).
+#[derive(Debug)]
+pub(super) enum Today {
+    Busy,
+    /// The first line says the question or button that doesn't fit.
+    DoesNotFit(Vec<String>),
+    /// The data can't be looked at now.
+    CantUse,
+    NoAnswer,
+}
+
+/// Looks at today's data with `files`, never a trial: an app without data is not asked, as its
+/// check was all there is to do. The caller holds the line of the app's place.
+pub(super) async fn today(at: &Publishing<'_>, page_id: &str, files: &Files) -> Result<(), Today> {
+    match held_data(at, page_id) {
+        None => return Err(Today::CantUse),
+        Some(false) => return Ok(()),
+        Some(true) => {}
+    }
+    let look = CoreAsk::Look {
+        data_folder: String::new(),
+    };
+    match ask(at, files, look, true).await.0 {
+        Data::Seen(_) | Data::NoTables => Ok(()),
+        Data::Busy => Err(Today::Busy),
+        Data::Failed(lines) => Err(Today::DoesNotFit(lines)),
+        Data::Unknown => Err(Today::NoAnswer),
+        Data::Older
+        | Data::Repair(_)
+        | Data::Unusable(_)
+        | Data::Missing
+        | Data::Unchanged { .. } => Err(Today::CantUse),
+    }
+}
+
 /// Where the publish goes by what is known of the data: the first line of FA-R73 that fits.
 /// `new_changes`: the app has change files that are not published.
 fn by_the_table(

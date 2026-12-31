@@ -320,6 +320,7 @@ Existing scenarios that must stay green: `applying-a-background-job-leaves-app-d
 | 2026-12-30 | TA-R5 | A | | | Found in the build: 503 `app_data_unavailable` also has the reasons `not_moved`, `move_failed` and `overlap` |
 | 2026-12-30 | TA-R21 | A | | | Found in the build: the audit events of an app's data leave out `workspaceId` for a place |
 | 2026-12-31 | TA-R8, TA-R14 | B | coordinator for Roshan | | An agent finds a moved app by its old folder and by its page id (team-apps TA-R102) |
+| 2026-12-30 | TA-R16 | B | coordinator for Roshan | | The old folder publishes to the shared app (team-apps TA-R135) |
 
 The build adds the same row to the other spec, in the pull request that makes the change.
 
