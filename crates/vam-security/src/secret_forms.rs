@@ -12,7 +12,8 @@
 //!   space) and JSON-escaped;
 //! - any of the above split by whitespace (a line break, a space, a CRLF, base64 wrapped at
 //!   76 columns), for needles of [`MIN_PARTIAL_RUN`] bytes or more;
-//! - any run of [`MIN_PARTIAL_RUN`] or more consecutive bytes of the raw value.
+//! - any run of [`MIN_PARTIAL_RUN`] or more consecutive bytes of the raw value (not with
+//!   [`SecretRedactor::whole_forms`]).
 //!
 //! A secret shorter than [`MIN_PARTIAL_RUN`] bytes is redacted whole and in its encoded
 //! forms only, and exactly: no whitespace tolerance, no partial run. An encoded form shorter
@@ -263,7 +264,8 @@ struct Needles {
     whole: Vec<Vec<u8>>,
 }
 
-fn needles<S: AsRef<[u8]>>(secrets: &[S]) -> Needles {
+/// `pieces` adds the runs of [`MIN_PARTIAL_RUN`] bytes of each value.
+fn needles<S: AsRef<[u8]>>(secrets: &[S], pieces: bool) -> Needles {
     let mut exact: Vec<Vec<u8>> = Vec::new();
     let mut tolerant: Vec<Vec<u8>> = Vec::new();
     let mut whole: Vec<Vec<u8>> = Vec::new();
@@ -276,9 +278,10 @@ fn needles<S: AsRef<[u8]>>(secrets: &[S]) -> Needles {
             whole.push(needle.clone());
             exact.push(needle);
         }
-        push_windows(secret, &mut exact);
-        let stripped = strip_ws(secret);
-        push_windows(&stripped, &mut tolerant);
+        if pieces {
+            push_windows(secret, &mut exact);
+            push_windows(&strip_ws(secret), &mut tolerant);
+        }
     }
     Needles {
         exact: dedup(exact),
@@ -303,13 +306,19 @@ impl SecretRedactor {
     }
 
     pub fn with_replacement<S: AsRef<[u8]>>(secrets: &[S], replacement: &str) -> Self {
-        Self::from_needles(needles(secrets), replacement)
+        Self::from_needles(needles(secrets, true), replacement)
+    }
+
+    /// A redactor that removes the forms of whole values only, never a run of a part. It is for
+    /// where the writer of the text may not learn whether a guess is a part of a secret.
+    pub fn whole_forms<S: AsRef<[u8]>>(secrets: &[S], replacement: &str) -> Self {
+        Self::from_needles(needles(secrets, false), replacement)
     }
 
     /// A redactor for a password, that also removes the whole base64 text of `username:value`,
     /// however short the password is. The user name alone stays.
     pub fn for_basic(username: &str, value: &str, replacement: &str) -> Self {
-        let mut needles = needles(&[value.as_bytes()]);
+        let mut needles = needles(&[value.as_bytes()], true);
         for form in basic_pair_forms(username, value) {
             if form.len() >= MIN_PARTIAL_RUN {
                 needles.tolerant.push(form.clone());
@@ -400,14 +409,11 @@ impl SecretRedactor {
         }
     }
 
-    /// [`Self::redact_bytes`] for text. A run that starts or ends inside a multi-byte
-    /// character takes the whole character, so the result is valid UTF-8.
-    pub fn redact_str<'a>(&self, input: &'a str) -> Cow<'a, str> {
-        let ranges = self.ranges(input.as_bytes());
-        if ranges.is_empty() {
-            return Cow::Borrowed(input);
-        }
-        let widened = ranges
+    /// The byte ranges of `input` that are redacted, in order and apart from each other. A run
+    /// that starts or ends inside a multi-byte character takes the whole character.
+    pub fn ranges_str(&self, input: &str) -> Vec<(usize, usize)> {
+        let widened = self
+            .ranges(input.as_bytes())
             .into_iter()
             .map(|(mut start, mut end)| {
                 while !input.is_char_boundary(start) {
@@ -419,9 +425,19 @@ impl SecretRedactor {
                 (start, end)
             })
             .collect();
+        merge(widened)
+    }
+
+    /// [`Self::redact_bytes`] for text. A run that starts or ends inside a multi-byte
+    /// character takes the whole character, so the result is valid UTF-8.
+    pub fn redact_str<'a>(&self, input: &'a str) -> Cow<'a, str> {
+        let ranges = self.ranges_str(input);
+        if ranges.is_empty() {
+            return Cow::Borrowed(input);
+        }
         let mut out = String::with_capacity(input.len());
         let mut at = 0;
-        for (start, end) in merge(widened) {
+        for (start, end) in ranges {
             out.push_str(&input[at..start]);
             out.push_str(&String::from_utf8_lossy(&self.replacement));
             at = end;
@@ -646,7 +662,7 @@ impl StreamPatterns {
             exact,
             tolerant,
             whole: _,
-        } = needles(secrets);
+        } = needles(secrets, true);
         Some(Self {
             exact: Table::new(exact)?,
             tolerant: Table::new(tolerant)?,
@@ -1561,6 +1577,22 @@ mod tests {
                 "got ***.",
                 "{text}"
             );
+        }
+    }
+
+    /// Whole values only: a part of one, however long, stays.
+    #[test]
+    fn whole_forms_leave_a_part_and_take_every_form() {
+        let secret = "Zk4qWm9tPa2sLd7vXc1e".repeat(2);
+        let redactor = SecretRedactor::whole_forms(&[secret.as_bytes()], "***");
+        for (form, needle) in forms_of(secret.as_bytes()) {
+            let text = String::from_utf8_lossy(&needle).into_owned();
+            assert_ne!(redactor.redact_str(&text), text, "{form}");
+        }
+        let (a, b) = secret.split_at(17);
+        assert_eq!(redactor.redact_str(&format!("{a}\n{b}")), "***");
+        for part in [&secret[..secret.len() - 1], &secret[1..], &secret[3..15]] {
+            assert_eq!(redactor.redact_str(part), part);
         }
     }
 }

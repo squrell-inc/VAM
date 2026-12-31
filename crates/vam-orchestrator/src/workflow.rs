@@ -472,6 +472,8 @@ pub struct SqliteWorkflowStore {
     pub streams: std::sync::Arc<crate::stream::Streams>,
     /// The live text of the answers being written. In memory only, never stored.
     pub(crate) live: crate::live_reply::LiveReplies,
+    /// The search for stored secrets that hides them in kept values (team-apps TA-R183).
+    pub(crate) secret_search: crate::app_values::SecretSearch,
     /// The suspend settings and the node's master key, set by `vamd` at start (SU1). A resume
     /// reads the key from here to decrypt a run's snapshot; with none set, no snapshot is used.
     pub(crate) suspend_config: std::sync::RwLock<Option<crate::suspend::ParkConfig>>,
@@ -719,6 +721,7 @@ impl SqliteWorkflowStore {
             live_calls: crate::voice_live::LiveCalls::default(),
             streams: std::sync::Arc::default(),
             live: crate::live_reply::LiveReplies::default(),
+            secret_search: Default::default(),
             suspend_config: std::sync::RwLock::new(None),
             dirty_tracked: std::sync::Mutex::default(),
         };

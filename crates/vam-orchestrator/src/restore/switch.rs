@@ -465,9 +465,15 @@ impl Rows<'_> {
         // notice is sent for a restore (TA-R60).
         for user in &page.audience_user_ids {
             tx.execute(
-                "INSERT INTO page_audience_users (page_id, user_id, added_at, level)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![page.page_id, user, self.now, page.audience_levels.get(user)],
+                "INSERT INTO page_audience_users (page_id, user_id, added_at, level, approver)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    page.page_id,
+                    user,
+                    self.now,
+                    page.audience_levels.get(user),
+                    page.approvers.contains(user)
+                ],
             )?;
         }
         tx.execute(

@@ -1,0 +1,92 @@
+# Proves: TA-R48, TA-R179, TA-R180, TA-R181
+id: a-button-saves-who-pressed-it
+title: A button saves who pressed it
+description: >
+  A button writes the name of the person who pressed it, in a test and for colleagues: the name others see with the login name. A colleague who takes another's display name keeps their own login name in the row. A press that sends a value called person is refused.
+tags: [workspace, apps]
+needs: process
+status: active
+given:
+  - org-admin
+  - agent-that-tests-apps
+  - { piece: org-member, as: asha }
+  - { piece: org-member, as: omar }
+when:
+  - chat: { text: "e2e-step:build Write the snack app" }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:test Test it", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Snack money } }
+then:
+  - expect: { thread: { role: tool, contains: "{\"button\":\"add\",\"result\":\"worked\"" } }
+  - expect: { thread: { role: tool, contains: "\"added_by\":\"" } }
+  - identity-request: { as: asha, credential: key, method: put, path: /v1/me/display-name, status: 200, body: { displayName: "Asha Rao" } }
+  - identity-request: { as: omar, credential: key, method: put, path: /v1/me/display-name, status: 200, body: { displayName: "Omar Khan" } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, people: [{ userId: "{asha.userId}", level: use }, { userId: "{omar.userId}", level: use }] }, fields: { audience: users } }
+  - identity-request: { as: asha, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: a1, body: { action: add, input: { title: Tea, cost: "1" } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, contains: "Asha Rao ({asha.username})", fields: { status: ok } }
+  - identity-request: { as: asha, credential: key, method: put, path: /v1/me/display-name, status: 200, body: { displayName: "Omar Khan" } }
+  - identity-request: { as: asha, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: a2, body: { action: add, input: { title: Nuts, cost: "1" } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, contains: "Omar Khan ({asha.username})", lacks: "({omar.username})", fields: { status: ok } }
+  - identity-request: { as: asha, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 400, idempotencyKey: a3, body: { action: add, input: { title: Figs, cost: "1", person: Somebody } }, fields: { errorCode: input_invalid, field: person } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, lacks: "Figs", fields: { status: ok } }
+guards:
+  - vam:crates/vam-orchestrator/src/app_call.rs
+  - vam:crates/vam-orchestrator/src/app_call/core_press.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost), Col("Added by", item.added_by)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost, added_by from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost, added_by) values (:title, :cost, :person);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+                ,added_by TEXT
+              );
+        - name: write_file
+          args:
+            path: apps/snacks/sample.sql
+            content: |
+              insert into snack (title, cost) values ('Chai', 10);
+  - when: { step: test, stepStart: true }
+    reply: { toolCall: { name: try_app, args: { path: apps/snacks/app.blocks, data: sample, presses: [{ button: add, values: { title: Water, cost: 2 } }] } } }
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: try_app }
+    reply: { text: Tested. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }

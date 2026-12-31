@@ -15,10 +15,10 @@ use crate::app_call::{self, CallJob};
 use crate::app_open::{self, OpenJob};
 use crate::manager::SessionManager;
 use crate::page_calls::Reply;
-use crate::page_share::{Audience, Level};
+use crate::page_share::{Audience, Level, Named};
 
 /// The published app in its own place, and these people, who have no level on it yet.
-async fn shared(people: &[&str]) -> (World, String, String) {
+pub(super) async fn shared(people: &[&str]) -> (World, String, String) {
     let world = pressing().await;
     let id = world.page(SNACKS).page_id;
     let place = move_out(&world);
@@ -30,7 +30,7 @@ async fn shared(people: &[&str]) -> (World, String, String) {
     (world, id, place)
 }
 
-fn owner(world: &World, id: &str) -> String {
+pub(super) fn owner(world: &World, id: &str) -> String {
     moved_page(world, id).owner_user_id
 }
 
@@ -42,12 +42,12 @@ fn newest(world: &World, id: &str) -> (u64, String) {
 }
 
 /// Names `who` with `level`, or nobody.
-fn give(world: &World, id: &str, who: &str, level: Option<Level>) {
+pub(super) fn give(world: &World, id: &str, who: &str, level: Option<Level>) {
     let to = match level {
         Some(level) => Audience {
             audience: "users".into(),
             org_level: None,
-            people: vec![(who.into(), Some(level))],
+            people: vec![(who.to_string(), Some(level)).into()],
         },
         None => Audience::without_levels("owner", &[]),
     };
@@ -70,7 +70,7 @@ fn company(world: &World, id: &str, level: Level) {
 }
 
 /// A press of `who`, with a key or without one.
-fn press_of(world: &World, id: &str, who: &str, key: Option<&str>) -> CallJob {
+pub(super) fn press_of(world: &World, id: &str, who: &str, key: Option<&str>) -> CallJob {
     let store = world.chat.node.store.clone();
     let factory: crate::VmmFactory = Arc::new(|_, _| Box::new(MockVmm::new()));
     // The app's machine is there, so no press asks for a new one.
@@ -87,7 +87,7 @@ fn press_of(world: &World, id: &str, who: &str, key: Option<&str>) -> CallJob {
     }
 }
 
-async fn press(world: &World, id: &str, who: &str, key: Option<&str>) -> Reply {
+pub(super) async fn press(world: &World, id: &str, who: &str, key: Option<&str>) -> Reply {
     app_call::handle(press_of(world, id, who, key)).await
 }
 
@@ -106,7 +106,7 @@ fn stay(world: &World, id: &str, who: &str) -> Option<Reply> {
     app_open::stay(&world.chat.node.store, &page, who, crate::spaces::now())
 }
 
-fn said(reply: &Reply) -> (u16, &str) {
+pub(super) fn said(reply: &Reply) -> (u16, &str) {
     (reply.http_status, reply.error_code().unwrap_or_default())
 }
 
@@ -125,7 +125,7 @@ fn was_asked(world: &World, what: &str) -> bool {
     world.machine.lock().unwrap().asked.contains(&what)
 }
 
-async fn until(what: impl Fn() -> bool) {
+pub(super) async fn until(what: impl Fn() -> bool) {
     tokio::time::timeout(Duration::from_secs(10), async {
         while !what() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -160,7 +160,8 @@ async fn look_opens_and_cannot_press() {
     assert!(world.asked().is_empty(), "the machine was asked");
     let store = &world.chat.node.store;
     let kept = store.app_calls_for_page(&id).unwrap();
-    assert_eq!(kept.len(), 33);
+    // Of the 33 refused presses, 30 a minute are kept (TA-R172).
+    assert_eq!(kept.len(), 30);
     for row in kept {
         assert_eq!(
             (row.status.as_str(), row.user_id.as_str()),
@@ -348,6 +349,64 @@ async fn an_open_that_waited_is_checked_again_and_a_running_one_ends() {
     assert_eq!(said(&next), (404, "page_not_found"));
 }
 
+/// TA-R179, TA-R180: the core is told who presses, from VAM's records, and a press can't say it.
+#[tokio::test]
+async fn the_core_is_told_who_presses() {
+    let (world, id, _place) = shared(&["col"]).await;
+    give(&world, &id, "col", Some(Level::Use));
+    let store = &world.chat.node.store;
+    // Somebody else's display name stays beside their own login name.
+    store.set_display_name("col", Some("Asha Rao")).unwrap();
+    let from = world.guest.seen().len();
+    let pressed = press(&world, &id, "col", Some("p1")).await;
+    assert_eq!(said(&pressed), (200, ""), "{}", pressed.body);
+    let seen = world.guest.seen();
+    let told = seen[from..].iter().find_map(|sent| match &sent.core.ask {
+        vam_spec::app_core::CoreAsk::Press { person, .. } => person.clone(),
+        _ => None,
+    });
+    assert_eq!(told.as_deref(), Some("Asha Rao (col)"));
+
+    let mut job = press_of(&world, &id, "col", Some("p2"));
+    job.input = json!({"title": "tea", "person": "Somebody"});
+    let refused = app_call::handle(job).await;
+    assert_eq!(said(&refused), (400, "input_invalid"), "{}", refused.body);
+    assert_eq!(refused.body["field"], "person");
+}
+
+/// TA-R177: the owner always reads that they approve, a colleague if the owner picked them.
+#[tokio::test]
+async fn a_read_of_the_app_says_who_approves() {
+    let (world, id, _place) = shared(&["col"]).await;
+    let store = &world.chat.node.store;
+    let owner = owner(&world, &id);
+    let told = |who: String| {
+        let (world, id) = (&world, &id);
+        async move {
+            let (status, body) = super::app_place::read_page(world, &who, id).await;
+            assert_eq!(status, 200, "{body}");
+            body["page"]["approver"].clone()
+        }
+    };
+    assert_eq!(told(owner.clone()).await, true);
+    for approver in [false, true] {
+        let to = Audience {
+            audience: "users".into(),
+            org_level: None,
+            people: vec![Named {
+                user_id: "col".into(),
+                level: Some(Level::Use),
+                approver,
+            }],
+        };
+        assert!(store.save_page_audience(&owner, &id, &to).unwrap());
+        assert_eq!(told("col".into()).await, approver);
+    }
+    // By the company alone nobody is one.
+    company(&world, &id, Level::Use);
+    assert_eq!(told("col".into()).await, false);
+}
+
 // ---- the shared answer (team-apps TA-R56, TA-R57) --------------------------------------------
 
 /// TA-R56: 50 opens of different people after one press make one look. Each is checked right
@@ -362,7 +421,9 @@ async fn fifty_opens_after_a_press_make_one_look() {
         let to = Audience {
             audience: "users".into(),
             org_level: None,
-            people: named.map(|who| (who.clone(), Some(Level::Look))).collect(),
+            people: named
+                .map(|who| (who.clone(), Some(Level::Look)).into())
+                .collect(),
         };
         let owner = owner(&world, &id);
         assert!(store.save_page_audience(&owner, &id, &to).unwrap());

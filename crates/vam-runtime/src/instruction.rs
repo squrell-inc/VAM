@@ -207,6 +207,11 @@ pub fn machine_facts_at(root: &Path) -> String {
 }
 
 /// The agent's name as people see it.
+/// The person of the run, as the host names them (TA-R181); empty when it did not.
+pub(crate) fn run_person(inputs: Option<&Struct>) -> String {
+    field_str(inputs, "run_person")
+}
+
 pub(crate) fn agent_name(inputs: Option<&Struct>) -> String {
     field_str(inputs, "agent_display_name")
 }

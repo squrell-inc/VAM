@@ -94,7 +94,7 @@ fn a_new_level_alone_reaches_the_copy() {
         let to = Audience {
             audience: "org".into(),
             org_level: Some(org),
-            people: vec![("bob".into(), Some(bob))],
+            people: vec![("bob".to_string(), Some(bob)).into()],
         };
         assert!(lab.store.save_page_audience("alice", &page, &to).unwrap());
         lab.good_round();
@@ -106,6 +106,32 @@ fn a_new_level_alone_reaches_the_copy() {
     assert_eq!(share(Level::Look, Level::Use), said("look", "use"));
     assert_eq!(share(Level::Look, Level::Change), said("look", "change"));
     assert_eq!(share(Level::Use, Level::Change), said("use", "change"));
+}
+
+/// Who approves is part of the copy: a new pick alone sends a new list (team-apps TA-R178).
+#[test]
+fn a_new_approver_alone_reaches_the_copy() {
+    use crate::page_share::{Audience, Level, Named};
+    let lab = CopiesLab::with_copies();
+    lab.add_user("bob");
+    let page = lab.app("bills", &[("a", b"1")]);
+    let share = |approver: bool| {
+        let to = Audience {
+            audience: "users".into(),
+            org_level: None,
+            people: vec![Named {
+                user_id: "bob".into(),
+                level: Some(Level::Use),
+                approver,
+            }],
+        };
+        assert!(lab.store.save_page_audience("alice", &page, &to).unwrap());
+        lab.good_round();
+        lab.opened(&page).list.page.approvers
+    };
+    assert!(share(false).is_empty());
+    assert_eq!(share(true), ["bob".to_string()].into());
+    assert!(share(false).is_empty());
 }
 
 #[test]

@@ -1230,6 +1230,19 @@ async fn a_dropped_press_ends_its_row() {
 
 // ---- the answer (UA-R34 to UA-R36) ------------------------------------------------------------
 
+#[tokio::test]
+async fn a_repeat_of_a_press_whose_input_was_deleted_says_so() {
+    let w = with_cash(&[]);
+    let ok = Reply::ok(json!({}));
+    let row = ended(&w, "c1", &add(5), true, status::OK, &ok);
+    let page = row.page_id.unwrap();
+    crate::page_calls::forget_calls_in(&w.store.pages_conn().unwrap(), &page).unwrap();
+    let (text, failed) = execute(&w, "c1", add(5)).await;
+    assert!(failed, "{text}");
+    assert!(text.contains("what it sent is deleted"), "{text}");
+    assert!(!text.contains("nothing was pressed"), "{text}");
+}
+
 #[test]
 fn a_press_that_works_answers_with_the_result_and_the_new_data() {
     let w = with_cash(&[]);
@@ -1643,4 +1656,69 @@ fn an_app_call_keeps_the_cards_of_use_app_and_drops_the_defaults() {
         save(&w, RULE, "deny");
         denied(&intent(&w, "denied", add(1)));
     }
+}
+
+/// TA-R173: an agent is refused before any card, whatever its rule says, also for its owner, and
+/// reads the mark on the button.
+#[tokio::test]
+async fn an_approvers_only_button_is_never_pressed_by_an_agent() {
+    let mut actions = cash_actions();
+    actions["approve"] = json!({ "askFirst": true, "approversOnly": true, "input": {} });
+    for rule in [Allow, Ask] {
+        let w = desk(&[(RULE, rule)]);
+        publish_app(&w, CASH, "Petty cash", &manifest(actions.clone()));
+        for values in [json!({}), json!({ "no_such_value": 1 })] {
+            let press = json!({ "app": CASH, "button": "approve", "values": values });
+            // Twice: a repeat of the call is told the same.
+            for _ in 0..2 {
+                let (answer, failed) = call(&w, "c1", press.clone()).await;
+                assert!(failed, "{answer}");
+                assert_eq!(
+                    answer,
+                    "approvers_only: a person must press this button in the app; \
+                     nothing was pressed"
+                );
+            }
+        }
+        assert_eq!(rows(&w), 0);
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM hitl_pending"), 0);
+    }
+    let w = desk(&[(RULE, Allow)]);
+    publish_app(&w, CASH, "Petty cash", &manifest(actions));
+    let (answer, _) = call(&w, "r1", json!({ "app": CASH })).await;
+    assert_eq!(
+        answer.matches(r#""approversOnly":true"#).count(),
+        1,
+        "{answer}"
+    );
+}
+
+/// TA-R172: a press over the limit of refused ones leaves no row, and the agent is still told
+/// that nothing was pressed.
+#[tokio::test]
+async fn a_refused_press_over_the_limit_says_that_nothing_was_pressed() {
+    let w = with_cash(&[]);
+    let reply = Reply::error(403, "PermissionDenied", "approvers_only", "no");
+    for i in 0..30 {
+        let id = format!("old{i}");
+        let row = ended(&w, &id, &add(5), true, status::RUNNING, &reply);
+        finish(&w, &row.call_id, status::REFUSED, &reply, None);
+    }
+    assert_allowed(&intent(&w, "c1", add(5)));
+    let turn = crate::app_queue::queues()
+        .call_turn(&space(&w))
+        .await
+        .unwrap();
+    let (answer, ()) = tokio::join!(execute(&w, "c1", add(5)), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        w.store
+            .update_observed_state(SESSION, ObservedState::Terminating)
+            .unwrap();
+        drop(turn);
+    });
+    assert_eq!(
+        answer.0,
+        "run_ended: the run was stopped or has ended; nothing was pressed"
+    );
+    assert_eq!(rows(&w), 30);
 }

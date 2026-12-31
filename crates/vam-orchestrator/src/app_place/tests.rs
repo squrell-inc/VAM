@@ -428,8 +428,8 @@ async fn a_colleagues_pin_of_a_shared_app_is_not_refreshed_by_an_agent() {
         .unwrap();
     let share = |audience: &str, people: &[String]| {
         let mut to = Audience::without_levels(audience, people);
-        for (_, level) in &mut to.people {
-            *level = Some(Level::Use);
+        for person in &mut to.people {
+            person.level = Some(Level::Use);
         }
         assert!(old.store.save_page_audience(OWNER, &old.page, &to).unwrap());
     };

@@ -618,6 +618,7 @@ fn example() -> Example {
             audience_user_ids: vec!["u-ben".into()],
             org_level: None,
             audience_levels: Default::default(),
+            approvers: Default::default(),
         },
         workspace: WorkspaceFacts {
             space_id: "sp-1".into(),
@@ -1104,5 +1105,17 @@ fn a_list_holds_levels_only_when_there_are_some() {
     let with = serde_json::to_value(&page).unwrap();
     assert_eq!(with["orgLevel"], "look");
     assert_eq!(with["audienceLevels"]["u-ben"], "use");
+    assert_eq!(
+        serde_json::from_value::<PageFacts>(with).unwrap(),
+        page.clone()
+    );
+    // Team-apps TA-R178: a list without the field reads as nobody.
+    assert!(serde_json::to_value(&page)
+        .unwrap()
+        .get("approvers")
+        .is_none());
+    page.approvers = ["u-ben".to_string()].into();
+    let with = serde_json::to_value(&page).unwrap();
+    assert_eq!(with["approvers"], serde_json::json!(["u-ben"]));
     assert_eq!(serde_json::from_value::<PageFacts>(with).unwrap(), page);
 }

@@ -68,7 +68,7 @@ Status: met
 Proves: an-owner-passes-an-app-on; Unproven (unit test: vam-orchestrator VAM stopped before and after the commit; each table that names an owner; a machine that can't save)
 Status: met
 
-**TA-R202** WHEN the owner changes THE SYSTEM SHALL keep the page id, the address, versions, data, history, activity, pins, approvers and everyone's level, take away the new owner's own row in the list of people, and give an old owner whose account is open the level "change", not as an approver, which the new owner can take away. An app that only its owner had is then shared with the old owner. This may make 51 named people; the next save asks for 50 (question 5).
+**TA-R202** WHEN the owner changes THE SYSTEM SHALL keep the page id, the address, versions, data, history, activity, pins, approvers and everyone's level, take away the new owner's own row in the list of people, and give an old owner whose account is open the level "change", not as an approver, which the new owner can take away. The values typed in the old owner's own presses, and the hashes of what they sent, are deleted in the same commit (TA-R184); other people's stay. An app that only its owner had is then shared with the old owner. This may make 51 named people; the next save asks for 50 (question 5).
 Proves: an-owner-passes-an-app-on; Unproven (unit test: vam-orchestrator each audience, 50 named people, a closed old owner)
 Status: met
 
@@ -84,11 +84,11 @@ Status: met
 **TA-R205** WHEN an app is passed on THE SYSTEM SHALL send the new owner, unless they did it themselves, one notice "<name> passed <app> on to you", which opens the app (question 2), take away their open "shared with you" notice for it, move an open notice that the app's data isn't saved from the old to the new owner, and show everyone the note about typed values again (`app_told` of the app is emptied), because it names who sees them.
 Proves: an-owner-passes-an-app-on; Unproven (unit test: vam-orchestrator a not-saved notice; an admin who passes it to themselves gets none)
 Contract: the kinds of `GET /v1/notifications`
-Status: pending (all but `app_told`: phase 6 is not in the lane, so it empties it when it lands)
+Status: met
 
 **TA-R206** WHEN an app is passed on THE SYSTEM SHALL write the kind `owner` to its activity, with who did it, the old and the new owner, and whether an admin did it, in the same commit. Whichever of phases 6 and 7 is built first makes the table `app_events`.
 Proves: an-admin-passes-on-the-apps-of-a-closed-account (the new owner reads it)
-Status: met (written and tested; reading it in the app comes with phase 6's route)
+Status: met
 
 **TA-R207** WHEN the same request comes again because its answer was lost THE SYSTEM SHALL answer 200 to the person who passed the app on, as the last `owner` entry of TA-R206 says, as long as the one they named still has it, and send no second notice.
 Proves: Unproven (unit test: vam-orchestrator the old owner and an admin repeat it; passed on once more in between)
@@ -154,6 +154,7 @@ One pull request. Needs phase 2 only. Can be built beside phases 4, 5 and 6; the
 | 2026-12-30 | TA-R53 | B | coordinator for Roshan | | Sharing and deleting no longer wait for good (TA-R200). In the design |
 | 2026-12-30 | TA-R59 | B | coordinator for Roshan | | A second kind of notice about shared apps (TA-R205) |
 | 2026-12-31 | TA-R200 | B | coordinator for Roshan | | The check "that person is the owner already" (400) comes after access (403, 404), not with the body: a stranger can't learn that an app exists (TA-R46). Body and `person_not_active` stay first |
+| 2026-12-31 | TA-R202 | B | coordinator for Roshan, 2026-12-31 | | The values and hashes of the old owner's own presses are deleted when the app is passed on; other people's stay |
 
 ## Questions to the owner
 

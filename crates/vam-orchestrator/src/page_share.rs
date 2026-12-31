@@ -7,7 +7,7 @@
 //! on the next read (SL-R5). Every refusal is `None`, which the routes answer exactly as a missing
 //! page (SL-R3).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -70,7 +70,28 @@ pub struct Audience {
     /// The level of the whole company, for an app with `org`.
     pub org_level: Option<Level>,
     /// The people named, each with their level on an app.
-    pub people: Vec<(String, Option<Level>)>,
+    pub people: Vec<Named>,
+}
+
+/// A person the audience names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub user_id: String,
+    /// Their level by name, on an app.
+    pub level: Option<Level>,
+    /// The owner picked them to press the approvers-only buttons (team-apps TA-R176).
+    pub approver: bool,
+}
+
+/// A person who is no approver.
+impl From<(String, Option<Level>)> for Named {
+    fn from((user_id, level): (String, Option<Level>)) -> Named {
+        Named {
+            user_id,
+            level,
+            approver: false,
+        }
+    }
 }
 
 impl Audience {
@@ -79,12 +100,15 @@ impl Audience {
         Audience {
             audience: audience.to_string(),
             org_level: None,
-            people: user_ids.iter().map(|id| (id.clone(), None)).collect(),
+            people: user_ids
+                .iter()
+                .map(|id| Named::from((id.clone(), None)))
+                .collect(),
         }
     }
 
     pub fn user_ids(&self) -> Vec<String> {
-        self.people.iter().map(|(id, _)| id.clone()).collect()
+        self.people.iter().map(|p| p.user_id.clone()).collect()
     }
 }
 
@@ -417,6 +441,8 @@ pub struct AudiencePerson {
     pub display_name: Option<String>,
     /// Their level by name on an app.
     pub level: Option<Level>,
+    /// Stored as one who may press the approvers-only buttons.
+    pub approver: bool,
 }
 
 pub fn now_secs() -> i64 {
@@ -445,6 +471,8 @@ pub(crate) fn set_page_audience_in(
     let now = now_secs();
     // Read before the rows go: who already had a level by name is not told again (TA-R60).
     let told_before = named_levels_in(tx, page_id)?;
+    // Read before the change too: the activity list says what it was (TA-R186).
+    let had = crate::app_events::sharing_in(tx, page_id)?;
     let changed = tx.execute(
         "UPDATE pages SET audience = ?3, audience_updated_at = ?4,
              org_level = CASE WHEN kind = 'app' AND ?3 = 'org' THEN ?5 END
@@ -464,13 +492,21 @@ pub(crate) fn set_page_audience_in(
         "DELETE FROM page_audience_users WHERE page_id = ?1",
         params![page_id],
     )?;
-    for (id, level) in &to.people {
+    for person in &to.people {
         tx.execute(
-            "INSERT OR IGNORE INTO page_audience_users (page_id, user_id, added_at, level)
-             SELECT page_id, ?2, ?3, CASE WHEN kind = 'app' THEN ?4 END FROM pages
+            "INSERT OR IGNORE INTO page_audience_users
+                 (page_id, user_id, added_at, level, approver)
+             SELECT page_id, ?2, ?3, CASE WHEN kind = 'app' THEN ?4 END,
+                 CASE WHEN kind = 'app' THEN ?5 ELSE 0 END FROM pages
              WHERE page_id = ?1
                  AND (audience = 'users' OR (audience = 'org' AND kind = 'app'))",
-            params![page_id, id, now, level.map(Level::as_str)],
+            params![
+                page_id,
+                person.user_id,
+                now,
+                person.level.map(Level::as_str),
+                person.approver
+            ],
         )?;
     }
     tx.execute(
@@ -478,6 +514,10 @@ pub(crate) fn set_page_audience_in(
             (SELECT user_id FROM users WHERE deactivated_at IS NOT NULL)",
         params![page_id],
     )?;
+    if let Some(had) = &had {
+        let by = crate::owner::resolved_owner(owner);
+        crate::app_events::note_sharing_in(tx, page_id, by, had)?;
+    }
     let named = named_levels_in(tx, page_id)?;
     for person in named.keys() {
         if !told_before.contains_key(person) {
@@ -583,6 +623,53 @@ impl SqliteWorkflowStore {
         named_levels_in(&*self.pages_conn()?, page_id)
     }
 
+    /// Whether the person is stored as an approver of the page (team-apps TA-R177).
+    pub(crate) fn page_approver(
+        &self,
+        page_id: &str,
+        user_id: &str,
+    ) -> Result<bool, OrchestratorError> {
+        let sql = "SELECT 1 FROM page_audience_users
+             WHERE page_id = ?1 AND user_id = ?2 AND approver = 1";
+        let found = self
+            .pages_conn()?
+            .query_row(sql, params![page_id, user_id], |_| Ok(()))
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// Whether the person is stored as an approver and still has "use" or "change" by name
+    /// (team-apps TA-R171): the company's level does not count. It doesn't look at the account or
+    /// at whether the page is shared: ask for the level first.
+    pub(crate) fn may_approve(
+        &self,
+        page_id: &str,
+        user_id: &str,
+    ) -> Result<bool, OrchestratorError> {
+        let sql = "SELECT 1 FROM page_audience_users
+             WHERE page_id = ?1 AND user_id = ?2 AND approver = 1 AND level IN ('use', 'change')";
+        let found = self
+            .pages_conn()?
+            .query_row(sql, params![page_id, user_id], |_| Ok(()))
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// The approvers stored for the page, deactivated people too.
+    pub(crate) fn page_approvers(
+        &self,
+        page_id: &str,
+    ) -> Result<BTreeSet<String>, OrchestratorError> {
+        let connection = self.pages_conn()?;
+        let mut stmt = connection.prepare(
+            "SELECT user_id FROM page_audience_users WHERE page_id = ?1 AND approver = 1",
+        )?;
+        let rows = stmt
+            .query_map(params![page_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
     /// The user ids stored for the page, deactivated or not, sorted.
     pub fn page_audience_user_ids(&self, page_id: &str) -> Result<Vec<String>, OrchestratorError> {
         let connection = self.pages_conn()?;
@@ -602,7 +689,7 @@ impl SqliteWorkflowStore {
     ) -> Result<Vec<AudiencePerson>, OrchestratorError> {
         let connection = self.pages_conn()?;
         let mut stmt = connection.prepare(
-            "SELECT u.user_id, u.username, u.display_name, a.level
+            "SELECT u.user_id, u.username, u.display_name, a.level, a.approver
              FROM page_audience_users a JOIN users u ON u.user_id = a.user_id
              WHERE a.page_id = ?1 AND u.deactivated_at IS NULL
              ORDER BY a.added_at, u.user_id",
@@ -617,6 +704,7 @@ impl SqliteWorkflowStore {
                         .get::<_, Option<String>>(3)?
                         .as_deref()
                         .and_then(Level::parse),
+                    approver: r.get(4)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -815,7 +903,10 @@ mod tests {
         let to = Audience {
             audience: audience.to_string(),
             org_level,
-            people: people.iter().map(|(p, l)| (p.to_string(), *l)).collect(),
+            people: people
+                .iter()
+                .map(|(p, l)| (p.to_string(), *l).into())
+                .collect(),
         };
         assert!(store.save_page_audience("alice", id, &to).unwrap());
     }
@@ -1094,7 +1185,8 @@ mod tests {
                 "UPDATE pages SET kind = 'app', space_id = 'sp_two', audience = 'org'
                      WHERE page_id = '{company}';
                  ALTER TABLE pages DROP COLUMN org_level;
-                 ALTER TABLE page_audience_users DROP COLUMN level;"
+                 ALTER TABLE page_audience_users DROP COLUMN level;
+                 ALTER TABLE page_audience_users DROP COLUMN approver;"
             ))
             .unwrap();
             crate::app_place::make_place_in(&conn, "sp_two", "alice", &company).unwrap();
@@ -1105,6 +1197,7 @@ mod tests {
         assert_eq!(level(&store, "bob", &company), "none");
         assert_eq!(level(&store, "alice", &people), "owner");
         assert_eq!(store.page_audience_user_ids(&people).unwrap(), vec!["bob"]);
+        assert!(store.page_approvers(&people).unwrap().is_empty());
     }
 
     /// SL-R2, SL-R5, SL-R6: the owner always reads; the others by audience, read fresh each call;
