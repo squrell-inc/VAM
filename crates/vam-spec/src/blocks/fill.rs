@@ -347,7 +347,7 @@ impl Context {
 
     fn missing(&self) -> Error {
         self.stop(
-            "a name of this part is not in its data",
+            NOT_THERE,
             "Check the spelling; a part sees only its parameters and their fields.",
         )
     }
@@ -452,6 +452,34 @@ fn run(
     })
 }
 
+const NOT_THERE: &str = "a name of this part is not in its data";
+
+/// The words of a name that is not there, with the paths that line `line` of the part writes: the
+/// agent's own words, never the data's.
+fn missing_words(source: &str, line: u32) -> String {
+    let text = source
+        .split('\n')
+        .nth((line as usize).saturating_sub(1))
+        .unwrap_or_default();
+    let mut paths: Vec<&str> = Vec::new();
+    for code in text.split('{').skip(1) {
+        let code = code.split('}').next().unwrap_or_default();
+        let inside = code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'));
+        for word in inside {
+            let path = word.contains('.')
+                && word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+            if path && !paths.contains(&word) && paths.len() < 4 {
+                paths.push(word);
+            }
+        }
+    }
+    let mut words = NOT_THERE.to_string();
+    if !paths.is_empty() {
+        words.push_str(&format!(" (this line reads {})", paths.join(", ")));
+    }
+    words
+}
+
 fn engine_and_check(
     filler: &Filler,
     values: BTreeMap<&str, Value>,
@@ -518,6 +546,10 @@ fn engine_and_check(
             let why = context.used.lock().ok().and_then(|used| used.why);
             return match (why, error.kind()) {
                 _ if output.full => fault(Code::TooMany, line, TOO_LONG, TOO_LONG_FIX),
+                (Some((NOT_THERE, fix)), _) => {
+                    let words = missing_words(&filler.source, line);
+                    fault(Code::HtmlInvalid, line, &words, fix)
+                }
                 (Some((message, fix)), _) => fault(Code::HtmlInvalid, line, message, fix),
                 (None, ErrorKind::OutOfFuel) => fault(
                     Code::TooMany,
@@ -528,7 +560,7 @@ fn engine_and_check(
                 (None, ErrorKind::UndefinedError) => fault(
                     Code::BadPath,
                     line,
-                    "a name of this part is not in its data",
+                    &missing_words(&filler.source, line),
                     "Check the spelling; a part sees only its parameters and their fields.",
                 ),
                 _ => fault(

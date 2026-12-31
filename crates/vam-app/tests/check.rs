@@ -722,3 +722,32 @@ fn the_case_counts_in_the_defaults_that_sqlite_reads_as_a_text() {
         assert!(same(written, &written.to_lowercase()), "{written}");
     }
 }
+
+/// FA-R322: what a publish fills the HTML parts with: the empty tables, then the first 20 rows.
+#[test]
+fn an_app_with_an_html_part_gets_the_data_of_its_questions() {
+    let part = (
+        "parts/list.html",
+        "<!-- Rows(rows) -->\n<p>{{ rows|length }}</p>\n",
+    );
+    let queries = (
+        "queries.sql",
+        "-- name: todos :many\nselect title from todo order by id;\n\
+         -- name: left :one\nselect count(*) as n from todo;\n",
+    );
+    let many: Vec<String> = (0..30)
+        .map(|i| format!("insert into todo (title) values ('t{i}');"))
+        .collect();
+    let many = many.join("\n");
+    let got = check(&[part, queries, ("sample.sql", &many)]);
+    assert!(got.ok, "{got:?}");
+    let tried = &got.core.as_ref().unwrap().tried;
+    assert_eq!(tried.len(), 2, "{tried:?}");
+    assert_eq!(tried[0]["todos"], json!([]));
+    assert_eq!(tried[0]["left"], json!({"n": 0}));
+    assert_eq!(tried[1]["todos"].as_array().unwrap().len(), 20);
+    assert_eq!(tried[1]["left"], json!({"n": 30}));
+
+    let without = check(&[queries]);
+    assert!(without.core.as_ref().unwrap().tried.is_empty());
+}

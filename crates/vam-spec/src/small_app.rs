@@ -19,8 +19,10 @@ use crate::app_manifest::{
 };
 use crate::app_output::{clip_chars, read_core, MAX_APP_MESSAGE_CHARS};
 #[cfg(feature = "blocks")]
+use crate::app_place::At;
+#[cfg(feature = "blocks")]
 use crate::blocks::{
-    check_asking, draw_app_issues, CheckOptions, Checked, Issue, Kind, Severity, Theme,
+    check_asking, draw_app_issues, with_here, CheckOptions, Checked, Issue, Kind, Severity, Theme,
 };
 use crate::v1::RunAppHandlerResponse;
 #[cfg(feature = "blocks")]
@@ -55,17 +57,8 @@ pub struct ReadApp {
 
 /// Reads the files of an app, by name inside its folder, as the shared reader judges them. The
 /// error is one fault for each file that is not text, the first [`MAX_FAULTS`] by name. The caller asks
-/// [`app_files::too_large`] before it reads a file.
-///
-/// Publish and `try_app` both read through this, so both refuse what is not built yet (full-apps
-/// FA13): `parts/` and own blocks, until its W7.
-pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
-    let parts: Vec<String> = raw
-        .keys()
-        .filter(|name| name.starts_with("parts/"))
-        .cloned()
-        .collect();
-    raw.retain(|name, _| !name.starts_with("parts/"));
+/// [`app_files::too_large`] before it reads a file. Publish and `try_app` both read through this.
+pub fn read_app(raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
     let mut files = Files::new();
     let mut not_text = Vec::new();
     for (name, bytes) in raw {
@@ -86,37 +79,12 @@ pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault
     if !not_text.is_empty() {
         return Err(not_text);
     }
-    let mut app = app_files::read(&files).map_err(|mut faults| {
+    let app = app_files::read(&files).map_err(|mut faults| {
         for fault in faults.iter_mut().filter(|f| f.wrong == app_files::MISSING) {
             fault.fix = WRITE_IT.to_string();
         }
         faults
     });
-    let not_yet = |file: String, line, fix: &str| Fault {
-        file,
-        line,
-        place: None,
-        wrong: "not in this part yet".to_string(),
-        fix: fix.to_string(),
-    };
-    let mut early: Vec<Fault> = parts
-        .into_iter()
-        .map(|file| not_yet(clip_chars(&file, MAX_WRONG_CHARS), None, "Remove it."))
-        .collect();
-    let own = files
-        .get("app.blocks")
-        .and_then(|text| app_files::own_block_line(text));
-    early.extend(own.map(|line| {
-        let fix = "Write the pieces where they are used.";
-        not_yet("app.blocks".to_string(), Some(line), fix)
-    }));
-    if !early.is_empty() {
-        let mut faults = app.err().unwrap_or_default();
-        faults.extend(early);
-        faults.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
-        faults.truncate(MAX_FAULTS);
-        app = Err(faults);
-    }
     Ok(ReadApp { files, app })
 }
 
@@ -565,6 +533,19 @@ fn table_notes(notes: &TableNotes) -> Value {
 /// warnings, or at most 20 faults of it and of the marks in `actions.sql`, by file and line.
 #[cfg(feature = "blocks")]
 pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checked, Vec<Fault>> {
+    page_faults_tried(files, app, page_json, &[])
+}
+
+/// [`page_faults`], and each screen with HTML parts drawn with each of `tried`, the data of the
+/// check: a hole that names what is not there, or a part over a limit, is a fault
+/// (full-apps FA-R321, FA-R322).
+#[cfg(feature = "blocks")]
+pub fn page_faults_tried(
+    files: &Files,
+    app: &App,
+    page_json: &Value,
+    tried: &[Map<String, Value>],
+) -> Result<Checked, Vec<Fault>> {
     let program = files.get(SCREEN).map(String::as_str).unwrap_or_default();
     let opts = CheckOptions {
         kind: Kind::App,
@@ -572,14 +553,19 @@ pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checke
         app: Some(app),
     };
     if !app.screens.is_empty() {
-        return screens::page_faults(files, app, page_json, &opts);
+        return screens::page_faults(files, app, page_json, &opts, tried);
     }
     let schema = page_json.get("schema").cloned();
     let (checked, asking) = check_asking(program, Some(page_json), schema, &opts);
 
     let mut faults = mark_faults(app, &asking);
     match checked {
-        Ok(checked) if faults.is_empty() => return Ok(checked),
+        Ok(checked) if faults.is_empty() => {
+            faults = tried_faults(&checked, tried, None);
+            if faults.is_empty() {
+                return Ok(checked);
+            }
+        }
         Ok(_) => {}
         Err(failed) => faults.extend(
             failed
@@ -592,6 +578,26 @@ pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checke
     faults.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
     faults.truncate(MAX_FAULTS);
     Err(faults)
+}
+
+/// The faults of drawing `checked` with each of `tried`, at the place `at` of an app with
+/// screens. Only HTML parts can fail so.
+#[cfg(feature = "blocks")]
+fn tried_faults(checked: &Checked, tried: &[Map<String, Value>], at: Option<&At>) -> Vec<Fault> {
+    let mut faults: Vec<Fault> = Vec::new();
+    if checked.parts.is_empty() {
+        return faults;
+    }
+    for data in tried {
+        let data = Value::Object(data.clone());
+        let data = at.map_or_else(|| data.clone(), |at| with_here(&data, at));
+        for fault in drawn(checked, &data).err().into_iter().flatten() {
+            if faults.len() < MAX_FAULTS && !faults.contains(&fault) {
+                faults.push(fault);
+            }
+        }
+    }
+    faults
 }
 
 /// The actions marked `:free` that the page asks about.
@@ -685,6 +691,8 @@ impl FileSource for NoFiles {
 
 #[cfg(all(test, feature = "blocks"))]
 mod ask_tests;
+#[cfg(all(test, feature = "blocks"))]
+mod own_tests;
 #[cfg(all(test, feature = "blocks"))]
 mod page_tests;
 #[cfg(all(test, feature = "blocks"))]

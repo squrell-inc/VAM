@@ -15,7 +15,9 @@ pub(crate) type Site = (String, u32);
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Origins {
     /// The entries from 1 on. Entry 0 is `app.blocks` with no use, so its lines stay as they are.
-    entries: Vec<(String, Option<Site>)>,
+    entries: Vec<(String, Option<Site>, bool)>,
+    /// What is written now comes from `app.blocks`, the frame, also through own blocks.
+    pub(crate) from_frame: bool,
     /// For a screen checked with its frame: the lines of the frame, and the file whose lines
     /// stand behind them.
     screen: Option<(u32, String)>,
@@ -26,8 +28,8 @@ impl Origins {
     /// For the program of `frame_lines` lines of `app.blocks` and then those of `file`.
     pub(crate) fn of_screen(frame_lines: u32, file: String) -> Self {
         Self {
-            entries: Vec::new(),
             screen: Some((frame_lines, file)),
+            ..Self::default()
         }
     }
 
@@ -35,7 +37,7 @@ impl Origins {
     /// The file and the line in it that `line` stands for; `file` where nothing else is known.
     pub(crate) fn place<'a>(&'a self, line: u32, file: &'a str) -> (&'a str, u32) {
         match (self.entry(line), &self.screen) {
-            (Some((own, _)), _) => (own, line % STRIDE),
+            (Some((own, ..)), _) => (own, line % STRIDE),
             (None, Some((frame_lines, screen))) if line > *frame_lines => {
                 (screen, line - frame_lines)
             }
@@ -48,11 +50,13 @@ impl Origins {
         if line == 0 || (file == APP && used.is_none()) {
             return line;
         }
-        let same = |e: &(String, Option<Site>)| e.0 == file && e.1.as_ref() == used;
+        let frame = self.from_frame;
+        let same =
+            |e: &(String, Option<Site>, bool)| e.0 == file && e.1.as_ref() == used && e.2 == frame;
         let at = match self.entries.iter().position(same) {
             Some(at) => at,
             None if self.entries.len() as u32 + 1 < u32::MAX / STRIDE => {
-                self.entries.push((file.to_string(), used.cloned()));
+                self.entries.push((file.to_string(), used.cloned(), frame));
                 self.entries.len() - 1
             }
             None => return line,
@@ -60,7 +64,13 @@ impl Origins {
         (at as u32 + 1) * STRIDE + line
     }
 
-    fn entry(&self, line: u32) -> Option<&(String, Option<Site>)> {
+    #[cfg(feature = "blocks")]
+    /// Whether a line that stands for another file is one of the frame; `None` for a plain line.
+    pub(crate) fn in_frame(&self, line: u32) -> Option<bool> {
+        self.entry(line).map(|e| e.2)
+    }
+
+    fn entry(&self, line: u32) -> Option<&(String, Option<Site>, bool)> {
         let at = (line / STRIDE).checked_sub(1)?;
         self.entries.get(at as usize)
     }
@@ -73,9 +83,9 @@ impl Origins {
     /// Gives an issue its file and line, and returns the use, if the fault comes from one. An issue
     /// of `app.blocks` itself is left as it is.
     pub(crate) fn resolve(&self, issue: &mut Issue) -> Option<Site> {
-        let Some((file, used)) = self.entry(issue.line) else {
+        let Some((file, used, _)) = self.entry(issue.line) else {
             if let Some((frame_lines, screen)) = &self.screen {
-                if issue.line > *frame_lines {
+                if issue.file.is_none() && issue.line > *frame_lines {
                     issue.file = Some(screen.clone());
                     issue.line -= frame_lines;
                 }

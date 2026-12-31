@@ -25,7 +25,7 @@ use fault::{near, Bad, Faults};
 pub use folders::{screen_name, MAX_FILES, MAX_SCREENS};
 pub use header::slots;
 pub use logic::LIB;
-pub use parts::{own_block_line, Body, OwnBlock, MAX_OWN_BLOCKS, MAX_PARAMS};
+pub use parts::{own_blocks, Body, OwnBlock, MAX_OWN_BLOCKS, MAX_PARAMS};
 pub use screens::{questions_of, screen_source, Screen};
 pub use sql::Sql;
 use statement::Of;

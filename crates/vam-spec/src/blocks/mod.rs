@@ -59,12 +59,14 @@ mod tests;
 #[cfg(feature = "blocks")]
 pub(crate) use app::draw_app_issues;
 #[cfg(feature = "blocks")]
-pub use app::{check_app_page, check_app_screen, draw_app_page};
+pub use app::{check_app_page, check_app_screen, draw_app_open, draw_app_page};
 #[cfg(feature = "blocks")]
 pub use catalog::{
     catalog, catalog_digest, parse_catalog, Catalog, Component, PropSpec, PropType, CATALOG_JSON,
 };
 #[cfg(feature = "blocks")]
+#[cfg(feature = "blocks")]
+pub(crate) use check::screens::targets_of;
 #[cfg(feature = "blocks")]
 pub use check::screens::{check_screen, screen_targets};
 #[cfg(feature = "blocks")]
@@ -208,6 +210,46 @@ pub(crate) fn check_with_schema(
 }
 
 #[cfg(feature = "blocks")]
+/// The own blocks that can be used, and what is wrong with their names: one that is a piece of
+/// VAM can't, and one that nothing uses only warns (FA-R310, FA-R314).
+pub(crate) fn judged_own<'a>(
+    cat: &Catalog,
+    own: &'a [crate::app_files::OwnBlock],
+) -> (Vec<&'a crate::app_files::OwnBlock>, Vec<Issue>) {
+    let mut blocks = Vec::new();
+    let mut issues = Vec::new();
+    for block in own {
+        let name = block.name.as_str();
+        let piece = cat.component(name).is_some() || cat.aliases.contains_key(name);
+        let (severity, code, message, fix) = if piece {
+            (
+                Severity::Error,
+                Code::DuplicateName,
+                format!("`{name}` is the name of a piece of VAM"),
+                "give the own block another name",
+            )
+        } else if !block.used {
+            (
+                Severity::Warning,
+                Code::Unused,
+                format!("the own block `{name}` is not used"),
+                "use it, or remove it",
+            )
+        } else {
+            blocks.push(block);
+            continue;
+        };
+        let mut issue = Issue::new(severity, code, "/", block.line, 0, message, fix);
+        issue.file = Some(block.file.clone());
+        issues.push(issue);
+        if !piece {
+            blocks.push(block);
+        }
+    }
+    (blocks, issues)
+}
+
+#[cfg(feature = "blocks")]
 /// [`check_with_schema`], and the actions that the page asks about, which a program with errors
 /// has too.
 pub(crate) fn check_asking(
@@ -289,35 +331,8 @@ pub(crate) fn check_asking(
     let mut origins = origin::Origins::default();
     let mut parts = Parts::default();
     if let Some(app) = own {
-        let mut blocks = Vec::new();
-        for block in &app.blocks {
-            let (name, at) = (block.name.as_str(), block.file.clone());
-            let piece = cat.component(name).is_some() || cat.aliases.contains_key(name);
-            let (severity, code, message, fix) = if piece {
-                (
-                    Severity::Error,
-                    Code::DuplicateName,
-                    format!("`{name}` is the name of a piece of VAM"),
-                    "give the own block another name",
-                )
-            } else if !block.used {
-                (
-                    Severity::Warning,
-                    Code::Unused,
-                    format!("the own block `{name}` is not used"),
-                    "use it, or remove it",
-                )
-            } else {
-                blocks.push(block);
-                continue;
-            };
-            let mut issue = Issue::new(severity, code, "/", block.line, 0, message, fix);
-            issue.file = Some(at);
-            issues.push(issue);
-            if !piece {
-                blocks.push(block);
-            }
-        }
+        let (blocks, wrong) = judged_own(cat, &app.blocks);
+        issues.extend(wrong);
         let (read, wrong) = Parts::read(&blocks);
         parts = read;
         issues.extend(wrong);

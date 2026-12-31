@@ -317,9 +317,9 @@ fn no_reading(logic: &Reading, ended: Ended) -> NoData {
 }
 
 /// What one question gave.
-struct Asked {
+pub(crate) struct Asked {
     /// Not all of it when `bytes` is over the room that there was.
-    data: Value,
+    pub(crate) data: Value,
     more: bool,
     /// The page that was given, of a question with `:page`.
     page: Option<PageOf>,
@@ -384,7 +384,7 @@ fn step(
     Ok(taken)
 }
 
-fn ask(
+pub(crate) fn ask(
     conn: &Connection,
     question: &Question,
     values: &BTreeMap<String, Bound>,

@@ -6,9 +6,12 @@
 use serde_json::Value;
 use vam_page::{CleanPage, FileSource};
 
+use super::check::screens::check_screen_own;
+use super::fill::Mode;
 use super::{
-    app_words, check, check_screen, render_with_print, CheckOptions, Checked, Issue, Kind, Theme,
+    app_words, check, draw, render_with_print, CheckOptions, Checked, Failed, Issue, Kind, Theme,
 };
+use crate::app_files::{App, OwnBlock};
 
 fn issues_text(issues: &[Issue]) -> String {
     issues
@@ -19,19 +22,27 @@ fn issues_text(issues: &[Issue]) -> String {
 }
 
 /// Checks an app's program against its `page.json` and the data it is about to show. The error
-/// is the fault's text.
+/// is the fault's text. `blocks` are the own blocks of an app made of files; a part that can't
+/// be filled leaves its place empty (full-apps FA-R321).
 pub fn check_app_page(
     program: &str,
     page_json: &Value,
     data: Option<&Value>,
     files: &dyn FileSource,
+    blocks: &[OwnBlock],
 ) -> Result<Checked, String> {
+    let own = App {
+        blocks: blocks.to_vec(),
+        ..App::default()
+    };
     let opts = CheckOptions {
         kind: Kind::App,
         files: Some(files),
-        app: None,
+        // Only an app with own blocks is read as one made of files here.
+        app: (!blocks.is_empty()).then_some(&own),
     };
-    check(program, Some(page_json), data, &opts).map_err(|f| f.to_text())
+    let checked = check(program, Some(page_json), data, &opts);
+    opened(checked)
 }
 
 /// [`check_app_page`] for the screen `name` of an app with screens: the frame and that screen,
@@ -42,14 +53,21 @@ pub fn check_app_screen(
     name: &str,
     page_json: &Value,
     files: &dyn FileSource,
+    blocks: &[OwnBlock],
 ) -> Result<Checked, String> {
     let opts = CheckOptions {
         kind: Kind::App,
         files: Some(files),
         app: None,
     };
-    let (checked, _) = check_screen(frame, screen, name, page_json, &opts);
-    checked.map_err(|f| f.to_text())
+    let (checked, _) = check_screen_own(frame, screen, name, page_json, &opts, blocks);
+    opened(checked)
+}
+
+fn opened(checked: Result<Checked, Failed>) -> Result<Checked, String> {
+    let mut checked = checked.map_err(|f| f.to_text())?;
+    checked.parts.mode = Mode::Open;
+    Ok(checked)
 }
 
 /// Draws a checked app page with `data` (none is the empty state) and, when given, the app's own
@@ -61,8 +79,20 @@ pub fn draw_app_page(
     files: &dyn FileSource,
     print_css: Option<&str>,
 ) -> Result<CleanPage, String> {
+    draw_app_open(checked, data, theme, files, print_css).map(|(page, _)| page)
+}
+
+/// [`draw_app_page`] with the HTML parts whose place stayed empty, to be logged (FA-R321).
+pub fn draw_app_open(
+    checked: &Checked,
+    data: Option<&Value>,
+    theme: &Theme,
+    files: &dyn FileSource,
+    print_css: Option<&str>,
+) -> Result<(CleanPage, Vec<Issue>), String> {
     let empty = Value::Object(Default::default());
-    render_with_print(checked, data.unwrap_or(&empty), theme, files, print_css)
+    draw(checked, data.unwrap_or(&empty), theme, files, print_css)
+        .map(|drawn| (drawn.page, drawn.left_empty))
         .map_err(|issues| issues_text(&issues))
 }
 

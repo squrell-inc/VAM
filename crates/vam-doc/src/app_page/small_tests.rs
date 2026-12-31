@@ -51,7 +51,10 @@ fn request(screen: &str, data: Option<Value>) -> AppPageRequest {
         program: String::new(),
         manifest: small_app::page_json(&app, &columns, 60),
         data,
-        app: Some(SmallPage { files }),
+        app: Some(SmallPage {
+            files,
+            tried: Vec::new(),
+        }),
     }
 }
 

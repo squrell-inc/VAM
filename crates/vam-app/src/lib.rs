@@ -104,12 +104,13 @@ fn placed(
 
 fn check(app: &App, old: Option<&OldTables>, run: &Arc<Run>) -> CoreAnswer {
     match check::check(app, old, run) {
-        Ok(Ok(Checked::Columns(columns, shapes))) => {
+        Ok(Ok(Checked::Columns(columns, shapes, tried))) => {
             let answer = CoreAnswer {
                 ok: true,
                 core: Some(CorePart {
                     columns,
                     shapes,
+                    tried,
                     ..CorePart::default()
                 }),
                 ..CoreAnswer::default()
@@ -127,8 +128,16 @@ fn within(app: &App, mut answer: CoreAnswer) -> CoreAnswer {
     if rows::json_size(&answer) <= MAX_ANSWER_BYTES {
         return answer;
     }
+    // The HTML parts are then tried with no rows of the sample.
+    if let Some(core) = &mut answer.core {
+        core.tried.truncate(1);
+    }
+    if rows::json_size(&answer) <= MAX_ANSWER_BYTES {
+        return answer;
+    }
     // Without its shapes a page may name any field.
     if let Some(core) = &mut answer.core {
+        core.tried.clear();
         core.shapes.clear();
     }
     if rows::json_size(&answer) <= MAX_ANSWER_BYTES {

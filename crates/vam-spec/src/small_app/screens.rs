@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::*;
 use crate::app_files::Body;
-use crate::blocks::{check_screen, screen_targets, Code, Failed};
+use crate::blocks::{check_screen, screen_targets, targets_of, Code, Failed};
 
 /// [`super::page_faults`] for an app with screens: the program of the first screen with the
 /// warnings of all, or at most 20 faults of all, by file and line.
@@ -13,6 +13,7 @@ pub(super) fn page_faults(
     app: &App,
     page_json: &Value,
     opts: &CheckOptions<'_>,
+    tried: &[Map<String, Value>],
 ) -> Result<Checked, Vec<Fault>> {
     let text = |file: &str| files.get(file).map(String::as_str).unwrap_or_default();
     let frame = text(SCREEN);
@@ -29,12 +30,25 @@ pub(super) fn page_faults(
             check_screen(frame, text(&screen.file), &screen.name, page_json, opts);
         asking.extend(asks);
         // A fault of the frame comes once, not once for each screen.
-        let mut new =
-            |issue: &Issue| said.insert((issue.file.clone(), issue.line, issue.message.clone()));
         match checked {
             Ok(checked) => {
+                for fault in tried_faults(&checked, tried, Some(&place(screen))) {
+                    if said.insert((
+                        Some(fault.file.clone()),
+                        fault.line.unwrap_or(0),
+                        fault.wrong.clone(),
+                    )) {
+                        faults.push(fault);
+                    }
+                }
                 used.extend(checked.actions.iter().cloned());
-                warnings.extend(checked.warnings.iter().filter(|i| new(i)).cloned());
+                warnings.extend(
+                    checked
+                        .warnings
+                        .iter()
+                        .filter(|i| new(&mut said, i))
+                        .cloned(),
+                );
                 if Some(&screen.name) == first_name {
                     first = Some(checked);
                 }
@@ -42,7 +56,7 @@ pub(super) fn page_faults(
             Err(Failed { issues, .. }) => faults.extend(
                 issues
                     .into_iter()
-                    .filter(|i| i.severity == Severity::Error && new(i))
+                    .filter(|i| i.severity == Severity::Error && new(&mut said, i))
                     .map(screen_fault),
             ),
         }
@@ -80,6 +94,34 @@ pub(super) fn page_faults(
     Ok(checked)
 }
 
+/// Whether this issue is not said yet.
+fn new(said: &mut HashSet<(Option<String>, u32, String)>, issue: &Issue) -> bool {
+    said.insert((issue.file.clone(), issue.line, issue.message.clone()))
+}
+
+/// The place that a screen is tried at: its defaults, and nothing for each value without one.
+fn place(screen: &Screen) -> At {
+    let values = screen.values.iter().map(|value| {
+        let stand_in = match value.kind {
+            ValueKind::Text => json!(""),
+            ValueKind::Date => json!("2026-01-01"),
+            ValueKind::Boolean => json!(false),
+            ValueKind::List => Value::Null,
+            ValueKind::Integer | ValueKind::Number => json!(0),
+        };
+        (
+            value.name.clone(),
+            value.default.clone().unwrap_or(stand_in),
+        )
+    });
+    At {
+        screen: screen.name.clone(),
+        values: values.collect(),
+        menu: None,
+        back: false,
+    }
+}
+
 /// A warning for each screen that no menu entry and no move from the first screen leads to
 /// (FA-R245). The frame stands around every screen, so its moves count from all of them.
 fn unreachable(files: &Files, app: &App) -> Vec<Issue> {
@@ -100,6 +142,11 @@ fn unreachable(files: &Files, app: &App) -> Vec<Issue> {
     found.extend(targets(SCREEN));
     // A move in an HTML part leads there too, whichever screen uses the part.
     for block in &app.blocks {
+        if let Body::Blocks(body) = &block.body {
+            let mut moves = Vec::new();
+            targets_of(body, &mut moves);
+            found.extend(moves);
+        }
         if let Body::Html(text) = &block.body {
             let moves = routes.keys().filter(|name| {
                 ['"', '\'']

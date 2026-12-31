@@ -176,10 +176,7 @@ fn files_that_an_app_has_none_of_are_named_and_not_read() {
     assert!(files["page.json"].is_empty() && files["photo.raw"].is_empty());
     let said = faults(files);
     assert!(said.contains("page.json: VAM makes it"), "{said}");
-    assert!(
-        said.contains("parts/x.blocks: not in this part yet"),
-        "{said}"
-    );
+    assert!(said.contains("parts/x.blocks"), "{said}");
     assert!(
         said.contains("photo.raw: an app has no file of this name"),
         "{said}"
