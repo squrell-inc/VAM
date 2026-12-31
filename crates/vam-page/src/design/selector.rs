@@ -8,6 +8,9 @@ use cssparser::{Parser, ParserInput, Token};
 const KEPT: &str = ".vam-b-confirm,.vam-b-confirm *,[data-vam-message],[data-vam-message] *,\
 .vam-b-more,.vam-b-more *,.vam-b-updated,.vam-b-updated *";
 
+/// `:opening` as a page has it: the mark that the page wears while a screen opens (FA-R340).
+pub(super) const OPENING: &str = ":root[data-vam-opening]";
+
 /// What every subject of a written selector ends with. It weighs nothing.
 pub(super) fn guard() -> String {
     format!(":not(:where({KEPT}))")
@@ -152,7 +155,9 @@ impl Complex {
             if compound.has("root") && !self.is_root() {
                 return Some("`:root` takes only your own values, alone: `:root { --gap: 1rem }`");
             }
-            if compound.has("opening") && i > 0 {
+            let alone =
+                compound.tag.is_none() && compound.pseudo.is_none() && compound.simples.len() == 1;
+            if compound.has("opening") && (i > 0 || !alone) {
                 return Some("`:opening` stands first, as in `:opening .hero`");
             }
             let inner = compound.simples.iter();
@@ -307,6 +312,7 @@ impl Written<'_> {
                     }
                     out.push(']');
                 }
+                Simple::Pseudo("opening") => out.push_str(OPENING),
                 Simple::Pseudo(name) => {
                     out.push(':');
                     out.push_str(name);

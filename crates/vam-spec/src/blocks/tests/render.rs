@@ -1052,6 +1052,7 @@ fn bypass(src: &str) -> Checked {
     Checked {
         classes: Default::default(),
         house_names: false,
+        design: None,
         origins: Default::default(),
         made_of_files: false,
         asked_first: vec![],

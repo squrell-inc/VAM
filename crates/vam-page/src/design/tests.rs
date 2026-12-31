@@ -60,7 +60,7 @@ fn passes(css: &str) -> Design {
 
 fn refused(css: &str) -> Vec<PageIssue> {
     match one(css) {
-        Ok(design) => panic!("{css}\npassed as: {}", design.css()),
+        Ok(design) => panic!("{css}\npassed as: {}", design.css(Motion::Full)),
         Err(faults) => faults,
     }
 }
@@ -179,7 +179,11 @@ fn each_row(on: &str, rows: &[(&str, &str, &str)]) {
     for (property, bad, good) in rows {
         for (form, texts) in forms(on, property, bad, good) {
             if let Ok(design) = run(&texts) {
-                let _ = writeln!(wrong, "{property}: {bad}, {form}, passed: {}", design.css());
+                let _ = writeln!(
+                    wrong,
+                    "{property}: {bad}, {form}, passed: {}",
+                    design.css(Motion::Full)
+                );
             }
         }
         // The name of a motion is written where it is used, in its own case.
@@ -524,7 +528,7 @@ fn every_subject_has_the_guard() {
     ";
     let css = css.replace("button & { width: 1px }", "& & button { width: 1px }");
     let design = passes(&css);
-    let written = design.css();
+    let written = design.css(Motion::Full);
     // One guard for each selector of each rule.
     let selectors = written.matches(&guard).count();
     assert_eq!(selectors, 9, "{written}");
@@ -535,7 +539,7 @@ fn every_subject_has_the_guard() {
 #[test]
 fn pieces_get_their_names_and_parts_theirs() {
     let design = passes(".Stat-value, .Page button { color: var(--h-ink) }");
-    let css = design.css();
+    let css = design.css(Motion::Full);
     assert!(css.contains(".vam-b-stat-value:not("), "{css}");
     assert!(css.contains(".Page button:not("), "{css}");
     let classes: Vec<&str> = design.classes().iter().map(String::as_str).collect();
@@ -569,7 +573,7 @@ fn motion_plays_only_at_an_opening_or_under_the_hand() {
         ":opening .hero",
         ".hot:hover p",
     ] {
-        let css = passes(&format!("{frames} {on} {{ animation: in 1s }}")).css();
+        let css = passes(&format!("{frames} {on} {{ animation: in 1s }}")).css(Motion::Full);
         assert!(css.contains("@keyframes app-in{"), "{css}");
         assert!(css.contains("app-in"), "{css}");
     }
@@ -713,7 +717,7 @@ fn paper_has_its_own_file() {
     print("@page { margin: 2cm; size: A4 } .hot { width: 10cm }").unwrap();
     let design = print("@page :first { margin-top: 1in } .hot { color: var(--h-ink) }").unwrap();
     assert!(design.print_css().starts_with("@media print{"));
-    assert!(design.css().is_empty());
+    assert!(design.css(Motion::Full).is_empty());
     for css in [
         "button { width: 1px }",
         ".hot { color: red }",
@@ -782,7 +786,10 @@ fn what_can_not_be_read_gives_nothing() {
         ".hot { width: 1px } </style><script>",
         "<!-- .hot { width: 1px } -->",
     ] {
-        assert!(one(css).map_or(true, |d| !d.css().contains('<')), "{css}");
+        assert!(
+            one(css).map_or(true, |d| !d.css(Motion::Full).contains('<')),
+            "{css}"
+        );
     }
 }
 
@@ -979,7 +986,11 @@ fn what_is_written_passes_the_gate_again() {
          :opening .hero { animation: in var(--h-slow) var(--h-ease) }
          @keyframes in { from { opacity: 0; transform: translateY(8px) } }",
     );
-    assert!(gate::passes(&design.css(), false), "{}", design.css());
+    assert!(
+        gate::passes(&design.css(Motion::Full), false),
+        "{}",
+        design.css(Motion::Full)
+    );
 }
 
 /// A small generator of numbers that gives the same ones each run.
@@ -1153,7 +1164,7 @@ fn ten_thousand_made_sheets_are_refused_or_pass_the_gate() {
         let start = std::time::Instant::now();
         if let Ok(design) = one(&css) {
             passed += 1;
-            let written = design.css();
+            let written = design.css(Motion::Full);
             assert!(gate::passes(&written, false), "{css}\n{written}");
             assert!(!written.contains(".vam-b-confirm p"), "{css}\n{written}");
             assert!(!written.contains('<'), "{css}\n{written}");
@@ -1161,4 +1172,87 @@ fn ten_thousand_made_sheets_are_refused_or_pass_the_gate() {
         assert!(start.elapsed().as_secs() < 1, "{css}");
     }
     assert!(passed > 50, "only {passed} passed");
+}
+
+#[test]
+fn an_opening_is_the_mark_of_the_page() {
+    let design = passes(
+        "@keyframes in { from { opacity: 0 } } :opening .hero { animation: in 1s } \
+         .hot { :opening & { transition: color 1s } }",
+    );
+    let css = design.css(Motion::Full);
+    assert!(css.contains(":root[data-vam-opening] .hero:not("), "{css}");
+    assert!(css.contains(":root[data-vam-opening] .hot:not("), "{css}");
+    assert!(!css.contains(":opening"), "{css}");
+    for css in [
+        ":opening.hero { width: 1px }",
+        ".hero:opening { width: 1px }",
+        "div:opening .hero { width: 1px }",
+    ] {
+        refused(css);
+    }
+}
+
+const MOVING: &str = "@keyframes in { from { opacity: 0; transform: translateY(8px) } }
+    :opening .hero { color: var(--h-ink); animation: in 1s }
+    .hot { transition: transform 1s, color 1s }
+    @media (min-width: 1px) { .hot:hover { animation: in 1s } }";
+
+#[test]
+fn motion_stands_where_the_device_lets_it() {
+    let css = passes(MOVING).css(Motion::Full);
+    let may = "@media (prefers-reduced-motion:no-preference){";
+    assert_eq!(css.matches(may).count(), 3, "{css}");
+    for part in css.split(may) {
+        let outside = part.split_once("}}").map_or("", |(_, after)| after);
+        let outside = outside.split("@media").next().unwrap_or_default();
+        assert!(
+            !outside.contains("animation:") && !outside.contains("transition:"),
+            "{css}"
+        );
+    }
+    let plain = css.split(may).next().unwrap_or_default();
+    assert!(!plain.contains("animation:"), "{css}");
+}
+
+#[test]
+fn a_calm_company_keeps_changes_of_colour_and_see_through() {
+    let css = passes(MOVING).css(Motion::Calm);
+    assert!(!css.contains("transform:"), "{css}");
+    assert!(css.contains("@keyframes app-in{"), "{css}");
+    assert!(css.contains("opacity:0"), "{css}");
+    // After whatever the rule names, so only these change.
+    let (named, after) = css.split_once("transition-property:").expect("the list");
+    assert!(named.contains("transition:transform"), "{css}");
+    assert!(after.starts_with("color,background-color,"), "{css}");
+}
+
+#[test]
+fn a_company_without_motion_gets_none() {
+    let css = passes(MOVING).css(Motion::Still);
+    for none in ["animation", "transition", "@keyframes", "prefers-reduced"] {
+        assert!(!css.contains(none), "{none}: {css}");
+    }
+    assert!(css.contains("color:var(--h-ink)"), "{css}");
+    assert_eq!(Motion::of("none"), Motion::Still);
+    assert_eq!(Motion::of("fast"), Motion::Still);
+    assert_eq!(Motion::of("calm"), Motion::Calm);
+    assert_eq!(Motion::of("normal"), Motion::Full);
+}
+
+#[test]
+fn the_gate_takes_motion_only_behind_the_devices_word() {
+    let guard = selector::guard();
+    let moving = format!(".hot{guard}{{transition:color 1s}}");
+    assert!(!gate::passes(&moving, false));
+    let may = "@media (prefers-reduced-motion:no-preference)";
+    assert!(gate::passes(&format!("{may}{{{moving}}}"), false));
+    let opening = format!(":root[data-vam-opening] .hot{guard}{{width:1px}}");
+    assert!(gate::passes(&opening, false), "{opening}");
+    for other in [
+        format!(".hot :root[data-vam-opening]{guard}{{width:1px}}"),
+        format!(":root[data-vam-launch] .hot{guard}{{width:1px}}"),
+    ] {
+        assert!(!gate::passes(&other, false), "{other}");
+    }
 }

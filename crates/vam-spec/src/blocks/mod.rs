@@ -184,6 +184,9 @@ pub struct Checked {
     pub classes: std::collections::BTreeSet<String>,
     /// Whether the app's design reads a house name, so the page gets them (full-apps FA-R337).
     pub house_names: bool,
+    /// The app's design as the checker passed it, the same for every screen of a version
+    /// (full-apps FA-R343): only [`design::check`] makes one.
+    pub design: Option<vam_page::Design>,
 }
 
 #[cfg(feature = "blocks")]
@@ -419,6 +422,7 @@ pub(crate) fn check_asking(
         parts,
         classes,
         house_names,
+        design: None,
     };
     (Ok(checked), asking)
 }

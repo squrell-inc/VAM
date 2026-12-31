@@ -398,6 +398,7 @@ pub fn check_screen(
         parts,
         classes,
         house_names,
+        design: None,
     };
     (Ok(checked), asking)
 }

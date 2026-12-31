@@ -273,7 +273,11 @@ fn a_design_of_every_piece_and_part_name_passes() {
             css.push_str(&format!(".{piece}-{part} p {{ width: auto }}\n"));
         }
     }
-    let written = design_of(&css, &[]).unwrap().unwrap().design.css();
+    let written = design_of(&css, &[])
+        .unwrap()
+        .unwrap()
+        .design
+        .css(vam_page::Motion::Full);
     assert!(written.contains("[data-block=Card]:not("), "{written}");
     assert!(written.contains(".vam-b-stat-value p:not("), "{written}");
     assert!(written.contains(".Page:not("), "{written}");

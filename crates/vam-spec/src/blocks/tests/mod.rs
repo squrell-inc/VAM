@@ -22,6 +22,7 @@ mod screens;
 mod style;
 mod syntax;
 mod usage;
+mod worn;
 
 pub(super) type Res = Result<Checked, Failed>;
 

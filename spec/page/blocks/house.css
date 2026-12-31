@@ -1,5 +1,5 @@
-/* The house names of an app's design and the three ready effects (full-apps FA-R337, FA-R341). Sent after
- * blocks.css, only with a page that uses one. The colours stand under the selector list of the first rule of
+/* The house names of an app's design, the three ready effects and the look of the question (full-apps FA-R334,
+ * FA-R337, FA-R341). Sent after blocks.css, only with a page that uses one, the last with every design. The colours stand under the selector list of the first rule of
  * blocks.css: a menu in the company colour and the light panel of an `Html` block set --b-* again, so these are
  * worked out there again too. No rule names a colour but as the fallback of a theme. */
 :root, :root[data-vam-mode=dark] .vam-b-html,
@@ -47,3 +47,11 @@
 @media screen and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
   .fx-lift:hover { transform: translateY(-2px); }
 }
+/* The question of a page with a design has its own fixed look (FA-R334): every value is set here, from VAM's look
+ * and fixed sizes. `all` goes without `!important`, or it would undo the rest, and with the weight of one class, so
+ * VAM's own pop still plays. */
+.vam-b-confirm { all: initial; display: block !important; position: fixed !important; inset: 0 !important; margin: auto !important; box-sizing: border-box !important; width: fit-content !important; height: fit-content !important; min-width: 0 !important; min-height: 0 !important; max-width: min(24rem, 90vw) !important; max-height: calc(100% - 24px) !important; overflow: auto !important; padding: 20px !important; border: 1px solid var(--b-edge) !important; border-radius: var(--b-wide) !important; background: var(--b-raised) !important; box-shadow: var(--b-lift) !important; color: var(--b-ink) !important; -webkit-text-fill-color: currentcolor !important; -webkit-text-stroke: 0 transparent !important; -webkit-text-security: none !important; visibility: visible !important; pointer-events: auto !important; cursor: auto !important; font-family: var(--vam-font-body, "Hanken Grotesk"), system-ui, sans-serif !important; font-size: 0.875rem !important; font-style: normal !important; font-variant: normal !important; font-weight: 400 !important; line-height: 1.5 !important; letter-spacing: normal !important; word-spacing: normal !important; text-align: start !important; text-indent: 0 !important; text-shadow: none !important; text-transform: none !important; white-space: normal !important; overflow-wrap: break-word !important; writing-mode: horizontal-tb !important; -webkit-text-size-adjust: 100% !important; text-size-adjust: 100% !important; }
+.vam-b-confirm[popover]:not(:popover-open) { display: none !important; }
+.vam-b-confirm > .vam-b-confirm-text { display: block !important; margin: 0 0 var(--b-mid) !important; padding: 0 !important; }
+.vam-b-confirm > .vam-b-confirm-buttons { display: flex !important; flex-wrap: nowrap !important; justify-content: flex-end !important; align-items: stretch !important; gap: var(--b-sp) !important; margin: 0 !important; padding: 0 !important; }
+.vam-b-confirm > .vam-b-confirm-buttons > .vam-b-btn { display: inline-flex !important; position: static !important; box-sizing: border-box !important; min-height: 36px !important; margin: 0 !important; font-size: 0.875rem !important; line-height: 1.5 !important; visibility: visible !important; pointer-events: auto !important; }

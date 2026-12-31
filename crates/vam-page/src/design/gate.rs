@@ -1,7 +1,7 @@
 //! The second gate of a design (full-apps FA-R336): the written text is read again as a stranger
 //! would read it, and holds only what a design may.
 
-use super::{selector, value};
+use super::{selector, value, write};
 use lightningcss::declaration::DeclarationBlock;
 use lightningcss::rules::{CssRule, CssRuleList};
 use lightningcss::stylesheet::{ParserOptions, PrinterOptions, StyleSheet};
@@ -19,7 +19,7 @@ pub(super) fn passes(css: &str, paper: bool) -> bool {
     let Some(guard) = canonical_guard() else {
         return false;
     };
-    StyleSheet::parse(css, options).is_ok_and(|sheet| rules(&sheet.rules, &guard, paper))
+    StyleSheet::parse(css, options).is_ok_and(|sheet| rules(&sheet.rules, &guard, paper, false))
 }
 
 /// The guard as the parser writes it.
@@ -36,7 +36,16 @@ fn canonical_guard() -> Option<String> {
     written.strip_prefix('a').map(str::to_string)
 }
 
-fn rules(list: &CssRuleList<'_>, guard: &str, paper: bool) -> bool {
+/// Whether a condition is the one that motion stands in.
+fn lets_move(query: &str) -> bool {
+    let tight = |s: &str| s.split_whitespace().collect::<String>();
+    write::WHERE_IT_MAY
+        .strip_prefix("@media")
+        .is_some_and(|may| tight(query) == tight(may))
+}
+
+/// `moving` inside the condition that motion stands in.
+fn rules(list: &CssRuleList<'_>, guard: &str, paper: bool, moving: bool) -> bool {
     list.0.iter().all(|rule| match rule {
         CssRule::Style(style) => {
             let selectors = style.selectors.0.iter().all(|one| {
@@ -45,11 +54,18 @@ fn rules(list: &CssRuleList<'_>, guard: &str, paper: bool) -> bool {
                 let text = alone.to_css_string(PrinterOptions::default());
                 text.is_ok_and(|text| subject_is_guarded(&text, guard))
             });
-            selectors && style.rules.0.is_empty() && declarations(&style.declarations, paper)
+            selectors
+                && style.rules.0.is_empty()
+                && declarations(&style.declarations, paper)
+                && (moving || !plays(&style.declarations))
         }
-        CssRule::Media(rule) => rules(&rule.rules, guard, paper),
-        CssRule::Supports(rule) => rules(&rule.rules, guard, paper),
-        CssRule::Container(rule) => rules(&rule.rules, guard, paper),
+        CssRule::Media(rule) => {
+            let query = rule.query.to_css_string(PrinterOptions::default());
+            let moving = moving || query.is_ok_and(|q| lets_move(&q));
+            rules(&rule.rules, guard, paper, moving)
+        }
+        CssRule::Supports(rule) => rules(&rule.rules, guard, paper, moving),
+        CssRule::Container(rule) => rules(&rule.rules, guard, paper, moving),
         CssRule::Keyframes(rule) => {
             crate::block::keyframes_name(&rule.name).starts_with("app-")
                 && rule
@@ -81,11 +97,21 @@ fn subject_is_guarded(selector: &str, guard: &str) -> bool {
         ".vam-b-updated",
         "data-vam",
     ];
+    let before = before.strip_prefix(selector::OPENING).unwrap_or(before);
     let low = before.to_ascii_lowercase().replace(guard, "");
     let pieces = low
         .match_indices("vam-")
         .all(|(at, _)| low[..at].ends_with('.') && low[at..].starts_with("vam-b-"));
     pieces && !kept.iter().any(|k| low.contains(k)) && !low.contains('&')
+}
+
+/// Whether a block makes something play.
+fn plays(block: &DeclarationBlock<'_>) -> bool {
+    block.declarations.iter().any(|property| {
+        property
+            .to_css_string(false, PrinterOptions::default())
+            .map_or(true, |text| write::plays(&text))
+    })
 }
 
 fn declarations(block: &DeclarationBlock<'_>, paper: bool) -> bool {

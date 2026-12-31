@@ -13,7 +13,7 @@ use super::issue::{Code, Issue, Severity};
 use super::model::{Call, Expr, ExprKind, PathRoot};
 use super::parse::parse_inner;
 use super::parts::Parts;
-use super::style::style_of;
+use super::style::{style_of, Wears};
 use super::svg;
 use super::template::{self as t, fill, h, Slot};
 use super::{ask, Checked, Kind, TONES};
@@ -21,8 +21,8 @@ use pop_ups::row_is;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use vam_page::{
-    clean, CleanOptions, CleanPage, FileSource, IssueKind, Limits, PageIssue, ReadError,
-    MAX_DRAWN_ELEMENTS, WHOLE_TIMES,
+    clean, CleanOptions, CleanPage, FileSource, IssueKind, Limits, Motion, PageIssue, ReadError,
+    MAX_DESIGNED_CSS_BYTES, MAX_DRAWN_ELEMENTS, WHOLE_TIMES,
 };
 
 mod classes;
@@ -480,26 +480,50 @@ fn draw_with(
         return Err(Refused::Other(r.issues));
     }
     let lang = r.loc.lang;
-    let print = print_css.map_or_else(String::new, |css| format!("<style>{css}</style>"));
+    // The design comes after all of VAM's CSS and before the print style (FA-R343). Its type is
+    // made by the checker alone, so no other CSS can stand here.
+    let design = checked.design.as_ref();
+    let motion = Motion::of(&theme.motion);
+    let styled = |css: String| {
+        if css.is_empty() {
+            css
+        } else {
+            format!("<style>{css}</style>")
+        }
+    };
+    let own = styled(design.map_or_else(String::new, |d| d.css(motion)));
+    // `design/print.css` is the app's print style when it has one (FA-R345).
+    let paper = design.map(|d| d.print_css()).filter(|css| !css.is_empty());
+    let print = styled(
+        paper
+            .or_else(|| print_css.map(str::to_string))
+            .unwrap_or_default(),
+    );
+    let wears = Wears {
+        house_names: checked.house_names,
+        design: design.is_some(),
+        motion,
+    };
     let doc = format!(
-        "<!doctype html><html lang=\"{lang}\"><head><title>{}</title><style>{}</style></head><body>{body}{print}</body></html>",
+        "<!doctype html><html lang=\"{lang}\"><head><title>{}</title><style>{}</style></head><body>{body}{own}{print}</body></html>",
         t::esc(&title),
-        style_of(
-            &checked.program,
-            checked.kind,
-            &checked.parts,
-            checked.house_names
-        )
+        style_of(&checked.program, checked.kind, &checked.parts, wears)
     );
     let mem = Mem {
         html: doc.into_bytes(),
         others: files,
     };
     let times = if whole { WHOLE_TIMES } else { 1 };
+    // A design has its own room beside VAM's CSS and the print style (FA-R343).
+    let css_bytes = match design {
+        Some(_) => MAX_DESIGNED_CSS_BYTES,
+        None => Limits::default().css_bytes,
+    };
     let opts = CleanOptions {
         limits: Limits {
             elements: MAX_DRAWN_ELEMENTS * times,
             html_bytes: Limits::default().html_bytes * times,
+            css_bytes,
             ..Limits::default()
         },
         drawn: true,
