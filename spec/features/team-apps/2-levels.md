@@ -150,10 +150,10 @@ Contract: `POST /v1/pages/{id}/open`, 200, 204
 Status: met
 
 **TA-R48** WHEN a colleague with "use" or "change" presses a button THE SYSTEM SHALL press it once as that person: their name goes to the app, their user id into the press row and the data history, and it counts against their own 30 presses a minute, never the owner's.
-Proves: a-colleague-opens-and-presses-a-shared-app; Unproven (unit test: vam-orchestrator 31 presses of one person beside one of the owner)
+Proves: a-colleague-opens-and-presses-a-shared-app, a-button-saves-who-pressed-it; Unproven (unit test: vam-orchestrator 31 presses of one person beside one of the owner)
 Contract: `POST /v1/pages/{id}/calls`, 200
-Status: pending
-Note: all of it is met but "their name goes to the app". An app made of files is told no name, the owner's too, so this comes with `:person` in phase 6.
+Status: met
+Note: met by TA-R179.
 
 **TA-R49** WHEN a person with "look" presses a button THE SYSTEM SHALL answer 403 `level_too_low` before the key, the button and the values are looked at, count nothing against the 30, and keep the press as refused without its key, so that the same key works once the person has "use".
 Proves: a-person-with-look-opens-but-cannot-press
@@ -382,6 +382,10 @@ Must stay green: `a-page-shared-with-named-people-reads-for-them-only`, `an-org-
 | 2026-12-30 | AP-R18 | B | Roshan 2026-12-30 18:53Z | | The answer to an old key is given only to a person who may still press (TA-R46, TA-R49). Follows from "checked each time" in the design |
 | 2026-12-30 | FA-R159 | B | Roshan 2026-12-30 18:53Z | | Opens of an app in a place share an answer (TA-R56). In the design |
 | 2026-12-30 | DS-R616, DS-R716 | B | Roshan 2026-12-30 18:53Z | | The list has the levels (TA-R61). **Question 4** |
+| 2026-12-30 | TA-R40, TA-R41 | B | coordinator for Roshan | | `approver` is taken for a named person in place of 400 (TA-R176) |
+| 2026-12-30 | TA-R49 | B | coordinator for Roshan | | Kept refusals have a limit (TA-R172) |
+| 2026-12-30 | TA-R61 | B | coordinator for Roshan | | The copies hold the approvers (TA-R178) |
+| 2026-12-30 | TA-R48 | B | coordinator for Roshan | | Met by TA-R179: the name of the person who pressed goes to the app |
 
 The build adds the same row to the other spec, in the pull request that makes the change.
 

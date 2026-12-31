@@ -5,10 +5,7 @@ description: >
   Two versions, a share, a press, a refused press, a changed level and going back in the data are all in the list, with names and values, over two pages. A colleague is refused and a stranger finds nothing. The note about typed values is there until a person's own first press.
 tags: [workspace, apps]
 needs: process
-# Pending: its `then` has 29 presses of one person and 19 of another in a row, more than 30 a
-# minute with a burst of 10 allows. With the burst lifted it passes (checked by hand in W6).
-status: pending
-expectFail: { step: then.21, class: product }
+status: active
 given:
   - org-admin
   - agent-that-builds-apps
@@ -48,6 +45,8 @@ then:
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr7, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr8, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr9, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  # One person has 30 presses a minute, 10 at once: a wait refills the 10 (orgr and omarr below).
+  - sleep: { secs: 21 }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr10, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr11, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr12, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
@@ -58,6 +57,7 @@ then:
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr17, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr18, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr19, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - sleep: { secs: 21 }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr20, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr21, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: orgr22, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
@@ -77,6 +77,7 @@ then:
   - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr7, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
   - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr8, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
   - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr9, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
+  - sleep: { secs: 21 }
   - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr10, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
   - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr11, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }
   - identity-request: { as: omar, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: omarr12, body: { action: remove, input: { id: 99 } }, fields: { status: ok, durable: true } }

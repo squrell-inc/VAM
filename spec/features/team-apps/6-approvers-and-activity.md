@@ -146,7 +146,7 @@ Status: met
 **TA-R185** WHEN the owner or a person with "use" or "change" reads an app that is shared with anyone THE SYSTEM SHALL say `typedValuesNote` true until their own first press that kept values, and then no more, in `app_told`. "Look" never gets it, because it can't press. A press by an agent doesn't count (question 4).
 Proves: the-owner-sees-who-did-what (before and after the first press); Unproven (unit test: vam-orchestrator each level, an app that isn't shared, a refused press)
 Contract: `GET /v1/pages/{id}`, `page.typedValuesNote`
-Status: met (unit tests; the scenario `the-owner-sees-who-did-what` is still pending)
+Status: met
 
 ### The activity list
 

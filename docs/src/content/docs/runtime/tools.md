@@ -486,7 +486,8 @@ it (`app_not_here`). It takes `app`, `button`, `values` and `query`, and nothing
 exact title. An app made of files works here like any app; a list of buttons that is too long names its `actions.sql`. The host checks a press against the
 published version first: a fault (`app_not_found`, `button_not_found`, `input_invalid`, `input_too_large`) is answered
 with no card and nothing run. A button that calls a connected tool is refused with `button_needs_tool`: the agent calls
-that tool itself.
+that tool itself. A button marked `:approvers` is for people only: reading the app shows the mark, and a press is
+refused with `approvers_only` before any card, also in the owner's private app.
 
 A press shows the person a card with "Allow once" and "Deny" when the button is not marked `askFirst: false`, when the
 check of whose words are in the chat does not come back clear, or when the agent's rule is `ask`. The card names the

@@ -1709,6 +1709,11 @@ export interface paths {
          *     closed. `page` then has `level` and no `originThreadId`, `version` has no `files` and an
          *     empty `effects`, and no machine is started.
          *
+         *     For a small app `page.approver` says whether the caller may press its approvers-only
+         *     buttons, and `page.typedValuesNote` is there for the owner and "use" and "change" while the
+         *     app is shared. In `html` and `clean` VAM marks an approvers-only button
+         *     `data-vam-approvers="true"`, the same for everybody; a page source can't write that mark.
+         *
          *     `?dataVersion=n`, owner only, draws an app with an older version of its data (see
          *     `GET /v1/pages/{id}/data`) and adds `data`. Nothing is started, stored or changed.
          *
@@ -2606,11 +2611,17 @@ export interface paths {
          *     is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) or a refusal over unusable data (`app_data_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time. In a workspace up to 4 wait in order (each at most 15 s once it is next). In a shared app's own place up to 30 wait, 4 of one person, each at most 15 s from joining the line; behind a running open one more may wait, with 15 s from the end of the open. The next gets 429 `app_busy`.
          *     The owner of the page may call, and for a shared app a colleague with the level `use` or
          *     `change`; their press counts against their own limit, and their user id goes into the data
-         *     history. `look` is 403 `level_too_low`. Without access the answer is 404 `page_not_found`,
+         *     history. `look` is 403 `level_too_low`. A button marked `:approvers` is pressed only by the
+         *     owner and the approvers (else 403 `approvers_only`, asked again when the press gets its turn);
+         *     of the presses refused before they reach the machine at most 30 a minute are kept per person
+         *     and app. An action that uses `:person` gets the presser's name from VAM, and a sent value
+         *     `person` is 400 `input_invalid`. Without access the answer is 404 `page_not_found`,
          *     as for no page. Access is asked again when the press gets its turn and before a stored
          *     answer is given. Every error
          *     body is the VamError shape plus `errorCode`. The call row keeps the input's hash and size,
-         *     never the input. String input for a number, integer or boolean field is converted first. With
+         *     never the input. While an app is shared, VAM keeps the typed values apart, for 90 days, with
+         *     secrets and key-like texts as `[secret]`, for the owner's activity list; if they can't be
+         *     kept the press does not run (503). String input for a number, integer or boolean field is converted first. With
          *     `Accept-Encoding: gzip` a body of 1 KB or more comes packed (`Content-Encoding: gzip`).
          *
          */
@@ -2656,7 +2667,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description Missing `sessions:write`, or an App key; `level_too_low` (the caller may only look); `owner_only` (they may read this page, which is not a shared app); `agent_not_runnable`. */
+                /** @description Missing `sessions:write`, or an App key; `level_too_low` (the caller may only look); `approvers_only` (the button is for the owner and approvers); `owner_only` (they may read this page, which is not a shared app); `agent_not_runnable`. */
                 403: {
                     headers: {
                         [name: string]: unknown;
@@ -2877,6 +2888,88 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/pages/{id}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Who did what in a small app
+         * @description Owner only, 50 at a time, newest first. Presses, publishes, changes of the sharing and of a
+         *     person's level or approver pick, going back in the data and deleting it. No run, chat,
+         *     workspace or agent id is named. No machine is started. Scope `runs:write`; an App key is
+         *     refused (403).
+         *
+         */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description The `next` of the answer before. */
+                    before?: string;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description One page of the list. `next` is left out at the end. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppActivity"];
+                    };
+                };
+                /** @description `input_invalid` with `field` `before`: not a `next` that VAM gave for this app. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `owner_only` (a person with a level); also missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+                /** @description `page_not_found` (without access, an admin too) or `not_an_app`. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AppCallError"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/pages/{id}/audience": {
         parameters: {
             query?: never;
@@ -2950,8 +3043,8 @@ export interface paths {
          *     shared (`old_format`). A refused request changes nothing.
          *
          *     The body of an app has no `userIds`: `people` gives each person a `level` (1 to 50 with
-         *     `users`, 0 to 50 with `org`), and `org` needs `orgLevel`, `look` or `use`. Any other field
-         *     is refused.
+         *     `users`, 0 to 50 with `org`), and `org` needs `orgLevel`, `look` or `use`. A person may have
+         *     `approver` (without it `false`); with `look` it is refused. Any other field is refused.
          *
          */
         put: {
@@ -18523,6 +18616,10 @@ export interface components {
              * @enum {string}
              */
             level?: "look" | "use" | "change";
+            /** @description A small app on `GET /v1/pages/{id}` only: the caller may press its approvers-only buttons. Always true for the owner. */
+            approver?: boolean;
+            /** @description A shared small app on `GET /v1/pages/{id}` only, for the owner, "use" and "change": true until their own first press whose values were kept. */
+            typedValuesNote?: boolean;
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -18998,6 +19095,44 @@ export interface components {
             /** @description With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. */
             stderrTail?: string;
         };
+        AppActivity: {
+            items: components["schemas"]["AppActivityItem"][];
+            next?: string;
+        };
+        AppActivityItem: {
+            /** @enum {string} */
+            kind: "press" | "published" | "shared" | "level" | "data_went_back" | "data_deleted";
+            /** Format: date-time */
+            at: string;
+            user: components["schemas"]["Person"];
+            /** @description `press` by an agent: its name only. */
+            agent?: {
+                name: string;
+            };
+            /** @description `press`: the button. Left out when what was sent is no button name. */
+            action?: string;
+            /**
+             * @description `press` only.
+             * @enum {string}
+             */
+            result?: "done" | "refused" | "failed" | "unknown" | "running";
+            errorCode?: string;
+            /** @description `press` of a shared app: the typed values as an object, or the text `not kept`. */
+            values?: unknown;
+            /** @description `press`: the values were kept and are deleted. */
+            valuesGone?: boolean;
+            /** @description `published` only. */
+            version?: number;
+            about?: components["schemas"]["Person"];
+            /** @description `shared`: `{audience, orgLevel}`. `level`: the level before, `null` for none. */
+            from?: unknown;
+            /** @description As `from`, after the change. */
+            to?: unknown;
+            approverFrom?: boolean;
+            approverTo?: boolean;
+            /** @description `data_deleted` by an admin. */
+            asAdmin?: boolean;
+        };
         PageAudience: {
             /** @enum {string} */
             audience: "owner" | "users" | "org";
@@ -19008,6 +19143,8 @@ export interface components {
                  * @enum {string}
                  */
                 level?: "look" | "use" | "change";
+                /** @description Apps only: may press the approvers-only buttons. */
+                approver?: boolean;
             })[];
             /**
              * @description An app with `org` only: the level of the whole company. Left out for an app shared before there were levels.
@@ -19045,6 +19182,8 @@ export interface components {
                 userId: string;
                 /** @enum {string} */
                 level: "look" | "use" | "change";
+                /** @description May press the approvers-only buttons. Not with `look`. */
+                approver?: boolean;
             }[];
             /**
              * @description Apps only. Required for `org`, not for any other audience.
