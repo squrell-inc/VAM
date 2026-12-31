@@ -58,7 +58,13 @@ fn says_something(html: &str) -> bool {
 
 impl<'a> R<'a> {
     /// A box with a title, an x and the children of `a`: its id, its title and its markup.
-    fn a_box(&mut self, tpl: &str, a: &Args<'a>, sc: Scope<'a>) -> (String, String, String) {
+    fn a_box(
+        &mut self,
+        tpl: &str,
+        a: &Args<'a>,
+        sc: Scope<'a>,
+        cls: &str,
+    ) -> (String, String, String) {
         let id = format!("vam-d{}", self.next_id());
         let title = self.opt_text(a.get("title"), sc).unwrap_or_default();
         let kids = a
@@ -68,6 +74,7 @@ impl<'a> R<'a> {
         let made = fill(
             tpl,
             &[
+                ("cls", t::t(cls)),
                 ("id", t::t(&id)),
                 ("title", t::t(&title)),
                 ("close", t::t(self.loc.close())),
@@ -80,7 +87,7 @@ impl<'a> R<'a> {
     pub(super) fn dialog(&mut self, a: &Args<'a>, sc: Scope<'a>, cls: &str) -> String {
         let icon = self.icon(a, sc);
         let label = self.opt_text(a.get("label"), sc);
-        let (id, title, made) = self.a_box(t::DIALOG_BOX, a, sc);
+        let (id, title, made) = self.a_box(t::DIALOG_BOX, a, sc, "");
         match &mut self.filter {
             Some(filter) => filter.boxes.push_str(&made),
             None => self.boxes.push_str(&made),
@@ -110,7 +117,8 @@ impl<'a> R<'a> {
             call,
             pos: &spec.positional,
         };
-        let (id, title, made) = self.a_box(t::DETAIL_BOX, &a, row);
+        let cls = self.classes(detail, call, row);
+        let (id, title, made) = self.a_box(t::DETAIL_BOX, &a, row, &cls);
         self.boxes.push_str(&made);
         let name = if says_something(body) {
             String::new()

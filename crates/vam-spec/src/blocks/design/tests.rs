@@ -1,0 +1,239 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{json, Value};
+
+use super::*;
+use crate::app_files::design::writable;
+use crate::app_files::{read, Files};
+use crate::app_manifest::DEFAULT_CALL_MAX_SECS;
+use crate::app_place::At;
+use crate::blocks::{
+    catalog, check, check_screen, render, render_at, CheckOptions, Checked, Kind, Theme,
+};
+use crate::small_app::{page_faults, page_json};
+
+/// What no name of a piece leads to (VAM's messages and marks).
+const VAMS: [&str; 7] = [
+    ".vam-b-confirm",
+    "data-vam-message",
+    ".vam-b-message",
+    ".vam-b-cancel",
+    ".vam-b-more",
+    ".vam-b-updated",
+    "popover",
+];
+
+#[test]
+fn every_piece_has_names_and_none_leads_to_a_message() {
+    let pieces: BTreeSet<&str> = catalog()
+        .unwrap()
+        .components
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    let named: BTreeSet<&str> = PIECES.keys().map(String::as_str).collect();
+    assert_eq!(named, pieces);
+    for (piece, entry) in PIECES.iter() {
+        let parts = entry.get("parts").and_then(Value::as_object);
+        let parts = parts.into_iter().flat_map(|p| p.values());
+        for selector in entry.get("is").into_iter().chain(parts) {
+            let selector = selector.as_str().unwrap();
+            assert!(
+                !VAMS.iter().any(|v| selector.starts_with(v)),
+                "{piece}: {selector}"
+            );
+        }
+    }
+    assert_eq!(EFFECTS, vam_page::PART_EFFECTS);
+}
+
+fn files(app: &str, more: &[(&str, &str)]) -> Files {
+    let mut files: Files = [
+        ("app.blocks", app),
+        (
+            "queries.sql",
+            "-- name: rows :many\nselect id, name, stage from t;\n",
+        ),
+        (
+            "actions.sql",
+            "-- name: add :free\ninsert into t (name) values ('a');\n",
+        ),
+        (
+            "tables.sql",
+            "create table t (id integer primary key, name text, stage text);\n",
+        ),
+    ]
+    .into_iter()
+    .chain(more.iter().copied())
+    .map(|(n, t)| (n.to_string(), t.to_string()))
+    .collect();
+    files.retain(|_, text| !text.is_empty());
+    files
+}
+
+fn data() -> Value {
+    json!({"rows": [{"id": 1, "name": "Ada", "stage": "Won / lost"}]})
+}
+
+fn checked(files: &Files) -> Checked {
+    let app = read(files).expect("the files are fine");
+    let made = page_json(&app, &BTreeMap::new(), DEFAULT_CALL_MAX_SECS);
+    page_faults(files, &app, &made).expect("the page is fine")
+}
+
+struct NoFiles;
+
+impl vam_page::FileSource for NoFiles {
+    fn read(&self, _: &str, _: usize) -> Result<Vec<u8>, vam_page::ReadError> {
+        Err(vam_page::ReadError::Missing)
+    }
+}
+
+fn body(checked: &Checked) -> String {
+    render(checked, &data(), &Theme::default(), &NoFiles)
+        .expect("drawn")
+        .body
+}
+
+const APP: &str = "root = Page(\"T\", [list, deals, chip, note])\n\
+    note = Text(\"n\", class: \"hot unused\")\n\
+    chip = PersonCard(\"Ada\", class: \"mine\")\n\
+    PersonCard(n) = Card([Heading(n, class: \"c-{n}\")])\n\
+    list = List(data.rows, Badge(item.name, class: \"stage-{item.stage} vv-{item.name}\"))\n\
+    deals = Table(data.rows, [Col(\"Last talk\", item.name), \
+    Col(\"Last talk\", item.id, class: \"num\")])\n";
+
+#[test]
+fn a_page_gets_only_the_classes_that_the_css_uses() {
+    let plain = body(&checked(&files(APP, &[])));
+    let one = [("design/app.css", ".hot { x: 1 }")];
+    let styled = body(&checked(&files(APP, &one)));
+    assert_eq!(styled.replace(" hot\"", "\""), plain);
+    assert_ne!(styled, plain);
+}
+
+#[test]
+fn every_name_stands_on_its_piece() {
+    let css = ".deals .list .note .chip .PersonCard .mine .c-ada .hot .stage-won---lost \
+        .vv-ada .last-talk .num .Col .Stat { x: 1 }";
+    let drawn = body(&checked(&files(APP, &[("design/app.css", css)])));
+    for class in [
+        "class=\"vam-b-tablewrap deals\"",
+        "class=\"vam-b-listwrap list\"",
+        "class=\"vam-b-text note hot\"",
+        "class=\"vam-b-card chip PersonCard mine\"",
+        "c-ada\"",
+        "stage-won---lost vv-ada\"",
+        "vam-b-al-start last-talk Col\"",
+        "vam-b-al-start last-talk Col num\"",
+    ] {
+        assert!(drawn.contains(class), "{class}: {drawn}");
+    }
+}
+
+#[test]
+fn a_value_from_the_data_makes_no_name_of_vam() {
+    let app = "root = Page(\"T\", [List(data.rows, Text(\"x\", class: \"ok-{item.id}\"))])\n";
+    let css = [("design/app.css", ".ok-1 { x: 1 }")];
+    assert!(body(&checked(&files(app, &css))).contains("ok-1\""));
+    // Whatever the CSS names and the data holds, no name of VAM is written for an app.
+    assert!(!writable("vam-b-confirm") && !writable("VAM-b-page") && !writable("a b"));
+}
+
+#[test]
+fn class_is_for_apps_made_of_files_only() {
+    let card = "root = Page(\"T\", [Text(\"a\", class: \"hot\")])\n";
+    let failed = check(card, None, None, &CheckOptions::new(Kind::Card)).unwrap_err();
+    assert!(failed.to_text().contains("has no prop 'class'"));
+    let faults = |app: &str| {
+        let files = files(app, &[]);
+        let app = read(&files).expect("the files are fine");
+        let made = page_json(&app, &BTreeMap::new(), DEFAULT_CALL_MAX_SECS);
+        let found = page_faults(&files, &app, &made).unwrap_err();
+        found.iter().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    for wrong in [
+        "\"Hot\"",
+        "\"vam-b-page\"",
+        "\"at-x\"",
+        "\"fx-spin\"",
+        "data.rows",
+    ] {
+        let found = faults(&format!(
+            "root = Page(\"T\", [Text(\"a\", class: {wrong})])\n"
+        ));
+        assert_eq!(found.len(), 1, "{wrong}: {found:?}");
+        assert!(found[0].starts_with("app.blocks, line 1"), "{found:?}");
+    }
+}
+
+#[test]
+fn what_is_known_is_exact_names_and_fixed_starts() {
+    let part = "<b class=\"bar stage-{{ n }}{% if n %} on{% endif %}\">{{ n }}</b>";
+    let files = files(APP, &[]);
+    let app = read(&files).unwrap();
+    let mut known = Known::of(&files, &app);
+    known.html(part);
+    for name in [
+        "deals",
+        "list",
+        "note",
+        "chip",
+        "PersonCard",
+        "Table",
+        "Stat-value",
+        "last-talk",
+        "hot",
+        "mine",
+        "num",
+        "stage-lead",
+        "vv-x",
+        "c-Ada",
+        "bar",
+        "on",
+        "fx-rise",
+    ] {
+        assert!(known.has(name), "{name}: {known:?}");
+    }
+    for name in ["poeple_table", "vam-b-page", "Stat-nothing", "at-people"] {
+        assert!(!known.has(name), "{name}");
+    }
+}
+
+const FRAME: &str = "root = Page(\"T\", [Nav([people, notes]), screen], class: \"frame\")\n";
+const PEOPLE: &str = "route people() \"People\"\nscreen = Column([Table(data.rows, \
+    [Col(\"Name\", item.name)]), Go(\"Notes\", notes, class: \"hot\"), Back(class: \"hot\")])\n";
+const NOTES: &str = "route notes() \"Notes\"\nscreen = Column([Text(data.rows.0.name)])\n";
+
+#[test]
+fn the_open_screen_is_a_class_of_the_page() {
+    let screens = [
+        ("screens/people.blocks", PEOPLE),
+        ("screens/notes.blocks", NOTES),
+        ("design/app.css", ".at-people .frame .hot .screen { x: 1 }"),
+    ];
+    let files = files(FRAME, &screens);
+    let app = read(&files).expect("the files are fine");
+    let made = page_json(&app, &BTreeMap::new(), DEFAULT_CALL_MAX_SECS);
+    let opts = CheckOptions {
+        app: Some(&app),
+        ..CheckOptions::new(Kind::App)
+    };
+    let text = files["screens/people.blocks"].as_str();
+    let (checked, _) = check_screen(FRAME, text, "people", &made, &opts);
+    let at = At {
+        screen: "people".into(),
+        menu: Some("people".into()),
+        back: false,
+        values: Default::default(),
+    };
+    let checked = checked.expect("the screen is fine");
+    let page = render_at(&checked, &data(), Some(&at), &Theme::default(), &NoFiles).unwrap();
+    for class in [
+        "vam-b-page at-people frame\"",
+        "vam-b-column screen ",
+        "hot vam-b-go\"",
+    ] {
+        assert!(page.body.contains(class), "{class}: {}", page.body);
+    }
+}

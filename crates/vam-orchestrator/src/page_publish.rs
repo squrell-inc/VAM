@@ -4718,9 +4718,17 @@ more = Card([Text("More")])
         let hash = hash_of(&f, &out.unwrap());
         let drawn = |theme: &vam_spec::blocks::Theme| {
             let path = "apps/c/page.json";
-            read_app_rendered(&f.layout, "sp_one", &hash, path, &AppData::Head, theme)
-                .unwrap()
-                .clean
+            read_app_rendered(
+                &f.layout,
+                "sp_one",
+                &hash,
+                path,
+                &AppData::Head,
+                None,
+                theme,
+            )
+            .unwrap()
+            .clean
         };
         let mut theme = vam_spec::blocks::Theme::default();
         assert_eq!(drawn(&theme)["accent"], "teal");

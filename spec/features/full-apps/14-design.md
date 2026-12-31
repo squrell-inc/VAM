@@ -65,21 +65,21 @@ None new. `openapi.yaml` gets `appAccents` in the company theme.
 | `class="…"` in an HTML part | As written |
 
 A value in `class:` is made small, with `-` for all but letters and digits. The list of pieces with their parts is one file in `spec/page/blocks/`, and names in it are kept from then on.
-Proves: an-app-wears-its-own-design; Unproven (unit test: vam-spec each row, a value `Won / lost`, two columns of one name)
+Proves: an-app-wears-its-own-design; unit tests: vam-spec `every_name_stands_on_its_piece`, `the_open_screen_is_a_class_of_the_page`, `what_is_known_is_exact_names_and_fixed_starts`
 Status: pending
 
 **FA-R331** WHEN a page is drawn THE SYSTEM SHALL write only those classes that the app's CSS uses. An app without `design/` is drawn byte for byte as before.
-Proves: Unproven (unit test: vam-spec golden pages; an app with one rule)
+Proves: unit tests: vam-spec `a_page_gets_only_the_classes_that_the_css_uses`, golden pages
 Status: pending
 
 **FA-R332** WHEN a class in the CSS is none of these THE SYSTEM SHALL refuse the app with file, line and a near name. A class with a value in it is known by its fixed start of at least two letters. `class:`, also in an HTML part, can't start with a capital or `vam-`, nor with `fx-` or `at-` unless VAM gives that name (FA-R330, FA-R341).
-Proves: a-mistake-in-the-design-names-file-line-and-fix; Unproven (unit test: vam-spec `.poeple_table`, `.stage-x`, `.vam-b-page`)
+Proves: a-mistake-in-the-design-names-file-line-and-fix; unit tests: vam-spec `a_class_that_could_be_a_name_of_vam_is_refused`, `class_is_for_apps_made_of_files_only`; Unproven (unit test: vam-spec the CSS refuses `.poeple_table`, `.vam-b-page`)
 Status: pending
 
 ### The files
 
 **FA-R333** WHEN an app is read THE SYSTEM SHALL accept `design/<name>.css` and take `design/app.css` as the start. `@import "cards.css";` at its top brings in files of `design/`, each once. They hold at most 64 KB together. A file that nothing brings in warns.
-Proves: an-app-wears-its-own-design; Unproven (unit test: vam-spec a circle, `../`, an address, `app.css` missing, 65 KB)
+Proves: an-app-wears-its-own-design; unit tests: vam-spec `an_import_of_no_file_of_design_is_a_fault`, `a_design_starts_with_app_css_and_is_at_most_64_kb`, `a_file_that_nothing_brings_in_is_warned_about`
 Status: pending
 
 **FA-R334** WHEN the CSS is read THE SYSTEM SHALL let every rule start from a known class, `:opening` or, for own values, `:root`, and allow behind it tags, `:hover`, `:focus-visible`, `:active`, `:first-child` and its family, `:has`, `:is`, `:not`, `::before`, `::after`, `[open]` and `[aria-current]`. The classes sit on pieces inside the page only. The "Are you sure?" box, VAM's messages and marks are no part of any piece's names, and rules are written so that they don't match inside them. VAM's own style for the box starts from fixed values and takes nothing over from the page around it: no colour, visibility, spacing, size or motion. `*`, ids, other attributes and names with `vam-` are refused. `@media` for width, contrast and motion, `@container`, `@supports` and `@keyframes` are allowed.
@@ -124,15 +124,15 @@ Status: pending
 | `--h-fast`, `--h-slow`, `--h-ease` | Pace of motion |
 
 They are sent only with a page whose app uses them.
-Proves: a-design-follows-light-dark-and-the-company; Unproven (browser test: each name in the four sets of looks)
+Proves: a-design-follows-light-dark-and-the-company; unit tests: vam-spec `house_css_gives_the_house_names_under_the_looks_selectors`, `a_part_that_reads_a_house_name_gets_them`, `a_design_that_reads_a_house_name_gets_them`; Unproven (browser test: each name in the four sets of looks)
 Status: pending
 
 **FA-R338** THE SYSTEM SHALL make sure that `ink`, `quiet` and `deep` can be read on `ground`, `paper` and `soft`, and `on-main` on `main`, in every look (AL-R202). A rule that sets letters and ground to another pair is published with a warning that names it.
-Proves: a-design-follows-light-dark-and-the-company; Unproven (unit test: vam-spec each pair, a pair over an own name)
+Proves: a-design-follows-light-dark-and-the-company; unit tests: vam-spec `every_good_pair_can_be_read_in_vams_own_look`; Unproven (unit test: vam-spec the warning, a pair over an own name; browser test: each pair in every look)
 Status: pending
 
 **FA-R339** WHEN HTML parts have `style`, `fill` or `stroke` THE SYSTEM SHALL allow house names there, and in the other colour attributes of FA-R319, and hold `style` to all rules of FA-R335 and to the list of properties of FA-R319.
-Proves: Unproven (unit test: vam-spec `fill="red"`, `fill="var(--h-main)"`)
+Proves: unit tests: vam-page `a_part_takes_house_colours_and_no_other`
 Status: pending
 
 ### Motion
@@ -142,7 +142,7 @@ Proves: Unproven (unit test: vam-spec; browser test: open, press, update)
 Status: pending
 
 **FA-R341** THE SYSTEM SHALL give three ready effects for `class:`, also without a `design/`: `fx-rise` and `fx-draw` when a screen opens, `fx-lift` under the mouse. They are sent only when used.
-Proves: Unproven (unit test: vam-spec an app with one effect and no `design/`)
+Proves: unit tests: vam-spec `an_app_with_one_effect_and_no_design`; Unproven (browser test: open, hover, less motion)
 Status: pending
 
 **FA-R342** WHEN a person's device asks for less motion, or the company's `motion` is `none`, THE SYSTEM SHALL play none of an app's motion, and with `calm` only changes of colour and see-through. No rule of an app can win over this.

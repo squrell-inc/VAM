@@ -18,7 +18,9 @@ use crate::blocks::{
 /// Most values of a route.
 const MAX_ROUTE_VALUES: usize = 16;
 const RESERVED_SCREENS: [&str; 6] = ["root", "screen", "data", "item", "here", "back"];
-const RESERVED_VALUES: [&str; 7] = ["screen", "menu", "back", "icon", "quiet", "when", "span"];
+const RESERVED_VALUES: [&str; 8] = [
+    "screen", "menu", "back", "icon", "quiet", "when", "span", "class",
+];
 /// How far a name is followed to another name in `Nav`.
 const MAX_FOLLOW: usize = 8;
 const HOW: &str = "Write `route <name>(<values>) \"Title\"` as the first line.";
@@ -285,7 +287,7 @@ fn in_place(
         return Some(programs.iter().map(|(_, p)| (*p).clone()).collect());
     }
     let blocks: Vec<_> = app.blocks.iter().collect();
-    match own::expand(&blocks, screens, programs) {
+    match own::expand(&blocks, screens, programs, false) {
         Ok(done) => Some(done.programs),
         Err(wrong) => {
             for issue in wrong {
