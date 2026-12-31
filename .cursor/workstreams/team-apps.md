@@ -485,6 +485,8 @@ integration tests, a microVM, many people on a real node (phase 9).
 2. The title of an app was written by an agent: one line and cut, as for `app_data.not_saved` in a place.
 3. `agent_of` (`copies/facts.rs:226`) takes all people for `org`. The named ones are among them already.
 
+  Note for the release: data with change files not yet run answers a going back 503 `app_data_unavailable`. Older guest images ignore `no_values`, so the image and the daemon ship together. TA-R137 stays pending until W8 (`:approvers`).
+
 **T7:** `cargo test -p vam-orchestrator --lib -- notifications notify_delivery page_share app_move copies restore`; `cargo test -p vam-storage --lib -- copy_format`; `cargo test -p vam-e2e --lib`. Scenarios: the CI line of PR 2.
 
 ### Found in W1
@@ -1031,9 +1033,9 @@ All are new, `needs: process`, `status: pending` with `expectFail: { step, class
 | W3 | 5.8 to 5.10 | Sonnet high | Security: whose files go where, half-made copies | new `app_copy.rs`, `use_app*`, `security.rs` | W1, W2 | M, 600 | [x] |
 | W4 | 5.11 to 5.13 | Sonnet high | Security: a card that can't be skipped, and what its yes is for | new `page_publish/card.rs`, `security.rs`, `hitl.rs` | W3 | M, 600 | [x] |
 | W5 | 5.14 to 5.17 | Sonnet high | Security and concurrency: two workspaces, the line, one commit | `page_publish.rs`, `page_publish/{in_the_line,shared}.rs`, `pages.rs` | W4 | L, 900 | [x] |
-| W6 | 5.18 to 5.20 | Sonnet medium | A new route, on checks, line and keys that are there | new `page_restore.rs`, `api/pages.rs`, `page_calls.rs` | W5 | M, 600 | [ ] |
-| W7 | 5.21, 5.22 | Sonnet low | Texts, types, statuses | `openapi.yaml`, `apps.head.md`, docs | W6 | S, 300 | [ ] |
-| W8 | 5.23, 5.24 | Sonnet high | Security: who may open an approval | `page_publish/card.rs`, `page_restore.rs` | W6, **TA6 W1** | S, 250 | [ ] |
+| W6 | 5.18 to 5.20 | Sonnet medium | A new route, on checks, line and keys that are there | new `page_restore.rs`, `api/pages.rs`, `page_calls.rs` | W5 | M, 600 | [x] |
+| W7 | 5.21, 5.22 | Sonnet low | Texts, types, statuses | `openapi.yaml`, `apps.head.md`, docs | W6 | S, 300 | [x] |
+| W8 | 5.23, 5.24 | Sonnet high | Security: who may open an approval | `page_publish/card.rs`, `page_restore.rs` | W6, **TA6 W1** | S, 250 | [x] |
 
 W1 and W2 share no file and may run side by side in two worktrees.
 
@@ -1105,25 +1107,30 @@ W1 and W2 share no file and may run side by side in two worktrees.
 5. Past about 1,000 lines stop after 5.15, with the refusal of "Decided" still there. **T5:** `cargo test -p vam-orchestrator --lib -- page_publish pages:: app_open app_queue small_app receipt`. Scenarios: the first four of the delta, `a-wrong-change-to-the-tables-is-not-published-and-the-old-app-stays`.
 
 ### W6: going back and the versions
-- [ ] `TA-5.18` **The route** (R146, R148, R149). Order: access, level, small app and shared, body, key, limit, line, `newest`. The mixed files; `published_by`, `made_from`, run and agent empty; no link changes. Tests: the spec's list; the version is gone by its turn; `newest` with and without.
-- [ ] `TA-5.19` **Does it fit** (R147). `check` and `look` in the place; never a trial and no new change file. `does_not_fit` with file, line and reason. An app without data is only checked. After the commit the one prepare, so that the first screen is made. Tests: a question and a button that don't fit; no data; a machine that hangs.
-- [ ] `TA-5.20` **The versions** (R150). Open to "change"; `publishedBy`, `madeFrom`, `runId` as in question 3. Tests: each level, a stranger, an admin; a closed account; versions from before.
+- [x] `TA-5.18` **The route** (R146, R148, R149). Order: access, level, small app and shared, body, key, limit, line, `newest`. The mixed files; `published_by`, `made_from`, run and agent empty; no link changes. Tests: the spec's list; the version is gone by its turn; `newest` with and without.
+- [x] `TA-5.19` **Does it fit** (R147). `check` and `look` in the place; never a trial and no new change file. `does_not_fit` with file, line and reason. An app without data is only checked. After the commit the one prepare, so that the first screen is made. Tests: a question and a button that don't fit; no data; a machine that hangs.
+- [x] `TA-5.20` **The versions** (R150). Open to "change"; `publishedBy`, `madeFrom`, `runId` as in question 3. Tests: each level, a stranger, an admin; a closed account; versions from before.
 
 **Traps**
 1. A stored answer is given only after the level was asked again.
 2. The version's title is the newest one's, and a title inside the old `app.blocks` changes nothing.
 3. Compare with the newest version **in** the line. **T6:** `cargo test -p vam-orchestrator --lib -- page_restore api::pages page_calls app_call pages::`. Scenarios: the three of the delta.
 
+  Built so: the version is made in `page_publish/restore.rs`, and its commit writes the request's answer too. Data whose change files have not run (after going back in the data) is not looked at
+  and never tried: 503 `app_data_unavailable`, "open the app and try again". `vam-e2e` now picks a list element by a number too (`versions.version=3`).
+
 ### W7: the papers
-- [ ] `TA-5.21` **What the agent is told** (R151). `apps.md` within 500 bytes and 8 KiB, the tool's description within 1,000 characters.
-- [ ] `TA-5.22` **Papers.** `docs/api/openapi.yaml` and its types, `tools.md`, `e2e/docs-features.yaml`, statuses, the rows in the other specs named in "Spec changes", one sentence at the end of the `vam-app` row in `AGENTS.md`, this tracker.
+- [x] `TA-5.21` **What the agent is told** (R151). `apps.md` within 500 bytes and 8 KiB, the tool's description within 1,000 characters.
+- [x] `TA-5.22` **Papers.** `docs/api/openapi.yaml` and its types, `tools.md`, `e2e/docs-features.yaml`, statuses, the rows in the other specs named in "Spec changes", one sentence at the end of the `vam-app` row in `AGENTS.md`, this tracker.
+
+  Note for the release: data with change files not yet run answers a going back 503 `app_data_unavailable`. Older guest images ignore `no_values`, so the image and the daemon ship together. TA-R137 stays pending until W8 (`:approvers`).
 
 **T7:** `cargo test -p vam-orchestrator --lib -- pages_skill use_app openapi`; `npm run check:gen` in `sdk/typescript`; `cargo run -p vam-e2e -- check`.
 
 ### W8: who may open an approval
-- [ ] `TA-5.23` **Refused for all but the owner** (the addition at R137, R146). One function, `opened_buttons(newest, new)`, over the marks of both `actions.sql`. A publish: at the gate if the save can be read there, else before the line, and always again in the line; `page_refused:`. A going back: in the line, 403 `owner_only`. If the newest version's
+- [x] `TA-5.23` **Refused for all but the owner** (the addition at R137, R146). One function, `opened_buttons(newest, new)`, over the marks of both `actions.sql`. A publish: at the gate if the save can be read there, else before the line, and always again in the line; `page_refused:`. A going back: in the line, 403 `owner_only`. If the newest version's
   marks can't be read: refused. Tests: `:free`, `:ask`, gone, renamed, another button added; a mark that came while the card was open; an owner who changed meanwhile.
-- [ ] `TA-5.24` **The owner's card** names each such button: "Anyone who may press can now press: approve". It is part of the yes. The words in `openapi.yaml`; the scenario green. An owner who goes back is not refused, and no answer changes.
+- [x] `TA-5.24` **The owner's card** names each such button: "Anyone who may press can now press: approve". It is part of the yes. The words in `openapi.yaml`; the scenario green. An owner who goes back is not refused, and no answer changes.
 
 **Needs from TA6, and no more: its W1** (`TA-6.2`, `TA-6.3`: `Mark::Approvers` in `vam-spec/src/app_files`, and `approversOnly` in the published `page.json` with `AppManifest::approvers_only`). Not the picking of approvers (its W3), the check at a press (its W4) or the activity. TA6 gets from here `published_by`, `made_from` (its
 `who_published`), and the kind `version_restore`, which its list must not show as a press.
@@ -1318,6 +1325,7 @@ R200: 7.2, 7.6. R201: 7.3 to 7.5. R202: 7.4, 7.5. R203: 7.10. R204: 7.1, 7.2. R2
 | 2026-12-31 | 7 | W3: the notice, no earlier chat or run for the new owner, `openapi.yaml`, docs. Phase 4 merged in. Scoreboard: `an-owner-passes-an-app-on` active; the CI line (11) and phase 4's 4 shared-app scenarios pass; lib tests of the wave green; fmt, `cargo check --workspace`, clippy of `vam-orchestrator` and `vam-e2e` clean; wall time not recorded |
 | 2026-12-31 | 6 | Phase 7 merged in: one `app_events`, the `owner` entry names people, `app_told` is emptied with a new owner (TA-R205), TA-R183 reworded |
 | 2026-12-31 | 6, 7 | TA-R183: the 16 characters are counted without whitespace. TA-R184, TA-R202: passing an app on deletes the values and hashes of the old owner's own presses. Unit tests added |
+| 2026-12-31 | 5 | W8: only the owner removes or loosens `:approvers` on a shared app, by a publish or a going back, checked again in the commit; the owner's card names the buttons. TA-R137 met, spec 5 verified. Scoreboard: the last delta scenario green; 46 of the 47 team-apps scenarios pass, `only-the-owner-manages-a-shared-app` is red at `then.1` since W6 (it still wants 404 for the versions with "change", which TA-R150 opened); its `then` waits for approval. No CI, no microVM |
 
 ### Found in W7 (phase 6)
 - A scenario that presses more than 10 times in a row has to wait: 30 a minute per person, 10 at once.

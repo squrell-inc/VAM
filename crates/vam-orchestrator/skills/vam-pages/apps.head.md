@@ -88,6 +88,12 @@ alter table todo add column owner text;
   `insert into ... select`, drop `todo`, rename `todo_new` to `todo`. First drop views and triggers that
   use it, and make them again at the end, and the table's indexes.
 
+## Changing a shared app
+
+Take a copy: `use_app` with `app` and `copy: true`. It comes without data. Never edit a published change file:
+add a new one for new columns. Test with `try_app` and `sample`, then `page_publish` from that folder, in a
+later step. If someone published first, take a new copy and make your change there.
+
 ## Not possible yet
 
 `screens/`, `parts/`, `logic/`, `design/`, `look.json`, image files, and any file not in the table above.

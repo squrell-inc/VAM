@@ -390,6 +390,7 @@ Must stay green: `a-page-shared-with-named-people-reads-for-them-only`, `an-org-
 | 2026-12-30 | TA-R61 | B | coordinator for Roshan | | The copies hold the approvers (TA-R178) |
 | 2026-12-30 | TA-R48 | B | coordinator for Roshan | | Met by TA-R179: the name of the person who pressed goes to the app |
 | 2026-12-31 | TA-R58 | B | coordinator for Roshan | | Questions and presses of agents count among the 4 of their person in the line (team-apps TA-R108) |
+| 2026-12-30 | TA-R51 | B | coordinator for Roshan | | The versions open to "change" (team-apps TA-R150) |
 
 The build adds the same row to the other spec, in the pull request that makes the change.
 

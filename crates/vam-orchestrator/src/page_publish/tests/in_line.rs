@@ -19,6 +19,7 @@ mod approvers;
 mod levels;
 mod opens;
 mod presses;
+mod restore;
 mod table;
 mod values;
 

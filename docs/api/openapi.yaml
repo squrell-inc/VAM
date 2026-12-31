@@ -1243,8 +1243,10 @@ paths:
     get:
       summary: List a page's versions
       description: |
-        Newest first. Scope `runs:write`. Of an app in its own place, `runId` is left out of a
-        version that somebody else's run published, for example one of an earlier owner.
+        Newest first. Scope `runs:write`. The owner reads them, and for a shared app also a
+        colleague with the level `change`. `runId` is given to the owner only, and of an app in its
+        own place only for a run of the owner's own. `publishedBy` and `madeFrom` are left out when
+        VAM doesn't know them, as for versions published before they were kept.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -1266,9 +1268,68 @@ paths:
                         createdAt: { type: string, format: date-time }
                         runId: { type: string }
                         bytesTotal: { type: integer }
+                        publishedBy:
+                          type: object
+                          required: [userId, displayName]
+                          properties:
+                            userId: { type: string }
+                            displayName: { type: string }
+                        madeFrom:
+                          type: integer
+                          description: "The version this one was made from: the base of a publish from a linked folder, or the version gone back to."
         "401": { description: Missing or invalid bearer token. }
         "403": { description: "Missing `runs:write`, or an App key." }
-        "404": { description: "No such page, or the caller does not own it." }
+        "404": { description: "No such page, or the caller is neither its owner nor has `change`." }
+
+  /v1/pages/{id}/versions/restore:
+    post:
+      summary: Go back a version of a shared app
+      description: |
+        Makes a new version with the screens, questions and buttons of an older one and the tables,
+        change files and title of the newest, so that no data and no table changes. For the owner of
+        a shared app and a colleague with the level `change`. Scope `sessions:write`; an App key is
+        refused (403). `Idempotency-Key` is required: a repeat gets the first answer while the person
+        may still change the app, and makes no second version. An answer that says to try later
+        frees the key. It counts as one of the person's 30 calls a minute on the page and waits in the
+        app's line. Data with change files that have not run yet (after going back in the data)
+        answers 503 `app_data_unavailable`: open the app and try again. Only the owner goes back
+        to a version in which a button that is `:approvers` in the newest one is free, asks first
+        or is not there; anyone else gets 403 `owner_only`, and `message` names the buttons. Error
+        bodies are `AppCallError`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 255 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: { type: integer, minimum: 1, description: The version to go back to. }
+                newest: { type: integer, minimum: 1, description: The newest version that the person saw. }
+      responses:
+        "200":
+          description: Went back.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, madeFrom]
+                properties:
+                  version: { type: integer, description: The newest version now. }
+                  madeFrom: { type: integer }
+        "400": { description: "`input_invalid` (`version` is not a whole number above 0, or is the newest one) or `idempotency_key_missing`." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "`level_too_low` for `look` and `use`, `owner_only` (only the owner can change who may press an approvers-only button), a missing scope, or an App key." }
+        "404": { description: "`page_not_found` (no access, or no such page), `version_not_found` (20 are kept) or `not_an_app`." }
+        "409": { description: "`not_shared` (the app is still in a workspace), `version_changed` (`newest` is not the newest any more), `does_not_fit` (`appMessage` has the file, line and reason), or the same key with another body." }
+        "429": { description: "`rate_limited` or `app_busy`." }
+        "503": { description: "`node_full`, `machine_unavailable`, `app_data_unavailable` or `storage_unavailable`." }
 
   /v1/pages/{id}/assets/{path}:
     get:
