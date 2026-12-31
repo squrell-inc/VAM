@@ -81,6 +81,8 @@ pub struct ModelBlock {
     /// The one right route of a route task (`vam_spec::triage::ROUTES`); the bench scores the
     /// first pick against it. Optional: a block without it is scored as before.
     pub route: Option<String>,
+    /// The task's money guards: a paid run of it can't start without them (FA-R430).
+    pub money: Option<crate::bench::Money>,
 }
 
 impl ModelBlock {

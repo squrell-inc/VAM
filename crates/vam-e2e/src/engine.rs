@@ -347,6 +347,8 @@ pub struct Engine {
     grid_pinned: bool,
     /// `--stop-run-usd` in micro-USD: a run that costs this much is stopped.
     run_stop_micro: Option<i64>,
+    /// With a guarded task: the dearest one call can be.
+    call_bound: Option<crate::bench::CallBound>,
     /// Real models the node allows besides `mock-model` (a bench selection).
     extra_models: Vec<String>,
     /// What `{{advisorModel}}` becomes in pieces and `set-node` steps (HH-R144): the live check's
@@ -444,12 +446,43 @@ impl Engine {
             marketplace_server: None,
             verbatim_chat: false,
             run_stop_micro: None,
+            call_bound: None,
         }
     }
 
     /// Stops a run through the node once its trial's calls cost this much (`--stop-run-usd`).
     pub fn set_run_stop(&mut self, limit_micro: Option<i64>) {
         self.run_stop_micro = limit_micro;
+    }
+
+    /// Also stops a run while two more calls could still pass what one run may cost.
+    pub fn set_call_bound(&mut self, bound: Option<crate::bench::CallBound>) {
+        self.call_bound = bound;
+    }
+
+    /// What the last trial may have been billed that no record shows: one uncached call, when a
+    /// run of it did not end by itself. 0 without a bound.
+    pub fn unrecorded_micro(&self) -> i64 {
+        let cut = self
+            .ctx
+            .runs
+            .iter()
+            .any(|r| r.state != "RUN_STATE_SUCCEEDED");
+        match &self.call_bound {
+            Some(b) if cut => b.next_call_micro(&self.run_inputs(), true),
+            _ => 0,
+        }
+    }
+
+    fn run_inputs(&self) -> Vec<crate::usage::RunInput<'_>> {
+        self.ctx
+            .runs
+            .iter()
+            .map(|r| crate::usage::RunInput {
+                events: &r.events,
+                ..Default::default()
+            })
+            .collect()
     }
 
     /// Why the last trial's run was stopped for its cost (`stop-run-usd` or `cost-missing`).
@@ -1350,19 +1383,10 @@ impl Engine {
         if is_terminal(&self.ctx.runs[i].state) {
             return;
         }
-        let inputs: Vec<crate::usage::RunInput> = self
-            .ctx
-            .runs
-            .iter()
-            .map(|r| crate::usage::RunInput {
-                events: &r.events,
-                ..Default::default()
-            })
-            .collect();
-        let Some(reason) = crate::bench::run_stop_reason(&inputs, limit) else {
+        let bound = self.call_bound.as_ref();
+        let Some(reason) = crate::bench::run_stop_reason(&self.run_inputs(), limit, bound) else {
             return;
         };
-        drop(inputs);
         self.ctx.cost_stop = Some(reason);
         if self
             .ctx

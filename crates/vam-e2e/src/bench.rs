@@ -883,7 +883,14 @@ pub fn parse_usd(flag: &str, v: f64) -> Result<i64, String> {
 /// Why a running trial must be stopped (`--stop-run-usd`, full-apps FA-R430): the calls of its
 /// runs so far cost `limit_micro` or more (`stop-run-usd`), or one has no known cost
 /// (`cost-missing`). The cost is the rows' own (`usage::measure`). The mock costs nothing.
-pub fn run_stop_reason(runs: &[RunInput], limit_micro: i64) -> Option<&'static str> {
+///
+/// With a `bound` the run is also stopped once two more calls could pass `bound.run_micro`: the
+/// stop acts on recorded calls, so one more may be out and the next one may start before it.
+pub fn run_stop_reason(
+    runs: &[RunInput],
+    limit_micro: i64,
+    bound: Option<&CallBound>,
+) -> Option<&'static str> {
     let m = measure(runs, 0);
     if m.usage.calls == 0 || m.usage.estimated {
         return None;
@@ -891,7 +898,109 @@ pub fn run_stop_reason(runs: &[RunInput], limit_micro: i64) -> Option<&'static s
     match m.usage.spend_micro {
         None => Some("cost-missing"),
         Some(c) if c >= limit_micro => Some("stop-run-usd"),
-        Some(_) => None,
+        Some(c) => bound
+            .filter(|b| {
+                let next = b.next_call_micro(runs, false);
+                c.saturating_add(next.saturating_mul(2)) > b.run_micro
+            })
+            .map(|_| "stop-run-usd"),
+    }
+}
+
+/// A task's money guards (`model.money` in its scenario, full-apps FA-R430). A paid run has them
+/// whatever its flags say; the flags can only make them stricter.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Money {
+    /// A run is stopped once its recorded calls cost this much.
+    pub stop_run_usd: f64,
+    /// What one run may cost: no trial starts with less left.
+    pub run_usd: f64,
+    /// What one call may write, in USD: the node's output ceiling comes from it.
+    pub call_output_usd: f64,
+    /// All runs of the task together, over every dispatch.
+    pub total_usd: f64,
+}
+
+/// The most tokens a call of a guarded task may write, however cheap the model.
+const MAX_CALL_OUTPUT: i64 = 16_000;
+/// What a tool round is taken to add to the next prompt, besides what the model wrote.
+const TOOL_ROOM: i64 = 10_000;
+/// The prompt a run's first call is taken to have, before any is recorded.
+const FIRST_PROMPT: i64 = 30_000;
+
+/// The dearest one call of a guarded run can be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallBound {
+    pub run_micro: i64,
+    pub output_tokens: i64,
+    pub model: String,
+}
+
+impl CallBound {
+    /// `money` for a paid run of `models`: the smallest output ceiling among them.
+    pub fn of(money: &Money, models: &[String]) -> Result<CallBound, String> {
+        let prices = Prices::shipped();
+        let call = parse_usd("callOutputUsd", money.call_output_usd)?;
+        let mut tightest: Option<(i64, &String)> = None;
+        for m in models {
+            let price = prices
+                .get(m)
+                .ok_or_else(|| format!("`{m}` has no price in bench/prices.json"))?;
+            let tokens = call.saturating_mul(1_000_000) / price.output.max(1);
+            let tokens = tokens.min(MAX_CALL_OUTPUT);
+            if tightest.is_none_or(|(t, _)| tokens < t) {
+                tightest = Some((tokens, m));
+            }
+        }
+        let (output_tokens, model) = tightest.ok_or("no model")?;
+        Ok(CallBound {
+            run_micro: parse_usd("runUsd", money.run_usd)?,
+            output_tokens,
+            model: model.clone(),
+        })
+    }
+
+    /// What the next call of these runs can cost: the last prompt read from the cache if at least
+    /// half of it was (never with `cold`), what was added since written to it, and a full answer.
+    pub fn next_call_micro(&self, runs: &[RunInput], cold: bool) -> i64 {
+        let prices = Prices::shipped();
+        let of = |model: &str, prompt: i64, cached: i64, new: i64| {
+            let price = prices.get(model).or_else(|| prices.get(&self.model))?;
+            let cached = if cold || cached.saturating_mul(2) < prompt {
+                0
+            } else {
+                prompt
+            };
+            let written = prompt - cached + new;
+            let cost = price.cost(&CallTokens {
+                prompt: cached + written,
+                cached,
+                written,
+                output: self.output_tokens,
+                cache_unknown: false,
+            });
+            Some(i64::try_from(cost / 1_000_000).unwrap_or(i64::MAX))
+        };
+        runs.iter()
+            .filter_map(|r| {
+                let last = r
+                    .events
+                    .iter()
+                    .rev()
+                    .find(|e| crate::usage::event_is(e, "inference.completed"))?;
+                let p = crate::usage::payload(last);
+                let n = |k: &str| crate::usage::int(&p[k]);
+                of(
+                    p["modelName"].as_str().unwrap_or_default(),
+                    n("promptTokens"),
+                    n("cachedTokens"),
+                    n("completionTokens") + TOOL_ROOM,
+                )
+            })
+            .max()
+            .or_else(|| of(&self.model, FIRST_PROMPT, 0, 0))
+            .unwrap_or(self.run_micro)
     }
 }
 
@@ -2099,7 +2208,66 @@ mod tests {
             events: calls,
             ..Default::default()
         };
-        run_stop_reason(&[run], 900_000)
+        run_stop_reason(&[run], 900_000, None)
+    }
+
+    const PAID: Money = Money {
+        stop_run_usd: 0.9,
+        run_usd: 1.0,
+        call_output_usd: 0.08,
+        total_usd: 3.0,
+    };
+
+    /// FA-R430: the output ceiling is what 0.08 USD buys of the dearest model, at most 16,000.
+    #[test]
+    fn a_calls_output_ceiling_comes_from_the_price() {
+        let ids = |m: &[&str]| m.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let sonnet = "anthropic/claude-sonnet-5.6";
+        let of = |m: &[&str]| CallBound::of(&PAID, &ids(m)).map(|b| b.output_tokens);
+        assert_eq!(of(&[sonnet]), Ok(8_000));
+        assert_eq!(of(&["zai/glm-5.3"]), Ok(16_000));
+        assert_eq!(of(&["zai/glm-5.3", sonnet]), Ok(8_000));
+        assert!(of(&["acme/unpriced"]).is_err());
+    }
+
+    /// FA-R430: a run stops while two more calls still fit under 1 USD, far below 0.90 when the
+    /// prompt is large and not cached; a cut call is counted uncached.
+    #[test]
+    fn a_run_is_stopped_while_two_calls_still_fit() {
+        let m = "anthropic/claude-sonnet-5.6";
+        let bound = CallBound::of(&PAID, &[m.to_string()]).unwrap();
+        let cached = |prompt: i64, cached: i64, output: i64| {
+            json!({ "eventType": "vam.v1.inference.completed", "payload": { "data": {
+                "modelName": m, "promptTokens": prompt, "cachedTokens": cached,
+                "completionTokens": output,
+            }}})
+        };
+        let stop = |events: &[Value]| {
+            let run = RunInput {
+                events,
+                ..Default::default()
+            };
+            run_stop_reason(&[run], 900_000, Some(&bound))
+        };
+        // Cached: next = 50,000 read (5,000) + 11,000 written (27,500) + 8,000 out (80,000).
+        let last = cached(50_000, 50_000, 1_000);
+        let runs = [RunInput {
+            events: std::slice::from_ref(&last),
+            ..Default::default()
+        }];
+        assert_eq!(bound.next_call_micro(&runs, false), 112_500);
+        // Cold: 61,000 written (152,500) + 80,000.
+        assert_eq!(bound.next_call_micro(&runs, true), 232_500);
+        assert_eq!(bound.next_call_micro(&[], true), 155_000);
+        // `last` cost 0.015 USD: 0.750 before it leaves room for 2 * 0.1125, 0.780 does not.
+        assert_eq!(stop(&[call(m, 1000, 73_300), last.clone()]), None);
+        assert_eq!(stop(&[call(m, 1000, 76_300), last]), Some("stop-run-usd"));
+        // Not cached: next = 232,500, so the stop comes from about 0.53 on.
+        assert_eq!(stop(&[cached(50_000, 0, 1_000)]), None);
+        assert_eq!(
+            stop(&[call(m, 1000, 45_000), cached(50_000, 0, 1_000)]),
+            Some("stop-run-usd")
+        );
     }
 
     /// FA-R430: the calls add up, and the run is stopped from 0.90 USD on.
