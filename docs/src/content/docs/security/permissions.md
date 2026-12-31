@@ -3,6 +3,7 @@ title: Permissions
 description: How tool and internet rules are stored, resolved and enforced, and where untrusted vendor text is fenced.
 status: shipped
 proves:
+  - a-colleague-changes-a-shared-app-from-their-own-chat
   - a-free-button-of-a-shared-app-stays-free
   - always-allow-and-always-deny-are-remembered
   - always-allow-on-a-released-agent-stops-the-asking

@@ -386,6 +386,7 @@ Must stay green: `a-page-shared-with-named-people-reads-for-them-only`, `an-org-
 | 2026-12-30 | FA-R159 | B | Roshan 2026-12-30 18:53Z | | Opens of an app in a place share an answer (TA-R56). In the design |
 | 2026-12-30 | DS-R616, DS-R716 | B | Roshan 2026-12-30 18:53Z | | The list has the levels (TA-R61). **Question 4** |
 | 2026-12-31 | TA-R58 | B | coordinator for Roshan | | Questions and presses of agents count among the 4 of their person in the line (team-apps TA-R108) |
+| 2026-12-30 | TA-R51 | B | coordinator for Roshan | | The versions open to "change" (team-apps TA-R150) |
 
 The build adds the same row to the other spec, in the pull request that makes the change.
 
