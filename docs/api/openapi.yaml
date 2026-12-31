@@ -1237,7 +1237,9 @@ paths:
   /v1/pages/{id}/versions:
     get:
       summary: List a page's versions
-      description: Newest first. Scope `runs:write`.
+      description: |
+        Newest first. Scope `runs:write`. Of an app in its own place, `runId` is left out of a
+        version that somebody else's run published, for example one of an earlier owner.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -1253,7 +1255,7 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [version, createdAt, runId, bytesTotal]
+                      required: [version, createdAt, bytesTotal]
                       properties:
                         version: { type: integer }
                         createdAt: { type: string, format: date-time }
@@ -1522,6 +1524,64 @@ paths:
               schema: { $ref: "#/components/schemas/PageDataError" }
         "503":
           description: "Only for the share that moves an app. `app_data_not_saved` with `reason`: the app's last changes can't be saved; `app_data_unavailable` with `reason`: the history can't be read, or a delete of the data was cut off and isn't finished; or `storage_unavailable`: a published version can't be read or copied, or VAM's own store fails."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PageDataError" }
+
+  /v1/pages/{id}/owner:
+    put:
+      summary: Pass a shared app on to a new owner
+      description: |
+        The owner, or a person with `users:admin` for an app whose owner's account is closed,
+        makes another active person its owner. The app keeps its id, address, versions, data,
+        history, pins and everyone's level. An old owner whose account is open has the level
+        `change` afterwards. The call saves the app's data and puts its machine away first, so it
+        can wait up to 15 s. The same request again, from the person who passed it on, answers
+        200 and changes nothing while the named person still has the app. An
+        `Idempotency-Key` is taken and not needed. Scope `runs:write`; an App key is refused.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId]
+              additionalProperties: false
+              properties:
+                userId: { type: string }
+      responses:
+        "200":
+          description: Passed on. Nothing else about the app is answered, because an admin may be asking.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pageId, title, owner]
+                properties:
+                  pageId: { type: string }
+                  title: { type: string }
+                  owner:
+                    type: object
+                    required: [userId, displayName]
+                    properties:
+                      userId: { type: string }
+                      displayName: { type: string }
+        "400": { description: "`input_invalid`: another body, or the person is the owner already. `person_not_active`: the person doesn't exist, is closed, or is one of VAM's own accounts." }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: "`owner_only`: a person with a level who isn't the owner. Also a missing `runs:write`, or an App key." }
+        "404": { description: "`page_not_found`: without access, also an admin while the owner's account is open. `not_an_app`: no small app." }
+        "409": { description: "`not_shared`: the app is still in a workspace, or, for an admin, nobody but its closed owner has it." }
+        "429":
+          description: "`app_busy` (`retryable`, `Retry-After`): the app was in use for longer than 15 s. Nothing changed."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PageDataError" }
+        "503":
+          description: "`app_data_unavailable` with `reason`: the app's last changes can't be saved now, or a delete has begun; or `storage_unavailable`. Nothing changed."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PageDataError" }
@@ -2544,7 +2604,9 @@ paths:
       description: |
         Org admin (`users:admin`) marks the user inactive and revokes their API
         keys and session tokens. **Does not unpublish** catalog versions.
-        Idempotent. Cannot deactivate `operator`.
+        Idempotent. Cannot deactivate `operator`. `sharedApps` lists the apps of this person that
+        are shared with anyone now, to pass on with `PUT /v1/pages/{id}/owner`; the same request
+        again gives what is still to pass on.
       parameters:
         - name: id
           in: path
@@ -9638,6 +9700,17 @@ components:
       properties:
         user:
           $ref: "#/components/schemas/UserAccount"
+        sharedApps:
+          type: array
+          description: "The apps of this person that are shared with anyone now; empty when there are none."
+          items:
+            type: object
+            required: [pageId, title, people, wholeCompany]
+            properties:
+              pageId: { type: string }
+              title: { type: string }
+              people: { type: integer, description: "The active people named with a level." }
+              wholeCompany: { type: boolean }
 
     ResetUserPasswordRequest:
       type: object
@@ -13157,7 +13230,7 @@ components:
             userId: { type: string }
             displayName: { type: string }
         currentVersion: { type: integer }
-        originThreadId: { type: string, description: "The thread the page was first published from; empty when unknown. Left out when a colleague reads a shared app." }
+        originThreadId: { type: string, description: "The thread the page was first published from; empty when unknown. Left out when a colleague reads a shared app, and for an app in its own place when that thread is not in a workspace of its owner, as after the app was passed on." }
         level: { type: string, enum: [look, use, change], description: "The caller's level, only when a colleague reads a shared app, alone, in the list with `shared=true` or in a pin." }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }

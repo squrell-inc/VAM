@@ -62,50 +62,50 @@ The owner gives a shared app to somebody else. When an account is closed, the ad
 **TA-R200** WHEN the owner or, for an owner whose account is closed, an admin passes an app on THE SYSTEM SHALL make the active person named its owner, and refuse everything else as the table above says, checked in that order and again at its turn.
 Proves: an-owner-passes-an-app-on; an-admin-passes-on-the-apps-of-a-closed-account; Unproven (unit test: vam-orchestrator each refusal; a person closed while it waits)
 Contract: `PUT /v1/pages/{id}/owner`
-Status: pending
+Status: met
 
 **TA-R201** WHEN the app is passed on THE SYSTEM SHALL take its turn in the app's line, save its data and put its machine away, and then change the owner of the page, its own place, its data and its sharing in one commit. Cut off before the commit nothing changed, and after it everything did. The next open starts the machine for the new owner.
 Proves: an-owner-passes-an-app-on; Unproven (unit test: vam-orchestrator VAM stopped before and after the commit; each table that names an owner; a machine that can't save)
-Status: pending
+Status: met
 
 **TA-R202** WHEN the owner changes THE SYSTEM SHALL keep the page id, the address, versions, data, history, activity, pins, approvers and everyone's level, take away the new owner's own row in the list of people, and give an old owner whose account is open the level "change", not as an approver, which the new owner can take away. An app that only its owner had is then shared with the old owner. This may make 51 named people; the next save asks for 50 (question 5).
 Proves: an-owner-passes-an-app-on; Unproven (unit test: vam-orchestrator each audience, 50 named people, a closed old owner)
-Status: pending
+Status: met
 
 **TA-R203** WHEN the new owner reads the app and its versions THE SYSTEM SHALL answer as for every owner, with `path` (TA-R14), but leave out what belongs to an earlier owner's chats: `originThreadId` and the `runId` of versions that somebody else's run published.
 Proves: an-owner-passes-an-app-on; Unproven (unit test: vam-orchestrator the page, the list of pages, the versions)
 Contract: `GET /v1/pages/{id}`, `GET /v1/pages`, `GET /v1/pages/{id}/versions`
-Status: pending
+Status: met
 
 **TA-R204** WHEN the old owner goes on THE SYSTEM SHALL treat them as any colleague with that level from the next request: refused for sharing, deleting, the data's history and the activity, and the link of their old folder stays, so with "change" their agent can publish from it (phase 5).
 Proves: an-owner-passes-an-app-on
-Status: pending
+Status: met
 
 **TA-R205** WHEN an app is passed on THE SYSTEM SHALL send the new owner, unless they did it themselves, one notice "<name> passed <app> on to you", which opens the app (question 2), take away their open "shared with you" notice for it, move an open notice that the app's data isn't saved from the old to the new owner, and show everyone the note about typed values again (`app_told` of the app is emptied), because it names who sees them.
 Proves: an-owner-passes-an-app-on; Unproven (unit test: vam-orchestrator a not-saved notice; an admin who passes it to themselves gets none)
 Contract: the kinds of `GET /v1/notifications`
-Status: pending
+Status: pending (all but `app_told`: phase 6 is not in the lane, so it empties it when it lands)
 
 **TA-R206** WHEN an app is passed on THE SYSTEM SHALL write the kind `owner` to its activity, with who did it, the old and the new owner, and whether an admin did it, in the same commit. Whichever of phases 6 and 7 is built first makes the table `app_events`.
 Proves: an-admin-passes-on-the-apps-of-a-closed-account (the new owner reads it)
-Status: pending
+Status: met (written and tested; reading it in the app comes with phase 6's route)
 
 **TA-R207** WHEN the same request comes again because its answer was lost THE SYSTEM SHALL answer 200 to the person who passed the app on, as the last `owner` entry of TA-R206 says, as long as the one they named still has it, and send no second notice.
 Proves: Unproven (unit test: vam-orchestrator the old owner and an admin repeat it; passed on once more in between)
-Status: pending
+Status: met
 
 **TA-R208** WHEN an admin closes an account THE SYSTEM SHALL list in the answer all apps that the person owns and that are shared with anyone now, with title and number of people, and nothing of their data. The same request for an account that is closed already gives the list of what is still to pass on (question 3).
 Proves: an-admin-passes-on-the-apps-of-a-closed-account
 Contract: `POST /v1/users/{id}/deactivate`, `sharedApps`
-Status: pending
+Status: met
 
 **TA-R209** WHEN an admin has passed an app on to someone else THE SYSTEM SHALL give the admin no access to it: reading, opening and its activity answer 404.
 Proves: an-admin-passes-on-the-apps-of-a-closed-account
-Status: pending
+Status: met
 
 **TA-R210** WHEN an app was passed on THE SYSTEM SHALL send new lists to the copies, so that a restore brings it back with the new owner. A copy from before brings back the owner of then.
 Proves: Unproven (unit test: vam-orchestrator the lists of the page, the place and the data after the change; vam-orchestrator a restore from them)
-Status: pending
+Status: met
 
 ## Notes for the builder
 
