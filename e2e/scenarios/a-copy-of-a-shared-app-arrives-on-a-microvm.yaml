@@ -1,0 +1,128 @@
+# Proves: TA-R130, TA-R132
+id: a-copy-of-a-shared-app-arrives-on-a-microvm
+title: A copy of a shared app arrives on a microVM
+description: >
+  A colleague with change asks their agent to take a copy of a shared app. The files go into the
+  running agent's own microVM, with the files in screens and logic, and the agent reads each one
+  there and tests the copy on its sample rows.
+tags: [workspace, apps, slow]
+needs: firecracker
+status: active
+given:
+  - org-admin
+  - agent-that-changes-shared-apps
+  - { piece: org-member, as: ann }
+when:
+  - chat: { text: "e2e-step:build Write the snack app", thread: { name: "owner work" } }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: { name: "owner work" } }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.title: Snack money } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: {"audience": "users", "people": [{"userId": "{ann.userId}", "level": "change"}]} }
+  - chat: { text: "e2e-step:copy Take a copy", as: ann, thread: { name: "ann work" } }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread-records: { kind: message, role: tool, contains: "apps/snack-money", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "root-marker", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "list-screen-marker", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "detail-screen-marker", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "queries-marker", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "actions-marker", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "logic-marker", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "tables-marker", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "sample-marker", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "Added Juice", min: 1, fields: { kind: message } } }
+guards:
+  - vam:crates/vam-runtime/src/put_folder.rs
+  - vam:crates/vam-runtime/src/app_handler.rs
+  - vam:crates/vam-orchestrator/src/app_copy.rs
+  - vam:crates/vam-orchestrator/src/driver.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text("root-marker"), menu, screen])
+            menu = Nav([snacks])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/screens/snacks.blocks
+            content: |
+              route snacks() "Snacks"
+              screen = Column([Text("list-screen-marker"), Table(data.items, [Col("What", item.title)], actions: [Go("Open", snack, id: item.id)], empty: "No snacks yet"), add])
+              add = Form("add", [Input("title", "What", required: true)], submit: "Add")
+        - name: write_file
+          args:
+            path: apps/snacks/screens/snack.blocks
+            content: |
+              route snack(id: integer) "Snack"
+              screen = Column([Back(), Text("detail-screen-marker"), Heading(data.one.title)])
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- queries-marker
+              -- name: items :many
+              select id, title from snack order by id;
+
+              -- name: one :one
+              select id, title from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- actions-marker
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/logic/add.js
+            content: |
+              // logic-marker
+
+              // name: add (title: text) :free "Added {title}"
+              function add({ title }) {
+                app.run('insert into snack (title) values (:title)', { title });
+              }
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- tables-marker: one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null
+              );
+        - name: write_file
+          args:
+            path: apps/snacks/sample.sql
+            content: |
+              insert into snack (title) values ('sample-marker');
+  - when: { step: publish, stepStart: true }
+    reply:
+      toolCall: {"name": "page_publish", "args": {"path": "apps/snacks/app.blocks", "kind": "app", "title": "Snack money"}}
+  - when: { step: copy, stepStart: true }
+    reply:
+      toolCall: {"name": "use_app", "args": {"app": "Snack money", "copy": true}}
+  - when: { step: copy, toolName: use_app }
+    reply:
+      toolCall: {"name": "read_file", "args": {"path": "apps/snack-money/app.blocks"}}
+      alsoToolCalls:
+        - {"name": "read_file", "args": {"path": "apps/snack-money/screens/snacks.blocks"}}
+        - {"name": "read_file", "args": {"path": "apps/snack-money/screens/snack.blocks"}}
+        - {"name": "read_file", "args": {"path": "apps/snack-money/queries.sql"}}
+        - {"name": "read_file", "args": {"path": "apps/snack-money/actions.sql"}}
+        - {"name": "read_file", "args": {"path": "apps/snack-money/logic/add.js"}}
+        - {"name": "read_file", "args": {"path": "apps/snack-money/tables.sql"}}
+        - {"name": "read_file", "args": {"path": "apps/snack-money/sample.sql"}}
+        - {"name": "try_app", "args": {"path": "apps/snack-money/app.blocks", "data": "sample", "presses": [{"button": "add", "values": {"title": "Juice"}}]}}
+  - when: { step: build }
+    reply: { text: Done. }
+  - when: { step: publish }
+    reply: { text: Done. }
+  - when: { step: copy }
+    reply: { text: Done. }
