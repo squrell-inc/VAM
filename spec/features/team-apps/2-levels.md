@@ -4,7 +4,7 @@ code: TA
 lane: feat/team-apps
 phase: 2 (size L)
 title: Levels, colleagues open and press a shared app
-status: approved
+status: verified
 approved_by: "Roshan, on the card with the nine choices, all by name"
 approved_at: 2026-12-30T18:53Z
 spec_page: https://claude.ai/artifact/NGMCxeSP9bShxu9gn1PRs1

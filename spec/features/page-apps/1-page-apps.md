@@ -349,3 +349,4 @@ Squrell-App `e2e/page-apps.spec.ts`, Desktop Web, vamd mocked:
 | 2026-12-29 | AP-R26 | B | coordinator 2026-12-29 12:09Z | | Opens and stays count as use, stays for at most 30 minutes (FA-R166, FA-R167) |
 | 2026-12-30 | AP-R13, AP-R22 | B | Roshan 2026-12-30 04:20Z | | A moved app needs no agent, and its machine has the node's image and size (TA-R11, TA-R12). From `team-apps/1-own-place.md`. |
 | 2026-12-30 | AP-R12, AP-R18, AP-R20, AP-R39 | B | Roshan 2026-12-30 18:53Z | | Colleagues with a level press; without access 404 and no row; an old key is answered only to who may still press (TA-R43 to TA-R49). From `team-apps/2-levels.md`. |
+| 2026-12-30 | AP-R17 | B | Roshan 2026-12-30 18:53Z | | In a place 30 wait, 4 from one person, and the 15 s count from joining the line (TA-R58). From `team-apps/2-levels.md`. |
