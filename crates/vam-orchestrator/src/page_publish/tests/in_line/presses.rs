@@ -571,7 +571,7 @@ async fn a_press_whose_save_fails_is_not_durable_and_the_next_one_saves() {
 const GO_NEWER: &str = "Go to newer data in the history, or delete the data.";
 
 /// A prepare that runs the missing changes on the data and saves it.
-fn runs_changes() -> Prepares {
+pub(super) fn runs_changes() -> Prepares {
     Prepares::Runs(
         json!({"ok": true, "state": state(), "core": {"changes": ["changes/001-a.sql"]}}),
     )
@@ -579,7 +579,7 @@ fn runs_changes() -> Prepares {
 
 impl World {
     /// The next press finds changes that have not run, and does as `after` from then on.
-    fn needs_changes(&self, first: Presses, prepares: Prepares, after: Presses) {
+    pub(super) fn needs_changes(&self, first: Presses, prepares: Prepares, after: Presses) {
         self.set(|m| {
             m.first = [first].into();
             m.prepares = prepares;
@@ -601,7 +601,7 @@ impl World {
         versions
     }
 
-    async fn until_prepared(&self) {
+    pub(super) async fn until_prepared(&self) {
         let asked = async {
             while !self.machine.lock().unwrap().asked.contains(&"prepare") {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -855,7 +855,7 @@ async fn a_press_after_vamd_stopped_before_the_prepare_runs_the_change() {
 }
 
 /// A press by the run's agent, as `use_app` hands it on, from the row to its end.
-async fn agent_press(world: &World, key: &str) -> (Answer, crate::page_calls::CallRow) {
+pub(super) async fn agent_press(world: &World, key: &str) -> (Answer, crate::page_calls::CallRow) {
     let store = world.chat.node.store.clone();
     let page = world.page(SNACKS);
     let call = NewCall {

@@ -44,6 +44,10 @@ pub mod status {
     pub const DONE: &str = "done";
 }
 
+/// Of the presses that VAM refuses before they reach the machine, at most this many a minute are
+/// kept for each person and app (team-apps TA-R172).
+pub const REFUSED_KEPT_A_MINUTE: i64 = 30;
+
 /// What one call answered: the HTTP status, the JSON body and a `Retry-After`. A row stores it
 /// whole, so a replay is byte for byte the first answer.
 #[derive(Debug, Clone, PartialEq)]
@@ -433,6 +437,31 @@ impl SqliteWorkflowStore {
                 call_from_row,
             )
             .optional()?)
+    }
+
+    /// Takes out the running row of a press that is being refused, when its person already has
+    /// [`REFUSED_KEPT_A_MINUTE`] refused presses of the app from the last minute, their agent's
+    /// among them. Whether it did. Counted and deleted in one statement.
+    pub(crate) fn drop_refused_over_the_limit(
+        &self,
+        call_id: &str,
+    ) -> Result<bool, OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        let dropped = conn.execute(
+            "DELETE FROM page_app_calls AS this
+             WHERE call_id = ?1 AND status = 'running' AND kind = ?2
+               AND (SELECT COUNT(*) FROM page_app_calls AS kept
+                    WHERE kept.page_id = this.page_id AND kept.user_id = this.user_id
+                      AND kept.kind = ?2 AND kept.status = ?3 AND kept.created_at > ?4) >= ?5",
+            params![
+                call_id,
+                KIND_APP_CALL,
+                status::REFUSED,
+                now_secs() - 60,
+                REFUSED_KEPT_A_MINUTE,
+            ],
+        )?;
+        Ok(dropped > 0)
     }
 
     /// Ends a call: its status, error code, the stderr tail and the answer it gave. A row that

@@ -555,6 +555,23 @@ impl SqliteWorkflowStore {
         Ok(found.is_some())
     }
 
+    /// Whether the person is stored as an approver and still has "use" or "change" by name
+    /// (team-apps TA-R171): the company's level does not count. It doesn't look at the account or
+    /// at whether the page is shared: ask for the level first.
+    pub(crate) fn may_approve(
+        &self,
+        page_id: &str,
+        user_id: &str,
+    ) -> Result<bool, OrchestratorError> {
+        let sql = "SELECT 1 FROM page_audience_users
+             WHERE page_id = ?1 AND user_id = ?2 AND approver = 1 AND level IN ('use', 'change')";
+        let found = self
+            .pages_conn()?
+            .query_row(sql, params![page_id, user_id], |_| Ok(()))
+            .optional()?;
+        Ok(found.is_some())
+    }
+
     /// The approvers stored for the page, deactivated people too.
     pub(crate) fn page_approvers(
         &self,

@@ -160,7 +160,8 @@ async fn look_opens_and_cannot_press() {
     assert!(world.asked().is_empty(), "the machine was asked");
     let store = &world.chat.node.store;
     let kept = store.app_calls_for_page(&id).unwrap();
-    assert_eq!(kept.len(), 33);
+    // Of the 33 refused presses, 30 a minute are kept (TA-R172).
+    assert_eq!(kept.len(), 30);
     for row in kept {
         assert_eq!(
             (row.status.as_str(), row.user_id.as_str()),

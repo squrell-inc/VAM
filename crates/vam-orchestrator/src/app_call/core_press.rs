@@ -20,9 +20,9 @@ use vam_storage::Cause;
 
 use super::{
     action_in, app_busy, app_folder_in, by_agent, data_missing, end, error_verdict,
-    guest_workspace_root, has_data, input_for, interpret, machine_unavailable, node_layout,
-    off_the_runtime, pinned_manifest, storage_unavailable, worked, CallContext, CallJob, Target,
-    Verdict, GUEST_GRACE,
+    guest_workspace_root, has_data, input_for, interpret, machine_unavailable, may_press_marked,
+    node_layout, off_the_runtime, pinned_manifest, storage_unavailable, worked, CallContext,
+    CallJob, Target, Verdict, GUEST_GRACE,
 };
 use crate::app_data::Permit;
 use crate::data_sets::saving::Why;
@@ -364,7 +364,8 @@ pub(super) fn answer(
 /// Whether `page` was published again while a press of it waited in the line, as an app made of
 /// files (FA-R46). The press then runs the new version: the button and the values are looked at
 /// again, and a button that began to ask first is refused. The agent and the rate are not looked
-/// at again. `Err` is the refusal.
+/// at again. Published again or not, who may press a button for approvers only is asked here, by
+/// the version that runs and before its values (team-apps TA-R171). `Err` is the refusal.
 pub(super) async fn published_since(
     job: &CallJob,
     ctx: &mut CallContext,
@@ -373,13 +374,17 @@ pub(super) async fn published_since(
     if !vam_spec::small_app::is_small_app(&page.path)
         || page.current_version == ctx.page.current_version
     {
-        return Ok(());
+        return may_press_marked(&job.store, &page, &job.caller, &ctx.manifest, &job.action);
     }
     let manifest = pinned_manifest(&job.store, &page).await?;
     action_in(&manifest, &job.action)?;
+    may_press_marked(&job.store, &page, &job.caller, &manifest, &job.action)?;
     let input = input_for(&manifest, &job.action, &job.input)?;
     let by_person = matches!(ctx.by, PressedBy::Person { .. });
-    let began_to_ask = !ctx.manifest.asks_first(&job.action) && manifest.asks_first(&job.action);
+    // A button for approvers only is marked "asks first" for older readers alone.
+    let began_to_ask = !ctx.manifest.asks_first(&job.action)
+        && manifest.asks_first(&job.action)
+        && !manifest.approvers_only(&job.action);
     if by_person && began_to_ask {
         return Err(
             Reply::error(400, "InvalidArgument", "input_invalid", NOW_ASKS)

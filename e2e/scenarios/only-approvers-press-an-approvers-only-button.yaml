@@ -5,8 +5,7 @@ description: >
   Two members have use and one is an approver. The approver presses; the other gets approvers_only and still presses a free button. The owner takes the pick away and the old approver is refused, also with the old key. An approver with look is refused at the share.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: when.4, class: product }
+status: active
 given:
   - org-admin
   - agent-that-builds-apps
