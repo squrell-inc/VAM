@@ -256,30 +256,35 @@ impl SqliteWorkflowStore {
     /// Who has a level on the app now (team-apps TA-R137): the whole company, or the active
     /// people named with a level, without the owner.
     pub(crate) fn reach_of_app(&self, page_id: &str) -> Result<Reach, OrchestratorError> {
-        let connection = self.pages_conn()?;
-        let company_on = crate::node_sharing::settings_on(&connection)?.org_sharing;
-        let company: bool = connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM pages WHERE page_id = ?1 AND audience = 'org'
+        reach_in(&*self.pages_conn()?, page_id)
+    }
+}
+
+/// [`SqliteWorkflowStore::reach_of_app`] on a connection the caller holds, also inside a
+/// transaction.
+pub(crate) fn reach_in(connection: &Connection, page_id: &str) -> Result<Reach, OrchestratorError> {
+    let company_on = crate::node_sharing::settings_on(connection)?.org_sharing;
+    let company: bool = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pages WHERE page_id = ?1 AND audience = 'org'
                  AND ?2 AND org_level IN ('look', 'use', 'change'))",
-            params![page_id, company_on],
-            |r| r.get(0),
-        )?;
-        if company {
-            return Ok(Reach::Company);
-        }
-        let people = connection.query_row(
-            "SELECT COUNT(*) FROM pages p
+        params![page_id, company_on],
+        |r| r.get(0),
+    )?;
+    if company {
+        return Ok(Reach::Company);
+    }
+    let people = connection.query_row(
+        "SELECT COUNT(*) FROM pages p
              JOIN page_audience_users a ON a.page_id = p.page_id
              JOIN users u ON u.user_id = a.user_id
              WHERE p.page_id = ?1 AND p.audience IN ('users', 'org')
                  AND a.level IN ('look', 'use', 'change') AND u.user_id <> p.owner_user_id
                  AND u.deactivated_at IS NULL AND u.user_id NOT IN (?2, ?3)
                  AND u.user_id NOT LIKE 'marketplace:%'",
-            params![page_id, OPERATOR_USER_ID, LOCAL_USER_ID],
-            |r| r.get(0),
-        )?;
-        Ok(Reach::People(people))
-    }
+        params![page_id, OPERATOR_USER_ID, LOCAL_USER_ID],
+        |r| r.get(0),
+    )?;
+    Ok(Reach::People(people))
 }
 
 fn org_level_of(

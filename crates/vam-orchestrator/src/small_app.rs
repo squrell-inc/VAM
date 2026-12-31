@@ -62,6 +62,17 @@ pub(crate) enum NoAnswer {
     Bad { exit_code: i32, why: String },
 }
 
+tokio::task_local! {
+    /// Set while the answers of the core may hold no value of the app's data.
+    static NO_VALUES: bool;
+}
+
+/// Runs `asked`, and when `on` has every request that it sends say that the answer may hold no
+/// value of the app's data (team-apps TA-R139).
+pub(crate) async fn without_values<F: std::future::Future>(on: bool, asked: F) -> F::Output {
+    NO_VALUES.scope(on, asked).await
+}
+
 /// The machines, by session and VM, whose guest has answered for the core.
 fn known() -> &'static Mutex<HashSet<(String, String)>> {
     static KNOWN: OnceLock<Mutex<HashSet<(String, String)>>> = OnceLock::new();
@@ -165,6 +176,7 @@ pub(crate) fn request(
         files,
         ask,
         limit_ms: limit.as_millis() as u64,
+        no_values: NO_VALUES.try_with(|on| *on).unwrap_or(false),
     };
     let stdin = serde_json::to_vec(&request)
         .map_err(|e| NoAnswer::Unreachable(format!("no request: {e}")))?;

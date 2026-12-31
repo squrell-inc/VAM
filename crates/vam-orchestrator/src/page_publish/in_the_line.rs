@@ -266,7 +266,9 @@ async fn ask(at: &Publishing<'_>, files: &Files, ask: CoreAsk, has_data: bool) -
     // Nothing is saved after either (FA-R41), also not by what an earlier request left open.
     at.store.app_data.take_back(&target.session_id);
     let trial = matches!(ask, CoreAsk::Trial { .. });
-    let answered = small_app::ask(&target, at.path, files.clone(), ask, has_data).await;
+    // Others' rows are in the data of a shared app: none of them may come back as words.
+    let asked = small_app::ask(&target, at.path, files.clone(), ask, has_data);
+    let answered = small_app::without_values(at.place.is_some(), asked).await;
     let ran = matches!(&answered, Ok(answered) if !answered.core.changes.is_empty());
     (judge(answered, trial), ran)
 }
@@ -361,8 +363,8 @@ pub(super) async fn prepare(
             press: None,
         },
     };
-    let (answered, saved) =
-        small_app::prepare(at.store, &target, at.path, files, has_data, permit).await;
+    let asked = small_app::prepare(at.store, &target, at.path, files, has_data, permit);
+    let (answered, saved) = small_app::without_values(at.place.is_some(), asked).await;
     let Answered { answer, core } = match answered {
         Ok(answered) => answered,
         Err(NoAnswer::NoData) => return failed(DATA_MISSING),

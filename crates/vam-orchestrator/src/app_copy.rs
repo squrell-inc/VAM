@@ -148,6 +148,9 @@ async fn put(
             base_version: app.page.current_version,
             made_at: crate::spaces::now(),
         };
+        store
+            .refuse_if_space_is_going(&place.space_id)
+            .map_err(|e| not_copied(refused("copy_failed", e.to_string())))?;
         if !store.begin_copy(&link).map_err(|_| storage())? {
             continue;
         }

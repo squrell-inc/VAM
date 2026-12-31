@@ -931,6 +931,12 @@ All six defaults approved by the coordinator for Roshan, 2026-12-31.
 R130: 5.8. R131: 5.9. R132: 5.6, 5.7, 5.9. R133: 5.7, 5.8. R134: 5.10. R135, R136: 5.11. R137: 5.12, 5.13, 5.23, 5.24. R138, R139, R141: 5.15. R140: 5.5, 5.16. R142: 5.16. R143: 5.17. R144: 5.4. R145: 5.11 (a job's copy finds the link of its main workspace by `linked_app`, 5.3).
 R146, R148, R149: 5.18. R147: 5.19. R150: 5.20. R151: 5.8, 5.21. R152: 5.3. All 23 have an item.
 
+### Known limits
+Found by the security review of W5.
+- A machine that is killed while it takes a copy can leave `apps/.vam-new-*` in the workspace.
+- The check of the audience at a publish compares only the number of people, not who they are.
+- A publish to a shared app has SQLite's words left out by `vam-app` (`no_values`). A machine image from before that field ignores it.
+
 ## Phase 7 breakdown
 
 Written 2026-12-31 against `7cae9c77`. The contract is `spec/features/team-apps/7-owners.md` (approved); nothing here adds to it. All is read in code; nothing was built or run. **Benchmark delta:** none.

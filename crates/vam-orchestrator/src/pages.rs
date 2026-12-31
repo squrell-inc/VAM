@@ -9,6 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use vam_spec::widget_size::WidgetSize;
 
 use crate::error::OrchestratorError;
+use crate::page_share::{page_access_in, reach_in, Access, Caller, Level, Reach};
 use crate::workflow::SqliteWorkflowStore;
 
 pub const PAGE_PREFIX: &str = "pg_";
@@ -345,6 +346,12 @@ fn version_from_row(r: &Row<'_>) -> rusqlite::Result<VersionRow> {
     })
 }
 
+/// The title and the audience of a shared app as its person was shown them.
+pub(crate) struct Shown<'a> {
+    pub title: &'a str,
+    pub people: Reach,
+}
+
 /// What a publish writes. Owner, Space and agent come from the leased run.
 #[derive(Debug, Clone)]
 pub struct NewVersion<'a> {
@@ -526,16 +533,31 @@ impl SqliteWorkflowStore {
     /// Adds the next version to the shared app `page_id` and makes it the base of the linked
     /// `folder` it came from, in one transaction (team-apps TA-R140). `None`, and nothing is
     /// written, when the page is not at `(v.space_id, v.path)` at the version `v.made_from`, or
-    /// the folder is not linked to it at that version. It never adds a page.
+    /// the folder is not linked to it at that version, or the publisher may no longer change it,
+    /// or it has another title or is for more people than `shown`. It never adds a page.
     pub(crate) fn publish_to_shared_app(
         &self,
         v: &NewVersion<'_>,
         page_id: &str,
         folder_space: &str,
         folder: &str,
+        shown: &Shown<'_>,
     ) -> Result<Option<Published>, OrchestratorError> {
         let mut conn = self.pages_conn()?;
         let tx = conn.transaction()?;
+        // Level, title and audience in the same transaction as the write (TA-R138).
+        let publisher = Caller {
+            user_id: v.published_by.unwrap_or_default(),
+            app_key: false,
+        };
+        let title = match page_access_in(&tx, &publisher, page_id)? {
+            Some(Access::Owner(page)) => page.title,
+            Some(Access::Viewer(page, Some(Level::Change))) => page.title,
+            _ => return Ok(None),
+        };
+        if title != shown.title || reach_in(&tx, page_id)? > shown.people {
+            return Ok(None);
+        }
         let there: Option<i64> = tx
             .query_row(
                 "SELECT 1 FROM pages WHERE page_id = ?1 AND space_id = ?2 AND path = ?3 \
