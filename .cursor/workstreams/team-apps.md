@@ -585,7 +585,7 @@ One after the other in one worktree, each in a fresh agent. **One pull request**
 |---|---|---|---|---|---|---|
 | W0 | 7.1 | Sonnet low | Two scenarios after a pattern | none | S, 250 YAML | [x] |
 | W1 | 7.2 to 7.5 | Sonnet **high** | Security and concurrency: one commit, and every waiting request | W0 | M, 800 | [x] |
-| W2 | 7.6 to 7.8 | Sonnet **high** | Security: who may pass on, admins, the closed account | W1 | M, 700 | [ ] |
+| W2 | 7.6 to 7.8 | Sonnet **high** | Security: who may pass on, admins, the closed account | W1 | M, 700 | [x] |
 | W3 | 7.9 to 7.12 | Sonnet medium | Notices and fields after a pattern, copies, papers | W2 | M, 600 | [ ] |
 
 `CI: scenarios=an-owner-passes-an-app-on,an-admin-passes-on-the-apps-of-a-closed-account,a-shared-app-works-after-its-owners-account-is-closed,only-the-owner-manages-a-shared-app,a-removed-person-is-refused-at-the-next-click,a-colleague-opens-and-presses-a-shared-app,a-colleague-is-told-once-that-an-app-was-shared,the-owner-goes-back-in-the-data-of-a-moved-app,deleting-a-moved-app-leaves-nothing-on-the-disk,a-moved-app-comes-back-in-its-own-place-after-a-restore,a-failed-save-tells-the-owner-once`
@@ -624,12 +624,18 @@ No CI runs on the lane: the thread runs this line itself, once, after W3, with w
 - A second pass-on that waited answers `owner_only`, not "not found": it is checked as a new one. A share, a going back and a delete that waited answer "not found".
 
 ### W2: the route and the closed account
-- [ ] `TA-7.6` **`PUT /v1/pages/{id}/owner`** (R200, R209), new file `api/page_owner.rs`. App key as on the audience route. An admin (`has_users_admin`) counts only while the owner's account is closed, asked fresh and again in the commit, before "a level but not the owner" gives 403. For an admin also `shared_with_anyone_in`, else 409. The answer has the three fields and no more. Tests: each row of the table, each pair in order, a person closed and an owner's
+- [x] `TA-7.6` **`PUT /v1/pages/{id}/owner`** (R200, R209), new file `api/page_owner.rs`. App key as on the audience route. An admin (`has_users_admin`) counts only while the owner's account is closed, asked fresh and again in the commit, before "a level but not the owner" gives 403. For an admin also `shared_with_anyone_in`, else 409. The answer has the three fields and no more. Tests: each row of the table, each pair in order, a person closed and an owner's
   account closed while it waits, an admin with and without a level, an admin who names themselves (allowed, the event says so).
-- [ ] `TA-7.7` **The same request again** (R207). Before the access check: the last `owner` event is by this caller and to this person, who still has the app: 200, no notice, no event. Tests: old owner, admin, passed on once more, passed back.
-- [ ] `TA-7.8` **`sharedApps`** (R208). `api/users_admin.rs:117`: after `deactivate_user`, also for a closed account; one query, the apps in a place owned by them that `shared_with_anyone_in` accepts. `people` = active named people with a level, `wholeCompany` = `orgLevel` while the switch is on. Fact 7. Tests: private, stopped, org with the switch off, two apps, none.
+- [x] `TA-7.7` **The same request again** (R207). Before the access check: the last `owner` event is by this caller and to this person, who still has the app: 200, no notice, no event. Tests: old owner, admin, passed on once more, passed back.
+- [x] `TA-7.8` **`sharedApps`** (R208). `api/users_admin.rs:117`: after `deactivate_user`, also for a closed account; one query, the apps in a place owned by them that `shared_with_anyone_in` accepts. `people` = active named people with a level, `wholeCompany` = `orgLevel` while the switch is on. Fact 7. Tests: private, stopped, org with the switch off, two apps, none.
 **Read:** `api/pages.rs:118-133, 892-940`, `api/page_data.rs:137-165`, `api/users_admin.rs`, `users.rs:1010-1046`, `page_share.rs:127-225`.
 **T2:** `cargo test -p vam-orchestrator --lib -- app_owner api::page_owner api::pages api::page_data users page_share`. Scenarios: `an-admin-passes-on-...`, `a-shared-app-works-after-...`.
+
+### Found in W2
+- `users:admin` is asked again in `may_pass_on`, by the asker's account as it is then (role and closed), so also in the commit. A key or session that is revoked or runs out during the wait (15 s at most for the place) is not read again, as on every route.
+- The replay (7.7) is inside `pass_on`, after the page's turn and not in the route: a second copy that waited behind the first hears 200 too.
+- `an-owner-passes-an-app-on` stays pending, now red at `then.1` (the notice, W3). The activity step of R206 is still left out: the route is phase 6's.
+- `openapi.yaml` has neither the route nor `sharedApps` until TA-7.12.
 
 ### W3: what the people see, copies, papers
 - [ ] `TA-7.9` **Notices** (R205), in the commit. `Kind::AppPassedOn` (`app.passed_on`, info), text of the spec, target the page, no agent fields, as `record_app_shared`; none for who did it to themselves. The new owner's `app.shared` is resolved; an open `app_data.not_saved` as in fact 6. It ends when the app is passed on again or deleted. Kind list in `crates/vam-e2e/src/notifications.rs`.

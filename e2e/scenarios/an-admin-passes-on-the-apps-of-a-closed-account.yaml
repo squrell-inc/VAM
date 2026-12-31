@@ -5,8 +5,7 @@ description: >
   While the owner is there the admin cannot pass the app on. The account is closed: the answer lists the app, also when repeated. The admin passes it on, still cannot open it, and the list is empty. The new owner shares and deletes.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: then.0, class: product }
+status: active
 given:
   - org-admin
   - agent-that-builds-apps

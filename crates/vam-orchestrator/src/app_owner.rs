@@ -1,4 +1,4 @@
-//! Passing a shared app on to a new owner (team-apps TA-R200 to TA-R206).
+//! Passing a shared app on to a new owner (team-apps TA-R200 to TA-R209).
 //!
 //! An app's owner is named in three places: its page, its own place and its data. One commit
 //! changes all three and the sharing, after the app's data is saved and its machine put away. So a
@@ -11,11 +11,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rusqlite::{params, Connection};
-use serde_json::json;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
 use tokio::time::Instant;
 
-use crate::app_events::{add_event_in, OWNER};
+use crate::app_events::{add_event_in, last_event_in, OWNER};
 use crate::app_retention::removing::space_is_going_in;
 use crate::data_sets::pressing::DELETING;
 use crate::error::OrchestratorError;
@@ -25,6 +25,7 @@ use crate::page_share::{
     is_active_user, is_nameable_user_id, now_secs, page_access_in, shared_with_anyone_in, Caller,
 };
 use crate::pages::{page_from_row, PageRow, PAGE_COLUMNS};
+use crate::users::{UserRole, LOCAL_USER_ID, OPERATOR_USER_ID};
 use crate::workflow::SqliteWorkflowStore;
 
 #[cfg(test)]
@@ -113,6 +114,57 @@ fn is_closed(conn: &Connection, user_id: &str) -> rusqlite::Result<bool> {
     )
 }
 
+/// Whether the account of somebody who asked with `users:admin` still gives it. The key or session
+/// said so when the request came, and the request may have waited since. One of VAM's own without
+/// an account has nothing to lose.
+fn still_admin(conn: &Connection, user_id: &str) -> rusqlite::Result<bool> {
+    let account: Option<(String, Option<i64>)> = conn
+        .query_row(
+            "SELECT role, deactivated_at FROM users WHERE user_id = ?1",
+            params![user_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(account.is_none_or(|(role, closed)| {
+        let scopes = |role| crate::keys::default_scopes_for_role(role);
+        closed.is_none()
+            && UserRole::parse(&role).is_ok_and(|role| {
+                scopes(role)
+                    .iter()
+                    .any(|s| s == crate::keys::USERS_ADMIN_SCOPE)
+            })
+    }))
+}
+
+fn page_of(conn: &Connection, page_id: &str) -> rusqlite::Result<Option<PageRow>> {
+    let sql = format!("SELECT {PAGE_COLUMNS} FROM pages WHERE page_id = ?1");
+    conn.query_row(&sql, [page_id], page_from_row).optional()
+}
+
+/// The page, when the last change of its owner was this very request: by this person, to that one,
+/// who still has it (TA-R207).
+fn repeated(conn: &Connection, ask: &PassOn) -> Result<Option<PageRow>, NotPassed> {
+    let Some((by, detail)) = last_event_in(conn, &ask.page_id, OWNER)? else {
+        return Ok(None);
+    };
+    let detail: Value = serde_json::from_str(&detail).unwrap_or_default();
+    if by != crate::owner::resolved_owner(&ask.by) || detail["to"] != ask.to.as_str() {
+        return Ok(None);
+    }
+    let page = page_of(conn, &ask.page_id)?;
+    Ok(page.filter(|page| page.owner_user_id == ask.to))
+}
+
+/// [`repeated`], on disk before anyone hears so: the first answer may have been lost because the
+/// database could not say that the change was written.
+fn said_again(store: &SqliteWorkflowStore, ask: &PassOn) -> Result<Option<PageRow>, NotPassed> {
+    let page = repeated(&*store.pages_conn()?, ask)?;
+    if page.is_some() {
+        store.durably::<()>(|_| Ok(()))?;
+    }
+    Ok(page)
+}
+
 /// Every rule for passing a page on, in the order of TA-R200, on what the database says now.
 /// "Is the owner already" comes after access, so that a stranger learns nothing from it. Gives the
 /// page.
@@ -121,15 +173,12 @@ pub(crate) fn may_pass_on(conn: &Connection, ask: &PassOn) -> Result<PageRow, No
         return Err(NotPassed::PersonNotActive);
     }
     let by = crate::owner::resolved_owner(&ask.by);
-    let sql = format!("SELECT {PAGE_COLUMNS} FROM pages WHERE page_id = ?1");
-    let page = conn.query_row(&sql, [&ask.page_id], page_from_row);
-    let page = match page {
-        Err(rusqlite::Error::QueryReturnedNoRows) => return Err(NotPassed::NotFound),
-        page => page?,
+    let Some(page) = page_of(conn, &ask.page_id)? else {
+        return Err(NotPassed::NotFound);
     };
     let closed = is_closed(conn, &page.owner_user_id)?;
     let is_owner = by == page.owner_user_id && !closed;
-    let as_admin = !is_owner && ask.admin && closed && page.kind == "app" && !is_closed(conn, by)?;
+    let as_admin = !is_owner && ask.admin && closed && page.kind == "app" && still_admin(conn, by)?;
     if !is_owner && !as_admin {
         let caller = Caller {
             user_id: by,
@@ -168,12 +217,11 @@ pub(crate) fn may_pass_on(conn: &Connection, ask: &PassOn) -> Result<PageRow, No
     Ok(page)
 }
 
-// Its caller is the route of `PUT /v1/pages/{id}/owner` (TA-7.6).
-#[allow(dead_code)]
 impl<E: EndAppSession + Clone> Changes<E> {
     /// Passes a shared app on to a new owner and gives the page as it is then. It takes its turn
     /// after the shares of the page and after what runs in the app, saves the data, puts the
     /// machine away and writes one commit (TA-R201). The change goes on when the caller hangs up.
+    /// The same request again gives the page and writes nothing (TA-R207).
     pub(crate) async fn pass_on(&self, ask: PassOn) -> Result<PageRow, NotPassed> {
         self.pass_on_watched(ask, Arc::new(|_| true)).await
     }
@@ -187,6 +235,11 @@ impl<E: EndAppSession + Clone> Changes<E> {
         let work = async move {
             let deadline = Instant::now() + LET_GO;
             let _turn = me.store.audience_order.turn(&ask.page_id).await;
+            // Before any rule: the same request again, also one that waited behind the first.
+            let (store, again) = (me.store.clone(), ask.clone());
+            if let Some(page) = blocking(move || Ok(said_again(&store, &again))).await?? {
+                return Ok(page);
+            }
             // Refused before anybody's machine is touched.
             let page = may_pass_on(&*me.store.pages_conn()?, &ask)?;
             let held = me
@@ -296,4 +349,48 @@ fn in_the_commit(tx: &Connection, ask: &PassOn, from: &str) -> Result<Vec<PathBu
     let detail = json!({ "from": from, "to": to, "asAdmin": by != from });
     add_event_in(tx, id, by, OWNER, &detail)?;
     Ok(crate::suspend::take_rows_of_space(tx, &page.space_id)?)
+}
+
+impl SqliteWorkflowStore {
+    /// The apps of this person that are shared with anyone now, as an admin who closed the account
+    /// is told them: the title and how many have it, and nothing of the data (TA-R208).
+    pub(crate) fn shared_apps_of(&self, user_id: &str) -> Result<Vec<Value>, OrchestratorError> {
+        let conn = self.pages_conn()?;
+        let company_on = crate::node_sharing::settings_on(&conn)?.org_sharing;
+        let mut apps = conn.prepare(
+            "SELECT p.page_id, p.title,
+                 ?2 AND p.audience = 'org' AND IFNULL(p.org_level, '') IN ('look', 'use', 'change'),
+                 (SELECT COUNT(*) FROM page_audience_users a
+                      JOIN users u ON u.user_id = a.user_id AND u.deactivated_at IS NULL
+                  WHERE a.page_id = p.page_id AND a.level IN ('look', 'use', 'change')
+                      AND u.user_id <> p.owner_user_id AND u.user_id NOT IN (?3, ?4)
+                      AND u.user_id NOT LIKE 'marketplace:%')
+             FROM pages p WHERE p.owner_user_id = ?1 AND p.kind = 'app'
+             ORDER BY p.title, p.page_id",
+        )?;
+        let apps = apps.query_map(
+            params![user_id, company_on, OPERATOR_USER_ID, LOCAL_USER_ID],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )?;
+        let mut shared = Vec::new();
+        for app in apps {
+            let (page_id, title, whole_company, people) = app?;
+            if shared_with_anyone_in(&conn, &page_id)? {
+                shared.push(json!({
+                    "pageId": page_id,
+                    "title": title,
+                    "people": people,
+                    "wholeCompany": whole_company,
+                }));
+            }
+        }
+        Ok(shared)
+    }
 }
