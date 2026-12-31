@@ -5,8 +5,7 @@ description: >
   The owner names a colleague with use as the new owner. The new owner is told once, shares, sees the data's history and no earlier chat. The old owner opens and presses, cannot share or delete, and is out when the new owner says so.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: then.1, class: product }
+status: active
 given:
   - org-admin
   - agent-that-builds-apps

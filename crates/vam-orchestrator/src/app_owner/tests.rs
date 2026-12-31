@@ -582,6 +582,72 @@ async fn an_admins_delete_of_data_goes_on_after_a_change() {
     assert!(events(&rig).is_empty());
 }
 
+/// The open notices, oldest first: person, kind and title.
+fn notices(rig: &Rig) -> Vec<(String, String, String)> {
+    let conn = rig.node.store.connection.lock().unwrap();
+    let sql = "SELECT user_id, kind, title FROM notifications WHERE resolved_at IS NULL
+               ORDER BY kind, user_id";
+    let mut stmt = conn.prepare(sql).unwrap();
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+    rows.unwrap().map(Result::unwrap).collect()
+}
+
+fn notice(who: &str, kind: &str, title: &str) -> (String, String, String) {
+    (who.into(), kind.into(), title.into())
+}
+
+/// TA-R205: the new owner is told once, no longer that it was shared, and the "not saved" notice
+/// moves with the app, also back to an earlier owner.
+#[tokio::test]
+async fn the_new_owner_is_told_and_the_notices_move_with_the_app() {
+    let rig = shared().await;
+    let store = &rig.node.store;
+    let unreadable = "alice: the data of an app can't be read";
+    {
+        let conn = store.connection.lock().unwrap();
+        crate::notifications::record_app_shared(&conn, &rig.page, "bob").unwrap();
+        crate::notifications::record_app_data_not_saved(&conn, &rig.page, true).unwrap();
+    }
+    assert_eq!(notices(&rig).len(), 2);
+
+    pass(&rig, "alice", "bob").await.unwrap();
+
+    let told = notices(&rig);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(told[0].0, "bob");
+    assert_eq!(told[0].1, "app.passed_on");
+    assert!(told[0].2.starts_with("alice passed "), "{told:?}");
+    assert_eq!(
+        (told[1].0.as_str(), told[1].1.as_str()),
+        ("bob", "app_data.not_saved")
+    );
+    assert!(
+        told[1].2.ends_with("can't be read"),
+        "{unreadable} {told:?}"
+    );
+
+    pass(&rig, "bob", "alice").await.unwrap();
+    let told = notices(&rig);
+    let who: Vec<_> = told.iter().map(|n| (n.0.as_str(), n.1.as_str())).collect();
+    assert_eq!(
+        who,
+        [("alice", "app.passed_on"), ("alice", "app_data.not_saved")]
+    );
+
+    assert!(store.delete_page("alice", &rig.page).is_ok());
+    assert!(!notices(&rig).iter().any(|n| n.1 == "app.passed_on"));
+}
+
+/// TA-R205: an admin who passes an app to themselves is not told.
+#[tokio::test]
+async fn an_admin_who_takes_an_app_gets_no_notice() {
+    let rig = shared().await;
+    close(&rig, "alice");
+    rig.changes.pass_on(admin(&rig, "root")).await.unwrap();
+    assert!(!notices(&rig).contains(&notice("root", "app.passed_on", "")));
+    assert!(!notices(&rig).iter().any(|n| n.1 == "app.passed_on"));
+}
+
 #[tokio::test]
 async fn a_stop_before_the_commit_changes_nothing_and_after_it_everything_did() {
     for at in [PassStep::Held, PassStep::Commit] {

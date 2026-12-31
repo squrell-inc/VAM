@@ -245,3 +245,40 @@ async fn an_admin_passes_on_what_the_list_names_and_it_is_empty_then() {
         .await;
     assert_eq!(status, 404);
 }
+
+/// TA-R203: after a change of owner the page, the list, the pins and the versions name no chat
+/// and no run of the earlier owner. Before it they name both.
+#[tokio::test]
+async fn an_earlier_owners_chat_and_run_are_not_named() {
+    let (rig, api) = shared().await;
+    let page = rig.page.clone();
+    let space = crate::data_sets::tests::SPACE;
+    rig.sql(&format!(
+        "INSERT INTO threads (space_id, thread_id, label, created_via, created_at)
+         VALUES ('{space}', 'thr_old', 't', 'api', 1);
+         INSERT INTO runs (run_id, state, revision, owner_user_id)
+         VALUES ('run_old', 'SUCCEEDED', 1, 'alice');
+         UPDATE pages SET origin_thread_id = 'thr_old';
+         UPDATE page_versions SET run_id = 'run_old';"
+    ));
+    // The one page is read by the scenario: the node here has no published files to draw.
+    let versions = format!("/v1/pages/{page}/versions");
+    let read = |key: &'static str, uri: String| {
+        let api = &api;
+        async move { api.call(key, "GET", &uri, &Value::Null).await }
+    };
+
+    let (_, said) = read(ALICE, "/v1/pages".to_string()).await;
+    assert_eq!(said["pages"][0]["originThreadId"], "thr_old", "{said}");
+    let (_, said) = read(ALICE, versions.clone()).await;
+    assert_eq!(said["versions"][0]["runId"], "run_old", "{said}");
+
+    assert_eq!(told(&api, ALICE, &page, "bob").await.0, 200);
+
+    let (_, said) = read(BOB, "/v1/pages".to_string()).await;
+    assert_eq!(said["pages"][0]["pageId"], page.as_str(), "{said}");
+    assert!(said["pages"][0].get("originThreadId").is_none(), "{said}");
+    let (status, said) = read(BOB, versions).await;
+    assert_eq!(status, 200, "{said}");
+    assert!(said["versions"][0].get("runId").is_none(), "{said}");
+}

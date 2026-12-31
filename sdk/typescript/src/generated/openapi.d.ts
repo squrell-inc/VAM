@@ -2433,7 +2433,9 @@ export interface paths {
         };
         /**
          * List a page's versions
-         * @description Newest first. Scope `runs:write`.
+         * @description Newest first. Scope `runs:write`. Of an app in its own place, `runId` is left out of a
+         *     version that somebody else's run published, for example one of an earlier owner.
+         *
          */
         get: {
             parameters: {
@@ -2457,7 +2459,7 @@ export interface paths {
                                 version: number;
                                 /** Format: date-time */
                                 createdAt: string;
-                                runId: string;
+                                runId?: string;
                                 bytesTotal: number;
                             }[];
                         };
@@ -3019,6 +3021,121 @@ export interface paths {
                     };
                 };
                 /** @description Only for the share that moves an app. `app_data_not_saved` with `reason`: the app's last changes can't be saved; `app_data_unavailable` with `reason`: the history can't be read, or a delete of the data was cut off and isn't finished; or `storage_unavailable`: a published version can't be read or copied, or VAM's own store fails. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}/owner": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Pass a shared app on to a new owner
+         * @description The owner, or a person with `users:admin` for an app whose owner's account is closed,
+         *     makes another active person its owner. The app keeps its id, address, versions, data,
+         *     history, pins and everyone's level. An old owner whose account is open has the level
+         *     `change` afterwards. The call saves the app's data and puts its machine away first, so it
+         *     can wait up to 15 s. The same request again, from the person who passed it on, answers
+         *     200 and changes nothing while the named person still has the app. An
+         *     `Idempotency-Key` is taken and not needed. Scope `runs:write`; an App key is refused.
+         *
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        userId: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Passed on. Nothing else about the app is answered, because an admin may be asking. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            pageId: string;
+                            title: string;
+                            owner: {
+                                userId: string;
+                                displayName: string;
+                            };
+                        };
+                    };
+                };
+                /** @description `input_invalid`: another body, or the person is the owner already. `person_not_active`: the person doesn't exist, is closed, or is one of VAM's own accounts. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `owner_only`: a person with a level who isn't the owner. Also a missing `runs:write`, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `page_not_found`: without access, also an admin while the owner's account is open. `not_an_app`: no small app. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `not_shared`: the app is still in a workspace, or, for an admin, nobody but its closed owner has it. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `app_busy` (`retryable`, `Retry-After`): the app was in use for longer than 15 s. Nothing changed. */
+                429: {
+                    headers: {
+                        "Retry-After"?: number;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PageDataError"];
+                    };
+                };
+                /** @description `app_data_unavailable` with `reason`: the app's last changes can't be saved now, or a delete has begun; or `storage_unavailable`. Nothing changed. */
                 503: {
                     headers: {
                         [name: string]: unknown;
@@ -5306,7 +5423,9 @@ export interface paths {
          * Deactivate a control-plane user
          * @description Org admin (`users:admin`) marks the user inactive and revokes their API
          *     keys and session tokens. **Does not unpublish** catalog versions.
-         *     Idempotent. Cannot deactivate `operator`.
+         *     Idempotent. Cannot deactivate `operator`. `sharedApps` lists the apps of this person that
+         *     are shared with anyone now, to pass on with `PUT /v1/pages/{id}/owner`; the same request
+         *     again gives what is still to pass on.
          *
          */
         post: {
@@ -16316,6 +16435,14 @@ export interface components {
         };
         DeactivateUserResponse: {
             user?: components["schemas"]["UserAccount"];
+            /** @description The apps of this person that are shared with anyone now; empty when there are none. */
+            sharedApps?: {
+                pageId: string;
+                title: string;
+                /** @description The active people named with a level. */
+                people: number;
+                wholeCompany: boolean;
+            }[];
         };
         ResetUserPasswordRequest: {
             /**
@@ -18516,7 +18643,7 @@ export interface components {
                 displayName?: string;
             };
             currentVersion: number;
-            /** @description The thread the page was first published from; empty when unknown. Left out when a colleague reads a shared app. */
+            /** @description The thread the page was first published from; empty when unknown. Left out when a colleague reads a shared app, and for an app in its own place when that thread is not in a workspace of its owner, as after the app was passed on. */
             originThreadId?: string;
             /**
              * @description The caller's level, only when a colleague reads a shared app, alone, in the list with `shared=true` or in a pin.

@@ -348,6 +348,7 @@ fn in_the_commit(tx: &Connection, ask: &PassOn, from: &str) -> Result<Vec<PathBu
     }
     let detail = json!({ "from": from, "to": to, "asAdmin": by != from });
     add_event_in(tx, id, by, OWNER, &detail)?;
+    crate::notifications::record_app_passed_on(tx, id, by, to)?;
     Ok(crate::suspend::take_rows_of_space(tx, &page.space_id)?)
 }
 

@@ -76,10 +76,11 @@ pub enum Kind {
     WorkspaceRemovalStuck,
     /// Someone was given a level on an app by name (team-apps TA-R59).
     AppShared,
+    AppPassedOn,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 24] = [
+    pub const ALL: [Kind; 25] = [
         Kind::ApprovalPending,
         Kind::QuestionAsked,
         Kind::GateOpened,
@@ -104,6 +105,7 @@ impl Kind {
         Kind::CopiesStopped,
         Kind::WorkspaceRemovalStuck,
         Kind::AppShared,
+        Kind::AppPassedOn,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -132,6 +134,7 @@ impl Kind {
             Kind::CopiesStopped => "copies.stopped",
             Kind::WorkspaceRemovalStuck => "workspace.removal_stuck",
             Kind::AppShared => "app.shared",
+            Kind::AppPassedOn => "app.passed_on",
         }
     }
 
@@ -158,7 +161,8 @@ impl Kind {
             | Kind::RequestReplied
             | Kind::RequestDeclined
             | Kind::AgentUpdated
-            | Kind::AppShared => Severity::Info,
+            | Kind::AppShared
+            | Kind::AppPassedOn => Severity::Info,
             Kind::DelegationStopped
             | Kind::DelegationExpired
             | Kind::GrantExpiring
@@ -250,6 +254,8 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
         Kind::WorkspaceRemovalStuck => format!("{agent}: something can't be deleted"),
         // `agent` is the owner's name and `detail` the app's title, each cut to one line.
         Kind::AppShared => format!("{agent} shared {detail} with you"),
+        // `agent` is who passed it on and `detail` the app's title, each cut to one line.
+        Kind::AppPassedOn => format!("{agent} passed {detail} on to you"),
     };
     let mut body = match kind {
         Kind::ApprovalPending => format!("Tool: {detail}"),
@@ -263,7 +269,7 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
         Kind::RequestReceived => "Open the request thread to read it and reply.".to_string(),
         Kind::RequestReplied => "Open the thread to read the reply.".to_string(),
         Kind::RequestDeclined => "Open the thread to see what happened.".to_string(),
-        Kind::AppShared => "Open the app to see it.".to_string(),
+        Kind::AppShared | Kind::AppPassedOn => "Open the app to see it.".to_string(),
         Kind::AppDataNotSaved if detail == UNREADABLE => {
             "The app's buttons are off. An administrator should look at this node.".to_string()
         }
@@ -464,6 +470,19 @@ pub(crate) fn record_app_data_not_saved(
     }
     // An open one from an earlier day gives way to a new one.
     resolve_app_data_not_saved(tx, page_id, "superseded")?;
+    write_not_saved(tx, page_id, (owner, agent_urn, space_id, app), unreadable)?;
+    Ok(true)
+}
+
+/// The `app_data.not_saved` record itself: `page` is its owner, agent, place and title.
+fn write_not_saved(
+    tx: &Connection,
+    page_id: &str,
+    page: (String, String, String, String),
+    unreadable: bool,
+) -> Result<(), OrchestratorError> {
+    let (owner, agent_urn, space_id, app) = page;
+    let kind = Kind::AppDataNotSaved;
     let label = agent_label_of(&agent_urn);
     let detail = if unreadable { UNREADABLE } else { "" };
     // Of a moved app the text names the app, and no workspace (team-apps TA-R21).
@@ -498,7 +517,7 @@ pub(crate) fn record_app_data_not_saved(
             }),
         },
     )?;
-    Ok(true)
+    Ok(())
 }
 
 /// After this many failed tries to finish a removal, people are told (DS-R445).
@@ -656,6 +675,94 @@ pub(crate) fn record_app_shared(
         },
     )?;
     Ok(())
+}
+
+/// The notices of an app that was passed on, in the transaction of the change, which has written
+/// the new owner already (team-apps TA-R205). An earlier "passed on to you" ends. The new owner
+/// `to` is told, unless they are `by` who did it, and no longer told that it was shared with
+/// them. An open "not saved" notice moves from the old owner to them.
+pub(crate) fn record_app_passed_on(
+    tx: &Connection,
+    page_id: &str,
+    by: &str,
+    to: &str,
+) -> Result<(), OrchestratorError> {
+    resolve_app_passed_on(tx, page_id, "superseded")?;
+    resolve_app_shared(tx, page_id, Some(to), "superseded")?;
+    let page: (String, String, String, String) = tx.query_row(
+        "SELECT owner_user_id, agent_urn, space_id, title FROM pages WHERE page_id = ?1",
+        [page_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    let app = page.3.clone();
+    let not_saved: Option<String> = tx
+        .query_row(
+            "SELECT body FROM notifications
+             WHERE kind = ?1 AND subject_key = ?2 AND resolved_at IS NULL",
+            params![Kind::AppDataNotSaved.as_str(), page_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(body) = not_saved {
+        // Written anew, not moved: the mails go to the new owner too, and an app that comes back
+        // to an earlier owner finds no record in its way.
+        let unreadable = body == render(Kind::AppDataNotSaved, "", UNREADABLE, None).1;
+        resolve_app_data_not_saved(tx, page_id, "superseded")?;
+        write_not_saved(tx, page_id, page, unreadable)?;
+    }
+    if by == to {
+        return Ok(());
+    }
+    let name: Option<String> = tx
+        .query_row(
+            "SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE user_id = ?1",
+            [by],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let one_line = crate::use_app::card::one_line;
+    let kind = Kind::AppPassedOn;
+    let (title, body) = render(
+        kind,
+        &one_line(name.as_deref().unwrap_or(by), 60),
+        &one_line(&app, 60),
+        None,
+    );
+    record(
+        tx,
+        &NewNotification {
+            user_id: to.to_string(),
+            kind,
+            severity: kind.severity(),
+            subject_key: page_id.to_string(),
+            run_id: None,
+            space_id: None,
+            thread_id: None,
+            approval_id: None,
+            grant_id: None,
+            receipt_digest: None,
+            agent_urn: String::new(),
+            agent_label: String::new(),
+            via: None,
+            title,
+            body,
+            action: json!({
+                "verb": kind.action_verb(),
+                "target": { "kind": "page", "id": page_id },
+                "api": format!("GET /v1/pages/{page_id}"),
+            }),
+        },
+    )?;
+    Ok(())
+}
+
+/// Resolves the open `app.passed_on` record of an app.
+pub(crate) fn resolve_app_passed_on(
+    tx: &Connection,
+    page_id: &str,
+    reason: &str,
+) -> Result<usize, OrchestratorError> {
+    resolve_all_of(tx, Kind::AppPassedOn, page_id, reason)
 }
 
 /// Resolves the open `app.shared` records of an app: of one person, or of everybody.
@@ -2208,7 +2315,7 @@ impl Row {
         put("grantId", json!(self.grant_id));
         put("receiptDigest", json!(self.receipt_digest));
         // A share names no agent (team-apps TA-R59): the two are left out, not empty.
-        if self.kind != Kind::AppShared.as_str() {
+        if self.kind != Kind::AppShared.as_str() && self.kind != Kind::AppPassedOn.as_str() {
             put("agentUrn", json!(self.agent_urn));
             put("agentLabel", json!(self.agent_label));
         }
@@ -3336,7 +3443,7 @@ mod tests {
         assert!(Kind::ALL.contains(&Kind::RequestDeclined));
         assert_eq!(Kind::parse("request.replied"), Some(Kind::RequestReplied));
         assert_eq!(Kind::parse("request.declined"), Some(Kind::RequestDeclined));
-        assert_eq!(Kind::ALL.len(), 24);
+        assert_eq!(Kind::ALL.len(), 25);
         let ends = [
             (
                 End::Replied {

@@ -459,6 +459,20 @@ impl SqliteWorkflowStore {
     }
 
     /// A thread by id inside the Space the caller names, owner checked first.
+    /// Whether the thread is in a workspace of this person.
+    pub(crate) fn owns_thread(
+        &self,
+        owner: &str,
+        thread_id: &str,
+    ) -> Result<bool, OrchestratorError> {
+        Ok(self.spaces_conn()?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM threads t JOIN spaces s ON s.space_id = t.space_id
+             WHERE t.thread_id = ?2 AND s.owner_user_id = ?1)",
+            params![owner, thread_id],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn get_thread(
         &self,
         owner: &str,

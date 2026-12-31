@@ -136,6 +136,7 @@ pub const KINDS: &[&str] = &[
     "workspace.removal_stuck",
     "copies.stopped",
     "app.shared",
+    "app.passed_on",
 ];
 
 /// Problems with a notifications step or expect, for `vam-e2e check`. `orgs` are the aliases of
