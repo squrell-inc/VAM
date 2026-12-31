@@ -8,8 +8,10 @@ use vam_page::{CleanPage, FileSource};
 
 use super::check::screens::check_screen_own;
 use super::fill::Mode;
+use super::render::look_refused;
 use super::{
-    app_words, check, draw, render_with_print, CheckOptions, Checked, Failed, Issue, Kind, Theme,
+    app_words, check, draw, render_with_print, CheckOptions, Checked, Code, Failed, Issue, Kind,
+    Severity, Theme,
 };
 use crate::app_files::{App, OwnBlock};
 
@@ -68,6 +70,41 @@ fn opened(checked: Result<Checked, Failed>) -> Result<Checked, String> {
     let mut checked = checked.map_err(|f| f.to_text())?;
     checked.parts.mode = Mode::Open;
     Ok(checked)
+}
+
+/// Gives the screen `checked` the look of all `screens`, itself among them, each by its name and
+/// as [`check_app_screen`] gave it (full-apps FA-R267).
+pub fn share_look(checked: &mut Checked, screens: Vec<(String, Checked)>) {
+    checked.look = screens
+        .into_iter()
+        .map(|(name, screen)| (name, screen.program))
+        .collect();
+}
+
+/// The start of the warning of [`look_warning`].
+pub const LOOK_WARNING: &str = "all screens together are over a limit";
+
+/// A warning when the screens can't share one look (full-apps FA-R267): it says what is over.
+pub(crate) fn look_warning(
+    checked: &mut Checked,
+    screens: Vec<(String, Checked)>,
+    files: &dyn FileSource,
+) -> Option<Issue> {
+    share_look(checked, screens);
+    let over = look_refused(checked, files);
+    checked.look = Vec::new();
+    Some(Issue::new(
+        Severity::Warning,
+        Code::TooMany,
+        "/",
+        0,
+        0,
+        format!(
+            "{LOOK_WARNING}, so each screen keeps its own look and a screen change flashes ({})",
+            over?
+        ),
+        "use fewer or smaller Html styles, images and fonts",
+    ))
 }
 
 /// Draws a checked app page with `data` (none is the empty state) and, when given, the app's own
