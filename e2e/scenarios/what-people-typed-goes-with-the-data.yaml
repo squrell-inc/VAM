@@ -5,8 +5,7 @@ description: >
   A press of the private app keeps no values. After the share, a colleague's press keeps them. The owner deletes the data: the presses are still listed and the values are gone.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: then.3, class: product }
+status: active
 given:
   - org-admin
   - agent-that-builds-apps

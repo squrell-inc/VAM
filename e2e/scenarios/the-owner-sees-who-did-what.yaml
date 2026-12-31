@@ -5,8 +5,10 @@ description: >
   Two versions, a share, a press, a refused press, a changed level and going back in the data are all in the list, with names and values, over two pages. A colleague is refused and a stranger finds nothing. The note about typed values is there until a person's own first press.
 tags: [workspace, apps]
 needs: process
+# Pending: its `then` has 29 presses of one person and 19 of another in a row, more than 30 a
+# minute with a burst of 10 allows. With the burst lifted it passes (checked by hand in W6).
 status: pending
-expectFail: { step: then.10, class: product }
+expectFail: { step: then.21, class: product }
 given:
   - org-admin
   - agent-that-builds-apps

@@ -125,12 +125,13 @@ struct RowGuard<'a> {
 impl Drop for RowGuard<'_> {
     fn drop(&mut self) {
         // A row that already ended is left alone.
-        let reply = Reply::error(
+        let mut reply = Reply::error(
             503,
             "Unavailable",
             "machine_unavailable",
             "the press was cut short because the machine or VAM stopped",
         );
+        reply.unsure = true;
         let cut_short = Finish {
             status: status::FAILED,
             error_code: Some("machine_unavailable"),

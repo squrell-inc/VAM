@@ -133,20 +133,20 @@ Status: met
 
 **TA-R182** WHEN a press of an app that is shared with anyone at that moment passed the checks at its turn THE SYSTEM SHALL keep its values before the machine gets them, for a person and an agent alike. An app that only its owner has, private or no longer shared, keeps none. If they can't be kept, the press doesn't run: 503.
 Proves: the-owner-sees-who-did-what; what-people-typed-goes-with-the-data; Unproven (unit test: vam-orchestrator an app in a workspace, an app that is no longer shared, a press refused at the values or at its turn, VAM stopped right after)
-Status: met (unit tests; its scenarios go green with the activity list, W6)
+Status: met
 
 **TA-R183** WHEN values are kept THE SYSTEM SHALL first replace, in every text, each secret that VAM stores, whoever it belongs to, in all its forms, and each text that looks like a key, with "[secret]", then cut a text after 2,000 characters with "…". If it can't read the secrets it keeps the press and "not kept" in place of the values.
 Proves: a-secret-that-was-typed-is-not-kept; Unproven (unit test: vam-orchestrator a secret across the cut, split by spaces, encoded, in a nested value; a vault that can't be opened)
-Status: met (unit tests; its scenarios go green with the activity list, W6)
+Status: met
 
 **TA-R184** WHEN values are 90 days old, the owner deletes the app's data, or the app is deleted THE SYSTEM SHALL delete them, at the latest with the next hourly clean-up for the age and in the same step for the two others. They are in no receipt, log, event of a run, support report or copy.
 Proves: what-people-typed-goes-with-the-data; Unproven (unit test: vam-orchestrator 89 and 91 days, a delete that was cut off; each place that must not have them)
-Status: met (unit tests; its scenarios go green with the activity list, W6)
+Status: met
 
 **TA-R185** WHEN the owner or a person with "use" or "change" reads an app that is shared with anyone THE SYSTEM SHALL say `typedValuesNote` true until their own first press that kept values, and then no more, in `app_told`. "Look" never gets it, because it can't press. A press by an agent doesn't count (question 4).
 Proves: the-owner-sees-who-did-what (before and after the first press); Unproven (unit test: vam-orchestrator each level, an app that isn't shared, a refused press)
 Contract: `GET /v1/pages/{id}`, `page.typedValuesNote`
-Status: met (unit tests; its scenarios go green with the activity list, W6)
+Status: met (unit tests; the scenario `the-owner-sees-who-did-what` is still pending)
 
 ### The activity list
 
@@ -163,12 +163,12 @@ Status: met (unit tests; its scenarios go green with the activity list, W6)
 
 An open isn't in it: the owner has the list of readers. Saving the same audience again writes nothing.
 Proves: the-owner-sees-who-did-what; Unproven (unit test: vam-orchestrator each row, a change that fails writes none)
-Status: pending
+Status: met (unit tests; `the-owner-sees-who-did-what` is still pending: it presses faster than the limit of calls allows)
 
 **TA-R187** WHEN the owner asks for the activity THE SYSTEM SHALL answer as "Allowed routes" says: every item once, also when new ones come between two pages and when many have the same time, with the person by id and name as today, the name of an agent, and no run, chat or workspace of a colleague. It wakes no machine.
 Proves: the-owner-sees-who-did-what; Unproven (unit test: vam-orchestrator 120 items of one second over three pages, a person whose account is closed, a `before` of another app)
 Contract: `GET /v1/pages/{id}/activity`, 200, 400, 403, 404
-Status: pending
+Status: met (unit tests; `the-owner-sees-who-did-what` is still pending: it presses faster than the limit of calls allows)
 
 ## Notes for the builder
 

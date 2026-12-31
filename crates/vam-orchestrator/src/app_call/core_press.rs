@@ -47,6 +47,7 @@ const NOW_ASKS: &str = "this button now asks first; nothing was changed, press i
 
 /// `reply` with [`MAY_BE_SAVED`] after its words. An agent's press is told by its own answer.
 pub(super) fn may_be_saved(mut reply: Reply, by_agent: bool) -> Reply {
+    reply.unsure = true;
     if by_agent {
         return reply;
     }

@@ -13,6 +13,7 @@ pub mod api;
 pub mod app_call;
 pub mod app_call_page;
 pub mod app_data;
+pub(crate) mod app_events;
 pub mod app_idle;
 pub mod app_manifest;
 pub(crate) mod app_move;

@@ -353,11 +353,15 @@ async fn every_kept_version_moves_and_no_other_table_changes() {
         .collect();
     let expected = [
         "app_copies",
+        // What the share changed, for the activity list (TA-R186).
+        "app_events",
         "data_sets",
         "page_audience_users",
         "pages",
         "run_suspend",
         "spaces",
+        // The counter of the events' ids.
+        "sqlite_sequence",
     ];
     assert_eq!(changed, BTreeSet::from(expected));
     let place = rig.moved();

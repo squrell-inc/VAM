@@ -55,6 +55,9 @@ pub struct Reply {
     pub http_status: u16,
     pub retry_after: Option<u64>,
     pub body: Value,
+    /// The change of this failed press may have been saved (team-apps TA-R186). It is noted on
+    /// the row, not in the stored answer.
+    pub unsure: bool,
 }
 
 impl Reply {
@@ -63,6 +66,7 @@ impl Reply {
             http_status: 200,
             retry_after: None,
             body,
+            unsure: false,
         }
     }
 
@@ -82,6 +86,7 @@ impl Reply {
                 "retryable": matches!(http_status, 429 | 503 | 504),
                 "errorCode": error_code,
             }),
+            unsure: false,
         }
     }
 
@@ -118,6 +123,7 @@ impl Reply {
             http_status: u16::try_from(v.get("httpStatus")?.as_u64()?).ok()?,
             retry_after: v.get("retryAfter").and_then(Value::as_u64),
             body: v.get("body")?.clone(),
+            unsure: false,
         })
     }
 }
@@ -476,7 +482,7 @@ impl SqliteWorkflowStore {
         conn.execute(
             "UPDATE page_app_calls SET status = ?2, error_code = ?3, exit_code = ?4, \
              stderr_tail = ?5, session_id = COALESCE(?6, session_id), cold_start = ?7, \
-             response_json = ?8, finished_at = ?9, \
+             response_json = ?8, finished_at = ?9, unsure = ?11, \
              idempotency_key = CASE WHEN ?10 = 1 THEN NULL ELSE idempotency_key END \
              WHERE call_id = ?1 AND status = 'running'",
             params![
@@ -490,6 +496,7 @@ impl SqliteWorkflowStore {
                 reply.to_stored(),
                 now_secs(),
                 finish.release_key as i64,
+                reply.unsure,
             ],
         )?;
         Ok(())
@@ -805,6 +812,12 @@ impl SqliteWorkflowStore {
         // A person's press of an app made of files may have been saved (full-apps FA-R44), so
         // that nobody presses twice.
         let may = format!("{cut_short}. {}", crate::app_call::MAY_BE_SAVED);
+        // Noted for the activity list, an agent's press too (team-apps TA-R186).
+        conn.execute(
+            "UPDATE page_app_calls SET unsure = 1 WHERE status = 'running' AND kind = ?1 \
+             AND page_id IN (SELECT page_id FROM pages WHERE path LIKE 'apps/%/app.blocks')",
+            params![KIND_APP_CALL],
+        )?;
         let small = conn.execute(
             "UPDATE page_app_calls SET status = 'failed', error_code = 'machine_unavailable', \
              response_json = ?1, finished_at = ?2 \
