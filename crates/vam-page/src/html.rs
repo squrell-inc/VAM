@@ -107,25 +107,13 @@ pub(crate) fn clean_page_as(
     };
 
     let mut cx = Cx {
-        files,
-        limits,
         drawn: opts.drawn,
         part: part.is_some(),
         stored: opts.stored,
         block,
         root: dir_of(&entry_path),
-        issues: Vec::new(),
-        warnings: Vec::new(),
-        assets: Vec::new(),
-        asset_total: 0,
-        assets_capped: false,
-        named_fonts: Vec::new(),
-        declared_fonts: Vec::new(),
         allowed_fonts: opts.allowed_fonts.clone(),
-        actions: Vec::new(),
-        chromium_warned: Vec::new(),
-        failed_reads: Default::default(),
-        refused_assets: Default::default(),
+        ..Cx::new(files, limits)
     };
     let parsed = sink::parse(text, &limits);
     if let Some((kind, line)) = parsed.stopped {

@@ -256,7 +256,7 @@ struct Prescan {
 /// escapes and `url()` split exactly as the parse will see them. It enters a block only while it
 /// is at most [`NESTING_CAP`] deep, so its own recursion is bounded; a block it does not enter is
 /// skipped by cssparser without recursion.
-fn prescan(cx: &mut Cx<'_>, text: &str, file: &str, line: u32) -> bool {
+pub(crate) fn prescan(cx: &mut Cx<'_>, text: &str, file: &str, line: u32) -> bool {
     let mut found = Prescan::default();
     let mut input = cssparser::ParserInput::new(text);
     let mut parser = cssparser::Parser::new(&mut input);

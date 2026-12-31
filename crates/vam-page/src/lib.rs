@@ -11,6 +11,7 @@
 mod asset;
 mod block;
 mod css;
+mod design;
 mod house;
 mod html;
 mod issue;
@@ -19,11 +20,16 @@ mod rules;
 mod sink;
 mod url;
 
+pub use design::{
+    check_design, design_classes, Design, DesignClass, DesignFile, DesignNames, MAX_DESIGN_BYTES,
+    MAX_DESIGN_PRINT_BYTES,
+};
 pub use house::{HOUSE_COLOURS, HOUSE_SIZES, READABLE_PAIRS};
 pub use issue::{IssueKind, PageIssue, Severity};
 pub use part::{
-    clean_part, part_class_allowed, part_presses, part_style_property, send_part,
-    style_value_fault, Press, Sends, PART_CLASS_PREFIXES, PART_EFFECTS,
+    clean_part, part_class_allowed, part_class_places, part_holds_pressed, part_presses,
+    part_style_property, send_part, style_value_fault, Press, Sends, PART_CLASS_PREFIXES,
+    PART_EFFECTS,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -283,6 +289,31 @@ pub(crate) struct Cx<'a> {
 }
 
 impl<'a> Cx<'a> {
+    /// The state of a call that has found nothing yet, under the rules of a page as it is written.
+    pub(crate) fn new(files: &'a dyn FileSource, limits: Limits) -> Self {
+        Cx {
+            files,
+            limits,
+            drawn: false,
+            part: false,
+            stored: false,
+            block: None,
+            root: String::new(),
+            issues: Vec::new(),
+            warnings: Vec::new(),
+            assets: Vec::new(),
+            asset_total: 0,
+            assets_capped: false,
+            named_fonts: Vec::new(),
+            declared_fonts: Vec::new(),
+            allowed_fonts: Vec::new(),
+            actions: Vec::new(),
+            chromium_warned: Vec::new(),
+            failed_reads: Default::default(),
+            refused_assets: Default::default(),
+        }
+    }
+
     /// Reads a workspace file through the source, at most once per path when the read fails.
     pub(crate) fn read(&mut self, ws: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
         match self.failed_reads.get(ws) {
