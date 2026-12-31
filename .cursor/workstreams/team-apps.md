@@ -801,7 +801,7 @@ All are new, `needs: process`, `status: pending` with `expectFail: { step, class
 | W1 | 5.3 to 5.5 | Sonnet medium | Two migrations, and each reader named here | `app_place.rs`, `cleanup*`, `app_retention.rs`, `pages.rs`, `data_sets/` | W0 | M, 500 | [x] |
 | W2 | 5.6, 5.7 | Sonnet high | Security: VAM writes into a machine | `vsock_rpc.proto`, `vam-runtime`, `driver.rs` | W0 | M, 500 | [x] |
 | W3 | 5.8 to 5.10 | Sonnet high | Security: whose files go where, half-made copies | new `app_copy.rs`, `use_app*`, `security.rs` | W1, W2 | M, 600 | [x] |
-| W4 | 5.11 to 5.13 | Sonnet high | Security: a card that can't be skipped, and what its yes is for | new `page_publish/card.rs`, `security.rs`, `hitl.rs` | W3 | M, 600 | [ ] |
+| W4 | 5.11 to 5.13 | Sonnet high | Security: a card that can't be skipped, and what its yes is for | new `page_publish/card.rs`, `security.rs`, `hitl.rs` | W3 | M, 600 | [x] |
 | W5 | 5.14 to 5.17 | Sonnet high | Security and concurrency: two workspaces, the line, one commit | `page_publish.rs`, `page_publish/{in_the_line,shared}.rs`, `pages.rs` | W4 | L, 900 | [ ] |
 | W6 | 5.18 to 5.20 | Sonnet medium | A new route, on checks, line and keys that are there | new `page_restore.rs`, `api/pages.rs`, `page_calls.rs` | W5 | M, 600 | [ ] |
 | W7 | 5.21, 5.22 | Sonnet low | Texts, types, statuses | `openapi.yaml`, `apps.head.md`, docs | W6 | S, 300 | [ ] |
@@ -853,9 +853,9 @@ W1 and W2 share no file and may run side by side in two worktrees.
 4. TA6 changes `check_press` in `use_app.rs`; stay out of that function. **T3:** `cargo test -p vam-orchestrator --lib -- app_copy use_app security host_tools::`; `cargo test -p vam-runtime --lib -- try_app`. Scenarios: `an-agent-tests-an-app-made-of-files-with-made-up-data,an-agent-asks-and-presses-a-shared-app`.
 
 ### W4: the card
-- [ ] `TA-5.11` **Before any card** (R135, R136, R145). For kind `app` and a linked folder: level, app, no job's copy, base; the words of R136 with the name of who published, or without a name when it isn't known. A test for each, and that none leaves a card or a row.
-- [ ] `TA-5.12` **The card** (R137). In the gate, after Cedar allowed or asked; a rule that denies shows none. No "Always", nothing to change on it. "For 5 people" counts active people with a level, without the owner. Tests: rule, saved choice and App rule that allow still ask; an owner's name and a title in one line.
-- [ ] `TA-5.13` **The yes** (R137). `publish_plan`, spent on sight, compared after. Tests: another app, base, title, save; more people and fewer; a restart between card and yes; two cards at once.
+- [x] `TA-5.11` **Before any card** (R135, R136, R145). For kind `app` and a linked folder: level, app, no job's copy, base; the words of R136 with the name of who published, or without a name when it isn't known. A test for each, and that none leaves a card or a row.
+- [x] `TA-5.12` **The card** (R137). In the gate, after Cedar allowed or asked; a rule that denies shows none. No "Always", nothing to change on it. "For 5 people" counts active people with a level, without the owner. Tests: rule, saved choice and App rule that allow still ask; an owner's name and a title in one line.
+- [x] `TA-5.13` **The yes** (R137). `publish_plan`, spent on sight, compared after. Tests: another app, base, title, save; more people and fewer; a restart between card and yes; two cards at once.
 
 **Traps**
 1. `page_publish` for all else must take today's path: the same tests, unchanged. Don't call the new gate for a card, a document or a folder without a link.
@@ -1073,3 +1073,4 @@ R200: 7.2, 7.6. R201: 7.3 to 7.5. R202: 7.4, 7.5. R203: 7.10. R204: 7.1, 7.2. R2
 | 2026-12-31 | 2 | Verified. Scoreboard: all 13 scenarios of the phase green; 5092 lib tests; two reviews on Opus; the app spec `team-apps.live` passed. Next: plan and build phase 4 (`4-agents-use-shared-apps.md`); phase 3 in Squrell App is its own work. The lane is not released before phase 5 |
 | 2026-12-31 | 5 | W0: plan and six default answers approved (coordinator for Roshan); the eight scenarios and `agent-that-changes-shared-apps`, pending; the `:approvers` rule in spec 5. Scoreboard: 0 green, 8 red for the right reason, 0 fix cycles |
 | 2026-12-31 | 7 | W3: the notice, no earlier chat or run for the new owner, `openapi.yaml`, docs. Phase 4 merged in. Scoreboard: `an-owner-passes-an-app-on` active; the CI line (11) and phase 4's 4 shared-app scenarios pass; lib tests of the wave green; fmt, `cargo check --workspace`, clippy of `vam-orchestrator` and `vam-e2e` clean; wall time not recorded |
+| 2026-12-31 | 5 | W4: the card of a publish to a shared app and its yes (`page_publish/card.rs`). The old-folder scenario approves the card. Scoreboard: 5 delta scenarios red at later steps (W5, W6), old-folder, W3's two and `a-wrong-change` green; lib tests of the wave green; clippy of `vam-orchestrator` clean; wall time not recorded |

@@ -23,6 +23,7 @@ use crate::whose_words::{Cause, Clear, NotCounted, Unchecked};
 mod ask;
 mod copy;
 mod place;
+mod publish_card;
 mod shared_apps;
 
 const CASH: &str = "apps/petty-cash";

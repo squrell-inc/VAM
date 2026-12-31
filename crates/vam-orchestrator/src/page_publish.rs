@@ -51,9 +51,11 @@ use crate::page_clean::{guarded, CHECK_BUDGET, CHECK_FAILED};
 use crate::pages::{NewVersion, PageRow, Published, MAX_PAGES_PER_SPACE};
 use crate::session::ToolCatalogEntry;
 use crate::small_app::{self, CheckFound, NoAnswer, CANT_RUN};
+use crate::turn_commit::TurnCommitRow;
 use crate::workflow::SqliteWorkflowStore;
 use vam_spec::small_app::{self as small_app_rules, NotMade, ReadApp, NOT_CHECKED, TOO_BIG};
 
+pub(crate) mod card;
 mod in_the_line;
 
 pub const TOOL: &str = "page_publish";
@@ -1444,6 +1446,63 @@ fn company_rules(
     }
 }
 
+/// The newest complete commit of the Space (PG-R2): the saved files a publish reads.
+fn newest_save(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    space_id: &str,
+    session_id: &str,
+    run_id: &str,
+    path: &str,
+) -> Result<TurnCommitRow, PublishError> {
+    let mut commit = store
+        .newest_complete_turn_commit_for_space(space_id)
+        .map_err(|_| fault("page_not_saved: the saved files could not be read"))?
+        .ok_or_else(|| {
+            typed(format!(
+                "page_not_saved: `{path}` is not saved yet; publish in a later step"
+            ))
+        })?;
+    // On a microVM a turn's copy is a file in its session's folder, which goes when the session
+    // ends. HEAD holds what an ended session left, so a run that publishes what an earlier one
+    // wrote reads it there (DS-R249).
+    if let Some(round) = crate::turn_commit::parse_image_token(&commit.manifest_hash) {
+        let ended = commit.run_id != run_id || commit.session_id != session_id;
+        let copy = layout.session_turn_image_path(&commit.session_id, round);
+        if ended && !copy.exists() {
+            let head = ManifestManager::new(layout.clone(), ChunkStore::new(layout.clone()))
+                .read_head(space_id)
+                .map_err(|_| typed("page_not_saved: the saved files could not be read"))?;
+            if let Some(head) = head {
+                commit.manifest_hash = head;
+            }
+        }
+    }
+    Ok(commit)
+}
+
+/// Where the files of one save are.
+fn source_of(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    space_id: &str,
+    session_id: &str,
+    round: u32,
+    hash: &str,
+) -> Result<Source, PublishError> {
+    // Files by the entry's folder: from the manifest on the process backend, from the commit's
+    // private image copy on a microVM (PG-R35).
+    Ok(match crate::turn_commit::parse_image_token(hash) {
+        Some(image) => Source::Image(layout.session_turn_image_path(session_id, image)),
+        None => Source::Manifest {
+            space_id: space_id.to_string(),
+            hash: hash.to_string(),
+            data: TurnData::new(store, layout, space_id, session_id, round)
+                .map_err(|_| typed("page_not_saved: the saved files could not be read"))?,
+        },
+    })
+}
+
 /// Runs one call: `Ok` is the tool result text (`{"pageId","version","kind","title"}`, `"size"`
 /// for a card or an app that has one, `"warnings"` when there are any, and `"companyRules"` as
 /// [`company_rules`] says).
@@ -1480,48 +1539,22 @@ pub async fn run(
         )));
     }
 
-    // The newest complete commit of the Space (PG-R2).
-    let mut commit = store
-        .newest_complete_turn_commit_for_space(&ctx.space_id)
-        .map_err(|_| fault("page_not_saved: the saved files could not be read"))?
-        .ok_or_else(|| {
-            typed(format!(
-                "page_not_saved: `{}` is not saved yet; publish in a later step",
-                args.path
-            ))
-        })?;
-    // On a microVM a turn's copy is a file in its session's folder, which goes when the session
-    // ends. HEAD holds what an ended session left, so a run that publishes what an earlier one
-    // wrote reads it there (DS-R249).
-    if let Some(round) = crate::turn_commit::parse_image_token(&commit.manifest_hash) {
-        let ended = commit.run_id != run_id || commit.session_id != session_id;
-        let copy = layout.session_turn_image_path(&commit.session_id, round);
-        if ended && !copy.exists() {
-            let head = ManifestManager::new(layout.clone(), ChunkStore::new(layout.clone()))
-                .read_head(&ctx.space_id)
-                .map_err(|_| typed("page_not_saved: the saved files could not be read"))?;
-            if let Some(head) = head {
-                commit.manifest_hash = head;
-            }
-        }
-    }
-    // Files by the entry's folder: from the manifest on the process backend, from the commit's
-    // private image copy on a microVM (PG-R35).
-    let source = match crate::turn_commit::parse_image_token(&commit.manifest_hash) {
-        Some(round) => Source::Image(layout.session_turn_image_path(&commit.session_id, round)),
-        None => Source::Manifest {
-            space_id: ctx.space_id.clone(),
-            hash: commit.manifest_hash.clone(),
-            data: TurnData::new(
-                store,
-                &layout,
-                &ctx.space_id,
-                &commit.session_id,
-                commit.round,
-            )
-            .map_err(|_| typed("page_not_saved: the saved files could not be read"))?,
-        },
-    };
+    let commit = newest_save(
+        store,
+        &layout,
+        &ctx.space_id,
+        session_id,
+        run_id,
+        &args.path,
+    )?;
+    let source = source_of(
+        store,
+        &layout,
+        &ctx.space_id,
+        &commit.session_id,
+        commit.round,
+        &commit.manifest_hash,
+    )?;
     // Files that the commit's list leaves out because an app's data was deleted in their folder.
     let left_out = match &source {
         Source::Manifest { data, .. } => data.clone(),

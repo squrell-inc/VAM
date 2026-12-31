@@ -112,7 +112,7 @@ fn machine(w: &World, says: &[Says], old: bool) -> Machine {
 }
 
 /// An app made of files of omar's that mira has `level` on. A file of its data is stored with it.
-fn shared_files(w: &World, title: &str, level: Level) -> String {
+pub(super) fn shared_files(w: &World, title: &str, level: Level) -> String {
     let place = crate::app_place::new_place_id();
     let files = [
         ("page.json", manifest(crm_actions()).to_string()),

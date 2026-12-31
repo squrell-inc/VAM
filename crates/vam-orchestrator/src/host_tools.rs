@@ -8408,6 +8408,7 @@ permit (principal, action == Action::"ExecuteTool", resource == Tool::"echo");
         for (file, code) in [
             ("host_tools.rs", include_str!("host_tools.rs")),
             ("page_publish.rs", include_str!("page_publish.rs")),
+            ("page_publish/card.rs", include_str!("page_publish/card.rs")),
             ("memory_tool.rs", include_str!("memory_tool.rs")),
             ("use_app.rs", include_str!("use_app.rs")),
             ("app_copy.rs", include_str!("app_copy.rs")),
