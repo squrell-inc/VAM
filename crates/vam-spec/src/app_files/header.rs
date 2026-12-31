@@ -82,10 +82,11 @@ pub(super) fn action(mut rest: &str) -> Result<Head, Bad> {
         marks.push(match mark {
             ":free" => Mark::Free,
             ":ask" => Mark::Ask,
+            ":approvers" => Mark::Approvers,
             _ => {
                 return Err(Bad::new(
                     format!("`{mark}` is not a mark"),
-                    "Write `:free` or `:ask`.",
+                    "Write `:free`, `:ask` or `:approvers`.",
                 ))
             }
         });
@@ -96,13 +97,13 @@ pub(super) fn action(mut rest: &str) -> Result<Head, Bad> {
         [] => {
             return Err(Bad::new(
                 "the action has no mark",
-                "Write `:free` or `:ask` after the values, before the message.",
+                "Write `:free`, `:ask` or `:approvers` after the values, before the message.",
             ))
         }
         _ => {
             return Err(Bad::new(
                 "the action has more than one mark",
-                "Keep one of `:free` and `:ask`.",
+                "Keep one of `:free`, `:ask` and `:approvers`.",
             ))
         }
     };

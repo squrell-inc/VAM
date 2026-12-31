@@ -36,10 +36,10 @@ use crate::error::OrchestratorError;
 use crate::page_calls::Reply;
 use crate::page_data::{looking, page_not_found, Refusal};
 use crate::page_publish::{self, DrawError};
-use crate::page_share::{self, Access, Audience, Caller, Level};
+use crate::page_share::{self, Access, Audience, Caller, Level, Named};
 use crate::pages::{PageFilter, PageRow, VersionRow};
 
-const SCOPE: &str = "runs:write";
+pub(super) const SCOPE: &str = "runs:write";
 
 /// Packs an answer of 1 KB or more with gzip for a caller that accepts it (AL-R105). Only for the
 /// two routes that answer with a whole page; neither streams.
@@ -60,13 +60,17 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v1/pages/{id}/versions", get(list_versions))
         .route(
+            "/v1/pages/{id}/activity",
+            get(crate::api::page_activity::get_activity),
+        )
+        .route(
             "/v1/pages/{id}/audience",
             get(get_audience).put(put_audience),
         )
         .route("/v1/pages/{id}/assets/{*path}", get(get_asset))
 }
 
-fn rfc3339(secs: i64) -> String {
+pub(super) fn rfc3339(secs: i64) -> String {
     chrono::DateTime::from_timestamp(secs, 0)
         .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         .unwrap_or_default()
@@ -93,7 +97,8 @@ pub(crate) fn page_json(state: &AppState, row: &PageRow) -> Value {
             let theirs = state
                 .store
                 .owns_thread(&row.owner_user_id, &row.origin_thread_id);
-            if !matches!(theirs, Ok(true)) {
+            // An empty id names no chat, so it stays.
+            if !row.origin_thread_id.is_empty() && !matches!(theirs, Ok(true)) {
                 o.remove("originThreadId");
             }
         }
@@ -452,6 +457,19 @@ async fn get_page(
     if let Some(data) = looked {
         body["data"] = data;
     }
+    // Who can press a shared app is told once that what they type is kept (team-apps TA-R185).
+    if is_app {
+        let reader = crate::owner::resolved_owner(auth.owner_user_id());
+        // The owner can always press an approvers-only button (team-apps TA-R177).
+        let approver = !viewer || state.store.page_approver(&page.page_id, reader)?;
+        body["page"]["approver"] = json!(approver);
+        let note = state
+            .store
+            .typed_values_note(&page.page_id, reader, level)?;
+        if let Some(note) = note {
+            body["page"]["typedValuesNote"] = json!(note);
+        }
+    }
     if let Some(effects) = effects {
         body["version"]["effects"] = json!(effects);
     }
@@ -764,6 +782,10 @@ fn audience_body(state: &AppState, page: &PageRow) -> Result<Value, ApiError> {
             .map(|p| {
                 let mut person =
                     json!({ "userId": p.user_id, "label": label(p), "username": p.username });
+                // Only an app has approvers, and every person named on one says if they are one.
+                if page.kind == "app" {
+                    person["approver"] = json!(p.approver);
+                }
                 // Only an app has levels, and a person named before them has none.
                 if let Some(level) = p.level.filter(|_| page.kind == "app") {
                     person["level"] = json!(level.as_str());
@@ -805,6 +827,17 @@ fn audience_body(state: &AppState, page: &PageRow) -> Result<Value, ApiError> {
 
 fn audience_invalid(msg: &str) -> ApiError {
     bad(&format!("audience_invalid: {msg}"))
+}
+
+/// An [`audience_invalid`] answer with its code also as `errorCode` (team-apps TA-R176). Any
+/// other error is passed on as it is.
+fn with_error_code(e: ApiError) -> Result<Response, ApiError> {
+    if !e.message.starts_with("audience_invalid:") {
+        return Err(e);
+    }
+    let status = e.status.as_u16();
+    let code = format!("{:?}", e.code);
+    Ok(refuse(status, &code, "audience_invalid", &e.message))
 }
 
 async fn get_audience(
@@ -901,22 +934,37 @@ fn parse_app_audience(audience: &str, v: &Value) -> Result<Audience, ApiError> {
             "people must hold 1 to 50 people, or 0 to 50 with org",
         ));
     }
-    let mut people: Vec<(String, Option<Level>)> = Vec::new();
+    let mut people: Vec<Named> = Vec::new();
     for person in listed {
         let id = person.get("userId").and_then(Value::as_str);
         let level = person
             .get("level")
             .and_then(Value::as_str)
             .and_then(Level::parse);
-        let (Some(id), Some(level), true) = (id, level, only(person, &["userId", "level"])) else {
+        let approver = match person.get("approver") {
+            None => Some(false),
+            Some(word) => word.as_bool(),
+        };
+        let fields = only(person, &["userId", "level", "approver"]);
+        let (Some(id), Some(level), true) = (id, level, fields) else {
             return Err(audience_invalid(
                 "each person takes a userId and a level of look, use or change",
             ));
         };
-        if people.iter().any(|(seen, _)| seen == id) {
+        let Some(approver) = approver else {
+            return Err(audience_invalid("approver must be true or false"));
+        };
+        if approver && level == Level::Look {
+            return Err(audience_invalid("an approver needs use or change"));
+        }
+        if people.iter().any(|seen| seen.user_id == id) {
             return Err(audience_invalid("a person is named twice"));
         }
-        people.push((id.to_string(), Some(level)));
+        people.push(Named {
+            user_id: id.to_string(),
+            level: Some(level),
+            approver,
+        });
     }
     Ok(Audience {
         audience: audience.to_string(),
@@ -935,7 +983,10 @@ async fn put_audience(
     state.pdp.authorize(&auth, "PutPageAudience", SCOPE)?;
     // The owner gate comes before the body is read: a stranger learns nothing from a 400.
     let page = owned(&state, &auth, &id)?;
-    let to = parse_audience(page.kind == "app", &body)?;
+    let to = match parse_audience(page.kind == "app", &body) {
+        Ok(to) => to,
+        Err(e) => return with_error_code(e),
+    };
     // SL-R22: the switch is off, so the whole org cannot be chosen. A stored `org` stays as is.
     if to.audience == "org" && !state.store.node_org_sharing()? {
         return Err(OrchestratorError::PermissionDenied(
@@ -947,7 +998,7 @@ async fn put_audience(
         .store
         .audience_user_problem(&page.owner_user_id, &to.user_ids())?
     {
-        return Err(audience_invalid(&problem));
+        return with_error_code(audience_invalid(&problem));
     }
     // Team-apps TA-R3: an old app stays where it is, and private.
     if page.kind == "app" && to.audience != "owner" && !is_small_app(&page.path) {
@@ -1036,10 +1087,32 @@ mod tests {
         assert_eq!(
             users.people,
             vec![
-                ("bob".to_string(), Some(Level::Look)),
-                ("cat".to_string(), Some(Level::Change))
+                Named::from(("bob".to_string(), Some(Level::Look))),
+                Named::from(("cat".to_string(), Some(Level::Change)))
             ]
         );
+        // Team-apps TA-R176: left out is false, and `use` or `change` may be picked.
+        let pick = |level: &str, approver: Value| {
+            json!({ "audience": "users",
+                "people": [{ "userId": "bob", "level": level, "approver": approver }] })
+        };
+        assert!(!users.people[1].approver);
+        for level in ["use", "change"] {
+            assert!(ok(pick(level, json!(true))).people[0].approver, "{level}");
+        }
+        assert!(!ok(pick("look", json!(false))).people[0].approver);
+        for wrong in [
+            pick("look", json!(true)),
+            pick("use", Value::Null),
+            pick("use", json!("true")),
+            pick("use", json!(1)),
+        ] {
+            let refused = Err("audience_invalid".into());
+            assert_eq!(parsed(true, &wrong), refused, "{wrong}");
+        }
+        let both = json!({ "audience": "org", "orgLevel": "change",
+            "people": pick("look", json!(true))["people"] });
+        assert_eq!(parsed(true, &both), Err("level_not_allowed".into()));
         for level in ["look", "use"] {
             let org = ok(json!({ "audience": "org", "orgLevel": level }));
             assert_eq!((org.org_level, org.people), (Level::parse(level), vec![]));
@@ -1084,7 +1157,7 @@ mod tests {
             json!({ "audience": "users", "people": [bob("approver")] }),
             json!({ "audience": "users", "people": [bob("Use")] }),
             json!({ "audience": "users",
-                "people": [{ "userId": "bob", "level": "use", "approver": true }] }),
+                "people": [{ "userId": "bob", "level": "use", "approves": true }] }),
             json!({ "audience": "users", "people": [bob("use"), bob("look")] }),
             json!({ "audience": "org" }),
             json!({ "audience": "org", "orgLevel": null }),
@@ -1205,7 +1278,7 @@ mod tests {
         let look = Audience {
             audience: "users".into(),
             org_level: None,
-            people: vec![("olga".into(), Some(Level::Look))],
+            people: vec![("olga".to_string(), Some(Level::Look)).into()],
         };
         assert!(api.store.save_page_audience("ada", &app, &look).unwrap());
         let seen = of(app.clone()).await;
@@ -1217,6 +1290,34 @@ mod tests {
         assert_eq!(seen[4].1["errorCode"], "owner_only");
     }
 
+    /// Team-apps TA-R176, TA-R177: every named person of an app says whether they approve, and
+    /// so does the app to whoever reads it. A save replaces the whole list.
+    #[tokio::test]
+    async fn an_approver_is_stored_and_told() {
+        let api = Api::new();
+        let app = page_of_ada(&api.store, "apps/snacks/app.blocks", "app");
+        let uri = format!("/v1/pages/{app}/audience");
+        let save = |level: &str, approver: bool| {
+            let body = json!({ "audience": "users",
+                "people": [{ "userId": "olga", "level": level, "approver": approver }] });
+            let (api, uri) = (&api, uri.clone());
+            async move { api.call(MEMBER, "PUT", &uri, &body).await }
+        };
+        for (level, approver) in [("use", true), ("change", false), ("change", true)] {
+            let (status, body) = save(level, approver).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(body["users"][0]["approver"], approver, "{body}");
+            let stored = api.store.page_approver(&app, "olga").unwrap();
+            assert_eq!(stored, approver);
+        }
+        let (status, body) = save("look", true).await;
+        assert_eq!(status, 400, "{body}");
+        assert!(api.store.page_approver(&app, "olga").unwrap());
+        // Going down to `look` takes the pick away.
+        assert_eq!(save("look", false).await.0, 200);
+        assert!(!api.store.page_approver(&app, "olga").unwrap());
+    }
+
     /// Team-apps TA-R50, TA-R51 and table A: what a colleague with the highest level is refused,
     /// and their list of shared apps.
     #[tokio::test]
@@ -1226,7 +1327,7 @@ mod tests {
         let change = Audience {
             audience: "users".into(),
             org_level: None,
-            people: vec![("olga".into(), Some(Level::Change))],
+            people: vec![("olga".to_string(), Some(Level::Change)).into()],
         };
         assert!(api.store.save_page_audience("ada", &app, &change).unwrap());
         let at = |rest: &str| format!("/v1/pages/{app}{rest}");

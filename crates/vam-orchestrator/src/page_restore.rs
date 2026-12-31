@@ -113,6 +113,7 @@ pub(crate) async fn go_back(job: RestoreJob) -> Reply {
                 input_bytes: bytes,
                 agent_run: None,
             },
+            None,
         );
         match begun {
             Err(e) => {

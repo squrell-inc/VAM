@@ -46,7 +46,7 @@ pub(super) fn give(w: &World, owner: &str, id: &str, level: Option<Level>) {
         audience: if level.is_some() { "users" } else { "owner" }.to_string(),
         org_level: None,
         people: level
-            .map(|l| vec![(MIRA.to_string(), Some(l))])
+            .map(|l| vec![(MIRA.to_string(), Some(l)).into()])
             .unwrap_or_default(),
     };
     assert!(w.store.save_page_audience(owner, id, &to).unwrap());
@@ -479,4 +479,66 @@ async fn a_wrong_value_names_the_owners_field_in_the_apps_part_only() {
     let (ours, theirs) = told.split_once('\n').unwrap();
     assert_eq!(ours, "input_invalid: a value is wrong; nothing was pressed");
     assert!(theirs.contains(field), "{told}");
+}
+
+/// TA-R173: in a shared app too an agent is refused before any card, for a colleague with "use"
+/// and for the owner.
+#[tokio::test]
+async fn an_approvers_only_button_of_a_shared_app_is_refused_to_every_agent() {
+    let mut actions = crm_actions();
+    actions["approve"] = json!({ "askFirst": true, "approversOnly": true, "input": {} });
+    for owner in [OMAR, MIRA] {
+        let w = hers(&[(RULE, Ask)]);
+        let app = placed(&w, owner, "apps/crm", "CRM", &manifest(actions.clone()));
+        if owner == OMAR {
+            give(&w, OMAR, &app, Some(Level::Use));
+        }
+        let press = json!({ "app": app, "button": "approve", "values": {} });
+        let (answer, failed) = call(&w, "c1", press).await;
+        assert!(failed, "{answer}");
+        assert!(
+            answer.starts_with("approvers_only: a person must press this button in the app"),
+            "{owner}: {answer}"
+        );
+        assert_eq!(rows(&w), 0, "{owner}");
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM hitl_pending"), 0, "{owner}");
+    }
+}
+
+/// TA-R173: asked again at the press, before a machine is looked for.
+#[tokio::test]
+async fn an_approvers_only_button_of_a_shared_app_is_refused_at_the_press_too() {
+    let w = hers(&[]);
+    let mut actions = crm_actions();
+    actions["approve"] = json!({ "askFirst": true, "approversOnly": true, "input": {} });
+    let app = placed(&w, OMAR, "apps/crm", "CRM", &manifest(actions));
+    give(&w, OMAR, &app, Some(Level::Use));
+    let place = place(&w.store, RUN).unwrap();
+    let values = json!({ "amount": 1 }).as_object().unwrap().clone();
+    let mut press = check_press(&w.store, &place, "c1", &app, "add", &values).unwrap();
+    press.button = "approve".into();
+    let args = to_press(&app, "add");
+    let digest = vam_spec::canonical_args_digest(Some(&to_args(&args))).unwrap();
+    w.store
+        .use_app
+        .keep(SESSION, "c1", &digest, Cleared::Press(Box::new(press)));
+    let (answer, failed) = execute(&w, "c1", args).await;
+    assert!(failed && answer.contains("approvers_only"), "{answer}");
+}
+
+/// TA-R202: the app is passed on between the gate's check and the call.
+#[tokio::test]
+async fn a_call_checked_before_a_change_of_owner_follows_it() {
+    let w = hers(&[]);
+    let app = placed(&w, MIRA, "apps/mine", "Mine", &manifest(crm_actions()));
+    let hashes = "SELECT COUNT(input_sha256) FROM page_app_calls";
+    assert_allowed(&intent(&w, "c0", to_press(&app, "add")));
+    execute(&w, "c0", to_press(&app, "add")).await;
+    assert_eq!((rows(&w), count(&w, hashes)), (1, 1));
+
+    assert_allowed(&intent(&w, "c1", to_press(&app, "add")));
+    sql(&w, "UPDATE pages SET owner_user_id = ?1", [OMAR]);
+    give(&w, OMAR, &app, Some(Level::Change));
+    execute(&w, "c1", to_press(&app, "add")).await;
+    assert_eq!((rows(&w), count(&w, hashes)), (2, 1));
 }

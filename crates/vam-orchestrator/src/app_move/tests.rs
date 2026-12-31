@@ -14,7 +14,7 @@ use crate::data_sets::test_node::Node;
 use crate::data_sets::tests::{files, page_json, SPACE};
 use crate::page_data::Step;
 use crate::page_publish::{store_files, sweep_orphan_manifests};
-use crate::page_share::Level;
+use crate::page_share::{Level, Named};
 use crate::pages::NewVersion;
 use crate::session_end::Disposition;
 
@@ -290,17 +290,21 @@ async fn the_move_and_a_later_change_store_the_same_levels() {
     let company = Audience {
         audience: "org".into(),
         org_level: Some(Level::Look),
-        people: vec![("bob".into(), Some(Level::Change))],
+        people: vec![Named {
+            user_id: "bob".into(),
+            level: Some(Level::Change),
+            approver: true,
+        }],
     };
     let people = Audience {
         audience: "users".into(),
         org_level: None,
-        people: vec![("bob".into(), Some(Level::Use))],
+        people: vec![("bob".to_string(), Some(Level::Use)).into()],
     };
     let stored = || {
         (
             rig.text("SELECT audience, org_level FROM pages"),
-            rig.text("SELECT user_id, level FROM page_audience_users"),
+            rig.text("SELECT user_id, level, approver FROM page_audience_users"),
         )
     };
     let share = |to: &Audience| rig.changes.share(rig.row(), to.clone());
@@ -308,10 +312,10 @@ async fn the_move_and_a_later_change_store_the_same_levels() {
     assert!(rig.node.store.is_app_place(&rig.row().space_id).unwrap());
     let moved = stored();
     assert_eq!(moved.0, [r#"[Text("org"), Text("look")]"#]);
-    assert_eq!(moved.1, [r#"[Text("bob"), Text("change")]"#]);
+    assert_eq!(moved.1, [r#"[Text("bob"), Text("change"), Integer(1)]"#]);
     assert_eq!(share(&people).await, Ok(()));
     assert_eq!(stored().0, [r#"[Text("users"), Null]"#]);
-    assert_eq!(stored().1, [r#"[Text("bob"), Text("use")]"#]);
+    assert_eq!(stored().1, [r#"[Text("bob"), Text("use"), Integer(0)]"#]);
     assert_eq!(share(&company).await, Ok(()));
     assert_eq!(stored(), moved);
 }
@@ -351,11 +355,15 @@ async fn every_kept_version_moves_and_no_other_table_changes() {
         .collect();
     let expected = [
         "app_copies",
+        // What the share changed, for the activity list (TA-R186).
+        "app_events",
         "data_sets",
         "page_audience_users",
         "pages",
         "run_suspend",
         "spaces",
+        // The counter of the events' ids.
+        "sqlite_sequence",
     ];
     assert_eq!(changed, BTreeSet::from(expected));
     let place = rig.moved();
@@ -443,7 +451,7 @@ async fn a_refused_move_leaves_the_app_as_it_was() {
     let to = Audience {
         audience: "users".into(),
         org_level: None,
-        people: vec![("bob".into(), Some(Level::Use))],
+        people: vec![("bob".to_string(), Some(Level::Use)).into()],
     };
     let shared = rig
         .changes
@@ -854,6 +862,11 @@ fn but_the_share(mut body: serde_json::Value) -> serde_json::Value {
 async fn pins_the_template_and_the_versions_read_as_before() {
     let rig = Rig::new();
     let page = rig.page.clone();
+    // The run of the versions is alice's, so their answer keeps naming it.
+    rig.sql(
+        "INSERT INTO runs (run_id, state, revision, owner_user_id)
+         VALUES ('run-1', 'SUCCEEDED', 1, 'alice')",
+    );
     rig.node
         .store
         .set_template_scope(&page, Some("org"))

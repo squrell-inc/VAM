@@ -241,7 +241,8 @@ pub(crate) fn add_version(layout: &Drive9Layout, id: &str, files: &Files) {
 }
 
 pub(crate) fn page_json(data_folder: Option<&str>) -> String {
-    let mut page = serde_json::json!({"v": 1, "format": "blocks/1", "page": "page.blocks"});
+    let mut page = serde_json::json!({"v": 1, "format": "blocks/1", "page": "page.blocks",
+        "handler": {"command": ["node", "main.ts"]}, "actions": {"add": {}}});
     if let Some(folder) = data_folder {
         page["dataFolder"] = folder.into();
     }

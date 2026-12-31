@@ -10,7 +10,7 @@ use crate::app_queue::{queues, Turn};
 use crate::manager::SessionManager;
 use crate::page_calls::{input_hash, NewCall, Reply, KIND_VERSION_RESTORE};
 use crate::page_restore::{self, RestoreJob};
-use crate::page_share::{Audience, Level};
+use crate::page_share::{Audience, Level, Named};
 
 /// The app with two versions, the second with another screen, in its own place; ann may change
 /// it and bob may use it.
@@ -33,8 +33,8 @@ async fn shared() -> (World, String) {
         audience: "users".into(),
         org_level: None,
         people: vec![
-            ("ann".into(), Some(Level::Change)),
-            ("bob".into(), Some(Level::Use)),
+            ("ann".to_string(), Some(Level::Change)).into(),
+            ("bob".to_string(), Some(Level::Use)).into(),
         ],
     };
     let owner = moved_page(&world, &id).owner_user_id;
@@ -203,6 +203,7 @@ fn give(world: &World, id: &str, who: &str, level: Option<Level>) {
         .into_iter()
         .map(|(name, had)| (name.to_string(), if name == who { level } else { had }))
         .filter(|(_, level)| level.is_some())
+        .map(Named::from)
         .collect();
     let audience = Audience {
         audience: "users".into(),
@@ -299,7 +300,7 @@ async fn a_request_that_a_stop_cut_off_runs_again() {
         agent_run: None,
     };
     store
-        .begin_call_of_kind(KIND_VERSION_RESTORE, &row)
+        .begin_call_of_kind(KIND_VERSION_RESTORE, &row, None)
         .unwrap();
     assert_eq!(store.fail_running_app_calls(9).unwrap(), 1);
     let reply = back(&world, &id, "ann", "r1", 1, Some(2)).await;

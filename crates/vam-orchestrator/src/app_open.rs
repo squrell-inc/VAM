@@ -536,7 +536,7 @@ mod tests {
         let to = Audience {
             audience: "users".into(),
             org_level: None,
-            people: vec![("bob".into(), Some(Level::Look))],
+            people: vec![("bob".to_string(), Some(Level::Look)).into()],
         };
         assert!(node.store.save_page_audience(&owner, &id, &to).unwrap());
         // A line of its own, so that no other test waits behind it.

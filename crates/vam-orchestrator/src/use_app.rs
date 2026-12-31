@@ -576,7 +576,10 @@ fn check_button(
         )
         .into());
     }
-    // A refusal by the button's mark goes here (TA-R173).
+    // Before the values and any card, for the owner's agent too (team-apps TA-R173).
+    if app.manifest.approvers_only(button) {
+        return Err(refused("approvers_only", crate::app_call::PERSON_MUST_PRESS).into());
+    }
     let sent = Value::Object(values.clone());
     let (_, input_bytes) = input_hash(button, &sent);
     crate::app_call::check_input_cap(input_bytes).map_err(|_| {

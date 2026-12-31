@@ -107,9 +107,18 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         "TEXT NOT NULL DEFAULT 'person'",
     )?;
     crate::spaces::add_column_if_missing(connection, "page_app_calls", "run_id", "TEXT")?;
+    // Team-apps TA-R186: a failed press that may have been saved, and the list's order.
+    crate::spaces::add_column_if_missing(
+        connection,
+        "page_app_calls",
+        "unsure",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
     connection.execute_batch(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_page_app_calls_confirm
              ON page_app_calls(confirm_id) WHERE confirm_id IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_page_app_calls_page
+             ON page_app_calls(page_id, created_at);
          CREATE INDEX IF NOT EXISTS idx_page_app_calls_run
              ON page_app_calls(run_id) WHERE run_id IS NOT NULL;",
     )?;
@@ -145,6 +154,15 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     // Team-apps TA-R40: the levels on an app. Empty in every row from before, which opens nothing.
     crate::spaces::add_column_if_missing(connection, "pages", "org_level", "TEXT")?;
     crate::spaces::add_column_if_missing(connection, "page_audience_users", "level", "TEXT")?;
+    // Team-apps TA-R176: who the owner picked to approve. Nobody in every row from before.
+    crate::spaces::add_column_if_missing(
+        connection,
+        "page_audience_users",
+        "approver",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    // Team-apps TA-R182, TA-R185: what people typed, and who has been told that it is kept.
+    crate::app_values::create_tables(connection)?;
     crate::spaces::add_column_if_missing(connection, "page_versions", "published_by", "TEXT")?;
     crate::spaces::add_column_if_missing(connection, "page_versions", "made_from", "INTEGER")?;
     Ok(())
@@ -198,6 +216,8 @@ pub(crate) fn delete_page_rows(
         "DELETE FROM restored_agents WHERE page_id = ?1",
         params![page_id],
     )?;
+    // TA-R184: what people typed goes with the app.
+    crate::app_values::delete_rows_in(tx, page_id)?;
     // The folders of copies are ordinary folders again (team-apps TA-R144). The link of a moved
     // app stays while old saves need it.
     tx.execute(
@@ -1389,7 +1409,7 @@ mod tests {
         }
         assert_eq!(
             cols("page_audience_users"),
-            vec!["page_id", "user_id", "added_at", "level"]
+            vec!["page_id", "user_id", "added_at", "level", "approver"]
         );
         assert_eq!(
             cols("page_reads"),
