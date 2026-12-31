@@ -259,9 +259,7 @@ async fn fit(
     in_the_line::today(&in_line, &page.page_id, &small.files)
         .await
         .map_err(|today| match today {
-            in_the_line::Today::Busy => {
-                Reply::error(503, "Unavailable", "app_busy", "the app is busy").retry_after(5)
-            }
+            in_the_line::Today::Busy => app_call::app_busy("the app is busy"),
             in_the_line::Today::DoesNotFit(lines) => {
                 does_not_fit(lines.first().map_or("", String::as_str))
             }
