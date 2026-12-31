@@ -251,6 +251,13 @@ summary.vam-b-section-title { cursor: pointer; }
 .vam-b-confirm::backdrop { background: var(--b-dim); }
 .vam-b-confirm-text { margin: 0 0 var(--b-mid); }
 .vam-b-confirm-buttons { display: flex; gap: var(--b-sp); justify-content: flex-end; }
+/* A long label breaks inside its own button, at most four lines of it show, and Cancel keeps its size. */
+.vam-b-confirm-buttons > .vam-b-btn { align-items: safe center; max-height: 92px; overflow: hidden; overflow-wrap: anywhere; }
+.vam-b-confirm-buttons > .vam-b-cancel { flex: none; }
+/* Under a long text the buttons stay in view, so the text is read from its start. */
+@media (min-height: 240px) {
+  .vam-b-confirm-buttons { position: sticky; bottom: -20px; margin: -8px 0 -20px; padding: 8px 0 20px; background: var(--b-raised); }
+}
 .vam-b-btn:focus-visible, .vam-b-search:focus-visible, .vam-b-field :focus-visible, .vam-b-tabradio:focus-visible ~ .vam-b-tablist { outline: 3px solid var(--b-ring); outline-offset: 1px; }
 
 .vam-b-chart { margin: 0; display: flex; flex-direction: column; gap: var(--b-sp); }

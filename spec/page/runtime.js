@@ -12,7 +12,7 @@
   const W = window;
   const D = W.document;
   const { Element, Node, Document, Event, EventTarget, FormData, TextEncoder, ResizeObserver, JSON, Math, Array, Object, Map, WeakMap, Number, Date,
-    Set, WeakSet, String, HTMLTableCellElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLElement, HTMLDialogElement, DOMTokenList,
+    Set, WeakSet, String, HTMLTableCellElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLElement, HTMLDialogElement, HTMLFormElement, DOMTokenList,
     DOMParser } = W;
   const PARENT = W.parent;
   const setTimer = W.setTimeout.bind(W);
@@ -59,6 +59,7 @@
   const showPopover = HTMLElement.prototype.showPopover ? uncurry(HTMLElement.prototype.showPopover) : null;
   const showModal = HTMLDialogElement ? uncurry(HTMLDialogElement.prototype.showModal) : null;
   const closeModal = HTMLDialogElement ? uncurry(HTMLDialogElement.prototype.close) : null;
+  const reportValidity = uncurry(HTMLFormElement.prototype.reportValidity);
   const visible = Element.prototype.checkVisibility ? uncurry(Element.prototype.checkVisibility) : (el) => rect(el).height > 0;
   const matches = uncurry(Element.prototype.matches);
   const contains = uncurry(Node.prototype.contains);
@@ -930,7 +931,7 @@
     const press = asker(t);
     if (press) {
       preventDefault(e);
-      if (!hasAttr(press.button, 'disabled')) question(press.form, press.drawnIn, press.button);
+      if (!hasAttr(press.button, 'disabled') && isFilledIn(press.form)) question(press.form, press.drawnIn, press.button);
       return;
     }
     if (besideBox(e)) {
@@ -1028,6 +1029,9 @@
     }
     goBack(was);
   }
+  /* No submit follows the answer, so what a field must hold is checked before the question, as the browser does before
+     a submit. It says there what is missing. */
+  const isFilledIn = (form) => hasAttr(form, 'novalidate') || reportValidity(form);
   /* The button of the page that opens a question, and the words that question has in the same form */
   function asker(t) {
     const button = closest(t, 'button[popovertarget]');
