@@ -2978,7 +2978,12 @@ mod tests {
             store: node.store.clone(),
             manager,
             page: node.store.get_page_any_owner(&page).unwrap().unwrap(),
-            caller: "u".into(),
+            caller: node
+                .store
+                .get_page_any_owner(&page)
+                .unwrap()
+                .unwrap()
+                .owner_user_id,
             key: Some("key-1".into()),
             action: "add".into(),
             input: json!({}),
@@ -3006,7 +3011,7 @@ mod tests {
                 assert!(node.save_after_press(S, None).await.accepted);
             }
         };
-        let press = async || match begin(&job).unwrap() {
+        let press = async || match begin(&job, job.key.as_deref()).unwrap() {
             Begun::New { call_id } => {
                 let mut call = call_of(&page, "bills", Some("data"));
                 call.call_id = call_id;
