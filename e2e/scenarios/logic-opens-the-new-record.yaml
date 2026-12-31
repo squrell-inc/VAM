@@ -37,7 +37,7 @@ mock:
             path: apps/people/screens/people.blocks
             content: |
               route people() "People"
-              screen = Column([Table(data.people, [Col("Name", item.name), Col("", Go("Open", person, id: item.id))], empty: "Nobody yet"), Form("add_person", [Input("name", "Name", required: true)])])
+              screen = Column([Table(data.people, [Col("Name", item.name)], actions: [Go("Open", person, id: item.id)], empty: "Nobody yet"), Form("add_person", [Input("name", "Name", required: true)])])
         - name: write_file
           args:
             path: apps/people/screens/person.blocks
@@ -82,5 +82,4 @@ mock:
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.4, class: product }
+status: active
