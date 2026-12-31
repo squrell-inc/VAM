@@ -445,6 +445,10 @@ pub fn page_json(app: &App, columns: &BTreeMap<String, Vec<Column>>, timeout_sec
     if let Some(colour) = &app.colour {
         made["accent"] = json!(colour);
     }
+    // As an older app writes them, so a press asks the owner the same way (FA-R390, FA-R391).
+    if !app.tools.is_empty() {
+        made["effects"] = Value::Object(app.tools.clone());
+    }
     // An app without screens has neither (FA-R254).
     if !app.screens.is_empty() {
         let screens: Map<String, Value> = app
@@ -655,6 +659,15 @@ fn screen_fault(issue: Issue) -> Fault {
         wrong: issue.message,
         fix: sentence(issue.fix),
     }
+}
+
+/// The screens that lead to each screen of an app (full-apps FA-R393).
+#[cfg(feature = "blocks")]
+pub fn screen_links(
+    files: &Files,
+    app: &App,
+) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
+    screens::links(files, app)
 }
 
 /// Draws a page that [`page_faults`] passed with `data`: the page, or at most 20 faults of the

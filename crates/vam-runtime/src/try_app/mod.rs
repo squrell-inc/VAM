@@ -22,6 +22,7 @@ mod report;
 mod small;
 #[cfg(test)]
 mod tests;
+mod walk;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -48,9 +49,10 @@ throwaway copy and says what broke. The app's real data is never touched. Use it
 or change an app, and press every button. `data` is `copy` (a copy of today's data, the default), \
 `empty` (no data yet) or `sample` (the rows of sample.sql, for an app with app.blocks). Presses \
 run in order, each on the data the last one left. The answer says if the page opens, how each \
-press ended, the buttons not pressed and the data at the end.";
+press ended, the buttons not pressed and the data at the end. \
+It opens every screen that links reach and says how each went.";
 
-pub const INPUT_SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The app's app.blocks, such as apps/todo/app.blocks, or the page.json of an older app"},"data":{"type":"string","enum":["copy","empty","sample"]},"presses":{"type":"array","maxItems":40,"items":{"type":"object","properties":{"button":{"type":"string","description":"A name from actions.sql, or from actions in page.json"},"values":{"type":"object","description":"The values the button sends"}},"required":["button"]}}},"required":["path"]}"#;
+pub const INPUT_SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The app's app.blocks, such as apps/todo/app.blocks, or the page.json of an older app"},"data":{"type":"string","enum":["copy","empty","sample"]},"presses":{"type":"array","maxItems":40,"items":{"type":"object","properties":{"button":{"type":"string","description":"A name from actions.sql, or from actions in page.json. Leave it out only with `at`, to open and check that place"},"values":{"type":"object","description":"The values the button sends"},"at":{"type":"object","description":"In an app with screens: the screen to press from. Without it, the first one","properties":{"screen":{"type":"string"},"values":{"type":"object","description":"The values of the screen, such as a record's id or a search's words"}},"required":["screen"]}}}}},"required":["path"]}"#;
 
 /// Most presses in one call (UA-R44).
 const MAX_PRESSES: usize = 40;
@@ -87,6 +89,8 @@ struct Limits {
     copy: Duration,
     /// One drawing of the page (UA-R51).
     draw: Duration,
+    /// Both walks through the screens of an app (full-apps FA-R395).
+    walk: Duration,
 }
 
 impl Default for Limits {
@@ -96,6 +100,7 @@ impl Default for Limits {
             busy: Duration::from_secs(35),
             copy: Duration::from_secs(2),
             draw: Duration::from_secs(5),
+            walk: Duration::from_secs(20),
         }
     }
 }
@@ -271,8 +276,11 @@ fn machine_unavailable(why: &str) -> String {
 
 #[derive(Debug, Clone, PartialEq)]
 struct WantedPress {
+    /// Empty only with `at`: the entry opens that place and presses nothing.
     button: String,
     values: Map<String, Value>,
+    /// The place as the agent gave it, checked against `page.json` later (full-apps FA-R394).
+    at: Option<Value>,
 }
 
 /// What data a test starts with.
@@ -336,8 +344,10 @@ impl Args {
 
 impl WantedPress {
     fn read(i: usize, press: &Value) -> Result<Self, String> {
+        let at = Some(press["at"].clone()).filter(|at| !at.is_null());
         let button = match &press["button"] {
             Value::String(button) if !button.is_empty() => button.clone(),
+            Value::Null if at.is_some() => String::new(),
             _ => return Err(format!("try_app: presses[{i}].button must name a button")),
         };
         let values = match &press["values"] {
@@ -345,7 +355,7 @@ impl WantedPress {
             Value::Object(values) => values.clone(),
             _ => return Err(format!("try_app: presses[{i}].values must be a map")),
         };
-        Ok(Self { button, values })
+        Ok(Self { button, values, at })
     }
 }
 
@@ -394,19 +404,20 @@ enum PageCheck {
     NotChecked,
 }
 
-/// Has the limited `vam-doc` child check and draw the page of `request`.
+/// Has the limited `vam-doc` child check and draw the page of `request`. With it come the names
+/// that the drawn screen of an app made of files can send; `None` when they are not known.
 async fn draw_page(
     setting: &Setting<'_>,
     deadline: Instant,
     lease: &LeaseSlot,
     request: AppPageRequest,
-) -> PageCheck {
+) -> (PageCheck, Option<Shown>) {
     let Some(reader) = setting.reader.clone() else {
-        return PageCheck::NotChecked;
+        return (PageCheck::NotChecked, None);
     };
     let time_left = left(deadline);
     if time_left.is_zero() || lease.cancelled() {
-        return PageCheck::NotChecked;
+        return (PageCheck::NotChecked, None);
     }
     let wall = setting.limits.draw.min(time_left);
     let drawn = tokio::task::spawn_blocking(move || {
@@ -414,10 +425,23 @@ async fn draw_page(
         crate::docs::run_child(&reader, &["app-page"], &input, wall).0
     })
     .await;
-    match drawn {
+    let mut found = None;
+    let check = match drawn {
         Ok(Ok(out)) => match serde_json::from_slice::<AppPageExport>(&out) {
             Ok(AppPageExport::Ok) => PageCheck::Opens,
-            Ok(AppPageExport::Warned(text)) => PageCheck::Warned(text),
+            Ok(AppPageExport::Shown {
+                actions,
+                moves,
+                links,
+                warning,
+            }) => {
+                found = Some(Shown {
+                    actions,
+                    moves,
+                    links,
+                });
+                warning.map_or(PageCheck::Opens, PageCheck::Warned)
+            }
             Ok(AppPageExport::Fault(text)) => PageCheck::Fault(text),
             Err(_) => PageCheck::Fault("the page check gave no answer".to_string()),
         },
@@ -428,7 +452,15 @@ async fn draw_page(
         )),
         Ok(Err(e)) => PageCheck::Fault(format!("the page could not be drawn ({e})")),
         Err(e) => PageCheck::Fault(format!("the page could not be drawn ({e})")),
-    }
+    };
+    (check, found)
+}
+
+/// What a drawn screen of an app made of files told.
+struct Shown {
+    actions: Vec<String>,
+    moves: Vec<vam_doc::app_page::Move>,
+    links: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 // ---- the test ---------------------------------------------------------------------------------
@@ -459,7 +491,9 @@ impl Test<'_> {
             manifest: self.manifest.value.clone(),
             data,
         };
-        draw_page(self.setting, self.deadline, self.lease, request).await
+        draw_page(self.setting, self.deadline, self.lease, request)
+            .await
+            .0
     }
 
     /// One press: its line in the answer, and the data it left when it worked and gave any. The
@@ -471,6 +505,10 @@ impl Test<'_> {
     ) -> Result<(Press, Option<Value>), String> {
         let press = Press::new(&wanted.button);
         let manifest = self.manifest;
+        if wanted.at.is_some() {
+            let press = press.result("value_refused").field("at");
+            return Ok((press.message("this app has no screens"), None));
+        }
         if left(self.deadline).is_zero() || self.lease.cancelled() {
             return Ok((press.result("not_run"), None));
         }

@@ -559,3 +559,51 @@ fn a_field_that_reading_logic_did_not_show_is_a_warning_only() {
         "{said:?}"
     );
 }
+
+const TOOLS: &str = r#"{"notify": {
+    "label": "Tell the shop",
+    "tool": {"connection": "linear", "name": "save_issue"},
+    "args": {"title": "{what}"},
+    "values": {"what": {"type": "string", "required": true}}
+}}"#;
+
+#[test]
+fn page_json_has_the_buttons_of_tools_json_as_effects() {
+    let mut texts = files(SCREEN_TEXT);
+    assert!(made(&app_of(&texts)).get("effects").is_none());
+
+    texts.insert("tools.json".into(), TOOLS.into());
+    let page_json = made(&app_of(&texts));
+    let tools: Value = serde_json::from_str(TOOLS).unwrap();
+    assert_eq!(page_json["effects"], tools);
+    let manifest = validate(&page_json, DEFAULT_CALL_MAX_SECS).unwrap();
+    assert_eq!(manifest.effects, ["notify"]);
+    assert!(!manifest.actions.contains(&"notify".to_string()));
+}
+
+#[test]
+fn a_tool_button_stands_in_a_button_a_form_and_an_own_block() {
+    let screen = "root = Page(\"S\", [Button(\"Tell\", \"notify\", values: {what: \"tea\"}), \
+        Form(\"notify\", [Input(\"what\", \"What\", required: true)]), Own(\"bun\")])\n";
+    let mut texts = files(screen);
+    texts.insert("tools.json".into(), TOOLS.into());
+    let part = "<!-- Own(what) -->\n<form data-vam-action=\"notify\"><input type=\"hidden\" \
+        name=\"what\" value=\"{{ what }}\"><button type=\"submit\">Tell</button></form>";
+    texts.insert("parts/own.html".into(), part.into());
+    let app = app_of(&texts);
+    if let Err(faults) = page_faults(&texts, &app, &made(&app)) {
+        panic!("{faults:#?}");
+    }
+}
+
+#[test]
+fn a_wrong_button_of_an_app_with_tools_hears_their_names() {
+    let mut texts = files("root = Page(\"S\", [Button(\"Tell\", \"notfy\")])\n");
+    texts.insert("tools.json".into(), TOOLS.into());
+    let faults = faults_of(&texts);
+    assert_fault(&faults, "app.blocks, line 1: ", "Did you mean \"notify\"?");
+    assert!(
+        !faults.iter().any(|f| f.contains("not in this part")),
+        "{faults:#?}"
+    );
+}

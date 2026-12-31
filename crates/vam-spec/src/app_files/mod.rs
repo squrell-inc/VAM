@@ -16,6 +16,7 @@ mod screens;
 pub mod sql;
 mod statement;
 mod steps;
+mod tools;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -80,6 +81,9 @@ pub struct App {
     pub colour: Option<String>,
     /// The files of `design/` (FA-R333). None for an app without them.
     pub design: Option<design::Design>,
+    /// The buttons of `tools.json`, by name, as `page.json` holds them under `effects`
+    /// (FA-R390).
+    pub tools: Map<String, Value>,
 }
 
 /// One reading logic: a function of `logic/` that works out data for a screen.
@@ -265,6 +269,10 @@ pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
     if let Some(source) = files.get(look::LOOK) {
         app.colour = look::read(source, &mut faults);
     }
+    // After the logic: a tool button's name counts with those of all actions.
+    if let Some(source) = files.get(tools::TOOLS) {
+        app.tools = tools::read(source, &app.actions, &mut faults);
+    }
     parts::read(files, &mut app, &mut faults);
     screens::read(files, &mut app, &mut faults);
     // After the screens, which set the warnings.
@@ -294,11 +302,12 @@ pub fn is_change_file(name: &str) -> bool {
     change_name(name).is_some()
 }
 
-/// Whether an app may have a file of this name: one of [`NAMES`], `look.json`, a change file, or a
-/// file of `screens/`, `queries/`, `actions/`, `parts/`, `design/` or `logic/`.
+/// Whether an app may have a file of this name: one of [`NAMES`], `look.json`, `tools.json`, a
+/// change file, or a file of `screens/`, `queries/`, `actions/`, `parts/`, `design/` or `logic/`.
 pub fn is_app_file(name: &str) -> bool {
     NAMES.contains(&name)
         || name == look::LOOK
+        || name == tools::TOOLS
         || is_change_file(name)
         || folders::is_folder_file(name)
         || logic::is_logic_name(name)

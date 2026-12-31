@@ -1,0 +1,181 @@
+# Proves: FA-R399, FA-R400, FA-R403, FA-R407
+id: an-agent-builds-a-crm-from-the-guide
+title: An agent builds a CRM from the guide
+description: >
+  An agent loads the pages skill, reads apps.md and the chapter of the example CRM, writes it, tests it and publishes it without a warning. apps.md names each chapter, says what to do with an app of the older kind and no longer names the old format's chapter. The owner adds a person and a deal, opens the person, adds a note, moves the deal and goes back.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-makes-apps-from-the-guide
+when:
+  - chat: "e2e-step:load Make a CRM"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:read-apps Read how to write an app", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:read-crm Read the example CRM", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "screens.md" } }
+  - expect: { thread: { role: tool, contains: "logic.md" } }
+  - expect: { thread: { role: tool, contains: "parts.md" } }
+  - expect: { thread: { role: tool, contains: "crm.md" } }
+  - expect: { thread: { role: tool, contains: "older kind and keeps working" } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "old-apps.md", absent: true } }
+  - expect: { thread: { role: tool, contains: "route person(id: integer)" } }
+  - expect: { thread: { role: tool, contains: "route deal(id: integer)" } }
+  - chat: { text: "e2e-step:write Write the CRM", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:test Test it", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "\"deal\":\"ok\"" } }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread-records: { kind: message, role: tool, contains: "\"warnings\":[\"", absent: true } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: CRM } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: p1, body: { action: add_person, input: { name: "Mira Shah", company: "Harbour Books" } }, fields: { status: ok, durable: true, at.screen: person, at.values.id: 1 } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: d1, body: { action: add_deal, input: { person: 1, title: "Shop refit", value: 4200 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: { at: { screen: person, values: { id: 1 } } }, fields: { status: ok, at.screen: person, page.clean.body: { matches: "(?s)Harbour Books" } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: n1, body: { action: add_note, input: { person: 1, what: "Asked for a call in spring" }, at: { screen: person, values: { id: 1 } } }, fields: { status: ok, durable: true, at.screen: person, page.clean.body: { matches: "(?s)Asked for a call in spring" } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: m1, body: { action: move_deal, input: { id: 1, to: Offer }, at: { screen: deal, values: { id: 1 }, menu: deals, back: true } }, fields: { status: ok, durable: true, at.screen: deal, at.back: true, page.clean.body: { matches: "(?s)Offer" } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: { at: { screen: person, values: { id: 1 }, menu: people } }, fields: { status: ok, at.screen: person, page.clean.body: { matches: "(?s)Shop refit moved to Offer" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/pages_skill.rs
+  - vam:crates/vam-orchestrator/skills/vam-pages/SKILLS.head.md
+# The files below are a cut-down form of apps/harbour of the playground. The wave that writes
+# guide/crm/ puts its files here; a unit test compares the two.
+# A guest of this lane is a process, so its skills folder is beside the workspace.
+mock:
+  - when: { step: load, stepStart: true }
+    reply: { toolCall: { name: load_skill, args: { skill: vam-pages } } }
+  - when: { step: read-apps, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "cat ../skills/vam-pages/apps.md" } } }
+  - when: { step: read-crm, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "cat ../skills/vam-pages/crm.md" } } }
+  - when: { step: write, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/crm/app.blocks
+          content: |
+            root = Page("CRM", [menu, Back(), screen])
+            menu = Nav([people, deals], icons: {people: "home", deals: "chart"})
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/crm/screens/people.blocks
+            content: |
+              route people(q: text = "") "People"
+              screen = Column([find, add, table])
+              find = Form("go_people", [Input("q", "Find a person or company", value: data.here.q)], submit: "Find")
+              add = Form("add_person", [Input("name", "Name", required: true), Input("company", "Company", required: true)], submit: "Add")
+              table = Table(data.people, [Col("Name", item.name), Col("Company", item.company)], actions: [Go("Open", person, id: item.id)], empty: "Nobody found")
+        - name: write_file
+          args:
+            path: apps/crm/screens/person.blocks
+            content: |
+              route person(id: integer) "Person"
+              screen = Column([Heading(data.person.name), Text(data.person.company), their_deals, add_deal, note, talks])
+              their_deals = List(data.deals_of, DealCard(item), empty: "No deals yet")
+              add_deal = Form("add_deal", [Input("title", "Deal", required: true), Number("value", "Worth", required: true)], values: {person: data.person.id}, submit: "Add deal")
+              note = Form("add_note", [Input("what", "Write a note", required: true)], values: {person: data.person.id}, submit: "Save note")
+              talks = List(data.talks, Talk(item), empty: "Nothing yet")
+        - name: write_file
+          args:
+            path: apps/crm/screens/deals.blocks
+            content: |
+              route deals() "Deals"
+              screen = List(data.deals, DealCard(item), empty: "No deals here")
+        - name: write_file
+          args:
+            path: apps/crm/screens/deal.blocks
+            content: |
+              route deal(id: integer) "Deal"
+              screen = Column([Heading(data.deal.title), Text(data.deal.stage), offer, won, see])
+              offer = Button("Send offer", "move_deal", values: {id: data.deal.id, to: "Offer"})
+              won = Button("Won", "move_deal", values: {id: data.deal.id, to: "Won"})
+              see = Go("See the person", person, id: data.deal.person)
+        - name: write_file
+          args:
+            path: apps/crm/parts/cards.blocks
+            content: |
+              DealCard(d) = Card([Text(d.stage)], title: d.title, actions: [Go("Open", deal, id: d.id)])
+              Talk(t) = Row([Text(t.at), Text(t.what)])
+        - name: write_file
+          args:
+            path: apps/crm/queries.sql
+            content: |
+              -- name: people :many
+              select id, name, company from person where instr(lower(name || ' ' || company), lower(:q)) > 0 order by name, id;
+
+              -- name: person :one
+              select id, name, company from person where id = :id;
+
+              -- name: talks :many
+              select at, what from talk where person = :id order by id desc;
+
+              -- name: deals_of :many
+              select id, title, value, stage from deal where person = :id order by id;
+
+              -- name: deals :many
+              select id, title, value, stage from deal order by id;
+
+              -- name: deal :one
+              select id, person, title, value, stage from deal where id = :id;
+        - name: write_file
+          args:
+            path: apps/crm/actions.sql
+            content: |
+              -- name: add_deal (person: integer, title: text, value: integer) :free "Deal added"
+              insert into deal (person, title, value, stage) values (:person, :title, :value, 'Lead');
+
+              -- name: add_note (person: integer, what: text) :free "Note saved"
+              insert into talk (person, at, what) values (:person, date('now'), :what);
+
+              -- name: move_deal (id: integer, to: text) :free "Moved to {to}"
+              update deal set stage = :to where id = :id;
+              insert into talk (person, at, what) select person, date('now'), title || ' moved to ' || :to from deal where id = :id;
+        - name: write_file
+          args:
+            path: apps/crm/logic/people.js
+            content: |
+              // name: add_person (name: text, company: text) :free "{name} added"
+              function add_person({ name, company }) {
+                const id = app.run("insert into person(name, company) values (:name, :company)", { name, company });
+                app.go("person", { id });
+              }
+        - name: write_file
+          args:
+            path: apps/crm/tables.sql
+            content: |
+              -- one row per person
+              create table person (id integer primary key, name text not null, company text not null);
+              -- one row per deal
+              create table deal (id integer primary key, person integer not null, title text not null, value integer not null, stage text not null);
+              -- one row per talk or note
+              create table talk (id integer primary key, person integer not null, at text not null, what text not null);
+              -- moves: deal.stage Lead > Offer | Lost, Offer > Won | Lost
+        - name: write_file
+          args:
+            path: apps/crm/sample.sql
+            content: |
+              insert into person (name, company) values ('Mira Shah', 'Harbour Books'), ('Tom Hale', 'Elm Bakery');
+              insert into deal (person, title, value, stage) values (1, 'Shop refit', 4200, 'Lead'), (2, 'Autumn order', 900, 'Offer');
+              insert into talk (person, at, what) values (1, '2026-12-01', 'Met at the fair');
+  - when: { step: test, stepStart: true }
+    reply: { toolCall: { name: try_app, args: { path: apps/crm/app.blocks, data: sample } } }
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/crm/app.blocks, kind: app, title: CRM } } }
+  - when: { toolName: load_skill }
+    reply: { text: Loaded. }
+  - when: { toolName: run }
+    reply: { text: Read. }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: try_app }
+    reply: { text: Tested. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: pending
+expectFail: { step: then.0, class: product }

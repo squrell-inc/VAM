@@ -62,7 +62,10 @@ async fn answer(store: &SqliteWorkflowStore, call: &Call<'_>) -> Result<Answer, 
     match cleared {
         Some(Cleared::Fault(fault)) => Ok(fault),
         Some(Cleared::List) => Ok(answer::list(&super::apps(store, &place)?)),
-        Some(Cleared::Read(app)) => read(store, call, *app).await,
+        Some(Cleared::Read(app, None)) => read(store, call, *app).await,
+        Some(Cleared::Read(app, Some(at))) => {
+            Ok(super::place::read(store, call, &place, *app, at).await)
+        }
         Some(Cleared::Ask(question)) => Ok(ask::run(store, call, &place, *question).await),
         Some(Cleared::Press(press)) => Ok(run_press(store, call, &place, *press).await),
         // The gate saw a row that is gone, or VAM restarted since the check.
@@ -101,7 +104,7 @@ async fn read(
             tracing::warn!("app {} data not readable: {e}", app.page.page_id);
             unavailable()
         })?;
-        Ok(answer::read(&app, data, tables))
+        Ok(answer::read(&app, data, tables, None))
     })
     .await
     .map_err(|_| unavailable())?
@@ -109,8 +112,8 @@ async fn read(
 
 // ---- a press --------------------------------------------------------------------------------
 
-/// The agents' presses, counted apart from the person's (UA-R32).
-fn rate_limiter() -> &'static PerUserLimiter {
+/// The agents' presses and reads of a place, counted apart from the person's (UA-R32).
+pub(super) fn rate_limiter() -> &'static PerUserLimiter {
     static LIMITER: OnceLock<PerUserLimiter> = OnceLock::new();
     LIMITER.get_or_init(PerUserLimiter::new)
 }
@@ -227,6 +230,11 @@ async fn go(
             return;
         }
     };
+    // The workspace may be going by now, as an open looks again (DS-R444).
+    if let Err(reply) = app_call::runnable_agent(store, &page) {
+        refuse(store, call_id, reply);
+        return;
+    }
     match store.get_page_any_owner(&page.page_id) {
         Ok(Some(now)) if now.current_version == page.current_version => {}
         Ok(_) => {
@@ -262,8 +270,7 @@ async fn go(
         manifest: press.app.manifest,
         action: press.button,
         input: press.input,
-        // An agent presses on the first screen.
-        at: None,
+        at: press.at,
         started: Instant::now(),
         by: PressedBy::Agent {
             name: agent_name(store, place),
@@ -331,7 +338,11 @@ async fn repeat(
             app,
             button,
             values,
-        }) => row.input_sha256.as_deref() == Some(press_hash(&app, &button, &values).as_str()),
+            at,
+        }) => {
+            let hash = press_hash(&app, &button, &values, at.as_ref());
+            row.input_sha256.as_deref() == Some(hash.as_str())
+        }
         _ => false,
     };
     if !same {
