@@ -84,7 +84,7 @@ fn message(answer: &Answer) -> &str {
 }
 
 impl World {
-    fn pressing_does(&self, presses: Presses) {
+    pub(super) fn pressing_does(&self, presses: Presses) {
         self.set(|m| m.presses = presses);
     }
 
@@ -132,12 +132,15 @@ async fn a_press_asks_the_core_with_the_published_files_and_answers_as_always() 
         action,
         values,
         data_folder,
+        person,
         ..
     } = &sent.core.ask
     else {
         panic!("not a press: {:?}", sent.core.ask);
     };
     assert_eq!(action, "add");
+    // The owner has no display name: the login name alone (TA-R179).
+    assert_eq!(person.as_deref(), Some(owner(&world).as_str()));
     assert_eq!(values.get("title"), Some(&json!("tea")));
     assert!(data_folder.ends_with("/apps/snacks/data"), "{data_folder}");
     assert_eq!(world.newest_data(SNACKS), (3, Cause::Press, owner(&world)));
@@ -571,7 +574,7 @@ async fn a_press_whose_save_fails_is_not_durable_and_the_next_one_saves() {
 const GO_NEWER: &str = "Go to newer data in the history, or delete the data.";
 
 /// A prepare that runs the missing changes on the data and saves it.
-fn runs_changes() -> Prepares {
+pub(super) fn runs_changes() -> Prepares {
     Prepares::Runs(
         json!({"ok": true, "state": state(), "core": {"changes": ["changes/001-a.sql"]}}),
     )
@@ -579,7 +582,7 @@ fn runs_changes() -> Prepares {
 
 impl World {
     /// The next press finds changes that have not run, and does as `after` from then on.
-    fn needs_changes(&self, first: Presses, prepares: Prepares, after: Presses) {
+    pub(super) fn needs_changes(&self, first: Presses, prepares: Prepares, after: Presses) {
         self.set(|m| {
             m.first = [first].into();
             m.prepares = prepares;
@@ -601,7 +604,7 @@ impl World {
         versions
     }
 
-    async fn until_prepared(&self) {
+    pub(super) async fn until_prepared(&self) {
         let asked = async {
             while !self.machine.lock().unwrap().asked.contains(&"prepare") {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -855,7 +858,7 @@ async fn a_press_after_vamd_stopped_before_the_prepare_runs_the_change() {
 }
 
 /// A press by the run's agent, as `use_app` hands it on, from the row to its end.
-async fn agent_press(world: &World, key: &str) -> (Answer, crate::page_calls::CallRow) {
+pub(super) async fn agent_press(world: &World, key: &str) -> (Answer, crate::page_calls::CallRow) {
     let store = world.chat.node.store.clone();
     let page = world.page(SNACKS);
     let call = NewCall {
@@ -877,6 +880,7 @@ async fn agent_press(world: &World, key: &str) -> (Answer, crate::page_calls::Ca
         call_id: call_id.clone(),
         space_id: SPACE.into(),
         owner: page.owner_user_id.clone(),
+        caller: page.owner_user_id.clone(),
         agent: AgentSpec::default(),
         manifest,
         action: "add".into(),
@@ -902,7 +906,16 @@ async fn agent_press(world: &World, key: &str) -> (Answer, crate::page_calls::Ca
 async fn an_agents_press_runs_the_changes_the_same_way() {
     let world = pressing().await;
     world.needs_changes(Presses::NeedsChanges, runs_changes(), Presses::Saves);
+    let from = world.guest.seen().len();
     let (answer, row) = agent_press(&world, "a1").await;
+    // An agent's press names its person, never the agent (TA-R179).
+    let told = world.guest.seen()[from..]
+        .iter()
+        .find_map(|sent| match &sent.core.ask {
+            CoreAsk::Press { person, .. } => person.clone(),
+            _ => None,
+        });
+    assert_eq!(told, Some(owner(&world)));
     assert_eq!(answer.http_status, 200, "{}", answer.body);
     assert_eq!(row.session_id.as_deref(), Some(SESSION));
     assert_eq!(world.asked(), ["press", "prepare", "press"]);
@@ -964,4 +977,49 @@ async fn a_key_sent_again_never_runs_the_press_twice() {
     let second = press(&world, "ended").await;
     assert_eq!(second.body, first.body);
     assert_eq!(world.asked(), Vec::<&str>::new());
+}
+
+// ---- the mark of an approvers-only button (TA-R175) -----------------------------------------
+
+#[tokio::test]
+async fn the_page_of_a_press_an_open_and_a_read_marks_an_approvers_only_button() {
+    let mut world = pressing().await;
+    world.write_small(SNACKS, TABLES);
+    let actions = ACTIONS.replace(":free", ":approvers");
+    world
+        .chat
+        .write("apps/snacks/actions.sql", actions.as_bytes());
+    assert_eq!(world.publish(SNACKS).await.unwrap()["version"], 2);
+    let marked = "data-vam-action=\"add\" data-vam-approvers=\"true\"";
+
+    let pressed = press(&world, "marked").await;
+    let body = pressed.body["page"]["clean"]["body"].as_str().unwrap();
+    assert!(body.contains(marked), "{body}");
+
+    let job = job(&world, "unused", "add", json!({}));
+    let opened = crate::app_open::open(crate::app_open::OpenJob {
+        store: job.store,
+        manager: job.manager,
+        page: job.page,
+        caller: job.caller,
+        at: None,
+    })
+    .await;
+    let body = opened.body["page"]["clean"]["body"].as_str().unwrap();
+    assert!(body.contains(marked), "{body}");
+
+    let page = world.page(SNACKS);
+    let version = world.chat.node.store.get_page_version(&page.page_id, 2);
+    let read = crate::page_publish::read_app_rendered_guarded(
+        world.chat.node.wm.layout().clone(),
+        page.space_id.clone(),
+        version.unwrap().unwrap().manifest_hash,
+        page.path.clone(),
+        AppData::Call(state()),
+        None,
+        Default::default(),
+    )
+    .await;
+    let body = read.ok().and_then(Result::ok).unwrap().clean["body"].to_string();
+    assert!(body.contains("data-vam-approvers"), "{body}");
 }

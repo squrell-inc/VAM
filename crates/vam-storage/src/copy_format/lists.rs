@@ -1,5 +1,7 @@
 //! The lists that say what a set and an app hold, and the note of a take-over.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -63,6 +65,16 @@ pub struct PageFacts {
     pub template_scope: Option<String>,
     pub audience: String,
     pub audience_user_ids: Vec<String>,
+    /// The level of the whole company. Left out when it has none, which keeps the checksum of
+    /// the other apps' lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_level: Option<String>,
+    /// The level of each person named, by user id. Left out when nobody has one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub audience_levels: BTreeMap<String, String>,
+    /// The people picked to approve, by user id. Left out when nobody is one.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub approvers: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +86,10 @@ pub struct WorkspaceFacts {
     pub app: Option<SharedApp>,
     /// The stored key under which a program finds the workspace. Already a checksum.
     pub ref_key: Option<String>,
+    /// The workspace is the app's own place, which has no agent and no App. Left out when it isn't,
+    /// so the list of any other app is as it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub app_place: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

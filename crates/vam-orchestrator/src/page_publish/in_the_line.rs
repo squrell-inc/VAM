@@ -10,6 +10,7 @@ use vam_storage::app_data_state::{read_session_data, SessionData};
 use vam_storage::{Cause, Drive9Layout};
 
 use super::{refused, typed, PublishError};
+use crate::app_call::Target;
 use crate::app_data::{CheckpointOutcome, NotDurable, Permit};
 use crate::app_queue::{queues, Turn};
 use crate::data_sets::reading;
@@ -19,7 +20,7 @@ use crate::small_app::{self, Answered, NoAnswer, Published, CANT_RUN};
 use crate::workflow::SqliteWorkflowStore;
 
 /// The publish that can't look at the data now (FA-R35).
-const BUSY: &str = "page_not_saved: the app is busy; publish again in a few seconds";
+pub(super) const BUSY: &str = "page_not_saved: the app is busy; publish again in a few seconds";
 /// The publish of new change files that got no answer about the data (FA-R73).
 const NOT_TRIED: &str = "page_not_saved: the change could not be tried on the app's data; publish \
      again in a few seconds";
@@ -32,14 +33,47 @@ const NOTHING_TO_COMPARE: &str = "page_refused: no published version of this app
 /// Why the app was not tried or prepared on a machine that has lost its data (DS-R238).
 const DATA_MISSING: &str = "the data is missing from the agent's machine";
 
-/// The publish that asks, and the app it is for.
+/// The publish that asks, and the app it is for. The files are always the run's; the app, and
+/// the machine that is asked about it, may be somewhere else.
 pub(super) struct Publishing<'a> {
     pub store: &'a SqliteWorkflowStore,
     pub layout: &'a Drive9Layout,
+    /// The session of the run that publishes.
     pub session_id: &'a str,
     pub run_id: &'a str,
+    /// The workspace the app is in.
     pub space_id: &'a str,
+    /// The page's path there.
     pub path: &'a str,
+    /// The machine of the app's own place (team-apps TA-R138); `None`: the run's own machine,
+    /// whose workspace the app is in.
+    pub place: Option<&'a Target>,
+}
+
+impl Publishing<'_> {
+    /// The machine that is asked about the app.
+    pub(super) fn machine(&self) -> Option<Target> {
+        match self.place {
+            Some(place) => Some(Target {
+                session_id: place.session_id.clone(),
+                vm_id: place.vm_id.clone(),
+                cold_start: place.cold_start,
+            }),
+            None => crate::use_app::press::own_machine(
+                self.store,
+                self.session_id,
+                self.run_id,
+                self.space_id,
+            )
+            .ok(),
+        }
+    }
+
+    /// The session of that machine.
+    fn data_session(&self) -> &str {
+        self.place
+            .map_or(self.session_id, |place| &place.session_id)
+    }
 }
 
 /// What the look and the trial found, for a publish that goes on.
@@ -215,7 +249,7 @@ fn held_data(at: &Publishing<'_>, page_id: &str) -> Option<bool> {
         return Some(false);
     };
     let held = matches!(
-        read_session_data(at.layout, at.session_id),
+        read_session_data(at.layout, at.data_session()),
         Ok(SessionData::Held(held))
             if held.get(page_id).is_some_and(|set| set.version.is_some())
     );
@@ -228,15 +262,15 @@ fn held_data(at: &Publishing<'_>, page_id: &str) -> Option<bool> {
 /// Sends a look or a trial to the run's machine. Gives what it says of the data, and whether
 /// change files ran on the copy.
 async fn ask(at: &Publishing<'_>, files: &Files, ask: CoreAsk, has_data: bool) -> (Data, bool) {
-    let machine =
-        crate::use_app::press::own_machine(at.store, at.session_id, at.run_id, at.space_id);
-    let Ok(target) = machine else {
+    let Some(target) = at.machine() else {
         return (Data::Unknown, false);
     };
     // Nothing is saved after either (FA-R41), also not by what an earlier request left open.
     at.store.app_data.take_back(&target.session_id);
     let trial = matches!(ask, CoreAsk::Trial { .. });
-    let answered = small_app::ask(&target, at.path, files.clone(), ask, has_data).await;
+    // Others' rows are in the data of a shared app: none of them may come back as words.
+    let asked = small_app::ask(&target, at.path, files.clone(), ask, has_data);
+    let answered = small_app::without_values(at.place.is_some(), asked).await;
     let ran = matches!(&answered, Ok(answered) if !answered.core.changes.is_empty());
     (judge(answered, trial), ran)
 }
@@ -316,9 +350,7 @@ pub(super) async fn prepare(
             format!("The app is published, but VAM could not make its tables and screen: {why}")
         })
     };
-    let machine =
-        crate::use_app::press::own_machine(at.store, at.session_id, at.run_id, at.space_id);
-    let Ok(target) = machine else {
+    let Some(target) = at.machine() else {
         return failed("the run's machine is not there");
     };
     let permit = Permit {
@@ -333,8 +365,8 @@ pub(super) async fn prepare(
             press: None,
         },
     };
-    let (answered, saved) =
-        small_app::prepare(at.store, &target, at.path, files, has_data, None, permit).await;
+    let asked = small_app::prepare(at.store, &target, at.path, files, has_data, None, permit);
+    let (answered, saved) = small_app::without_values(at.place.is_some(), asked).await;
     let Answered { answer, core } = match answered {
         Ok(answered) => answered,
         Err(NoAnswer::NoData) => return failed(DATA_MISSING),

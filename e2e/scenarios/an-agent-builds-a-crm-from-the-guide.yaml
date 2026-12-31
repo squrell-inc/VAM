@@ -35,9 +35,9 @@ then:
   - expect: { thread-records: { kind: message, role: tool, contains: "\"warnings\":[\"", absent: true } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: CRM } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: p1, body: { action: add_person, input: { name: "Mira Shah", company: "Harbour Books" } }, fields: { status: ok, durable: true, at.screen: person, at.values.id: 1 } }
-  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: d1, body: { action: add_deal, input: { person: 1, title: "Shop refit", value: 4200 } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: d1, body: { action: add_deal, input: { contact: 1, title: "Shop refit", value: 4200 } }, fields: { status: ok, durable: true } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: { at: { screen: person, values: { id: 1 } } }, fields: { status: ok, at.screen: person, page.clean.body: { matches: "(?s)Harbour Books" }, page.clean.accent: teal } }
-  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: n1, body: { action: add_note, input: { person: 1, what: "Asked for a call in spring" }, at: { screen: person, values: { id: 1 } } }, fields: { status: ok, durable: true, at.screen: person, page.clean.body: { matches: "(?s)Asked for a call in spring" } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: n1, body: { action: add_note, input: { contact: 1, what: "Asked for a call in spring" }, at: { screen: person, values: { id: 1 } } }, fields: { status: ok, durable: true, at.screen: person, page.clean.body: { matches: "(?s)Asked for a call in spring" } } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: m1, body: { action: offer_deal, input: { id: 1 }, at: { screen: deal, values: { id: 1 }, menu: deals, back: true } }, fields: { status: ok, durable: true, at.screen: deal, at.back: true, page.clean.body: { matches: "(?s)Offer" } } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: { at: { screen: person, values: { id: 1 }, menu: people } }, fields: { status: ok, at.screen: person, page.clean.body: { matches: "(?s)Shop refit moved to Offer" } } }
 guards:
@@ -80,8 +80,8 @@ mock:
               screen = Column([Heading(data.person.name), Text(data.person.company), body])
               body = Grid([Column([theirs, talks], span: 2), Column([add_deal, note], span: 1)], cols: 3, gap: "large")
               theirs = List(data.deals_of, DealCard(item), empty: "No deals yet")
-              add_deal = Form("add_deal", [Input("title", "Deal", required: true), Number("value", "Worth", required: true)], values: {person: data.person.id}, submit: "Add deal")
-              note = Form("add_note", [Input("what", "Write a note", required: true)], values: {person: data.person.id}, submit: "Save note")
+              add_deal = Form("add_deal", [Input("title", "Deal", required: true), Number("value", "Worth", required: true)], values: {contact: data.person.id}, submit: "Add deal")
+              note = Form("add_note", [Input("what", "Write a note", required: true)], values: {contact: data.person.id}, submit: "Save note")
               talks = List(data.talks, Talk(item), empty: "Nothing yet")
         - name: write_file
           args:
@@ -137,13 +137,13 @@ mock:
           args:
             path: apps/crm/actions.sql
             content: |
-              -- name: add_deal (person: integer, title: text, value: number) :free "Deal added"
+              -- name: add_deal (contact: integer, title: text, value: number) :free "Deal added"
               -- A new lead for a person
-              insert into deal (person, title, value, stage) values (:person, :title, :value, 'Lead');
+              insert into deal (person, title, value, stage) values (:contact, :title, :value, 'Lead');
 
-              -- name: add_note (person: integer, what: text) :free "Note saved"
+              -- name: add_note (contact: integer, what: text) :free "Note saved"
               -- A talk or note, dated today
-              insert into talk (person, at, what) values (:person, date('now'), :what);
+              insert into talk (person, at, what) values (:contact, date('now'), :what);
 
               -- name: offer_deal (id: integer) :free "Moved to Offer"
               -- Moves a lead to Offer

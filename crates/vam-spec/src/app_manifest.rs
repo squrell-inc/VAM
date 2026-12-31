@@ -105,6 +105,15 @@ impl AppManifest {
             .and_then(|a| a.get(action))
             .is_none_or(asks_first)
     }
+
+    /// Whether only the owner and approvers may press `action` (TA-R171). The only reader of
+    /// `approversOnly`.
+    pub fn approvers_only(&self, action: &str) -> bool {
+        self.value
+            .get("actions")
+            .and_then(|a| a.get(action))
+            .is_some_and(approvers_only)
+    }
 }
 
 /// Longest `description` of an action, in characters.
@@ -133,6 +142,12 @@ pub fn check_publish_rules(app: &AppManifest, asking: &[String]) -> Result<(), M
             None => unmarked.push(name),
             Some(false) if page_asks(name) => contradicting.push(name),
             Some(_) => {}
+        }
+        if def.get("approversOnly").is_some_and(|v| !v.is_boolean()) {
+            descriptions.push((
+                format!("/actions/{}/approversOnly", pointer_segment(name)),
+                format!("set approversOnly to true or false on {name}, or leave it out"),
+            ));
         }
         if !valid_description(def.get("description")) {
             descriptions.push((
@@ -337,6 +352,14 @@ pub(crate) fn is_risky_name(name: &str) -> bool {
 /// anything else, a missing mark of an older app included, means ask (UA-R6).
 pub fn asks_first(action: &Value) -> bool {
     action.get("askFirst") != Some(&Value::Bool(false))
+}
+
+/// Whether an entry of `actions` is for approvers only: a value that is there and isn't `false`
+/// counts as yes.
+pub(crate) fn approvers_only(action: &Value) -> bool {
+    action
+        .get("approversOnly")
+        .is_some_and(|v| v != &Value::Bool(false))
 }
 
 /// A relative path inside the app folder, normalised (`a/./b` to `a/b`, no `..`, no leading `/`,
@@ -1485,6 +1508,38 @@ mod tests {
                 message.contains(name) && message.contains("set it to true"),
                 "{message}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod approvers_only_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// TA-R170: a value that is there and isn't `false` counts as yes, and a publish takes only
+    /// a boolean.
+    #[test]
+    fn approvers_only_is_read_and_checked() {
+        for (value, only) in [
+            (json!(true), true),
+            (json!(false), false),
+            (json!("no"), true),
+            (json!(null), true),
+        ] {
+            let manifest = validate(
+                &json!({
+                    "v": 1, "format": "blocks/1", "page": "app.blocks",
+                    "handler": { "command": ["x"] }, "schema": { "type": "object" },
+                    "actions": { "a": { "askFirst": true, "approversOnly": value } },
+                }),
+                crate::app_manifest::DEFAULT_CALL_MAX_SECS,
+            )
+            .expect("an app of before still runs");
+            assert_eq!(manifest.approvers_only("a"), only, "{value}");
+            assert!(!manifest.approvers_only("other"));
+            let publish = check_publish_rules(&manifest, &[]);
+            assert_eq!(publish.is_ok(), value.is_boolean(), "{value}");
         }
     }
 }

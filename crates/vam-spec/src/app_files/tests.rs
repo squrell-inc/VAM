@@ -282,6 +282,25 @@ fn an_action_takes_values_one_mark_a_message_and_a_description() {
     let bare = action_of(":free", "select 1");
     assert!(bare.values.is_empty() && bare.message.is_none());
     assert_eq!(action_of("() :ask", "select 1").mark, Mark::Ask);
+    // TA-R170: the third mark, each pair of marks, and the faults that name all three.
+    assert_eq!(action_of("() :approvers", "select 1").mark, Mark::Approvers);
+    for pair in [
+        ":free :approvers",
+        ":approvers :ask",
+        ":approvers :approvers",
+    ] {
+        says(
+            ACTIONS,
+            &format!("-- name: a {pair}\nselect 1"),
+            &["more than one mark", "`:approvers`"],
+        );
+    }
+    says(
+        ACTIONS,
+        "-- name: a\nselect 1",
+        &["no mark", "`:approvers`"],
+    );
+    says(ACTIONS, "-- name: a :now\nselect 1", &["`:approvers`"]);
     let two = good(
         ACTIONS,
         "-- name: a :free\nselect 1;\nselect 2;\n-- name: b :free\nselect 1",
@@ -1248,5 +1267,65 @@ fn a_value_may_be_a_list_of_rows() {
     ] {
         let text = format!("-- name: put (l: {value}) :free\nselect :l;\n");
         says(ACTIONS, &text, &[words]);
+    }
+}
+
+/// TA-R179, TA-R180: `:person` is an action's and needs no declaration; nothing else may name it.
+#[test]
+fn person_is_who_pressed_and_only_an_action_has_it() {
+    good(ACTIONS, "-- name: a :free\nselect :person");
+    good(
+        ACTIONS,
+        "-- name: a (x: text) :approvers\nselect :x, :person, :person",
+    );
+    for (file, text, line, wrong) in [
+        (
+            ACTIONS,
+            "-- name: a (person: text) :free\nselect :person",
+            1,
+            "kept free",
+        ),
+        (
+            ACTIONS,
+            "-- name: a (person: text) :free\nselect 1",
+            1,
+            "kept free",
+        ),
+        (
+            ACTIONS,
+            "-- name: a :free \"By {person}\"\nselect :person",
+            1,
+            "not a value",
+        ),
+        (
+            QUERIES,
+            "-- name: a :one\nselect :person as p",
+            2,
+            "only for a button",
+        ),
+        (
+            TABLES,
+            "create table t (x default (:person))",
+            1,
+            "only for a button",
+        ),
+        (
+            SAMPLE,
+            "insert into todo (title) values (:person)",
+            1,
+            "only for a button",
+        ),
+    ] {
+        let faults = faults(file, text);
+        assert_eq!(faults.len(), 1, "{text:?}: {faults:?}");
+        assert_eq!(faults[0].file, file, "{text:?}");
+        assert_eq!(faults[0].line, Some(line), "{text:?}");
+        assert!(faults[0].wrong.contains(wrong), "{text:?}: {faults:?}");
+    }
+    let change = one("changes/001-a.sql", "update todo set title = :person");
+    assert!(change.contains("only for a button"), "{change}");
+    for other in [":Person", "@person", "$person"] {
+        let said = one(ACTIONS, &format!("-- name: a :free\nselect {other}"));
+        assert!(said.contains(&format!("`{other}`")), "{said}");
     }
 }

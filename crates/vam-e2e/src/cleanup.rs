@@ -1,6 +1,7 @@
 //! The steps for the clean-up of old app data: `clean-up-after` makes the node believe it was on
 //! for some more days and waits for its next pass, `node-files-lack` looks for a text in all the
-//! node's files, `broker-files-lack` does so in a service's state folder, and `space-of-app` makes a personal Space one of a shared App.
+//! node's files, `broker-files-lack` does so in a service's state folder, `space-of-app` makes a personal Space one of a shared App,
+//! and `place-of-app` reads the id of an app's own place, which no answer shows.
 //!
 //! This module is a child of `engine`; the shared runner files only register the steps.
 
@@ -55,6 +56,17 @@ pub struct SpaceOfApp {
     pub ref_: String,
 }
 
+/// `place-of-app: { page, as }`
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceOfApp {
+    /// The page id of the app, such as `"{{pg}}"`.
+    pub page: String,
+    /// The place's `spaceId` is kept under this name, used as `{{<as>}}`.
+    #[serde(rename = "as")]
+    pub as_: String,
+}
+
 /// The first pass starts some seconds after vamd does.
 const PASS_WAIT: Duration = Duration::from_secs(90);
 
@@ -95,6 +107,15 @@ fn put_space_in_app(db: &Path, space: &str, app: &str, raw_ref: &str) -> rusqlit
     )?;
     tx.commit()?;
     Ok(found)
+}
+
+/// The `space_id` of the Space that is `page`'s own place. None when no Space is; an error when
+/// the node's database has no such column.
+fn place_of(db: &Path, page: &str) -> rusqlite::Result<Option<String>> {
+    let conn = Connection::open(db)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    let sql = "SELECT space_id FROM spaces WHERE app_place_of = ?1";
+    conn.query_row(sql, [page], |r| r.get(0)).optional()
 }
 
 /// Every file at or below `path`.
@@ -197,6 +218,18 @@ impl Engine {
         self.wait_healthy()
     }
 
+    pub(super) fn place_of_app(&mut self, step: &PlaceOfApp) -> Result<(), Fail> {
+        let page = self.expand_draft_urns(&step.page, false)?;
+        let want = format!("app {page} has a place of its own");
+        let db = self.state_of_node(&want)?.join("vamd.db");
+        let product = |found: String| Fail::new(Class::Product, want.as_str(), found);
+        let place = place_of(&db, &page)
+            .map_err(|e| product(format!("the place can't be read: {e}")))?
+            .ok_or_else(|| product("no Space is its place".into()))?;
+        self.ctx.cli_vars.insert(step.as_.clone(), place);
+        Ok(())
+    }
+
     pub(super) fn node_files_lack(&mut self, step: &NodeFilesLack) -> Result<(), Fail> {
         let want = match step.present {
             true => format!("a file of the node holds `{}`", step.text),
@@ -278,6 +311,10 @@ mod tests {
         let text = "space-of-app: { space: sp_1, app: shop, ref: customer-1 }";
         let step: Step = serde_yaml::from_str(text).unwrap();
         assert!(matches!(step, Step::SpaceOfApp(s) if s.ref_ == "customer-1"));
+        let step: Step = serde_yaml::from_str("place-of-app: { page: pg_1, as: place }").unwrap();
+        assert!(matches!(step, Step::PlaceOfApp(p) if p.page == "pg_1" && p.as_ == "place"));
+        let unknown = "place-of-app: { page: pg_1, as: place, space: sp_1 }";
+        assert!(serde_yaml::from_str::<Step>(unknown).is_err());
     }
 
     #[test]
@@ -312,6 +349,24 @@ mod tests {
             names_below(state, &files_below_with(state, "nail")),
             "none does"
         );
+    }
+
+    #[test]
+    fn the_place_of_an_app_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("vamd.db");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch("CREATE TABLE spaces (space_id TEXT);")
+            .unwrap();
+        let no_column = place_of(&db, "pg_1").unwrap_err();
+        assert!(no_column.to_string().contains("app_place_of"));
+        conn.execute_batch(
+            "ALTER TABLE spaces ADD COLUMN app_place_of TEXT;
+             INSERT INTO spaces VALUES ('sp_old', NULL), ('sp_place', 'pg_1');",
+        )
+        .unwrap();
+        assert_eq!(place_of(&db, "pg_1").unwrap().as_deref(), Some("sp_place"));
+        assert_eq!(place_of(&db, "pg_2").unwrap(), None);
     }
 
     #[test]

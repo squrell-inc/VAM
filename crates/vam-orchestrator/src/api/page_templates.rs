@@ -39,7 +39,7 @@ fn rfc3339(secs: i64) -> String {
 }
 
 /// The agent a copy would run: the template's Space's agent, else the one the page recorded.
-fn template_agent(state: &AppState, page: &PageRow) -> String {
+pub(crate) fn template_agent(state: &AppState, page: &PageRow) -> String {
     state
         .store
         .get_space(&page.owner_user_id, &page.space_id)

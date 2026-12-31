@@ -1,10 +1,10 @@
--- name: add_deal (person: integer, title: text, value: number) :free "Deal added"
+-- name: add_deal (contact: integer, title: text, value: number) :free "Deal added"
 -- A new lead for a person
-insert into deal (person, title, value, stage) values (:person, :title, :value, 'Lead');
+insert into deal (person, title, value, stage) values (:contact, :title, :value, 'Lead');
 
--- name: add_note (person: integer, what: text) :free "Note saved"
+-- name: add_note (contact: integer, what: text) :free "Note saved"
 -- A talk or note, dated today
-insert into talk (person, at, what) values (:person, date('now'), :what);
+insert into talk (person, at, what) values (:contact, date('now'), :what);
 
 -- name: offer_deal (id: integer) :free "Moved to Offer"
 -- Moves a lead to Offer

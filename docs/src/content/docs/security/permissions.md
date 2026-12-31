@@ -3,6 +3,7 @@ title: Permissions
 description: How tool and internet rules are stored, resolved and enforced, and where untrusted vendor text is fenced.
 status: shipped
 proves:
+  - a-free-button-of-a-shared-app-stays-free
   - always-allow-and-always-deny-are-remembered
   - always-allow-on-a-released-agent-stops-the-asking
   - always-deny-on-a-released-agent-blocks-later-calls
@@ -197,6 +198,7 @@ the choice stays saved. `lockedReason` says why.
 | The scan marked suspicious text | `suspicious text in this chat: asks every time, a new chat starts clean` |
 | Whose words drive the run cannot be checked | `could not check whose words are in this chat: asks every time` |
 | A tool that [brings other people's words](/authoring/skill-manifest/#3-security--safety-attributes) was allowed in the chat | `other people's words are in this chat: asks every time, a new chat starts clean` |
+| The agent read, asked or pressed a [shared app](/runtime/tools/#shared-apps) | `this chat holds words from a shared app: asks every time, a new chat starts clean` |
 
 The pause lasts for every later run in that chat, also after the chat is shortened or the node
 restarts. It follows the run into hand-offs, background jobs, reports, and schedules or delayed
@@ -209,7 +211,14 @@ The pause for other people's words starts when a call of such a tool is allowed,
 next decision. If it cannot be saved, the call is refused and the tool does not run. It is the weakest
 cause: when another one holds too, the card gives that one. A report back from another agent does not
 carry it to the chat that receives the report; hand-offs, background jobs, schedules and delayed messages
-do. A card for a change to settings says `Someone else's words are in this chat.`
+do.
+
+Words from a shared app are weaker still: every other cause replaces this one, and words from two different apps count
+as other people's words. It has one exception. A `:free` button of a shared app shows no card when the only cause is
+words of that same app (or of a list of apps), and the agent's rule for `use_app` doesn't ask
+(`a-free-button-of-a-shared-app-stays-free`).
+
+A card for a change to settings says `Someone else's words are in this chat.`
 
 Other once only cards say `an attached policy asks every time`, `a card refresh asks every time`,
 `a page button asks every time`, `the agent's rule: asks every time`, `a question is asked each time`, `a change the agent proposes is

@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use serde_json::{Map, Value};
 use vam_spec::app_core::{code, By, CoreAnswer, CoreResult, Needs};
 use vam_spec::app_files::sql::Sql;
-use vam_spec::app_files::{Action, App};
+use vam_spec::app_files::{Action, App, PERSON_PARAM};
 use vam_spec::app_output::clip_chars;
 use vam_spec::near::nearest;
 
@@ -26,7 +26,7 @@ pub fn press(
     data_folder: &Path,
     name: &str,
     sent: &Map<String, Value>,
-    by: By,
+    (by, person): (By, Option<&str>),
     place: Option<&Place>,
     run: &Arc<Run>,
 ) -> CoreAnswer {
@@ -51,7 +51,7 @@ pub fn press(
     // Only logic can call `app.go`.
     let moves = action.logic.as_ref().and_then(|_| Moves::new(&app.screens));
     let saved = match &action.logic {
-        None => save(&mut conn, app, action, &filled, run).map(|()| filled.message),
+        None => save(&mut conn, app, action, &filled, person, run).map(|()| filled.message),
         Some(file) => call(
             &mut conn,
             app,
@@ -96,6 +96,7 @@ fn save(
     app: &App,
     action: &Action,
     filled: &Filled,
+    person: Option<&str>,
     run: &Run,
 ) -> Result<(), Box<CoreAnswer>> {
     let stopped = |stopped| Box::new(answers::stopped(stopped));
@@ -104,7 +105,7 @@ fn save(
         .map_err(|e| stopped(rule::Stopped::from(e)))
         // With no list on, as `begin`: this is VAM's own SQL.
         .and_then(|()| hold(conn, app, action))
-        .and_then(|held| run_all(conn, &held, action, filled))
+        .and_then(|held| run_all(conn, &held, action, filled, person))
         .and_then(|()| {
             run.commit(conn, filled.message.clone())
                 .map_err(|e| stopped(e.into()))
@@ -173,12 +174,13 @@ fn run_all(
     held: &Held,
     action: &Action,
     filled: &Filled,
+    person: Option<&str>,
 ) -> Result<(), Box<CoreAnswer>> {
     // It stops at the first that fails: `raise(rollback)` ends the transaction, and a later
     // statement would be kept.
     let mut list = List::default();
     for sql in &action.statements {
-        step(conn, &mut list, sql, filled).map_err(|stopped| {
+        step(conn, &mut list, sql, filled, person).map_err(|stopped| {
             Box::new(match held.refused(&stopped.error) {
                 Some(sentence) => answers::step_not_allowed(sentence),
                 None => answers::stopped(stopped),
@@ -194,10 +196,25 @@ fn step(
     list: &mut List,
     sql: &Sql,
     filled: &Filled,
+    person: Option<&str>,
 ) -> Result<(), rule::Stopped> {
     list.under(conn, Where::Action, |conn| {
         let mut statement = conn.prepare(&sql.text)?;
-        values::bind(&mut statement, &filled.values)?;
+        for at in 1..=statement.parameter_count() {
+            let name = statement.parameter_name(at).unwrap_or_default();
+            // SQLite would take a value that is not given as null.
+            let missing = || rusqlite::Error::InvalidParameterName(name.to_string());
+            // Who pressed is the host's word, never one of the values (TA-R179).
+            if name == PERSON_PARAM {
+                statement.raw_bind_parameter(at, person.ok_or_else(missing)?)?;
+                continue;
+            }
+            let value = name
+                .strip_prefix(':')
+                .and_then(|name| filled.values.get(name));
+            let value = value.ok_or_else(missing)?;
+            statement.raw_bind_parameter(at, value)?;
+        }
         let mut rows = statement.raw_query();
         while rows.next()?.is_some() {}
         Ok(())

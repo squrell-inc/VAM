@@ -2,7 +2,8 @@
 //!
 //! One Space has one machine and one workspace, so one thing at a time touches it from the
 //! app side: a running call, an idle sweep that is ending the app session, or a run start that
-//! is ending it. This module is that one turn, plus the line of calls waiting for it.
+//! is ending it. This module is that one turn, plus the line of calls waiting for it. An app's
+//! own place (team-apps) is a Space here too, with a longer line and an answer that opens share.
 //!
 //! * [`SpaceQueues::call_turn`]: a call takes the turn at once when nothing holds it and nobody
 //!   waits, else it joins the line. At most [`MAX_WAITING`] wait; the next is [`Busy::Full`].
@@ -10,6 +11,11 @@
 //!   in line** (its wait for the call ahead of it); a waiter further back waits for the ones in
 //!   front, so five slow calls in a row all run and only the sixth is refused. A waiter that
 //!   gives up, or whose future is dropped, leaves the line and wakes the others.
+//! * [`SpaceQueues::place_turn`]: the same turn by the rules of an app's own place (TA-R58),
+//!   where many people press. At most [`PLACE_WAITING`] wait, of which
+//!   [`PLACE_WAITING_OF_ONE`] of one person, and each at most [`HEAD_WAIT`] from joining,
+//!   wherever it is in the line. Behind a running open one more may wait, of all and of one
+//!   person, and the time begins when the open is over. The caller says which rules count.
 //! * [`SpaceQueues::run_start`]: a run start in the Space lets the running call finish, then
 //!   holds the Space (no waiting call takes the turn) until its guard drops. It has priority
 //!   over the line. Waiting calls go on afterwards and find the run's session.
@@ -21,6 +27,10 @@
 //!   While it has the turn, one call more than [`MAX_WAITING`] may wait, and the front one's
 //!   [`HEAD_WAIT`] begins when the open is over (FA-R160). A run start and a hold wait for it
 //!   as for a call.
+//! * The shared answer (TA-R56, TA-R57): an open may leave what it saw with [`OpenTurn::keep`]
+//!   for the next opens, which then take no turn. Whoever takes the turn and is no open drops
+//!   it in the same step, under the same lock, and so does a run start, which takes none. So
+//!   what is kept is as old as nothing but opens in the Space. It counts for [`KEPT_FOR`].
 //! * [`SpaceQueues::try_idle_turn`]: the idle sweep takes the turn only if nobody holds it, runs
 //!   or waits. It never waits, so a sweep can neither delay a call nor deadlock with one.
 //!
@@ -36,6 +46,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
+use serde_json::Value;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
@@ -43,14 +54,77 @@ use tokio::time::Instant;
 pub const MAX_WAITING: usize = 4;
 /// How long a waiter that is next in line waits for the call ahead (AP-R17).
 pub const HEAD_WAIT: Duration = Duration::from_secs(15);
+/// Calls that may wait for an app in its own place (team-apps TA-R58).
+pub const PLACE_WAITING: usize = 30;
+/// Of which one person's.
+pub const PLACE_WAITING_OF_ONE: usize = 4;
+/// How long after its look began a kept answer still counts (team-apps TA-R57).
+pub(crate) const KEPT_FOR: Duration = Duration::from_secs(10);
 
 /// Why a call did not get the turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Busy {
-    /// The line already holds [`MAX_WAITING`] calls.
+    /// The line, or in a place the person's share of it, is full.
     Full,
     /// The call was next in line for [`HEAD_WAIT`] and the Space stayed held.
     Timeout,
+}
+
+/// Which screen of an app, with which values, a kept answer is of: the `at` as it was sent, and
+/// empty for an open without one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct ScreenKey(String);
+
+impl ScreenKey {
+    pub(crate) fn of(sent: Option<&Value>) -> Self {
+        Self(
+            sent.map(crate::page_calls::canonical_json)
+                .unwrap_or_default(),
+        )
+    }
+}
+
+/// The most kept answers of one app, since the values of a screen are the caller's.
+const MAX_KEPT: usize = 32;
+
+/// What a good look at an app saw, kept for the next opens (team-apps TA-R56).
+pub(crate) struct KeptLook {
+    /// The version of the page that was published when it looked.
+    pub version: i64,
+    pub manifest_hash: String,
+    /// The data by question, as a page keeps and draws it.
+    pub data: Value,
+    /// The place that the data is of, of an app with screens.
+    pub place: Option<crate::app_open::Place>,
+    /// The machine it looked in: a shared answer counts as use of it.
+    pub session_id: String,
+    /// When the look began.
+    pub began: Instant,
+}
+
+/// What an open gets: its turn, or what an earlier one left.
+pub(crate) enum Opening {
+    Turn(OpenTurn),
+    Kept(Arc<KeptLook>),
+}
+
+/// One call in the line.
+struct Queued {
+    id: u64,
+    /// The person who waits, in a place's line. `None` for a workspace's line, which knows no
+    /// person, and for what VAM does by itself.
+    who: Option<String>,
+}
+
+/// The rules a call waits by.
+#[derive(Clone, Copy)]
+enum Rules<'a> {
+    Workspace,
+    /// An app's own place: who waits, and since when.
+    Place {
+        who: Option<&'a str>,
+        since: Instant,
+    },
 }
 
 #[derive(Default)]
@@ -63,9 +137,44 @@ struct State {
     blocked: u32,
     /// The part of `blocked` that is run-start guards: no hold starts while this is above zero.
     run_starts: u32,
-    /// The line, front first, by waiter id.
-    waiting: VecDeque<u64>,
+    /// The line, front first.
+    waiting: VecDeque<Queued>,
     next_id: u64,
+    /// When the last open gave its turn back.
+    open_over: Option<Instant>,
+    /// What opens share, until anyone but an open takes the turn (TA-R57).
+    kept: HashMap<ScreenKey, Arc<KeptLook>>,
+}
+
+impl State {
+    /// Takes the turn for anyone but an open: the Space may change from here on.
+    fn take(&mut self) {
+        self.busy = true;
+        self.kept.clear();
+    }
+
+    fn free(&self) -> bool {
+        !self.busy && self.blocked == 0 && self.waiting.is_empty()
+    }
+
+    /// Whether one more call may join the line.
+    fn full(&self, rules: Rules<'_>, max_waiting: usize) -> bool {
+        // An open takes no call's place (FA-R160).
+        let behind = usize::from(self.open);
+        match rules {
+            Rules::Workspace => self.waiting.len() >= max_waiting + behind,
+            Rules::Place { who, .. } => {
+                let of_one = |who: &str| {
+                    let theirs = self
+                        .waiting
+                        .iter()
+                        .filter(|w| w.who.as_deref() == Some(who));
+                    theirs.count() >= PLACE_WAITING_OF_ONE + behind
+                };
+                self.waiting.len() >= PLACE_WAITING + behind || who.is_some_and(of_one)
+            }
+        }
+    }
 }
 
 struct Slot {
@@ -118,11 +227,30 @@ pub struct OpenTurn {
     slot: Arc<Slot>,
 }
 
+impl OpenTurn {
+    /// Leaves what this open saw to the next ones. Not when a run start is on its way: it may
+    /// change the Space once this turn is over.
+    pub(crate) fn keep(&self, key: ScreenKey, look: KeptLook) {
+        let mut st = self.slot.lock();
+        if st.run_starts == 0 {
+            st.kept.retain(|_, kept| kept.began.elapsed() <= KEPT_FOR);
+            if st.kept.len() >= MAX_KEPT && !st.kept.contains_key(&key) {
+                let oldest = st.kept.iter().min_by_key(|(_, kept)| kept.began);
+                if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
+                    st.kept.remove(&oldest);
+                }
+            }
+            st.kept.insert(key, Arc::new(look));
+        }
+    }
+}
+
 impl Drop for OpenTurn {
     fn drop(&mut self) {
         let mut st = self.slot.lock();
         st.busy = false;
         st.open = false;
+        st.open_over = Some(Instant::now());
         drop(st);
         self.slot.changed.notify_waiters();
     }
@@ -157,7 +285,11 @@ pub struct RunStartGuard {
 
 impl RunStartGuard {
     fn new(block: Block) -> Self {
-        block.slot.lock().run_starts += 1;
+        let mut st = block.slot.lock();
+        st.run_starts += 1;
+        // It takes no turn, and the run may change the Space.
+        st.kept.clear();
+        drop(st);
         RunStartGuard { block }
     }
 }
@@ -201,7 +333,7 @@ struct Waiter<'a> {
 impl Drop for Waiter<'_> {
     fn drop(&mut self) {
         if self.queued {
-            self.slot.lock().waiting.retain(|w| *w != self.id);
+            self.slot.lock().waiting.retain(|w| w.id != self.id);
             self.slot.changed.notify_waiters();
         }
     }
@@ -234,20 +366,39 @@ impl SpaceQueues {
 
     /// The turn for one call: at once, or after the calls ahead of it (AP-R17).
     pub async fn call_turn(&self, space_id: &str) -> Result<Turn, Busy> {
+        self.join(space_id, Rules::Workspace).await
+    }
+
+    /// The turn for one call in an app's own place (team-apps TA-R58). `who` is the person who
+    /// waits, `None` for what VAM does by itself. `since` is when the call first began to wait:
+    /// one that comes from another line has only the time it has left (TA-R9).
+    pub async fn place_turn(
+        &self,
+        space_id: &str,
+        who: Option<&str>,
+        since: Instant,
+    ) -> Result<Turn, Busy> {
+        self.join(space_id, Rules::Place { who, since }).await
+    }
+
+    async fn join(&self, space_id: &str, rules: Rules<'_>) -> Result<Turn, Busy> {
         let slot = self.slot(space_id);
         let me = {
             let mut st = slot.lock();
-            if !st.busy && st.blocked == 0 && st.waiting.is_empty() {
-                st.busy = true;
+            if st.free() {
+                st.take();
                 return Ok(Turn { slot: slot.clone() });
             }
-            // An open takes no call's place (FA-R160).
-            if st.waiting.len() >= self.max_waiting + usize::from(st.open) {
+            if st.full(rules, self.max_waiting) {
                 return Err(Busy::Full);
             }
             let id = st.next_id;
             st.next_id += 1;
-            st.waiting.push_back(id);
+            let who = match rules {
+                Rules::Place { who, .. } => who.map(str::to_string),
+                Rules::Workspace => None,
+            };
+            st.waiting.push_back(Queued { id, who });
             id
         };
         let mut waiter = Waiter {
@@ -255,55 +406,86 @@ impl SpaceQueues {
             id: me,
             queued: true,
         };
+        let joined = Instant::now();
         let mut front_since: Option<Instant> = None;
         loop {
             // Created before the state is read: a wake that lands in between is not lost.
             let woken = slot.changed.notified();
-            let (is_front, behind_open) = {
+            let (is_front, behind_open, open_over) = {
                 let mut st = slot.lock();
-                let front = st.waiting.front() == Some(&me);
+                let front = st.waiting.front().is_some_and(|w| w.id == me);
                 if front && !st.busy && st.blocked == 0 {
                     st.waiting.pop_front();
-                    st.busy = true;
+                    st.take();
                     waiter.queued = false;
                     drop(st);
                     // The next waiter is the front now and starts its own clock.
                     slot.changed.notify_waiters();
                     return Ok(Turn { slot: slot.clone() });
                 }
-                (front, st.open)
+                (front, st.open, st.open_over)
             };
-            if is_front && behind_open {
+            // When the time of this waiter began, if it runs now.
+            let since = match rules {
                 // The wait for the call ahead begins when the open is over (FA-R160).
-                front_since = None;
-                woken.await;
-            } else if is_front {
-                let since = *front_since.get_or_insert_with(Instant::now);
-                let left = self.head_wait.saturating_sub(since.elapsed());
-                if left.is_zero() {
-                    return Err(Busy::Timeout);
+                _ if behind_open => {
+                    front_since = None;
+                    None
                 }
-                let _ = tokio::time::timeout(left, woken).await;
-            } else {
+                Rules::Workspace if is_front => Some(*front_since.get_or_insert_with(Instant::now)),
+                Rules::Workspace => None,
+                // From joining, or from the end of an open that ran while it was in this line
+                // (TA-R58).
+                Rules::Place { since, .. } => {
+                    Some(open_over.filter(|over| *over >= joined).unwrap_or(since))
+                }
+            };
+            let Some(since) = since else {
                 woken.await;
+                continue;
+            };
+            let left = self.head_wait.saturating_sub(since.elapsed());
+            if left.is_zero() {
+                return Err(Busy::Timeout);
             }
+            let _ = tokio::time::timeout(left, woken).await;
         }
     }
 
     /// The turn for one open of an app, after all else (FA-R159): taken only when nothing
     /// holds or blocks the line and nobody waits there, and never with a place in the line. It
     /// waits until `until`, so an open can try again within the same time.
-    pub async fn open_turn(&self, space_id: &str, until: Instant) -> Result<OpenTurn, Busy> {
+    ///
+    /// With a `key`, a kept answer that still counts is given in place of the turn, before the
+    /// wait and at each wake, so no open takes the turn only to find one (TA-R56). The caller
+    /// checks who asks and the version.
+    pub(crate) async fn open_turn_or_kept(
+        &self,
+        space_id: &str,
+        key: Option<ScreenKey>,
+        until: Instant,
+    ) -> Result<Opening, Busy> {
         let slot = self.slot(space_id);
         loop {
             let woken = slot.changed.notified();
             {
                 let mut st = slot.lock();
-                if !st.busy && st.blocked == 0 && st.waiting.is_empty() {
+                if let Some(key) = &key {
+                    match st.kept.get(key) {
+                        Some(look) if look.began.elapsed() <= KEPT_FOR => {
+                            return Ok(Opening::Kept(look.clone()));
+                        }
+                        // Too old: gone, so that a look that fails now leaves nothing.
+                        _ => {
+                            st.kept.remove(key);
+                        }
+                    }
+                }
+                if st.free() {
                     st.busy = true;
                     st.open = true;
                     drop(st);
-                    return Ok(OpenTurn { slot: slot.clone() });
+                    return Ok(Opening::Turn(OpenTurn { slot: slot.clone() }));
                 }
             }
             let left = until.saturating_duration_since(Instant::now());
@@ -311,6 +493,20 @@ impl SpaceQueues {
                 return Err(Busy::Timeout);
             }
         }
+    }
+
+    /// [`Self::open_turn_or_kept`] without a kept answer.
+    pub(crate) async fn open_turn(&self, space_id: &str, until: Instant) -> Result<OpenTurn, Busy> {
+        match self.open_turn_or_kept(space_id, None, until).await? {
+            Opening::Turn(turn) => Ok(turn),
+            Opening::Kept(_) => unreachable!("no key was given"),
+        }
+    }
+
+    /// Drops a kept answer that an open found to be of no use.
+    pub(crate) fn forget(&self, space_id: &str, look: &Arc<KeptLook>) {
+        let slot = self.slot(space_id);
+        slot.lock().kept.retain(|_, kept| !Arc::ptr_eq(kept, look));
     }
 
     /// Holds the Space for a run start: waits for the running call, if any, to finish (up to
@@ -357,7 +553,7 @@ impl SpaceQueues {
             {
                 let mut st = slot.lock();
                 if !st.busy && st.run_starts == 0 {
-                    st.busy = true;
+                    st.take();
                     drop(st);
                     let turn = Turn { slot: slot.clone() };
                     return Ok(Hold { turn, block });
@@ -383,10 +579,10 @@ impl SpaceQueues {
     pub fn try_idle_turn(&self, space_id: &str) -> Option<Turn> {
         let slot = self.slot(space_id);
         let mut st = slot.lock();
-        if st.busy || st.blocked > 0 || !st.waiting.is_empty() {
+        if !st.free() {
             return None;
         }
-        st.busy = true;
+        st.take();
         drop(st);
         Some(Turn { slot })
     }
@@ -1007,6 +1203,285 @@ mod tests {
         holder.abort();
         let _ = holder.await;
         press.await.unwrap().unwrap();
+        assert!(!q.is_held("sp"));
+    }
+
+    // ---- an app's own place (team-apps TA-R56 to TA-R58) -------------------------------------
+
+    /// A press of `who` in a place, from now: how long it took to get the turn or to give up.
+    fn spawn_place(
+        q: &Arc<SpaceQueues>,
+        who: Option<&str>,
+    ) -> tokio::task::JoinHandle<(Result<(), Busy>, u64)> {
+        let (q, who) = (q.clone(), who.map(str::to_string));
+        tokio::spawn(async move {
+            let joined = Instant::now();
+            let got = q.place_turn("sp", who.as_deref(), joined).await;
+            (got.map(drop), joined.elapsed().as_secs())
+        })
+    }
+
+    fn since_now(q: &SpaceQueues, who: &'static str) -> Result<(), Busy> {
+        // Polled once: refused at once, or it would wait.
+        use futures_util::FutureExt;
+        match q.place_turn("sp", Some(who), Instant::now()).now_or_never() {
+            Some(got) => got.map(drop),
+            None => Ok(()),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn thirty_wait_in_a_place_four_of_one_person_and_all_run() {
+        let q = Arc::new(SpaceQueues::default());
+        let running = q.call_turn("sp").await.unwrap();
+        let mut waiting = Vec::new();
+        // Seven people with four each, and VAM's own work with no person of its own.
+        for person in 0..7 {
+            let who = format!("p{person}");
+            for _ in 0..PLACE_WAITING_OF_ONE {
+                waiting.push(spawn_place(&q, Some(&who)));
+            }
+            settle().await;
+            // A fifth of this one, while others still get in.
+            assert_eq!(
+                q.place_turn("sp", Some(&who), Instant::now()).await.err(),
+                Some(Busy::Full)
+            );
+        }
+        assert_eq!(q.waiting("sp"), 28);
+        waiting.push(spawn_place(&q, None));
+        waiting.push(spawn_place(&q, Some("p7")));
+        settle().await;
+        assert_eq!(q.waiting("sp"), PLACE_WAITING);
+        for who in ["p8", "p7"] {
+            assert_eq!(since_now(&q, who), Err(Busy::Full), "a 31st, {who}");
+        }
+        drop(running);
+        for t in waiting {
+            assert_eq!(t.await.unwrap().0, Ok(()));
+        }
+        assert!(!q.is_held("sp"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_waits_15_seconds_from_joining_also_the_last_in_a_places_line() {
+        let q = Arc::new(SpaceQueues::default());
+        let long = q.call_turn("sp").await.unwrap();
+        let first = [spawn_place(&q, Some("a")), spawn_place(&q, Some("b"))];
+        tokio::time::sleep(secs(10)).await;
+        let last = spawn_place(&q, Some("c"));
+        for t in first {
+            assert_eq!(t.await.unwrap(), (Err(Busy::Timeout), 15));
+        }
+        assert_eq!(last.await.unwrap(), (Err(Busy::Timeout), 15));
+        assert_eq!(q.waiting("sp"), 0);
+        drop(long);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn behind_an_open_one_more_waits_in_a_place_and_the_time_begins_when_it_ends() {
+        let q = Arc::new(SpaceQueues::default());
+        let open = q.open_turn("sp", Instant::now()).await.unwrap();
+        let mut waiting = Vec::new();
+        for _ in 0..=PLACE_WAITING_OF_ONE {
+            waiting.push(spawn_place(&q, Some("a")));
+        }
+        settle().await;
+        assert_eq!(since_now(&q, "a"), Err(Busy::Full), "a sixth of one");
+        for person in ["b", "c", "d", "e", "f", "g"] {
+            for _ in 0..PLACE_WAITING_OF_ONE {
+                waiting.push(spawn_place(&q, Some(person)));
+            }
+        }
+        waiting.push(spawn_place(&q, Some("h")));
+        waiting.push(spawn_place(&q, Some("h")));
+        settle().await;
+        assert_eq!(q.waiting("sp"), PLACE_WAITING + 1);
+        assert_eq!(since_now(&q, "i"), Err(Busy::Full), "a 32nd");
+        tokio::time::sleep(secs(40)).await;
+        assert_eq!(q.waiting("sp"), PLACE_WAITING + 1, "no clock yet");
+        // A run takes the place after the open: the time goes on from the open's end.
+        let run = {
+            let q = q.clone();
+            tokio::spawn(async move { q.run_start("sp", secs(60)).await })
+        };
+        settle().await;
+        drop(open);
+        let _guard = run.await.unwrap().unwrap();
+        for t in waiting {
+            assert_eq!(t.await.unwrap(), (Err(Busy::Timeout), 55));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_press_from_another_line_has_only_the_time_it_has_left() {
+        let q = Arc::new(SpaceQueues::default());
+        let long = q.call_turn("sp").await.unwrap();
+        let joined = Instant::now();
+        tokio::time::sleep(secs(11)).await;
+        let refused = q.place_turn("sp", Some("a"), joined).await.err();
+        assert_eq!(refused, Some(Busy::Timeout));
+        assert_eq!(joined.elapsed().as_secs(), HEAD_WAIT.as_secs());
+        // With no time left it still takes a free turn.
+        drop(long);
+        tokio::time::sleep(secs(30)).await;
+        assert!(q.place_turn("sp", Some("a"), joined).await.is_ok());
+    }
+
+    fn look(version: i64) -> KeptLook {
+        KeptLook {
+            place: None,
+            version,
+            manifest_hash: "m".into(),
+            data: Value::from(version),
+            session_id: "s".into(),
+            began: Instant::now(),
+        }
+    }
+
+    /// An open that asks for the kept answer: its version, or `None` for a turn.
+    async fn asks(q: &SpaceQueues) -> Option<i64> {
+        let until = Instant::now() + HEAD_WAIT;
+        match q
+            .open_turn_or_kept("sp", Some(ScreenKey::default()), until)
+            .await
+        {
+            Ok(Opening::Kept(look)) => Some(look.version),
+            Ok(Opening::Turn(_)) => None,
+            Err(busy) => panic!("{busy:?}"),
+        }
+    }
+
+    /// An open that looks and leaves the answer.
+    async fn looks(q: &SpaceQueues, version: i64) {
+        let until = Instant::now() + HEAD_WAIT;
+        match q
+            .open_turn_or_kept("sp", Some(ScreenKey::default()), until)
+            .await
+        {
+            Ok(Opening::Turn(turn)) => turn.keep(ScreenKey::default(), look(version)),
+            _ => panic!("an answer is still kept"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_kept_answer_is_dropped_by_whoever_takes_the_turn_and_is_no_open() {
+        let q = Arc::new(SpaceQueues::default());
+        assert_eq!(asks(&q).await, None);
+        looks(&q, 1).await;
+        assert_eq!(asks(&q).await, Some(1));
+        // An open without a key, as of a workspace, leaves it.
+        drop(q.open_turn("sp", Instant::now()).await.unwrap());
+        assert_eq!(asks(&q).await, Some(1));
+        drop(q.call_turn("sp").await.unwrap());
+        assert_eq!(asks(&q).await, None, "a press");
+        looks(&q, 1).await;
+        drop(q.place_turn("sp", None, Instant::now()).await.unwrap());
+        assert_eq!(asks(&q).await, None, "a press in the place");
+        looks(&q, 1).await;
+        drop(q.hold_alone("sp", secs(1)).await.unwrap());
+        assert_eq!(asks(&q).await, None, "a hold");
+        looks(&q, 1).await;
+        drop(q.try_idle_turn("sp").unwrap());
+        assert_eq!(asks(&q).await, None, "the idle sweep");
+        looks(&q, 1).await;
+        drop(q.run_start("sp", secs(1)).await.unwrap());
+        assert_eq!(asks(&q).await, None, "a run start");
+
+        // A press that waits gets the turn after another: dropped there too.
+        looks(&q, 1).await;
+        let open = q.open_turn("sp", Instant::now()).await.unwrap();
+        let press = spawn_place(&q, Some("a"));
+        settle().await;
+        assert_eq!(asks(&q).await, Some(1), "nothing has changed yet");
+        drop(open);
+        press.await.unwrap().0.unwrap();
+        assert_eq!(asks(&q).await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_keeps_nothing_when_a_run_start_is_on_its_way_and_a_waiting_hold_drops_nothing()
+    {
+        let q = Arc::new(SpaceQueues::default());
+        let turn = match q
+            .open_turn_or_kept("sp", Some(ScreenKey::default()), Instant::now())
+            .await
+        {
+            Ok(Opening::Turn(turn)) => turn,
+            _ => panic!("free"),
+        };
+        let start = {
+            let q = q.clone();
+            tokio::spawn(async move { q.run_start("sp", secs(60)).await })
+        };
+        settle().await;
+        turn.keep(ScreenKey::default(), look(1));
+        drop(turn);
+        drop(start.await.unwrap().unwrap());
+        assert_eq!(asks(&q).await, None);
+        // A hold that only waits blocks the line, and nothing has changed yet.
+        looks(&q, 2).await;
+        let other = q.open_turn("sp", Instant::now()).await.unwrap();
+        let hold = spawn_hold(&q, secs(60));
+        settle().await;
+        assert_eq!(asks(&q).await, Some(2));
+        drop(other);
+        drop(hold.await.unwrap().unwrap());
+        assert_eq!(asks(&q).await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_kept_answer_counts_for_10_seconds_from_the_start_of_its_look() {
+        let q = SpaceQueues::default();
+        let turn = match q
+            .open_turn_or_kept("sp", Some(ScreenKey::default()), Instant::now())
+            .await
+        {
+            Ok(Opening::Turn(turn)) => turn,
+            _ => panic!("free"),
+        };
+        let kept = look(1);
+        // The look itself takes 4 s.
+        tokio::time::sleep(secs(4)).await;
+        turn.keep(ScreenKey::default(), kept);
+        drop(turn);
+        tokio::time::sleep(secs(6)).await;
+        assert_eq!(asks(&q).await, Some(1));
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(asks(&q).await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn opens_that_wait_get_the_answer_of_the_one_that_looks_and_take_no_turn() {
+        let q = Arc::new(SpaceQueues::default());
+        let press = q.call_turn("sp").await.unwrap();
+        let looked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let opens: Vec<_> = (0..50)
+            .map(|_| {
+                let (q, looked) = (q.clone(), looked.clone());
+                tokio::spawn(async move {
+                    let until = Instant::now() + HEAD_WAIT;
+                    match q
+                        .open_turn_or_kept("sp", Some(ScreenKey::default()), until)
+                        .await
+                    {
+                        Ok(Opening::Turn(turn)) => {
+                            looked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            tokio::time::sleep(secs(3)).await;
+                            turn.keep(ScreenKey::default(), look(1));
+                        }
+                        Ok(Opening::Kept(_)) => {}
+                        Err(busy) => panic!("{busy:?}"),
+                    }
+                })
+            })
+            .collect();
+        settle().await;
+        drop(press);
+        for t in opens {
+            t.await.unwrap();
+        }
+        assert_eq!(looked.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(!q.is_held("sp"));
     }
 }

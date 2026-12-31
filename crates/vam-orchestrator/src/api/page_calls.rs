@@ -71,7 +71,7 @@ fn call_key(headers: &HeaderMap) -> Result<Option<String>, Reply> {
     }
 }
 
-/// Any owner's page: a caller who is not the owner is told so (403), not "not found".
+/// Any owner's page: whether the caller may use it is asked next (`app_call::let_in`).
 fn any_owners_page(state: &AppState, page_id: &str) -> Result<Option<PageRow>, ApiError> {
     Ok(state.store.get_page_any_owner(page_id)?)
 }
@@ -170,15 +170,15 @@ async fn post_call(
             None => return Ok(bad_request("version", "version must be a whole number")),
         },
     };
-    let key = match call_key(&headers) {
-        Ok(key) => key,
-        Err(reply) => return Ok(reply_response(reply)),
+    let (key, bad_key) = match call_key(&headers) {
+        Ok(key) => (key, None),
+        Err(reply) => (None, Some(reply)),
     };
 
     let Some(page) = any_owners_page(&state, &page_id)? else {
         return Ok(reply_response(crate::page_data::page_not_found()));
     };
-    let reply = app_call::handle(CallJob {
+    let job = CallJob {
         store: state.store.clone(),
         manager: state.manager.clone(),
         page,
@@ -188,8 +188,12 @@ async fn post_call(
         input,
         at,
         version,
-    })
-    .await;
+    };
+    let reply = match bad_key {
+        // Who may press is told before anything of the key (team-apps TA-R49).
+        Some(reply) => app_call::at_the_door(&job).await.err().unwrap_or(reply),
+        None => app_call::handle(job).await,
+    };
     Ok(reply_response(reply))
 }
 

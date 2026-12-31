@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AppDataError, createClient, QuotaError, VamError } from "../src/index.ts";
+import { AppDataError, createClient, LevelError, QuotaError, VamError } from "../src/index.ts";
+import { toError } from "../src/errors.ts";
 import { refuseInBrowser } from "../src/guard.ts";
 
 type Call = { method: string; url: string; auth: string; body: unknown };
@@ -239,5 +240,20 @@ test("follow stops with a timeout error when the deadline passes", async () => {
     );
   } finally {
     clearInterval(keepAlive);
+  }
+});
+
+test("a refused level is a LevelError", () => {
+  const press = { code: "PermissionDenied", message: "you may look", errorCode: "level_too_low" };
+  const share = { code: "InvalidArgument", message: "level_not_allowed: look or use" };
+  const pick = { code: "PermissionDenied", message: "not yours", errorCode: "approvers_only" };
+  for (const [status, body, errorCode] of [
+    [403, press, "level_too_low"],
+    [403, pick, "approvers_only"],
+    [400, share, "level_not_allowed"],
+  ] as const) {
+    const e = toError(status, JSON.stringify(body), null);
+    assert.ok(e instanceof LevelError);
+    assert.equal(e.errorCode, errorCode);
   }
 });

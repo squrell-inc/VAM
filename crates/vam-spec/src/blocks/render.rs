@@ -109,6 +109,8 @@ struct R<'a> {
     asked_first: &'a [String],
     /// The page wears the app's design.
     designed: bool,
+    /// See [`Checked::approver_actions`].
+    approver_actions: &'a [String],
     loc: &'static Locale,
     currency: String,
     now: i64,
@@ -442,6 +444,7 @@ fn draw_with(
         made_of_files: checked.made_of_files,
         asked_first: &checked.asked_first,
         designed: checked.design.is_some(),
+        approver_actions: &checked.approver_actions,
         loc: format::locale(&theme.locale),
         currency,
         now: theme.now,
@@ -1930,6 +1933,16 @@ impl<'a> R<'a> {
         Some(n)
     }
 
+    /// What the form of an approvers-only button carries, so that an app window can grey it
+    /// (TA-R175). The same for every reader.
+    fn approvers_mark(&self, action: &str) -> &'static str {
+        if self.approver_actions.iter().any(|a| a == action) {
+            " data-vam-approvers=\"true\""
+        } else {
+            ""
+        }
+    }
+
     fn hidden_values(&mut self, a: &Args<'a>, sc: Scope<'a>) -> String {
         let mut out = String::new();
         let Some(v) = a.get("values") else {
@@ -2022,6 +2035,7 @@ impl<'a> R<'a> {
             &[
                 ("cls", t::t(cls)),
                 ("action", t::t(&action)),
+                ("approvers", h(self.approvers_mark(&action))),
                 ("hidden", h(&hidden)),
                 ("submit", h(&submit)),
             ],
@@ -2090,6 +2104,7 @@ impl<'a> R<'a> {
             &[
                 ("cls", t::t(&cls)),
                 ("action", t::t(&action)),
+                ("approvers", h(self.approvers_mark(&action))),
                 ("hidden", h(&hidden)),
                 ("fields", h(&fields)),
                 ("submit", h(&submit)),

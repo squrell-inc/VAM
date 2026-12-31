@@ -218,6 +218,7 @@ No process scenario can exist until FA2, because nothing in VAM starts the core 
 | 2026-12-30 | FA-R3 | B | coordinator 2026-12-30T19:20Z | | `:page N` in a header (FA-R251); a question may use route values (FA-R250). From FA10, `full-apps/10-screens.md`. |
 | 2026-12-30 | FA-R6, FA-R7 | B | coordinator 2026-12-30T19:20Z | | `at` in the request; `at`, `gone`, `pages`, `picture` in the answer (FA-R255 to FA-R261). From FA10, `full-apps/10-screens.md`. |
 | 2026-12-30 | FA-R16 | B | coordinator 2026-12-30T19:20Z | | `picture` has its own 256 KB (FA-R261). From FA10, `full-apps/10-screens.md`. |
+| 2026-12-30 | FA-R3 | B | coordinator for Roshan | | A third mark `:approvers`, and the name `person` is kept free (team-apps TA-R170, TA-R180) |
 
 ## Questions to the owner
 

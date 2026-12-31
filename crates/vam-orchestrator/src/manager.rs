@@ -729,6 +729,10 @@ pub(crate) fn resolve_agent_identity(
             return Ok(AgentIdentity::Resolved(urn));
         }
     }
+    // A machine in an app's own place has no agent, and no file is read to find one (TA-R12).
+    if store.is_app_place(workspace_id)? {
+        return Ok(AgentIdentity::Unresolved);
+    }
     if let Some(dir) = exact_seed_dir(&seed_label(store, session_id, workspace_id)) {
         if let Some(urn) = agent_urn_from_agent_json(&dir) {
             return Ok(AgentIdentity::Resolved(urn));
@@ -784,8 +788,14 @@ fn restore_head_from_snapshot_if_missing_at(
         return Ok(());
     };
 
+    let head = without_moved_data(
+        store,
+        &manifest_manager,
+        workspace_id,
+        &snapshot.drive9_manifest_hash,
+    )?;
     manifest_manager
-        .write_head(workspace_id, &snapshot.drive9_manifest_hash)
+        .write_head(workspace_id, &head)
         .map_err(|e| OrchestratorError::Core(format!("restore HEAD failed: {}", e)))?;
     // The snapshot may be older than the move of its apps' data (DS-R235).
     crate::data_sets::moving::Mover::new(store, &layout)
@@ -801,6 +811,31 @@ fn restore_head_from_snapshot_if_missing_at(
         workspace_id, snapshot.snapshot_id, snapshot.drive9_manifest_hash
     );
     Ok(())
+}
+
+/// The list to restore HEAD from: `hash`, or, when it is from before an app moved out of the
+/// workspace, one without that app's data (team-apps TA-R17). Made before HEAD names anything, so
+/// that no stop leaves a HEAD with the data.
+fn without_moved_data(
+    store: &SqliteWorkflowStore,
+    manifests: &vam_storage::ManifestManager,
+    workspace_id: &str,
+    hash: &str,
+) -> Result<String, OrchestratorError> {
+    let moved = store.moved_data_folders(workspace_id)?;
+    if moved.is_empty() {
+        return Ok(hash.to_string());
+    }
+    let failed =
+        |e: vam_storage::Drive9Error| OrchestratorError::Core(format!("restore HEAD failed: {e}"));
+    let mut list = manifests.get_manifest(workspace_id, hash).map_err(failed)?;
+    let moved = moved.into_iter();
+    let old = moved.filter(|(_, at)| list.made_not_after(*at));
+    let folders: Vec<String> = old.map(|(folder, _)| folder).collect();
+    if !list.leave_out(&folders) {
+        return Ok(hash.to_string());
+    }
+    manifests.commit_manifest(&list).map_err(failed)
 }
 
 fn restore_head_from_snapshot_if_missing(
@@ -1779,6 +1814,34 @@ pub enum ManagerCommand {
     },
 }
 
+/// The way from a store back to its manager, for a host tool that has to start a machine
+/// (team-apps TA-R104, TA-R105). Weak both ways: it keeps neither the manager's loop nor the
+/// store alive.
+pub(crate) struct ManagerLink {
+    cmd_tx: mpsc::WeakSender<ManagerCommand>,
+    cid_allocator: Arc<CidAllocator>,
+    store: std::sync::Weak<SqliteWorkflowStore>,
+}
+
+impl SqliteWorkflowStore {
+    /// This store, shared, and its manager. `None` where no manager runs.
+    pub(crate) fn machines(&self) -> Option<(Arc<SqliteWorkflowStore>, SessionManager)> {
+        let link = self
+            .manager_link
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let link = link.as_ref()?;
+        let store = link.store.upgrade()?;
+        let manager = SessionManager {
+            cmd_tx: link.cmd_tx.upgrade()?,
+            cid_allocator: link.cid_allocator.clone(),
+            space_moves: store.space_moves.clone(),
+            store: store.clone(),
+        };
+        Some((store, manager))
+    }
+}
+
 #[derive(Clone)]
 pub struct SessionManager {
     cmd_tx: mpsc::Sender<ManagerCommand>,
@@ -1794,6 +1857,14 @@ impl SessionManager {
         _vmm_factory: VmmFactory,
     ) -> (Self, mpsc::Receiver<ManagerCommand>) {
         let (cmd_tx, cmd_rx) = mpsc::channel(100);
+        *store
+            .manager_link
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ManagerLink {
+            cmd_tx: cmd_tx.downgrade(),
+            cid_allocator: cid_allocator.clone(),
+            store: Arc::downgrade(&store),
+        });
         (
             Self {
                 space_moves: store.space_moves.clone(),
@@ -2329,6 +2400,10 @@ async fn handle_create_session(
         return Err(err);
     }
 
+    // A machine in an app's own place gets nothing of the owner's workspaces, so no files of the
+    // owner's connectors (team-apps, "Safety").
+    let in_place = store.is_app_place(&workspace_id)?;
+
     reclaim_stale_workspace_lock(&store, &workspace_id, &session_id);
     let mut workspace_lease = WorkspaceLeaseGuard::new(
         workspace_manager.clone(),
@@ -2372,12 +2447,14 @@ async fn handle_create_session(
         let web_enabled = crate::web_admission::session_web_enabled(&store, &session_id, None);
         crate::hsp_store::seed_hsp_skills(&overlay_root, &store, web_enabled)?;
         crate::pages_skill::seed_or_log(&overlay_root, &app_rules);
-        crate::mcp_registry::seed_mcp_skills(
-            &overlay_root,
-            &store,
-            &session_id,
-            &mcp_session_owner,
-        )?;
+        if !in_place {
+            crate::mcp_registry::seed_mcp_skills(
+                &overlay_root,
+                &store,
+                &session_id,
+                &mcp_session_owner,
+            )?;
+        }
 
         if let Some(agent_urn) = store.find_agent_urn_for_session(&session_id)? {
             let session_owner = store
@@ -2520,6 +2597,12 @@ async fn handle_create_session(
             merge_shared(&timer_materialize, materialize_steps);
 
             app_data.put_in(quota)?;
+            crate::app_place::make_app_folder(
+                &store_app_data,
+                &workspace_manager_materialize,
+                &workspace_id_clone2,
+                &session_id_clone2,
+            )?;
             match crate::app_data::refused_folders(
                 &workspace_manager_materialize,
                 &workspace_id_clone2,
@@ -2576,6 +2659,9 @@ async fn handle_create_session(
             let mcp_plan = vam_storage::with_skills_writable(&skills_dir, || {
                 crate::hsp_store::seed_hsp_skills(&skills_dir, &store_catalog, web_enabled)?;
                 crate::pages_skill::seed_or_log(&skills_dir, &app_rules);
+                if in_place {
+                    return Ok(Vec::new());
+                }
                 crate::mcp_registry::seed_mcp_skills(
                     &skills_dir,
                     &store_catalog,
@@ -5321,6 +5407,57 @@ mod tests {
             manifest_manager.read_head("ws-2").unwrap().as_deref(),
             Some(snap_hash)
         );
+    }
+
+    /// Team-apps TA-R17: a snapshot from before an app moved out gives HEAD without the app's
+    /// data, and one from after keeps what an agent wrote under the old name.
+    #[test]
+    fn a_snapshot_from_before_a_move_is_restored_without_the_apps_data() {
+        const AT: i64 = 2_000;
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteWorkflowStore::in_memory().expect("store should initialize");
+        let layout = vam_storage::Drive9Layout::new(dir.path());
+        let chunks = vam_storage::ChunkStore::new(layout.clone());
+        let manifests = vam_storage::ManifestManager::new(layout.clone(), chunks.clone());
+        for (space, at, data) in [
+            ("ws-before", AT - 5, false),
+            ("ws-same", AT, false),
+            ("ws-after", AT + 5, true),
+        ] {
+            let link = crate::app_place::Link {
+                space_id: space.to_string(),
+                path: "apps/bills".to_string(),
+                page_id: format!("pg-{space}"),
+                base_version: 1,
+                made_at: AT,
+            };
+            crate::app_place::add_link_in(&store.spaces_conn().unwrap(), &link).unwrap();
+            let mut list = vam_storage::MerkleManifest::new(space.to_string(), None);
+            list.created_at = at.to_string();
+            for path in ["workspace/apps/bills/data/a", "workspace/notes.md"] {
+                list.files.push(vam_storage::ManifestFile {
+                    path: path.to_string(),
+                    size_bytes: 1,
+                    mode_permissions: 0o100_644,
+                    chunks: vec![chunks.put_chunk(b"x").unwrap()],
+                });
+            }
+            let hash = manifests.commit_manifest(&list).unwrap();
+            let mut meta = snapshot_meta(space, &hash);
+            meta.snapshot_id = format!("snap-{space}");
+            store.record_snapshot(&meta).unwrap();
+
+            restore_head_from_snapshot_if_missing_at(&store, space, dir.path()).unwrap();
+            let head = manifests.read_head(space).unwrap().unwrap();
+            let head = manifests.get_manifest(space, &head).unwrap();
+            let paths: Vec<&str> = head.files.iter().map(|f| f.path.as_str()).collect();
+            assert_eq!(
+                paths.contains(&"workspace/apps/bills/data/a"),
+                data,
+                "{space}"
+            );
+            assert!(paths.contains(&"workspace/notes.md"), "{space}");
+        }
     }
 
     #[test]

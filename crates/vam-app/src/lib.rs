@@ -52,26 +52,30 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
         Err(faults) => return answers::with_faults(faults),
     };
     run.note_questions(&app.questions, &app.readings);
-    match &request.ask {
-        CoreAsk::Check { old } => check(&app, old.as_ref(), run),
+    open::without_values(request.no_values, || asked(&app, &request.ask, run))
+}
+
+fn asked(app: &App, ask: &CoreAsk, run: &Arc<Run>) -> CoreAnswer {
+    match ask {
+        CoreAsk::Check { old } => check(app, old.as_ref(), run),
         CoreAsk::Trial {
             data_folder,
             copy_folder,
             at,
-        } => placed(&app, at.as_ref(), |place| {
-            trial::trial(&app, Path::new(data_folder), copy_folder, place, run)
+        } => placed(app, at.as_ref(), |place| {
+            trial::trial(app, Path::new(data_folder), copy_folder, place, run)
         }),
-        CoreAsk::Look { data_folder, at } => placed(&app, at.as_ref(), |place| {
-            look::look(&app, Path::new(data_folder), place, run)
+        CoreAsk::Look { data_folder, at } => placed(app, at.as_ref(), |place| {
+            look::look(app, Path::new(data_folder), place, run)
         }),
-        CoreAsk::Prepare { data_folder, at } => placed(&app, at.as_ref(), |place| {
+        CoreAsk::Prepare { data_folder, at } => placed(app, at.as_ref(), |place| {
             // With no change missing it has the time of a look; `changes::run` lifts that
             // (FA-R69).
             run.end_within(LOOK_LIMIT);
-            prepare::prepare(&app, Path::new(data_folder), place, run)
+            prepare::prepare(app, Path::new(data_folder), place, run)
         }),
-        CoreAsk::Sample { data_folder } => placed(&app, None, |place| {
-            sample::sample(&app, Path::new(data_folder), place, run)
+        CoreAsk::Sample { data_folder } => placed(app, None, |place| {
+            sample::sample(app, Path::new(data_folder), place, run)
         }),
         CoreAsk::Press {
             data_folder,
@@ -79,11 +83,14 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
             values,
             by,
             at,
+            person,
         } => {
             // Without it, logic holds the presser to what an agent may.
             let by = by.unwrap_or(By::Agent);
-            placed(&app, at.as_ref(), |place| {
-                press::press(&app, Path::new(data_folder), action, values, by, place, run)
+            let person = person.as_deref();
+            placed(app, at.as_ref(), |place| {
+                let folder = Path::new(data_folder);
+                press::press(app, folder, action, values, (by, person), place, run)
             })
         }
     }

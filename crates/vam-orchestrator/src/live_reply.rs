@@ -419,7 +419,7 @@ impl LiveReplies {
 }
 
 /// Changes when any row is added, removed or written again.
-fn hash_rows(rows: &[MaskingRow]) -> [u8; 32] {
+pub(crate) fn hash_rows(rows: &[MaskingRow]) -> [u8; 32] {
     let mut hash = Sha256::new();
     for row in rows {
         for part in [&row.nonce, &row.ciphertext] {

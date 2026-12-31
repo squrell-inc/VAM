@@ -1,6 +1,7 @@
 //! What is at `app.db` before it is opened, how a database is opened, the locks that hold for
 //! every connection, how a transaction ends, and what an error of SQLite means to the answer.
 
+use std::cell::Cell;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -242,6 +243,78 @@ pub fn roll_back(conn: &Connection) {
     }
 }
 
+thread_local! {
+    /// Set while an answer may hold no value of the app's data (team-apps TA-R139).
+    static NO_VALUES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `f`, and when `on` has [`stopped`] give no words of SQLite that could hold a value.
+pub fn without_values<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    let before = NO_VALUES.replace(on);
+    let done = f();
+    NO_VALUES.set(before);
+    done
+}
+
+/// What stands in place of words that could hold a value.
+const HIDDEN: &str = "SQLite stopped this statement; what it said is not shown, because it can \
+    hold a value of the app's data";
+
+/// SQLite's messages that are the same for any data.
+const FIXED: [&str; 17] = [
+    "database or disk is full",
+    "database is locked",
+    "database table is locked",
+    "database disk image is malformed",
+    "file is not a database",
+    "disk I/O error",
+    "out of memory",
+    "interrupted",
+    "string or blob too big",
+    "integer overflow",
+    "datatype mismatch",
+    "malformed JSON",
+    "LIKE or GLOB pattern too complex",
+    "ESCAPE expression must be a single character",
+    "attempt to write a readonly database",
+    "too many levels of trigger recursion",
+    "not authorized",
+];
+
+/// How the messages of a statement that does not fit the schema begin: they go on with names.
+const NAMES: [&str; 5] = [
+    "no such table: ",
+    "no such column: ",
+    "no such function: ",
+    "wrong number of arguments to function ",
+    "error in ",
+];
+
+/// Whether `message` can name only what the files name: no value of a row.
+fn names_only(e: &rusqlite::Error, message: &str) -> bool {
+    match e {
+        // Found while the statement was prepared, which reads no row.
+        rusqlite::Error::SqlInputError { .. } | rusqlite::Error::SqliteFailure(_, None) => true,
+        rusqlite::Error::SqliteFailure(failure, _) => match failure.extended_code {
+            // A rule of the tables: it says its own name, or table and column.
+            ffi::SQLITE_CONSTRAINT_CHECK
+            | ffi::SQLITE_CONSTRAINT_DATATYPE
+            | ffi::SQLITE_CONSTRAINT_FOREIGNKEY
+            | ffi::SQLITE_CONSTRAINT_NOTNULL
+            | ffi::SQLITE_CONSTRAINT_PRIMARYKEY
+            | ffi::SQLITE_CONSTRAINT_ROWID
+            | ffi::SQLITE_CONSTRAINT_UNIQUE => true,
+            // `raise` says what it is given, so no other words of a trigger pass.
+            ffi::SQLITE_CONSTRAINT_TRIGGER => false,
+            ffi::SQLITE_ERROR => {
+                FIXED.contains(&message) || NAMES.iter().any(|start| message.starts_with(start))
+            }
+            _ => FIXED.contains(&message),
+        },
+        _ => false,
+    }
+}
+
 /// The code that an error has by its own nature, if it has one, and SQLite's words.
 pub fn stopped(e: &rusqlite::Error) -> (Option<&'static str>, String) {
     let code = match e.sqlite_error_code() {
@@ -254,6 +327,11 @@ pub fn stopped(e: &rusqlite::Error) -> (Option<&'static str>, String) {
         rusqlite::Error::SqliteFailure(_, Some(message)) => message.clone(),
         rusqlite::Error::SqlInputError { msg, .. } => msg.clone(),
         other => other.to_string(),
+    };
+    let message = if NO_VALUES.get() && !names_only(e, &message) {
+        HIDDEN.to_string()
+    } else {
+        message
     };
     (code, message.chars().take(MAX_WRONG_CHARS).collect())
 }

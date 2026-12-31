@@ -42,6 +42,7 @@ pub fn request(files: &[(&str, &str)], ask: CoreAsk) -> CoreRequest {
             .collect(),
         ask,
         limit_ms: 30_000,
+        no_values: false,
     }
 }
 
@@ -177,6 +178,7 @@ pub fn press_ask(folder: &Path, action: &str, values: Value) -> CoreAsk {
         values: values.as_object().unwrap().clone(),
         by: None,
         at: None,
+        person: None,
     }
 }
 

@@ -95,6 +95,8 @@ fn old_node(root: &Path, rng: &mut Rng) -> BTreeMap<String, (String, u32)> {
             bytes_total: stored.bytes_total,
             asset_count: stored.asset_count,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         })
         .unwrap();
     let chunks = ChunkStore::new(layout.clone());

@@ -131,6 +131,8 @@ fn node(root: &Path, flow: Flow) {
             bytes_total: stored.bytes_total,
             asset_count: stored.asset_count,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         })
         .unwrap()
         .page_id;

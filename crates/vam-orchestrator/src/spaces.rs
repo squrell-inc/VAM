@@ -352,6 +352,8 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     add_column_if_missing(connection, "spaces", "keep", "INTEGER NOT NULL DEFAULT 0")?;
     // Set on the hidden copy Space of a background job (BG-R10, BG-R11).
     add_column_if_missing(connection, "spaces", "hidden_for_job", "TEXT")?;
+    // Set on an app's own place (team-apps TA-R6), with its links.
+    crate::app_place::initialize_schema(connection)?;
     crate::app_quota::init_schema(connection)?;
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS space_version_keys (
@@ -456,6 +458,20 @@ impl SqliteWorkflowStore {
         }
     }
 
+    /// Whether the thread is in a workspace of this person.
+    pub(crate) fn owns_thread(
+        &self,
+        owner: &str,
+        thread_id: &str,
+    ) -> Result<bool, OrchestratorError> {
+        Ok(self.spaces_conn()?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM threads t JOIN spaces s ON s.space_id = t.space_id
+             WHERE t.thread_id = ?2 AND s.owner_user_id = ?1)",
+            params![owner, thread_id],
+            |r| r.get(0),
+        )?)
+    }
+
     /// A thread by id inside the Space the caller names, owner checked first.
     pub fn get_thread(
         &self,
@@ -494,7 +510,8 @@ impl SqliteWorkflowStore {
             .query_row(
                 &format!(
                     "SELECT {SPACE_COLUMNS} FROM spaces WHERE owner_user_id = ?1 \
-                     AND IFNULL(agent_urn, '') = ?2 AND is_default = 1 AND default_key = ?3"
+                     AND IFNULL(agent_urn, '') = ?2 AND is_default = 1 AND default_key = ?3 \
+                     AND app_place_of IS NULL"
                 ),
                 params![owner, agent_urn, kind.as_str()],
                 space_from_row,
@@ -622,7 +639,8 @@ impl SqliteWorkflowStore {
         let conn = self.spaces_conn()?;
         let bound = conn.execute(
             "UPDATE spaces SET agent_urn = ?3 WHERE space_id = ?1 AND owner_user_id = ?2 \
-             AND (agent_urn IS NULL OR agent_urn = '') AND is_default = 0",
+             AND (agent_urn IS NULL OR agent_urn = '') AND is_default = 0 \
+             AND app_place_of IS NULL",
             params![space_id, owner, agent_urn],
         )?;
         if bound > 0 {
@@ -836,7 +854,8 @@ impl SqliteWorkflowStore {
     pub fn touch_space(&self, owner: &str, space_id: &str) -> Result<(), OrchestratorError> {
         let conn = self.spaces_conn()?;
         conn.execute(
-            "UPDATE spaces SET last_active_at = ?3 WHERE space_id = ?1 AND owner_user_id = ?2",
+            "UPDATE spaces SET last_active_at = ?3 WHERE space_id = ?1 AND owner_user_id = ?2 \
+             AND app_place_of IS NULL",
             params![space_id, owner, now()],
         )?;
         Ok(())
@@ -855,7 +874,7 @@ impl SqliteWorkflowStore {
         let mut stmt = conn.prepare(&format!(
             "SELECT {SPACE_COLUMNS} FROM spaces WHERE owner_user_id = ?1 \
              AND (?2 IS NULL OR agent_urn = ?2) AND (created_at, space_id) > (?3, ?4) \
-             AND hidden_for_job IS NULL \
+             AND hidden_for_job IS NULL AND app_place_of IS NULL \
              AND (app_id IS NULL OR app_id NOT IN (SELECT app_id FROM apps WHERE kind = 'shared')) \
              ORDER BY created_at, space_id LIMIT ?5"
         ))?;
@@ -878,7 +897,8 @@ impl SqliteWorkflowStore {
         let conn = self.spaces_conn()?;
         let mut stmt = conn.prepare(
             "SELECT space_id FROM spaces WHERE owner_user_id = ?1 \
-             AND IFNULL(agent_urn, '') = ?2 AND is_default = 1 AND hidden_for_job IS NULL",
+             AND IFNULL(agent_urn, '') = ?2 AND is_default = 1 AND hidden_for_job IS NULL \
+             AND app_place_of IS NULL",
         )?;
         let rows = stmt
             .query_map(params![owner, agent_urn], |row| row.get::<_, String>(0))?
@@ -1147,13 +1167,18 @@ pub(crate) fn create_request_thread_in(
     get_thread_in(conn, owner, space_id, &thread_id)
 }
 
+/// A Space by id for this owner, on a connection the caller holds. An app's own place is "not
+/// found" here (team-apps TA-R22); [`SqliteWorkflowStore::home_of_page`] gives one.
 pub(crate) fn get_space_in(
     conn: &Connection,
     owner: &str,
     space_id: &str,
 ) -> Result<SpaceRow, OrchestratorError> {
     conn.query_row(
-        &format!("SELECT {SPACE_COLUMNS} FROM spaces WHERE space_id = ?1 AND owner_user_id = ?2"),
+        &format!(
+            "SELECT {SPACE_COLUMNS} FROM spaces WHERE space_id = ?1 AND owner_user_id = ?2 \
+             AND app_place_of IS NULL"
+        ),
         params![space_id, owner],
         space_from_row,
     )

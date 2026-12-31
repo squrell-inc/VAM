@@ -479,3 +479,4 @@ Docs in the same phase: `storage/turn-commits.md`, `telemetry/event-catalog.md` 
 | 2026-12-29 | DS-R220 | B | coordinator 2026-12-29 11:36Z | #623 | A save after a publish's prepare has cause "agent edit" and the run (FA-R38). From FA2, `full-apps/2-publish-and-press.md`. |
 | 2026-12-29 | DS-R220 | B | coordinator 2026-12-29 11:52Z | | A save after a prepare that ran missing changes has cause `tables_changed` (FA-R76). From FA3, `full-apps/3-tables-that-change.md`. |
 | 2026-12-29 | DS-R220 | B | coordinator 2026-12-29 12:09Z | | An open's prepare saves with cause `tables_changed` or `agent_edit`, by `vam` (FA-R153) |
+| 2026-12-30 | DS-R251 | B | Roshan 2026-12-30 04:20Z | | The old workspace and its copies are also searched for the data of an app that moved out (TA-R18). From `team-apps/1-own-place.md`. |

@@ -3393,6 +3393,7 @@ impl Engine {
             Step::NodeFilesLack(n) => self.node_files_lack(n),
             Step::BrokerFilesLack(n) => self.broker_files_lack(n),
             Step::SpaceOfApp(a) => self.space_of_app(a),
+            Step::PlaceOfApp(a) => self.place_of_app(a),
             Step::CopiesKey(k) => self.copies_key(k),
             Step::CopiesSettings(c) => self.copies_settings(c),
             Step::CopiesStorage(c) => self.copies_storage(c),

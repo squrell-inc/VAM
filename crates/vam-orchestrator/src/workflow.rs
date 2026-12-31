@@ -417,6 +417,8 @@ pub struct SqliteWorkflowStore {
     pub(crate) data_set_locks: crate::data_sets::SpaceLocks,
     /// Keeps the daily move of app data and the starts of machines apart (DS-R260).
     pub(crate) space_moves: std::sync::Arc<crate::data_sets::daily::SpaceMoves>,
+    /// The order of the audience changes of each page (team-apps TA-R8).
+    pub(crate) audience_order: crate::app_move::AudienceOrder,
     /// The apps whose move into a history failed since vamd started (DS-R305).
     pub(crate) failed_moves: std::sync::Mutex<std::collections::HashSet<String>>,
     /// The requests to the storage for copies of app data go one after the other (DS-R606).
@@ -438,6 +440,9 @@ pub struct SqliteWorkflowStore {
     pub(crate) app_use: crate::app_use::AppUse,
     /// `use_app` calls the gate cleared and the tool has not run yet (UA-R30).
     pub(crate) use_app: crate::use_app::Clearances,
+    pub(crate) publish_cleared: crate::page_publish::card::Cleared,
+    /// Bound by [`crate::manager::SessionManager::new`]: how `use_app` starts a machine.
+    pub(crate) manager_link: std::sync::RwLock<Option<crate::manager::ManagerLink>>,
     /// Woken when a run reaches a terminal state: a queued message may be able to
     /// start (AR-3.8). A permit is kept, so a wake with no waiter is not lost.
     pub queue_wake: tokio::sync::Notify,
@@ -470,6 +475,8 @@ pub struct SqliteWorkflowStore {
     pub streams: std::sync::Arc<crate::stream::Streams>,
     /// The live text of the answers being written. In memory only, never stored.
     pub(crate) live: crate::live_reply::LiveReplies,
+    /// The search for stored secrets that hides them in kept values (team-apps TA-R183).
+    pub(crate) secret_search: crate::app_values::SecretSearch,
     /// The suspend settings and the node's master key, set by `vamd` at start (SU1). A resume
     /// reads the key from here to decrypt a run's snapshot; with none set, no snapshot is used.
     pub(crate) suspend_config: std::sync::RwLock<Option<crate::suspend::ParkConfig>>,
@@ -690,6 +697,7 @@ impl SqliteWorkflowStore {
             degraded: Default::default(),
             data_set_locks: Default::default(),
             space_moves: Default::default(),
+            audience_order: Default::default(),
             failed_moves: Default::default(),
             copies_line: Default::default(),
             removals_wait: Default::default(),
@@ -699,6 +707,8 @@ impl SqliteWorkflowStore {
             unsaved_marks: Default::default(),
             app_use: Default::default(),
             use_app: Default::default(),
+            publish_cleared: Default::default(),
+            manager_link: Default::default(),
             queue_wake: tokio::sync::Notify::new(),
             memory_notes: Default::default(),
             resume_wake: tokio::sync::Notify::new(),
@@ -715,6 +725,7 @@ impl SqliteWorkflowStore {
             live_calls: crate::voice_live::LiveCalls::default(),
             streams: std::sync::Arc::default(),
             live: crate::live_reply::LiveReplies::default(),
+            secret_search: Default::default(),
             suspend_config: std::sync::RwLock::new(None),
             dirty_tracked: std::sync::Mutex::default(),
         };
@@ -754,6 +765,7 @@ impl SqliteWorkflowStore {
             crate::requests::initialize_schema(&connection)?;
             crate::apps::initialize_schema(&connection)?;
             crate::notifications::initialize_schema(&connection)?;
+            crate::app_events::initialize_schema(&connection)?;
             crate::denials::initialize_schema(&connection)?;
             crate::gap_notes::initialize_schema(&connection)?;
             crate::change_proposal::initialize_schema(&connection)?;
@@ -1310,7 +1322,8 @@ impl SqliteWorkflowStore {
                 continuation_generation, approval_message, tool_name, requested_args_json,
                 amendable_schema_json, args_digest, required_roles_json, created_at,
                 expires_at, decision_revision, published, session_id, owner_user_id,
-                approver_user_id, target, always_offered, locked_reason, kind, card_json
+                approver_user_id, target, always_offered, locked_reason, kind, card_json,
+                app_page_id, publish_plan
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, '[]', ?12, ?13, 0, 1, ?14,
                 (SELECT COALESCE(owner_user_id, 'local') FROM runs WHERE run_id = ?2),
                 (SELECT COALESCE(owner_user_id, 'local') FROM runs WHERE run_id = ?2),
@@ -1318,7 +1331,9 @@ impl SqliteWorkflowStore {
                 CASE WHEN ?8 = 'ask_user' THEN 'question'
                      WHEN ?8 = 'propose_change' THEN 'change_proposal'
                      WHEN substr(?17, 1, 7) = 'reauth:' THEN 'reauth'
-                     ELSE 'tool_call' END, ?18)",
+                     ELSE 'tool_call' END, ?18,
+                (SELECT app_page_id FROM hitl_pending WHERE request_id = ?1),
+                (SELECT publish_plan FROM hitl_pending WHERE request_id = ?1))",
             params![
                 request_id.urn,
                 key.run_id,

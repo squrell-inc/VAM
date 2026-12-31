@@ -144,6 +144,7 @@ impl Machine {
             },
             Kind::Sample => CoreAsk::Sample { data_folder },
             Kind::Press => CoreAsk::Press {
+                person: None,
                 data_folder,
                 action: "add".into(),
                 values: Map::new(),
@@ -157,6 +158,7 @@ impl Machine {
                 .collect(),
             ask,
             limit_ms: 5_000,
+            no_values: false,
         };
         RunAppHandlerRequest {
             argv: vec![vam_spec::small_app::COMMAND.into()],
@@ -1172,6 +1174,7 @@ fn test_request(kind: Kind, copy: &TestCopy, marks: &str) -> CoreRequest {
         },
         Kind::Sample => CoreAsk::Sample { data_folder },
         _ => CoreAsk::Press {
+            person: None,
             data_folder,
             action: "add".into(),
             values: Map::new(),
@@ -1185,6 +1188,7 @@ fn test_request(kind: Kind, copy: &TestCopy, marks: &str) -> CoreRequest {
             .collect(),
         ask,
         limit_ms: 5_000,
+        no_values: false,
     }
 }
 

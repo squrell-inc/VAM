@@ -150,6 +150,7 @@ Status: met
 | one-test-walks-through-every-screen | FA-R392, FA-R393 |
 | a-test-presses-from-a-screen | FA-R394 |
 | an-agent-reads-one-screen-of-an-app | FA-R396, FA-R397 |
+| an-agent-reads-one-screen-of-a-shared-app | FA-R396 (with TA-R103 to TA-R105) |
 | an-agent-builds-a-crm-from-the-guide | FA-R399, FA-R400, FA-R403, FA-R407 |
 
 ## Safety
@@ -182,3 +183,4 @@ Status: met
 | 2026-12-31 | FA-R394 (fix) | A | | | A test drew the first screen at every place, so a walk followed only its links. Each place is now drawn with its own screen; unit test `vam-doc` `a_place_is_drawn_with_its_own_screen` |
 | 2026-12-31 | FA-R399, FA-R400 (note) | A | | | `design.md` is written, from FA14 as merged, and the CRM has `look.json` and `design/app.css`. FA-R405 and FA-R406 stay pending: the change to the listing in vam-marketplace is not merged |
 | 2026-12-31 | FA-R404 (scenarios) | B | coordinator 2026-12-31, for Roshan | | `an-agent-hears-that-its-app-is-one-long-column` and `a-size-that-does-not-fit-is-published-with-a-warning` expect the older-kind warning in the second publish's answer |
+| 2026-12-31 | FA-R396 (with TA-R103) | B | coordinator 2026-12-31 | | For a shared app a read with `at` starts the app's machine if it sleeps, as a `query` does (TA-R104); it is counted in the agent's own limit |

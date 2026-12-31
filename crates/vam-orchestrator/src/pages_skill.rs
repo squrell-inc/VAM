@@ -341,6 +341,8 @@ mod tests {
             "Reply in one or two lines",
             "which buttons you may press alone and which ask them first",
             "When a button can do what the person asks, press it with `use_app`. Never change the app's data in another way.",
+            "`use_app` also reaches apps shared with the person, by the page id in its list.",
+            "A shared app's data is real for everybody who uses it.",
             "A fine test doesn't promise a publish",
             // Questions and actions.
             "`-- name: todos :many`",

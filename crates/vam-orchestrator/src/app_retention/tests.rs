@@ -80,6 +80,8 @@ fn vam_orchestrator_space_erase_removes_audience_and_reads() {
                 bytes_total: 1,
                 asset_count: 0,
                 clean_report: "[]",
+                published_by: None,
+                made_from: None,
             })
             .unwrap();
         ids.push(page.page_id);
@@ -352,6 +354,19 @@ impl World {
         }
     }
 
+    /// Shares the app with the organisation, which moves it into its own place.
+    async fn share(&self, page: &str) {
+        let page = self.store.get_page_any_owner(page).unwrap().unwrap();
+        let changes = self.changes();
+        changes
+            .share(
+                page,
+                crate::page_share::Audience::without_levels("org", &[]),
+            )
+            .await
+            .unwrap();
+    }
+
     /// `DELETE /v1/apps/{id}/spaces/{space}`.
     async fn ask(&self, app_data: Option<&str>) -> Result<Removed, Reply> {
         let ask = Request {
@@ -597,6 +612,8 @@ fn an_emptied_workspace_gets_no_page_json_of_an_app_made_of_files() {
             bytes_total: stored.bytes_total,
             asset_count: stored.asset_count,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         })
         .unwrap()
         .page_id;
@@ -887,6 +904,48 @@ fn an_emptied_workspace_is_not_emptied_every_minute() {
         .unwrap();
     assert_eq!(world.reap(now + 1200).deleted, [SPACE]);
     assert!(!world.has_space());
+}
+
+#[tokio::test]
+async fn an_idle_workspace_stays_while_a_moved_apps_history_is_unsound() {
+    // Without another app with data it would be deleted, with one it would be emptied.
+    for another in [false, true] {
+        let world = World::new();
+        if another {
+            world.add_version(&world.empty, &files(&[("a", b"of empty")]));
+        }
+        world.share(&world.bills).await;
+        let history = world.history_path(&world.bills);
+        let good = std::fs::read(&history).unwrap();
+        world.damage(&world.bills);
+        world.sql(
+            "UPDATE apps SET retention_json = '{\"mode\":\"idle_ttl\",\"idleTtlSeconds\":60}'",
+        );
+        let now = crate::spaces::now() + 100;
+        assert_eq!(world.reap(now), Reaped::default(), "{another}");
+        assert!(world.has_space() && !world.started(), "{another}");
+        assert!(world.store.is_left_alone(SPACE, now + 24 * 3600 - 1));
+        // Readable again, it goes like any idle one.
+        std::fs::write(&history, good).unwrap();
+        let reaped = world.reap(now + 24 * 3600);
+        let gone = if another {
+            reaped.emptied
+        } else {
+            reaped.deleted
+        };
+        assert_eq!(gone, [SPACE], "{another}");
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_moved_app_stops_no_delete_by_a_person() {
+    let world = World::new();
+    world.share(&world.bills).await;
+    world.damage(&world.bills);
+    assert_eq!(
+        world.remove(SpaceRemovalKind::Workspace),
+        Ok(Removed::Deleted)
+    );
 }
 
 #[tokio::test]
@@ -1191,13 +1250,13 @@ const FATES: [(Fate, &str); 3] = [
     (Fate::Space, "snapshots space_create_keys spaces"),
     (
         Fate::App,
-        "data_copies data_sets page_app_calls page_audience_users page_reads page_versions pages \
-         pin_stored_calls pins restored_agents",
+        "app_events app_told app_values data_copies data_sets page_app_calls page_audience_users page_reads \
+         page_versions pages pin_stored_calls pins restored_agents",
     ),
     (Fate::Same, SAME),
 ];
 const SAME: &str = "\
-    agent_access agent_access_policy agent_access_replays agent_admins agents api_keys \
+    agent_access agent_access_policy agent_access_replays agent_admins agents api_keys app_copies \
     app_create_keys app_limits app_space_creates app_surfaces approvals apps attempts \
     background_jobs catalog_origins change_proposals connector_code_exchanges \
     connector_connections connector_releases contact_link_failures contacts dashboards data_copy_sets data_set_daily_job \

@@ -60,7 +60,8 @@ pub const MAX_REQUEST_ENVELOPE_BYTES: usize = vam_spec::app_core::MAX_REQUEST_BY
 /// The frame type of the pieces of a `RunAppHandler` request that does not fit one frame.
 pub const REQUEST_STREAM_FRAME: vam_vsock::frame::FrameType = vam_vsock::frame::FrameType::Stdin;
 /// The envelope of the request that begins with `first`: that one `ControlGrpc` frame, or the
-/// `Stdin` pieces of a long one, read from `stream`. Only `RunAppHandler` may come in pieces.
+/// `Stdin` pieces of a long one, read from `stream`. Only `RunAppHandler` and `PutNewFolder` may
+/// come in pieces.
 pub async fn read_request<S>(
     stream: &mut S,
     first: vam_vsock::frame::Frame,
@@ -84,7 +85,7 @@ where
         }
         if let Some(whole) = pieces.handle_frame(&frame).map_err(|e| e.to_string())? {
             let envelope = decode(&whole)?;
-            if envelope.method != "RunAppHandler" {
+            if !matches!(envelope.method.as_str(), "RunAppHandler" | "PutNewFolder") {
                 return Err(format!("{} can't come in pieces", envelope.method));
             }
             return Ok(envelope);

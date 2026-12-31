@@ -12,7 +12,7 @@ use tokio::time::Instant;
 use vam_storage::Drive9Layout;
 
 use super::{Changer, Refusal, Restored, Target};
-use crate::app_queue::{SpaceQueues, Turn};
+use crate::app_queue::{Hold, SpaceQueues, Turn};
 use crate::data_sets::daily::{MoveGuard, CHANGE_LOCK_HOLDER};
 use crate::data_sets::removals::{Asker, RemovalKind};
 use crate::data_sets::State;
@@ -23,7 +23,7 @@ use crate::session::LiveSession;
 use crate::workflow::SqliteWorkflowStore;
 
 /// How long a run that is just ending may take to let go of the workspace, as for a press.
-const LET_GO: Duration = Duration::from_secs(15);
+pub(crate) const LET_GO: Duration = Duration::from_secs(15);
 /// How often vamd looks for a log to empty.
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 /// How often it tries again to finish the deletes that were cut off (DS-R340).
@@ -127,7 +127,7 @@ pub fn in_use(
     Ok(None)
 }
 
-fn doing_of(state: &str) -> Doing {
+pub(crate) fn doing_of(state: &str) -> Doing {
     match state {
         "PAUSED" | "SUSPENDING" => Doing::Paused,
         state if crate::receipt::is_terminal(state) => Doing::Ending,
@@ -156,7 +156,13 @@ impl Drop for WriteLock {
 pub struct Held {
     _lock: WriteLock,
     _moving: MoveGuard,
-    _turn: Turn,
+    _line: Line,
+}
+
+/// The place in the Space's line that a [`Held`] has: a call's turn, or the Space for one alone.
+enum Line {
+    Turn { _turn: Turn },
+    Alone { _hold: Hold },
 }
 
 /// Ends the app session of a Space, as the idle sweep does: session id, Space.
@@ -218,9 +224,17 @@ impl<E: EndAppSession + Clone> Changes<E> {
                 })
                 .await?
             };
-            let held = me.hold(&page.space_id, Some(&page.page_id)).await?;
+            let (held, _) = me
+                .hold_where(&page.page_id, &page.space_id, &who, Some(&page.page_id))
+                .await?;
             blocking(move || {
                 let _held = held;
+                // Read again: the app may have moved while this waited (team-apps TA-R8), or
+                // have been passed on, and then the caller is not its owner (TA-R204).
+                let owner = page.owner_user_id;
+                let page = me.store.get_page_any_owner(&page.page_id)?;
+                let page = page.filter(|page| page.owner_user_id == owner);
+                let page = page.ok_or(Refusal::NotFound)?;
                 Changer::new(&me.store, &me.layout).go_back(&page, number, &who)
             })
             .await
@@ -239,6 +253,8 @@ impl<E: EndAppSession + Clone> Changes<E> {
     ) -> Result<(), Refusal> {
         let me = self.clone();
         detached(async move {
+            // The caller read the page before this began.
+            let space_id = me.where_is(&page_id)?.unwrap_or(space_id);
             let target = {
                 let (me, page_id) = (me.clone(), page_id.clone());
                 let space_id = space_id.clone();
@@ -256,14 +272,30 @@ impl<E: EndAppSession + Clone> Changes<E> {
                 })
                 .await?
             };
-            let held = match target {
+            // An app's own place goes with its app, so its machine ends first (team-apps TA-R15).
+            let in_place = me.store.is_app_place(&space_id)?;
+            let (held, space_id) = match target {
                 // As before there was app data: also while an agent works (DS-R333).
-                Target::PageOnly => None,
-                Target::Data { .. } => Some(me.hold(&space_id, None).await?),
+                Target::PageOnly if !in_place => (None, space_id),
+                _ => {
+                    let held = me.hold_where(&page_id, &space_id, &asker.user_id, None);
+                    let (held, space_id) = held.await?;
+                    (Some(held), space_id)
+                }
             };
             blocking(move || {
                 // Its removal may have failed while this waited (DS-R444).
                 crate::app_retention::removing::refuse_data_of(&me.store, &space_id)?;
+                // It may have been passed on while this waited (team-apps TA-R204): an old owner
+                // deletes nothing of the new one. An admin's delete of data goes on.
+                if !asker.as_admin {
+                    let page = me.store.get_page_any_owner(&page_id)?;
+                    if page.is_some_and(|page| {
+                        crate::owner::resolved_owner(&page.owner_user_id) != asker.user_id
+                    }) {
+                        return Err(Refusal::NotFound);
+                    }
+                }
                 let changer = Changer::new(&me.store, &me.layout);
                 match held {
                     Some(_held) => changer.delete(&page_id, kind, &asker),
@@ -278,12 +310,93 @@ impl<E: EndAppSession + Clone> Changes<E> {
     /// Waits for the Space and keeps everyone else out of it. An idle app machine is ended first.
     /// With `must_save`, a page whose last changes could not be saved then refuses (DS-R316).
     pub async fn hold(&self, space_id: &str, must_save: Option<&str>) -> Result<Held, Refusal> {
+        self.hold_for(space_id, None, must_save).await
+    }
+
+    /// [`Self::hold`] that says who waits: in an app's own place each person has their own share
+    /// of the line (team-apps TA-R58).
+    async fn hold_for(
+        &self,
+        space_id: &str,
+        who: Option<&str>,
+        must_save: Option<&str>,
+    ) -> Result<Held, Refusal> {
         if crate::app_idle::app_sessions_stopping() {
             return Err(Refusal::Busy);
         }
-        let busy = |_| Refusal::Busy;
-        let turn = self.queues.call_turn(space_id).await.map_err(busy)?;
-        if let Some(live) = self.settled(space_id).await? {
+        let turn = if self.store.is_app_place(space_id)? {
+            let who = who.map(crate::owner::resolved_owner);
+            self.queues.place_turn(space_id, who, Instant::now()).await
+        } else {
+            self.queues.call_turn(space_id).await
+        };
+        let line = Line::Turn {
+            _turn: turn.map_err(|_| Refusal::Busy)?,
+        };
+        let deadline = Instant::now() + LET_GO;
+        self.hold_in(line, space_id, must_save, deadline).await
+    }
+
+    /// [`Self::hold`] for a move (team-apps TA-R6): the Space for one alone, so that what waits in
+    /// its line goes after it however long the line is. The wait for the line and for a run that
+    /// is just ending end together at `deadline`.
+    pub(crate) async fn hold_for_move(
+        &self,
+        space_id: &str,
+        must_save: &str,
+        deadline: Instant,
+    ) -> Result<Held, Refusal> {
+        if crate::app_idle::app_sessions_stopping() {
+            return Err(Refusal::Busy);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let hold = self.queues.hold_alone(space_id, left).await;
+        let line = Line::Alone {
+            _hold: hold.map_err(|_| Refusal::Busy)?,
+        };
+        self.hold_in(line, space_id, Some(must_save), deadline)
+            .await
+    }
+
+    /// [`Self::hold`] of the workspace that the page is in once it is held: a move may have taken
+    /// it elsewhere while this waited (team-apps TA-R8). Answers the workspace too.
+    async fn hold_where(
+        &self,
+        page_id: &str,
+        space_id: &str,
+        who: &str,
+        must_save: Option<&str>,
+    ) -> Result<(Held, String), Refusal> {
+        let mut space = space_id.to_string();
+        loop {
+            // A refusal of the workspace that the app has left says nothing about the app.
+            let held = self.hold_for(&space, Some(who), must_save).await;
+            match self.where_is(page_id)? {
+                Some(now) if now != space => {
+                    drop(held);
+                    space = now;
+                }
+                _ => return held.map(|held| (held, space)),
+            }
+        }
+    }
+
+    /// The workspace that the page is in, or that its cut-off delete works in.
+    fn where_is(&self, page_id: &str) -> Result<Option<String>, Refusal> {
+        if let Some(page) = self.store.get_page_any_owner(page_id)? {
+            return Ok(Some(page.space_id));
+        }
+        Ok(self.store.started_removal(page_id)?.map(|m| m.space_id))
+    }
+
+    async fn hold_in(
+        &self,
+        line: Line,
+        space_id: &str,
+        must_save: Option<&str>,
+        deadline: Instant,
+    ) -> Result<Held, Refusal> {
+        if let Some(live) = self.settled(space_id, deadline).await? {
             if live.origin == "app" {
                 let ended = self.machines.end(live.session_id, space_id.to_string());
                 ended.await.map_err(|e| {
@@ -324,13 +437,16 @@ impl<E: EndAppSession + Clone> Changes<E> {
         Ok(Held {
             _lock: lock,
             _moving: moving,
-            _turn: turn,
+            _line: line,
         })
     }
 
     /// The live session of the Space, after a run that is just ending had its time.
-    async fn settled(&self, space_id: &str) -> Result<Option<LiveSession>, Refusal> {
-        let deadline = Instant::now() + LET_GO;
+    async fn settled(
+        &self,
+        space_id: &str,
+        deadline: Instant,
+    ) -> Result<Option<LiveSession>, Refusal> {
         loop {
             let ending = matches!(
                 in_use(&self.store, &self.layout, space_id)?,
@@ -348,7 +464,7 @@ impl<E: EndAppSession + Clone> Changes<E> {
 }
 
 /// The register's word for why data was not saved.
-fn known_reason(reason: Option<&str>) -> &'static str {
+pub(crate) fn known_reason(reason: Option<&str>) -> &'static str {
     use crate::data_sets::Reason as R;
     [
         R::OverBytes,
@@ -366,7 +482,7 @@ fn known_reason(reason: Option<&str>) -> &'static str {
 }
 
 /// Runs work to its end, also when the caller is gone.
-async fn detached<T: Send + 'static>(
+pub(crate) async fn detached<T: Send + 'static>(
     work: impl Future<Output = Result<T, Refusal>> + Send + 'static,
 ) -> Result<T, Refusal> {
     tokio::spawn(work).await.unwrap_or_else(|e| {
@@ -375,7 +491,7 @@ async fn detached<T: Send + 'static>(
     })
 }
 
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Refusal> + Send + 'static,
 ) -> Result<T, Refusal> {
     tokio::task::spawn_blocking(work).await.unwrap_or_else(|e| {
@@ -414,7 +530,7 @@ pub fn hold_if_free(
             space_id: space_id.to_string(),
         },
         _moving: moving,
-        _turn: turn,
+        _line: Line::Turn { _turn: turn },
     }))
 }
 

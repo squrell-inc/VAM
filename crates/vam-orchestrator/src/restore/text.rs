@@ -264,10 +264,18 @@ impl Summary<'_> {
                         lines.push(format!("  {name}: {}", lost_versions(back)));
                     }
                     if !back.has_files {
+                        let again = match back.list.workspace.app_place {
+                            // Its agent can't publish into the app's own place (team-apps TA-R16).
+                            true => "It can't be opened again yet: publishing to a shared app \
+                                     isn't possible yet."
+                                .to_string(),
+                            false => format!(
+                                "It opens again once its agent publishes it at the same address, {}.",
+                                plain(&back.list.page.path)
+                            ),
+                        };
                         lines.push(format!(
-                            "  {name}: the data is back, its published files aren't. It opens \
-                             again once its agent publishes it at the same address, {}.",
-                            plain(&back.list.page.path)
+                            "  {name}: the data is back, its published files aren't. {again}"
                         ));
                     }
                 }

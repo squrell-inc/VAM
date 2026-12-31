@@ -248,6 +248,27 @@ impl CopiesLab {
         self.add_version(page, &files(data));
     }
 
+    /// Shares the app with the whole company, which moves it into its own place (team-apps
+    /// TA-R1). Answers that place.
+    pub fn move_out(&self, page: &str, watch: crate::app_move::Watch) -> String {
+        let changes = crate::page_data::turn::Changes {
+            store: self.store.clone(),
+            layout: self.layout.clone(),
+            queues: Box::leak(Box::default()),
+            machines: crate::app_idle::made_up::Machines::stuck(),
+        };
+        let row = self.store.get_page_any_owner(page).unwrap().unwrap();
+        let shared = changes.share_watched(
+            row,
+            crate::page_share::Audience::without_levels("org", &[]),
+            watch,
+        );
+        self.rt.block_on(shared).unwrap();
+        let row = self.store.get_page_any_owner(page).unwrap().unwrap();
+        assert_ne!(row.space_id, SPACE);
+        row.space_id
+    }
+
     /// Publishes other files for an app that is there.
     pub fn publish_again(&self, page: &str, extra: &[(&str, &[u8])]) {
         let row = self.store.get_page_any_owner(page).unwrap().unwrap();
@@ -277,6 +298,8 @@ impl CopiesLab {
                 bytes_total: stored.bytes_total,
                 asset_count: stored.asset_count,
                 clean_report: "[]",
+                published_by: None,
+                made_from: None,
             })
             .unwrap();
     }

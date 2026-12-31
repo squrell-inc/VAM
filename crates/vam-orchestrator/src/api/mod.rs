@@ -35,8 +35,10 @@ pub mod notifications;
 pub mod org_secrets_admin;
 mod outcomes;
 pub mod page_actions;
+pub mod page_activity;
 pub mod page_calls;
 pub mod page_data;
+pub mod page_owner;
 pub mod page_templates;
 pub mod pages;
 mod paging;
@@ -282,6 +284,7 @@ pub fn router(state: AppState) -> Router {
         .merge(node_sharing::routes())
         .merge(node_theme::routes())
         .merge(page_data::routes())
+        .merge(page_owner::routes())
         .merge(pages::routes())
         .merge(page_calls::routes())
         .merge(page_actions::routes())
@@ -1318,7 +1321,12 @@ async fn get_session_egress_ca(
     let operator = auth.role() == crate::users::UserRole::Operator
         || auth.owner_user_id() == crate::users::OPERATOR_USER_ID;
     let record = if operator {
-        state.store.load_session(&id)?
+        let record = state.store.load_session(&id)?;
+        // A session in an app's own place is "not found" by id for everyone (team-apps TA-R22).
+        if state.store.is_app_place(&record.workspace_id)? {
+            return Err(OrchestratorError::NotFound(format!("session '{id}' not found")).into());
+        }
+        record
     } else {
         state
             .store
@@ -5368,6 +5376,7 @@ async fn drive_resumed_guest(
 ) -> Result<(), OrchestratorError> {
     // AA-R504: written again from what is stored now, for this task only.
     let inputs = crate::risky_step_facts::apply(store, run_id, session_id, Some(inputs));
+    let inputs = crate::run_person::apply(store, run_id, inputs);
     let task_outcome = match crate::driver::run_task_on_guest_classified(
         vsock_path,
         lease,
@@ -5732,6 +5741,8 @@ async fn dispatch_run_prompt(
     let _ = store.begin_active_segment(&run_id, unix_now_secs());
     // AA-R504: the facts of this task. They go to the guest and are never stored with the run.
     let inputs = crate::risky_step_facts::apply(store.as_ref(), &run_id, &session_id, inputs);
+    // TA-R181: the person of the run, for a test of an app.
+    let inputs = crate::run_person::apply(store.as_ref(), &run_id, inputs);
     let outcome = crate::driver::run_task_on_guest_classified(
         &vsock_path,
         &lease,

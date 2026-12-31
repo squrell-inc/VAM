@@ -87,6 +87,7 @@ impl Core<'_> {
             files: self.files.clone(),
             ask,
             limit_ms: time.as_millis() as u64,
+            no_values: false,
         };
         let started = |group: u32| self.lease.running(group);
         let data = copy.map(|copy| &copy.folder);
@@ -328,6 +329,7 @@ impl Test<'_> {
                 // A test is the agent's press (FA-R283).
                 by: Some(By::Agent),
                 at: at.clone(),
+                person: Some(self.core.setting.person.to_string()).filter(|name| !name.is_empty()),
             };
             let ran = self.core.ask(ask, Some(self.copy)).await?;
             self.on_first = None;

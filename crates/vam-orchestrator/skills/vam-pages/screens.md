@@ -70,7 +70,7 @@ add = Form("add_person", [Input("name", "New person", required: true)], submit: 
 route person(id: integer) "Person"
 screen = Column([Back(), Heading(data.person.name), list, add])
 list = Table(data.notes_of, [Col("Note", item.body)], empty: "No notes yet")
-add = Form("add_note", [Input("body", "Note", required: true)], values: {person: data.person.id})
+add = Form("add_note", [Input("body", "Note", required: true)], values: {contact: data.person.id})
 ```
 
 `apps/club/screens/notes.blocks`
@@ -102,8 +102,8 @@ select body, person from note order by id;
 -- name: add_person (name: text) :free "{name} added"
 insert into person (name) values (:name);
 
--- name: add_note (person: integer, body: text) :free "Noted"
-insert into note (person, body) values (:person, :body);
+-- name: add_note (contact: integer, body: text) :free "Noted"
+insert into note (person, body) values (:contact, :body);
 
 -- name: set_stage (id: integer, stage: text) :ask "Now {stage}"
 update person set stage = :stage where id = :id;

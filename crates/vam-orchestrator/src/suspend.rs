@@ -1431,31 +1431,49 @@ pub async fn wait_for_park_write(
 fn drop_stored(connection: &Connection, run_ids: &[String]) -> Result<usize, OrchestratorError> {
     let mut dropped = 0;
     for run_id in run_ids {
-        let dir: Option<String> = connection
-            .query_row(
-                "SELECT dir FROM run_suspend WHERE run_id = ?1",
-                params![run_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(dir) = dir else { continue };
-        let dir = PathBuf::from(dir);
-        let under_suspend = dir
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == SUSPEND_DIR);
-        if under_suspend {
-            remove_dir_quietly(&dir);
-        } else {
-            tracing::warn!(
-                "[suspend] run '{run_id}': the row names {}, not under a {SUSPEND_DIR} folder; its row goes, the folder stays",
-                dir.display()
-            );
-        }
-        connection.execute("DELETE FROM run_suspend WHERE run_id = ?1", params![run_id])?;
+        let Some(dir) = take_row(connection, run_id)? else {
+            continue;
+        };
         dropped += 1;
+        remove_taken(&dir);
     }
     Ok(dropped)
+}
+
+/// Deletes the row of one run and answers its folder, `None` without a row.
+fn take_row(connection: &Connection, run_id: &str) -> Result<Option<PathBuf>, OrchestratorError> {
+    let dir: Option<String> = connection
+        .query_row(
+            "SELECT dir FROM run_suspend WHERE run_id = ?1",
+            params![run_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(dir) = dir else { return Ok(None) };
+    connection.execute("DELETE FROM run_suspend WHERE run_id = ?1", params![run_id])?;
+    let dir = PathBuf::from(dir);
+    let under_suspend = dir
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == SUSPEND_DIR);
+    if !under_suspend {
+        tracing::warn!(
+            "[suspend] run '{run_id}': the row names {}, not under a {SUSPEND_DIR} folder; its row goes, the folder stays",
+            dir.display()
+        );
+    }
+    Ok(Some(dir))
+}
+
+/// Deletes the folder of a row that [`take_row`] took, when it is one of ours.
+pub(crate) fn remove_taken(dir: &Path) {
+    let under_suspend = dir
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == SUSPEND_DIR);
+    if under_suspend {
+        remove_dir_quietly(dir);
+    }
 }
 
 fn run_ids_by(
@@ -1486,14 +1504,34 @@ pub(crate) fn drop_rows_of_space(
     connection: &Connection,
     space_id: &str,
 ) -> Result<usize, OrchestratorError> {
-    let run_ids = run_ids_by(
+    drop_stored(connection, &runs_of_space(connection, space_id)?)
+}
+
+/// The rows of [`drop_rows_of_space`] alone, for a transaction that may still fail: the folders
+/// are answered, and [`remove_taken`] deletes them after the commit. A stop between leaves folders
+/// without a row, which the next start removes (SU-R13).
+pub(crate) fn take_rows_of_space(
+    connection: &Connection,
+    space_id: &str,
+) -> Result<Vec<PathBuf>, OrchestratorError> {
+    let mut dirs = Vec::new();
+    for run_id in runs_of_space(connection, space_id)? {
+        dirs.extend(take_row(connection, &run_id)?);
+    }
+    Ok(dirs)
+}
+
+fn runs_of_space(
+    connection: &Connection,
+    space_id: &str,
+) -> Result<Vec<String>, OrchestratorError> {
+    run_ids_by(
         connection,
         "SELECT run_id FROM run_suspend
          WHERE run_id IN (SELECT run_id FROM runs WHERE space_id = ?1)
             OR (kind = 'between_runs' AND workspace_id = ?1)",
         space_id,
-    )?;
-    drop_stored(connection, &run_ids)
+    )
 }
 
 /// SU-R23: deletes the thread's between-runs snapshot (the thread was deleted).

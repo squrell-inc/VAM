@@ -94,7 +94,7 @@ macro_rules! own_choices {
     () => {
         "FROM tool_choices c JOIN spaces s ON s.space_id = c.space_id \
          WHERE s.owner_user_id = ?1 AND s.agent_urn = ?2 AND s.hidden_for_job IS NULL \
-         AND c.run_id = ''"
+         AND s.app_place_of IS NULL AND c.run_id = ''"
     };
 }
 
@@ -162,7 +162,7 @@ fn require_listable(
     let listable = connection
         .query_row(
             "SELECT 1 FROM spaces WHERE space_id = ?1 AND owner_user_id = ?2 \
-             AND agent_urn IS NOT NULL AND hidden_for_job IS NULL",
+             AND agent_urn IS NOT NULL AND hidden_for_job IS NULL AND app_place_of IS NULL",
             params![workspace, owner],
             |_| Ok(()),
         )

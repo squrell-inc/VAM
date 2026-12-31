@@ -1110,7 +1110,9 @@ impl<'w, 'a, 's> Walker<'w, 'a, 's> {
                 IssueKind::ReservedAttribute,
                 line,
                 format!("`{name}` works only in an app made from Blocks"),
-                if name.starts_with("data-vam-ask") {
+                if name == "data-vam-approvers" {
+                    "remove it; VAM writes it on the buttons that `page.json` marks"
+                } else if name.starts_with("data-vam-ask") {
                     "remove it, or make the page an app and use Ask(label, text)"
                 } else {
                     "remove it, or make the page an app and use Dialog, Detail or Filter"
