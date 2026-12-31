@@ -173,6 +173,13 @@ fn crm() -> Files {
 
 /// Reads and checks `files` as a publish does, and says that nothing warns.
 fn published(files: &Files) -> (vam_spec::app_files::App, Value, Checked) {
+    let (app, page_json, checked) = publish(files);
+    assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
+    (app, page_json, checked)
+}
+
+/// Reads and checks `files` as a publish does.
+fn publish(files: &Files) -> (vam_spec::app_files::App, Value, Checked) {
     let raw = files
         .iter()
         .map(|(name, text)| (name.clone(), text.clone().into_bytes()));
@@ -185,7 +192,6 @@ fn published(files: &Files) -> (vam_spec::app_files::App, Value, Checked) {
     let (manifest, _) = small_app::made_page_json(&app, &columns, &Default::default(), 120)
         .expect("page.json is made");
     let checked = small_app::page_faults(files, &app, &manifest.value).expect("no fault");
-    assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
     assert_eq!(small_app::risky_name_warnings(&app), []);
     (app, manifest.value, checked)
 }
@@ -413,7 +419,18 @@ fn the_examples_of_the_chapters_run_on_rows() {
     );
     assert_ne!(&shown, person);
     *person = shown;
-    let (_, page_json, checked) = published(&files);
+    let (_, page_json, checked) = publish(&files);
+    // `logic.md` shows two actions that no screen of the chapters asks for.
+    let warnings: Vec<&str> = checked
+        .warnings
+        .iter()
+        .map(|w| w.message.as_str())
+        .collect();
+    assert_eq!(
+        warnings,
+        ["add_member", "add_notes"]
+            .map(|name| format!("action '{name}' is not used by any Form or Button"))
+    );
     let (_dir, folder) = folder();
     for (action, values, message) in [
         ("add_person", json!({"name": "Ada"}), "Ada added"),
