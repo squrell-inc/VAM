@@ -394,8 +394,14 @@ async fn press(
     if left(core.deadline).is_zero() || core.lease.cancelled() {
         return Ok(press.result("not_run").into());
     }
+    if manifest.effects.contains(&wanted.button) {
+        let why = "it calls a connected tool, which a test does not do";
+        return Ok(press.result("connected_tool").message(why).into());
+    }
     if !app.actions.iter().any(|a| a.name == wanted.button) {
-        let names: Vec<&str> = app.actions.iter().map(|a| a.name.as_str()).collect();
+        let actions = app.actions.iter().map(|a| a.name.as_str());
+        let tools = manifest.effects.iter().map(String::as_str);
+        let names: Vec<&str> = actions.chain(tools).collect();
         let why = format!("the app has: {}", names.join(", "));
         return Ok(press.result("no_such_button").long_message(&why).into());
     }

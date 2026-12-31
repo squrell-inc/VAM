@@ -3,6 +3,7 @@
 //! `actions.sql` here. The line of an issue is one of `app.blocks`.
 
 use super::issue::{Code, Issue};
+use crate::app_files::App;
 
 /// The words of the check, and what they are for an app made of files. A longer one stands before
 /// a shorter one that is part of it.
@@ -63,8 +64,11 @@ const LOGIC_WORDS: [(&str, &str); 7] = [
     ("as in actions.sql", "as in its action"),
 ];
 
-/// Says `issue` in the words of an app made of files; `logic` when it has actions in `logic/`.
-pub(super) fn reword(issue: &mut Issue, logic: bool) {
+/// Says `issue` in the words of an app made of files; `app` is what its files say, if they are
+/// at hand.
+pub(super) fn reword(issue: &mut Issue, app: Option<&App>) {
+    let logic = app.is_some_and(|app| app.actions.iter().any(|a| a.logic.is_some()));
+    let tools = app.is_some_and(|app| !app.tools.is_empty());
     let more: &[(&str, &str)] = if logic { &LOGIC_WORDS } else { &[] };
     for text in [&mut issue.message, &mut issue.fix] {
         for (old, new) in WORDS.iter().chain(more) {
@@ -74,7 +78,8 @@ pub(super) fn reword(issue: &mut Issue, logic: bool) {
         }
     }
     match issue.code {
-        Code::UnknownAction => {
+        // With a `tools.json`, the names that the fault lists have its buttons too.
+        Code::UnknownAction if !tools => {
             issue
                 .fix
                 .push_str("; buttons for connected tools are not in this part");

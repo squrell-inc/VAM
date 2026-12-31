@@ -51,11 +51,11 @@ None.
 
 **FA-R390** WHEN an app has `tools.json` THE SYSTEM SHALL read it as today's map of `effects`: by name, `label`, `tool`, `args` and `values`, and put it into `page.json` as `effects`, with all of today's rules, limits and questions to the owner. Its names count with the actions: none twice, none that starts with `go_` or is `back`. Faults name `tools.json` and the entry.
 Proves: an-app-made-of-files-has-a-tool-button; Unproven (unit test: vam-spec each fault of `effects`, a name that is also in `actions/`)
-Status: pending
+Status: met
 
 **FA-R391** WHEN a tool button is pressed on a screen THE SYSTEM SHALL do what it does in an old app: ask the owner each time, with VAM's own words for the tool. No action of the app runs and its data stays. `use_app` and `try_app` never press one, as today.
 Proves: an-app-made-of-files-has-a-tool-button; Unproven (unit test: vam-orchestrator a press by an agent is refused as today)
-Status: pending
+Status: met
 
 ### Testing
 
