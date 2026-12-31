@@ -19,6 +19,7 @@ use crate::manager::SessionManager;
 use crate::page_calls::Reply;
 use crate::page_share::Level;
 use crate::pages::PageRow;
+use crate::whose_words::{pause_for_outside_words, AppRef, Cause};
 use crate::workflow::SqliteWorkflowStore;
 
 const RUN_ENDED: &str = "run_ended: the run was stopped or has ended";
@@ -84,6 +85,16 @@ pub(super) fn still(call: &Call<'_>) -> Result<(PageRow, app_call::MayPress), Pu
         return Err(changed());
     }
     Ok((page, may))
+}
+
+/// Marks the chat as holding the words of the app, before a refusal or a warning that came from
+/// its data is answered (TA-R109).
+pub(super) fn mark_words(call: &Call<'_>) -> Result<(), PublishError> {
+    let cause = Cause::AppWords(Some(AppRef::of(&call.plan.page_id)));
+    pause_for_outside_words(call.store, call.session_id, cause).map_err(|e| {
+        tracing::error!("the words of a shared app were not marked: {e}");
+        fault("page_not_saved: the publish could not be checked")
+    })
 }
 
 /// Why the place gave no machine, as the agent is told.

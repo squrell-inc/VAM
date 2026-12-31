@@ -38,6 +38,7 @@ fn ask(files: &Files, ask: CoreAsk) -> CoreAnswer {
         files: files.clone(),
         ask,
         limit_ms: 30_000,
+        no_values: false,
     });
     assert!(got.ok, "{got:?}");
     got
@@ -232,6 +233,7 @@ fn the_guides_change_file_and_a_table_made_anew_lose_no_row() {
             data_folder: at(&folder),
         },
         limit_ms: 30_000,
+        no_values: false,
     });
     let why = refused.error.expect("the change is refused").message;
     assert!(why.contains("open_todo"), "{why}");
@@ -260,6 +262,7 @@ fn the_guides_change_file_and_a_table_made_anew_lose_no_row() {
             }),
         },
         limit_ms: 30_000,
+        no_values: false,
     });
     assert!(!refused.ok, "{refused:?}");
     let faults = refused.core.expect("the faults").faults;

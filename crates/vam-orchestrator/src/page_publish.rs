@@ -49,7 +49,7 @@ use crate::data_sets::reading;
 use crate::data_sets::starting::report_moves;
 use crate::manager::SessionManager;
 use crate::page_clean::{guarded, CHECK_BUDGET, CHECK_FAILED};
-use crate::pages::{NewVersion, PageRow, Published, VersionRow, MAX_PAGES_PER_SPACE};
+use crate::pages::{NewVersion, PageRow, Published, Shown, VersionRow, MAX_PAGES_PER_SPACE};
 use crate::session::ToolCatalogEntry;
 use crate::small_app::{self, CheckFound, NoAnswer, CANT_RUN};
 use crate::turn_commit::TurnCommitRow;
@@ -70,6 +70,8 @@ const NOT_APPROVED: &str =
     "page_refused: this publish of a shared app was not approved, publish again";
 /// What the answer says when a publish to a shared app asked for a refresh (team-apps TA-R140).
 const NO_REFRESH: &str = "`refresh` was left out: a shared app is not refreshed by an agent";
+/// The warning of a failed prepare when the chat could not be marked for its words.
+const NOT_PREPARED: &str = "The app is published, but VAM could not make its tables and screen";
 /// Prefix of a page manifest's file name in the Space's manifest folder.
 pub const MANIFEST_PREFIX: &str = "page-";
 const INDEX_FILE: &str = "index.html";
@@ -918,12 +920,14 @@ struct Small {
 
 impl Small {
     /// The warnings of the publish with what the look found: what it says of the data first, and
-    /// those of too many rows where an old app has them. `root` is the app folder.
+    /// those of too many rows where an old app has them. `root` is the app folder. Says also
+    /// whether any of them came from the data.
     async fn warnings_after(
         self,
         root: String,
         looked: in_the_line::Looked,
-    ) -> Vec<(String, String)> {
+    ) -> (Vec<(String, String)>, bool) {
+        let mut from_data = looked.warning.is_some();
         let Small {
             checked,
             judged,
@@ -939,12 +943,13 @@ impl Small {
                 root,
             };
             let rows = data_warnings(trial, HashMap::new(), CHECK_BUDGET).await;
+            from_data |= !rows.is_empty();
             warnings.splice(rows_at..rows_at, rows);
         }
         if let Some(text) = looked.warning {
             warnings.insert(0, (DATA_PATH.to_string(), text));
         }
-        warnings
+        (warnings, from_data)
     }
 }
 
@@ -1804,12 +1809,21 @@ async fn publish(
             path: &at.path,
             place: place.as_ref(),
         };
-        let looked = in_the_line::look(&in_line, page.as_ref(), published, &small.files).await?;
+        let looked = in_the_line::look(&in_line, page.as_ref(), published, &small.files).await;
+        // A refusal can say what the data of a shared app is like.
+        if let (Some(call), Err(_)) = (&call, &looked) {
+            shared::mark_words(call)?;
+        }
+        let looked = looked?;
         // Nothing is prepared on a machine that has lost the app's data.
         to_prepare = (!looked.data_missing).then(|| (small.files.clone(), looked.runs));
         data_warning = looked.warning.clone();
         let root = root_of(&args.path);
-        prepared.warn(small.warnings_after(root, looked).await);
+        let (said, from_data) = small.warnings_after(root, looked).await;
+        if let Some(call) = call.as_ref().filter(|_| from_data) {
+            shared::mark_words(call)?;
+        }
+        prepared.warn(said);
         // Meanwhile another publish may have taken the folder or the Space's last place.
         has_room(prepared.data.as_ref(), known)?;
     }
@@ -1830,7 +1844,17 @@ async fn publish(
     let clean_report = prepared.clean_report;
     let mut warnings = prepared.answer_warnings;
     // Asked once more right before the version is stored: the look and the trial were waits too.
-    let now = call.as_ref().map(shared::still).transpose()?;
+    // What a refused publish has stored is named by no version.
+    let unstore = || {
+        if !store
+            .page_manifest_in_use(&stored.manifest_hash)
+            .unwrap_or(true)
+        {
+            delete_manifest(store, layout, &at.space_id, &stored.manifest_hash);
+        }
+    };
+    let now = call.as_ref().map(shared::still).transpose();
+    let now = now.inspect_err(|_| unstore())?;
     // The note of a shared app stays as it is (TA-R140).
     let refresh_note = match &now {
         Some((page, _)) => page.refresh_note.as_deref(),
@@ -1858,10 +1882,17 @@ async fn publish(
         made_from: shared.map(|shared| shared.plan.base),
     };
     let published = match shared {
-        Some(Shared { plan, .. }) => store
-            .publish_to_shared_app(&version, &plan.page_id, &ctx.space_id, folder)
-            .map_err(|_| recorded())?
-            .ok_or_else(|| typed(card::CHANGED))?,
+        Some(Shared { plan, .. }) => {
+            let shown = Shown {
+                title: &plan.app_title,
+                people: plan.people,
+            };
+            store
+                .publish_to_shared_app(&version, &plan.page_id, &ctx.space_id, folder, &shown)
+                .map_err(|_| recorded())
+                .and_then(|out| out.ok_or_else(|| typed(card::CHANGED)))
+                .inspect_err(|_| unstore())?
+        }
         None => store
             .publish_page_version(&version)
             .map_err(|_| recorded())?,
@@ -1894,7 +1925,14 @@ async fn publish(
             place: place.as_ref(),
         };
         let prepared = in_the_line::prepare(&in_line, &published.page_id, files, runs).await;
-        if let Some(warning) = prepared {
+        if let Some(mut warning) = prepared {
+            // The version is stored, so a chat that can't be marked is told no words instead.
+            if call
+                .as_ref()
+                .is_some_and(|call| shared::mark_words(call).is_err())
+            {
+                warning = NOT_PREPARED.to_string();
+            }
             // After a failed trial of the changes there is one warning of them (FA-R74).
             if runs.changes && !runs.tried {
                 warnings.retain(|said| Some(said) != data_warning.as_ref());

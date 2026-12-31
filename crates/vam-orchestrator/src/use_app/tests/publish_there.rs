@@ -2,6 +2,8 @@
 //! at its turn in the app's line, which machine is asked, and the one commit. The guest is not
 //! there; the scenarios in `e2e/scenarios/` run the app's logic.
 
+use crate::page_share::Reach;
+use crate::pages::Shown;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -220,15 +222,28 @@ fn the_version_and_the_folders_base_are_one_commit() {
         published_by: Some(MIRA),
         made_from: Some(made_from),
     };
+    let shown = Shown {
+        title: &page.title,
+        people: w.store.reach_of_app(&crm).unwrap(),
+    };
     let store = |made_from, folder: &str| {
         w.store
-            .publish_to_shared_app(&version(made_from), &crm, &folder_space, folder)
+            .publish_to_shared_app(&version(made_from), &crm, &folder_space, folder, &shown)
             .unwrap()
             .map(|published| published.version)
     };
     // Not the version the app is at, and a folder that is not linked: nothing is written.
     assert_eq!(store(2, FOLDER), None);
     assert_eq!(store(1, "apps/other"), None);
+    assert_eq!(versions(&w), (1, 1));
+    // Another title than the card showed, or more people.
+    for (title, people) in [("Another", shown.people), ("Harbour CRM", Reach::People(0))] {
+        let other = Shown { title, people };
+        let stored =
+            w.store
+                .publish_to_shared_app(&version(1), &crm, &folder_space, FOLDER, &other);
+        assert!(stored.unwrap().is_none());
+    }
     assert_eq!(versions(&w), (1, 1));
     assert_eq!(store(1, FOLDER), Some(2));
     assert_eq!(versions(&w), (2, 2));
