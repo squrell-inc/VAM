@@ -1408,3 +1408,50 @@ fn the_gate_wants_what_takes_a_box_written_apart() {
         assert!(!gate::passes(&bad, false), "{bad}");
     }
 }
+
+#[test]
+fn a_transition_names_properties_and_nothing_else() {
+    for fine in [
+        "transition: color 1s",
+        "transition: all var(--h-fast) var(--h-ease)",
+        "transition: outline-offset 1s, display 0.2s",
+        "transition: none",
+        "transition: 1s --mine",
+        "transition-property: none",
+        "transition-property: color, object-fit",
+    ] {
+        passes(&format!(".hot {{ {fine} }}"));
+    }
+    for bad in [
+        "transition: allow-discrete 1s",
+        "transition: 1s allow-discrete",
+        "transition: display 1s allow-discrete",
+        "transition: 1s ALLOW-Discrete",
+        "transition: 1s \\61llow-discrete",
+        "transition: color 1s, allow-discrete 0s 2s",
+        "transition: 1s glow",
+        "transition-property: allow-discrete",
+        "transition-property: color, glow",
+        "transition-behavior: allow-discrete",
+        "--t: allow-discrete; transition: 1s var(--t)",
+        "transition: 1s var(--none, allow-discrete)",
+    ] {
+        refused(&format!(".hot {{ {bad} }}"));
+    }
+}
+
+#[test]
+fn the_gate_lets_no_display_wait() {
+    let guard = selector::guard();
+    let may = "@media (prefers-reduced-motion:no-preference)";
+    let rule = |said: &str| format!("{may}{{.hot{guard}{{{said}}}}}");
+    assert!(gate::passes(&rule("transition:display 1s"), false));
+    for bad in [
+        "transition:allow-discrete 1s",
+        "transition:display 1s allow-discrete",
+        "transition-behavior:allow-discrete",
+        "--t:allow-discrete",
+    ] {
+        assert!(!gate::passes(&rule(bad), false), "{bad}");
+    }
+}
