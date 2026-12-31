@@ -54,6 +54,8 @@ fn publish(store: &SqliteWorkflowStore, space: &str, name: &str) -> String {
         bytes_total: 1,
         asset_count: 0,
         clean_report: "[]",
+        published_by: None,
+        made_from: None,
     });
     made.unwrap().page_id
 }
@@ -1398,6 +1400,8 @@ mod machine {
                 bytes_total: stored.bytes_total,
                 asset_count: stored.asset_count,
                 clean_report: "[]",
+                published_by: None,
+                made_from: None,
             })
             .unwrap();
         let press = async |key: String| {
@@ -1427,4 +1431,123 @@ mod machine {
         }
         assert!(refused);
     }
+}
+
+/// A row of either kind, as a copy would store it.
+fn link_row(store: &SqliteWorkflowStore, row: (&str, &str, &str, i64), kind: &str, state: &str) {
+    let (space, path, page, made_at) = row;
+    let conn = store.connection.lock().unwrap();
+    conn.execute(
+        "INSERT INTO app_copies (space_id, path, page_id, base_version, made_at, kind, state) \
+         VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6)",
+        rusqlite::params![space, path, page, made_at, kind, state],
+    )
+    .unwrap();
+}
+
+fn count(store: &SqliteWorkflowStore, query: &str) -> i64 {
+    let conn = store.connection.lock().unwrap();
+    conn.query_row(query, [], |r| r.get(0)).unwrap()
+}
+
+/// TA-R152: every rule about an app that left a workspace reads `moved` only, and only
+/// `linked_app` sees a copy.
+#[test]
+fn only_linked_app_reads_the_link_of_a_copy() {
+    let store = SqliteWorkflowStore::in_memory().unwrap();
+    let page = publish(&store, "sp_place", "snacks");
+    link_row(&store, ("sp_old", "apps/snacks", &page, 7), "moved", "made");
+    // Later than the move, so a reader of the last link would take it.
+    link_row(
+        &store,
+        ("sp_mate", "apps/snacks-2", &page, 9),
+        "copy",
+        "being_made",
+    );
+
+    assert_eq!(store.moved_from().unwrap(), ["sp_old"]);
+    assert!(store.links_of_space("sp_mate").unwrap().is_empty());
+    assert!(store.moved_data_folders("sp_mate").unwrap().is_empty());
+    assert!(store.marked_folders("sp_mate").unwrap().is_empty());
+    assert_eq!(
+        store.link_of_page(&page).unwrap().unwrap().space_id,
+        "sp_old"
+    );
+
+    let linked = |space, folder| store.linked_app(space, folder).unwrap();
+    let copy = linked("sp_mate", "apps/snacks-2").unwrap();
+    assert!(copy.copy && copy.being_made && copy.link.page_id == page);
+    let moved = linked("sp_old", "apps/snacks").unwrap();
+    assert!(!moved.copy && !moved.being_made);
+    assert!(linked("sp_mate", "apps/snacks").is_none());
+    sql(
+        &store,
+        "INSERT INTO background_jobs (job_id, owner_user_id, agent_urn, main_space_id,
+             main_thread_id, parent_run_id, copy_space_id, copy_thread_id, run_id, title, state,
+             created_at)
+         VALUES ('job', 'alice', 'a', 'sp_mate', 'th', 'r', 'sp_job', 'th2', 'r2', 't', 'running',
+             1)",
+    );
+    assert!(linked("sp_job", "apps/snacks-2").is_some());
+
+    // TA-R144: a folder with a link to a dead app and one to a living one is the living one's.
+    link_row(
+        &store,
+        ("sp_mate", "apps/snacks-2", "pg_dead", 11),
+        "copy",
+        "made",
+    );
+    assert_eq!(
+        linked("sp_mate", "apps/snacks-2").unwrap().link.page_id,
+        page
+    );
+}
+
+/// TA-R144: the links of copies go with the app and with the workspace; the `moved` ones stay.
+/// A colleague's workspace takes nothing of the app along.
+#[test]
+fn a_copys_link_goes_with_the_app_and_with_its_workspace() {
+    let store = SqliteWorkflowStore::in_memory().unwrap();
+    let page = publish(&store, "sp_place", "snacks");
+    link_row(&store, ("sp_old", "apps/snacks", &page, 7), "moved", "made");
+    link_row(&store, ("sp_mate", "apps/snacks", &page, 8), "copy", "made");
+    link_row(
+        &store,
+        ("sp_other", "apps/snacks", &page, 9),
+        "copy",
+        "made",
+    );
+    let copies = "SELECT COUNT(*) FROM app_copies WHERE kind = 'copy'";
+    let chats = "SELECT COUNT(*) FROM pages WHERE origin_thread_id = 'th_1'";
+
+    let conn = store.connection.lock().unwrap();
+    crate::app_retention::erase_space_rows(&conn, "sp_mate").unwrap();
+    drop(conn);
+    assert_eq!(count(&store, copies), 1);
+    assert_eq!(count(&store, chats), 1, "the app's chat is the owner's");
+    assert!(store.get_page_any_owner(&page).unwrap().is_some());
+
+    crate::pages::delete_page_rows(&store.connection.lock().unwrap(), &page).unwrap();
+    assert_eq!(count(&store, copies), 0);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM app_copies"), 1);
+    assert!(store.linked_app("sp_old", "apps/snacks").unwrap().is_none());
+}
+
+/// TA-5.3: a link from before the kinds is a moved app's.
+#[test]
+fn a_link_from_before_is_a_moved_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vam.db");
+    let open = || SqliteWorkflowStore::open(&path).unwrap();
+    sql(
+        &open(),
+        "DROP TABLE app_copies;
+         CREATE TABLE app_copies (space_id TEXT NOT NULL, path TEXT NOT NULL,
+             page_id TEXT NOT NULL, base_version INTEGER NOT NULL, made_at INTEGER NOT NULL,
+             PRIMARY KEY (space_id, path, page_id));
+         INSERT INTO app_copies VALUES ('sp_old', 'apps/snacks', 'pg_1', 3, 7);",
+    );
+    let store = open();
+    assert_eq!(store.links_of_space("sp_old").unwrap().len(), 1);
+    assert_eq!(store.moved_from().unwrap(), ["sp_old"]);
 }

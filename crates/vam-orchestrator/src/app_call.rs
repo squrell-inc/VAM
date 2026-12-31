@@ -1673,6 +1673,10 @@ fn write_failed_event_without_a_run(
     else {
         return;
     };
+    // A version that no run published has no run to carry the event.
+    if version.run_id.is_empty() {
+        return;
+    }
     if let Some(set) = pressed_set(store, ctx, target) {
         crate::app_data::emit_checkpoint_failed(store, &version.run_id, reason, &set);
     }
@@ -2265,6 +2269,8 @@ mod tests {
                 bytes_total: 1,
                 asset_count: 0,
                 clean_report: "[]",
+                published_by: None,
+                made_from: None,
             })
             .unwrap();
         c.page.page_id = published.page_id;

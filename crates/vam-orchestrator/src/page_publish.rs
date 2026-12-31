@@ -62,6 +62,8 @@ pub const MAX_REFRESH_CHARS: usize = 1000;
 const MOVED_AWAY: &str =
     "page_refused: this app is shared and lives in its own place; publishing to \
                           it is not possible yet";
+/// The folder of a copy that may or may not have arrived (team-apps TA-R132).
+const BEING_MADE: &str = "page_refused: the folder may be there; take a new copy";
 /// Prefix of a page manifest's file name in the Space's manifest folder.
 pub const MANIFEST_PREFIX: &str = "page-";
 const INDEX_FILE: &str = "index.html";
@@ -1306,6 +1308,8 @@ pub fn publish_copy(
             bytes_total: stored.bytes_total,
             asset_count: stored.asset_count,
             clean_report: "[]",
+            published_by: Some(req.owner),
+            made_from: None,
         })
         .map_err(|_| failed("the page could not be recorded", String::new()))
         .inspect(|_| {
@@ -1457,13 +1461,18 @@ pub async fn run(
     store
         .refuse_if_space_is_going(&ctx.space_id)
         .map_err(|e| typed(format!("page_not_saved: {e}")))?;
-    // The folder of a moved app would make a second app (TA-R16).
-    if args.kind == "app"
-        && store
-            .moved_away(&ctx.space_id, &args.path)
-            .map_err(|_| fault("page_not_saved: the page could not be recorded"))?
-    {
-        return Err(typed(MOVED_AWAY));
+    // A linked folder would make a second app (TA-R16).
+    let folder = args.path.rsplit_once('/').filter(|_| args.kind == "app");
+    if let Some((folder, _)) = folder {
+        let linked = store
+            .linked_app(&ctx.space_id, folder)
+            .map_err(|_| fault("page_not_saved: the page could not be recorded"))?;
+        if let Some(linked) = linked {
+            return Err(typed(match linked.being_made {
+                true => BEING_MADE,
+                false => MOVED_AWAY,
+            }));
+        }
     }
     if !publish_rate().allow(run_id, Instant::now()) {
         return Err(typed(format!(
@@ -1677,6 +1686,8 @@ pub async fn run(
             bytes_total: stored.bytes_total,
             asset_count: stored.asset_count,
             clean_report: &clean_report,
+            published_by: Some(&ctx.owner),
+            made_from: None,
         })
         .map_err(|_| fault("page_not_saved: the page could not be recorded"))?;
 
@@ -5564,6 +5575,8 @@ more = Card([Text("More")])
                     bytes_total: 1,
                     asset_count: 0,
                     clean_report: "[]",
+                    published_by: None,
+                    made_from: None,
                 })
                 .unwrap();
         }
@@ -5639,6 +5652,8 @@ more = Card([Text("More")])
                 bytes_total: 1,
                 asset_count: 1,
                 clean_report: "[]",
+                published_by: None,
+                made_from: None,
             })
             .unwrap();
         // Files that are not page manifests are left alone.

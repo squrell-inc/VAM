@@ -1331,6 +1331,8 @@ fn publish_in(store: &SqliteWorkflowStore, space_id: &str, path: &str) {
             bytes_total: 1,
             asset_count: 0,
             clean_report: "{}",
+            published_by: None,
+            made_from: None,
         })
         .expect("published");
 }

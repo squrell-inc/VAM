@@ -117,6 +117,8 @@ fn publish_in(w: &World, space: &str, owner: &str, folder: &str, title: &str, m:
             bytes_total: 1,
             asset_count: 0,
             clean_report: "{}",
+            published_by: None,
+            made_from: None,
         })
         .unwrap();
     // The card is made in a later second than the publish, as with a person in between.

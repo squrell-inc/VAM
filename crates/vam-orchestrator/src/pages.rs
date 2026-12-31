@@ -143,6 +143,8 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     // Team-apps TA-R40: the levels on an app. Empty in every row from before, which opens nothing.
     crate::spaces::add_column_if_missing(connection, "pages", "org_level", "TEXT")?;
     crate::spaces::add_column_if_missing(connection, "page_audience_users", "level", "TEXT")?;
+    crate::spaces::add_column_if_missing(connection, "page_versions", "published_by", "TEXT")?;
+    crate::spaces::add_column_if_missing(connection, "page_versions", "made_from", "INTEGER")?;
     Ok(())
 }
 
@@ -192,6 +194,12 @@ pub(crate) fn delete_page_rows(
     // What a restore brought back about its agent, with the people who may use it.
     tx.execute(
         "DELETE FROM restored_agents WHERE page_id = ?1",
+        params![page_id],
+    )?;
+    // The folders of copies are ordinary folders again (team-apps TA-R144). The link of a moved
+    // app stays while old saves need it.
+    tx.execute(
+        "DELETE FROM app_copies WHERE page_id = ?1 AND kind = 'copy'",
         params![page_id],
     )?;
     // DB-R15: every pin of the page goes in the same transaction.
@@ -309,10 +317,14 @@ pub struct VersionRow {
     pub asset_count: i64,
     pub clean_report: String,
     pub created_at: i64,
+    /// The person who published it. `None` for a version from before, or from a restore.
+    pub published_by: Option<String>,
+    /// The version that the folder was copied from, or that was gone back to.
+    pub made_from: Option<i64>,
 }
 
 const VERSION_COLUMNS: &str = "page_id, version, manifest_hash, source_manifest, run_id, \
-     call_id, bytes_total, asset_count, clean_report, created_at";
+     call_id, bytes_total, asset_count, clean_report, created_at, published_by, made_from";
 
 fn version_from_row(r: &Row<'_>) -> rusqlite::Result<VersionRow> {
     Ok(VersionRow {
@@ -326,6 +338,8 @@ fn version_from_row(r: &Row<'_>) -> rusqlite::Result<VersionRow> {
         asset_count: r.get(7)?,
         clean_report: r.get(8)?,
         created_at: r.get(9)?,
+        published_by: r.get(10)?,
+        made_from: r.get(11)?,
     })
 }
 
@@ -349,6 +363,9 @@ pub struct NewVersion<'a> {
     pub bytes_total: i64,
     pub asset_count: i64,
     pub clean_report: &'a str,
+    pub published_by: Option<&'a str>,
+    /// Only a publish from a linked folder and a going back set it.
+    pub made_from: Option<i64>,
 }
 
 /// The page and version a publish wrote.
@@ -426,8 +443,8 @@ fn publish_in(tx: &Transaction<'_>, v: &NewVersion<'_>) -> Result<Published, Orc
     )?;
     tx.execute(
         "INSERT INTO page_versions (page_id, version, manifest_hash, source_manifest, run_id,
-            call_id, bytes_total, asset_count, clean_report, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            call_id, bytes_total, asset_count, clean_report, created_at, published_by, made_from)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             page_id,
             version,
@@ -438,7 +455,9 @@ fn publish_in(tx: &Transaction<'_>, v: &NewVersion<'_>) -> Result<Published, Orc
             v.bytes_total,
             v.asset_count,
             v.clean_report,
-            now
+            now,
+            v.published_by,
+            v.made_from
         ],
     )?;
     tx.execute(
@@ -842,6 +861,8 @@ mod tests {
             bytes_total: 10,
             asset_count: 1,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         }
     }
 
@@ -958,6 +979,35 @@ mod tests {
             .publish_page_version(&new_version("sp_a", "r.html", "h3"))
             .unwrap();
         assert_eq!(third.version, 3);
+    }
+
+    /// TA-R140, TA-R148: who published and from what; a version from before or from a restore
+    /// has neither, and no run.
+    #[test]
+    fn a_version_may_be_without_publisher_base_and_run() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        let mut v = new_version("sp_a", "r.html", "h1");
+        v.published_by = Some("bo");
+        v.made_from = Some(4);
+        let page = store.publish_page_version(&v).unwrap().page_id;
+        let row = store.get_page_version(&page, 1).unwrap().unwrap();
+        assert_eq!(
+            (row.published_by.as_deref(), row.made_from),
+            (Some("bo"), Some(4))
+        );
+        store
+            .pages_conn()
+            .unwrap()
+            .execute(
+                "UPDATE page_versions SET published_by = NULL, made_from = NULL, run_id = ''",
+                [],
+            )
+            .unwrap();
+        let row = store.get_page_version(&page, 1).unwrap().unwrap();
+        assert_eq!(
+            (row.published_by, row.made_from, row.run_id.as_str()),
+            (None, None, "")
+        );
     }
 
     #[test]
