@@ -2036,6 +2036,21 @@ W3 can run beside W1 and W2 in its own worktree. All others go one after the oth
 
 If FA10 is late, PR 1 to 3 are finished and merged, since `parts/` is still refused; PR 4 waits.
 
+## FA14 breakdown
+
+The contract is `spec/features/full-apps/14-design.md` (approved); it wins. The six scenarios of its table are written first, `pending`.
+
+| Wave | What | Status |
+|---|---|---|
+| W0 | The six scenarios | [x] |
+| W1 | The app's colour: `look.json` and the admin's list (turns `an-app-has-its-own-colour-until-an-admin-says-no` green) | [x] |
+| W2 | Design files and class names | [ ] |
+| W3 | House names | [ ] |
+| W4 | Style checker | [ ] |
+| W5 | The question and the page | [ ] |
+| W6 | Wiring (turns the other five green) | [ ] |
+| W7 | Papers | [ ] |
+
 ## Follow-ups
 
 - **Open from FA2, for the release PR:** `an-app-made-of-files-works-on-a-microvm` (FA-R42 stays `pending` until it is green) and
@@ -2191,3 +2206,5 @@ If FA10 is late, PR 1 to 3 are finished and merged, since `parts/` is still refu
 | 2026-12-30 | FA13 | Wave plan approved by the coordinator with five defaults. W1a merged (#640). W0: five scenarios, all pending; `cargo run -p vam-e2e -- check` only, none run |
 | 2026-12-30 | FA10 W6 | Publish, open with `at` and the guest (10.21 to 10.24). The guest writes the first screen as the picture; a place is checked before a machine starts and again in the open's turn; a machine's place is believed only for the one asked for. Its 12 scenarios are active; 16 of 16 green with the four older ones of W6's line, none run on a microVM. A press with `at` or `version` is W7 |
 | 2026-12-31 | FA10 W8 | `openapi.yaml` and the SDK types, `AGENTS.md`, `page_publish`'s text, `screens.md`, the spec verified (FA-R240 to R266 met) and the dated rows (10.29, 10.30). Not run: clippy 1.97, a microVM, the smoke set, macOS, arm64 |
+| 2026-12-31 | FA14 W0 | Six scenarios, all pending; `vam-e2e check` green, each run once and red at `then.0`. 0 green, 6 red; fix cycles 0 |
+| 2026-12-31 | FA14 W1 | `look.json`, `appAccents` and `accent` in a drawn page. FA-R346 to R348 met; `an-app-has-its-own-colour-until-an-admin-says-no` active and green. Open, press and read share one drawing, tested there and not per caller; fix cycles 0 |

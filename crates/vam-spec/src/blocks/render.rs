@@ -44,6 +44,10 @@ pub struct Theme {
     pub locale: String,
     pub currency: String,
     pub now: i64,
+    /// The colours that apps may use now (full-apps FA-R347).
+    pub accents: Vec<String>,
+    /// How much apps move: `normal`, `calm` or `none`.
+    pub motion: String,
 }
 
 impl Theme {
@@ -52,6 +56,8 @@ impl Theme {
             locale: locale.to_string(),
             currency: currency.to_string(),
             now,
+            accents: crate::accents::accent_names().to_vec(),
+            motion: "normal".to_string(),
         }
     }
 }

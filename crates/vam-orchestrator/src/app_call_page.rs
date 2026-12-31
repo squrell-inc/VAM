@@ -85,14 +85,14 @@ pub(crate) fn node_theme(store: &SqliteWorkflowStore) -> vam_spec::blocks::Theme
     store
         .node_theme()
         .map(|(t, _)| {
-            vam_spec::blocks::Theme::new(
-                &t.locale,
-                &t.currency,
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0),
-            )
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let mut theme = vam_spec::blocks::Theme::new(&t.locale, &t.currency, now);
+            theme.accents = t.app_accents;
+            theme.motion = t.motion;
+            theme
         })
         .unwrap_or_default()
 }
