@@ -365,18 +365,19 @@ pub(crate) fn let_in(
 
 fn begin(job: &CallJob, key: Option<&str>) -> Result<Begun, Reply> {
     let (hash, bytes) = input_hash(&job.action, &job.input);
+    let call = NewCall {
+        page_id: &job.page.page_id,
+        version: job.page.current_version,
+        space_id: &job.page.space_id,
+        user_id: crate::owner::resolved_owner(&job.caller),
+        action: &job.action,
+        key,
+        input_sha256: &hash,
+        input_bytes: bytes,
+        agent_run: None,
+    };
     job.store
-        .begin_app_call(&NewCall {
-            page_id: &job.page.page_id,
-            version: job.page.current_version,
-            space_id: &job.page.space_id,
-            user_id: crate::owner::resolved_owner(&job.caller),
-            action: &job.action,
-            key,
-            input_sha256: &hash,
-            input_bytes: bytes,
-            agent_run: None,
-        })
+        .begin_checked_app_call(&call, Some(&job.page.owner_user_id))
         .map_err(|e| {
             tracing::warn!("app call row not written: {e}");
             storage_unavailable()

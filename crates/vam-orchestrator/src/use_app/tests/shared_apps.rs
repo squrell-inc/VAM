@@ -525,3 +525,20 @@ async fn an_approvers_only_button_of_a_shared_app_is_refused_at_the_press_too() 
     let (answer, failed) = execute(&w, "c1", args).await;
     assert!(failed && answer.contains("approvers_only"), "{answer}");
 }
+
+/// TA-R202: the app is passed on between the gate's check and the call.
+#[tokio::test]
+async fn a_call_checked_before_a_change_of_owner_follows_it() {
+    let w = hers(&[]);
+    let app = placed(&w, MIRA, "apps/mine", "Mine", &manifest(crm_actions()));
+    let hashes = "SELECT COUNT(input_sha256) FROM page_app_calls";
+    assert_allowed(&intent(&w, "c0", to_press(&app, "add")));
+    execute(&w, "c0", to_press(&app, "add")).await;
+    assert_eq!((rows(&w), count(&w, hashes)), (1, 1));
+
+    assert_allowed(&intent(&w, "c1", to_press(&app, "add")));
+    sql(&w, "UPDATE pages SET owner_user_id = ?1", [OMAR]);
+    give(&w, OMAR, &app, Some(Level::Change));
+    execute(&w, "c1", to_press(&app, "add")).await;
+    assert_eq!((rows(&w), count(&w, hashes)), (2, 1));
+}
