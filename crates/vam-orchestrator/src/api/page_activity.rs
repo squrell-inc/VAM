@@ -17,7 +17,7 @@ use crate::api::pages::rfc3339;
 use crate::api::paging::{self, PageQuery};
 use crate::api::{ensure_ready, json_http_response, AppState};
 use crate::app_call::{node_layout, off_the_runtime, read_pinned_manifest};
-use crate::app_events::{At, Happened};
+use crate::app_events::{At, Happened, OWNER};
 use crate::page_calls::{status, Reply};
 use crate::page_data::page_not_found;
 use crate::page_share::{page_access, Access, Caller};
@@ -253,7 +253,13 @@ fn item(
             // Only the fields the list has: what else a row holds stays here.
             for field in ["from", "to", "approverFrom", "approverTo", "asAdmin"] {
                 if let Some(value) = detail.get(field) {
-                    item.insert(field.into(), value.clone());
+                    // Of a change of owner, both ends are people.
+                    let end = matches!(field, "from" | "to") && kind == OWNER;
+                    let value = match value.as_str().filter(|_| end) {
+                        Some(owner) => person(state, owner, people),
+                        None => value.clone(),
+                    };
+                    item.insert(field.into(), value);
                 }
             }
             item.insert("kind".into(), json!(kind));
@@ -451,6 +457,24 @@ mod tests {
         for word in ["run-1", "secret-id", "sp_work", "th_1"] {
             assert!(!body.to_string().contains(word), "{word}: {body}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_change_of_owner_names_both_as_people() {
+        let api = Api::new();
+        let page = app(&api, "apps/snacks/app.blocks");
+        let detail = json!({ "from": "olga", "to": "ada", "asAdmin": false });
+        {
+            let conn = api.store.pages_conn().unwrap();
+            crate::app_events::add_event_in(&conn, &page, "olga", "owner", &detail).unwrap();
+        }
+        let (_, body) = list(&api, MEMBER, &page, "").await;
+        let items = body["items"].as_array().unwrap();
+        let item = items.iter().find(|i| i["kind"] == "owner").unwrap();
+        let person = |id: &str| json!({ "userId": id, "displayName": api.store.shown_name(id) });
+        assert_eq!(item["from"], person("olga"), "{body}");
+        assert_eq!(item["to"], person("ada"), "{body}");
+        assert_eq!(item["asAdmin"], false, "{body}");
     }
 
     #[tokio::test]

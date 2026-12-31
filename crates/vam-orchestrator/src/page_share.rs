@@ -126,7 +126,10 @@ pub fn is_nameable_user_id(user_id: &str) -> bool {
     user_id != OPERATOR_USER_ID && user_id != LOCAL_USER_ID && !user_id.starts_with("marketplace:")
 }
 
-fn is_active_user(connection: &Connection, user_id: &str) -> Result<bool, OrchestratorError> {
+pub(crate) fn is_active_user(
+    connection: &Connection,
+    user_id: &str,
+) -> Result<bool, OrchestratorError> {
     let active: Option<bool> = connection
         .query_row(
             "SELECT deactivated_at IS NULL FROM users WHERE user_id = ?1",
@@ -154,6 +157,15 @@ pub fn page_access(
     page_id: &str,
 ) -> Result<Option<Access>, OrchestratorError> {
     let connection = store.pages_conn()?;
+    page_access_in(&connection, caller, page_id)
+}
+
+/// [`page_access`] on a connection the caller holds, also inside a transaction.
+pub(crate) fn page_access_in(
+    connection: &Connection,
+    caller: &Caller<'_>,
+    page_id: &str,
+) -> Result<Option<Access>, OrchestratorError> {
     let page = connection
         .query_row(
             &format!("SELECT {PAGE_COLUMNS} FROM pages WHERE page_id = ?1"),
@@ -171,14 +183,14 @@ pub fn page_access(
     if reader == page.owner_user_id {
         return Ok(Some(Access::Owner(page)));
     }
-    if !is_nameable_user_id(reader) || !is_active_user(&connection, reader)? {
+    if !is_nameable_user_id(reader) || !is_active_user(connection, reader)? {
         return Ok(None);
     }
     if page.kind == "app" {
-        let level = level_on_app(&connection, &page, reader)?;
+        let level = level_on_app(connection, &page, reader)?;
         return Ok(level.map(|level| Access::Viewer(page, Some(level))));
     }
-    if !is_active_user(&connection, &page.owner_user_id)? {
+    if !is_active_user(connection, &page.owner_user_id)? {
         return Ok(None);
     }
     let allowed = match page.audience.as_str() {
@@ -192,7 +204,7 @@ pub fn page_access(
                 .optional()?;
             row.is_some()
         }
-        "org" => crate::node_sharing::settings_on(&connection)?.org_sharing,
+        "org" => crate::node_sharing::settings_on(connection)?.org_sharing,
         _ => false,
     };
     Ok(allowed.then_some(Access::Viewer(page, None)))

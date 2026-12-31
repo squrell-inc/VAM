@@ -75,6 +75,7 @@ Two trust tiers apply, as in the [run receipt](/security/run-receipt/). The row 
 | `request.declined` | info | The request ended with no reply: declined, expired after 14 days, or closed because it could not be delivered. | `open` the thread the ask came from | The asker. |
 | `app_data.not_saved` | warn | A change in a page app was not saved, or the app's data can't be read. At most one per app in 24 hours, read or cleared ones included. | `open` the app | The app's owner. |
 | `app.shared` | info | Someone gave you a level on a page app by name. Sharing with the whole company tells nobody. | `open` the app | Each person newly named with a level, never the owner. |
+| `app.passed_on` | info | Someone passed a shared app on to you. | `open` the app | The new owner, unless they did it themselves. |
 | `workspace.removal_stuck` | warn | Emptying or deleting a workspace, or deleting an app, failed three times, so that workspace stays closed. At most one per workspace in 24 hours. | none | The owner, every org admin and every operator. |
 | `copies.stopped` | warn | For an hour, copies of app data or deletions didn't get through to the storage elsewhere, or they were restored on another machine. Again once a day while it lasts. | none (`node_setting` `copies`) | Every org admin and every operator. |
 
@@ -98,7 +99,7 @@ A run the user stopped, a run stopped by the duration budget (it has `budget.hit
 
 ### One record per subject
 
-Each record has a subject key, unique per user and kind. The key is the run, tool and argument digest for an approval; the run and step for a gate; the run for `run.finished` and `budget.hit`; the grant for `grant.expiring`; the grant and the UTC day for `trigger.*`; the connector for `connection.needs_reauth`; the page for `app_data.not_saved`, which starts a new record each day instead of counting up; the page for `app.shared`, where an open record is closed (`superseded`) before a new one is written.
+Each record has a subject key, unique per user and kind. The key is the run, tool and argument digest for an approval; the run and step for a gate; the run for `run.finished` and `budget.hit`; the grant for `grant.expiring`; the grant and the UTC day for `trigger.*`; the connector for `connection.needs_reauth`; the page for `app_data.not_saved`, which starts a new record each day instead of counting up; the page for `app.shared`, where an open record is closed (`superseded`) before a new one is written; the page for `app.passed_on`.
 
 If the same subject recurs while its record is open, the record's `count` goes up and its text is refreshed. A resolved record never reopens: the next occurrence gets a new record. So a parked approval keeps one record across a vamd restart, and two skipped fires on one day are one record with `count` 2. A repeated call after a denial has a different argument digest or a new run, so it gets its own record.
 
@@ -122,6 +123,10 @@ If the same subject recurs while its record is open, the record's `count` goes u
 
 `app.shared` reads `<owner> shared <app> with you` and opens the app (`action.target` is the page). It names no workspace and no agent: `spaceId`, `agentUrn` and `agentLabel` are left out. The app's title is cut to one line. A new level, the same list again, a change between `users` and `org` with you still let in, and a restore from a copy write nothing. The record closes when a save of the audience leaves you no access, or the app is deleted; named again after that, you get a new one. Proved by `a-colleague-is-told-once-that-an-app-was-shared`.
 
+### An app passed on to you
+
+`app.passed_on` reads `<name> passed <app> on to you`, where the name is the person who passed it on, and opens the app. Like `app.shared` it names no workspace and no agent. The same commit closes your open `app.shared` for the app, and moves an open `app_data.not_saved` from the old owner to you. It closes when the app is passed on again or deleted. Proved by `an-owner-passes-an-app-on`.
+
 ### Not built yet
 
 The kinds `report.arrived`, `delegation.stopped` and `delegation.expired` exist in the kind list and the preference tables, and the functions that write them exist, but no code path calls them yet. No such record appears today.
@@ -142,9 +147,10 @@ A decision kind is closed only by deciding what it names (the approval, or the a
 | `connection.needs_reauth` | The user connects the connector again. | `acted` |
 | `app_data.not_saved` | The app's data is saved again, or the data or the app is deleted. | `saved` or `deleted` |
 | `app.shared` | A save of the audience leaves the person no access, or the app is deleted. | `access_ended` or `deleted` |
+| `app.passed_on` | The app is passed on again, or deleted. | `superseded` or `deleted` |
 | `workspace.removal_stuck` | The removal is finished. | `done` |
 | `copies.stopped` | Nothing waits any more and the copies work, or they are turned off. | `working` |
-| `run.finished`, `budget.hit`, `trigger.*`, `app_data.not_saved`, `app.shared` | `POST /v1/notifications/{id}/acted`. | `acted` |
+| `run.finished`, `budget.hit`, `trigger.*`, `app_data.not_saved`, `app.shared`, `app.passed_on` | `POST /v1/notifications/{id}/acted`. | `acted` |
 
 Read and acted are different. Reading marks the record seen for that user and does not close it. An unresolved `action` record stays in the badge count even when read. A decision kind can never be marked acted through the notification API: that answers `409` with `decide_required` and the endpoint to use (`POST /v1/approvals/{id}/decide`, or `POST /v1/access-requests/{id}/decide` for `access.requested`). No surface can clear a pending approval without deciding it.
 

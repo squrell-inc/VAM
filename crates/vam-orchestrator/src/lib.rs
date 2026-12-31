@@ -18,6 +18,7 @@ pub mod app_idle;
 pub mod app_manifest;
 pub(crate) mod app_move;
 pub(crate) mod app_open;
+pub(crate) mod app_owner;
 pub(crate) mod app_place;
 pub mod app_queue;
 pub mod app_quota;

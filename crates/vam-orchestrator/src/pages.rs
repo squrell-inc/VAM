@@ -161,7 +161,6 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     )?;
     // Team-apps TA-R182, TA-R185: what people typed, and who has been told that it is kept.
     crate::app_values::create_tables(connection)?;
-    crate::app_events::create_tables(connection)?;
     Ok(())
 }
 
@@ -215,11 +214,12 @@ pub(crate) fn delete_page_rows(
     )?;
     // TA-R184: what people typed goes with the app.
     crate::app_values::delete_rows_in(tx, page_id)?;
-    crate::app_events::delete_rows_in(tx, page_id)?;
     // DB-R15: every pin of the page goes in the same transaction.
     crate::pins::delete_rows_of_page(tx, page_id)?;
+    crate::app_events::delete_rows_of_page(tx, page_id)?;
     // The open notices about the share go with the app (team-apps TA-R60).
     crate::notifications::resolve_app_shared(tx, page_id, None, "deleted")?;
+    crate::notifications::resolve_app_passed_on(tx, page_id, "deleted")?;
     tx.execute("DELETE FROM pages WHERE page_id = ?1", params![page_id])?;
     Ok(hashes)
 }

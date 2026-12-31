@@ -1,8 +1,9 @@
-//! What happened to an app, kept for its owner's activity list (team-apps TA-R186, TA-R187).
+//! The activity of an app: one row for each thing that was done to it, kept for its owner's list
+//! (team-apps TA-R186, TA-R187, TA-R206).
 //!
-//! `app_events` holds what no other table knows: a change of who has the app, going back in its
-//! data and a delete of it. Each is written in the commit of its change, except going back, whose
-//! change is in the data history's own file. The list itself also reads the presses and the
+//! `app_events` holds what no other table knows: a change of who has or owns the app, going back
+//! in its data and a delete of it. Each is written in the commit of its change, except going back,
+//! whose change is in the data history's own file. The list itself also reads the presses and the
 //! versions.
 
 use std::collections::BTreeMap;
@@ -11,9 +12,11 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 use crate::error::OrchestratorError;
-use crate::page_share::now_secs;
 use crate::workflow::SqliteWorkflowStore;
 
+/// The app was passed on to a new owner. `detail` is `{"from", "to", "asAdmin"}`, and the row's
+/// user is who did it.
+pub(crate) const OWNER: &str = "owner";
 pub(crate) const SHARED: &str = "shared";
 pub(crate) const LEVEL: &str = "level";
 pub(crate) const DATA_WENT_BACK: &str = "data_went_back";
@@ -22,7 +25,8 @@ pub(crate) const DATA_DELETED: &str = "data_deleted";
 /// The key of a `data_deleted` event that names its delete's mark, so that both go together.
 pub(crate) const REMOVAL: &str = "removal";
 
-pub(crate) fn create_tables(connection: &Connection) -> Result<(), OrchestratorError> {
+/// Safe on every start.
+pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), OrchestratorError> {
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS app_events (
              id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -37,7 +41,8 @@ pub(crate) fn create_tables(connection: &Connection) -> Result<(), OrchestratorE
     Ok(())
 }
 
-/// Writes one event in the caller's transaction. `detail` is a JSON object.
+/// Writes one event, in the transaction that makes the change it tells of. `detail` is a JSON
+/// object.
 pub(crate) fn add_event_in(
     tx: &Connection,
     page_id: &str,
@@ -47,13 +52,35 @@ pub(crate) fn add_event_in(
 ) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO app_events (page_id, user_id, kind, detail, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![page_id, user_id, kind, detail.to_string(), now_secs()],
+        params![
+            page_id,
+            user_id,
+            kind,
+            detail.to_string(),
+            crate::page_share::now_secs()
+        ],
     )?;
     Ok(())
 }
 
-/// The events go with the app.
-pub(crate) fn delete_rows_in(tx: &Connection, page_id: &str) -> Result<(), OrchestratorError> {
+/// Who did the last thing of this kind to the app, and its detail.
+pub(crate) fn last_event_in(
+    connection: &Connection,
+    page_id: &str,
+    kind: &str,
+) -> rusqlite::Result<Option<(String, String)>> {
+    connection
+        .query_row(
+            "SELECT user_id, detail FROM app_events WHERE page_id = ?1 AND kind = ?2
+             ORDER BY id DESC LIMIT 1",
+            params![page_id, kind],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+}
+
+/// The events go with the page.
+pub(crate) fn delete_rows_of_page(tx: &Connection, page_id: &str) -> rusqlite::Result<()> {
     tx.execute(
         "DELETE FROM app_events WHERE page_id = ?1",
         params![page_id],

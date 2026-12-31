@@ -170,6 +170,63 @@ fn deleting_the_data_or_the_app_takes_the_old_saves_at_the_next_pass() {
     }
 }
 
+/// Passes the moved app `bills` of alice on to bob (team-apps TA-R200).
+fn pass_to_bob(bench: &Bench) {
+    let role = crate::users::UserRole::Publisher;
+    bench
+        .store
+        .create_user_with_role("bob", "bob", role)
+        .unwrap();
+    // Only an app made of files is passed on, and the bench's app is the other kind.
+    let path = |to: &str| {
+        bench.sql(&format!(
+            "UPDATE pages SET path = 'apps/bills/{to}' WHERE page_id = '{}'",
+            bench.page
+        ))
+    };
+    path("app.blocks");
+    let changes = crate::page_data::turn::Changes {
+        store: bench.node.store.clone(),
+        layout: bench.layout.clone(),
+        queues: Box::leak(Box::default()),
+        machines: crate::app_idle::made_up::Machines::stuck(),
+    };
+    let ask = crate::app_owner::PassOn {
+        page_id: bench.page.clone(),
+        by: "alice".into(),
+        to: "bob".into(),
+        admin: false,
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(changes.pass_on(ask)).unwrap();
+    path("page.json");
+}
+
+/// The old saves are in a workspace of the owner before, and a delete by the new one reaches them.
+#[test]
+fn a_new_owners_delete_of_the_data_takes_the_old_saves_of_the_owner_before() {
+    let bench = Bench::new();
+    let copy = bench.disk_copy("snap-1");
+    share(&bench);
+    pass_to_bob(&bench);
+    bench.pass();
+    assert!(bench.has_list(&bench.old_list));
+    let bob = Asker {
+        user_id: "bob".into(),
+        as_admin: false,
+    };
+    let changer = Changer::new(&bench.node.lab.store, &bench.layout);
+    changer
+        .delete(&bench.page, RemovalKind::Data, &bob)
+        .unwrap();
+    bench.pass();
+    assert!(!bench.has_list(&bench.old_list));
+    assert!(!copy.exists());
+    bench.days(2);
+    assert!(!bench.has_piece(SECRET));
+    assert_eq!(bench.count("SELECT COUNT(*) FROM data_removals"), 0);
+}
+
 /// Writes down in which second a disk copy was made.
 fn made_at(disk: &std::path::Path, at: i64) {
     let meta = serde_json::json!({ "workspace_id": SPACE, "created_at": at });
