@@ -1871,10 +1871,10 @@ update of a ruled table that writes rows (it can change the row between the look
 - [x] `FA-10.24` **An open with `at`** (R255 to R257), its prepare, and what of the answer is believed (R266).
 
 ### W7: a press with `at` and `version` (PR 2)
-- [ ] `FA-10.25` **`at`** (R258): the check before the action, the fall back to the first screen, `use_app` without a place.
-- [ ] `FA-10.26` **`version`** (R260), for both kinds of app, right before the press runs.
-- [ ] `FA-10.27` **Gone after a press** (R259), and the page of the place on the answer.
-- [ ] `FA-10.28` **The first screen everywhere else** (R261): `open_data` never takes the state of another place (question 3).
+- [x] `FA-10.25` **`at`** (R258): the check before the action, the fall back to the first screen, `use_app` without a place.
+- [x] `FA-10.26` **`version`** (R260), for both kinds of app, right before the press runs.
+- [x] `FA-10.27` **Gone after a press** (R259), and the page of the place on the answer.
+- [x] `FA-10.28` **The first screen everywhere else** (R261): `open_data` never takes the state of another place (question 3).
 
 ### W8: the contract and the papers (PR 2)
 - [ ] `FA-10.29` `docs/api/openapi.yaml` (`at`, `version`, `gone`, codes) and the made types.
