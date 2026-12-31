@@ -2,7 +2,7 @@
 id: an-agent-reads-one-screen-of-a-shared-app
 title: An agent reads one screen of a shared app
 description: >
-  A colleague shares an app of two screens with "use". The member's agent reads one record of it and gets that place's data, presses from that screen and gets the place's data after the press, and is told of a record that is not there. The owner sees the change.
+  A colleague shares an app of two screens with "use". The member's agent reads one record of it and gets that place's data, presses from that screen and gets the place's data after the press, and is told of a record that is not there. The owner sees the change. A read without a screen leaves a sleeping app asleep, and a member whose access was taken away is told there is no such app and gets no data.
 tags: [apps]
 needs: process
 given:
@@ -15,9 +15,13 @@ when:
   - chat: { text: "e2e-step:publish Publish it", thread: continue }
   - expect: { run: succeeded }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.title: Club } }
-  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: s1, body: { action: seed, input: {} }, fields: { status: ok } }
   - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, people: [{ userId: "{member.userId}", level: use }] } }
-  - chat: { text: "e2e-step:read Read Ada", as: member }
+  # Nobody has used the app yet, so it sleeps, and a read without a screen leaves it so.
+  - chat: { text: "e2e-step:plain Read the app", as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "the app's machine is asleep" } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: s1, body: { action: seed, input: {} }, fields: { status: ok } }
+  - chat: { text: "e2e-step:read Read Ada", as: member, thread: continue }
   - expect: { run: succeeded }
 then:
   - expect: { thread: { role: tool, contains: "\"at\":{\"screen\":\"person\",\"values\":{\"id\":1}" } }
@@ -31,6 +35,11 @@ then:
   - expect: { run: succeeded }
   - expect: { thread: { role: tool, contains: "no longer here" } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: { at: { screen: person, values: { id: 1 } } }, fields: { status: ok, page.clean.body: { contains: Adele } } }
+  # Access is asked before anything else: without it there is no app to read.
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: owner } }
+  - chat: { text: "e2e-step:gone Read Ada again", as: member, thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "app_not_found" } }
 guards:
   - vam:crates/vam-orchestrator/src/use_app/place.rs
   - vam:crates/vam-orchestrator/src/use_app/shared.rs
@@ -94,6 +103,10 @@ mock:
   - when: { step: publish, stepStart: true }
     reply: { toolCall: { name: page_publish, args: { path: apps/club/app.blocks, kind: app, title: Club } } }
   - when: { step: read, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: Club, at: { screen: person, values: { id: 1 } } } } }
+  - when: { step: plain, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: Club } } }
+  - when: { step: gone, stepStart: true }
     reply: { toolCall: { name: use_app, args: { app: Club, at: { screen: person, values: { id: 1 } } } } }
   - when: { step: rename, stepStart: true }
     reply: { toolCall: { name: use_app, args: { app: Club, button: rename, values: { id: 1, name: Adele }, at: { screen: person, values: { id: 1 } } } } }
