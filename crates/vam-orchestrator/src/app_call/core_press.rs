@@ -21,8 +21,8 @@ use vam_storage::Cause;
 use super::{
     action_in, app_busy, app_folder_in, by_agent, data_missing, end, error_verdict,
     guest_workspace_root, has_data, input_for, interpret, machine_unavailable, node_layout,
-    off_the_runtime, pinned_manifest, storage_unavailable, worked, CallContext, CallJob, Target,
-    Verdict, GUEST_GRACE,
+    off_the_runtime, pinned_manifest, press_place, storage_unavailable, worked, CallContext,
+    CallJob, Target, Verdict, GUEST_GRACE,
 };
 use crate::app_data::Permit;
 use crate::data_sets::saving::Why;
@@ -44,6 +44,15 @@ const GO_NEWER: &str = "Go to newer data in the history, or delete the data.";
 pub(crate) const BY_VAM: &str = "vam";
 /// The refusal of a press on a button that began to ask while the press waited (FA-R46).
 const NOW_ASKS: &str = "this button now asks first; nothing was changed, press it again";
+
+/// What a press is told whose answer names another place than it asked for (FA-R266).
+const WRONG_PLACE: &str = "the app's answer names another place than the press asked for";
+
+/// The refusal of a button that asks now and did not when it was seen (FA-R46, FA-R260).
+pub(super) fn now_asks() -> Reply {
+    Reply::error(400, "InvalidArgument", "input_invalid", NOW_ASKS)
+        .with("field", Value::String(String::new()))
+}
 
 /// `reply` with [`MAY_BE_SAVED`] after its words. An agent's press is told by its own answer.
 pub(super) fn may_be_saved(mut reply: Reply, by_agent: bool) -> Reply {
@@ -95,7 +104,7 @@ pub(super) async fn request(
         action: ctx.action.clone(),
         values: ctx.input.clone(),
         by: Some(if by_agent(ctx) { By::Agent } else { By::Person }),
-        at: None,
+        at: ctx.at.clone(),
     };
     let root = guest_workspace_root(&target.session_id);
     let cwd = app_folder_in(&root, &ctx.page.path);
@@ -308,21 +317,36 @@ pub(super) fn answer(
         },
         HandlerAnswer::Worked { result, state } => {
             let core = read_core(resp).unwrap_or_default();
+            let shown = matches!(state, Some(Value::Object(_)));
+            let place = press_place::answered(&ctx.manifest.value, ctx.at.as_ref(), &core, shown);
+            let Ok((gone, at)) = place else {
+                let mut wrong = bad_output(WRONG_PLACE.to_string());
+                wrong.reply = may_be_saved(wrong.reply, by_agent);
+                return wrong;
+            };
             let (mut result, state) = match state {
-                Some(Value::Object(state)) => {
+                Some(Value::Object(state)) if !gone => {
                     (result, Some(page_data(state, &core.more, &core.pages)))
                 }
-                // Saved, and a question failed after it: the words say so first.
+                // Gone, or saved and a question failed after it.
                 _ => (result, None),
             };
-            if state.is_none() {
+            // The words say so first, when a question failed after the save.
+            if state.is_none() && !gone {
                 let words = small_app::saved_unseen(&core);
                 if !result.is_object() {
                     result = Value::Object(Map::new());
                 }
                 result["message"] = Value::String(clip_chars(&words, MAX_MESSAGE_CHARS));
             }
-            return worked(ctx, cold_start, resp, result, state);
+            let mut saved = worked(ctx, cold_start, resp, result, state);
+            if let Some(at) = at {
+                saved.reply = saved.reply.with("at", at);
+            }
+            if gone {
+                saved.reply = saved.reply.with("gone", Value::Bool(true));
+            }
+            return saved;
         }
         // More than an answer may hold is an answer that can't be read.
         HandlerAnswer::OutputTooLarge => {
@@ -341,15 +365,16 @@ pub(super) fn answer(
 }
 
 /// Whether `page` was published again while a press of it waited in the line, as an app made of
-/// files (FA-R46). The press then runs the new version: the button and the values are looked at
-/// again, and a button that began to ask first is refused. The agent and the rate are not looked
+/// files (FA-R46), or as any app when the press names the version it saw (FA-R260). The press then
+/// runs the new version: the button, the values and the place are looked at again, and a button
+/// that began to ask first is refused. The agent and the rate are not looked
 /// at again. `Err` is the refusal.
 pub(super) async fn published_since(
     job: &CallJob,
     ctx: &mut CallContext,
     page: PageRow,
 ) -> Result<(), Reply> {
-    if !vam_spec::small_app::is_small_app(&page.path)
+    if (!vam_spec::small_app::is_small_app(&page.path) && job.version.is_none())
         || page.current_version == ctx.page.current_version
     {
         return Ok(());
@@ -358,16 +383,17 @@ pub(super) async fn published_since(
     action_in(&manifest, &job.action)?;
     let input = input_for(&manifest, &job.action, &job.input)?;
     let by_person = matches!(ctx.by, PressedBy::Person { .. });
-    let began_to_ask = !ctx.manifest.asks_first(&job.action) && manifest.asks_first(&job.action);
+    // A press that names its version is measured from that one, not from here.
+    let began_to_ask = job.version.is_none()
+        && !ctx.manifest.asks_first(&job.action)
+        && manifest.asks_first(&job.action);
     if by_person && began_to_ask {
-        return Err(
-            Reply::error(400, "InvalidArgument", "input_invalid", NOW_ASKS)
-                .with("field", Value::String(String::new())),
-        );
+        return Err(now_asks());
     }
     job.store
         .move_app_call_to_version(&ctx.call_id, page.current_version)
         .map_err(|_| storage_unavailable())?;
+    ctx.at = press_place::fitting(&manifest, job.at.as_ref());
     ctx.page = page;
     ctx.manifest = manifest;
     ctx.input = input;

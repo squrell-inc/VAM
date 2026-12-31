@@ -162,6 +162,14 @@ async fn post_call(
         Some(v @ Value::Object(_)) => v,
         Some(_) => return Ok(bad_request("input", "input must be a map of fields")),
     };
+    let at = fields.remove("at").filter(|at| !at.is_null());
+    let version = match fields.remove("version") {
+        None | Some(Value::Null) => None,
+        Some(sent) => match sent.as_i64() {
+            Some(version) => Some(version),
+            None => return Ok(bad_request("version", "version must be a whole number")),
+        },
+    };
     let key = match call_key(&headers) {
         Ok(key) => key,
         Err(reply) => return Ok(reply_response(reply)),
@@ -178,6 +186,8 @@ async fn post_call(
         key,
         action,
         input,
+        at,
+        version,
     })
     .await;
     Ok(reply_response(reply))
