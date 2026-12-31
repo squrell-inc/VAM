@@ -926,6 +926,11 @@ paths:
         closed. `page` then has `level` and no `originThreadId`, `version` has no `files` and an
         empty `effects`, and no machine is started.
 
+        For a small app `page.approver` says whether the caller may press its approvers-only
+        buttons, and `page.typedValuesNote` is there for the owner and "use" and "change" while the
+        app is shared. In `html` and `clean` VAM marks an approvers-only button
+        `data-vam-approvers="true"`, the same for everybody; a page source can't write that mark.
+
         `?dataVersion=n`, owner only, draws an app with an older version of its data (see
         `GET /v1/pages/{id}/data`) and adds `data`. Nothing is started, stored or changed.
 
@@ -1311,11 +1316,17 @@ paths:
         is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) or a refusal over unusable data (`app_data_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time. In a workspace up to 4 wait in order (each at most 15 s once it is next). In a shared app's own place up to 30 wait, 4 of one person, each at most 15 s from joining the line; behind a running open one more may wait, with 15 s from the end of the open. The next gets 429 `app_busy`.
         The owner of the page may call, and for a shared app a colleague with the level `use` or
         `change`; their press counts against their own limit, and their user id goes into the data
-        history. `look` is 403 `level_too_low`. Without access the answer is 404 `page_not_found`,
+        history. `look` is 403 `level_too_low`. A button marked `:approvers` is pressed only by the
+        owner and the approvers (else 403 `approvers_only`, asked again when the press gets its turn);
+        of the presses refused before they reach the machine at most 30 a minute are kept per person
+        and app. An action that uses `:person` gets the presser's name from VAM, and a sent value
+        `person` is 400 `input_invalid`. Without access the answer is 404 `page_not_found`,
         as for no page. Access is asked again when the press gets its turn and before a stored
         answer is given. Every error
         body is the VamError shape plus `errorCode`. The call row keeps the input's hash and size,
-        never the input. String input for a number, integer or boolean field is converted first. With
+        never the input. While an app is shared, VAM keeps the typed values apart, for 90 days, with
+        secrets and key-like texts as `[secret]`, for the owner's activity list; if they can't be
+        kept the press does not run (503). String input for a number, integer or boolean field is converted first. With
         `Accept-Encoding: gzip` a body of 1 KB or more comes packed (`Content-Encoding: gzip`).
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -1341,7 +1352,7 @@ paths:
               schema: { $ref: "#/components/schemas/AppCallError" }
         "401": { description: Missing or invalid bearer token. }
         "403":
-          description: "Missing `sessions:write`, or an App key; `level_too_low` (the caller may only look); `owner_only` (they may read this page, which is not a shared app); `agent_not_runnable`."
+          description: "Missing `sessions:write`, or an App key; `level_too_low` (the caller may only look); `approvers_only` (the button is for the owner and approvers); `owner_only` (they may read this page, which is not a shared app); `agent_not_runnable`."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallError" }
@@ -1457,6 +1468,39 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallError" }
+  /v1/pages/{id}/activity:
+    get:
+      summary: Who did what in a small app
+      description: |
+        Owner only, 50 at a time, newest first. Presses, publishes, changes of the sharing and of a
+        person's level or approver pick, going back in the data and deleting it. No run, chat,
+        workspace or agent id is named. No machine is started. Scope `runs:write`; an App key is
+        refused (403).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: before, in: query, required: false, schema: { type: string }, description: "The `next` of the answer before." }
+      responses:
+        "200":
+          description: One page of the list. `next` is left out at the end.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppActivity" }
+        "400":
+          description: "`input_invalid` with `field` `before`: not a `next` that VAM gave for this app."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "401": { description: Missing or invalid bearer token. }
+        "403":
+          description: "`owner_only` (a person with a level); also missing `runs:write`, or an App key."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
+        "404":
+          description: "`page_not_found` (without access, an admin too) or `not_an_app`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppCallError" }
   /v1/pages/{id}/audience:
     get:
       summary: Read who a page is shared with
@@ -1492,8 +1536,8 @@ paths:
         shared (`old_format`). A refused request changes nothing.
 
         The body of an app has no `userIds`: `people` gives each person a `level` (1 to 50 with
-        `users`, 0 to 50 with `org`), and `org` needs `orgLevel`, `look` or `use`. Any other field
-        is refused.
+        `users`, 0 to 50 with `org`), and `org` needs `orgLevel`, `look` or `use`. A person may have
+        `approver` (without it `false`); with `look` it is refused. Any other field is refused.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -13232,6 +13276,8 @@ components:
         currentVersion: { type: integer }
         originThreadId: { type: string, description: "The thread the page was first published from; empty when unknown. Left out when a colleague reads a shared app, and for an app in its own place when that thread is not in a workspace of its owner, as after the app was passed on." }
         level: { type: string, enum: [look, use, change], description: "The caller's level, only when a colleague reads a shared app, alone, in the list with `shared=true` or in a pin." }
+        approver: { type: boolean, description: "A small app on `GET /v1/pages/{id}` only: the caller may press its approvers-only buttons. Always true for the owner." }
+        typedValuesNote: { type: boolean, description: "A shared small app on `GET /v1/pages/{id}` only, for the owner, \"use\" and \"change\": true until their own first press whose values were kept." }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
         templateScope: { type: string, nullable: true, enum: [org, null], description: "`org` when the owner shares the app as an org template, else null." }
@@ -13690,6 +13736,36 @@ components:
         appMessage: { type: string, description: With `app_error` and `app_change_failed`; at most 1000 characters. }
         reason: { type: string, description: "With `app_data_unavailable`: `unreadable`, `newer_format`, `move_failed`, `overlap` (another app of the Space uses the same folder), `not_moved`, `deleting` or `missing` (the agent removed it from its machine; it comes back when its work ends)." }
         stderrTail: { type: string, description: With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. }
+    AppActivity:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: "#/components/schemas/AppActivityItem" }
+        next: { type: string }
+    AppActivityItem:
+      type: object
+      required: [kind, at, user]
+      properties:
+        kind: { type: string, enum: [press, published, went_back, shared, level, owner, data_went_back, data_deleted] }
+        at: { type: string, format: date-time }
+        user: { $ref: "#/components/schemas/Person" }
+        agent: { type: object, description: "`press` by an agent: its name only.", required: [name], properties: { name: { type: string } } }
+        action: { type: string, description: "`press`: the button. Left out when what was sent is no button name." }
+        result: { type: string, enum: [done, refused, failed, unknown, running], description: "`press` only." }
+        errorCode: { type: string }
+        values: { description: "`press` of a shared app: the typed values as an object, or the text `not kept`." }
+        valuesGone: { type: boolean, description: "`press`: the values were kept and are deleted." }
+        version: { type: integer, description: "`published` and `went_back` only." }
+        madeFrom: { type: integer, description: "`published` and `went_back`: the version it was made from, when VAM kept it." }
+        about: { $ref: "#/components/schemas/Person" }
+        from: { nullable: true, description: "`shared`: `{audience, orgLevel}`. `level`: the level before, `null` for none. `owner`: the owner before, as a person (`{userId, displayName}`)." }
+        to: { nullable: true, description: "As `from`, after the change." }
+        approverFrom: { type: boolean }
+        approverTo: { type: boolean }
+        asAdmin: { type: boolean, description: "`data_deleted` by an admin, or `owner`: whether an admin passed the app on." }
     PageAudience:
       type: object
       required: [audience, users, orgSharing, shareUrl, readers]
@@ -13704,6 +13780,7 @@ components:
               - type: object
                 properties:
                   level: { type: string, enum: [look, use, change], description: "Apps only. Left out for a person named before there were levels." }
+                  approver: { type: boolean, description: "Apps only: may press the approvers-only buttons." }
         orgLevel: { type: string, enum: [look, use], description: "An app with `org` only: the level of the whole company. Left out for an app shared before there were levels." }
         orgSharing:
           type: boolean
@@ -13750,6 +13827,7 @@ components:
             properties:
               userId: { type: string }
               level: { type: string, enum: [look, use, change] }
+              approver: { type: boolean, description: "May press the approvers-only buttons. Not with `look`." }
           description: Apps only. Required for `users` (at least 1), optional for `org`, not for `owner`.
         orgLevel: { type: string, enum: [look, use], description: "Apps only. Required for `org`, not for any other audience." }
     ThemeFont:

@@ -52,6 +52,7 @@ fn press(files: &Files, folder: &std::path::Path, action: &str, values: Value) -
     ask(
         files,
         CoreAsk::Press {
+            person: None,
             data_folder: at(folder),
             action: action.to_string(),
             values: values.as_object().unwrap().clone(),

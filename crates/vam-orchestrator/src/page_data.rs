@@ -321,11 +321,13 @@ impl<'a> Changer<'a> {
                     let after = history.newest().map(|newest| newest.number).ok();
                     if after.is_none() || after != before {
                         self.store.raise_change_no(id);
+                        self.store.note_data_went_back(id, who);
                     }
                     Refusal::of_history(e)
                 })?;
                 if matches!(done, SaveOutcome::Added(_)) {
                     self.store.raise_change_no(id);
+                    self.store.note_data_went_back(id, who);
                 }
                 (self.watch)(Step::WentBack);
                 let (SaveOutcome::Added(version) | SaveOutcome::Unchanged(version)) = done;
@@ -550,6 +552,19 @@ impl<'a> Changer<'a> {
             forget_picture(tx, &page.page_id)?;
             let forgotten = crate::page_calls::forget_calls_in(tx, &page.page_id)?;
             mark.id = begin_in(tx, &mark)?;
+            if kind == RemovalKind::Data {
+                let mut detail = json!({ crate::app_events::REMOVAL: mark.id });
+                if asker.as_admin {
+                    detail["asAdmin"] = json!(true);
+                }
+                crate::app_events::add_event_in(
+                    tx,
+                    &page.page_id,
+                    &asker.user_id,
+                    crate::app_events::DATA_DELETED,
+                    &detail,
+                )?;
+            }
             Ok(forgotten)
         })?;
         (self.watch)(Step::Marked);

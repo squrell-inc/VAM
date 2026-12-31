@@ -44,6 +44,10 @@ pub mod status {
     pub const DONE: &str = "done";
 }
 
+/// Of the presses that VAM refuses before they reach the machine, at most this many a minute are
+/// kept for each person and app (team-apps TA-R172).
+pub const REFUSED_KEPT_A_MINUTE: i64 = 30;
+
 /// What one call answered: the HTTP status, the JSON body and a `Retry-After`. A row stores it
 /// whole, so a replay is byte for byte the first answer.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +55,9 @@ pub struct Reply {
     pub http_status: u16,
     pub retry_after: Option<u64>,
     pub body: Value,
+    /// The change of this failed press may have been saved (team-apps TA-R186). It is noted on
+    /// the row, not in the stored answer.
+    pub unsure: bool,
 }
 
 impl Reply {
@@ -59,6 +66,7 @@ impl Reply {
             http_status: 200,
             retry_after: None,
             body,
+            unsure: false,
         }
     }
 
@@ -78,6 +86,7 @@ impl Reply {
                 "retryable": matches!(http_status, 429 | 503 | 504),
                 "errorCode": error_code,
             }),
+            unsure: false,
         }
     }
 
@@ -114,6 +123,7 @@ impl Reply {
             http_status: u16::try_from(v.get("httpStatus")?.as_u64()?).ok()?,
             retry_after: v.get("retryAfter").and_then(Value::as_u64),
             body: v.get("body")?.clone(),
+            unsure: false,
         })
     }
 }
@@ -285,6 +295,17 @@ impl SqliteWorkflowStore {
     /// already holds `(page, user, key)`. The check and the insert are one step under the
     /// connection lock, so two calls with one key never both run (AP-R18).
     pub fn begin_app_call(&self, call: &NewCall<'_>) -> Result<Begun, OrchestratorError> {
+        self.begin_checked_app_call(call, None)
+    }
+
+    /// [`Self::begin_app_call`] for a press that was checked while `checked_owner` owned the
+    /// app. When that was the presser and the owner is another by now, the row gets no hash of
+    /// what was sent, so no values are kept for it either (team-apps TA-R184, TA-R202).
+    pub(crate) fn begin_checked_app_call(
+        &self,
+        call: &NewCall<'_>,
+        checked_owner: Option<&str>,
+    ) -> Result<Begun, OrchestratorError> {
         let conn = self.spaces_conn()?;
         if let Some(key) = call.key {
             let existing = conn
@@ -303,13 +324,16 @@ impl SqliteWorkflowStore {
         }
         let call_id = crate::spaces::mint_id(CALL_PREFIX);
         // The row is written before the gate: keep an unchecked action name small.
+        // One statement reads the owner of now and writes the row.
         let action: String = call.action.chars().take(MAX_ACTION_CHARS).collect();
         conn.execute(
             "INSERT INTO page_app_calls (call_id, kind, page_id, version, space_id, user_id, \
              action, idempotency_key, input_sha256, input_bytes, status, cold_start, created_at, \
              pressed_by, run_id) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'running', 0, ?11, \
-             CASE WHEN ?12 IS NULL THEN 'person' ELSE 'agent' END, ?12)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
+             CASE WHEN ?13 = ?6 AND ?13 <> (SELECT owner_user_id FROM pages WHERE page_id = ?3) \
+             THEN NULL ELSE ?9 END, \
+             ?10, 'running', 0, ?11, CASE WHEN ?12 IS NULL THEN 'person' ELSE 'agent' END, ?12)",
             params![
                 call_id,
                 KIND_APP_CALL,
@@ -323,6 +347,7 @@ impl SqliteWorkflowStore {
                 call.input_bytes,
                 now_secs(),
                 call.agent_run,
+                checked_owner,
             ],
         )?;
         Ok(Begun::New { call_id })
@@ -435,6 +460,36 @@ impl SqliteWorkflowStore {
             .optional()?)
     }
 
+    /// Takes out the running row of a press that is being refused, when its person already has
+    /// [`REFUSED_KEPT_A_MINUTE`] refused presses of the app from the last minute, their agent's
+    /// among them. Whether it did. Counted and deleted in one statement.
+    pub(crate) fn drop_refused_over_the_limit(
+        &self,
+        call_id: &str,
+    ) -> Result<bool, OrchestratorError> {
+        let mut conn = self.spaces_conn()?;
+        let tx = conn.transaction()?;
+        let dropped = tx.execute(
+            "DELETE FROM page_app_calls AS this
+             WHERE call_id = ?1 AND status = 'running' AND kind = ?2
+               AND (SELECT COUNT(*) FROM page_app_calls AS kept
+                    WHERE kept.page_id = this.page_id AND kept.user_id = this.user_id
+                      AND kept.kind = ?2 AND kept.status = ?3 AND kept.created_at > ?4) >= ?5",
+            params![
+                call_id,
+                KIND_APP_CALL,
+                status::REFUSED,
+                now_secs() - 60,
+                REFUSED_KEPT_A_MINUTE,
+            ],
+        )?;
+        if dropped > 0 {
+            tx.execute("DELETE FROM app_values WHERE call_id = ?1", [call_id])?;
+        }
+        tx.commit()?;
+        Ok(dropped > 0)
+    }
+
     /// Ends a call: its status, error code, the stderr tail and the answer it gave. A row that
     /// is no longer `running` is left alone (the first ending wins).
     pub fn finish_app_call(
@@ -443,11 +498,12 @@ impl SqliteWorkflowStore {
         finish: &Finish<'_>,
         reply: &Reply,
     ) -> Result<(), OrchestratorError> {
-        let conn = self.spaces_conn()?;
-        conn.execute(
+        let mut conn = self.spaces_conn()?;
+        let tx = conn.transaction()?;
+        let ended = tx.execute(
             "UPDATE page_app_calls SET status = ?2, error_code = ?3, exit_code = ?4, \
              stderr_tail = ?5, session_id = COALESCE(?6, session_id), cold_start = ?7, \
-             response_json = ?8, finished_at = ?9, \
+             response_json = ?8, finished_at = ?9, unsure = ?11, \
              idempotency_key = CASE WHEN ?10 = 1 THEN NULL ELSE idempotency_key END \
              WHERE call_id = ?1 AND status = 'running'",
             params![
@@ -461,8 +517,15 @@ impl SqliteWorkflowStore {
                 reply.to_stored(),
                 now_secs(),
                 finish.release_key as i64,
+                reply.unsure,
             ],
         )?;
+        // A refused press keeps no values, also one refused after they were written
+        // (team-apps TA-R172).
+        if ended > 0 && finish.status == status::REFUSED {
+            tx.execute("DELETE FROM app_values WHERE call_id = ?1", [call_id])?;
+        }
+        tx.commit()?;
         Ok(())
     }
 }
@@ -757,6 +820,8 @@ impl SqliteWorkflowStore {
              WHERE stderr_tail IS NOT NULL AND created_at <= ?1",
             params![now.saturating_sub(STDERR_KEEP_SECS)],
         )?;
+        // What people typed is kept 90 days (team-apps TA-R184).
+        crate::app_values::sweep_in(&conn, now)?;
         Ok((answers, tails))
     }
 
@@ -774,6 +839,12 @@ impl SqliteWorkflowStore {
         // A person's press of an app made of files may have been saved (full-apps FA-R44), so
         // that nobody presses twice.
         let may = format!("{cut_short}. {}", crate::app_call::MAY_BE_SAVED);
+        // Noted for the activity list, an agent's press too (team-apps TA-R186).
+        conn.execute(
+            "UPDATE page_app_calls SET unsure = 1 WHERE status = 'running' AND kind = ?1 \
+             AND page_id IN (SELECT page_id FROM pages WHERE path LIKE 'apps/%/app.blocks')",
+            params![KIND_APP_CALL],
+        )?;
         let small = conn.execute(
             "UPDATE page_app_calls SET status = 'failed', error_code = 'machine_unavailable', \
              response_json = ?1, finished_at = ?2 \
@@ -926,6 +997,7 @@ pub(crate) fn forget_calls_in(
          WHERE page_id = ?1 AND (response_json IS NOT NULL OR stderr_tail IS NOT NULL)",
         [page_id],
     )?;
+    crate::app_values::forget_in(conn, page_id)?;
     Ok(forgotten)
 }
 

@@ -15,10 +15,12 @@ use crate::small_app::tests::{guest, old_guest, Guest, Reply};
 
 mod app_owner;
 mod app_place;
+mod approvers;
 mod levels;
 mod opens;
 mod presses;
 mod table;
+mod values;
 
 const SNACKS: &str = "snacks";
 const TABLES: &str = "create table snack (id integer primary key, title text, cost integer);\n";
@@ -448,6 +450,7 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
             data_folder,
             action,
             values,
+            ..
         } => {
             machine.asked.push("press");
             let first = machine.first.pop_front();

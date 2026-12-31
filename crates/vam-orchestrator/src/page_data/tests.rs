@@ -1038,6 +1038,21 @@ async fn a_cut_off_delete_is_finished_by_the_next_start() {
     }
 }
 
+/// What people typed is gone in the step that marks the delete (team-apps TA-R184).
+#[tokio::test]
+async fn a_cut_off_delete_has_already_dropped_the_typed_values() {
+    let rig = Rig::new();
+    let sql = |text: &str| {
+        let connection = rig.store.connection.lock().unwrap();
+        connection.execute(text, [&rig.page]).unwrap()
+    };
+    sql("INSERT INTO app_values VALUES ('c1', ?1, 'kept', '{}', 1)");
+    rig.cut_off(RemovalKind::Data, Step::Marked);
+    let gone = "UPDATE app_values SET state = state
+                WHERE page_id = ?1 AND state = 'gone' AND values_json IS NULL";
+    assert_eq!(sql(gone), 1);
+}
+
 #[tokio::test]
 async fn a_cut_off_delete_never_touches_newer_data() {
     // The app's own newer data: a machine that starts first finishes the delete.
@@ -1100,6 +1115,8 @@ async fn a_failed_delete_takes_its_mark_back() {
         let refused = rig.delete(kind).await;
         assert!(matches!(refused, Err(Refusal::NotSaved(_))), "{refused:?}");
         assert_eq!(rig.mark(), None);
+        // Its line in the activity list went with the mark (team-apps TA-R186).
+        assert_eq!(rig.count("SELECT COUNT(*) FROM app_events"), 0);
     }
     unblock_history(&rig);
     assert_eq!(rig.newest(&rig.page), a(b"two"));
@@ -1500,4 +1517,22 @@ async fn a_done_delete_is_noted_for_the_copies_in_one_step() {
     unblock_history(&rig);
     let noted = "SELECT count(*) FROM data_copies WHERE removal IS NOT NULL";
     assert_eq!(rig.count(noted), 0);
+}
+
+/// Team-apps TA-R186: going back and deleting the data are in the app's activity, once each.
+#[tokio::test]
+async fn going_back_and_deleting_the_data_are_listed() {
+    let rig = Rig::new();
+    let listed = |kind: &str| {
+        rig.count(&format!(
+            "SELECT COUNT(*) FROM app_events WHERE kind = '{kind}'"
+        ))
+    };
+    rig.go_back(1).await.unwrap();
+    assert_eq!(listed("data_went_back"), 1);
+    // Nothing changes: nothing is listed.
+    assert!(!rig.go_back(3).await.unwrap().changed);
+    assert_eq!(listed("data_went_back"), 1);
+    rig.delete(RemovalKind::Data).await.unwrap();
+    assert_eq!(listed("data_deleted"), 1);
 }

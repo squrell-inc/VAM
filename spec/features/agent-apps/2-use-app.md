@@ -226,6 +226,7 @@ VAM `e2e/scenarios/` (process). The app is a small petty cash app: `add` is free
 | 2026-12-29 | UA-R40 | A | coordinator 2026-12-29 12:03Z | | Its text for `apps.md` now stands in `old-apps.md`. What holds for small apps too is also in the new `apps.md` (FA-R104, FA-R105, `full-apps/4-agents-test-and-use.md`) |
 | 2026-12-29 | UA-R18 | B | coordinator 2026-12-29 12:18Z | | `use_app` is offered whatever the default says (FA-R120) |
 | 2026-12-29 | UA-R25 | B | coordinator 2026-12-29 12:18Z | | A default `ask` no longer shows a card for `use_app`; a rule that names it still does (FA-R127) |
+| 2026-12-30 | UA-R25 | B | coordinator for Roshan | | An approvers-only button is refused to every agent, in private apps too (team-apps TA-R173) |
 | 2026-12-31 | UA-R20, UA-R21, UA-R25, UA-R31, UA-R32, UA-R39 | B | coordinator for Roshan | | `use_app` also reaches shared apps: the list and names, the free button, the app's own machine, the shared count and the receipt (team-apps TA-R100 to TA-R111) |
 
 ## Questions to the owner

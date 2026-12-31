@@ -246,8 +246,10 @@ test("follow stops with a timeout error when the deadline passes", async () => {
 test("a refused level is a LevelError", () => {
   const press = { code: "PermissionDenied", message: "you may look", errorCode: "level_too_low" };
   const share = { code: "InvalidArgument", message: "level_not_allowed: look or use" };
+  const pick = { code: "PermissionDenied", message: "not yours", errorCode: "approvers_only" };
   for (const [status, body, errorCode] of [
     [403, press, "level_too_low"],
+    [403, pick, "approvers_only"],
     [400, share, "level_not_allowed"],
   ] as const) {
     const e = toError(status, JSON.stringify(body), null);

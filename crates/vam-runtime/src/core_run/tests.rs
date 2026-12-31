@@ -137,6 +137,7 @@ impl Machine {
             Kind::Prepare => CoreAsk::Prepare { data_folder },
             Kind::Sample => CoreAsk::Sample { data_folder },
             Kind::Press => CoreAsk::Press {
+                person: None,
                 data_folder,
                 action: "add".into(),
                 values: Map::new(),
@@ -1158,6 +1159,7 @@ fn test_request(kind: Kind, copy: &TestCopy, marks: &str) -> CoreRequest {
         Kind::Prepare => CoreAsk::Prepare { data_folder },
         Kind::Sample => CoreAsk::Sample { data_folder },
         _ => CoreAsk::Press {
+            person: None,
             data_folder,
             action: "add".into(),
             values: Map::new(),
