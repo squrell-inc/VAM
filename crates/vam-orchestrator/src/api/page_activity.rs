@@ -236,10 +236,19 @@ fn item(
                 None => {}
             }
         }
-        Happened::Published { user_id, version } => {
-            item.insert("kind".into(), json!("published"));
+        Happened::Published {
+            user_id,
+            version,
+            made_from,
+            went_back,
+        } => {
+            let kind = if went_back { "went_back" } else { "published" };
+            item.insert("kind".into(), json!(kind));
             item.insert("user".into(), person(state, &user_id, people));
             item.insert("version".into(), json!(version));
+            if let Some(from) = made_from {
+                item.insert("madeFrom".into(), json!(from));
+            }
         }
         Happened::Event {
             user_id,
@@ -322,6 +331,8 @@ mod tests {
                 bytes_total: 1,
                 asset_count: 0,
                 clean_report: "[]",
+                published_by: Some("ada"),
+                made_from: None,
             })
             .unwrap()
             .page_id;
@@ -475,6 +486,52 @@ mod tests {
         assert_eq!(item["from"], person("olga"), "{body}");
         assert_eq!(item["to"], person("ada"), "{body}");
         assert_eq!(item["asAdmin"], false, "{body}");
+    }
+
+    /// A version names its publisher, not the owner of its run, and a going back is told from a
+    /// publish by its missing run.
+    #[tokio::test]
+    async fn a_version_names_who_published_it_and_a_going_back() {
+        let api = Api::new();
+        let page = app(&api, "apps/snacks/app.blocks");
+        let version = "INSERT INTO page_versions (page_id, version, manifest_hash, run_id, \
+             call_id, bytes_total, asset_count, clean_report, created_at, published_by, made_from)
+             VALUES (?1, ?2, 'h', ?3, ?4, 1, 0, '[]', ?2 * 10000000000, ?5, ?6)";
+        {
+            let conn = api.store.pages_conn().unwrap();
+            conn.execute(version, params![page, 2, "run-1", "c2", "olga", Some(1)])
+                .unwrap();
+            conn.execute(version, params![page, 3, "", "r1", "olga", Some(1)])
+                .unwrap();
+            // Nobody is known to have published this one.
+            conn.execute(
+                version,
+                params![page, 4, "run-1", "c4", None::<&str>, None::<i64>],
+            )
+            .unwrap();
+        }
+        let (_, body) = list(&api, MEMBER, &page, "").await;
+        let found: Vec<(&str, &str, Option<i64>)> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                (
+                    i["kind"].as_str().unwrap(),
+                    i["user"]["userId"].as_str().unwrap(),
+                    i["madeFrom"].as_i64(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("went_back", "olga", Some(1)),
+                ("published", "olga", Some(1)),
+                ("published", "ada", None),
+            ],
+            "{body}"
+        );
     }
 
     #[tokio::test]

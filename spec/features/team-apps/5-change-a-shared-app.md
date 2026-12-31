@@ -100,7 +100,8 @@ Proves: two-people-change-a-shared-app-and-the-second-starts-again
 Status: pending
 
 **TA-R137** WHEN the checks of TA-R135 pass THE SYSTEM SHALL ask the person on a card, whatever the agent's rule or a saved choice for `page_publish` allows, unless the rule denies: "Publish a new version of "Harbour CRM" (shared by Omar)", "For 5 people", "for everyone in your company" or "only you have it", "Made from version 7" and the title if it changes. The card has no "Always". One yes is for one call, this app, this base, this title and these files, as they were saved at the step that the call names.
-Proves: a-colleague-changes-a-shared-app-from-their-own-chat; Unproven (unit test: vam-orchestrator an agent whose rule or saved choice allows still asks, a rule that denies shows no card, an app, base, title or file that changed during the card, an audience that grew or shrank during it)
+WHEN someone who isn't the owner publishes to a shared app or goes back a version, and a button that is `:approvers` in the newest version would be `:free`, `:ask` or gone, THE SYSTEM SHALL refuse with "only the owner can change who may press this" and the button's name, before any card, and store nothing. Deleting an approvers-only button counts. WHEN the owner's agent publishes such a version THE SYSTEM SHALL say on the card which buttons anyone who may press can now press.
+Proves: only-the-owner-opens-an-approvers-only-button; a-colleague-changes-a-shared-app-from-their-own-chat; Unproven (unit test: vam-orchestrator an agent whose rule or saved choice allows still asks, a rule that denies shows no card, an app, base, title or file that changed during the card, an audience that grew or shrank during it)
 Status: pending
 
 **TA-R138** WHEN the person said yes THE SYSTEM SHALL read the folder as today (FA-R31), let the shared reader judge it, take the app's place in the line, check again that level, base, title and audience are as the card showed them, and then do every request of the publish in the machine of the app's own place: the check with the old tables (FA-R63), the look, and the trial on a copy of the real data (FA-R70, FA-R73). The agent's own machine is asked nothing about the app. If the app is now for more people than the card said, or has another title, nothing is stored and the agent is told to publish again, which shows a new card. Fewer people need no new card.
@@ -210,6 +211,7 @@ All new, `needs: process`, with `agent-that-builds-apps`. The process guest need
 ## Safety
 
 - "Change" is full trust: that person decides what every button does. The card protects against an agent that publishes without its person, not against the person.
+- Known limit: the `:approvers` rule (TA-R137) goes by the button's name. A person with "change" can add a differently named button that does the same, because "change" means trust.
 - The check, the look and the trial run in the app's own place, so an agent that broke its own machine can't fake "it fits".
 - The new message writes only into a new folder of a workspace of the same person, whose live run asked for it. It has no way to read.
 - Files taken by copy are other people's text. The chat that took them is marked. Another chat of the same workspace that reads them later isn't, as with every file an agent saved before.
@@ -221,7 +223,7 @@ Three pull requests: (1) the message, the copy and links; (2) publishing back; (
 
 ## Hand-offs
 
-- **Phase 6:** publishes and goings back are in the activity list by `published_by`, `made_from` and the run. A publish may remove the mark `:approvers`: the list shows who.
+- **Phase 6:** publishes and goings back are in the activity list by `published_by`, `made_from` and the run. Only the owner's publish or going back may remove or loosen the mark `:approvers` (TA-R137): the list shows who.
 - **Phase 8:** a version whose `madeFrom` isn't the one before it was a going back.
 
 ## Spec changes
@@ -233,6 +235,7 @@ Three pull requests: (1) the message, the copy and links; (2) publishing back; (
 | 2026-12-30 | UA-R19 | B | coordinator for Roshan | | `use_app` takes `copy` (TA-R130). In the design |
 | 2026-12-30 | UA-R45, FA-R93 | B | coordinator for Roshan | | No `copy` of data for a linked folder (TA-R134). In the design |
 | 2026-12-30 | TA-R51 | B | coordinator for Roshan | | The versions open to "change" (TA-R150). In the design |
+| 2026-12-31 | TA-R137, TA-R146 | B | coordinator for Roshan | | Only the owner removes or loosens `:approvers` on a shared app, deleting the button included; the owner's card names what anyone may now press |
 | 2026-12-30 | TA-R109 | B | coordinator for Roshan | | A list marks the chat too when someone else published the person's own app last |
 
 ## Questions to the owner

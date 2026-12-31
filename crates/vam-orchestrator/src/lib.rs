@@ -12,6 +12,7 @@ pub mod allowed_models;
 pub mod api;
 pub mod app_call;
 pub mod app_call_page;
+pub(crate) mod app_copy;
 pub mod app_data;
 pub(crate) mod app_events;
 pub mod app_idle;

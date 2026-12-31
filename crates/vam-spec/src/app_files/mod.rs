@@ -192,6 +192,20 @@ pub fn is_app_file(name: &str) -> bool {
     NAMES.contains(&name) || change_name(name).is_some()
 }
 
+/// The largest request that puts an app's folder into a machine (TA-R132).
+pub const MAX_NEW_FOLDER_BYTES: usize = 2 * 1024 * 1024;
+
+/// The name of a folder that a machine takes as new: `apps/<name>`, where the name is 1 to 64
+/// small letters, digits and `-` (TA-R132). `None` for every other path.
+pub fn new_folder_name(folder: &str) -> Option<&str> {
+    let name = folder.strip_prefix("apps/")?;
+    let good = (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    good.then_some(name)
+}
+
 /// The faults of files that are too large together, and those of their names. It goes by the
 /// names and sizes alone, so that a caller can refuse before it reads a file. `None` when they
 /// fit.

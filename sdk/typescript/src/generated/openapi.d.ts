@@ -19233,7 +19233,7 @@ export interface components {
         };
         AppActivityItem: {
             /** @enum {string} */
-            kind: "press" | "published" | "shared" | "level" | "owner" | "data_went_back" | "data_deleted";
+            kind: "press" | "published" | "went_back" | "shared" | "level" | "owner" | "data_went_back" | "data_deleted";
             /** Format: date-time */
             at: string;
             user: components["schemas"]["Person"];
@@ -19253,8 +19253,10 @@ export interface components {
             values?: unknown;
             /** @description `press`: the values were kept and are deleted. */
             valuesGone?: boolean;
-            /** @description `published` only. */
+            /** @description `published` and `went_back` only. */
             version?: number;
+            /** @description `published` and `went_back`: the version it was made from, when VAM kept it. */
+            madeFrom?: number;
             about?: components["schemas"]["Person"];
             /** @description `shared`: `{audience, orgLevel}`. `level`: the level before, `null` for none. `owner`: the owner before, as a person (`{userId, displayName}`). */
             from?: unknown;

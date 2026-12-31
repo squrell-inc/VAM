@@ -39,12 +39,13 @@ Do not re-litigate without editing this list. All are from the design, approved 
 - [x] 1, the app's own place: built and verified 2026-12-30 (`1-own-place.md`).
 - [x] 2, levels: built and verified (`2-levels.md`). TA-R48 met by phase 6 (`:person`).
 - [x] 4, your agent uses shared apps: built 2026-12-31 (`4-agents-use-shared-apps.md`), security review done.
+- [ ] 5, change a shared app: planned 2026-12-31 (`5-change-a-shared-app.md`), breakdown below.
 - [x] 7, pass a shared app on: built 2026-12-31 (`7-owners.md`); the review of its own is not done yet.
 - [ ] 3 to 9: see section 8 of the design.
 
 The lane is not released before phase 5: until then no agent can change a shared app.
 
-**Next step:** phase 4, agents use shared apps (`4-agents-use-shared-apps.md`, approved): plan and build.
+**Next step:** phase 5, change a shared app: W1.
 
 ## Phase 1 breakdown
 
@@ -955,6 +956,215 @@ one small change in that one function with its two tests. It is not merged befor
 ### Coverage
 R100, R101, R102: 4.4. R103: 4.5, 4.9. R104: 4.8, 4.9. R105: 4.7, 4.8, 4.10. R106: 4.10, 4.12. R107, R108: 4.11. R109: 4.2, 4.6. R110: 4.2, 4.3. R111, R112: 4.7. R113: 4.13. All 14 have an item.
 
+## Phase 5 breakdown
+
+**Planned 2026-12-31 against `cc656cbf`** (phases 1, 2, pins and 4 are in), approved by the coordinator for Roshan 2026-12-31 with all six default answers under "Open questions". The contract is `spec/features/team-apps/5-change-a-shared-app.md` (TA-R130 to R152), with one addition
+of the coordinator at TA-R137 (see "The addition"). All is read in code; nothing was built or run. **Benchmark delta:** none. Files without a crate are in `crates/vam-orchestrator/src/`. **The place** = the app's own place;
+**the chat** = the workspace of the agent's run. A wave's agent reads this head, "Facts", "Decided for all waves", its own part, "Rules for every wave" of phase 1, and in the spec its TA-R ids with "Notes for the builder".
+
+### Facts checked in code
+**The spec's pointers hold:** `page_publish::run` (`page_publish.rs:1446`), `prepare_small_app` (`:1039`), `in_the_line::Publishing` (`:36`), `own_machine`, `gate_use_app` (`security.rs:3627`), and the four places that read `app_copies`
+(`app_place.rs:212-224`, `cleanup/moved.rs:244-295`, `manager.rs:825`, `app_retention.rs:289`).
+
+**Beside the spec's notes**
+1. **More readers of `app_copies`:** `moved_away` (`app_place.rs:181`), `moved_from` (`:194`, used at `cleanup.rs:269, 306`), `links_of_space` in `cleanup.rs:251`, `cleanup/moved.rs:134`, `data_sets/removals.rs:254`,
+   `app_retention/reaping.rs:194` and `use_app/shared.rs:139`, `moved_data_folders` also in `data_sets/starting.rs:41` and `data_sets/copying.rs:77`, and SQL in `cleanup/leftovers.rs:133`.
+   Two would do harm with a copy's row: `link_of_page` takes the **last** link of a page, and `app_retention.rs:289` clears the app's own chat when the **colleague's** workspace is deleted.
+2. **The clean-up never comes to a copy's link:** it goes by `moved_from`. Copies' links need an end of their own (TA-R144).
+3. **A long message is taken for `RunAppHandler` only** (`vam-runtime/src/app_handler.rs:87`); one frame holds 64 KiB. The new message needs that door opened for its name alone, on both sides.
+   A machine that doesn't know a message answers `VAM_CODE_UNIMPLEMENTED` (`driver.rs`), as for `AskAppData`.
+4. **`try_app` runs in the machine, which knows no links, and `data` left out means `copy`** (`try_app/mod.rs:306`). VAM refuses at `try_app_refusal` (`security.rs:1142`), for `copy` and for nothing given.
+5. **The gate for a tool call is not async**, and on a microVM the files of a save are read in an async pass (`read_from_image`). So the gate can't look into the files; it can name the save. See "Decided".
+6. **An update of a page writes `refresh_note` and `size` anew** (`pages.rs`, `publish_page_version`). For a shared app the note must stay as it is. The agent, its version and the chat are only written for a new page: right as it is.
+7. **`page_versions.run_id` is NOT NULL.** A version from a restore already has `''`, so "no run" is `''`. Readers: `api/pages.rs:546`, `write_failed_event_without_a_run` (`app_call.rs:1660`, would write an event of run `''`),
+   `page_versions_for_run`, `is_first_app_of_run`.
+8. `source_manifest` names a save of the workspace the files came from. Nobody outside `pages.rs` and `page_publish.rs` reads it.
+9. Phase 4 left what this phase needs: `store.machines()`, `shared::there` (line, start, checks after each wait), `check_again`, `Cleared`, `yes_stands`, and the column `app_page_id` on a card. `let_in` with `Level::Change` says "press its buttons": it needs words for this.
+10. An app made of files has no picture files (`app_files::NAMES`): "the pictures of the asked version" (TA-R146) is nothing today.
+11. `add_link_in` has one caller, the move, and links aren't in the copies on your own storage. **After a restore on a new node no folder has a link** (question 4).
+12. `apps.md` has about 7,000 of 8,192 bytes; this phase may take 500 and phase 6 wants 300.
+
+### Decided for all waves
+- **`app_copies` gets** `kind TEXT NOT NULL DEFAULT 'moved'` (`moved`, `copy`) and `state TEXT NOT NULL DEFAULT 'made'` (`made`, `being_made`). `links_of_space`, `link_of_page`, `moved_from` and `moved_data_folders` read `moved` only.
+  One new reader, `linked_app(space, folder)`, reads both kinds, takes the link whose app is alive, and knows the main workspace of a background job. Only publishing, `try_app`, naming a copy and finding an app by its folder use it.
+- **`page_versions` gets** `published_by TEXT` and `made_from INTEGER`, both may be NULL. Every publish writes `published_by` from now on, a private app's too; `made_from` only from a link or a going back.
+- **The target.** `page_publish::run` gets one struct: where the files come from (always the chat), and where the app is (workspace, path, page, whose machine). For all but a linked folder it is today's values, and today's tests pass unchanged.
+- **The card's yes** is kept with the card's row in one JSON column, `publish_plan`: page id, base, title, marks that open (W8), number of people, and the save (session, round, hash). After the yes VAM reads **that save**, not the newest one, and refuses with "publish
+  again" if it is gone. Without a readable plan the yes counts for nothing.
+- **Until W5 is in, a publish from any linked folder is refused** as today, with TA-R132's words for one that is "being made". So a stop between waves never makes a private second app.
+- **The publish to a place runs in a task of its own**, as an agent's press does, and holds the app's line from its check to its prepare.
+- **A row for a going back** in `page_app_calls` has the kind `version_restore`, so that no list of presses takes it for one. It counts in the person's 30 a minute.
+- New code goes into new files: `app_copy.rs`, `page_publish/{shared,card}.rs`, `page_restore.rs`, `vam-runtime/src/put_folder.rs`. TA6 and TA7 change the files around them at the same time.
+
+### The addition
+Decided by the coordinator, 2026-12-31. W0 writes it into the spec: a row in "Spec changes" (TA-R137, TA-R146, class B, "coordinator for Roshan"), these words at TA-R137, and the line about `:approvers` under "Hand-offs", which says the opposite today.
+> WHEN someone who isn't the owner publishes to a shared app or goes back a version, and a button that is `:approvers` in the newest version would be `:free`, `:ask` or gone, THE SYSTEM SHALL refuse with "only the owner can change who may press this" and the button's
+> name, before any card, and store nothing. WHEN the owner's agent publishes such a version THE SYSTEM SHALL say on the card which buttons anyone who may press can now press.
+
+Buttons are matched by name. "Gone" counts too, or two publishes would do what one may not. **What it doesn't close:** a new button with another name and the same SQL. "Change" is full trust, and the activity shows who published.
+
+### Scenario delta
+All are new, `needs: process`, `status: pending` with `expectFail: { step, class: product }`. App and people from `a-colleague-opens-and-presses-a-shared-app`, the tool loop and the card from `an-agent-is-refused-like-its-person`. A new world piece, `agent-that-changes-shared-apps`:
+`agent-that-builds-apps` denies all it doesn't name, `use_app` and `try_app` too, so the spec's "with `agent-that-builds-apps`" can't work for them.
+
+| Scenario | Proves (TA-R) | Red today at | Green in |
+|---|---|---|---|
+| `a-colleague-changes-a-shared-app-from-their-own-chat` | 130, 132, 134, 135, 137, 140, 142, 143, 151 | `copy`: unknown argument | W5 |
+| `the-owner-publishes-from-the-old-folder` | 135, 140 | the publish: "not possible yet" | W5 |
+| `two-people-change-a-shared-app-and-the-second-starts-again` | 131, 136, 141 | `copy` | W5 |
+| `a-change-that-does-not-fit-the-real-data-is-refused` | 138, 139 | `copy` | W5 |
+| `only-an-editor-copies-publishes-and-goes-back` | 133, 135, 144, 150 | the versions with "change": 404 | W6 |
+| `going-back-a-version-keeps-todays-data` | 146, 148, 150 | the restore: 404 | W6 |
+| `going-back-to-a-version-that-does-not-fit-is-refused` | 147 | the restore: 404 | W6 |
+| `only-the-owner-opens-an-approvers-only-button` (the addition) | 137, 146 | the first publish: `:approvers` is no mark | W8 |
+
+**Goes, in W5:** `publishing-from-the-old-folder-of-a-moved-app-is-refused`. TA-R145, R149 and R152 have unit tests only. Must stay green: the scenarios of full-apps 2 to 4 and of phases 1 to 4.
+
+### Waves
+**Two pull requests** into `feat/team-apps`: PR 1 = W0 to W5 (links, message, copy, publishing back), PR 2 = W6 to W8. If TA6's mark isn't in the lane after W7, PR 2 goes without W8, and W8 is a small third one. One wave after the other in one worktree, each in a fresh agent. No Opus.
+
+| Wave | Items | Model, effort | Why | Files | Depends on | Size | Status |
+|---|---|---|---|---|---|---|---|
+| W0 | 5.1, 5.2 | Sonnet low | Scenarios after a pattern, one spec row | `e2e/scenarios/`, `e2e/world/`, spec 5 | none | M, 700 YAML | [x] |
+| W1 | 5.3 to 5.5 | Sonnet medium | Two migrations, and each reader named here | `app_place.rs`, `cleanup*`, `app_retention.rs`, `pages.rs`, `data_sets/` | W0 | M, 500 | [x] |
+| W2 | 5.6, 5.7 | Sonnet high | Security: VAM writes into a machine | `vsock_rpc.proto`, `vam-runtime`, `driver.rs` | W0 | M, 500 | [x] |
+| W3 | 5.8 to 5.10 | Sonnet high | Security: whose files go where, half-made copies | new `app_copy.rs`, `use_app*`, `security.rs` | W1, W2 | M, 600 | [x] |
+| W4 | 5.11 to 5.13 | Sonnet high | Security: a card that can't be skipped, and what its yes is for | new `page_publish/card.rs`, `security.rs`, `hitl.rs` | W3 | M, 600 | [x] |
+| W5 | 5.14 to 5.17 | Sonnet high | Security and concurrency: two workspaces, the line, one commit | `page_publish.rs`, `page_publish/{in_the_line,shared}.rs`, `pages.rs` | W4 | L, 900 | [x] |
+| W6 | 5.18 to 5.20 | Sonnet medium | A new route, on checks, line and keys that are there | new `page_restore.rs`, `api/pages.rs`, `page_calls.rs` | W5 | M, 600 | [ ] |
+| W7 | 5.21, 5.22 | Sonnet low | Texts, types, statuses | `openapi.yaml`, `apps.head.md`, docs | W6 | S, 300 | [ ] |
+| W8 | 5.23, 5.24 | Sonnet high | Security: who may open an approval | `page_publish/card.rs`, `page_restore.rs` | W6, **TA6 W1** | S, 250 | [ ] |
+
+W1 and W2 share no file and may run side by side in two worktrees.
+
+**Once per pull request, by one Sonnet agent of its own:** what phase 1 lists under "Once per pull request", with `vam-runtime` and `vam-spec`. **Scenarios, run in the session, no CI:** those of the pull request and
+`an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it,a-wrong-change-to-the-tables-is-not-published-and-the-old-app-stays,a-new-column-keeps-all-data-of-an-app-made-of-files,an-agent-tests-an-app-made-of-files-with-made-up-data,an-agent-asks-and-presses-a-shared-app,an-agent-is-refused-like-its-person,a-free-button-of-a-shared-app-stays-free,a-moved-app-outlives-its-old-workspace,deleting-a-moved-app-leaves-nothing-on-the-disk,a-workspace-deleted-with-keep-still-runs-its-app,a-pin-of-a-moved-app-stays-and-is-not-refreshed-by-an-agent,a-background-job-comes-back-for-review-and-applies`.
+
+**Security review, once per pull request, read-only, against the spec:** the message (path, links, whose machine, no way to read), the card that can't be skipped, which machine gets each request, every reader of links; in PR 2 the route, a stored answer after a lost level, and the addition.
+**Guest image:** new. `scripts/build-rootfs.sh` once W2 to W5 are merged, then one real run by hand on a microVM: copy, change, publish, go back. **Not run until the release:** that run and `vam-orchestrator`'s integration tests.
+
+### W0: the scenarios
+- [x] `TA-5.1` **The eight scenarios and the world piece**, pending; what each shows is in the spec's table and under "The addition". The folder comes from the title (`Snack money`: `apps/snack-money`, then `-2`). In the last one: the owner shares an app with an approvers-only button; a
+  colleague with "change" publishes it as `:free`, and is refused without a card; the owner's agent does the same and the card names the button; after that the colleague's going back is not refused.
+- [x] `TA-5.2` **The addition in the spec**, as above.
+
+**Trap:** the scenario of the old folder stays green until W5; don't touch it here.
+**T0:** `cargo run -p vam-e2e -- check`; the eight once, each red at its named step.
+
+### W1: links and versions
+- [x] `TA-5.3` **The kind of a link** (R152). The two columns, old rows `moved`, the readers of fact 1 one by one, `linked_app`. Tests: each reader with a link of each kind; a workspace of a colleague that is deleted, emptied and cleaned while the app lives; the app's data deleted, and the
+  colleague's saves are untouched; a database from before.
+- [x] `TA-5.4` **The end of a link** (R144). Copies' links go with the app (`delete_page_rows`) and with the workspace; `moved` ones as today. Tests: an app deleted; a level that ended and came back; a folder with a dead and a living link; a workspace whose old saves hold data.
+- [x] `TA-5.5` **Who and from what** (R140's columns, R148's version without a run). The two columns, `published_by` for every publish, and the readers of fact 7: no event for a version without a run. Tests: a version from before, from a restore, without a run.
+
+**Trap:** `moved_away` must go on refusing in W1. **T1:** `cargo test -p vam-orchestrator --lib -- app_place app_move cleanup app_retention data_sets pages:: copies restore`. Scenarios: `a-moved-app-outlives-its-old-workspace,deleting-a-moved-app-leaves-nothing-on-the-disk`.
+
+### W2: the message
+- [x] `TA-5.6` **In the machine** (R132). `PutNewFolder { folder, files }`, answer: done, or a refusal with a code. Only `apps/<name>`, only names of an app's files (the shared `is_app_file`), at most 2 MiB. Written next to its place and renamed at the end, as the agent's user. It never follows a link, on
+  no part of the way, and leaves nothing behind when it fails. Tests: the spec's list, `apps` itself a link, a folder that appears between the check and the rename.
+- [x] `TA-5.7` **From VAM** (R132, R133). The exchange in `driver.rs`, in pieces when long; "doesn't know the message" as an answer of its own. Tests: a machine that knows it, one that doesn't, one that never answers, a link that breaks after the message.
+
+**Traps**
+1. Open the long way in (fact 3) for this name only; every other method stays refused in pieces.
+2. The rename must fail when the target is there, an empty folder too (`RENAME_NOREPLACE`). **T2:** `cargo test -p vam-runtime --lib -- put_folder app_handler`; `cargo test -p vam-orchestrator --lib -- driver`; `cargo check --workspace`.
+
+### W3: taking a copy
+- [x] `TA-5.8` **The call** (R130, R133). `copy` in `parse`, `Request`, `plan`; `let_in` with "change", also again after a wait; the refusals; the mark of the chat before the answer. No card unless the rule asks. The version's files by `pinned_files`, so `data/` can't be in them. The text of the tool,
+  and its length. Tests: each refusal and its order, a shared App's run, a job, each cause of a mark.
+- [x] `TA-5.9` **Name and link** (R131, R132). The name; then the link as "being made" with the kind `copy`; then the message to the run's own machine; then "made". "There is already one" from the machine takes the next number, at most five times. Tests: the spec's, and VAM stopped before and after the message.
+- [x] `TA-5.10` **`try_app`** (R134), as in fact 4, for a folder and a file in it.
+
+**Traps**
+1. The files of the machine may be newer than the saved ones: the machine has the last word on a name.
+2. The path in the link is the folder without `/` at the end, as the move writes it.
+3. Add `app_copy.rs` to the list of sources at `host_tools.rs:8412`.
+4. TA6 changes `check_press` in `use_app.rs`; stay out of that function. **T3:** `cargo test -p vam-orchestrator --lib -- app_copy use_app security host_tools::`; `cargo test -p vam-runtime --lib -- try_app`. Scenarios: `an-agent-tests-an-app-made-of-files-with-made-up-data,an-agent-asks-and-presses-a-shared-app`.
+
+### W4: the card
+- [x] `TA-5.11` **Before any card** (R135, R136, R145). For kind `app` and a linked folder: level, app, no job's copy, base; the words of R136 with the name of who published, or without a name when it isn't known. A test for each, and that none leaves a card or a row.
+- [x] `TA-5.12` **The card** (R137). In the gate, after Cedar allowed or asked; a rule that denies shows none. No "Always", nothing to change on it. "For 5 people" counts active people with a level, without the owner. Tests: rule, saved choice and App rule that allow still ask; an owner's name and a title in one line.
+- [x] `TA-5.13` **The yes** (R137). `publish_plan`, spent on sight, compared after. Tests: another app, base, title, save; more people and fewer; a restart between card and yes; two cards at once.
+
+**Traps**
+1. `page_publish` for all else must take today's path: the same tests, unchanged. Don't call the new gate for a card, a document or a folder without a link.
+2. A lookup that fails refuses. It never falls back to a private publish.
+3. The path of the call is cleaned first (`normalize_entry_path`), or `apps/x/../y` finds no link. **T4:** `cargo test -p vam-orchestrator --lib -- page_publish security hitl choice_use use_app`. Scenario: `an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it`.
+
+### W5: publishing back
+- [x] `TA-5.14` **The target**, a change without a new behaviour, committed by itself: `run`, `prepare_small_app`, `Publishing`, `look`, `prepare` take it. T5 is green before the next item.
+- [x] `TA-5.15` **In the place** (R138, R139, R141). The files of the card's save, the shared reader, the line as the person (`place_turn`), the start, level, base, title and people again, then check, look, trial. Tests: which machine each request goes to; a level that ends in the line; a full node; the pairs of R141.
+- [x] `TA-5.16` **The commit** (R140, R142). `store_files` in the place, the page's own path in `page.json`, version, `published_by`, `made_from` and the base in one commit; then the prepare, still in the line. `refresh` is left out with a warning and an old note stays. Tests: VAM stopped before and after; `?since=`; a kept
+  look isn't shown; pins keep their size; a second publish from the same folder.
+- [x] `TA-5.17` **Told** (R143). The card in the chat, the receipt with title and owner, the company's rules. The old scenario goes, four turn green.
+
+**Traps**
+1. Never hold the lines of two workspaces. Nothing takes the chat's line here.
+2. `prepare_small_app` runs its check **before** the line today. For a place it must run in it, because it needs the machine.
+3. `take_back` for the place's session after a check and a look, as an open does, or a later save is allowed that nobody asked for.
+4. The sum of line, start, check, look, trial and prepare stays under the 630 s that the machine waits: add it to `the_longest_wait_is_under_what_the_machine_waits`.
+5. Past about 1,000 lines stop after 5.15, with the refusal of "Decided" still there. **T5:** `cargo test -p vam-orchestrator --lib -- page_publish pages:: app_open app_queue small_app receipt`. Scenarios: the first four of the delta, `a-wrong-change-to-the-tables-is-not-published-and-the-old-app-stays`.
+
+### W6: going back and the versions
+- [ ] `TA-5.18` **The route** (R146, R148, R149). Order: access, level, small app and shared, body, key, limit, line, `newest`. The mixed files; `published_by`, `made_from`, run and agent empty; no link changes. Tests: the spec's list; the version is gone by its turn; `newest` with and without.
+- [ ] `TA-5.19` **Does it fit** (R147). `check` and `look` in the place; never a trial and no new change file. `does_not_fit` with file, line and reason. An app without data is only checked. After the commit the one prepare, so that the first screen is made. Tests: a question and a button that don't fit; no data; a machine that hangs.
+- [ ] `TA-5.20` **The versions** (R150). Open to "change"; `publishedBy`, `madeFrom`, `runId` as in question 3. Tests: each level, a stranger, an admin; a closed account; versions from before.
+
+**Traps**
+1. A stored answer is given only after the level was asked again.
+2. The version's title is the newest one's, and a title inside the old `app.blocks` changes nothing.
+3. Compare with the newest version **in** the line. **T6:** `cargo test -p vam-orchestrator --lib -- page_restore api::pages page_calls app_call pages::`. Scenarios: the three of the delta.
+
+### W7: the papers
+- [ ] `TA-5.21` **What the agent is told** (R151). `apps.md` within 500 bytes and 8 KiB, the tool's description within 1,000 characters.
+- [ ] `TA-5.22` **Papers.** `docs/api/openapi.yaml` and its types, `tools.md`, `e2e/docs-features.yaml`, statuses, the rows in the other specs named in "Spec changes", one sentence at the end of the `vam-app` row in `AGENTS.md`, this tracker.
+
+**T7:** `cargo test -p vam-orchestrator --lib -- pages_skill use_app openapi`; `npm run check:gen` in `sdk/typescript`; `cargo run -p vam-e2e -- check`.
+
+### W8: who may open an approval
+- [ ] `TA-5.23` **Refused for all but the owner** (the addition at R137, R146). One function, `opened_buttons(newest, new)`, over the marks of both `actions.sql`. A publish: at the gate if the save can be read there, else before the line, and always again in the line; `page_refused:`. A going back: in the line, 403 `owner_only`. If the newest version's
+  marks can't be read: refused. Tests: `:free`, `:ask`, gone, renamed, another button added; a mark that came while the card was open; an owner who changed meanwhile.
+- [ ] `TA-5.24` **The owner's card** names each such button: "Anyone who may press can now press: approve". It is part of the yes. The words in `openapi.yaml`; the scenario green. An owner who goes back is not refused, and no answer changes.
+
+**Needs from TA6, and no more: its W1** (`TA-6.2`, `TA-6.3`: `Mark::Approvers` in `vam-spec/src/app_files`, and `approversOnly` in the published `page.json` with `AppManifest::approvers_only`). Not the picking of approvers (its W3), the check at a press (its W4) or the activity. TA6 gets from here `published_by`, `made_from` (its
+`who_published`), and the kind `version_restore`, which its list must not show as a press.
+**Trap:** at the gate the files can't be read on a microVM (fact 5). There the refusal comes from the run of the tool, which first reads the save and only then asks: see question 1. **T8:** `cargo test -p vam-orchestrator --lib -- page_publish page_restore`; `cargo test -p vam-spec --lib -- app_files`. Scenarios: the new one, `only-approvers-press-an-approvers-only-button` if it is there.
+
+### Beside the other pull requests of the lane
+| Who | Where it meets this phase | How to keep it small |
+|---|---|---|
+| TA6 | `use_app.rs`, `app_call.rs`, `pages.rs`, `page_calls.rs`, `apps.head.md`, `openapi.yaml` | New files here; W8 last; the texts in W7 only |
+| TA7 | `published_by` and the levels after a new owner; `app_copies` | The owner is read at each step, never kept in a plan or a link |
+| All | This tracker, `openapi.yaml`, "Spec changes" | Keep both sides. Merge the lane in before W1, W4, W6 and W8, not between |
+
+### Risks, in order
+1. **A yes is used for something else** (R137, R138): other files, app or people. The plan with the card, read again in the line; the security review.
+2. **A copy's link is taken for a move** (R152): a colleague's saves are cut or the app's data is lost. One reader for both kinds, a test for each of the others.
+3. **A publish hits the wrong machine or workspace** (R138, R140). The target as one struct, a test that records every request.
+4. **A half-made copy** makes a second private app (R132). The link is written first, and refuses.
+5. **A publish holds the line of everybody** for its start, check, look and trial. A press waits 15 s and then hears `app_busy`. The spec accepts it (question 2 there).
+
+### Open questions
+All six defaults approved by the coordinator for Roshan, 2026-12-31.
+
+| No | Question | Default | Changes behaviour, a route, a code, a format or a decision? |
+|---|---|---|---|
+| 1 | The gate can't read the files of a microVM's save, but R137 and the addition want the marks and "these files" judged before the card. Read them where? | Give the gate the few files through a blocking read off the runtime, at most 5 s; if that fails, refuse and show no card. The yes is for the save | No, but it is the one new way of reading in the gate |
+| 2 | Is a button that is **gone** also "removed"? | Yes, only the owner may take an approvers-only button away | Yes: wider than the words "removes or loosens" may mean |
+| 3 | `runId` of a colleague's publish: shown to the owner? | No, only of the owner's own runs, as phase 4 did for the history and TA-R187 will | Yes: narrower than R150's "only for the owner" |
+| 4 | After a restore on a new node no folder has a link, so the old folder would publish a private second app | Accept for now, say it in the docs: take a new copy. Follow-up: links in the copies | No for the default; the fix is a format |
+| 5 | The owner goes back to a version without the mark: say so? | Allowed, the answer stays as in the spec; the screen warns in phase 8 | No |
+| 6 | Two pull requests in place of three? | Yes; W8 is a third one only if TA6 is late | Only the delivery |
+
+### Coverage
+R130: 5.8. R131: 5.9. R132: 5.6, 5.7, 5.9. R133: 5.7, 5.8. R134: 5.10. R135, R136: 5.11. R137: 5.12, 5.13, 5.23, 5.24. R138, R139, R141: 5.15. R140: 5.5, 5.16. R142: 5.16. R143: 5.17. R144: 5.4. R145: 5.11 (a job's copy finds the link of its main workspace by `linked_app`, 5.3).
+R146, R148, R149: 5.18. R147: 5.19. R150: 5.20. R151: 5.8, 5.21. R152: 5.3. All 23 have an item.
+
+### Known limits
+Found by the security review of W5.
+- A machine that is killed while it takes a copy can leave `apps/.vam-new-*` in the workspace.
+- The check of the audience at a publish compares only the number of people, not who they are.
+- A publish to a shared app has SQLite's words left out by `vam-app` (`no_values`). A machine image from before that field ignores it.
+
 ## Phase 7 breakdown
 
 Written 2026-12-31 against `7cae9c77`. The contract is `spec/features/team-apps/7-owners.md` (approved); nothing here adds to it. All is read in code; nothing was built or run. **Benchmark delta:** none.
@@ -1095,6 +1305,9 @@ R200: 7.2, 7.6. R201: 7.3 to 7.5. R202: 7.4, 7.5. R203: 7.10. R204: 7.1, 7.2. R2
 | 2026-12-31 | 7 | W1: the change of owner itself (`app_owner.rs`), `app_events`, waiting requests and presses read the owner again. Scoreboard: the 2 scenarios of the wave green, the 2 new ones pending (W2, W3); lib tests of the wave green; wall time not recorded |
 | 2026-12-31 | 4 | W0 to W4: agents find, read, ask and press shared apps; history, receipt, tool and guide texts, docs, openapi. All 14 requirements met. Scoreboard: the 3 new scenarios green, 0 red; fix cycles and wall time not recorded |
 | 2026-12-31 | 2 | Verified. Scoreboard: all 13 scenarios of the phase green; 5092 lib tests; two reviews on Opus; the app spec `team-apps.live` passed. Next: plan and build phase 4 (`4-agents-use-shared-apps.md`); phase 3 in Squrell App is its own work. The lane is not released before phase 5 |
+| 2026-12-31 | 5 | W0: plan and six default answers approved (coordinator for Roshan); the eight scenarios and `agent-that-changes-shared-apps`, pending; the `:approvers` rule in spec 5. Scoreboard: 0 green, 8 red for the right reason, 0 fix cycles |
+| 2026-12-31 | 5 | W4: the card of a publish to a shared app and its yes (`page_publish/card.rs`). The old-folder scenario approves the card. Scoreboard: 5 delta scenarios red at later steps (W5, W6), old-folder, W3's two and `a-wrong-change` green; lib tests of the wave green; clippy of `vam-orchestrator` clean; wall time not recorded |
+| 2026-12-31 | 5 | W5: a publish from a linked folder goes to the shared app, checked, tried and stored in the app's own place (`page_publish/shared.rs`); the old-folder refusal and its scenario are gone. Scoreboard: 4 more delta scenarios green, 4 red (W6, W8); 94 app and sharing scenarios pass; 884 affected lib tests; clippy and fmt of `vam-orchestrator` clean; no CI, no microVM; wall time not recorded |
 | 2026-12-30 | 6 | W5, built before W3 and W4 (no code of theirs is needed): the values of presses of a shared app are kept with stored secrets and key shapes hidden, deleted after 90 days, with the data and with the app; `typedValuesNote`. The marketplaces' access keys are hidden too, not only `host_secrets`. TA-R182 to TA-R185 met by unit tests. Scoreboard: the three scenarios of W5 stop at the activity list (W6); 0 fix cycles of the code, wall time not recorded |
 | 2026-12-31 | 6 | W3: the owner picks approvers (`approver` on each named person, told back by the audience route and as `page.approver`), kept in the copies and brought back by a restore. TA-R176 to TA-R178 met by unit tests; `openapi.yaml` is W7's. No scenario run; fix cycles 0, wall time not recorded |
 | 2026-12-31 | 6 | W4: only the owner and approvers press an approvers-only button, checked at the door, before a stored answer and at its turn; at most 30 refused presses a minute are kept; an agent never presses one. `audience_invalid` of the audience route now also comes as `errorCode`. TA-R171 to TA-R173 met. Scoreboard: `only-approvers-...` and `an-agent-never-...` active and green; `the-owner-sees-who-did-what` (also TA-R172) waits for W6 |

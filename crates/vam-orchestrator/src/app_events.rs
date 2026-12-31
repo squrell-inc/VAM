@@ -198,9 +198,13 @@ pub(crate) enum Happened {
         /// The state of the kept values and their text.
         values: Option<(String, Option<String>)>,
     },
+    /// A version by a publish, or by going back to an earlier one.
     Published {
         user_id: String,
         version: i64,
+        /// The version it was made from, when VAM kept it.
+        made_from: Option<i64>,
+        went_back: bool,
     },
     Event {
         user_id: String,
@@ -239,7 +243,8 @@ impl SqliteWorkflowStore {
 
     /// The newest `limit` items of an app's activity that come after `after`, newest first.
     /// Each of the three tables gives at most `limit`, under one lock. A version is listed only
-    /// when VAM knows who published it: the owner of its run.
+    /// when VAM knows who published it (`published_by`). Going back is the one way that sets
+    /// `made_from` and has no run (team-apps TA-R148).
     pub(crate) fn app_activity(
         &self,
         page_id: &str,
@@ -288,20 +293,24 @@ impl SqliteWorkflowStore {
         }
 
         let mut versions = conn.prepare(
-            "SELECT v.created_at, v.version, r.owner_user_id
-             FROM page_versions v JOIN runs r ON r.run_id = v.run_id
-             WHERE v.page_id = ?1 AND r.owner_user_id IS NOT NULL
-                 AND (v.created_at, ?6, v.version) < (?2, ?3, ?4)
-             ORDER BY v.created_at DESC, v.version DESC LIMIT ?5",
+            "SELECT created_at, version, published_by, made_from, run_id = ''
+             FROM page_versions
+             WHERE page_id = ?1 AND published_by IS NOT NULL
+                 AND (created_at, ?6, version) < (?2, ?3, ?4)
+             ORDER BY created_at DESC, version DESC LIMIT ?5",
         )?;
         let rows = versions.query_map(
             params![page_id, at, source, row, limit, FROM_VERSIONS],
             |r| {
+                let made_from: Option<i64> = r.get(3)?;
+                let no_run: bool = r.get(4)?;
                 Ok((
                     (r.get(0)?, FROM_VERSIONS, r.get(1)?),
                     Happened::Published {
                         version: r.get(1)?,
                         user_id: r.get(2)?,
+                        made_from,
+                        went_back: no_run && made_from.is_some(),
                     },
                 ))
             },

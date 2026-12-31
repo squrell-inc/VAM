@@ -86,6 +86,8 @@ async fn vam_orchestrator_shared_page_reads_count_toward_the_user_rate_limit() {
             bytes_total: stored.bytes_total,
             asset_count: 0,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         })
         .unwrap()
         .page_id;

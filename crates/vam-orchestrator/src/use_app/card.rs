@@ -125,6 +125,13 @@ fn lines_marked(query: &str) -> String {
     query.trim().replace('\n', " ⏎ ")
 }
 
+fn copy_line(app: &Published) -> String {
+    format!(
+        "Copy the files of the app {} into this workspace",
+        named(app)
+    )
+}
+
 fn question_line(question: &Question) -> String {
     format!("Ask the data of the app {}", named(&question.app))
 }
@@ -142,6 +149,7 @@ pub(super) fn first_line(cleared: &Cleared) -> Option<String> {
     match cleared {
         Cleared::List => Some(LIST_LINE.to_string()),
         Cleared::Read(app) => Some(read_line(app)),
+        Cleared::Copy(app) => Some(copy_line(app)),
         Cleared::Press(press) => Some(press_line(press)),
         Cleared::Ask(question) => Some(question_line(question)),
         Cleared::Fault(_) | Cleared::Repeat => None,
@@ -159,6 +167,10 @@ impl Card {
                 locked_reason: ONE_CALL,
             }),
             Cleared::Ask(question) => Some(Card::of_question(question, NOT_THE_ONE_ASKED)),
+            Cleared::Copy(app) => Some(Card {
+                message: format!("{}\nAsks because: {NOT_THE_ONE_ASKED}", copy_line(app)),
+                locked_reason: ONE_CALL,
+            }),
             Cleared::List | Cleared::Fault(_) | Cleared::Repeat => None,
         }
     }
@@ -173,6 +185,13 @@ impl Card {
     pub(super) fn read(app: &Published) -> Card {
         Card {
             message: format!("{}\nAsks because: {RULE_ASKS}", read_line(app)),
+            locked_reason: ONE_CALL,
+        }
+    }
+
+    pub(super) fn copy(app: &Published) -> Card {
+        Card {
+            message: format!("{}\nAsks because: {RULE_ASKS}", copy_line(app)),
             locked_reason: ONE_CALL,
         }
     }

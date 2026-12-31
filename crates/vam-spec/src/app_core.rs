@@ -74,6 +74,10 @@ pub struct CoreRequest {
     pub files: Files,
     pub ask: CoreAsk,
     pub limit_ms: u64,
+    /// The answer may hold no value of the app's data: SQLite's words that could hold one are
+    /// left out (team-apps TA-R139).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_values: bool,
 }
 
 /// What is asked of the core. `data_folder` is absolute.

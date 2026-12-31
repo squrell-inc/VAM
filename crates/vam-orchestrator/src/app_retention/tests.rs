@@ -80,6 +80,8 @@ fn vam_orchestrator_space_erase_removes_audience_and_reads() {
                 bytes_total: 1,
                 asset_count: 0,
                 clean_report: "[]",
+                published_by: None,
+                made_from: None,
             })
             .unwrap();
         ids.push(page.page_id);
@@ -610,6 +612,8 @@ fn an_emptied_workspace_gets_no_page_json_of_an_app_made_of_files() {
             bytes_total: stored.bytes_total,
             asset_count: stored.asset_count,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         })
         .unwrap()
         .page_id;

@@ -131,7 +131,7 @@ impl Cleaner<'_> {
                  WHERE m.state = 'started' AND (?1 IS NULL OR m.space_id = ?1))
                  -- An app that moved out: a folder of the old workspace may be from before.
                  OR EXISTS (SELECT 1 FROM app_copies c JOIN data_sets d ON d.page_id = c.page_id
-                 WHERE d.state <> 'safe' AND (?1 IS NULL OR c.space_id = ?1 OR c.space_id IN
+                 WHERE c.kind = 'moved' AND d.state <> 'safe' AND (?1 IS NULL OR c.space_id = ?1 OR c.space_id IN
                      (SELECT main_space_id FROM background_jobs WHERE copy_space_id = ?1)))",
             [space],
             |r| r.get(0),
