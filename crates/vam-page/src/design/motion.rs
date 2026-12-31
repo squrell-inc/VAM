@@ -1,11 +1,11 @@
 //! Motion that ends (full-apps FA-R335, FA-R340): read from what the parser typed.
 
-use super::value::{typed, wrong, Wrong};
+use super::value::{typed, wrong, Wrong, PROPERTIES};
 use lightningcss::properties::animation::{
     AnimationDirection, AnimationIterationCount, AnimationName, AnimationPlayState,
     AnimationTimeline,
 };
-use lightningcss::properties::Property;
+use lightningcss::properties::{Property, PropertyId};
 
 /// The longest that a motion takes, its delay included, in milliseconds.
 pub(super) const LONGEST: f32 = 2000.0;
@@ -97,6 +97,24 @@ fn keyframes(name: &AnimationName<'_>, said: &mut Said) {
     }
 }
 
+/// Whether a transition names a property, `all` or `none`. The parser takes every other word for
+/// the name of one, and a browser may read more in it.
+fn changes(id: &PropertyId<'_>) -> Result<(), Wrong> {
+    let name = id.name();
+    let known = !matches!(id, PropertyId::Custom(_))
+        || name == "none"
+        || name.starts_with("--")
+        || PROPERTIES.contains(&name);
+    if known {
+        Ok(())
+    } else {
+        Err(wrong(
+            format!("`{name}` is no property that a `transition` can name"),
+            "name a property, such as `color`, or `all`",
+        ))
+    }
+}
+
 /// Reads a value of `animation…` or `transition…`, with house names already put as values.
 pub(super) fn read(name: &str, value: &str) -> Result<Said, Wrong> {
     let mut said = Said::default();
@@ -152,6 +170,7 @@ pub(super) fn read(name: &str, value: &str) -> Result<Said, Wrong> {
         }
         Property::Transition(list, _) => {
             for one in list {
+                changes(&one.property)?;
                 let wait = delay(one.delay.to_ms())?;
                 let run = delay(one.duration.to_ms())?;
                 said.items.push((wait, run, 1.0));
@@ -169,9 +188,9 @@ pub(super) fn read(name: &str, value: &str) -> Result<Said, Wrong> {
                 said.delay = said.delay.max(delay(time.to_ms())?);
             }
         }
+        Property::TransitionProperty(list, _) => list.iter().try_for_each(changes)?,
         // Words and curves, which take no time.
-        Property::TransitionProperty(..)
-        | Property::TransitionTimingFunction(..)
+        Property::TransitionTimingFunction(..)
         | Property::AnimationTimingFunction(..)
         | Property::AnimationFillMode(..) => {}
         other => {

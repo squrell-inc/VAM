@@ -93,7 +93,7 @@ Proves: text-from-the-data-can-not-become-html; Unproven (unit test: vam-spec th
 Status: met
 
 **FA-R320** WHEN an HTML part has a form or button with `data-vam-action` THE SYSTEM SHALL check at publish that it is an action, a tool button or a move of this app and that its field names fit, as for a `Form`. An action marked `:ask` gets the question "Are you sure?" from VAM, as a `Button` does, and an agent can't leave it out. The page script asks before it sends any press of an `:ask` action, however it was sent: a second submit button, an `<input>`, or Enter in a field. This holds for VAM's own `Form` too. Values are checked when it is pressed, as always.
-Proves: a-button-in-html-still-asks-first; Unproven (unit test: vam-spec an unknown action, a missing field, `go_x`, a widget; browser test: Enter in a field and two submit buttons, in a `Form` and in an HTML part)
+Proves: a-button-in-html-still-asks-first; browser tests: Squrell App `e2e/page-question-drawn.spec.ts` (Enter in a field of a `Form`, both submit buttons of an HTML part) and `e2e/page-question.spec.ts`; Unproven (unit test: vam-spec an unknown action, a missing field, `go_x`, a widget)
 Status: met
 
 **FA-R321** WHEN HTML parts are filled THE SYSTEM SHALL keep these limits: 50,000 steps for one filling and 500,000 for a page, 64 KB for one filling and 256 KB for a page, loops inside each other at most 4 deep. Over one, that place stays empty with a line in the log, and the rest of the page is shown. In `try_app` and at publish it is a fault.
@@ -157,3 +157,4 @@ Status: met
 | 2026-12-30 | FA-R319, FA-R320 | B | coordinator 2026-12-30 | FA13 | Each filling is clipped to its own box. A part refuses `method`, a `name` that starts with `vam-`, `data-vam-action` on anything but a form or a button, such a button inside a form, and markup that a browser would read another way. A button that asks can't stand in a `<p>` or directly in a table. |
 | 2026-12-30 | FA-R319 | B | coordinator 2026-12-30 | FA13 | A part also refuses the ARIA attributes that point at other elements (`aria-owns`, `-controls`, `-describedby`, `-labelledby`, `-details`, `-errormessage`, `-flowto`, `-activedescendant`) and `aria-modal`. `data-vam-message` stands only in a form that sends. |
 | 2026-12-30 | FA-R321 | B | coordinator 2026-12-30 | FA13 | A page also has at most 1,000 fillings, 512 KB of HTML to check, 8 MB of data given to parts, and 10,000 elements from parts. What VAM adds counts in the 256 KB. Once the fillings, data or bytes are used up, every later place stays empty. |
+| 2026-12-31 | FA-R320 | B | the coordinator for Roshan | | A form that asks names its action in `data-vam-asks` in place of `data-vam-action`, and the page script draws the question outside the page (FA-R334) |

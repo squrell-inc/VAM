@@ -91,6 +91,9 @@ entry carries a code-only output cap, `max_output_tokens`: 64,000 for `claude-so
 | 0 (the model's cap) | the entry's cap | Anthropic: `max_tokens` 16,000; OpenAI-compatible (gateway, open and OpenAI models): no `max_tokens` (the provider's own limit), or 16,000 once that provider and model refused a body without it |
 | a number (an older guest image) | the smaller of the two | the number |
 
+`VAMD_MAX_OUTPUT_TOKENS` (unset by default) is a ceiling for every call of a node: the broker sends at most that many,
+and sends that many where the table says none. It is for a run whose money is watched, such as a paid test.
+
 The cap is harness-only. It is not stored in model records and not shown on `GET /v1/models`. A
 model record with a built-in id or model name gets that entry's cap; any other record, and every
 call sent to Vercel, gets none. The harness records it as `sampling.maxOutputTokens` 0, fixed (profiles

@@ -137,9 +137,13 @@ pub fn prepare_live(cat: &Catalog, l: &LiveOpts, firecracker: bool) -> Result<Li
 
 /// Whether a selected scenario runs on this lane's node. Bench tasks are written for a process
 /// node; on the microVM lane they run on the vm node (the mock and the real model are served by
-/// vamd either way). A live entry runs on the lane's node whatever its `needs` (HH-R143).
+/// vamd either way). A live entry runs on the lane's node whatever its `needs` (HH-R143), and so
+/// does an `onlyNamed` scenario: whoever names it chose the node.
 pub fn lane_ok(s: &Scenario, firecracker: bool, bench: bool, live: bool) -> bool {
-    s.needs == node_needs(firecracker) || (bench && firecracker && s.model.is_some()) || live
+    s.needs == node_needs(firecracker)
+        || (bench && firecracker && s.model.is_some())
+        || live
+        || s.only_named
 }
 
 /// The first failing step of a result, for the live report.
@@ -181,6 +185,12 @@ pub struct BenchOpts {
     pub profile: Option<String>,
     /// Stop starting trials once the run's cost passes this many micro-USD.
     pub max_usd_micro: Option<i64>,
+    /// `--stop-run-usd`: stop a running trial once its calls cost this many micro-USD.
+    pub stop_run_micro: Option<i64>,
+    /// `--reserve-usd`: start no trial unless this much of the cap is left.
+    pub reserve_micro: Option<i64>,
+    /// `--spent-usd`: what earlier dispatches of a guarded task spent, in micro-USD.
+    pub spent_before_micro: Option<i64>,
     /// `--grid` names: each trial also runs once per name with that one switch changed.
     pub grid: Vec<String>,
 }
@@ -479,14 +489,19 @@ pub fn select<'a>(c: &'a Catalog, o: &RunOpts) -> Result<Vec<&'a Scenario>, Stri
         .iter()
         .map(|(_, s)| s)
         .filter(|s| {
-            o.all
-                || o.scenarios.contains(&s.id)
-                || s.tags.iter().any(|t| o.tags.contains(t))
-                || (o.smoke
-                    && s.needs == Needs::Process
-                    && s.status != Status::Retired
-                    && !s.tags.iter().any(|t| t == "slow"))
-                || (o.firecracker && s.needs == Needs::Firecracker && s.status != Status::Retired)
+            o.scenarios.contains(&s.id)
+                || (!s.only_named
+                    && (o.all
+                        || s.tags.iter().any(|t| o.tags.contains(t))
+                        || (o.smoke
+                            && s.needs == Needs::Process
+                            && s.status != Status::Retired
+                            && !s.tags.iter().any(|t| t == "slow"))
+                        // `--firecracker --scenarios a,b` runs exactly those, not the lane too.
+                        || (o.firecracker
+                            && o.scenarios.is_empty()
+                            && s.needs == Needs::Firecracker
+                            && s.status != Status::Retired)))
         })
         .collect();
     Ok(match o.part {
@@ -510,7 +525,8 @@ pub fn select_bench<'a>(c: &'a Catalog, o: &RunOpts) -> Result<Vec<&'a Scenario>
         .map(|(_, s)| s)
         .filter(|s| s.model.is_some() && s.status != Status::Retired)
         .filter(|s| {
-            !narrowed || o.scenarios.contains(&s.id) || s.tags.iter().any(|t| o.tags.contains(t))
+            o.scenarios.contains(&s.id)
+                || (!s.only_named && (!narrowed || s.tags.iter().any(|t| o.tags.contains(t))))
         })
         .collect();
     if v.is_empty() {
@@ -573,6 +589,41 @@ pub fn bench_version(
         }
     }
     Ok(version)
+}
+
+/// The guards of a paid run, from the strictest task that carries them.
+struct Guarded {
+    bound: crate::bench::CallBound,
+    stop_micro: i64,
+    before_micro: i64,
+    total_micro: i64,
+    /// The task's total less what was spent before.
+    left_micro: i64,
+}
+
+fn money_guard(
+    run_list: &[&Scenario],
+    models: &[String],
+    before_micro: Option<i64>,
+) -> Result<Option<Guarded>, String> {
+    let Some(money) = run_list
+        .iter()
+        .filter_map(|s| s.model.as_ref()?.money)
+        .min_by(|a, b| a.total_usd.total_cmp(&b.total_usd))
+    else {
+        return Ok(None);
+    };
+    let before_micro = before_micro.ok_or(
+        "this task has a total over all dispatches: pass --spent-usd (spent_usd), 0 for the first",
+    )?;
+    let total_micro = crate::bench::parse_usd("totalUsd", money.total_usd)?;
+    Ok(Some(Guarded {
+        bound: crate::bench::CallBound::of(&money, models)?,
+        stop_micro: crate::bench::parse_usd("stopRunUsd", money.stop_run_usd)?,
+        before_micro,
+        total_micro,
+        left_micro: total_micro.saturating_sub(before_micro).max(0),
+    }))
 }
 
 /// `--bench --recorded DIR`: aggregates saved trials, starts nothing.
@@ -986,6 +1037,25 @@ pub fn run(o: RunOpts) -> i32 {
             return 2;
         }
     };
+    // A paid run of a task with money guards (FA-R430).
+    let guarded = match (&o.bench, &bench_plan) {
+        (Some(b), Some((models, _))) if !b.mock => {
+            match money_guard(&run_list, models, b.spent_before_micro) {
+                Ok(g) => g,
+                Err(e) => {
+                    eprintln!("vam-e2e run --bench: {e}");
+                    return 2;
+                }
+            }
+        }
+        _ => None,
+    };
+    if let Some(g) = &guarded {
+        extra_env.push((
+            "VAMD_MAX_OUTPUT_TOKENS".to_string(),
+            g.bound.output_tokens.to_string(),
+        ));
+    }
     // The mock providers connector scenarios use start before vamd, so vamd can be told where
     // they are.
     let uses_mocks = run_list.iter().any(|s| {
@@ -1099,6 +1169,7 @@ pub fn run(o: RunOpts) -> i32 {
         engine.set_connector_mocks(m);
     }
     engine.set_marketplace_root(marketplace_root);
+    engine.set_run_dir(out.clone());
     if let Some(s) = marketplace_server {
         engine.set_marketplace_server(s);
     }
@@ -1181,7 +1252,17 @@ pub fn run(o: RunOpts) -> i32 {
         (Some(b), Some((models, _))) => grid_work(&run_list, models, b.k, &grid),
         _ => run_list.iter().map(|s| (*s, None, None)).collect(),
     };
-    let cap = o.bench.as_ref().and_then(|b| b.max_usd_micro);
+    let mut cap = o.bench.as_ref().and_then(|b| b.max_usd_micro);
+    let mut reserve = o.bench.as_ref().and_then(|b| b.reserve_micro);
+    let mut stop_run = o.bench.as_ref().and_then(|b| b.stop_run_micro);
+    if let Some(g) = &guarded {
+        // The flags can only make the task's guards stricter.
+        cap = Some(cap.map_or(g.left_micro, |c| c.min(g.left_micro)));
+        reserve = Some(reserve.map_or(g.bound.run_micro, |r| r.max(g.bound.run_micro)));
+        stop_run = Some(stop_run.map_or(g.stop_micro, |s| s.min(g.stop_micro)));
+        engine.set_call_bound(Some(g.bound.clone()));
+    }
+    engine.set_run_stop(stop_run);
     let mut spent: i64 = 0;
     let mut stopped: Option<crate::bench::CapStop> = None;
     let mut trial_models: Vec<Option<String>> = Vec::new();
@@ -1189,6 +1270,12 @@ pub fn run(o: RunOpts) -> i32 {
     let mut trial_variants: Vec<(Option<String>, bool)> = Vec::new();
     for (s, trial, variant) in &work {
         let s: &&Scenario = s;
+        if let (Some(cap), Some(reserve), Some(_)) = (cap, reserve, trial) {
+            if let Err(stop) = crate::bench::reserve_check(spent, cap, reserve) {
+                stopped = Some(stop);
+                break;
+            }
+        }
         let trial_model = trial.as_ref().map(|(m, _)| m.clone());
         trial_models.push(trial_model.clone());
         trial_ids.push(trial.clone());
@@ -1251,10 +1338,26 @@ pub fn run(o: RunOpts) -> i32 {
         }
         // The cap: sum the trial's cost as the rows will, and start no further trial past it.
         if let (Some(cap), Some(_)) = (cap, trial) {
-            let c = crate::bench::cap_cost_micro(&res.measure());
+            // A run stopped for an unknown cost has one, whatever was read of it later.
+            let c = match engine.cost_stop() {
+                Some("cost-missing") => None,
+                _ => crate::bench::cap_cost_micro(&res.measure()),
+            };
+            let unrecorded = engine.unrecorded_micro();
+            if unrecorded > 0 {
+                eprintln!("vam-e2e run --bench: the run was cut off; {unrecorded} micro-USD are counted for a call that may be billed without a record");
+            }
+            let c = c.map(|c| c.saturating_add(unrecorded));
             match crate::bench::cap_check(spent, c, cap) {
                 Ok(total) => spent = total,
-                Err(stop) => stopped = Some(stop),
+                Err(stop) => {
+                    // An unknown cost counts as a whole run.
+                    spent = match (c, &guarded) {
+                        (None, Some(g)) => spent.saturating_add(g.bound.run_micro),
+                        _ => stop.spend_micro,
+                    };
+                    stopped = Some(stop);
+                }
             }
         }
         // The live cap: checked between entries only (HH-R146).
@@ -1280,6 +1383,14 @@ pub fn run(o: RunOpts) -> i32 {
         }
     }
     engine.vamd.stop();
+    if let Some(g) = &guarded {
+        println!(
+            "vam-e2e run --bench: counted {:.2} USD in this run, {:.2} USD of the task's {:.2} so far; pass the second number as --spent-usd (spent_usd) next time",
+            spent as f64 / 1e6,
+            g.before_micro.saturating_add(spent) as f64 / 1e6,
+            g.total_micro as f64 / 1e6,
+        );
+    }
     if let Some(stop) = &stopped {
         eprintln!(
             "vam-e2e run {}: stopped at the cost cap ({}): {} micro-USD spent, {} of {} {} run",
@@ -1308,8 +1419,11 @@ pub fn run(o: RunOpts) -> i32 {
     } else if o.bench.is_some() {
         // A trial that does not pass is a measurement. Only a trial the harness could not run
         // (class harness or env) fails the invocation.
-        let broken = results.iter().any(|(_, r, _)| {
-            matches!(
+        // The free run of a guarded task goes first and has to pass (FA-R430).
+        let mock = o.bench.as_ref().is_some_and(|b| b.mock);
+        let broken = results.iter().any(|(s, r, _)| {
+            let guarded = s.model.as_ref().is_some_and(|m| m.money.is_some());
+            (mock && guarded && r.report != crate::runner::Report::Pass) || matches!(
                 &r.outcome,
                 crate::runner::Outcome::Failed { class, .. }
                     if matches!(class, crate::scenario::Class::Harness | crate::scenario::Class::Env)
@@ -1612,6 +1726,24 @@ pub fn parse_budget(s: &str) -> Result<Duration, String> {
 
 #[cfg(test)]
 mod tests {
+    /// FA-R430: a paid run of a task with a total needs what was spent before, and gets the rest.
+    #[test]
+    fn a_guarded_task_needs_what_was_spent_before() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../e2e/scenarios");
+        let text = std::fs::read_to_string(dir.join("a-model-builds-a-crm-from-one-message.yaml"))
+            .unwrap();
+        let s: crate::scenario::Scenario = serde_yaml::from_str(&text).unwrap();
+        let models = ["anthropic/claude-sonnet-5.6".to_string()];
+        assert!(super::money_guard(&[&s], &models, None).is_err());
+        let g = super::money_guard(&[&s], &models, Some(1_200_000))
+            .unwrap()
+            .expect("guarded");
+        assert_eq!((g.stop_micro, g.bound.run_micro), (900_000, 1_000_000));
+        assert_eq!((g.left_micro, g.bound.output_tokens), (1_800_000, 8_000));
+        let spent = super::money_guard(&[&s], &models, Some(4_000_000));
+        assert_eq!(spent.unwrap().expect("guarded").left_micro, 0);
+        assert!(super::money_guard(&[], &models, None).unwrap().is_none());
+    }
 
     fn slice_ok() -> SliceFlags {
         SliceFlags {
@@ -1998,5 +2130,94 @@ mod tests {
             assert!(odd.contains(raw), "{raw} in {odd}");
         }
         assert!(!odd.contains('#') && !odd.contains('?') && !odd.contains(' '));
+    }
+}
+
+#[cfg(test)]
+mod named_tests {
+    use super::*;
+
+    fn catalog() -> Catalog {
+        let one = |id: &str, needs: &str, only_named: bool, model: &str| {
+            let text = format!(
+                "id: {id}\ntitle: t\ntags: [chat]\nneeds: {needs}\nwhen: [{{approve: latest}}]\nstatus: active\nonlyNamed: {only_named}\n{model}"
+            );
+            (PathBuf::new(), serde_yaml::from_str(&text).unwrap())
+        };
+        Catalog {
+            scenarios: vec![
+                one("process", "process", false, ""),
+                one("vm", "firecracker", false, ""),
+                one("speed", "process", true, ""),
+                one(
+                    "task",
+                    "process",
+                    true,
+                    "model: {task: t, version: '0.9.0'}\n",
+                ),
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn opts(scenarios: &[&str], all: bool, smoke: bool, firecracker: bool) -> RunOpts {
+        RunOpts {
+            root: PathBuf::new(),
+            scenarios: scenarios.iter().map(|s| s.to_string()).collect(),
+            tags: Vec::new(),
+            all,
+            smoke,
+            part: None,
+            firecracker,
+            budget: Duration::from_secs(1),
+            step_budget: None,
+            scenario_budget: None,
+            out: None,
+            bin_dir: None,
+            keep: false,
+            state_dir: None,
+            bench: None,
+            live: None,
+        }
+    }
+
+    fn ids(c: &Catalog, o: RunOpts) -> Vec<String> {
+        select(c, &o)
+            .unwrap()
+            .iter()
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn only_named_scenarios_stay_out_of_every_set() {
+        let c = catalog();
+        assert_eq!(ids(&c, opts(&[], true, false, false)), ["process", "vm"]);
+        assert_eq!(ids(&c, opts(&[], false, true, false)), ["process"]);
+        assert_eq!(ids(&c, opts(&[], false, false, true)), ["vm"]);
+        let mut tagged = opts(&[], false, false, false);
+        tagged.tags = vec!["chat".into()];
+        assert_eq!(ids(&c, tagged), ["process", "vm"]);
+    }
+
+    #[test]
+    fn named_scenarios_run_alone_and_on_either_lane() {
+        let c = catalog();
+        assert_eq!(ids(&c, opts(&["speed"], false, false, true)), ["speed"]);
+        assert_eq!(
+            ids(&c, opts(&["vm", "speed"], false, false, true)),
+            ["vm", "speed"]
+        );
+        let speed = &c.scenarios[2].1;
+        assert!(lane_ok(speed, true, false, false) && lane_ok(speed, false, false, false));
+        assert!(!lane_ok(&c.scenarios[0].1, true, false, false));
+    }
+
+    #[test]
+    fn a_bench_run_takes_an_only_named_task_by_name_alone() {
+        let c = catalog();
+        assert!(select_bench(&c, &opts(&[], false, false, false)).is_err());
+        let named = select_bench(&c, &opts(&["task"], false, false, false)).unwrap();
+        assert_eq!(named[0].id, "task");
     }
 }

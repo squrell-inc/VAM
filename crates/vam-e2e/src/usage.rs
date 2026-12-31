@@ -265,11 +265,11 @@ pub fn payload(ev: &Value) -> Value {
     }
 }
 
-fn event_is(ev: &Value, name: &str) -> bool {
+pub(crate) fn event_is(ev: &Value, name: &str) -> bool {
     crate::events::bare(ev["eventType"].as_str().unwrap_or_default()) == name
 }
 
-fn int(v: &Value) -> i64 {
+pub(crate) fn int(v: &Value) -> i64 {
     v.as_i64()
         .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
         .unwrap_or(0)
@@ -284,7 +284,9 @@ fn opt_int(v: &Value) -> Option<i64> {
 /// (`anthropic/claude-haiku-5.5`), the gateway entry. Its prices are never used here: a bench cost
 /// comes from `bench/prices.json` only (MS-R4).
 pub fn bench_entry(catalog: &ModelCatalog, model: &str) -> Option<ModelCatalogEntry> {
-    catalog.list_price_entry(model)
+    catalog
+        .list_price_entry(model)
+        .or_else(|| crate::bench::gateway_route(catalog, model))
 }
 
 /// The provider a bench model is served through (`anthropic`, `vercel`, `mock`, ...).

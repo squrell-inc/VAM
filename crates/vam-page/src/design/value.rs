@@ -622,6 +622,12 @@ fn walk(parser: &mut Parser<'_, '_>, judge: &Judge, depth: usize) -> Result<(), 
                         "write motion that ends: at most 3 times, within 2s",
                     ));
                 }
+                if low == "allow-discrete" {
+                    return Err(wrong(
+                        "`allow-discrete` is not allowed",
+                        "remove it: `display` changes at once",
+                    ));
+                }
                 let allowed = matches!(low.as_str(), "transparent" | "currentcolor");
                 if !judge.naming && !allowed && CssColor::parse_string(&low).is_ok() {
                     return Err(colour(&word));

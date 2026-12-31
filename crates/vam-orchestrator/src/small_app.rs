@@ -28,6 +28,7 @@ use crate::app_call::{app_folder_in, guest_workspace_root, Target, GUEST_GRACE, 
 use crate::app_data::{CheckpointOutcome, Permit};
 use crate::driver::{self, AppHandlerCallError};
 use crate::pages::PageRow;
+use crate::timing::{app_part, AppPart};
 use crate::workflow::SqliteWorkflowStore;
 
 /// The file that only an app made of files pins.
@@ -150,7 +151,11 @@ pub(crate) async fn greet(target: &Target) -> Result<(), NoAnswer> {
     let root = guest_workspace_root(&target.session_id);
     let check = CoreAsk::Check { old: None };
     let (request, wait) = request(&root, Files::new(), check, false, GUEST_GRACE)?;
-    judge(dial(&target.vm_id, &request, wait).await)?;
+    let started = std::time::Instant::now();
+    let greeted = judge(dial_untimed(&target.vm_id, &request, wait).await);
+    // A machine's first check counts as starting it (FA-R421).
+    app_part(AppPart::Machine, started);
+    greeted?;
     let mut known = lock();
     if known.len() >= MAX_KNOWN {
         known.clear();
@@ -206,6 +211,17 @@ pub(crate) fn request(
 /// Sends `request` to the machine and waits for its answer. A dial that fails sent nothing, so it
 /// may be tried again while the guest settles; a request that was sent is never sent again.
 pub(crate) async fn dial(
+    vm_id: &str,
+    request: &RunAppHandlerRequest,
+    wait: Duration,
+) -> Result<RunAppHandlerResponse, AppHandlerCallError> {
+    let started = std::time::Instant::now();
+    let response = dial_untimed(vm_id, request, wait).await;
+    app_part(AppPart::Core, started);
+    response
+}
+
+async fn dial_untimed(
     vm_id: &str,
     request: &RunAppHandlerRequest,
     wait: Duration,

@@ -191,6 +191,11 @@ fn a_form_that_asks_holds_the_question() {
     let out = sent("<form data-vam-action=\"remove\"><input type=\"hidden\" name=\"id\" value=\"1\"><button>A</button><input type=\"submit\" value=\"B\"></form>");
     assert_eq!(out.matches("vam-b-confirm").count(), 1, "{out}");
     assert!(out.ends_with("</div></form>"), "{out}");
+    // A form that asks does not name its action as one that sends by itself does
+    assert!(
+        out.starts_with("<form data-vam-asks=\"remove\">") && !out.contains("data-vam-action"),
+        "{out}"
+    );
     assert!(
         out.contains("<p data-vam-message=\"\"></p>") || out.contains("<p data-vam-message></p>")
     );
@@ -203,7 +208,7 @@ fn a_form_that_asks_holds_the_question() {
 #[test]
 fn a_button_that_asks_gets_a_form() {
     let out = sent("<div><button name=\"id\" value=\"a&amp;&quot;\" type=\"button\" data-vam-action=\"remove\">Gone</button></div>");
-    assert!(out.starts_with("<div><form class=\"vam-b-bform\" data-vam-action=\"remove\"><input type=\"hidden\" name=\"id\" value=\"a&amp;&quot;\"><button type=\"submit\">Gone</button>"), "{out}");
+    assert!(out.starts_with("<div><form class=\"vam-b-bform\" data-vam-asks=\"remove\"><input type=\"hidden\" name=\"id\" value=\"a&amp;&quot;\"><button type=\"submit\">Gone</button>"), "{out}");
     assert!(!out.contains("button data-vam-action"), "{out}");
     assert!(out.ends_with("</div></form></div>"), "{out}");
     let free = sent("<p><button data-vam-action=\"add\">Add</button></p>");
@@ -313,6 +318,28 @@ fn a_part_takes_house_colours_and_no_other() {
         "width: 1px !important",
         "width: 1px !/**/important",
         "width: image-set(\"a.png\" 1x)",
+    ] {
+        let found = refused(&format!("<p style='{style}'>x</p>"));
+        assert!(!found.is_empty(), "{style}");
+    }
+}
+
+#[test]
+fn display_in_the_style_of_a_part_is_a_plain_word() {
+    for style in [
+        "display: grid",
+        "width: var(--w); display: inline flex; gap: var(--gap, 4px)",
+        "display: none; height: calc(1px + 2px)",
+    ] {
+        body(&format!("<p style=\"{style}\">x</p>"));
+    }
+    for style in [
+        "display: var(--d)",
+        "display: var(--d, block)",
+        "gap: 1px; DISPLAY: var(--d)",
+        "gap: var(--gap); d\\69splay: VAR(--d)",
+        "display: /* a */ var(--d)",
+        "display: block; display: var(--d, block)",
     ] {
         let found = refused(&format!("<p style='{style}'>x</p>"));
         assert!(!found.is_empty(), "{style}");

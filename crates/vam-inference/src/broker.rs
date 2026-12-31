@@ -306,6 +306,20 @@ pub struct FallbackPlan {
     pub serve_as_mock: bool,
 }
 
+/// `VAMD_MAX_OUTPUT_TOKENS` as a number above 0.
+fn output_ceiling(value: Option<String>) -> Option<i32> {
+    value?.trim().parse().ok().filter(|n| *n > 0)
+}
+
+/// What a request asks to write, never above `ceiling`; 0 ("the model's cap") asks for `ceiling`.
+fn capped_output(asked: i32, ceiling: i32) -> i32 {
+    if asked <= 0 {
+        ceiling
+    } else {
+        asked.min(ceiling)
+    }
+}
+
 /// Where a run's fallback plan comes from, read per request. The guest can neither set nor read it.
 pub type FallbackSource = Arc<dyn Fn() -> Option<FallbackPlan> + Send + Sync>;
 
@@ -1329,6 +1343,13 @@ impl InferenceBrokerServer {
             side_entry = Some(found);
         }
 
+        // A node-wide ceiling on what one call may write (`VAMD_MAX_OUTPUT_TOKENS`, unset: none),
+        // so that a run whose money is watched has a dearest possible call (full-apps FA-R430).
+        if let Some(ceiling) = output_ceiling(std::env::var("VAMD_MAX_OUTPUT_TOKENS").ok()) {
+            let pref = req.model_preference.get_or_insert_with(Default::default);
+            pref.max_completion_tokens = capped_output(pref.max_completion_tokens, ceiling);
+        }
+
         // 3. Model catalog resolution
         let entry = match side_entry
             .clone()
@@ -2339,6 +2360,17 @@ fn captured_tool_calls_json(calls: &[vam_spec::v1::ToolCall]) -> String {
 
 #[cfg(test)]
 mod capture_tests {
+    #[test]
+    fn the_output_ceiling_bounds_every_call() {
+        use super::{capped_output, output_ceiling};
+        assert_eq!(output_ceiling(None), None);
+        assert_eq!(output_ceiling(Some("0".into())), None);
+        assert_eq!(output_ceiling(Some(" 8000 ".into())), Some(8000));
+        assert_eq!(capped_output(0, 8000), 8000);
+        assert_eq!(capped_output(64_000, 8000), 8000);
+        assert_eq!(capped_output(1007, 8000), 1007);
+    }
+
     #[test]
     fn choose_route_arguments_stay_out_of_the_captured_tool_calls() {
         let calls = vec![
