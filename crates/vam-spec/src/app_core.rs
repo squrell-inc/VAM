@@ -218,6 +218,10 @@ pub struct CoreError {
 
 /// Rows of each question in [`CorePart::tried`].
 pub const MAX_TRIED_ROWS: usize = 20;
+/// The key that marks a round of `core.tried` in which only a hole that names what is not there is
+/// a fault: its rows stand in for those of questions that found none (full-apps FA-R322). No
+/// question has this name.
+pub const TRIED_NAMES_ONLY: &str = "";
 
 /// The part of an answer that only the core gives.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

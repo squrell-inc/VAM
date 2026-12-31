@@ -14,6 +14,7 @@ use vam_ask::Clock;
 use vam_spec::app_ask::{Column, Stop};
 use vam_spec::app_core::{
     code, Fault, OldTables, Place, MAX_FAULTS, MAX_QUESTION_ROWS, MAX_TRIED_ROWS, MAX_WRONG_CHARS,
+    TRIED_NAMES_ONLY,
 };
 use vam_spec::app_files::sql::Sql;
 use vam_spec::app_files::{self, App, Body, Question, Reading, Screen, ValueDef, ValueKind, LIB};
@@ -30,11 +31,12 @@ pub type Columns = BTreeMap<String, Vec<Column>>;
 /// The shape of each reading logic, by its name; none without sample rows.
 pub type Shapes = BTreeMap<String, Value>;
 
-/// The data that a publish fills the HTML parts with (FA-R322): of the empty tables, and of the
-/// sample rows. None for an app without HTML parts.
+/// The data that a publish fills the HTML parts with (FA-R322): of the empty tables, of the
+/// sample rows, and, when a question found no row in either, one more with a row made from its
+/// columns ([`names_round`]). None for an app without HTML parts.
 pub type Tried = Vec<Map<String, Value>>;
 
-/// Most rows of a question in [`Tried`], and most bytes of one round of it.
+/// Most bytes of one round of [`Tried`].
 const TRIED_BYTES: usize = 48 * 1024;
 
 /// What a check of sound files gives.
@@ -273,6 +275,9 @@ pub fn check(
     if let Some(late) = failed.late {
         return Err(late);
     }
+    if let Some(round) = names_round(&tried, &sound, &columns) {
+        tried.push(round);
+    }
     Ok(if !failed.first.is_empty() {
         Err(failed.first)
     } else if sizes.over() {
@@ -446,14 +451,84 @@ fn tried_questions(
     data: &mut Map<String, Value>,
 ) {
     for (question, runs) in questions {
-        let Some(values) = runs.first() else {
-            continue;
-        };
-        // Cut to the rows first, so that long rows beyond them take no room.
-        let found = rows::first_rows(conn, question, values, MAX_TRIED_ROWS as u64, TRIED_BYTES);
-        if let Ok(Some(found)) = found {
+        // The values of the first screen that find a row: another screen's may find none.
+        let mut kept = None;
+        for values in runs {
+            // Cut to the rows first, so that long rows beyond them take no room.
+            let most = MAX_TRIED_ROWS as u64;
+            let found = rows::first_rows(conn, question, values, most, TRIED_BYTES);
+            let Ok(Some(found)) = found else {
+                continue;
+            };
+            let row = has_row(&found);
+            if row || kept.is_none() {
+                kept = Some(found);
+            }
+            if row {
+                break;
+            }
+        }
+        if let Some(found) = kept {
             keep(data, &question.name, found);
         }
+    }
+}
+
+fn has_row(found: &Value) -> bool {
+    match found {
+        Value::Null => false,
+        Value::Array(list) => !list.is_empty(),
+        _ => true,
+    }
+}
+
+/// A question that found no row, as with a stand-in for a record's `id`, shows none of its
+/// columns, so a misspelled hole would read as nothing (FA-R322). The last round again, with one
+/// row made from the columns of each such question, marked [`TRIED_NAMES_ONLY`]: only a name that
+/// is not there counts in it, since the values are made up.
+fn names_round(
+    tried: &[Map<String, Value>],
+    questions: &[(&Question, Vec<BTreeMap<String, Bound>>)],
+    columns: &Columns,
+) -> Option<Map<String, Value>> {
+    let mut round = tried.last()?.clone();
+    let mut stood_in = false;
+    for (question, _) in questions {
+        let name = &question.name;
+        if tried
+            .iter()
+            .any(|round| round.get(name).is_some_and(has_row))
+        {
+            continue;
+        }
+        let Some(columns) = columns.get(name) else {
+            continue;
+        };
+        let row: Map<String, Value> = columns
+            .iter()
+            .map(|column| (column.name.clone(), made_up(&column.kind)))
+            .collect();
+        let row = Value::Object(row);
+        let found = if question.many {
+            Value::Array(vec![row])
+        } else {
+            row
+        };
+        round.insert(name.clone(), found);
+        stood_in = true;
+    }
+    round.insert(TRIED_NAMES_ONLY.to_string(), Value::Bool(true));
+    stood_in.then_some(round)
+}
+
+/// A value of a column of the declared type `kind`: a date for text and dates, and else a number.
+fn made_up(kind: &str) -> Value {
+    let kind = kind.to_ascii_uppercase();
+    let text = ["CHAR", "TEXT", "CLOB", "DATE", "TIME"];
+    if text.iter().any(|word| kind.contains(word)) {
+        Value::from("2026-01-01")
+    } else {
+        Value::from(1)
     }
 }
 

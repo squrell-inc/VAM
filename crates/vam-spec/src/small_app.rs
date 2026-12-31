@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, HashSet};
 use serde_json::{json, Map, Value};
 
 use crate::app_ask::{Column, TableNotes};
+#[cfg(feature = "blocks")]
+use crate::app_core::TRIED_NAMES_ONLY;
 use crate::app_core::{
     code, CoreAnswer, CorePart, Fault, PageOf, Place, LATE, MAX_ANSWER_BYTES, MAX_FAULTS,
     MAX_WRONG_CHARS, TOO_MUCH,
@@ -20,6 +22,8 @@ use crate::app_manifest::{
 use crate::app_output::{clip_chars, read_core, MAX_APP_MESSAGE_CHARS};
 #[cfg(feature = "blocks")]
 use crate::app_place::At;
+#[cfg(feature = "blocks")]
+use crate::blocks::fill::NOT_THERE;
 #[cfg(feature = "blocks")]
 use crate::blocks::{
     check_asking, draw_app_issues, with_here, CheckOptions, Checked, Issue, Kind, Severity, Theme,
@@ -612,9 +616,14 @@ fn tried_faults(checked: &Checked, tried: &[Map<String, Value>], at: Option<&At>
         return faults;
     }
     for data in tried {
+        // Rows that stand in for none have made-up values, so only their names count (FA-R322).
+        let names_only = data.contains_key(TRIED_NAMES_ONLY);
         let data = Value::Object(data.clone());
         let data = at.map_or_else(|| data.clone(), |at| with_here(&data, at));
         for fault in drawn(checked, &data).err().into_iter().flatten() {
+            if names_only && !fault.wrong.starts_with(NOT_THERE) {
+                continue;
+            }
             if faults.len() < MAX_FAULTS && !faults.contains(&fault) {
                 faults.push(fault);
             }
@@ -673,6 +682,15 @@ pub fn drawn(checked: &Checked, data: &Value) -> Result<CleanPage, Vec<Fault>> {
             .map(screen_fault)
             .collect()
     })
+}
+
+/// The warning of [`page_faults`] that a try shows too: the screens can't share one look
+/// (full-apps FA-R267).
+#[cfg(feature = "blocks")]
+pub fn look_line(checked: &Checked) -> Option<String> {
+    let mut all = checked.warnings.iter();
+    all.find(|w| w.message.starts_with(crate::blocks::LOOK_WARNING))
+        .map(warning_line)
 }
 
 /// A warning of [`page_faults`] as a publish shows it: `app.blocks, line 2: what. Fix.`

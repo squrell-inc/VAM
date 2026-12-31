@@ -103,7 +103,7 @@ impl<'a> Walk<'a> {
             return;
         };
         let shown = match (page, shown) {
-            (PageCheck::Opens, Some(shown)) => shown,
+            (PageCheck::Opens | PageCheck::Warned(_), Some(shown)) => shown,
             (PageCheck::Fault(text), _) => return self.faulty(text),
             _ => return,
         };
@@ -154,7 +154,7 @@ impl<'a> Walk<'a> {
                 .draw(test.manifest, test.tried, state, Some(at))
                 .await;
             match drawn {
-                (PageCheck::Opens, Some(shown)) => {
+                (PageCheck::Opens | PageCheck::Warned(_), Some(shown)) => {
                     self.good(&screen);
                     if bare {
                         self.bare.insert(screen.clone());

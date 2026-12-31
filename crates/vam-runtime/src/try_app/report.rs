@@ -178,6 +178,7 @@ pub(super) struct Report {
     notes: Vec<&'static str>,
     /// What the walk says of each screen (full-apps FA-R393).
     screens: BTreeMap<String, String>,
+    warnings: Vec<String>,
     /// The last `page` the answer gives, so that a press repeats none.
     last_page: String,
 }
@@ -202,11 +203,13 @@ struct Answer<'a> {
     left_out: &'a [String],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     notes: &'a [&'static str],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    warnings: &'a [String],
 }
 
 fn page_text(page: PageCheck) -> String {
     match page {
-        PageCheck::Opens => "ok".to_string(),
+        PageCheck::Opens | PageCheck::Warned(_) => "ok".to_string(),
         PageCheck::NotChecked => "not_checked".to_string(),
         PageCheck::Fault(text) => short(&text, MAX_PAGE_CHARS),
     }
@@ -224,6 +227,7 @@ impl Report {
             changes: Vec::new(),
             notes: Vec::new(),
             screens: BTreeMap::new(),
+            warnings: Vec::new(),
             last_page: String::new(),
         };
         report.first_page(PageCheck::NotChecked);
@@ -231,6 +235,9 @@ impl Report {
     }
 
     pub(super) fn first_page(&mut self, page: PageCheck) {
+        if let PageCheck::Warned(text) = &page {
+            self.warnings = vec![short(text, MAX_PAGE_CHARS)];
+        }
         self.page = page_text(page);
         self.last_page = self.page.clone();
     }
@@ -313,6 +320,7 @@ impl Report {
             changes: &self.changes,
             left_out: &self.left_out,
             notes: &self.notes,
+            warnings: &self.warnings,
         }
     }
 
