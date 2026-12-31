@@ -327,3 +327,12 @@ fn a_chart_is_drawn_for_the_share_of_the_columns_its_box_has() {
         assert!(css.contains(&k), "{k}: {css}");
     }
 }
+
+/// A field whose type is not known, such as `sum(value)` over no rows, is no wrong type.
+#[test]
+fn a_chart_takes_a_number_field_whose_type_is_not_known() {
+    let data = json!({"rows": [{"m": "2026-11", "total": null}]});
+    for chart in ["BarChart", "LineChart", "PieChart"] {
+        page(&format!("{chart}(data.rows, \"m\", \"total\")"), &data);
+    }
+}
