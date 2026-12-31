@@ -228,7 +228,7 @@ Contract: POST /v1/pages/{pageId}/calls, 504
 Status: met
 
 **AP-R34** WHEN the guest dies during a call, or vamd restarts with `running` rows from before its start THE SYSTEM SHALL set those rows `failed`.
-Proves: Unproven (unit tests: vam-orchestrator page_app_calls failed on restart)
+Proves: unit test: vam-orchestrator `app_call::tests::a_handler_whose_saved_press_got_no_answer_is_never_run_again`; Unproven (unit tests: vam-orchestrator page_app_calls failed on restart)
 Status: met
 
 **AP-R35** WHEN lane 2's page-version GET returns an app page THE SYSTEM SHALL render it with the snapshot from the workspace HEAD (unless a data folder is declared (DF), in which case the snapshot lives in it) with no VM, or, while a session is live, with the `state` of the newest successful call on that page (from `page_app_calls`), and with its empty state when there is none.

@@ -9,7 +9,7 @@ Made-up data only. What was not run is written as not run (FA-R433). The text fo
 (size in the file). A person's own server may be faster or slower.
 
 - To measure on your own server: `sudo env "PATH=$PATH" scripts/apps-speed.sh --kit /path/to/vam-node-<version>-<target>`
-  (`docs/src/content/docs/orchestrator/apps-speed.md`). Not yet tried with a real kit.
+  (`docs/src/content/docs/orchestrator/apps-speed.md`). Not yet tried with a real kit, so FA-R423 is not met yet.
 - To measure on GitHub: `gh workflow run rust.yml --ref <branch> -f lane_only=true -f skip_vm_tests=true -f apps_speed=true`.
 - One miss: the slow end of the first click after sleep, 1226 ms against a goal of 1000 ms. The middle value meets its goal.
   It is under twice the goal, so no step of FA-R421 was taken; it is in the release note.
