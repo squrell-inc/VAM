@@ -725,7 +725,7 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
         settings_warnings: am::risky_name_warnings(&manifest),
         blocks_warnings,
         layout_warnings: layout::warnings(&checked.program),
-        contents: fit::contents(&checked.program),
+        contents: fit::contents_of(&checked),
         data,
         // With no data there are no rows to be too many.
         trial: snapshot.map(|data| Trial {
@@ -1160,7 +1160,7 @@ fn check_small_page(
             .into_iter()
             .map(|(file, text)| (format!("/{file}"), text)),
     );
-    let fit = judged_at.and_then(|size| fit::warning(&fit::contents(&checked.program), size));
+    let fit = judged_at.and_then(|size| fit::warning(&fit::contents_of(&checked), size));
     warnings.extend(fit.map(|text| (FIT_PATH.to_string(), text)));
     let rows_at = warnings.len();
     let of_file = |file: &str, text: String| (format!("/{file}"), text);
@@ -2341,7 +2341,7 @@ fn blocks_job(entry: &str) -> Job<BlocksOut> {
                 "catalogDigest": checked.catalog_digest,
                 "warnings": checked.warnings,
             }),
-            contents: fit::contents(&checked.program),
+            contents: fit::contents_of(&checked),
             root: root.clone(),
             trial: too_big.then(|| Trial {
                 checked: checked.clone(),
