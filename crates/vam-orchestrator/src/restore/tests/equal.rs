@@ -186,10 +186,11 @@ fn a_restored_machine_equals_the_source() {
             let page = old.app(&format!("app{n}"), &[("a.db", &data)]);
             if random.below(2) == 0 {
                 old.sql(&format!(
-                    "INSERT INTO page_audience_users (page_id, user_id, added_at)
-                     VALUES ('{page}', 'ben', 1);
+                    "INSERT INTO page_audience_users (page_id, user_id, added_at, level, approver)
+                     VALUES ('{page}', 'ben', 1, 'use', {});
                      UPDATE pages SET audience = 'users', size = 'm', refresh_note = 'daily'
-                     WHERE page_id = '{page}'"
+                     WHERE page_id = '{page}'",
+                    n % 2
                 ));
             }
             pages.push(page);

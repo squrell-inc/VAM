@@ -72,7 +72,7 @@ impl Node {
             org_level,
             people: people
                 .iter()
-                .map(|(who, level)| (who.to_string(), Some(*level)))
+                .map(|(who, level)| (who.to_string(), Some(*level)).into())
                 .collect(),
         };
         assert!(self

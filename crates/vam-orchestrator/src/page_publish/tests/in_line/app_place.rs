@@ -234,6 +234,11 @@ async fn anybody_without_a_level_finds_no_page() {
 
 /// The status of `GET /v1/pages/{id}` for this person.
 async fn page_of(world: &World, who: &str, id: &str) -> u16 {
+    read_page(world, who, id).await.0
+}
+
+/// The status and body of `GET /v1/pages/{id}` for this person.
+pub(super) async fn read_page(world: &World, who: &str, id: &str) -> (u16, serde_json::Value) {
     use tower::ServiceExt;
     let state = crate::api::decide::tests::app(world.chat.node.store.clone());
     let record = crate::keys::ApiKeyRecord {
@@ -255,7 +260,12 @@ async fn page_of(world: &World, who: &str, id: &str) -> u16 {
         .body(axum::body::Body::empty())
         .unwrap();
     let routes = crate::api::pages::routes().with_state(state);
-    routes.oneshot(request).await.unwrap().status().as_u16()
+    let answer = routes.oneshot(request).await.unwrap();
+    let status = answer.status().as_u16();
+    let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&body).unwrap_or_default())
 }
 
 /// No machine of the old workspace is left to end in these tests.

@@ -36,7 +36,7 @@ use crate::error::OrchestratorError;
 use crate::page_calls::Reply;
 use crate::page_data::{looking, page_not_found, Refusal};
 use crate::page_publish::{self, DrawError};
-use crate::page_share::{self, Access, Audience, Caller, Level};
+use crate::page_share::{self, Access, Audience, Caller, Level, Named};
 use crate::pages::{PageFilter, PageRow, VersionRow};
 
 const SCOPE: &str = "runs:write";
@@ -447,6 +447,9 @@ async fn get_page(
     // Who can press a shared app is told once that what they type is kept (team-apps TA-R185).
     if is_app {
         let reader = crate::owner::resolved_owner(auth.owner_user_id());
+        // The owner can always press an approvers-only button (team-apps TA-R177).
+        let approver = !viewer || state.store.page_approver(&page.page_id, reader)?;
+        body["page"]["approver"] = json!(approver);
         let note = state
             .store
             .typed_values_note(&page.page_id, reader, level)?;
@@ -738,6 +741,10 @@ fn audience_body(state: &AppState, page: &PageRow) -> Result<Value, ApiError> {
             .map(|p| {
                 let mut person =
                     json!({ "userId": p.user_id, "label": label(p), "username": p.username });
+                // Only an app has approvers, and every person named on one says if they are one.
+                if page.kind == "app" {
+                    person["approver"] = json!(p.approver);
+                }
                 // Only an app has levels, and a person named before them has none.
                 if let Some(level) = p.level.filter(|_| page.kind == "app") {
                     person["level"] = json!(level.as_str());
@@ -875,22 +882,37 @@ fn parse_app_audience(audience: &str, v: &Value) -> Result<Audience, ApiError> {
             "people must hold 1 to 50 people, or 0 to 50 with org",
         ));
     }
-    let mut people: Vec<(String, Option<Level>)> = Vec::new();
+    let mut people: Vec<Named> = Vec::new();
     for person in listed {
         let id = person.get("userId").and_then(Value::as_str);
         let level = person
             .get("level")
             .and_then(Value::as_str)
             .and_then(Level::parse);
-        let (Some(id), Some(level), true) = (id, level, only(person, &["userId", "level"])) else {
+        let approver = match person.get("approver") {
+            None => Some(false),
+            Some(word) => word.as_bool(),
+        };
+        let fields = only(person, &["userId", "level", "approver"]);
+        let (Some(id), Some(level), true) = (id, level, fields) else {
             return Err(audience_invalid(
                 "each person takes a userId and a level of look, use or change",
             ));
         };
-        if people.iter().any(|(seen, _)| seen == id) {
+        let Some(approver) = approver else {
+            return Err(audience_invalid("approver must be true or false"));
+        };
+        if approver && level == Level::Look {
+            return Err(audience_invalid("an approver needs use or change"));
+        }
+        if people.iter().any(|seen| seen.user_id == id) {
             return Err(audience_invalid("a person is named twice"));
         }
-        people.push((id.to_string(), Some(level)));
+        people.push(Named {
+            user_id: id.to_string(),
+            level: Some(level),
+            approver,
+        });
     }
     Ok(Audience {
         audience: audience.to_string(),
@@ -1010,10 +1032,32 @@ mod tests {
         assert_eq!(
             users.people,
             vec![
-                ("bob".to_string(), Some(Level::Look)),
-                ("cat".to_string(), Some(Level::Change))
+                Named::from(("bob".to_string(), Some(Level::Look))),
+                Named::from(("cat".to_string(), Some(Level::Change)))
             ]
         );
+        // Team-apps TA-R176: left out is false, and `use` or `change` may be picked.
+        let pick = |level: &str, approver: Value| {
+            json!({ "audience": "users",
+                "people": [{ "userId": "bob", "level": level, "approver": approver }] })
+        };
+        assert!(!users.people[1].approver);
+        for level in ["use", "change"] {
+            assert!(ok(pick(level, json!(true))).people[0].approver, "{level}");
+        }
+        assert!(!ok(pick("look", json!(false))).people[0].approver);
+        for wrong in [
+            pick("look", json!(true)),
+            pick("use", Value::Null),
+            pick("use", json!("true")),
+            pick("use", json!(1)),
+        ] {
+            let refused = Err("audience_invalid".into());
+            assert_eq!(parsed(true, &wrong), refused, "{wrong}");
+        }
+        let both = json!({ "audience": "org", "orgLevel": "change",
+            "people": pick("look", json!(true))["people"] });
+        assert_eq!(parsed(true, &both), Err("level_not_allowed".into()));
         for level in ["look", "use"] {
             let org = ok(json!({ "audience": "org", "orgLevel": level }));
             assert_eq!((org.org_level, org.people), (Level::parse(level), vec![]));
@@ -1058,7 +1102,7 @@ mod tests {
             json!({ "audience": "users", "people": [bob("approver")] }),
             json!({ "audience": "users", "people": [bob("Use")] }),
             json!({ "audience": "users",
-                "people": [{ "userId": "bob", "level": "use", "approver": true }] }),
+                "people": [{ "userId": "bob", "level": "use", "approves": true }] }),
             json!({ "audience": "users", "people": [bob("use"), bob("look")] }),
             json!({ "audience": "org" }),
             json!({ "audience": "org", "orgLevel": null }),
@@ -1177,7 +1221,7 @@ mod tests {
         let look = Audience {
             audience: "users".into(),
             org_level: None,
-            people: vec![("olga".into(), Some(Level::Look))],
+            people: vec![("olga".to_string(), Some(Level::Look)).into()],
         };
         assert!(api.store.save_page_audience("ada", &app, &look).unwrap());
         let seen = of(app.clone()).await;
@@ -1189,6 +1233,34 @@ mod tests {
         assert_eq!(seen[4].1["errorCode"], "owner_only");
     }
 
+    /// Team-apps TA-R176, TA-R177: every named person of an app says whether they approve, and
+    /// so does the app to whoever reads it. A save replaces the whole list.
+    #[tokio::test]
+    async fn an_approver_is_stored_and_told() {
+        let api = Api::new();
+        let app = page_of_ada(&api.store, "apps/snacks/app.blocks", "app");
+        let uri = format!("/v1/pages/{app}/audience");
+        let save = |level: &str, approver: bool| {
+            let body = json!({ "audience": "users",
+                "people": [{ "userId": "olga", "level": level, "approver": approver }] });
+            let (api, uri) = (&api, uri.clone());
+            async move { api.call(MEMBER, "PUT", &uri, &body).await }
+        };
+        for (level, approver) in [("use", true), ("change", false), ("change", true)] {
+            let (status, body) = save(level, approver).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(body["users"][0]["approver"], approver, "{body}");
+            let stored = api.store.page_approver(&app, "olga").unwrap();
+            assert_eq!(stored, approver);
+        }
+        let (status, body) = save("look", true).await;
+        assert_eq!(status, 400, "{body}");
+        assert!(api.store.page_approver(&app, "olga").unwrap());
+        // Going down to `look` takes the pick away.
+        assert_eq!(save("look", false).await.0, 200);
+        assert!(!api.store.page_approver(&app, "olga").unwrap());
+    }
+
     /// Team-apps TA-R50, TA-R51 and table A: what a colleague with the highest level is refused,
     /// and their list of shared apps.
     #[tokio::test]
@@ -1198,7 +1270,7 @@ mod tests {
         let change = Audience {
             audience: "users".into(),
             org_level: None,
-            people: vec![("olga".into(), Some(Level::Change))],
+            people: vec![("olga".to_string(), Some(Level::Change)).into()],
         };
         assert!(api.store.save_page_audience("ada", &app, &change).unwrap());
         let at = |rest: &str| format!("/v1/pages/{app}{rest}");

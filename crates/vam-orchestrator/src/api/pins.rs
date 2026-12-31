@@ -434,7 +434,10 @@ mod tests {
         let to = Audience {
             audience: if level.is_some() { "users" } else { "owner" }.into(),
             org_level: None,
-            people: level.map(|l| ("ada".into(), Some(l))).into_iter().collect(),
+            people: level
+                .map(|l| ("ada".to_string(), Some(l)).into())
+                .into_iter()
+                .collect(),
         };
         assert!(api.store.save_page_audience("olga", page, &to).unwrap());
     }

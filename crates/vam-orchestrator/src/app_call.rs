@@ -2675,7 +2675,10 @@ mod tests {
         let to = page_share::Audience {
             audience: if level.is_some() { "users" } else { "owner" }.into(),
             org_level: None,
-            people: level.map(|l| ("bob".into(), Some(l))).into_iter().collect(),
+            people: level
+                .map(|l| ("bob".to_string(), Some(l)).into())
+                .into_iter()
+                .collect(),
         };
         let owner = node.store.get_page_any_owner(page).unwrap().unwrap();
         let owner = owner.owner_user_id;

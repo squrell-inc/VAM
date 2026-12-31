@@ -1,6 +1,6 @@
 //! The lists that say what a set and an app hold, and the note of a take-over.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -72,6 +72,9 @@ pub struct PageFacts {
     /// The level of each person named, by user id. Left out when nobody has one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub audience_levels: BTreeMap<String, String>,
+    /// The people picked to approve, by user id. Left out when nobody is one.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub approvers: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

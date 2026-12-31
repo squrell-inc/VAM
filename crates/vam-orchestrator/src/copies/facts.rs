@@ -139,6 +139,7 @@ pub(crate) fn of_app(
     audience_user_ids.sort();
     let org_level = store.page_org_level(page_id)?;
     let audience_levels = store.page_audience_levels(page_id)?;
+    let approvers = store.page_approvers(page_id)?;
     let agent = agent_of(store, &page, &agent_urn, &audience_user_ids)?;
     Ok(Some(AppFacts {
         page: PageFacts {
@@ -157,6 +158,7 @@ pub(crate) fn of_app(
             audience_user_ids,
             org_level: org_level.map(|level| level.as_str().to_string()),
             audience_levels,
+            approvers,
         },
         workspace,
         agent,
