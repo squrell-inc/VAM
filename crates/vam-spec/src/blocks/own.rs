@@ -60,6 +60,7 @@ pub(crate) fn expand(
     };
     let mut done = Vec::new();
     for (file, program) in programs {
+        walk.origins.from_frame = *file == "app.blocks";
         let scope = Scope {
             file,
             binds: Rc::default(),

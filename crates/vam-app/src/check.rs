@@ -9,14 +9,14 @@ use std::sync::Arc;
 use rusqlite::config::DbConfig;
 use rusqlite::types::Value as Bound;
 use rusqlite::{ffi, Connection, Statement};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use vam_ask::Clock;
 use vam_spec::app_ask::{Column, Stop};
 use vam_spec::app_core::{
     code, Fault, OldTables, Place, MAX_FAULTS, MAX_QUESTION_ROWS, MAX_WRONG_CHARS,
 };
 use vam_spec::app_files::sql::Sql;
-use vam_spec::app_files::{self, App, Question, Reading, ValueDef, ValueKind, LIB};
+use vam_spec::app_files::{self, App, Body, Question, Reading, ValueDef, ValueKind, LIB};
 use vam_spec::app_output::clip_chars;
 
 use crate::fault::{self, At, Batch};
@@ -30,9 +30,17 @@ pub type Columns = BTreeMap<String, Vec<Column>>;
 /// The shape of each reading logic, by its name; none without sample rows.
 pub type Shapes = BTreeMap<String, Value>;
 
+/// The data that a publish fills the HTML parts with (FA-R322): of the empty tables, and of the
+/// sample rows. None for an app without HTML parts.
+pub type Tried = Vec<Map<String, Value>>;
+
+/// Most rows of a question in [`Tried`], and most bytes of one round of it.
+const TRIED_ROWS: usize = 20;
+const TRIED_BYTES: usize = 48 * 1024;
+
 /// What a check of sound files gives.
 pub enum Checked {
-    Columns(Columns, Shapes),
+    Columns(Columns, Shapes, Tried),
     /// The columns would be over the size of an answer: the question with the most of them.
     TooMuch(Fault),
 }
@@ -222,19 +230,49 @@ pub fn check(
         .collect();
     let mut shapes = Shapes::new();
 
+    let html = app.blocks.iter().any(|b| matches!(b.body, Body::Html(_)));
+    let mut tried = Tried::new();
     run_questions(&mut conn, &mut batch, &sound, &mut failed);
+    let mut round = Map::new();
+    if html {
+        tried_questions(&conn, &sound, &mut round);
+    }
     // All reading logic of one place shares a time, as in a look (FA-R286).
     reading::within_place_time(run, || {
-        run_readings(&mut conn, app, run, &readings, &mut failed)
+        run_readings(
+            &mut conn,
+            app,
+            run,
+            &readings,
+            &mut failed,
+            html.then_some(&mut round),
+        )
     });
+    if html {
+        tried.push(round);
+    }
     if !app.sample.is_empty() {
         for sql in &app.sample {
             step(&mut conn, &mut batch, sample(sql), &mut failed);
         }
         run_questions(&mut conn, &mut batch, &sound, &mut failed);
+        let mut round = Map::new();
+        if html {
+            tried_questions(&conn, &sound, &mut round);
+        }
         shapes = reading::within_place_time(run, || {
-            run_readings(&mut conn, app, run, &readings, &mut failed)
+            run_readings(
+                &mut conn,
+                app,
+                run,
+                &readings,
+                &mut failed,
+                html.then_some(&mut round),
+            )
         });
+        if html {
+            tried.push(round);
+        }
     }
 
     if let Some(late) = failed.late {
@@ -245,7 +283,7 @@ pub fn check(
     } else if sizes.over() {
         Ok(Checked::TooMuch(sizes.too_much()))
     } else {
-        Ok(Checked::Columns(columns, shapes))
+        Ok(Checked::Columns(columns, shapes, tried))
     })
 }
 
@@ -311,6 +349,7 @@ fn run_readings(
     run: &Run,
     readings: &[&Reading],
     failed: &mut Failures,
+    mut data: Option<&mut Map<String, Value>>,
 ) -> Shapes {
     let mut shapes = Shapes::new();
     for logic in readings {
@@ -334,6 +373,9 @@ fn run_readings(
         match reading::work_out(conn, app, run, logic) {
             Ok(worked) => {
                 shapes.insert(logic.name.clone(), reading::shape(&worked.data));
+                if let Some(data) = data.as_deref_mut() {
+                    keep(data, &logic.name, worked.data);
+                }
             }
             Err(ended) => {
                 // Only the time of the check says nothing about the files.
@@ -350,6 +392,39 @@ fn run_readings(
         }
     }
     shapes
+}
+
+/// The first rows of each question, as a look gives them. What fails here failed
+/// [`run_questions`] too, which tells it.
+fn tried_questions(
+    conn: &Connection,
+    questions: &[(&Question, Vec<BTreeMap<String, Bound>>)],
+    data: &mut Map<String, Value>,
+) {
+    for (question, runs) in questions {
+        let Some(values) = runs.first() else {
+            continue;
+        };
+        let asked = rows::ask(conn, question, values, &HashSet::new(), TRIED_BYTES);
+        if let Ok(Ok(asked)) = asked {
+            keep(data, &question.name, asked.data);
+        }
+    }
+}
+
+/// Puts `found` into a round, a list cut to the rows that still fit.
+fn keep(data: &mut Map<String, Value>, name: &str, mut found: Value) {
+    if let Value::Array(list) = &mut found {
+        list.truncate(TRIED_ROWS);
+    }
+    let room = TRIED_BYTES.saturating_sub(rows::json_size(data));
+    while rows::json_size(&found) > room {
+        match &mut found {
+            Value::Array(list) if !list.is_empty() => list.truncate(list.len() / 2),
+            _ => return,
+        }
+    }
+    data.insert(name.to_string(), found);
 }
 
 fn sample(sql: &Sql) -> At<'_> {

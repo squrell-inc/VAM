@@ -63,6 +63,9 @@ struct First {
 }
 
 /// The parts that every request to the core has.
+/// The data of the core's check, which HTML parts are also tried with (full-apps FA-R322).
+type Tried = Vec<serde_json::Map<String, Value>>;
+
 struct Core<'a> {
     setting: &'a Setting<'a>,
     program: &'a std::path::Path,
@@ -95,10 +98,11 @@ impl Core<'_> {
         })
     }
 
-    async fn draw(&self, manifest: &AppManifest, data: Value) -> PageCheck {
+    async fn draw(&self, manifest: &AppManifest, tried: &Tried, data: Value) -> PageCheck {
         let request = AppPageRequest {
             app: Some(SmallPage {
                 files: self.files.clone(),
+                tried: tried.clone(),
             }),
             dir: String::new(),
             files: Vec::new(),
@@ -205,11 +209,11 @@ async fn tested(args: &Args, setting: &Setting<'_>, deadline: Instant) -> Result
         lease: &lease,
     };
     let started = async {
-        let manifest = check(&core, &app).await?;
+        let (manifest, tried) = check(&core, &app).await?;
         let first = first_request(&core, args.data, &copy, data_folder).await?;
-        Ok::<_, Stop>((manifest, first))
+        Ok::<_, Stop>((manifest, tried, first))
     };
-    let (manifest, first) = match started.await {
+    let (manifest, tried, first) = match started.await {
         Ok(found) => found,
         Err(Stop::OutOfTime) => {
             report.out_of_time(&args.presses);
@@ -219,7 +223,7 @@ async fn tested(args: &Args, setting: &Setting<'_>, deadline: Instant) -> Result
     };
 
     report.changes = first.changes;
-    report.first_page(core.draw(&manifest, first.state.clone()).await);
+    report.first_page(core.draw(&manifest, &tried, first.state.clone()).await);
     report.state = Some(first.state);
     for wanted in &args.presses {
         let tested = press(&core, &app, &manifest, &copy, data_folder, wanted).await?;
@@ -229,7 +233,7 @@ async fn tested(args: &Args, setting: &Setting<'_>, deadline: Instant) -> Result
         }
         if let Some(state) = tested.state {
             report.state = Some(state.clone());
-            report.page_after_press(core.draw(&manifest, state).await);
+            report.page_after_press(core.draw(&manifest, &tried, state).await);
         }
     }
     Ok(report.text())
@@ -237,7 +241,7 @@ async fn tested(args: &Args, setting: &Setting<'_>, deadline: Instant) -> Result
 
 /// The core's check and the `page.json` that a publish would make, with the words of a publish
 /// for what is wrong (FA-R91).
-async fn check(core: &Core<'_>, app: &App) -> Result<AppManifest, Stop> {
+async fn check(core: &Core<'_>, app: &App) -> Result<(AppManifest, Tried), Stop> {
     core.stopped()?;
     if left(core.deadline).is_zero() {
         return Err(Stop::OutOfTime);
@@ -257,13 +261,17 @@ async fn check(core: &Core<'_>, app: &App) -> Result<AppManifest, Stop> {
         .as_ref()
         .map(|a| small_app::trusted_shapes(app, a))
         .unwrap_or_default();
+    let tried = answered
+        .as_ref()
+        .map(|a| a.core.tried.clone())
+        .unwrap_or_default();
     let columns = match answered.and_then(|a| small_app::judge_check(app, &a)) {
         Some(CheckFound::Columns(columns)) => columns,
         Some(CheckFound::Wrong(lines)) => return Err(small_app::refused(&lines).into()),
         None => return Err(NOT_CHECKED.to_string().into()),
     };
     match small_app::made_page_json(app, &columns, &shapes, MAX_TIMEOUT_SECS) {
-        Ok((manifest, _)) => Ok(manifest),
+        Ok((manifest, _)) => Ok((manifest, tried)),
         Err(NotMade::TooBig) => Err(TOO_BIG.to_string().into()),
         Err(NotMade::Broken(why)) => Err(format!("page_not_saved: {why}").into()),
     }

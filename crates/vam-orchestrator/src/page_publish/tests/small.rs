@@ -492,7 +492,7 @@ async fn the_reader_names_every_fault_of_the_files_before_the_machine_is_asked()
         "page_refused: changes/1.sql: not the name of a change file. Name it like \
          changes/001-due-date.sql: three digits, then 1 to 40 of a-z, 0-9 and -.\n\
          page.json: VAM makes it. Leave it out of the app's files.\n\
-         parts/more.blocks: not in this part yet. Remove it.\n\
+         parts/more.blocks, line 1: expected '=', found end of line. write x = Component(...)\n\
          tables.sql: the file is missing. Write it, then publish in a later step."
     );
     assert!(machine.seen().is_empty());
@@ -727,7 +727,7 @@ fn an_app_whose_page_json_would_be_too_big_is_refused() {
         folder: "apps/snacks/data".into(),
         has_files: false,
     };
-    let got = check_small_page(files, &app, &columns, &Default::default(), data, None);
+    let got = check_small_page(files, &app, &columns, &Default::default(), &[], data, None);
     assert_eq!(
         got.err().map(|e| e.text().to_string()).as_deref(),
         Some(TOO_BIG)

@@ -40,13 +40,12 @@ pub enum Body {
     Html(String),
 }
 
-/// The line of the first own block that a blocks text makes, if it can be read and makes one.
-pub fn own_block_line(text: &str) -> Option<u32> {
-    if text.len() > MAX_APP_SOURCE_BYTES {
-        return None;
-    }
-    let (_, defines) = parse_blocks(text).ok()?;
-    defines.first().map(|define| define.line)
+/// The own blocks of the files of a published app, for its page: of `parts/`, the screens and
+/// the frame. Its files passed the reader, so nothing is told here.
+pub fn own_blocks(files: &Files) -> Vec<OwnBlock> {
+    let mut app = App::default();
+    read(files, &mut app, &mut Faults::default());
+    app.blocks
 }
 
 /// Reads the own blocks into `app`.

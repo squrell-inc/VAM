@@ -33,6 +33,9 @@ pub struct AppPageRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmallPage {
     pub files: BTreeMap<String, String>,
+    /// The data of the core's check, which HTML parts are also tried with.
+    #[serde(default)]
+    pub tried: Vec<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// Whether the page opens.
@@ -49,7 +52,7 @@ pub use draw::{draw, STACK_BYTES};
 
 #[cfg(feature = "app-page")]
 mod draw {
-    use std::collections::{BTreeMap, HashSet};
+    use std::collections::HashSet;
     use std::io::Read;
     use std::path::{Path, PathBuf};
 
@@ -108,14 +111,14 @@ mod draw {
     /// Checks the page and draws it once. The drawing itself is thrown away.
     pub fn draw(req: &AppPageRequest) -> AppPageExport {
         if let Some(app) = &req.app {
-            return draw_small(&app.files, req);
+            return draw_small(app, req);
         }
         let files = Pinned {
             dir: PathBuf::from(&req.dir),
             names: req.files.iter().cloned().collect(),
         };
         let data = req.data.as_ref();
-        let drawn = check_app_page(&req.program, &req.manifest, data, &files)
+        let drawn = check_app_page(&req.program, &req.manifest, data, &files, &[])
             .and_then(|checked| draw_app_page(&checked, data, &Theme::default(), &files, None));
         match drawn {
             Ok(_) => AppPageExport::Ok,
@@ -124,14 +127,15 @@ mod draw {
     }
 
     /// The same for an app made of files, with the words of a publish: one fault per line.
-    fn draw_small(files: &BTreeMap<String, String>, req: &AppPageRequest) -> AppPageExport {
+    fn draw_small(app: &super::SmallPage, req: &AppPageRequest) -> AppPageExport {
+        let files = &app.files;
         let empty = serde_json::Value::Object(Default::default());
         let data = req.data.as_ref().unwrap_or(&empty);
         // An app with screens is tried on its first screen, at that place (full-apps FA-R256).
         let here = app_place::first(&req.manifest).map(|at| with_here(data, &at));
         let data = here.as_ref().unwrap_or(data);
         let drawn = app_files::read(files)
-            .and_then(|app| small_app::page_faults(files, &app, &req.manifest))
+            .and_then(|read| small_app::page_faults_tried(files, &read, &req.manifest, &app.tried))
             .and_then(|checked| small_app::drawn(&checked, data));
         match drawn {
             Ok(_) => AppPageExport::Ok,

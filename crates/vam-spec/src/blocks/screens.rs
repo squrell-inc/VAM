@@ -10,7 +10,8 @@ use super::*;
 use crate::app_files::screen_source;
 use crate::blocks::model::Program;
 use crate::blocks::origin::Origins;
-use crate::blocks::parse::parse;
+use crate::blocks::own;
+use crate::blocks::parse::{parse, parse_blocks};
 use crate::blocks::parts::Parts;
 use crate::blocks::{app_words, catalog_digest, CheckOptions, Checked, Failed};
 
@@ -27,6 +28,8 @@ pub(super) struct Screens<'a> {
     all: &'a Map<String, Value>,
     /// The lines of the frame: a line after them is one of the screen.
     frame_lines: u32,
+    /// Where the other lines lead, once own blocks are put in place.
+    origins: Origins,
     /// The questions with `:page`, when the app's files are at hand.
     paged: Option<HashSet<&'a str>>,
     /// Whether the frame's menu has been seen.
@@ -105,32 +108,36 @@ fn each<'e>(e: &'e Expr, take: &mut impl FnMut(&'e Expr)) {
 
 /// The screens that the moves of a frame or a screen lead to: each `Go`, and each form `go_...`.
 pub fn screen_targets(source: &str) -> Vec<String> {
-    let Ok(program) = parse(&screen_source(source)) else {
+    let Ok((program, _)) = parse_blocks(&screen_source(source)) else {
         return Vec::new();
     };
     let mut found = Vec::new();
     for stmt in &program.stmts {
-        each(&stmt.expr, &mut |e| {
-            let ExprKind::Comp(c) = &e.kind else { return };
-            let named = |k: &str| c.named.iter().find(|n| n.name == k).map(|n| &n.value);
-            match c.name.as_str() {
-                "Go" => {
-                    if let Some(ExprKind::Ref(name)) = c.pos.get(1).map(|a| &a.kind) {
-                        found.push(name.clone());
-                    }
-                }
-                "Form" => {
-                    let action = c.pos.first().or_else(|| named("action"));
-                    if let Some(name) = action.and_then(is_str).and_then(|a| a.strip_prefix("go_"))
-                    {
-                        found.push(name.to_string());
-                    }
-                }
-                _ => {}
-            }
-        });
+        targets_of(&stmt.expr, &mut found);
     }
     found
+}
+
+/// [`screen_targets`] of one expression, as the body of an own block is.
+pub(crate) fn targets_of(expr: &Expr, found: &mut Vec<String>) {
+    each(expr, &mut |e| {
+        let ExprKind::Comp(c) = &e.kind else { return };
+        let named = |k: &str| c.named.iter().find(|n| n.name == k).map(|n| &n.value);
+        match c.name.as_str() {
+            "Go" => {
+                if let Some(ExprKind::Ref(name)) = c.pos.get(1).map(|a| &a.kind) {
+                    found.push(name.clone());
+                }
+            }
+            "Form" => {
+                let action = c.pos.first().or_else(|| named("action"));
+                if let Some(name) = action.and_then(is_str).and_then(|a| a.strip_prefix("go_")) {
+                    found.push(name.to_string());
+                }
+            }
+            _ => {}
+        }
+    });
 }
 
 /// A line and a column.
@@ -217,6 +224,19 @@ pub fn check_screen(
     manifest: &Value,
     opts: &CheckOptions<'_>,
 ) -> (Result<Checked, Failed>, Vec<String>) {
+    let own = opts.app.map_or(&[][..], |app| &app.blocks);
+    check_screen_own(frame, screen, name, manifest, opts, own)
+}
+
+/// [`check_screen`] with the own blocks, which an open has without the rest of the app's files.
+pub(crate) fn check_screen_own(
+    frame: &str,
+    screen: &str,
+    name: &str,
+    manifest: &Value,
+    opts: &CheckOptions<'_>,
+    own: &[crate::app_files::OwnBlock],
+) -> (Result<Checked, Failed>, Vec<String>) {
     let file = format!("screens/{name}.blocks");
     let error = |file: &str, code, at: (u32, u32), message: String, fix: &str| {
         let mut issue = Issue::new(Severity::Error, code, "/", at.0, at.1, message, fix);
@@ -251,15 +271,46 @@ pub fn check_screen(
         return failed(vec![error(&file, Code::TooMany, (0, 0), message, fix)]);
     }
     let mut read = |file: &str, source: &str| {
-        parse(source)
-            .map_err(|e| issues.push(error(file, e.code, (e.line, e.col), e.message, &e.fix)))
-            .ok()
+        // With own blocks, the statements that make one are no statements of the screen.
+        match own.is_empty() {
+            true => parse(source),
+            false => parse_blocks(source).map(|(program, _)| program),
+        }
+        .map_err(|e| issues.push(error(file, e.code, (e.line, e.col), e.message, &e.fix)))
+        .ok()
     };
     let framed = read(FRAME_FILE, frame);
     let opened = read(&file, &screen_source(screen));
     let (Some(mut framed), Some(mut opened)) = (framed, opened) else {
         return failed(issues);
     };
+
+    // Own blocks are put in place first, so that all below sees the pieces written out.
+    let mut origins = None;
+    let mut parts = Parts::default();
+    let mut part_issues = Vec::new();
+    if !own.is_empty() {
+        let (blocks, wrong) = crate::blocks::judged_own(cat, own);
+        part_issues = wrong;
+        let (read, wrong) = Parts::read(&blocks);
+        parts = read;
+        part_issues.extend(wrong);
+        let names = all.keys().map(String::as_str).collect();
+        let programs = [(FRAME_FILE, &framed), (file.as_str(), &opened)];
+        match own::expand(&blocks, &names, &programs) {
+            Ok(done) => {
+                let mut programs = done.programs.into_iter();
+                framed = programs.next().unwrap_or(framed);
+                opened = programs.next().unwrap_or(opened);
+                origins = Some(done.origins);
+            }
+            Err(wrong) => {
+                issues.extend(part_issues);
+                issues.extend(wrong);
+                return failed(issues);
+            }
+        }
+    }
 
     let (uses, inside) = slot(&framed);
     if let Some(stmt) = framed.stmts.iter().find(|s| s.name == SLOT) {
@@ -288,6 +339,9 @@ pub fn check_screen(
         issues.push(error(&file, Code::NoRoot, (0, 0), message, fix));
     }
     if !issues.is_empty() {
+        if let Some(origins) = &origins {
+            issues = origins.resolve_all(issues);
+        }
         return failed(issues);
     }
 
@@ -297,8 +351,11 @@ pub fn check_screen(
     }
     for stmt in &mut opened.stmts {
         stmt.name.insert(0, OWN);
-        stmt.line += frame_lines;
-        shift(&mut stmt.expr, frame_lines);
+        // Put in place, a line of the screen already stands for its file.
+        if origins.is_none() {
+            stmt.line += frame_lines;
+            shift(&mut stmt.expr, frame_lines);
+        }
         rename(&mut stmt.expr, &|_| true);
     }
     let mut program = framed;
@@ -319,14 +376,11 @@ pub fn check_screen(
         opts.files,
     );
     ck.lim.actions = crate::app_manifest::MAX_SMALL_ACTIONS;
-    let blocks: Vec<_> = opts
-        .app
-        .map_or_else(Vec::new, |app| app.blocks.iter().collect());
-    let (parts, part_issues) = Parts::read(&blocks);
     ck.parts = Some(&parts);
     ck.screens = Some(Screens {
         all,
         frame_lines,
+        origins: origins.clone().unwrap_or_default(),
         paged: opts.app.map(|app| {
             let paged = app.questions.iter().filter(|q| q.page.is_some());
             paged.map(|q| q.name.as_str()).collect()
@@ -352,13 +406,12 @@ pub fn check_screen(
     let asking = std::mem::take(&mut ck.asking_actions);
     let mut issues = std::mem::take(&mut ck.issues);
     issues.extend(part_issues);
+    let expanded = origins.is_some();
+    if let Some(origins) = &origins {
+        issues = origins.resolve_all(issues);
+    }
     for issue in &mut issues {
-        // A part's faults have its own file and lines already.
-        let part = issue
-            .file
-            .as_deref()
-            .is_some_and(|f| f.starts_with("parts/"));
-        if !part && issue.line > frame_lines {
+        if issue.file.is_none() && !expanded && issue.line > frame_lines {
             issue.line -= frame_lines;
             issue.file = Some(file.clone());
         } else if issue.file.is_none() {
@@ -389,7 +442,7 @@ pub fn check_screen(
         asked_first: crate::blocks::marked_ask(manifest),
         warnings: issues,
         warnings_omitted: 0,
-        origins: Origins::of_screen(frame_lines, file.clone()),
+        origins: origins.unwrap_or_else(|| Origins::of_screen(frame_lines, file.clone())),
         catalog_digest: catalog_digest(),
         parts,
     };
@@ -429,7 +482,9 @@ fn is_day(text: &str) -> bool {
 
 impl<'a> Checker<'a> {
     fn in_frame(&self, line: u32) -> bool {
-        self.screens.as_ref().is_some_and(|s| line <= s.frame_lines)
+        self.screens
+            .as_ref()
+            .is_some_and(|s| s.origins.in_frame(line).unwrap_or(line <= s.frame_lines))
     }
 
     /// The frame reads no value of a route (FA-R248).

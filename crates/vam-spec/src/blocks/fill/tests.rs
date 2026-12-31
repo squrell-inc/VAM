@@ -113,6 +113,10 @@ fn a_name_that_is_not_there() {
     ] {
         let why = fault(part, json!({"s": {"stage": "a"}}));
         assert!(why.contains("not in its data"), "{part}: {why}");
+        assert!(
+            part == "<p>{{ stgae }}</p>" || why.contains("s."),
+            "{part}: {why}"
+        );
     }
     assert_eq!(open(text, json!({"s": {"stage": "a"}})), "<p>.</p>");
     assert_eq!(
