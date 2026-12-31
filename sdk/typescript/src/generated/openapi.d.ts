@@ -2527,8 +2527,10 @@ export interface paths {
          *     may still change the app, and makes no second version. An answer that says to try later
          *     frees the key. It counts as one of the person's 30 calls a minute on the page and waits in the
          *     app's line. Data with change files that have not run yet (after going back in the data)
-         *     answers 503 `app_data_unavailable`: open the app and try again. Error bodies are
-         *     `AppCallError`.
+         *     answers 503 `app_data_unavailable`: open the app and try again. Only the owner goes back
+         *     to a version in which a button that is `:approvers` in the newest one is free, asks first
+         *     or is not there; anyone else gets 403 `owner_only`, and `message` names the buttons. Error
+         *     bodies are `AppCallError`.
          *
          */
         post: {
@@ -2580,7 +2582,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description `level_too_low` for `look` and `use`, a missing scope, or an App key. */
+                /** @description `level_too_low` for `look` and `use`, `owner_only` (only the owner can change who may press an approvers-only button), a missing scope, or an App key. */
                 403: {
                     headers: {
                         [name: string]: unknown;

@@ -367,10 +367,12 @@ fn version_from_row(r: &Row<'_>) -> rusqlite::Result<VersionRow> {
     })
 }
 
-/// The title and the audience of a shared app as its person was shown them.
+/// What the person of a publish to a shared app was shown.
 pub(crate) struct Shown<'a> {
     pub title: &'a str,
     pub people: Reach,
+    /// The publish opens a button that was for approvers: only the owner's may (TA-R137).
+    pub opens_buttons: bool,
 }
 
 /// What a publish writes. Owner, Space and agent come from the leased run.
@@ -555,7 +557,8 @@ impl SqliteWorkflowStore {
     /// `folder` it came from, in one transaction (team-apps TA-R140). `None`, and nothing is
     /// written, when the page is not at `(v.space_id, v.path)` at the version `v.made_from`, or
     /// the folder is not linked to it at that version, or the publisher may no longer change it,
-    /// or it has another title or is for more people than `shown`. It never adds a page.
+    /// or it has another title or is for more people than `shown`, or the publisher is not the
+    /// owner and `shown` opens a button. It never adds a page.
     pub(crate) fn publish_to_shared_app(
         &self,
         v: &NewVersion<'_>,
@@ -573,7 +576,7 @@ impl SqliteWorkflowStore {
         };
         let title = match page_access_in(&tx, &publisher, page_id)? {
             Some(Access::Owner(page)) => page.title,
-            Some(Access::Viewer(page, Some(Level::Change))) => page.title,
+            Some(Access::Viewer(page, Some(Level::Change))) if !shown.opens_buttons => page.title,
             _ => return Ok(None),
         };
         if title != shown.title || reach_in(&tx, page_id)? > shown.people {
@@ -606,12 +609,14 @@ impl SqliteWorkflowStore {
     /// Adds the version that a going back made and ends its call row `call_id` with `reply`, in
     /// one transaction (team-apps TA-R148): a request that is cut off later is answered again,
     /// not run again. `None`, and nothing is written, when the publisher may no longer change
-    /// the app, or the app is not at the version or title that `v` was made from.
+    /// the app, or the app is not at the version or title that `v` was made from, or the
+    /// publisher is not the owner and `v` opens a button of `newest` (TA-R137).
     pub(crate) fn publish_restored_version(
         &self,
         v: &NewVersion<'_>,
         page_id: &str,
         newest: i64,
+        opens_buttons: bool,
         call_id: &str,
         reply: impl FnOnce(i64) -> Reply,
     ) -> Result<Option<(Published, Reply)>, OrchestratorError> {
@@ -621,11 +626,10 @@ impl SqliteWorkflowStore {
             user_id: v.published_by.unwrap_or_default(),
             app_key: false,
         };
-        if !matches!(
-            page_access_in(&tx, &publisher, page_id)?,
-            Some(Access::Owner(_) | Access::Viewer(_, Some(Level::Change)))
-        ) {
-            return Ok(None);
+        match page_access_in(&tx, &publisher, page_id)? {
+            Some(Access::Owner(_)) => {}
+            Some(Access::Viewer(_, Some(Level::Change))) if !opens_buttons => {}
+            _ => return Ok(None),
         }
         let there: Option<i64> = tx
             .query_row(

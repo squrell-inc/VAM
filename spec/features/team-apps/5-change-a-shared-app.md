@@ -4,7 +4,7 @@ code: TA
 lane: feat/team-apps
 phase: 5 (size L)
 title: Change a shared app, copy, publish back, go back a version
-status: approved
+status: verified
 approved_by: "the coordinator for Roshan (his messages of 2026-12-30 18:59Z and 19:08Z give it the approving of specs): yes to all questions"
 approved_at: 2026-12-30T19:20Z
 design: "design/team-apps.md (approved by Roshan 2026-12-30), sections 2 to 6, and question 9.4"
@@ -101,8 +101,8 @@ Status: met
 
 **TA-R137** WHEN the checks of TA-R135 pass THE SYSTEM SHALL ask the person on a card, whatever the agent's rule or a saved choice for `page_publish` allows, unless the rule denies: "Publish a new version of "Harbour CRM" (shared by Omar)", "For 5 people", "for everyone in your company" or "only you have it", "Made from version 7" and the title if it changes. The card has no "Always". One yes is for one call, this app, this base, this title and these files, as they were saved at the step that the call names.
 WHEN someone who isn't the owner publishes to a shared app or goes back a version, and a button that is `:approvers` in the newest version would be `:free`, `:ask` or gone, THE SYSTEM SHALL refuse with "only the owner can change who may press this" and the button's name, before any card, and store nothing. Deleting an approvers-only button counts. WHEN the owner's agent publishes such a version THE SYSTEM SHALL say on the card which buttons anyone who may press can now press.
-Proves: only-the-owner-opens-an-approvers-only-button; a-colleague-changes-a-shared-app-from-their-own-chat; Unproven (unit test: vam-orchestrator an agent whose rule or saved choice allows still asks, a rule that denies shows no card, an app, base, title or file that changed during the card, an audience that grew or shrank during it)
-Status: pending
+Proves: only-the-owner-opens-an-approvers-only-button; a-colleague-changes-a-shared-app-from-their-own-chat; Unproven (unit test: vam-orchestrator an agent whose rule or saved choice allows still asks, a rule that denies shows no card, an app, base, title or file that changed during the card, an audience that grew or shrank during it, a button for approvers loosened, deleted or gone back past, and an owner who changed before the commit)
+Status: met
 
 **TA-R138** WHEN the person said yes THE SYSTEM SHALL read the folder as today (FA-R31), let the shared reader judge it, take the app's place in the line, check again that level, base, title and audience are as the card showed them, and then do every request of the publish in the machine of the app's own place: the check with the old tables (FA-R63), the look, and the trial on a copy of the real data (FA-R70, FA-R73). The agent's own machine is asked nothing about the app. If the app is now for more people than the card said, or has another title, nothing is stored and the agent is told to publish again, which shows a new card. Fewer people need no new card.
 Proves: a-change-that-does-not-fit-the-real-data-is-refused; Unproven (unit test: vam-orchestrator the machine that each request goes to; a level that ended while waiting)

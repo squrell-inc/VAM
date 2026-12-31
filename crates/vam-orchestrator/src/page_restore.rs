@@ -244,15 +244,33 @@ fn still(job: &RestoreJob) -> Result<(PageRow, app_call::MayPress), Reply> {
         .with("field", "version".into()));
     }
     match store.get_page_version(&page.page_id, job.version) {
-        Ok(Some(_)) => Ok((page, may)),
-        Ok(None) => Err(Reply::error(
-            404,
-            "NotFound",
-            "version_not_found",
-            "VAM no longer has this version",
-        )),
-        Err(_) => Err(app_call::storage_unavailable()),
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return Err(Reply::error(
+                404,
+                "NotFound",
+                "version_not_found",
+                "VAM no longer has this version",
+            ))
+        }
+        Err(_) => return Err(app_call::storage_unavailable()),
     }
+    // Only the owner changes who may press a button for approvers (TA-R137).
+    if crate::owner::resolved_owner(&job.caller) != page.owner_user_id {
+        let opens = restore::opened(store, &app_call::node_layout(), &page, job.version)?;
+        if !opens.is_empty() {
+            return Err(Reply::error(
+                403,
+                "PermissionDenied",
+                "owner_only",
+                format!(
+                    "only the owner can change who may press this: {}",
+                    opens.join(", ")
+                ),
+            ));
+        }
+    }
+    Ok((page, may))
 }
 
 fn end(store: &SqliteWorkflowStore, call_id: &str, reply: &Reply) {
