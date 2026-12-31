@@ -166,16 +166,16 @@ Status: pending
 ### The app's colour
 
 **FA-R346** WHEN an app has `look.json` THE SYSTEM SHALL accept `{"colour": "<name>"}` with one of the eight names in `spec/page/accents.json` (FA-R380), which it reads from that one file, and pin it in `page.json` as `accent`. Another name or key is a fault with a near name. Old apps may write `"accent"` in `page.json` themselves, as the looks' design says.
-Proves: an-app-has-its-own-colour-until-an-admin-says-no; Unproven (unit test: vam-spec `Teal`, `turquoise`, `{}`)
-Status: pending
+Proves: an-app-has-its-own-colour-until-an-admin-says-no; unit tests: vam-spec `look_json_names_one_colour`, `a_wrong_look_json_is_one_fault`
+Status: met
 
 **FA-R347** WHEN a page of an app is drawn, for an open, a press, a read, a widget or a share, THE SYSTEM SHALL give `accent` in `clean` if the company allows that name now. So a change of the admin counts at the next drawing, also for apps published before.
-Proves: an-app-has-its-own-colour-until-an-admin-says-no; Unproven (unit test: vam-orchestrator each way a page is read)
-Status: pending
+Proves: an-app-has-its-own-colour-until-an-admin-says-no; unit test: vam-orchestrator `an_app_carries_its_colour_only_while_the_company_allows_it`; open, press and read share that one drawing
+Status: met
 
 **FA-R348** WHEN an admin saves the company theme THE SYSTEM SHALL take `appAccents`, a list of these names, each once. Missing means all eight, empty means none. Another name is refused as other wrong fields are today. Only who may change the theme today may change it.
-Proves: an-app-has-its-own-colour-until-an-admin-says-no; Unproven (unit test: vam-orchestrator missing, `[]`, a wrong name; a copy and a restore of the node keep it)
-Status: pending
+Proves: an-app-has-its-own-colour-until-an-admin-says-no; unit tests: vam-orchestrator `app_accents_are_saved_answered_and_refused_by_name`, `a_copy_of_the_database_keeps_the_app_accents`
+Status: met
 
 ### The check
 

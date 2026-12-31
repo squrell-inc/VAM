@@ -20,6 +20,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use vam_spec::accents::{accent_names, is_accent};
 
 use crate::error::OrchestratorError;
 use crate::workflow::SqliteWorkflowStore;
@@ -179,6 +180,10 @@ pub struct Theme {
     /// One of [`MOTIONS`].
     #[serde(deserialize_with = "motion_field")]
     pub motion: String,
+    /// The colours that apps may use, each a name of `spec/page/accents.json` once. Left out means
+    /// all of them, empty means none (FA-R348).
+    #[serde(deserialize_with = "app_accents_field")]
+    pub app_accents: Vec<String>,
 }
 
 fn look_error() -> String {
@@ -189,6 +194,13 @@ fn motion_error() -> String {
     format!("`motion` must be one of {}", MOTIONS.join(", "))
 }
 
+fn app_accents_error() -> String {
+    format!(
+        "`appAccents` must be a list of these names, each once: {}",
+        accent_names().join(", ")
+    )
+}
+
 /// Serde's own message for a value that is no text does not name the field.
 fn look_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     Option::deserialize(d).map_err(|_| serde::de::Error::custom(look_error()))
@@ -196,6 +208,10 @@ fn look_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, 
 
 fn motion_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     String::deserialize(d).map_err(|_| serde::de::Error::custom(motion_error()))
+}
+
+fn app_accents_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Vec::deserialize(d).map_err(|_| serde::de::Error::custom(app_accents_error()))
 }
 
 impl Default for Theme {
@@ -208,6 +224,7 @@ impl Default for Theme {
             currency: "EUR".into(),
             look: None,
             motion: NORMAL_MOTION.into(),
+            app_accents: accent_names().to_vec(),
         }
     }
 }
@@ -390,11 +407,19 @@ impl Theme {
         if !MOTIONS.contains(&self.motion.as_str()) {
             return Err(invalid(motion_error()));
         }
+        let mut seen = BTreeSet::new();
+        if !self
+            .app_accents
+            .iter()
+            .all(|name| is_accent(name) && seen.insert(name))
+        {
+            return Err(invalid(app_accents_error()));
+        }
         Ok(())
     }
 
     /// Names of what differs from `before`: token names, then `logo`, `locked`, `locale`,
-    /// `currency`, `look`, `motion`.
+    /// `currency`, `look`, `motion`, `appAccents`.
     pub fn changed_names(&self, before: &Theme) -> Vec<String> {
         let mut out: Vec<String> = self
             .tokens
@@ -411,6 +436,7 @@ impl Theme {
             ("currency", self.currency == before.currency),
             ("look", self.look == before.look),
             ("motion", self.motion == before.motion),
+            ("appAccents", self.app_accents == before.app_accents),
         ] {
             if !same {
                 out.push(name.to_string());
@@ -1119,6 +1145,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn app_accents_are_saved_answered_and_refused_by_name() {
+        let w = world();
+        let read = || async {
+            let (_, _, b) = send(&w, "GET", "/v1/node/theme", &w.member, None, vec![]).await;
+            json_of(&b)["appAccents"].clone()
+        };
+        let all = json!(accent_names());
+        assert_eq!(read().await, all);
+
+        for list in [json!([]), json!(["teal"]), json!(["red", "blue"])] {
+            let (st, v) = put_theme(&w, json!({ "appAccents": list.clone() })).await;
+            assert_eq!((st, &v["appAccents"]), (StatusCode::OK, &list));
+        }
+        // A refusal names the field and changes nothing.
+        for bad in [
+            json!(["turquoise"]),
+            json!(["Teal"]),
+            json!(["teal", "teal"]),
+            json!("teal"),
+            json!(null),
+            json!([1]),
+        ] {
+            let (st, v) = put_theme(&w, json!({ "appAccents": bad.clone() })).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
+            assert!(v["message"].to_string().contains("`appAccents`"), "{v}");
+        }
+        let body = br#"{"appAccents":["teal"]}"#.to_vec();
+        let (st, _, _) = send(&w, "PUT", "/v1/node/theme", &w.member, Some("k"), body).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert_eq!(read().await, json!(["red", "blue"]));
+        // Left out means all of them.
+        put_theme(&w, json!({})).await;
+        assert_eq!(read().await, all);
+    }
+
+    #[test]
+    fn a_copy_of_the_database_keeps_the_app_accents() {
+        let s = store();
+        let theme = with(|t| t.app_accents = vec!["teal".into()]);
+        s.put_node_theme("admin", &theme, None).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("copy.db");
+        s.connection
+            .lock()
+            .unwrap()
+            .execute("VACUUM INTO ?1", params![file.display().to_string()])
+            .unwrap();
+        let copy = Connection::open(&file).unwrap();
+        assert_eq!(read_theme(&copy).unwrap().0.app_accents, ["teal"]);
+        // What a page is drawn with has the list.
+        assert_eq!(crate::app_call_page::node_theme(&s).accents, ["teal"]);
+    }
+
+    #[tokio::test]
     async fn refused_theme_over_96_kib_and_nothing_stored() {
         let w = world();
         let big = format!(r#"{{"logo":"{}"}}"#, "a".repeat(MAX_THEME_BYTES));
@@ -1368,6 +1448,7 @@ mod tests {
                 t.locale = "pt-BR".into();
                 t.look = Some("paper".into());
                 t.motion = "calm".into();
+                t.app_accents = Vec::new();
             }),
             None,
         )
@@ -1377,7 +1458,7 @@ mod tests {
         assert_eq!(records[0].event_type, "vam.v1.theme.put");
         assert_eq!(records[0].user_id.as_deref(), Some("admin"));
         let expected = json!({
-            "route": "PUT /v1/node/theme", "actor": "admin", "changed": ["brand", "locale", "look", "motion"],
+            "route": "PUT /v1/node/theme", "actor": "admin", "changed": ["brand", "locale", "look", "motion", "appAccents"],
         });
         use sha2::{Digest, Sha256};
         assert_eq!(

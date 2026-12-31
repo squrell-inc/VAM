@@ -484,7 +484,7 @@ Anyone else reads a missing page (404 `page_not_found`), an admin too on the fir
 Six routes under `/v1/node/theme` carry the org theme the app draws pages with. Anyone with
 `node:read` reads; `users:admin` writes. Every write needs an `Idempotency-Key` (presence only).
 
-`GET /v1/node/theme` answers `{tokens, logo?, locked, locale, currency, look?, motion, appRules, fonts, bundledFonts, updatedAt?}`:
+`GET /v1/node/theme` answers `{tokens, logo?, locked, locale, currency, look?, motion, appAccents, appRules, fonts, bundledFonts, updatedAt?}`:
 the VAM default (no `updatedAt`) until an org admin stores one, and when the stored row cannot be read
 (logged). `tokens` is a closed set of names (`brand`, `brandText`, `surface`, `surfaceAlt`, `text`,
 `muted`, `border`, `success`, `warning`, `danger`, `info`, `fontBody`, `fontHeading`, `fontMono`,
@@ -498,7 +498,9 @@ or SVG, `locked` naming anything but `logo` or `brand`, a `locale` that is not a
 
 `look` is `clean`, `paper`, `soft`, `slate` or `bold`: the look of the company's apps, whose colours the
 app works out. Without it, apps have the saved colours. `motion` is `normal` (default), `calm` or `none`.
-Any other value is 400. `PUT` replaces the whole theme, so a field that is left out is unset, except
+Any other value is 400. `appAccents` is the list of colours that apps may use, from `spec/page/accents.json`,
+each once: left out means all eight, empty means none. An app's page carries its colour as `accent` only
+while the list has that name. `PUT` replaces the whole theme, so a field that is left out is unset, except
 `appRules`.
 
 `appRules` is the company's rules for apps: one text that an admin writes, saved with the theme, all or
