@@ -54,9 +54,16 @@ fn rules(list: &CssRuleList<'_>, guard: &str, paper: bool, moving: bool) -> bool
                 let text = alone.to_css_string(PrinterOptions::default());
                 text.is_ok_and(|text| subject_is_guarded(&text, guard))
             });
+            let beside = style.selectors.0.iter().all(|one| {
+                let mut alone = style.selectors.clone();
+                alone.0.retain(|s| s == one);
+                let text = alone.to_css_string(PrinterOptions::default());
+                text.is_ok_and(|t| t.ends_with(":before") || t.ends_with(":after"))
+            });
             selectors
                 && style.rules.0.is_empty()
-                && declarations(&style.declarations, paper)
+                && (beside && takes_no_press(&style.declarations)
+                    || declarations(&style.declarations, paper))
                 && (moving || !plays(&style.declarations))
         }
         CssRule::Media(rule) => {
@@ -67,7 +74,7 @@ fn rules(list: &CssRuleList<'_>, guard: &str, paper: bool, moving: bool) -> bool
         CssRule::Supports(rule) => rules(&rule.rules, guard, paper, moving),
         CssRule::Container(rule) => rules(&rule.rules, guard, paper, moving),
         CssRule::Keyframes(rule) => {
-            crate::block::keyframes_name(&rule.name).starts_with("app-")
+            crate::block::keyframes_name(&rule.name).starts_with(super::MOTION_PREFIX)
                 && rule
                     .keyframes
                     .iter()
@@ -103,6 +110,17 @@ fn subject_is_guarded(selector: &str, guard: &str) -> bool {
         .match_indices("vam-")
         .all(|(at, _)| low[..at].ends_with('.') && low[at..].starts_with("vam-b-"));
     pieces && !kept.iter().any(|k| low.contains(k)) && !low.contains('&')
+}
+
+/// Whether a block is the one that VAM adds to what is drawn beside a thing.
+fn takes_no_press(block: &DeclarationBlock<'_>) -> bool {
+    let text = match block.declarations.as_slice() {
+        [one] => one.to_css_string(false, PrinterOptions::default()).ok(),
+        _ => None,
+    };
+    let (name, value) = super::NO_PRESS;
+    block.important_declarations.is_empty()
+        && text.is_some_and(|t| t.replace(' ', "") == format!("{name}:{value}"))
 }
 
 /// Whether a block makes something play.

@@ -110,6 +110,7 @@ pub(crate) fn clean_page_as(
         drawn: opts.drawn,
         part: part.is_some(),
         stored: opts.stored,
+        designed: opts.designed,
         block,
         root: dir_of(&entry_path),
         allowed_fonts: opts.allowed_fonts.clone(),

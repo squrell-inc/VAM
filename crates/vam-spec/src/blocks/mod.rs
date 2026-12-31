@@ -391,6 +391,7 @@ pub(crate) fn check_asking(
         .is_some_and(|c| *c == serde_json::json!([crate::small_app::COMMAND]));
     ck.classes = made_of_files || opts.app.is_some();
     ck.stored = opts.stored;
+    ck.designed = opts.app.is_some_and(|app| app.design.is_some());
     ck.run();
     let found = origins.resolve_all(std::mem::take(&mut ck.issues));
     let used = ck.used_actions.clone();

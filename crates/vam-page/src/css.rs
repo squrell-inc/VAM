@@ -113,7 +113,7 @@ fn sheet(cx: &mut Cx<'_>, chunk: &CssChunk, placed: &mut Vec<Placed>) -> Option<
     check.gate(&chunk.text);
     if let Some(mode) = cx.block {
         let mut held = Vec::new();
-        let block = block::place(&mut parsed, &mut held);
+        let block = block::place(&mut parsed, cx.designed, &mut held);
         match mode {
             block::Mode::Refuse => {
                 for held in held {

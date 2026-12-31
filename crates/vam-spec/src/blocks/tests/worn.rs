@@ -82,7 +82,7 @@ fn the_print_css_of_the_design_is_the_print_style() {
     let css = css_of(&[DESIGN, PRINT], "normal", Some(OWN_PRINT));
     assert!(!css.contains(".vam-b-title{margin:0}}"), "{css}");
     let paper = css.rfind("@media print{.hero:not(").expect("for paper");
-    assert!(css.find("app-in").is_some_and(|at| at < paper), "{css}");
+    assert!(css.find("vam-app-in").is_some_and(|at| at < paper), "{css}");
 }
 
 #[test]
@@ -115,11 +115,14 @@ fn a_page_moves_as_much_as_the_company_says() {
     assert!(full.contains("translateY(8px)"), "{full}");
 
     let calm = css_of(&[DESIGN], "calm", None);
-    assert!(calm.contains("@keyframes app-in{0%{opacity:0}}"), "{calm}");
+    assert!(
+        calm.contains("@keyframes vam-app-in{0%{opacity:0}}"),
+        "{calm}"
+    );
     assert!(calm.contains("transition-property:color,"), "{calm}");
 
     let still = css_of(&[DESIGN], "none", None);
-    for none in ["app-in", "data-vam-opening", "transform 1s"] {
+    for none in ["vam-app-in", "data-vam-opening", "transform 1s"] {
         assert!(!still.contains(none), "{none}: {still}");
     }
     assert!(still.contains(".hero:not("), "{still}");

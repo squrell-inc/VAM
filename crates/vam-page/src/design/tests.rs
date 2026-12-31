@@ -529,9 +529,9 @@ fn every_subject_has_the_guard() {
     let css = css.replace("button & { width: 1px }", "& & button { width: 1px }");
     let design = passes(&css);
     let written = design.css(Motion::Full);
-    // One guard for each selector of each rule.
+    // One guard for each selector of each rule, and one in the rule that VAM adds for `::before`.
     let selectors = written.matches(&guard).count();
-    assert_eq!(selectors, 9, "{written}");
+    assert_eq!(selectors, 10, "{written}");
     assert!(written.contains(&format!("{guard}::before")), "{written}");
     assert!(!written.contains('&'), "{written}");
 }
@@ -574,8 +574,11 @@ fn motion_plays_only_at_an_opening_or_under_the_hand() {
         ".hot:hover p",
     ] {
         let css = passes(&format!("{frames} {on} {{ animation: in 1s }}")).css(Motion::Full);
-        assert!(css.contains("@keyframes app-in{"), "{css}");
-        assert!(css.contains("app-in"), "{css}");
+        assert!(css.contains("@keyframes vam-app-in{"), "{css}");
+        assert!(
+            css.contains("animation:1s vam-app-in") || css.contains("vam-app-in"),
+            "{css}"
+        );
     }
     for on in [
         ".hot",
@@ -943,7 +946,7 @@ fn the_second_gate_alone_refuses() {
     let guard = selector::guard();
     let good = format!(
         ".hot{guard}{{width:1px}}.vam-b-stat-value{guard}::before{{content:\"a\"}}\
-         @media screen{{.hot p{guard}{{color:var(--h-ink)}}}}@keyframes app-a{{to{{opacity:1}}}}"
+         @media screen{{.hot p{guard}{{color:var(--h-ink)}}}}@keyframes vam-app-a{{to{{opacity:1}}}}"
     );
     assert!(gate::passes(&good, false), "{good}");
     for bad in [
@@ -962,6 +965,9 @@ fn the_second_gate_alone_refuses() {
         format!(".hot{guard}{{background:url(x)}}"),
         "@keyframes vam-b-pop{to{opacity:1}}".to_string(),
         "@keyframes a{to{opacity:1}}".to_string(),
+        "@keyframes app-a{to{opacity:1}}".to_string(),
+        format!(".hot{guard}{{pointer-events:none}}"),
+        format!(".hot{guard}::after{{pointer-events:auto}}"),
         "@layer a{}".to_string(),
         "@unknown;".to_string(),
         "@font-face{font-family:a}".to_string(),
@@ -1219,7 +1225,7 @@ fn motion_stands_where_the_device_lets_it() {
 fn a_calm_company_keeps_changes_of_colour_and_see_through() {
     let css = passes(MOVING).css(Motion::Calm);
     assert!(!css.contains("transform:"), "{css}");
-    assert!(css.contains("@keyframes app-in{"), "{css}");
+    assert!(css.contains("@keyframes vam-app-in{"), "{css}");
     assert!(css.contains("opacity:0"), "{css}");
     // After whatever the rule names, so only these change.
     let (named, after) = css.split_once("transition-property:").expect("the list");
@@ -1255,4 +1261,62 @@ fn the_gate_takes_motion_only_behind_the_devices_word() {
     ] {
         assert!(!gate::passes(&other, false), "{other}");
     }
+}
+
+#[test]
+fn a_motion_of_a_design_is_written_under_a_name_of_vam() {
+    let css = passes("@keyframes in { from { opacity: 0 } } .hot:hover { animation: in 1s }")
+        .css(Motion::Full);
+    assert!(css.contains("@keyframes vam-app-in{"), "{css}");
+    assert!(css.contains("animation:1s vam-app-in"), "{css}");
+    refused("@keyframes vam-app-in { to { opacity: 1 } }");
+}
+
+#[test]
+fn a_motion_reads_only_own_names_that_the_design_sets() {
+    let frames = "@keyframes in { from { opacity: 0 } }";
+    for css in [
+        ".hot:hover { animation: var(--w, none) }",
+        ".hot:hover { animation-name: var(--w, none) }",
+        ".hot:hover { animation: in 1s, var(--w, none) }",
+        ".hot { --m: var(--w, none) } .hot:hover { animation: var(--m) }",
+    ] {
+        refused(&format!("{frames} {css}"));
+    }
+    passes(&format!(
+        "{frames} .hot {{ --d: 1s }} .hot:hover {{ animation: in var(--d, 2s) }}"
+    ));
+    passes(".hot { width: var(--w, 1px) }");
+}
+
+#[test]
+fn a_motion_runs_at_least_once() {
+    each_row(
+        ".hot:hover",
+        &[
+            ("animation", "in 1s 0 forwards", "in 1s 1 forwards"),
+            ("animation-iteration-count", "0", "1"),
+        ],
+    );
+}
+
+#[test]
+fn what_is_drawn_beside_a_thing_takes_no_press() {
+    let guard = selector::guard();
+    let css = passes(
+        ".hot::after { content: \"\"; position: absolute; inset: -900px }
+         .at-x, .at-x::before { width: 1px }",
+    )
+    .css(Motion::Full);
+    for drawn in [".hot", ".at-x"] {
+        let pseudo = if drawn == ".hot" { "after" } else { "before" };
+        let at = format!("{drawn}{guard}::{pseudo}{{pointer-events:none}}");
+        assert!(css.contains(&at), "{at}: {css}");
+    }
+    assert!(
+        !css.contains(&format!(".at-x{guard}{{pointer-events")),
+        "{css}"
+    );
+    assert_eq!(css.matches("pointer-events").count(), 2, "{css}");
+    refused(".hot::after { pointer-events: auto }");
 }

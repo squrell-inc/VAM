@@ -333,3 +333,51 @@ fn only_a_box_with_nothing_to_press_can_leave_the_flow() {
         assert!(!known.movable(class), "{class}");
     }
 }
+
+/// The app of [`APP`] with one `Html` block and a design.
+fn with_html(style: &str) -> Files {
+    let app = format!(
+        "root = Page(\"T\", [list, Html(\"\"\"<p>x</p><style>{style}</style>\"\"\")])\n\
+         list = List(data.rows, Text(item.name))\n"
+    );
+    files(&app, &[("design/app.css", ".list { width: 100% }")])
+}
+
+#[test]
+fn an_app_with_a_design_takes_no_property_from_an_html_block() {
+    let property = "@property --w { syntax: '*'; inherits: false }";
+    let refused = with_html(property);
+    let app = read(&refused).expect("the files are fine");
+    let made = page_json(&app, &BTreeMap::new(), DEFAULT_CALL_MAX_SECS);
+    let found = page_faults(&refused, &app, &made).expect_err("refused");
+    let said: Vec<String> = found.iter().map(ToString::to_string).collect();
+    assert!(said.iter().any(|f| f.contains("@property --w")), "{said:?}");
+    checked(&with_html("p { margin: 0 }"));
+}
+
+#[test]
+fn a_page_with_a_design_gives_vams_messages_and_marks_their_own_letters() {
+    let files = with_html("p { margin: 0 }");
+    let app = read(&files).expect("the files are fine");
+    let mut with = checked(&files);
+    let css = |checked: &Checked| {
+        render(checked, &data(), &Theme::default(), &NoFiles)
+            .expect("drawn")
+            .css
+    };
+    let plain = css(&with);
+    with.design = design::check(&files, &app).expect("fine").map(|c| c.design);
+    let designed = css(&with);
+    for mark in ["[data-vam-message]", ".vam-b-more", ".vam-b-updated"] {
+        let rule = |css: &str| {
+            css.split('}').any(|rule| {
+                let (head, body) = rule.split_once('{').unwrap_or_default();
+                head.contains(mark)
+                    && !head.contains(":not(")
+                    && body.contains("text-indent:0!important")
+            })
+        };
+        assert!(rule(&designed), "{mark}: {designed}");
+        assert!(!rule(&plain), "{mark}: {plain}");
+    }
+}

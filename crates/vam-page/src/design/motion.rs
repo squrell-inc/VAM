@@ -74,13 +74,13 @@ fn delay(ms: f32) -> Result<f32, Wrong> {
 fn times(count: &AnimationIterationCount) -> Result<f32, Wrong> {
     match count {
         AnimationIterationCount::Number(n)
-            if (0.0..=MOST_TIMES).contains(n) && n.fract() == 0.0 =>
+            if (1.0..=MOST_TIMES).contains(n) && n.fract() == 0.0 =>
         {
             Ok(*n)
         }
         AnimationIterationCount::Number(n) => Err(wrong(
             format!("`{n}` repeats are not allowed"),
-            "repeat a whole number of times, at most 3",
+            "repeat a whole number of times, 1 to 3",
         )),
         AnimationIterationCount::Infinite => Err(wrong(
             "`infinite` motion is not allowed",
