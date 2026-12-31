@@ -262,6 +262,42 @@ async fn a_press_that_fails_after_it_was_sent_says_that_it_may_be_saved() {
     assert!(message(&again).ends_with(MAY_BE_SAVED));
 }
 
+/// The machine ran the press and its save is done, but the answer never arrived. The press is not
+/// sent again: not by VAM, and not for a retry with its key, while it runs or later.
+#[tokio::test]
+async fn a_press_that_was_saved_and_got_no_answer_is_never_run_again() {
+    let mut world = pressing().await;
+    let rows = |world: &World| {
+        let files = world.chat.node.newest(&world.page(SNACKS).page_id);
+        let (_, database) = files.iter().find(|(name, _)| name == "app.db").unwrap();
+        String::from_utf8_lossy(database).matches("a row\n").count()
+    };
+    world.set(|m| m.first = [Presses::SavesAndCloses].into());
+    // A retry comes while the press runs, and another press waits behind it.
+    let (lost, retry, waited) = tokio::join!(
+        press(&world, "lost"),
+        press(&world, "lost"),
+        press(&world, "waited")
+    );
+    assert_eq!(
+        (lost.http_status, lost.error_code()),
+        (503, Some("machine_unavailable"))
+    );
+    assert!(message(&lost).ends_with(MAY_BE_SAVED), "{}", lost.body);
+    assert_eq!(retry.body, lost.body);
+    assert_eq!(waited.body["durable"], true, "{}", waited.body);
+    // One row and one version for each of the two presses.
+    assert_eq!(world.asked(), ["press", "press"]);
+    assert_eq!((rows(&world), world.newest_data(SNACKS).0), (2, 4));
+
+    // Nor is it sent to the machine that the run has next.
+    world.new_machine();
+    let again = press(&world, "lost").await;
+    assert_eq!((again.http_status, &again.body), (503, &lost.body));
+    assert!(world.asked().is_empty());
+    assert_eq!((rows(&world), world.newest_data(SNACKS).0), (2, 4));
+}
+
 #[tokio::test]
 async fn a_press_that_never_ran_leaves_no_save_open_and_a_lost_one_does() {
     let world = pressing().await;
