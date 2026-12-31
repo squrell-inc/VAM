@@ -586,7 +586,7 @@ jobs:
           for i in $(seq 1 20); do
             out="$RUNNER_TEMP/diag-$i"
             if lane --scenarios "$ID" --out "$out" > "$out.log" 2>&1; then
-              echo "try $i: pass"; sudo grep -ahE "boot path" "$out"/vamd/vamd.log 2>/dev/null | sed -E 's/\x1b\[[0-9;]*m//g' | grep -a on-listed | cut -c1-200 | tail -n 4
+              echo "try $i: pass"; sudo grep -ahE "boot path" "$out"/vamd/vamd.log 2>/dev/null | sed -E 's/\x1b\[[0-9;]*m//g' | grep -a on-listed | cut -c1-200 | tail -n 4 || true
               sudo rm -rf "$out"
             else
               echo "try $i: FAIL"; tail -n 8 "$out.log"; dump "$out"; exit 1
