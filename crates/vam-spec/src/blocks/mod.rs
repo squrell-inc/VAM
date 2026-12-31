@@ -19,6 +19,8 @@ mod catalog;
 #[cfg(feature = "blocks")]
 mod check;
 #[cfg(feature = "blocks")]
+pub mod design;
+#[cfg(feature = "blocks")]
 pub mod fill;
 #[cfg(feature = "blocks")]
 pub mod fit;
@@ -176,6 +178,10 @@ pub struct Checked {
     /// The HTML parts of the app (FA-R316). Its `mode` says what an open does with one that
     /// can't be filled.
     pub parts: Parts,
+    /// The classes that the app's CSS uses: a drawing writes no other (full-apps FA-R331).
+    pub classes: std::collections::BTreeSet<String>,
+    /// Whether the app's design reads a house name, so the page gets them (full-apps FA-R337).
+    pub house_names: bool,
 }
 
 #[cfg(feature = "blocks")]
@@ -337,7 +343,8 @@ pub(crate) fn check_asking(
         parts = read;
         issues.extend(wrong);
         let screens = app.screens.iter().map(|s| s.name.as_str()).collect();
-        match own::expand(&blocks, &screens, &[("app.blocks", &prog)]) {
+        let named = app.design.is_some();
+        match own::expand(&blocks, &screens, &[("app.blocks", &prog)], named) {
             Ok(mut done) => {
                 origins = done.origins;
                 prog = done.programs.pop().unwrap_or(prog);
@@ -364,6 +371,11 @@ pub(crate) fn check_asking(
         ck.lim.actions = crate::app_manifest::MAX_SMALL_ACTIONS;
     }
     ck.parts = Some(&parts);
+    // `class:` belongs to apps made of files (full-apps FA-R330): others keep "has no prop".
+    let made_of_files = manifest
+        .and_then(|m| m.pointer("/handler/command"))
+        .is_some_and(|c| *c == serde_json::json!([crate::small_app::COMMAND]));
+    ck.classes = made_of_files || opts.app.is_some();
     ck.run();
     let found = origins.resolve_all(std::mem::take(&mut ck.issues));
     let used = ck.used_actions.clone();
@@ -397,12 +409,11 @@ pub(crate) fn check_asking(
     if has_error {
         return (Err(Failed { issues, omitted }), asking);
     }
-    let made_of_files = manifest
-        .and_then(|m| m.pointer("/handler/command"))
-        .is_some_and(|c| *c == serde_json::json!([crate::small_app::COMMAND]));
     let asked_first = manifest
         .filter(|_| made_of_files || !parts.is_empty())
         .map_or_else(Vec::new, marked_ask);
+    let designs = made_of_files || opts.app.is_some();
+    let (classes, house_names) = design_of(&prog, &parts, opts.app, designs);
     let checked = Checked {
         program: prog,
         kind: opts.kind,
@@ -416,8 +427,34 @@ pub(crate) fn check_asking(
         origins,
         asked_first,
         parts,
+        classes,
+        house_names,
     };
     (Ok(checked), asking)
+}
+
+#[cfg(feature = "blocks")]
+/// What a drawing needs to know of the design: the classes it may write, and whether the page
+/// gets the house names. The ready effects need no design (full-apps FA-R341).
+pub(crate) fn design_of(
+    program: &Program,
+    parts: &Parts,
+    app: Option<&crate::app_files::App>,
+    designs: bool,
+) -> (std::collections::BTreeSet<String>, bool) {
+    let mut classes = design::used(app);
+    if designs {
+        classes.extend(
+            style::effects_of(program, parts)
+                .into_iter()
+                .map(String::from),
+        );
+    }
+    let house_names = app.and_then(|app| app.design.as_ref()).is_some_and(|d| {
+        let mut texts = d.files.iter().map(|(_, text)| text).chain(d.print.as_ref());
+        texts.any(|text| text.contains(style::HOUSE_PREFIX))
+    });
+    (classes, house_names)
 }
 
 #[cfg(feature = "blocks")]

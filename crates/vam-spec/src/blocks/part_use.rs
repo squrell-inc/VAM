@@ -43,8 +43,14 @@ impl<'a> Checker<'a> {
             let p = format!("{path}/{}", part.params[i]);
             self.part_value(value, &p, ctx);
         }
+        self.class_args(call, path, ctx);
         for arg in &call.named {
             let p = format!("{path}/{}", arg.name);
+            // Checked by `class_args`; a part's own value of that name goes first.
+            let class = crate::app_files::design::is_class_arg(&arg.name);
+            if self.classes && class && !part.params.contains(&arg.name) {
+                continue;
+            }
             match part.params.iter().position(|n| *n == arg.name) {
                 Some(i) if !given[i] => {
                     given[i] = true;

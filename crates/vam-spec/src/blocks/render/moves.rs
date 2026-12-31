@@ -5,11 +5,13 @@ use super::super::check::MAX_SCREENS;
 use super::super::icons;
 use super::pieces::{initial, IN_THE_BAR};
 use super::*;
+use crate::app_files::design::is_class_arg;
 use crate::app_place::At;
 use serde_json::{json, Map};
 
 /// The menu of [`R::page`]'s shell, as `nav.html` takes it.
 pub(super) struct Menu {
+    pub(super) cls: String,
     pub(super) items: String,
     pub(super) rest: String,
 }
@@ -130,7 +132,7 @@ impl<'a> R<'a> {
 
     /// `Nav([names])`: it draws nothing where it stands, and [`R::page`] puts it in the shell.
     /// With one entry there is no menu and no shell (FA-R244).
-    pub(super) fn moves_menu(&mut self, a: &Args<'a>, sc: Scope<'a>) -> String {
+    pub(super) fn moves_menu(&mut self, a: &Args<'a>, sc: Scope<'a>, cls: &str) -> String {
         let mut names = Vec::new();
         if let Some(list) = a.get("screens") {
             self.entries(list, 0, &mut names);
@@ -188,7 +190,12 @@ impl<'a> R<'a> {
             ));
             rest = fill(t::NAV_REST, &[("items", h(&rest))]);
         }
-        self.menu_of_screens = Some(Menu { items: bar, rest });
+        let cls = cls.to_string();
+        self.menu_of_screens = Some(Menu {
+            cls,
+            items: bar,
+            rest,
+        });
         String::new()
     }
 
@@ -200,7 +207,7 @@ impl<'a> R<'a> {
         let mut hidden = String::new();
         for n in &a.call.named {
             let own = matches!(n.name.as_str(), "when" | "span" | "icon" | "quiet");
-            if !own {
+            if !own && !is_class_arg(&n.name) {
                 let value = plain_or_empty(&self.val(&n.value, sc));
                 hidden.push_str(&fill(
                     t::HIDDEN,

@@ -133,7 +133,7 @@ fn an_svg_a_form_and_a_layout_are_kept() {
     let page = clean_part(form).unwrap();
     assert_eq!(page.body, form);
     assert_eq!(page.actions, ["add"]);
-    let layout = body("<div class=\"bar stage-lead fx-rise\" data-n=\"1\" style=\"display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--vam-space-s, 8px); width: 50%; margin: 0 auto; padding-inline: 2px; flex: 1 0 auto\">x</div>");
+    let layout = body("<div class=\"bar stage-lead fx-rise\" data-n=\"1\" style=\"display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--gap, 8px); width: 50%; margin: 0 auto; padding-inline: 2px; flex: 1 0 auto\">x</div>");
     assert!(layout.contains("grid-template-columns"), "{layout}");
 }
 
@@ -273,4 +273,48 @@ fn presses_name_what_they_send() {
     assert_eq!((found[0].button, found[0].line), (false, 1));
     assert_eq!(found[1].fields, ["id"]);
     assert_eq!((found[1].button, found[1].line), (true, 3));
+}
+
+/// FA-R339: house colours in the colour attributes, and what a `style` value may not say.
+#[test]
+fn a_part_takes_house_colours_and_no_other() {
+    for attr in [
+        "fill",
+        "stroke",
+        "color",
+        "stop-color",
+        "flood-color",
+        "lighting-color",
+    ] {
+        let fragment = format!("<svg><rect {attr}=\"var(--h-main)\"></rect></svg>");
+        assert_eq!(body(&fragment), fragment);
+        for value in [
+            "red",
+            "var(--b-ink)",
+            "var(--h-main, red)",
+            "var(--h-t1)",
+            "var(--h-mine)",
+            "var(--h-main) red",
+            "color-mix(in srgb, var(--h-main), red)",
+        ] {
+            refused(&format!("<svg><rect {attr}=\"{value}\"></rect></svg>"));
+        }
+    }
+    body("<p style=\"width: var(--h-t1); padding: var(--gap, 4px)\">x</p>");
+    body("<p style=\"width: calc(var(--h-t1) * 2)\">x</p>");
+    for style in [
+        "width: var(--b-ink)",
+        "width: var(--vam-space-m)",
+        "width: var(--h-main, red)",
+        "width: var(--h-mine)",
+        "width: var(--gap, var(--vam-text))",
+        "width: calc(1px + VAR(--b-mid))",
+        "width: var(--\\62 -mid)",
+        "width: 1px !important",
+        "width: 1px !/**/important",
+        "width: image-set(\"a.png\" 1x)",
+    ] {
+        let found = refused(&format!("<p style='{style}'>x</p>"));
+        assert!(!found.is_empty(), "{style}");
+    }
 }
