@@ -465,7 +465,33 @@ fn paint_word(word: &str) -> bool {
 /// tokenizer reads, so that escapes and comments change nothing.
 pub fn style_value_fault(style: &str) -> Option<(String, &'static str)> {
     let mut input = cssparser::ParserInput::new(style);
-    value_fault(&mut cssparser::Parser::new(&mut input), 0)
+    value_fault(&mut cssparser::Parser::new(&mut input), 0).or_else(|| display_fault(style))
+}
+
+/// `display` says a plain word here: what a design can change is written in the design, where its
+/// rules leave alone what holds an open question (full-apps FA-R334).
+fn display_fault(style: &str) -> Option<(String, &'static str)> {
+    let mut input = cssparser::ParserInput::new(style);
+    let mut parser = cssparser::Parser::new(&mut input);
+    let mut display = false;
+    let mut starts = true;
+    while let Ok(token) = parser.next() {
+        match token {
+            cssparser::Token::Semicolon => starts = true,
+            cssparser::Token::Ident(name) if starts => {
+                display = name.eq_ignore_ascii_case("display");
+                starts = false;
+            }
+            cssparser::Token::Function(_) if display => {
+                return Some((
+                    "`display` takes a plain word in the style of a part".to_string(),
+                    "write the word, or a `class` and its `display` in design/app.css",
+                ));
+            }
+            _ => starts = false,
+        }
+    }
+    None
 }
 
 fn value_fault(input: &mut cssparser::Parser<'_, '_>, depth: u8) -> Option<(String, &'static str)> {

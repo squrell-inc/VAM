@@ -318,3 +318,25 @@ fn a_part_takes_house_colours_and_no_other() {
         assert!(!found.is_empty(), "{style}");
     }
 }
+
+#[test]
+fn display_in_the_style_of_a_part_is_a_plain_word() {
+    for style in [
+        "display: grid",
+        "width: var(--w); display: inline flex; gap: var(--gap, 4px)",
+        "display: none; height: calc(1px + 2px)",
+    ] {
+        body(&format!("<p style=\"{style}\">x</p>"));
+    }
+    for style in [
+        "display: var(--d)",
+        "display: var(--d, block)",
+        "gap: 1px; DISPLAY: var(--d)",
+        "gap: var(--gap); d\\69splay: VAR(--d)",
+        "display: /* a */ var(--d)",
+        "display: block; display: var(--d, block)",
+    ] {
+        let found = refused(&format!("<p style='{style}'>x</p>"));
+        assert!(!found.is_empty(), "{style}");
+    }
+}

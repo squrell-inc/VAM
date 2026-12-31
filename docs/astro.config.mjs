@@ -162,6 +162,7 @@ export default defineConfig({
 									{ label: 'Denials and fixes', slug: 'orchestrator/denials' },
 									{ label: 'Space upgrade', slug: 'orchestrator/space-upgrade' },
 									{ label: 'Agent-proposed changes', slug: 'orchestrator/change-proposals' },
+									{ label: 'Speed of apps', slug: 'orchestrator/apps-speed' },
 								],
 							},
 							{

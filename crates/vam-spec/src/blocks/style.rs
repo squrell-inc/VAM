@@ -282,9 +282,10 @@ fn house_rules(programs: &[&Program], parts: &Parts, wears: Wears) -> Vec<Rule> 
     kept
 }
 
-/// How the rules of the fixed look start: the question, VAM's messages and its marks.
-const FIXED: [&str; 4] = [
+/// How the rules of the fixed look start: the question and what holds it, VAM's messages and marks.
+const FIXED: [&str; 5] = [
     ".vam-b-confirm",
+    ":where(:has(.vam-b-confirm:",
     "[data-vam-message]",
     ".vam-b-more",
     ".vam-b-updated",

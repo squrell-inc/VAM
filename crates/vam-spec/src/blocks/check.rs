@@ -1310,8 +1310,8 @@ impl<'a> Checker<'a> {
                 );
                 return;
             };
-            if num && !num_type(stype(field).as_deref()) {
-                let st = stype(field).unwrap_or_default();
+            // A type that is not known passes, as for a data path: a sum of no rows is null.
+            if let Some(st) = stype(field).filter(|st| num && !num_type(Some(st))) {
                 self.err(
                     Code::WrongType,
                     path,
