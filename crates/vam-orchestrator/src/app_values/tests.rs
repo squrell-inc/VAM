@@ -472,6 +472,24 @@ fn a_secret_is_looked_for_from_16_characters_on() {
     }
 }
 
+/// TA-R183: whitespace in a secret does not count towards the 16 characters.
+#[test]
+fn whitespace_in_a_secret_does_not_count_towards_its_length() {
+    let node = Node::shared();
+    let (spaced, joined) = ("co7# kq2L m9$x T4vq", "co7#kq2Lm9$xT4vq");
+    let (short, short_joined) = ("ei8h t$xy Pq2! Ws6", "ei8ht$xyPq2!Ws6");
+    assert_eq!((joined.len(), short_joined.len()), (16, 15));
+    assert!(short.len() >= 16);
+    node.secret(None, "company/long", spaced);
+    node.secret(None, "company/short", short);
+    // A space in what was typed has both compared with their whitespace taken out.
+    let typed = |joined: &str| format!("key {joined}");
+    let got = node.typed("long", "bob", true, &typed(joined));
+    assert_eq!(got, format!("key {HIDDEN}"));
+    let short_typed = typed(short_joined);
+    assert_eq!(node.typed("short", "bob", true, &short_typed), short_typed);
+}
+
 /// TA-R183: a value that comes with the button, not typed, is matched the same way.
 #[test]
 fn a_hidden_button_value_is_matched_as_a_whole_only() {

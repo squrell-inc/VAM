@@ -116,7 +116,8 @@ impl SqliteWorkflowStore {
         Ok(searches)
     }
 
-    /// The texts of the secrets of `rows` that have `min_chars` characters or more.
+    /// The texts of the secrets of `rows` that have `min_chars` characters or more, whitespace not
+    /// counted: the search also compares a text with its whitespace taken out.
     fn secret_texts(
         &self,
         rows: &[MaskingRow],
@@ -128,7 +129,7 @@ impl SqliteWorkflowStore {
         Ok(values
             .iter()
             .map(|v| v.expose_secret())
-            .filter(|text| text.trim().chars().count() >= min_chars)
+            .filter(|text| text.chars().filter(|c| !c.is_whitespace()).count() >= min_chars)
             .flat_map(|text| [text.as_bytes(), text.trim().as_bytes()])
             .map(<[u8]>::to_vec)
             .collect())
@@ -261,6 +262,27 @@ pub(crate) fn forget_in(connection: &Connection, page_id: &str) -> rusqlite::Res
          WHERE page_id = ?1 AND values_json IS NOT NULL",
         params![page_id, GONE],
     )
+}
+
+/// Empties what one person's own presses of an app left: their values and the hashes of what they
+/// sent, in the transaction that passes the app on from them.
+pub(crate) fn forget_of_in(
+    connection: &Connection,
+    page_id: &str,
+    user_id: &str,
+) -> rusqlite::Result<()> {
+    connection.execute(
+        "UPDATE app_values SET values_json = NULL, state = ?3
+         WHERE page_id = ?1 AND values_json IS NOT NULL AND call_id IN
+             (SELECT call_id FROM page_app_calls WHERE page_id = ?1 AND user_id = ?2)",
+        params![page_id, user_id, GONE],
+    )?;
+    connection.execute(
+        "UPDATE page_app_calls SET input_sha256 = NULL
+         WHERE page_id = ?1 AND user_id = ?2 AND input_sha256 IS NOT NULL AND kind = ?3",
+        params![page_id, user_id, KIND_APP_CALL],
+    )?;
+    Ok(())
 }
 
 /// A hash of what was sent tells a right guess, so it goes where the values go.
