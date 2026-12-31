@@ -48,7 +48,7 @@ fn made(screen: &str) -> (Value, Value) {
 /// The body of the page that an open of the app draws.
 #[track_caller]
 fn drawn_in(screen: &str, page: &Value, data: &Value, locale: &str) -> String {
-    let checked = check_app_page(screen, page, Some(data), &NoFiles).expect("a good screen");
+    let checked = check_app_page(screen, page, Some(data), &NoFiles, &[]).expect("a good screen");
     let theme = Theme::new(locale, "EUR", 0);
     draw_app_page(&checked, Some(data), &theme, &NoFiles, None)
         .expect("drawn")
