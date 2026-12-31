@@ -860,6 +860,11 @@ fn but_the_share(mut body: serde_json::Value) -> serde_json::Value {
 async fn pins_the_template_and_the_versions_read_as_before() {
     let rig = Rig::new();
     let page = rig.page.clone();
+    // The run of the versions is alice's, so their answer keeps naming it.
+    rig.sql(
+        "INSERT INTO runs (run_id, state, revision, owner_user_id)
+         VALUES ('run-1', 'SUCCEEDED', 1, 'alice')",
+    );
     rig.node
         .store
         .set_template_scope(&page, Some("org"))
