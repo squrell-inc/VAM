@@ -68,7 +68,9 @@ const textOf = (html) => unescapeHtml(html.replace(/<[^>]*>/g, " ")).replace(/\s
 function forms(html) {
   const found = [];
   for (const m of html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/g)) {
-    const action = attrs(m[1])["data-vam-action"];
+    // A form that asks first names its action in `data-vam-asks` (FA-R320).
+    const named = attrs(m[1]);
+    const action = named["data-vam-action"] ?? named["data-vam-asks"];
     if (!action) continue;
     const fixed = {};
     const fields = [];

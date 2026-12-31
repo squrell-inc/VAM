@@ -86,6 +86,7 @@ fn mover(action: &str, label: &str, cls: &str, values: &[(String, String)]) -> S
         t::BUTTON_FORM,
         &[
             ("cls", t::t(cls)),
+            ("by", t::t("action")),
             ("action", t::t(action)),
             ("hidden", h(&hidden)),
             ("submit", h(&submit)),
@@ -215,11 +216,12 @@ impl<'a> R<'a> {
                 ));
             }
         }
-        let submit = self.submit(a, &format!("go_{screen}"), &label, sc);
+        let (submit, by) = self.submit(a, &format!("go_{screen}"), &label, sc);
         fill(
             t::BUTTON_FORM,
             &[
                 ("cls", t::t(&format!("{cls} vam-b-go"))),
+                ("by", t::t(by)),
                 ("action", t::t(&format!("go_{screen}"))),
                 ("hidden", h(&hidden)),
                 ("submit", h(&submit)),

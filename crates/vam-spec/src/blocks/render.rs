@@ -1967,7 +1967,15 @@ impl<'a> R<'a> {
 
     /// The button that sends, or the one that asks first. A `quiet` one is sent as `neutral` or
     /// `danger`, which the locked company colour leaves alone (AL-R241); its question is not quiet.
-    fn submit(&mut self, a: &Args<'a>, action: &str, label: &str, sc: Scope<'a>) -> String {
+    /// With it comes the end of the `data-vam-` attribute that names the action on the form:
+    /// `action`, or `asks` for a form with a question (FA-R320).
+    fn submit(
+        &mut self,
+        a: &Args<'a>,
+        action: &str,
+        label: &str,
+        sc: Scope<'a>,
+    ) -> (String, &'static str) {
         let sure = self.token(a.get("tone"), &["accent", "neutral", "danger"], "accent");
         let quiet = self.in_menu || self.flag(a.get("quiet"), false, sc);
         let (tone, cls) = match sure.as_str() {
@@ -1984,7 +1992,7 @@ impl<'a> R<'a> {
         match question {
             Some(msg) => {
                 let id = format!("vam-c{}", self.next_id());
-                fill(
+                let button = fill(
                     t::CONFIRM,
                     &[
                         ("cls", t::t(cls)),
@@ -1996,17 +2004,21 @@ impl<'a> R<'a> {
                         ("message", t::t(&msg)),
                         ("cancel", t::t(self.loc.cancel())),
                     ],
-                )
+                );
+                (button, "asks")
             }
-            None => fill(
-                t::SUBMIT,
-                &[
-                    ("cls", t::t(cls)),
-                    ("tone", t::t(tone)),
-                    ("icon", h(&icon)),
-                    ("label", t::t(label)),
-                ],
-            ),
+            None => {
+                let button = fill(
+                    t::SUBMIT,
+                    &[
+                        ("cls", t::t(cls)),
+                        ("tone", t::t(tone)),
+                        ("icon", h(&icon)),
+                        ("label", t::t(label)),
+                    ],
+                );
+                (button, "action")
+            }
         }
     }
 
@@ -2016,11 +2028,12 @@ impl<'a> R<'a> {
         };
         let label = a.get("label").map(|x| self.text(x, sc)).unwrap_or_default();
         let hidden = self.hidden_values(a, sc);
-        let submit = self.submit(a, &action, &label, sc);
+        let (submit, by) = self.submit(a, &action, &label, sc);
         fill(
             t::BUTTON_FORM,
             &[
                 ("cls", t::t(cls)),
+                ("by", t::t(by)),
                 ("action", t::t(&action)),
                 ("hidden", h(&hidden)),
                 ("submit", h(&submit)),
@@ -2078,7 +2091,7 @@ impl<'a> R<'a> {
         let label = self
             .opt_text(a.get("submit"), sc)
             .unwrap_or_else(|| "Save".to_string());
-        let submit = self.submit(a, &action, &label, sc);
+        let (submit, by) = self.submit(a, &action, &label, sc);
         // A move's form changes nothing (FA-R246).
         let cls = if self.screens.is_some() && action.starts_with("go_") {
             format!("{cls} vam-b-go")
@@ -2089,6 +2102,7 @@ impl<'a> R<'a> {
             t::FORM,
             &[
                 ("cls", t::t(&cls)),
+                ("by", t::t(by)),
                 ("action", t::t(&action)),
                 ("hidden", h(&hidden)),
                 ("fields", h(&fields)),

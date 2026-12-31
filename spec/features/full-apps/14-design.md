@@ -82,9 +82,9 @@ Status: met
 Proves: an-app-wears-its-own-design; unit tests: vam-spec `an_import_of_no_file_of_design_is_a_fault`, `a_design_starts_with_app_css_and_is_at_most_64_kb`, `a_file_that_nothing_brings_in_is_warned_about`
 Status: met
 
-**FA-R334** WHEN the CSS is read THE SYSTEM SHALL let every rule start from a known class, `:opening` or, for own values, `:root`, and allow behind it tags, `:hover`, `:focus-visible`, `:active`, `:first-child` and its family, `:has`, `:is`, `:not`, `::before`, `::after`, `[open]` and `[aria-current]`. The classes sit on pieces inside the page only. The "Are you sure?" box, VAM's messages and marks are no part of any piece's names, and rules are written so that they don't match inside them. VAM's own style for the box starts from fixed values and takes nothing over from the page around it: no colour, visibility, spacing, size or motion. `*`, ids, other attributes and names with `vam-` are refused. `@media` for width, contrast and motion, `@container`, `@supports` and `@keyframes` are allowed.
-Proves: a-design-can-not-touch-the-question-that-asks-first; unit tests: vam-page `a_rule_starts_at_a_class_of_the_app`, `a_rule_can_not_start_or_name_a_name_of_vam`, `every_subject_has_the_guard`, `what_takes_a_box_leaves_alone_what_holds_an_open_question`, `only_what_takes_a_box_is_written_apart`, `a_motion_that_takes_a_box_is_named_apart`, `the_gate_wants_what_takes_a_box_written_apart`, `a_transition_names_properties_and_nothing_else`, `the_gate_lets_no_display_wait`, `display_in_the_style_of_a_part_is_a_plain_word`, vam-spec `the_question_has_its_fixed_look_with_every_design_and_without_none`; Unproven (browser test: `.at-people { color: transparent; visibility: hidden }`, `.at-people button`, and `:has` against the box, wherever it is drawn)
-Status: pending
+**FA-R334** WHEN the CSS is read THE SYSTEM SHALL let every rule start from a known class, `:opening` or, for own values, `:root`, and allow behind it tags, `:hover`, `:focus-visible`, `:active`, `:first-child` and its family, `:has`, `:is`, `:not`, `::before`, `::after`, `[open]` and `[aria-current]`. The classes sit on pieces inside the page only. The "Are you sure?" box, VAM's messages and marks are no part of any piece's names, and rules are written so that they don't match inside them. VAM's own style for the box starts from fixed values and takes nothing over from the page around it: no colour, visibility, spacing, size or motion. The page script draws the box outside the page's `<main>`, tied to the form that asks, so no rule selects it or what it holds and nothing of the page is inherited. A form that asks names its action in `data-vam-asks`, so a page script from before this sends nothing for it. `*`, ids, other attributes and names with `vam-` are refused. `@media` for width, contrast and motion, `@container`, `@supports` and `@keyframes` are allowed.
+Proves: a-design-can-not-touch-the-question-that-asks-first; unit tests: vam-page `a_rule_starts_at_a_class_of_the_app`, `a_rule_can_not_start_or_name_a_name_of_vam`, `every_subject_has_the_guard`, `what_takes_a_box_leaves_alone_what_holds_an_open_question`, `only_what_takes_a_box_is_written_apart`, `a_motion_that_takes_a_box_is_named_apart`, `the_gate_wants_what_takes_a_box_written_apart`, `a_transition_names_properties_and_nothing_else`, `the_gate_lets_no_display_wait`, `display_in_the_style_of_a_part_is_a_plain_word`, vam-spec `the_question_has_its_fixed_look_with_every_design_and_without_none`, `golden_apps_with_a_design_around_their_questions`; browser tests: Squrell App `e2e/page-question-drawn.spec.ts` "The question of a drawn page (FA-R334)" (the app's box, its buttons, its forms, `:has` and rules for what stands beside it, against the box, in light and dark)
+Status: met
 
 ### The house rules
 
@@ -156,8 +156,8 @@ Proves: an-app-wears-its-own-design; Unproven (unit test: vam-spec the bytes of 
 Status: pending
 
 **FA-R344** THE SYSTEM SHALL keep an app's design inside the app: in Squrell App's frame, in widgets and on share pages it can't cover or move anything outside its own box.
-Proves: Unproven (browser test: a widget with negative margins, `absolute` and `transform`)
-Status: pending
+Proves: browser tests: Squrell App `e2e/page-question-drawn.spec.ts` "A design stays in the app's own box (FA-R344)" (negative margins, `transform` and `absolute` on a `::before`, on a shared page, in the app's view and in a widget); vam-spec `golden_apps_with_a_design_around_their_questions`
+Status: met
 
 **FA-R345** WHEN an app has `design/print.css` THE SYSTEM SHALL use it as `printCss` is used today (CO-R205 to CO-R210), with its 32 KB, the names of FA-R330 and the house rules, but with `@page` allowed. `@media print` in `app.css` is refused and points there.
 Proves: unit tests: vam-spec `a_design_is_pinned_with_its_print_style_and_its_faults_name_the_file`, `the_print_css_of_the_design_is_the_print_style`, vam-page `paper_has_its_own_file`; Unproven (unit test: vam-spec an app without screens)
@@ -222,3 +222,4 @@ Status: met
 | 2026-12-30 | CO-R205 | B | coordinator 2026-12-30T19:47Z | | `design/print.css` in an app made of files (FA-R345) |
 | 2026-12-31 | FA-R343 | B | coordinator 2026-12-31 | | A widget gets the whole CSS; the sentence about the rules of its first screen is removed |
 | 2026-12-31 | FA-R335 | B | coordinator 2026-12-31 | | A design has a fixed list of allowed properties; another one is refused with a near name |
+| 2026-12-31 | FA-R334 | B | the coordinator for Roshan | | The "Are you sure?" box is drawn by the page script outside the page's `<main>`; a form that asks names its action in `data-vam-asks`. Squrell App is released first: with a page script from before, such a form sends nothing |
