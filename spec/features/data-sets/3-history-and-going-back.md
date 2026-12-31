@@ -473,3 +473,4 @@ Docs in the same phase: `orchestrator/notifications.md`, `orchestrator/api.md`, 
 | 2026-12-25 | DS-R12 (DS1) | A | the build | the DS3 build | Found by the kill test: a kill can leave a journal that SQLite had only begun, which SQLite neither plays back nor removes. Emptying a history again now takes it away |
 | 2026-12-29 | DS-R300 | B | coordinator 2026-12-29 11:52Z | | `cause` may be `tables_changed` (FA-R76). From FA3, `full-apps/3-tables-that-change.md`. |
 | 2026-12-30 | DS-R326 | B | Roshan 2026-12-30 04:20Z | | The old workspace and its copies are also searched for the data of an app that moved out (TA-R18). From `team-apps/1-own-place.md`. |
+| 2026-12-30 | DS-R320 | B | Roshan 2026-12-30 18:53Z | | Going back in the data of an app in a place waits by the new rules of the line (TA-R58). From `team-apps/2-levels.md`. |
