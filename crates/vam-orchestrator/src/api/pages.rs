@@ -92,6 +92,14 @@ pub(crate) fn page_json(state: &AppState, row: &PageRow) -> Value {
     if !matches!(state.store.is_app_place(&row.space_id), Ok(false)) {
         if let Some(o) = page.as_object_mut() {
             o.remove("spaceId");
+            // The app may have been passed on: a chat of an earlier owner is not the new
+            // owner's to see (team-apps TA-R203).
+            let theirs = state
+                .store
+                .owns_thread(&row.owner_user_id, &row.origin_thread_id);
+            if !matches!(theirs, Ok(true)) {
+                o.remove("originThreadId");
+            }
         }
     }
     page
@@ -552,17 +560,29 @@ async fn list_versions(
     ensure_ready(&state, false)?;
     state.pdp.authorize(&auth, "ListPageVersions", SCOPE)?;
     let page = owned(&state, &auth, &id)?;
+    // Of an app in its own place, a run of an earlier owner is not named (team-apps TA-R203).
+    let placed = state.store.is_app_place(&page.space_id)?;
+    let theirs = |run_id: &str| {
+        state
+            .store
+            .run_owner_user_id(run_id)
+            .is_ok_and(|owner| crate::owner::resolved_owner(&owner) == page.owner_user_id.as_str())
+    };
     let versions: Vec<Value> = state
         .store
         .list_page_versions(&page.page_id)?
         .iter()
         .map(|v| {
-            json!({
+            let mut version = json!({
                 "version": v.version,
                 "createdAt": rfc3339(v.created_at),
                 "runId": v.run_id,
                 "bytesTotal": v.bytes_total,
-            })
+            });
+            if placed && !theirs(&v.run_id) {
+                version.as_object_mut().map(|o| o.remove("runId"));
+            }
+            version
         })
         .collect();
     Ok(json_http_response(

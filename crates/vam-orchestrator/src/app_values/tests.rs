@@ -189,9 +189,9 @@ fn own_and_company_secrets_are_hidden_in_every_form() {
         let split = node.kept(&format!("{n}-split"), &format!("{a} \n {b}"));
         assert_eq!(split, HIDDEN);
     }
-    // A part is hidden of the presser's own secret, and left of the company's.
+    // On a press that is not the owner's, a part of either is left as typed.
     let part = format!("ab {}", &own[3..20]);
-    assert_eq!(node.kept("own-part", &part), "ab [secret]");
+    assert_eq!(node.kept("own-part", &part), part);
     let part = format!("ab {}", &company[3..20]);
     assert_eq!(node.kept("company-part", &part), part);
     let nested = json!({
@@ -447,9 +447,9 @@ fn the_owners_press_is_searched_for_the_owners_secrets_only() {
     }
 }
 
-/// TA-R183: the presser's own secrets at any length, the others only from 16 characters on.
+/// TA-R183: the owner's own at any length on their own press, all others from 16 characters on.
 #[test]
-fn a_company_secret_is_looked_for_from_16_characters_on() {
+fn a_secret_is_looked_for_from_16_characters_on() {
     let node = Node::shared();
     let (short, long) = ("co7#kq2Lm9$xT4v", "ei8ht$xyPq2!Ws6z");
     assert_eq!((short.len(), long.len()), (15, 16));
@@ -457,10 +457,40 @@ fn a_company_secret_is_looked_for_from_16_characters_on() {
     node.secret(None, "company/long", long);
     node.secret(Some("bob"), "bob/pin", "bb8?wd3");
     node.secret(Some("alice"), "alice/pin", "al5%tj6");
-    assert_eq!(node.typed("short", "bob", true, short), short);
-    assert_eq!(node.typed("long", "bob", true, long), HIDDEN);
-    assert_eq!(node.typed("bob-own", "bob", true, "bb8?wd3"), HIDDEN);
-    assert_eq!(node.typed("alice-own", "alice", true, "al5%tj6"), HIDDEN);
+    let of_bob = "Zp3#vN8qLd5!rT2m";
+    node.secret(Some("bob"), "bob/long", of_bob);
+    for by_person in [true, false] {
+        let call = |what: &str| format!("{what}-{by_person}");
+        assert_eq!(node.typed(&call("short"), "bob", by_person, short), short);
+        assert_eq!(node.typed(&call("long"), "bob", by_person, long), HIDDEN);
+        let pin = node.typed(&call("bob-pin"), "bob", by_person, "bb8?wd3");
+        assert_eq!(pin, "bb8?wd3");
+        let got = node.typed(&call("bob-long"), "bob", by_person, of_bob);
+        assert_eq!(got, HIDDEN);
+        let pin = node.typed(&call("alice-pin"), "alice", by_person, "al5%tj6");
+        assert_eq!(pin, HIDDEN);
+    }
+}
+
+/// TA-R183: a value that comes with the button, not typed, is matched the same way.
+#[test]
+fn a_hidden_button_value_is_matched_as_a_whole_only() {
+    let node = Node::shared();
+    let own = "Vn3kTq9wXr5mJc7hBd2s";
+    node.secret(Some("bob"), "bob/key", own);
+    node.secret(Some("bob"), "bob/pin", "bb8?wd3");
+    let sent = json!({
+        "note": "lunch",
+        "part": own[..14],
+        "short": "bb8?wd3",
+        "whole": own,
+    });
+    node.keep("button", Some("bob"), sent);
+    let (_, kept) = node.row("button").unwrap();
+    assert_eq!(
+        kept.unwrap(),
+        json!({ "note": "lunch", "part": own[..14], "short": "bb8?wd3", "whole": HIDDEN })
+    );
 }
 
 /// TA-R183: another person's own secret is not looked for, whole or short, typed by a person or

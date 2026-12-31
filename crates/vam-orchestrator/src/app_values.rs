@@ -1,12 +1,12 @@
 //! The values of the presses of a shared app, kept for its owner (team-apps TA-R182 to TA-R185).
 //!
 //! They are kept before the machine gets them. Before that, stored secrets and every text that
-//! looks like a key are replaced in every text. The presser's own secrets, for an agent those of
-//! its person, are found whole and by their parts, at any length. The company's secrets and the
-//! marketplaces' access keys are found whole only, from 16 characters on, and not in what the
-//! app's owner or their agent typed. Another person's own secrets are not looked for. Only the
-//! table `app_values` holds the values: they are in no receipt, log, event or copy, and nothing
-//! here puts one into an error text.
+//! looks like a key are replaced in every text. On a press by the app's owner or their agent, the
+//! owner's own secrets are found whole and by their parts, at any length. On anyone else's press
+//! the presser's own secrets (for an agent those of its person), the company's and the
+//! marketplaces' access keys are found whole only, from 16 characters on. Another person's own
+//! secrets are not looked for. Only the table `app_values` holds the values: they are in no
+//! receipt, log, event or copy, and nothing here puts one into an error text.
 
 use std::sync::{Arc, Mutex};
 
@@ -29,8 +29,9 @@ const KEEP_SECS: i64 = 90 * 24 * 3600;
 /// A longer text is cut after this many characters, once its secrets are hidden (TA-R183).
 const CUT_AFTER: usize = 2000;
 const HIDDEN: &str = "[secret]";
-/// A secret that is nobody's own is looked for only if it has this many characters.
-const MIN_SHARED_SECRET: usize = 16;
+/// The fewest characters of a secret that is looked for, except the owner's own on their own
+/// press.
+const MIN_WHOLE_SECRET: usize = 16;
 
 /// `state` of a row: the values are there, they couldn't be kept safely, or they were deleted.
 const KEPT: &str = "kept";
@@ -80,8 +81,13 @@ impl SqliteWorkflowStore {
             .load_own_masking_rows(presser)
             .map_err(|_| Unreadable)?;
         if !own.is_empty() {
-            let texts = self.secret_texts(&own, 0)?;
-            searches.push(Arc::new(SecretRedactor::with_replacement(&texts, HIDDEN)));
+            let search = if owns_app {
+                SecretRedactor::with_replacement(&self.secret_texts(&own, 0)?, HIDDEN)
+            } else {
+                let texts = self.secret_texts(&own, MIN_WHOLE_SECRET)?;
+                SecretRedactor::whole_forms(&texts, HIDDEN)
+            };
+            searches.push(Arc::new(search));
         }
         if owns_app {
             return Ok(searches);
@@ -100,7 +106,7 @@ impl SqliteWorkflowStore {
         let search = match held.as_ref().filter(|(of, _)| *of == hash) {
             Some((_, search)) => search.clone(),
             None => {
-                let texts = self.secret_texts(&rows, MIN_SHARED_SECRET)?;
+                let texts = self.secret_texts(&rows, MIN_WHOLE_SECRET)?;
                 let search = Arc::new(SecretRedactor::whole_forms(&texts, HIDDEN));
                 *held = Some((hash, search.clone()));
                 search
@@ -266,11 +272,17 @@ fn forget_hashes_in(connection: &Connection, page_id: &str) -> rusqlite::Result<
     )
 }
 
+/// Has everyone told again that what they type is kept, in the transaction that passes the app on:
+/// the note names who sees it (TA-R205).
+pub(crate) fn forget_told_in(connection: &Connection, page_id: &str) -> rusqlite::Result<usize> {
+    connection.execute("DELETE FROM app_told WHERE page_id = ?1", [page_id])
+}
+
 /// Deletes what is kept about an app's presses, in the transaction that deletes the app.
 pub(crate) fn delete_rows_in(connection: &Connection, page_id: &str) -> rusqlite::Result<()> {
     forget_hashes_in(connection, page_id)?;
     connection.execute("DELETE FROM app_values WHERE page_id = ?1", [page_id])?;
-    connection.execute("DELETE FROM app_told WHERE page_id = ?1", [page_id])?;
+    forget_told_in(connection, page_id)?;
     Ok(())
 }
 

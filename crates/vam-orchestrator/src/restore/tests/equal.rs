@@ -56,7 +56,7 @@ const BACK: [(&str, &str, &[&str]); 9] = [
 ];
 
 /// Tables with rows on the old machine or the new one that don't come back, and why.
-const NOT_BACK: [&str; 16] = [
+const NOT_BACK: [&str; 17] = [
     // Passwords don't come back. The two of the copies are made anew.
     "host_secrets",
     // A start of VAM writes these itself.
@@ -67,6 +67,8 @@ const NOT_BACK: [&str; 16] = [
     "node_marketplaces",
     // What was deleted, and is in no copy.
     "data_removals",
+    // An app's activity list is in no copy.
+    "app_events",
     // What a machine still has to clean up on its own disk.
     "cleanup_items",
     // The new machine has copies of its own: `assert_copied`.

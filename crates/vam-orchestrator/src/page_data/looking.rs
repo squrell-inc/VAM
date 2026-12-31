@@ -149,7 +149,7 @@ fn agent_of(store: &SqliteWorkflowStore, run_id: &str, person: &str) -> String {
         .unwrap_or_default()
 }
 
-fn entry(
+pub(crate) fn entry(
     store: &SqliteWorkflowStore,
     page: &PageRow,
     version: &Version,
@@ -159,7 +159,7 @@ fn entry(
     let cause = cause_word(version, press.as_ref());
     // The agent that pressed the button, when it was no person (UA-R38).
     let agent = press.as_ref().filter(|call| call.agent_run.is_some());
-    let by = match cause {
+    let mut by = match cause {
         "press" | "failed_press" if agent.is_some() => agent
             .map(|call| agent_by(store, &page.owner_user_id, call))
             .transpose()?
@@ -174,6 +174,19 @@ fn entry(
             "displayName": store.shown_name(&facts.who),
         }),
     };
+    // Of an app in its own place, a run of an earlier owner is not named (team-apps TA-R203). An
+    // old press of an agent can still name the workspace the app was in.
+    if store.is_app_place(&page.space_id)? {
+        let run = by.get("runId").and_then(Value::as_str);
+        let theirs = run.is_none_or(|run| {
+            store.run_owner_user_id(run).is_ok_and(|owner| {
+                crate::owner::resolved_owner(&owner) == page.owner_user_id.as_str()
+            })
+        });
+        if !theirs {
+            by.as_object_mut().map(|by| by.remove("runId"));
+        }
+    }
     Ok(json!({
         "version": version.number,
         "createdAt": time(facts.at_ms),

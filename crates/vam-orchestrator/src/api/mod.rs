@@ -37,6 +37,7 @@ pub mod page_actions;
 pub mod page_activity;
 pub mod page_calls;
 pub mod page_data;
+pub mod page_owner;
 pub mod page_templates;
 pub mod pages;
 mod paging;
@@ -282,6 +283,7 @@ pub fn router(state: AppState) -> Router {
         .merge(node_sharing::routes())
         .merge(node_theme::routes())
         .merge(page_data::routes())
+        .merge(page_owner::routes())
         .merge(pages::routes())
         .merge(page_calls::routes())
         .merge(page_actions::routes())
