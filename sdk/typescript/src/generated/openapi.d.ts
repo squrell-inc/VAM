@@ -2637,7 +2637,7 @@ export interface paths {
                         "application/json": components["schemas"]["AppCallError"];
                     };
                 };
-                /** @description `page_not_found`, `not_an_app` or `action_not_found`. */
+                /** @description `page_not_found`, `not_an_app` or `action_not_found` (also a button that is gone since `version`, or was not in it). */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -2646,7 +2646,7 @@ export interface paths {
                         "application/json": components["schemas"]["AppCallError"];
                     };
                 };
-                /** @description `idempotency_conflict`: the key was used with another action or input, or its stored answer has expired or was cleared, because the owner went back to older data or the data was deleted. */
+                /** @description `idempotency_conflict`: the key was used with another action, input, `at` or `version`, or its stored answer has expired or was cleared, because the owner went back to older data or the data was deleted. */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -2664,7 +2664,8 @@ export interface paths {
                         "application/json": components["schemas"]["AppCallError"];
                     };
                 };
-                /** @description `app_error` (the handler said `ok: false`; `appCode`, `appMessage`), `handler_exit` or
+                /** @description `app_error` (the handler said `ok: false`, or `appCode` `step_not_allowed`: a value may not change
+                 *     like this; `appCode`, `appMessage`), `handler_exit` or
                  *     `handler_bad_output` (`stderrTail` holds the last 4 KiB of stderr). No state is returned.
                  *      */
                 422: {
@@ -2766,7 +2767,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description `input_invalid` (with `field`): the body is not `{}`, `{"stay": false}` or `{"stay": true}`. */
+                /** @description `input_invalid` (with `field`): the body is not `{}` with an optional `stay` and `at`, `at` comes with `stay: true`, or `at` does not fit the published version (such as `at.screen` or `at.values.id`; any `at` for an app without screens). */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -2800,7 +2801,8 @@ export interface paths {
                         "application/json": components["schemas"]["AppCallError"];
                     };
                 };
-                /** @description `app_error` (the app's files or data were refused; `appCode`, `appMessage`),
+                /** @description `app_error` (the app's files or data were refused, or `appCode` `not_there`: the record of the
+                 *     place is gone, with no `page`; `appCode`, `appMessage`),
                  *     `app_change_failed` (a change to the tables failed; `appCode`, `appMessage`),
                  *     `handler_exit` or `handler_bad_output`.
                  *      */
@@ -18777,6 +18779,25 @@ export interface components {
             input?: {
                 [key: string]: unknown;
             };
+            /** @description Only for an app with screens: the place the button was pressed on; the answer is for that place. Without it, the first screen. A place that does not fit the published version but fits the version that `version` names or the press was sent for becomes the first screen; else 400 `input_invalid` with `field`, such as `at.screen`. */
+            at?: components["schemas"]["AppPlace"];
+            /** @description The page version the person saw. A button that did not ask then and asks now does not run (400 `input_invalid`), nor one that is gone or was not in that version (404 `action_not_found`) or takes other values than the sent ones (400 with `field`). A version this page does not have is 400 with `field` `version`. */
+            version?: number;
+        };
+        /** @description A screen of an app with screens and its values; at most 16 KB when sent. An answer fills in every field. */
+        AppPlace: {
+            /** @description A screen of the published version. */
+            screen: string;
+            /** @description In answers only: the screen's title. */
+            title?: string;
+            /** @description The values of the screen's route, converted as an action's input; missing ones get their default, an unknown one is refused. */
+            values?: {
+                [key: string]: unknown;
+            };
+            /** @description The marked menu entry. Missing: `screen` if it is in the menu, else none. */
+            menu?: string | null;
+            /** @description True when there is a place to go back to. Missing: false. */
+            back?: boolean;
         };
         AppCallResult: {
             /** @description `pc_` and 26 characters. */
@@ -18791,6 +18812,10 @@ export interface components {
             state?: {
                 [key: string]: unknown;
             };
+            /** @description For an app with screens: the place that `state` and `page` are of. Absent when the place is gone or the screen can't be shown. */
+            at?: components["schemas"]["AppPlace"];
+            /** @description True when the record of the place is gone after the press. The press counted and was saved; there is no `at`, `state` or `page`. */
+            gone?: boolean;
             /** @description True when this call started the app's machine. */
             coldStart: boolean;
             durationMs: number;
@@ -18809,6 +18834,8 @@ export interface components {
         AppOpenRequest: {
             /** @description True: only keep the app's machine awake. Absent or false: open the app. */
             stay?: boolean;
+            /** @description Only for an app with screens, and not with `stay: true`: the place to open. Without it, the first screen. */
+            at?: components["schemas"]["AppPlace"];
         };
         AppOpenResult: {
             /** @enum {string} */
@@ -18816,6 +18843,8 @@ export interface components {
             /** @description True when this open started the app's machine. */
             coldStart: boolean;
             durationMs: number;
+            /** @description For an app with screens: the place that `page` is of. */
+            at?: components["schemas"]["AppPlace"];
             /** @description The app page drawn from what this open saw, as `page` of `AppCallResult`. Absent when the draw fails, takes over 5 s, finds the page deleted, or gives a `clean` over 1 MiB of JSON; then read the page with `GET /v1/pages/{pageId}`. */
             page?: {
                 /** @description The page version the open looked with. */
@@ -18875,7 +18904,7 @@ export interface components {
             errorCode: string;
             /** @description With `input_invalid`; empty when the body itself is wrong. */
             field?: string;
-            /** @description With `app_error` and `app_change_failed`. */
+            /** @description With `app_error` and `app_change_failed`. `not_there`: the record of the opened place is gone. `step_not_allowed`: a value may not change like this. */
             appCode?: string;
             /** @description With `app_error` and `app_change_failed`; at most 1000 characters. */
             appMessage?: string;
