@@ -9,6 +9,7 @@
 //! The crate is pure: no I/O, no async. Files come through [`FileSource`].
 
 mod asset;
+mod block;
 mod css;
 mod house;
 mod html;
@@ -136,6 +137,9 @@ pub struct CleanOptions {
     /// the page CSS is printed without line breaks and extra spaces (AL-R204).
     /// Never set it for HTML that an agent wrote.
     pub drawn: bool,
+    /// The CSS was published before and is read again to be drawn: a name that only the writing of
+    /// a page refuses passes (`@property --b-*` and `--h-*`, keyframes `vam-*` and `h-*`).
+    pub stored: bool,
     /// Only to learn which files a drawn page uses with all its rows: `limits.elements` and
     /// `limits.html_bytes` may go up to [`WHOLE_TIMES`] those of a drawn page. The result is
     /// never stored or shown.
@@ -202,6 +206,49 @@ pub fn clean(
     html::clean_page(entry, files, opts)
 }
 
+/// [`clean`] for the fragment of one `Html` block that is being written: every rule of its CSS
+/// stays inside the block, and it takes no name of VAM (BK-R61).
+pub fn check_block(
+    entry: &str,
+    files: &dyn FileSource,
+    opts: &CleanOptions,
+) -> Result<CleanPage, Vec<PageIssue>> {
+    html::clean_block(entry, files, opts, block::Mode::Refuse).map(|(page, _)| page)
+}
+
+/// The fragment of one `Html` block of a page that is drawn: what [`check_block`] refuses is left
+/// out, and the rest is written anew.
+#[derive(Debug, Clone)]
+pub struct Block {
+    /// The elements, without any `<style>`.
+    pub body: String,
+    css: Vec<block::Placed>,
+}
+
+impl Block {
+    /// The block's CSS with every rule under `.wrap`, the class of the box that holds the body.
+    /// Empty when there is none.
+    pub fn css(&self, wrap: &str) -> String {
+        let chunks = self.css.iter();
+        chunks
+            .filter_map(|c| block::wrapped(&c.free, &c.nested, wrap))
+            .collect()
+    }
+}
+
+/// Reads the fragment of one `Html` block, as it stands in the document `entry`, to draw it.
+pub fn place_block(
+    entry: &str,
+    files: &dyn FileSource,
+    opts: &CleanOptions,
+) -> Result<Block, Vec<PageIssue>> {
+    let (page, css) = html::clean_block(entry, files, opts, block::Mode::Place)?;
+    Ok(Block {
+        body: page.body,
+        css,
+    })
+}
+
 /// Shared state for one `clean` call.
 pub(crate) struct Cx<'a> {
     pub(crate) files: &'a dyn FileSource,
@@ -210,6 +257,10 @@ pub(crate) struct Cx<'a> {
     pub(crate) drawn: bool,
     /// One filling of an app's HTML part: the rules of `part.rs` hold too.
     pub(crate) part: bool,
+    /// See [`CleanOptions::stored`].
+    pub(crate) stored: bool,
+    /// The fragment of an `Html` block: the rules of `block.rs` hold too.
+    pub(crate) block: Option<block::Mode>,
     /// The entry's workspace folder, empty or ending in `/`.
     pub(crate) root: String,
     pub(crate) issues: Vec<PageIssue>,

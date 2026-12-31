@@ -31,6 +31,7 @@ fn css_of(source: &str, more: &[(&str, &str)]) -> (String, String) {
         kind: Kind::App,
         files: None,
         app: Some(&app),
+        stored: false,
     };
     let checked = check(source, Some(&manifest), Some(&data), &opts).unwrap();
     let files = Files::default();

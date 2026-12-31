@@ -7,6 +7,7 @@
 //! the rules of a page drawn from Blocks.
 
 use crate::house::{HOUSE_COLOURS, HOUSE_SIZES};
+use crate::html::Rules;
 use crate::issue::{IssueKind, PageIssue};
 use crate::{
     html, CleanOptions, CleanPage, FileSource, Limits, ReadError, MAX_DRAWN_ELEMENTS, WHOLE_TIMES,
@@ -187,15 +188,15 @@ fn as_written(html: &str) -> Result<String, Vec<PageIssue>> {
         drawn: true,
         ..CleanOptions::default()
     };
-    html::clean_page_as(ENTRY, &page(html), &options, None).map(|page| page.body)
+    html::clean_page_as(ENTRY, &page(html), &options, Rules::Page).map(|(page, _)| page.body)
 }
 
 fn checked(fragment: &str, sending: &mut Sending<'_>) -> Result<CleanPage, Vec<PageIssue>> {
-    let checked = html::clean_page_as(
+    let (checked, _) = html::clean_page_as(
         ENTRY,
         &page(fragment),
         &CleanOptions::default(),
-        Some(sending),
+        Rules::Part(sending),
     )?;
     // The question goes in after this, so what stands here must read the same again.
     if sending.adds() {
@@ -221,8 +222,8 @@ fn stable(body: &str) -> Result<(), Vec<PageIssue>> {
         whole: true,
         ..CleanOptions::default()
     };
-    match html::clean_page_as(ENTRY, &page(&around), &options, None) {
-        Ok(again) if again.body == around => Ok(()),
+    match html::clean_page_as(ENTRY, &page(&around), &options, Rules::Page) {
+        Ok((again, _)) if again.body == around => Ok(()),
         _ => Err(vec![PageIssue::new(
             IssueKind::ElementNotAllowed,
             ENTRY,

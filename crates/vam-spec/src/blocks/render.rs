@@ -8,6 +8,7 @@
 use super::catalog::{catalog, Catalog, Component};
 use super::fill::{Fills, Mode};
 use super::format::{self, Locale, DASH};
+use super::html::place_html;
 use super::issue::{Code, Issue, Severity};
 use super::model::{Call, Expr, ExprKind, PathRoot};
 use super::parse::parse_inner;
@@ -148,6 +149,8 @@ struct R<'a> {
     names: classes::Names<'a>,
     /// The places of parts that this drawing left empty, for the log.
     left_empty: Vec<Issue>,
+    /// Where an `Html` block's images are read from.
+    files: &'a dyn FileSource,
 }
 
 /// One child of a list of children, as drawn.
@@ -459,6 +462,7 @@ fn draw_with(
         used: &checked.classes,
         names: classes::names(checked),
         left_empty: Vec::new(),
+        files,
     };
     let Some(root) = r.stmts.get("root").copied() else {
         return Err(Refused::Other(vec![Issue::new(
@@ -2269,7 +2273,24 @@ impl<'a> R<'a> {
         }
         self.html_n += 1;
         let wrap = format!("vam-b-html-{}", self.html_n);
-        let body = scope_styles(&src, &wrap);
+        let block = match place_html(&src, self.files) {
+            Ok(block) => block,
+            Err(why) => {
+                self.issues.push(issue(
+                    Code::HtmlInvalid,
+                    &format!("/{}/html", self.cur),
+                    e,
+                    why,
+                    "fix the Html block",
+                ));
+                return String::new();
+            }
+        };
+        let css = block.css(&wrap);
+        let mut body = block.body;
+        if !css.is_empty() {
+            body = format!("{body}<style>{css}</style>");
+        }
         fill(
             t::HTML,
             &[("wrap", t::t(&format!("{wrap}{cls}"))), ("body", h(&body))],
@@ -2291,77 +2312,6 @@ impl<'s> CloneSlot<'s> for (&'s str, Slot<'s>) {
             },
         )
     }
-}
-
-// ---- Html CSS scoping (BK-R61)
-
-/// Rewrites the content of every `<style>` element of the fragment so its rules sit inside one
-/// nested rule under `.wrap`. Rules that cannot nest (`@keyframes`, `@font-face`, ...) stay as
-/// they are; the cleaner judges them.
-fn scope_styles(fragment: &str, wrap: &str) -> String {
-    let low = fragment.to_ascii_lowercase();
-    let mut out = String::with_capacity(fragment.len() + 64);
-    let mut pos = 0;
-    while let Some(rel) = low[pos..].find("<style") {
-        let start = pos + rel;
-        let after = start + "<style".len();
-        let next = low.as_bytes().get(after).copied();
-        if !matches!(
-            next,
-            Some(b'>')
-                | Some(b'/')
-                | Some(b' ')
-                | Some(b'\t')
-                | Some(b'\n')
-                | Some(b'\r')
-                | Some(0x0c)
-        ) {
-            out.push_str(&fragment[pos..after]);
-            pos = after;
-            continue;
-        }
-        let Some(gt) = low[after..].find('>').map(|i| after + i + 1) else {
-            break;
-        };
-        let Some(end) = low[gt..].find("</style").map(|i| gt + i) else {
-            break;
-        };
-        out.push_str(&fragment[pos..gt]);
-        out.push_str(&scope_css(&fragment[gt..end], wrap));
-        pos = end;
-    }
-    out.push_str(&fragment[pos..]);
-    out
-}
-
-fn scope_css(css: &str, wrap: &str) -> String {
-    let mut nested = String::new();
-    let mut free = String::new();
-    for rule in split_rules(css) {
-        let r = rule.trim_start();
-        let lower = r.to_ascii_lowercase();
-        let keep = [
-            "@keyframes",
-            "@-webkit-keyframes",
-            "@font-face",
-            "@property",
-            "@layer",
-            "@import",
-            "@namespace",
-            "@charset",
-            "@page",
-        ]
-        .iter()
-        .any(|p| lower.starts_with(p));
-        if keep {
-            free.push_str(&rule);
-            free.push('\n');
-        } else {
-            nested.push_str(&rule);
-            nested.push('\n');
-        }
-    }
-    format!("{free}.{wrap} {{\n{nested}}}\n")
 }
 
 /// Top-level rules of a stylesheet: each up to its closing `}` or `;`, comments dropped.
@@ -2398,7 +2348,7 @@ pub(super) fn split_rules(css: &str) -> Vec<String> {
             continue;
         }
         if c == '}' && depth == 0 {
-            // A stray closing brace would close the scoping wrapper early: drop it.
+            // A stray closing brace ends no rule: drop it.
             i += 1;
             continue;
         }

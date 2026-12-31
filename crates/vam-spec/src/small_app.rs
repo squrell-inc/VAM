@@ -571,6 +571,7 @@ pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checke
         kind: Kind::App,
         files: Some(&NoFiles),
         app: Some(app),
+        stored: false,
     };
     if !app.screens.is_empty() {
         return screens::page_faults(files, app, page_json, &opts);

@@ -438,6 +438,7 @@ fn every_code_of_the_check_says_no_old_word() {
             kind,
             files: Some(&NoFiles),
             app: Some(&app),
+            stored: false,
         };
         match check_with_schema(program, Some(manifest), schema, &opts) {
             Ok(checked) => said(&checked.warnings),
