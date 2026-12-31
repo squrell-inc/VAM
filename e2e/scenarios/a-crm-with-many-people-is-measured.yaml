@@ -67,8 +67,8 @@ mock:
               screen = Column([Heading(data.person.name), Text(data.person.company), body])
               body = Grid([Column([theirs, talks], span: 2), Column([add_deal, note], span: 1)], cols: 3, gap: "large")
               theirs = List(data.deals_of, DealCard(item), empty: "No deals yet")
-              add_deal = Form("add_deal", [Input("title", "Deal", required: true), Number("value", "Worth", required: true)], values: {person: data.person.id}, submit: "Add deal")
-              note = Form("add_note", [Input("what", "Write a note", required: true)], values: {person: data.person.id}, submit: "Save note")
+              add_deal = Form("add_deal", [Input("title", "Deal", required: true), Number("value", "Worth", required: true)], values: {contact: data.person.id}, submit: "Add deal")
+              note = Form("add_note", [Input("what", "Write a note", required: true)], values: {contact: data.person.id}, submit: "Save note")
               talks = List(data.talks, Talk(item), empty: "Nothing yet")
         - name: write_file
           args:
@@ -124,13 +124,13 @@ mock:
           args:
             path: apps/crm/actions.sql
             content: |
-              -- name: add_deal (person: integer, title: text, value: number) :free "Deal added"
+              -- name: add_deal (contact: integer, title: text, value: number) :free "Deal added"
               -- A new lead for a person
-              insert into deal (person, title, value, stage) values (:person, :title, :value, 'Lead');
+              insert into deal (person, title, value, stage) values (:contact, :title, :value, 'Lead');
 
-              -- name: add_note (person: integer, what: text) :free "Note saved"
+              -- name: add_note (contact: integer, what: text) :free "Note saved"
               -- A talk or note, dated today
-              insert into talk (person, at, what) values (:person, date('now'), :what);
+              insert into talk (person, at, what) values (:contact, date('now'), :what);
 
               -- name: offer_deal (id: integer) :free "Moved to Offer"
               -- Moves a lead to Offer
