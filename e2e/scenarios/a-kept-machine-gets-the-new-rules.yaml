@@ -1,0 +1,38 @@
+# Proves: FA-R424 (FA-R207). Runs vamd with VAMD_SUSPEND=1 and VAMD_SUSPEND_BETWEEN_RUNS=1 through nodeEnv.
+id: a-kept-machine-gets-the-new-rules
+title: A machine kept between runs is not used under the old rules for apps
+description: >
+  An admin saves rules for apps and a run reads them in the guide. Its machine is kept for the
+  thread. The admin changes the rules. The next message in the thread does not get that machine:
+  its guide has the new rules and not the old ones.
+tags: [chat, apps, slow]
+needs: process
+given:
+  - org-admin
+  - agent-with-shell
+when:
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/node/theme, status: 200, body: { appRules: "Always show amounts in euros." } }
+  - chat: "e2e-step:first Read how to write an app"
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "> Always show amounts in euros." } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/node/theme, status: 200, body: { appRules: "Always show amounts in rupees." } }
+  - chat: { text: "e2e-step:second Read how to write an app again", thread: continue }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread-records: { kind: message, role: tool, contains: "> Always show amounts in rupees.", min: 1, max: 1, fields: { kind: message } } }
+  # Once, from the first run: the second run's guide does not have it.
+  - expect: { thread-records: { kind: message, role: tool, contains: "> Always show amounts in euros.", min: 1, max: 1, fields: { kind: message } } }
+guards:
+  - vam:crates/vam-orchestrator/src/app_rules.rs
+  - vam:crates/vam-orchestrator/src/suspend.rs
+  - vam:crates/vam-orchestrator/src/suspend_end.rs
+  - vam:crates/vam-orchestrator/src/manager.rs
+# The first path is a microVM's skills folder, the second the one of a process guest.
+mock:
+  - when: { step: first, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "cat /mnt/drive9/skills/vam-pages/apps.md 2>/dev/null || cat ../skills/vam-pages/apps.md" } } }
+  - when: { step: second, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "cat /mnt/drive9/skills/vam-pages/apps.md 2>/dev/null || cat ../skills/vam-pages/apps.md" } } }
+  - when: { toolName: run }
+    reply: { text: Read. }
+status: active
