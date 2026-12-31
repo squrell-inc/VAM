@@ -1,0 +1,109 @@
+# Proves: FA-R392, FA-R393
+id: one-test-walks-through-every-screen
+title: One test walks through every screen
+description: >
+  One try_app call without a word about screens opens the first screen, follows the links and draws each screen it reaches. The answer says for each screen that it is ok, or why it was not reached, and that a search form was not tried.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-tests-apps
+when:
+  - chat: "e2e-step:build-and-test Write the Club app and test it"
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "\"screens\":{" } }
+  - expect: { thread: { role: tool, contains: "\"people\":\"ok\"" } }
+  - expect: { thread: { role: tool, contains: "\"person\":\"ok\"" } }
+  - expect: { thread: { role: tool, contains: "\"notes\":\"ok\"" } }
+  - expect: { thread: { role: tool, contains: "notReached" } }
+  - expect: { thread: { role: tool, contains: "only notes links to it, and notes has no rows in this data" } }
+  - expect: { thread: { role: tool, contains: "a search was not tried" } }
+guards:
+  - vam:crates/vam-runtime/src/try_app/small.rs
+  - vam:crates/vam-runtime/src/try_app/report.rs
+  - vam:crates/vam-doc/src/app_page.rs
+mock:
+  - when: { step: build-and-test, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/club/app.blocks
+          content: |
+            root = Page("Club", [menu, screen])
+            menu = Nav([people, notes], icons: {people: "home", notes: "calendar"})
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/club/screens/people.blocks
+            content: |
+              route people(q: text = "") "People"
+              screen = Column([search, list])
+              search = Form("go_people", [Input("q", "Name", value: data.here.q)], submit: "Search")
+              list = Table(data.people, [Col("Name", item.name)], actions: [Go("Open", person, id: item.id)], empty: "No one found")
+        - name: write_file
+          args:
+            path: apps/club/screens/person.blocks
+            content: |
+              route person(id: integer) "Person"
+              screen = Column([Back(), Heading(data.person.name)])
+        - name: write_file
+          args:
+            path: apps/club/screens/notes.blocks
+            content: |
+              route notes() "Notes"
+              screen = Column([Table(data.notes, [Col("Note", item.body)], actions: [Go("Open", note, id: item.id)], empty: "No notes yet"), add])
+              add = Form("note_add", [Input("body", "Note", required: true)], submit: "Add note")
+        - name: write_file
+          args:
+            path: apps/club/screens/note.blocks
+            content: |
+              route note(id: integer) "Note"
+              screen = Column([Back(), Heading(data.note.body)])
+        - name: write_file
+          args:
+            path: apps/club/queries.sql
+            content: |
+              -- name: people :many
+              select id, name from person where instr(lower(name), lower(:q)) > 0 order by id;
+
+              -- name: person :one
+              select id, name from person where id = :id;
+
+              -- name: notes :many
+              select id, body from note order by id;
+
+              -- name: note :one
+              select id, body from note where id = :id;
+        - name: write_file
+          args:
+            path: apps/club/actions.sql
+            content: |
+              -- name: note_add (body: text) :free "Noted"
+              insert into note (body) values (:body);
+        - name: write_file
+          args:
+            path: apps/club/tables.sql
+            content: |
+              -- one row per member
+              create table person (
+                id INTEGER primary key,
+                name TEXT not null
+              );
+              -- one row per note
+              create table note (
+                id INTEGER primary key,
+                body TEXT not null
+              );
+        - name: write_file
+          args:
+            path: apps/club/sample.sql
+            content: |
+              insert into person (name) values ('Ada'), ('Ben');
+  - when: { step: build-and-test, toolName: write_file }
+    reply: { toolCall: { name: try_app, args: { path: apps/club/app.blocks, data: sample } } }
+  - when: { toolName: try_app }
+    reply: { text: Tested. }
+status: pending
+expectFail: { step: then.0, class: product }

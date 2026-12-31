@@ -1,0 +1,113 @@
+# Proves: FA-R396, FA-R397
+id: an-agent-reads-one-screen-of-an-app
+title: An agent reads one screen of an app
+description: >
+  An agent reads the person screen of an app with use_app and gets that place's data, its title and the names of all screens. A record that is not there is said so. It presses from that screen and gets the place's data after the press, and a deleted record is gone. The owner's buttons still work.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-uses-apps
+when:
+  - chat: "e2e-step:build Write the Club app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:seed Add the first two", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:read Read Ada", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "\"at\":{\"screen\":\"person\",\"values\":{\"id\":1}" } }
+  - expect: { thread: { role: tool, contains: "\"name\":\"Ada\"" } }
+  - expect: { thread: { role: tool, contains: "\"screens\"" } }
+  - chat: { text: "e2e-step:missing Read number 99", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "no longer here" } }
+  - chat: { text: "e2e-step:rename Rename Ada", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Renamed to Adele" } }
+  - expect: { thread: { role: tool, contains: "\"name\":\"Adele\"" } }
+  - chat: { text: "e2e-step:remove Remove Ben", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "\"gone\"" } }
+guards:
+  - vam:crates/vam-orchestrator/src/use_app.rs
+  - vam:crates/vam-orchestrator/src/app_open.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/club/app.blocks
+          content: |
+            root = Page("Club", [menu, screen])
+            menu = Nav([people], icons: {people: "home"})
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/club/screens/people.blocks
+            content: |
+              route people() "People"
+              screen = Column([list, seed])
+              list = Table(data.people, [Col("Name", item.name)], actions: [Go("Open", person, id: item.id)], empty: "No one yet")
+              seed = Button("Add the first two", "seed")
+        - name: write_file
+          args:
+            path: apps/club/screens/person.blocks
+            content: |
+              route person(id: integer) "Person"
+              screen = Column([Back(), Heading(data.person.name), rename, remove])
+              rename = Form("rename", [Input("name", "New name", required: true)], submit: "Rename person", values: {id: data.person.id})
+              remove = Button("Delete", "remove", values: {id: data.person.id})
+        - name: write_file
+          args:
+            path: apps/club/queries.sql
+            content: |
+              -- name: people :many
+              select id, name from person order by id;
+
+              -- name: person :one
+              select id, name from person where id = :id;
+        - name: write_file
+          args:
+            path: apps/club/actions.sql
+            content: |
+              -- name: seed :free "Added the first two"
+              insert into person (name) values ('Ada'), ('Ben');
+
+              -- name: rename (id: integer, name: text) :free "Renamed to {name}"
+              update person set name = :name where id = :id;
+
+              -- name: remove (id: integer) :free "Removed"
+              delete from person where id = :id;
+        - name: write_file
+          args:
+            path: apps/club/tables.sql
+            content: |
+              -- one row per member
+              create table person (
+                id INTEGER primary key,
+                name TEXT not null
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/club/app.blocks, kind: app, title: Club } } }
+  - when: { step: seed, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: apps/club, button: seed } } }
+  - when: { step: read, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: apps/club, at: { screen: person, values: { id: 1 } } } } }
+  - when: { step: missing, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: apps/club, at: { screen: person, values: { id: 99 } } } } }
+  - when: { step: rename, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: apps/club, button: rename, values: { id: 1, name: Adele }, at: { screen: person, values: { id: 1 } } } } }
+  - when: { step: remove, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: apps/club, button: remove, values: { id: 2 }, at: { screen: person, values: { id: 2 } } } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+  - when: { toolName: use_app }
+    reply: { text: Done. }
+status: pending
+expectFail: { step: then.0, class: product }
