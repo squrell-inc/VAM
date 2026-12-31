@@ -48,6 +48,10 @@ pub(crate) struct Sending<'f> {
     form: Option<(usize, bool)>,
 }
 
+/// What names the action of a form that asks first, in place of `data-vam-action`: the page script
+/// sends it only on the answer to its own question (FA-R320).
+const ASKS: &str = "data-vam-asks";
+
 /// Where the parser keeps no element: what it holds there, it moves.
 const TABLE: [&str; 6] = ["table", "thead", "tbody", "tfoot", "tr", "colgroup"];
 const NOT_SENT: [&str; 5] = ["submit", "button", "reset", "image", "file"];
@@ -156,6 +160,13 @@ impl<'f> Sending<'f> {
                 if let Some(class) = sends.class {
                     add_class(attrs, class);
                 }
+                if sends.question.is_some() {
+                    for (name, _) in attrs.iter_mut() {
+                        if name == "data-vam-action" {
+                            *name = ASKS.to_string();
+                        }
+                    }
+                }
                 self.form = Some((self.presses.len(), false));
                 self.presses.push(Press {
                     action,
@@ -190,7 +201,7 @@ impl<'f> Sending<'f> {
                     Some(question) => {
                         let class = sends.class.map(|c| format!(" {c}")).unwrap_or_default();
                         added.before = format!(
-                            "<form class=\"vam-b-bform{class}\" data-vam-action=\"{}\">",
+                            "<form class=\"vam-b-bform{class}\" {ASKS}=\"{}\">",
                             escaped(&action)
                         );
                         if let Some(name) = &name {

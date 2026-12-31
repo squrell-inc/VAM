@@ -161,10 +161,11 @@ fn what_asks_is_asked_however_the_part_writes_it() {
     let checked = passed("RemoveList(data.items)", REMOVE);
     let body = page(&checked, &rows()).page.body;
     assert_eq!(
-        body.matches("data-vam-action=\"remove\"").count(),
+        body.matches("data-vam-asks=\"remove\"").count(),
         2,
         "{body}"
     );
+    assert!(!body.contains("data-vam-action"), "{body}");
     assert_eq!(body.matches("class=\"vam-b-confirm\"").count(), 2, "{body}");
     assert_eq!(body.matches("Are you sure?</p>").count(), 2, "{body}");
     assert!(
@@ -181,7 +182,7 @@ fn what_asks_is_asked_however_the_part_writes_it() {
     let button = "<!-- B(id) -->\n<div><button name=\"id\" value=\"{{ id }}\" \
         data-vam-action=\"remove\">Gone</button></div>\n";
     let body = page(&passed("B(7)", button), &rows()).page.body;
-    assert!(body.contains("<form class=\"vam-b-bform\" data-vam-action=\"remove\"><input type=\"hidden\" name=\"id\" value=\"7\"><button type=\"submit\">Gone</button>"), "{body}");
+    assert!(body.contains("<form class=\"vam-b-bform\" data-vam-asks=\"remove\"><input type=\"hidden\" name=\"id\" value=\"7\"><button type=\"submit\">Gone</button>"), "{body}");
     assert!(
         body.contains("vam-b-confirm") && !body.contains("<button data-vam-action"),
         "{body}"
@@ -384,5 +385,83 @@ fn parts_over_the_page_limits_leave_their_places_empty() {
         assert!(body.contains("after"), "{body}");
         assert_eq!(body.matches("data-block=\"Part\">\n<div").count(), filled);
         assert!(!drawn.left_empty.is_empty());
+    }
+}
+
+/// The pages that Squrell App tries its page script and frame on (FA-R334, FA-R344), drawn from
+/// these files: `UPDATE_GOLDEN=1 cargo test -p vam-spec golden` rewrites them in
+/// `spec/page/blocks/golden/`, otherwise they are compared.
+#[test]
+fn golden_apps_with_a_design_around_their_questions() {
+    const PAGE: &str = "root = Page(\"Snacks\", [note, add, clear, rows, more, box, list], class: \"shell\")\n\
+        note = Text(\"A note\", class: \"loose\")\n\
+        add = Form(\"add\", [Input(\"title\", \"What\")], confirm: \"Add it?\", submit: \"Add\", class: \"hot\")\n\
+        clear = Button(\"Clear all\", \"wipe\", values: {title: \"a\"}, confirm: \"Clear all snacks?\")\n\
+        rows = Table(data.items, [Col(\"Title\", item.title)], actions: [Button(\"Remove\", \"remove\", \
+        values: {id: item.id}, tone: \"danger\")])\n\
+        more = Menu([Button(\"Drop one\", \"remove\", values: {id: 1}, confirm: \"Drop one?\")])\n\
+        box = Dialog(\"Edit\", [Form(\"wipe\", [Input(\"title\", \"Which\")], confirm: \"Wipe these?\", \
+        submit: \"Wipe\")])\n\
+        list = RemoveList(data.items)\n";
+    // No rule at all to speak of: what the others are compared with.
+    const PLAIN: &str = ".hot { width: auto }\n";
+    // Everything on the pieces and around them that a box inside the page would take over.
+    const AROUND: &str = ".shell, .shell div, .shell form, .shell section, .shell td {\n\
+        color: transparent; letter-spacing: 0.4em; word-spacing: 1em; text-transform: uppercase;\n\
+        text-align: right; text-indent: 3em; line-height: 3; font-weight: 800; opacity: 0.4;\n\
+        }\n\
+        .shell ~ dialog, .shell ~ dialog p, .shell ~ dialog div, .shell ~ dialog button, \
+        .shell + script + dialog, .shell:has(button) ~ dialog {\n\
+        color: transparent; letter-spacing: 1em; text-transform: uppercase; text-align: right;\n\
+        }\n\
+        .hot, .shell div { transform: scale(0.98); overflow: hidden; }\n\
+        .shell p, .shell button { text-transform: lowercase; letter-spacing: 0.2em; }\n";
+    // Out of its own place in every way that a design may try.
+    const AWAY: &str = ".shell { margin: -400px; transform: translate(-600px, -600px) scale(4); \
+        width: 4000px; min-height: 4000px; }\n\
+        .loose { margin: -100px; }\n\
+        .loose::before { content: \"\"; position: absolute; top: -900px; left: -900px; width: 3000px; \
+        height: 3000px; z-index: 999; background: var(--h-main); }\n\
+        .hot { margin-left: -900px; transform: translateX(-900px) rotate(40deg); }\n";
+
+    let data = json!({"items": [
+        {"id": 1, "title": "Tea", "cost": 12, "stage": "new"},
+        {"id": 2, "title": "Cake", "cost": 30, "stage": "old"},
+    ]});
+    let golden =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/page/blocks/golden");
+    for (name, css) in [
+        ("app-asks-plain", PLAIN),
+        ("app-asks", AROUND),
+        ("app-reaches", AWAY),
+    ] {
+        // Its actions all ask, unlike those of the other tests here.
+        let actions =
+            "-- name: add (title: text) :ask\ninsert into snack (title) values (:title);\n\n\
+            -- name: remove (id: integer) :ask\ndelete from snack where id = :id;\n\n\
+            -- name: wipe (title: text) :ask\ndelete from snack where title = :title;\n";
+        let checked = checked(&[
+            ("app.blocks", PAGE),
+            ("actions.sql", actions),
+            ("parts/p.html", REMOVE),
+            ("design/app.css", css),
+        ])
+        .unwrap_or_else(|f| panic!("{name}: {f:?}"));
+        let drawn = self::page(&checked, &data).page;
+        let body = &drawn.body;
+        // A form that asks names its action only for a page script that asks by itself (FA-R320).
+        assert!(!body.contains("data-vam-action=\"wipe\""), "{body}");
+        assert!(!body.contains("data-vam-action=\"remove\""), "{body}");
+        assert!(!body.contains("data-vam-action=\"add\""), "{body}");
+        let text = serde_json::to_string_pretty(&drawn).unwrap() + "\n";
+        let path = golden.join(format!("{name}.page.json"));
+        if std::env::var("UPDATE_GOLDEN").is_ok_and(|v| v == "1") {
+            std::fs::write(&path, &text).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap_or_default(),
+            text,
+            "{name}"
+        );
     }
 }

@@ -1504,6 +1504,23 @@ mod reserved {
         }
     }
 
+    /// FA-R320: the mark of a form that asks first is VAM's, and its action is listed as any other.
+    #[test]
+    fn only_a_drawn_page_has_a_form_that_asks() {
+        let html = doc("<form data-vam-asks=\"remove\"><button>x</button></form>");
+        let files = page(&html);
+        assert_eq!(errors(&files)[0].kind, IssueKind::ReservedAttribute);
+        let drawn = CleanOptions {
+            drawn: true,
+            ..CleanOptions::default()
+        };
+        let cleaned = clean("index.html", &files, &drawn).unwrap();
+        assert!(cleaned.body.contains("data-vam-asks=\"remove\""));
+        assert_eq!(cleaned.actions, vec!["remove"]);
+        let bad = page(&doc("<form data-vam-asks=\"a b\"></form>"));
+        assert!(clean("index.html", &bad, &drawn).is_err());
+    }
+
     /// FA-R388: the page script marks a new screen with it, so an agent's own HTML can't.
     #[test]
     fn the_opening_mark_is_not_for_agents() {

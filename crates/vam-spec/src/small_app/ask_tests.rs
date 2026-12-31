@@ -64,7 +64,11 @@ fn open(screen: &str) -> String {
 
 /// Each form that sends `action`, from its mark to its end.
 fn forms<'a>(body: &'a str, action: &str) -> Vec<&'a str> {
-    let mark = format!("data-vam-action=\"{action}\"");
+    let mark = format!("data-vam-asks=\"{action}\"");
+    assert!(
+        !body.contains(&format!("data-vam-action=\"{action}\"")),
+        "{body}"
+    );
     body.match_indices(&mark)
         .map(|(at, _)| {
             let start = body[..at].rfind('<').expect("in a tag");
@@ -125,8 +129,11 @@ fn a_free_action_is_sent_as_before() {
         "root = Page(\"T\", [Form(\"add\", [Input(\"title\", \"What\")]), \
          Button(\"Add tea\", \"add\", values: {title: \"Tea\"})])\n",
     );
-    assert_eq!(forms(&body, "add").len(), 2);
-    assert!(!body.contains("vam-b-confirm"), "{body}");
+    assert_eq!(body.matches("data-vam-action=\"add\"").count(), 2, "{body}");
+    assert!(
+        !body.contains("vam-b-confirm") && !body.contains("data-vam-asks"),
+        "{body}"
+    );
 }
 
 #[test]
@@ -135,6 +142,10 @@ fn an_app_with_its_own_page_json_is_drawn_as_before() {
     let (mut page, data) = made(screen);
     page["handler"]["command"] = json!(["python3", "app.py"]);
     let body = drawn_in(screen, &page, &data, "en");
-    assert_eq!(forms(&body, "remove").len(), 1);
+    assert_eq!(
+        body.matches("data-vam-action=\"remove\"").count(),
+        1,
+        "{body}"
+    );
     assert!(!body.contains("vam-b-confirm"), "{body}");
 }

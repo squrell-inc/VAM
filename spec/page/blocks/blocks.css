@@ -247,7 +247,7 @@ summary.vam-b-section-title { cursor: pointer; }
 /* No background and no line: in the text colour, or in red. */
 .vam-b-btn.vam-b-quiet { background: none; border-color: transparent; }
 .vam-b-btn.vam-b-quiet[data-tone=danger] { color: var(--b-danger); }
-.vam-b-confirm { padding: 20px; border: 1px solid var(--b-edge); border-radius: var(--b-wide); background: var(--b-raised); color: var(--b-ink); max-width: min(24rem, 90vw); box-shadow: var(--b-lift); white-space: normal; }
+.vam-b-confirm { padding: 20px; border: 1px solid var(--b-edge); border-radius: var(--b-wide); background: var(--b-raised); color: var(--b-ink); max-width: min(24rem, 90vw); box-shadow: var(--b-lift); white-space: normal; overflow-wrap: break-word; }
 .vam-b-confirm::backdrop { background: var(--b-dim); }
 .vam-b-confirm-text { margin: 0 0 var(--b-mid); }
 .vam-b-confirm-buttons { display: flex; gap: var(--b-sp); justify-content: flex-end; }
@@ -530,7 +530,7 @@ summary.vam-b-section-title { cursor: pointer; }
   .vam-b-btn { transition: background-color var(--b-tone-time), outline-color var(--b-tone-time), transform var(--b-dip); }
   .vam-b-btn:active { transform: scale(0.96); }
   .vam-b-card, .vam-b-stat { transition: transform var(--b-lift-time) var(--b-ease), box-shadow var(--b-lift-time); }
-  .vam-b-confirm:popover-open, .vam-b-morelist:popover-open { animation: vam-b-pop var(--b-open-time) var(--b-ease); }
+  .vam-b-confirm:popover-open, .vam-b-confirm[open], .vam-b-morelist:popover-open { animation: vam-b-pop var(--b-open-time) var(--b-ease); }
   .vam-b-dialog[open], .vam-b-menu:popover-open { animation: vam-b-pop var(--b-open-time) var(--b-ease); }
   .vam-b-detail[open], .vam-b-detail:popover-open { animation: vam-b-slide var(--b-open-time) var(--b-ease); }
   /* The launch, once in an app: all of it ends within a second. The app sets the mark (AL-R250). */
@@ -559,7 +559,7 @@ summary.vam-b-section-title { cursor: pointer; }
 /* The parts of pop-ups and filters, apart from the rule above because that one is in every page (AL-R342). The
  * button that opens a row prints as what it holds. */
 @media only print {
-  .vam-b-dialog, .vam-b-detail, .vam-b-menu, .vam-b-filterbar, .vam-b-item > .vam-b-opener { display: none; }
+  .vam-b-dialog, .vam-b-detail, .vam-b-menu, .vam-b-confirm, .vam-b-filterbar, .vam-b-item > .vam-b-opener { display: none; }
   td > .vam-b-btn.vam-b-opener { display: inline-flex; }
   .vam-b-opener::after { content: none; }
 }
