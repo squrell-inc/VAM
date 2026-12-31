@@ -80,6 +80,10 @@ pub(super) fn still(call: &Call<'_>) -> Result<(PageRow, app_call::MayPress), Pu
         return Err(typed(card::not_the_newest(store, &page, plan.base)));
     }
     let people = store.reach_of_app(&page.page_id).map_err(|_| unread())?;
+    // The app can have been passed on since the card (TA-R137).
+    if !plan.opens.is_empty() && ctx.owner != page.owner_user_id {
+        return Err(typed(card::only_the_owner(&plan.opens)));
+    }
     // Fewer people need no new card.
     if page.title != plan.app_title || people > plan.people {
         return Err(changed());
@@ -109,9 +113,7 @@ fn no_machine(reply: Reply) -> PublishError {
     })
 }
 
-/// Waits in the line of the app's place as the person, then starts its machine if it sleeps. The
-/// call is checked at the turn and again after the start. Must run in a task of its own: a start
-/// that is dropped half way leaves a session that never boots.
+/// [`take_place`] for the publish of `call`.
 pub(super) async fn enter(
     call: &Call<'_>,
     store: &Arc<SqliteWorkflowStore>,
@@ -119,32 +121,63 @@ pub(super) async fn enter(
     layout: &Drive9Layout,
     place: &str,
 ) -> Result<(Turn, Target), PublishError> {
-    let began = tokio::time::Instant::now();
-    let turn = queues()
-        .place_turn(place, Some(&call.ctx.owner), began)
-        .await
-        .map_err(|_| typed(in_the_line::BUSY))?;
-    let (page, may) = still(call)?;
-    let manifest = app_call::pinned_manifest(store, &page)
-        .await
-        .map_err(no_machine)?;
-    app_call::data_before_a_start(store, layout, &page, &manifest)
-        .await
-        .map_err(no_machine)?;
-    let target = app_call::ensure_session_for(&SessionNeed {
+    let into = Place {
         store,
         manager,
+        layout,
+        place,
+        person: &call.ctx.owner,
+        label: format!("app-publish-{}", call.call_id),
+    };
+    take_place(into, || still(call), no_machine).await
+}
+
+/// The place of a shared app, and who waits for it.
+pub(super) struct Place<'a> {
+    pub store: &'a Arc<SqliteWorkflowStore>,
+    pub manager: &'a SessionManager,
+    pub layout: &'a Drive9Layout,
+    pub place: &'a str,
+    pub person: &'a str,
+    /// Names the session's run label.
+    pub label: String,
+}
+
+/// Waits in the line of the app's place as the person, then starts its machine if it sleeps.
+/// `still` is asked at the turn and again after the start. Must run in a task of its own: a start
+/// that is dropped half way leaves a session that never boots.
+pub(super) async fn take_place<E>(
+    at: Place<'_>,
+    still: impl Fn() -> Result<(PageRow, app_call::MayPress), E>,
+    refused: impl Fn(Reply) -> E,
+) -> Result<(Turn, Target), E> {
+    let Place { store, layout, .. } = at;
+    let began = tokio::time::Instant::now();
+    let turn = queues()
+        .place_turn(at.place, Some(at.person), began)
+        .await
+        .map_err(|busy| refused(app_call::busy_reply(busy)))?;
+    let (page, may) = still()?;
+    let manifest = app_call::pinned_manifest(store, &page)
+        .await
+        .map_err(&refused)?;
+    app_call::data_before_a_start(store, layout, &page, &manifest)
+        .await
+        .map_err(&refused)?;
+    let target = app_call::ensure_session_for(&SessionNeed {
+        store,
+        manager: at.manager,
         space_id: &page.space_id,
         owner: &may.owner,
         agent: &may.agent,
-        label: format!("app-publish-{}", call.call_id),
+        label: at.label,
         cap: SESSION_CAP,
     })
     .await
-    .map_err(no_machine)?;
+    .map_err(&refused)?;
     // The start was a wait too.
-    let (page, _) = still(call)?;
+    let (page, _) = still()?;
     app_call::data_in_the_session(store, layout, &page, &manifest, &target.session_id)
-        .map_err(no_machine)?;
+        .map_err(&refused)?;
     Ok((turn, target))
 }

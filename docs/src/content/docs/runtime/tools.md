@@ -3,6 +3,7 @@ title: Tools
 description: The built-in tools, how a bad call is answered, custom tools run in the guest, host tools and their size bound, and MCP connections.
 status: shipped
 proves:
+  - a-colleague-changes-a-shared-app-from-their-own-chat
   - an-agent-asks-and-presses-a-shared-app
   - an-agent-is-refused-like-its-person
   - every-agent-gets-the-companys-rules-with-the-guide
@@ -236,7 +237,8 @@ place the handler can write to.
 a publish would make and checks the page. A fault of the files, of the core's check or of making `page.json` is a tool
 error that begins `page_refused:`, as at publishing. A fault of `app.blocks` comes in `page`, without that word, and the
 presses go on. `data` is `copy` (the default; only `app.db` and its helper files, at most 64 MiB, and change files that
-have not run yet run on the copy), `empty`, or `sample` (the rows of `sample.sql`). Each press is done by `vam-app`,
+have not run yet run on the copy), `empty`, or `sample` (the rows of `sample.sql`). A folder linked to a shared app takes no
+`copy`. Each press is done by `vam-app`,
 under the locks of a real press, and it gets only the copy's data folder. A test caps a written file at 100 MiB. A test
 that is fine doesn't promise a publish, because the machine has no published version. The `vam-pages` skill tells an
 agent how to write such an app (`apps.md`, its chapters `screens.md`, `logic.md`, `parts.md` and `design.md`, and the
@@ -503,6 +505,8 @@ published version first: a fault (`app_not_found`, `button_not_found`, `input_in
 with no card and nothing run. A button that calls a connected tool is refused with `button_needs_tool`: the agent calls
 that tool itself. A button marked `:approvers` is for people only: reading the app shows the mark, and a press is
 refused with `approvers_only` before any card, also in the owner's private app.
+On a shared app, only the owner can publish, or go back to, a version in which such a button is no longer `:approvers`
+or is gone. The owner's card for that publish names the buttons that anyone who may press can then press.
 
 A press shows the person a card with "Allow once" and "Deny" when the button is not marked `askFirst: false`, when the
 check of whose words are in the chat does not come back clear, or when the agent's rule is `ask`. The card names the
@@ -543,6 +547,24 @@ doesn't exist.
 
 Proved by `an-agent-asks-and-presses-a-shared-app`, `an-agent-is-refused-like-its-person` and
 `a-free-button-of-a-shared-app-stays-free`.
+
+#### Changing a shared app
+
+With the level `change`, `use_app` with `app` and `copy: true` puts the files of the newest version, without any data,
+into a new folder `apps/<name>/` of the run's workspace and links it to the app. It takes no `button`, `values` or
+`query`. When no answer comes from the machine (`copy_failed`), take a new copy. A machine with an older guest image
+answers `not_supported`.
+
+`try_app` on a linked folder takes `sample` or `empty`, not `copy`. `page_publish` with kind `app` from it publishes to
+the shared app and never makes a private one. It always shows a card, whatever rule or saved choice allows the tool
+(a `deny` rule still denies), and the card has no "Always". VAM checks and tries the version in the app's own machine,
+and refuses it when someone published after the copy was taken: take a new copy. A background job can't publish from a
+linked folder; publish from the chat after applying the job. Going back a version is for a person, not an agent
+(`POST /v1/pages/{id}/versions/restore`). After a restore of the node no folder is linked, so an old folder would
+publish a new private app: take a new copy first.
+
+Proved by `a-colleague-changes-a-shared-app-from-their-own-chat`, `only-an-editor-copies-publishes-and-goes-back` and
+`two-people-change-a-shared-app-and-the-second-starts-again`.
 
 ### Asking an app's data
 

@@ -24,6 +24,7 @@ mod ask;
 mod copy;
 mod place;
 mod publish_card;
+mod publish_marks;
 mod publish_there;
 mod screens;
 mod shared_apps;

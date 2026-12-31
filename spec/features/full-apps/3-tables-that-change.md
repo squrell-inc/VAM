@@ -238,6 +238,7 @@ All new and `needs: process`, with `org-admin` and `agent-that-builds-apps`. No 
 | 2026-12-29 | FA-R69 | B | coordinator 2026-12-29 12:09Z | | The codes and times also hold for an open, with `app_change_failed` for `change_failed` (FA-R155, FA-R156) |
 | 2026-12-29 | FA-R76 | B | coordinator 2026-12-29 12:09Z | | An open's prepare saves with cause `tables_changed` or `agent_edit`, by `vam` (FA-R153) |
 | 2026-12-30 | FA-R60 | B | coordinator 2026-12-30T19:20Z | | 100 files in a version of an app made of files (FA-R241). From FA10, `full-apps/10-screens.md`. |
+| 2026-12-30 | FA-R73 | B | coordinator for Roshan | | From a linked folder the trial runs on a copy of the data in the app's own place (team-apps TA-R138) |
 
 FA-R46 stays: a press that waited runs the new version, after the prepare of FA-R74. `sample.sql` stays: it only fills the new tables.
 

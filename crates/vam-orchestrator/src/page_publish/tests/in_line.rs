@@ -20,6 +20,7 @@ mod levels;
 mod opens;
 mod places;
 mod presses;
+mod restore;
 mod table;
 mod values;
 
