@@ -37,12 +37,12 @@ Do not re-litigate without editing this list. All are from the design, approved 
 ## Phases
 
 - [x] 1, the app's own place: built and verified 2026-12-30 (`1-own-place.md`).
-- [ ] 2, levels: spec approved 2026-12-30 (`2-levels.md`), waves planned, not built.
+- [x] 2, levels: built and verified (`2-levels.md`). TA-R48 stays pending until `:person` (phase 6).
 - [ ] 3 to 9: see section 8 of the design.
 
 The lane is not released before phase 5: until then no agent can change a shared app.
 
-**Next step:** W1 of "Phase 2 breakdown".
+**Next step:** phase 4, agents use shared apps (`4-agents-use-shared-apps.md`, approved): plan and build.
 
 ## Phase 1 breakdown
 
@@ -354,7 +354,7 @@ One after the other in one worktree, each in a fresh agent.
 | W4 | 2.10 to 2.12 | Sonnet medium | What a colleague reads, after an existing pattern, and the papers | W3 | M, 700 | [x] |
 | **PR 2** W5 | 2.13, 2.14 | Sonnet medium | One number, raised in few places | PR 1 | M, 500 | [x] |
 | W6 | 2.15, 2.16 | Sonnet high | Many people at once: a mistake shows old data or lets the line hang | W5 | M, 800 | [x] |
-| W7 | 2.17 to 2.20 | Sonnet medium | One notice, two optional fields, the papers | W6 | M, 700 | [ [x] |
+| W7 | 2.17 to 2.20 | Sonnet medium | One notice, two optional fields, the papers | W6 | M, 700 | [x] |
 
 The spec's "Delivery" says three pull requests. Two save one full test run (35 to 40 minutes), and the security part still stands alone in PR 1. No Haiku wave, as in phase 1.
 
@@ -556,3 +556,4 @@ The contract is `spec/features/team-apps/3-pins-of-shared-apps.md` (TA-R70 to TA
 | 2026-12-30 | 1 | Verified, with the last review points: the report of a restore for an app in its own place, the missing tests and the spec changes found in the build. Pull requests 632 and 635; waves 3 to 6 are in one pull request. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |
 | 2026-12-30 | 2 | W7: the `app.shared` notice, the levels in the copies and the restore, the papers. Scoreboard: the 3 scenarios of the wave green; wall time not recorded |
 | 2026-12-30 | 3 (VAM) | W1 and W2: pins of shared apps and the papers. Scoreboard: the 2 new scenarios are no longer pending and pass. Also passed: lib tests for pins, page_share, pin_refresh, pin_app, app_place (113); pin_refresh_api, pin_stored_call_api; vam-e2e check; 7 scenarios; openapi_yaml (16); sdk (25). Not run: CI, full workspace, microVM; fix cycles and wall time not recorded |
+| 2026-12-31 | 2 | Verified. Scoreboard: all 13 scenarios of the phase green; 5092 lib tests; two reviews on Opus; the app spec `team-apps.live` passed. Next: plan and build phase 4 (`4-agents-use-shared-apps.md`); phase 3 in Squrell App is its own work. The lane is not released before phase 5 |
