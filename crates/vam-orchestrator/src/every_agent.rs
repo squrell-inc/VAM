@@ -14,6 +14,7 @@ use vam_security::{
 use vam_spec::permissions::Target;
 use vam_spec::small_app::APP_TOOLS_ONLY_INPUT;
 use vam_spec::v1::{AgentPermissions, AgentSpec, RunSpec, SideEffectClass};
+use vam_spec::workspace_path::{place, Place, SKILLS_MOUNT};
 
 use crate::capability_map::Make;
 use crate::catalog_resolve::ResolveMode;
@@ -287,10 +288,10 @@ fn outside_old_apps(
     if !matches!(tool, "write_file" | "edit_file" | "delete_file") {
         return Ok(());
     }
-    let Some(Named::Workspace(parts)) = file_path(args).and_then(named) else {
+    let Some(Named::Workspace(file)) = file_path(args).and_then(named) else {
         return Err(None);
     };
-    match in_an_old_app(store, session_id, &parts.join("/")) {
+    match in_an_old_app(store, session_id, &file) {
         Ok(false) => Ok(()),
         Ok(true) => Err(Some(IN_OLD_APP)),
         Err(_) => Err(None),
@@ -407,7 +408,8 @@ pub(crate) fn in_a_shared_app(
 pub(crate) fn is_app_call(tool: &str, args: &prost_types::Struct) -> bool {
     match tool {
         "read_file" => file_path(args).is_some_and(|path| is_read_in_apps(path, false)),
-        // `glob` ignores `filepath` and searches everything without a `path`.
+        // `glob` and `try_app` count only with `path`, which their schemas ask for. `glob`
+        // searches everything without one.
         "glob" => string(args, "path").is_some_and(|path| is_read_in_apps(path, true)),
         "write_file" | "edit_file" | "delete_file" => file_path(args).is_some_and(is_app_source),
         "page_publish" => publishes_an_app(args),
@@ -432,49 +434,31 @@ fn file_path(args: &prost_types::Struct) -> Option<&str> {
     string(args, "path").or_else(|| string(args, "filepath"))
 }
 
-/// What a file tool's path names.
-enum Named<'a> {
-    /// Its parts inside the workspace.
-    Workspace(Vec<&'a str>),
-    /// Its parts inside the app guide's folder.
-    Guide(Vec<&'a str>),
+/// What a file tool's path names, as [`place`] reads it.
+enum Named {
+    /// Below the workspace.
+    Workspace(String),
+    /// Below the app guide's folder.
+    Guide(String),
 }
 
-/// `path` part by part, without empty parts and `.` (FA-R125). `None` for `..`, a null byte and
-/// an absolute path that is neither in the workspace nor in the guide.
-fn named(path: &str) -> Option<Named<'_>> {
-    if path.contains('\0') {
-        return None;
+/// `None` for a path that is refused, or in the skills folder but not in the guide (FA-R125).
+fn named(path: &str) -> Option<Named> {
+    match place(path, SKILLS_MOUNT).ok()? {
+        Place::Workspace(rel) => Some(Named::Workspace(rel)),
+        Place::Skills(rel) => {
+            let (skill, rest) = rel.split_once('/').unwrap_or((&rel, ""));
+            (skill == crate::pages_skill::SKILL_ID).then(|| Named::Guide(rest.to_string()))
+        }
     }
-    let mut parts: Vec<&str> = path
-        .split('/')
-        .filter(|part| !matches!(*part, "" | "."))
-        .collect();
-    if parts.contains(&"..") {
-        return None;
-    }
-    if !path.starts_with('/') {
-        return Some(Named::Workspace(parts));
-    }
-    if parts.starts_with(&["mnt", "drive9", "workspace"]) {
-        parts.drain(..3);
-        return Some(Named::Workspace(parts));
-    }
-    if parts.starts_with(&["mnt", "drive9", "skills", crate::pages_skill::SKILL_ID]) {
-        parts.drain(..4);
-        return Some(Named::Guide(parts));
-    }
-    None
 }
 
 /// Whether reading `path` stays in `apps/` or in the guide. A folder is searched, not read: only
 /// `folder` takes `apps` or the guide's folder itself.
 fn is_read_in_apps(path: &str, folder: bool) -> bool {
     match named(path) {
-        Some(Named::Workspace(parts)) => {
-            parts.first() == Some(&"apps") && (folder || parts.len() > 1)
-        }
-        Some(Named::Guide(parts)) => folder || !parts.is_empty(),
+        Some(Named::Workspace(rel)) => (folder && rel == "apps") || rel.starts_with("apps/"),
+        Some(Named::Guide(rest)) => folder || !rest.is_empty(),
         None => false,
     }
 }
@@ -482,9 +466,10 @@ fn is_read_in_apps(path: &str, folder: bool) -> bool {
 /// Whether `path` is a file that an agent writes for a small app (FA-R124):
 /// `apps/<name>/` with a name that the shared reader takes.
 fn is_app_source(path: &str) -> bool {
-    let Some(Named::Workspace(parts)) = named(path) else {
+    let Some(Named::Workspace(rel)) = named(path) else {
         return false;
     };
+    let parts: Vec<&str> = rel.split('/').collect();
     let ["apps", name, rest @ ..] = parts.as_slice() else {
         return false;
     };

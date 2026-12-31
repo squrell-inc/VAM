@@ -56,6 +56,7 @@ pub mod validation;
 pub mod vamfile_lite;
 pub mod whole_numbers;
 pub mod widget_size;
+pub mod workspace_path;
 
 pub use extends::{merge_agent_chain, AgentMergeError, MergedAgent, MAX_EXTENDS_DEPTH};
 pub use playbook::required_skill_refs;

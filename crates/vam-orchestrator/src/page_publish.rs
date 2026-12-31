@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use vam_spec::workspace_path::{place, Place, SKILLS_MOUNT};
 
 use serde_json::{json, Value};
 use vam_page::{CleanOptions, CleanPage, FileSource, IssueKind, PageIssue, ReadError};
@@ -307,8 +308,15 @@ pub(crate) fn normalize_entry_path(raw: &str) -> Result<String, PublishError> {
             "page_not_found_in_workspace: `{raw}` is not a file in the workspace"
         ))
     };
-    let rel = vam_spec::validation::entry_path(raw);
-    if rel.is_empty() || rel.starts_with('/') {
+    let mut rel = vam_spec::validation::entry_path(raw).to_string();
+    // The long address of a workspace file names that file (BA-R106).
+    if rel.starts_with('/') {
+        match place(&rel, SKILLS_MOUNT) {
+            Ok(Place::Workspace(below)) => rel = below,
+            _ => return Err(not_found()),
+        }
+    }
+    if rel.is_empty() {
         return Err(not_found());
     }
     let normalized =
@@ -3747,6 +3755,26 @@ mod tests {
                 err.text().starts_with("page_not_found_in_workspace"),
                 "{bad}: {err:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_long_address_names_the_same_file() {
+        for long in [
+            "/mnt/drive9/workspace/a/b.html",
+            "/mnt/drive9/workspace//a/./b.html",
+        ] {
+            assert_eq!(normalize_entry_path(long).unwrap(), "a/b.html", "{long}");
+        }
+        for bad in [
+            "/mnt/drive9/workspace",
+            "/mnt/drive9/workspace/",
+            "/mnt/drive9/workspacefoo/a.html",
+            "/mnt/drive9/skills/a.html",
+            "/mnt/drive9/workspace/../a.html",
+            "/mnt/drive9/workspace/.vam/SYSTEM.md",
+        ] {
+            assert!(normalize_entry_path(bad).is_err(), "{bad}");
         }
     }
 

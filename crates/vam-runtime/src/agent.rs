@@ -174,6 +174,8 @@ async fn run_react_loop(
         }
     };
     let allowed_names = crate::try_app::allowed_for(allowed_names);
+    // BA-R110: a connected service's note names only these, held-back ones included.
+    skills_runtime.set_offered(&allowed_names);
     // HH-R63: read_file tells a run with no view_page why an image shows only its size.
     crate::primitives::set_view_page_offered(
         allowed_names
