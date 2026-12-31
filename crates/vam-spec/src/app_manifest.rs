@@ -87,6 +87,9 @@ pub struct AppManifest {
     /// (CO-R205); drawing and calls ignore it, so a version pinned before the field had a meaning
     /// still opens (CO-R210).
     pub print_css: Result<Option<String>, ManifestError>,
+    /// The app's colour (full-apps FA-R346). Publishing refuses an `Err`; drawing ignores it, so
+    /// a version pinned before the field had a meaning still opens.
+    pub accent: Result<Option<String>, ManifestError>,
     /// Where the app's data is and what it means (agent-apps UA-R97). Publishing refuses an `Err`;
     /// everything else takes it as no `database`.
     pub database: Result<Option<AppDatabase>, ManifestError>,
@@ -622,6 +625,21 @@ fn print_css_field(
     Ok(Some(file))
 }
 
+/// `accent` (full-apps FA-R346): one of the names of `spec/page/accents.json`.
+fn accent_field(obj: &Map<String, Value>) -> Result<Option<String>, ManifestError> {
+    match obj.get("accent") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(name)) if crate::accents::is_accent(name) => Ok(Some(name.clone())),
+        Some(value) => {
+            let name = value.as_str().unwrap_or_default();
+            Err(invalid(
+                "/accent",
+                format!("no colour of apps. {}", crate::accents::accent_fix(name)),
+            ))
+        }
+    }
+}
+
 /// Checks a manifest (AP-R1 to AP-R3). The first rule broken is named with its JSON pointer.
 /// `call_max_secs` is the longest handler time an app may ask for on this node.
 pub fn validate(manifest: &Value, call_max_secs: u64) -> Result<AppManifest, ManifestError> {
@@ -748,6 +766,7 @@ pub fn validate(manifest: &Value, call_max_secs: u64) -> Result<AppManifest, Man
         snapshot,
         data_folder,
         print_css,
+        accent: accent_field(obj),
         database,
         has_schema,
         value: manifest.clone(),
@@ -765,7 +784,7 @@ pub fn whole_slot(text: &str) -> Option<&str> {
 
 /// Checks the `effects` map (OA-R1 to OA-R4) and returns the names in order. An entry is
 /// `{label, tool: {connection|broker, name}, args, values}`.
-fn check_effects(
+pub(crate) fn check_effects(
     effects: Option<&Value>,
     actions: &Map<String, Value>,
 ) -> Result<Vec<String>, ManifestError> {

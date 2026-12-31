@@ -1,0 +1,80 @@
+# Proves: FA-R316
+id: an-html-part-draws-the-data-of-its-screen
+title: An HTML part draws the data of its screen
+description: >
+  An agent writes a part in HTML with holes for a title and a list. The page shows the empty list, and after a press the new row, with its class and width from the data.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:build Write the snack app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0.kind: app, pages.0.title: Snack money }, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.html: { matches: "(?s)What we bought.*Nothing yet" } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: p1, body: { action: add, input: { title: "Tea", cost: "12" } }, fields: { status: ok, page.clean.body: { matches: "(?s)What we bought.*stage-tea.*Tea: 12 rupees" } } }
+guards:
+  - vam:crates/vam-spec/src/app_files/mod.rs
+  - vam:crates/vam-spec/src/blocks/check.rs
+  - vam:crates/vam-spec/src/blocks/render.rs
+  - vam:crates/vam-spec/src/small_app.rs
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [StageBar(data.stages, "What we bought"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: stages :many
+              select lower(title) as stage, title, cost from snack order by id;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+        - name: write_file
+          args:
+            path: apps/snacks/parts/stage_bar.html
+            content: |
+              <!-- StageBar(stages, title) -->
+              <section class="bar">
+              <h3>{{ title }}</h3>
+              <ul>{% for s in stages %}<li class="stage-{{ s.stage }}" style="width: {{ s.cost }}px">{{ s.title }}: {{ s.cost }} rupees</li>{% else %}<li>Nothing yet</li>{% endfor %}</ul>
+              </section>
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

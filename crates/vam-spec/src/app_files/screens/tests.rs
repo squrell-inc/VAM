@@ -1,3 +1,4 @@
+use crate::blocks::parse;
 use serde_json::json;
 
 use super::super::{is_app_file, is_change_file, read, App, Files};
@@ -177,6 +178,8 @@ fn each_wrong_route_says_what_is_wrong() {
             "second route",
         ),
         ("route person(menu: text)\n", "kept free"),
+        ("route person(when: date)\n", "kept free"),
+        ("route person(span: integer)\n", "kept free"),
         ("route person(id: integer = null)\n", "is null"),
         ("route person(id: integer) Title\n", "not expected"),
         (
@@ -367,4 +370,13 @@ fn a_file_over_the_page_limit_is_not_parsed() {
     let mut faults = Faults::default();
     assert!(program("screens/a.blocks", &long, &mut faults).is_none());
     assert!(faults.listed()[0].wrong.contains("over 65536 bytes"));
+}
+
+#[test]
+fn a_route_takes_no_list() {
+    let files = with(
+        "screens/many.blocks",
+        "route many(rows: list(what: text))\nscreen = Column([Text(data.club)])\n",
+    );
+    has(&files, &["screens/many.blocks", "`rows` is a list"]);
 }

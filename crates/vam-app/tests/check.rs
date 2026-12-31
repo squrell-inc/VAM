@@ -4,7 +4,6 @@ mod common;
 
 use std::io::Write;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::time::Duration;
 
 use common::{answer, faults, request, TABLES};
@@ -12,8 +11,7 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 use vam_app::check;
 use vam_app::compare::differences;
-use vam_ask::Clock;
-use vam_spec::app_core::{CoreAnswer, CoreAsk, OldTables};
+use vam_spec::app_core::{CoreAnswer, CoreAsk, OldTables, TRIED_NAMES_ONLY};
 use vam_spec::app_files::App;
 
 fn check(files: &[(&str, &str)]) -> CoreAnswer {
@@ -332,8 +330,8 @@ fn a_parameter_that_the_reader_did_not_find_is_a_fault_of_a_check() {
         ] {
             let mut app = read.clone();
             change(&mut app, sql.clone());
-            let clock = Arc::new(Clock::new(Duration::from_secs(10)));
-            let Ok(Err(failed)) = check::check(&app, None, &clock) else {
+            let run = vam_app::Run::new(Duration::from_secs(10));
+            let Ok(Err(failed)) = check::check(&app, None, &run) else {
                 panic!("{sql:?} passed");
             };
             let got: Vec<String> = failed.iter().map(ToString::to_string).collect();
@@ -723,4 +721,81 @@ fn the_case_counts_in_the_defaults_that_sqlite_reads_as_a_text() {
     ] {
         assert!(same(written, &written.to_lowercase()), "{written}");
     }
+}
+
+/// FA-R322: what a publish fills the HTML parts with: the empty tables, then the first 20 rows.
+#[test]
+fn an_app_with_an_html_part_gets_the_data_of_its_questions() {
+    let part = (
+        "parts/list.html",
+        "<!-- Rows(rows) -->\n<p>{{ rows|length }}</p>\n",
+    );
+    let queries = (
+        "queries.sql",
+        "-- name: todos :many\nselect title from todo order by id;\n\
+         -- name: left :one\nselect count(*) as n from todo;\n",
+    );
+    let many: Vec<String> = (0..30)
+        .map(|i| format!("insert into todo (title) values ('t{i}');"))
+        .collect();
+    let many = many.join("\n");
+    let got = check(&[part, queries, ("sample.sql", &many)]);
+    assert!(got.ok, "{got:?}");
+    let tried = &got.core.as_ref().unwrap().tried;
+    assert_eq!(tried.len(), 2, "{tried:?}");
+    assert_eq!(tried[0]["todos"], json!([]));
+    assert_eq!(tried[0]["left"], json!({"n": 0}));
+    assert_eq!(tried[1]["todos"].as_array().unwrap().len(), 20);
+    assert_eq!(tried[1]["left"], json!({"n": 30}));
+
+    let without = check(&[queries]);
+    assert!(without.core.as_ref().unwrap().tried.is_empty());
+
+    // Rows beyond the first 20 take no room, and long rows are kept as far as they fit.
+    for (length, least, most) in [(600, 20, 20), (10_000, 3, 5)] {
+        let many = format!(
+            "with recursive n(i) as (select 1 union all select i + 1 from n where i < 100) \
+             insert into todo (title) select printf('%.{length}c', 'x') from n;\n"
+        );
+        let got = check(&[part, queries, ("sample.sql", &many)]);
+        assert!(got.ok, "{got:?}");
+        let tried = &got.core.as_ref().unwrap().tried;
+        let kept = tried[1]["todos"].as_array().unwrap().len();
+        assert!((least..=most).contains(&kept), "{length}: {kept}");
+    }
+}
+
+/// FA-R322: a record's question finds no row with the stand-in for its `id`, so it is tried once
+/// more with a row made from its columns, and a misspelled hole has a name to miss.
+#[test]
+fn a_question_that_finds_no_row_is_tried_with_one_made_from_its_columns() {
+    let files = [
+        (
+            "app.blocks",
+            "root = Page(\"T\", [Nav([person]), screen])\n",
+        ),
+        (
+            "screens/person.blocks",
+            "route person(id: integer) \"Person\"\nscreen = Column([One(data.one)])\n",
+        ),
+        ("parts/one.html", "<!-- One(r) -->\n<p>{{ r.titel }}</p>\n"),
+        (
+            "queries.sql",
+            "-- name: one :one\nselect title, done from todo where id = :id;\n",
+        ),
+        (
+            "sample.sql",
+            "insert into todo (id, title) values (7, 'x');\n",
+        ),
+    ];
+    let got = check(&files);
+    assert!(got.ok, "{got:?}");
+    let tried = &got.core.as_ref().unwrap().tried;
+    assert_eq!(tried.len(), 3, "{tried:?}");
+    assert_eq!(tried[0]["one"], Value::Null);
+    assert_eq!(tried[1]["one"], Value::Null);
+    let made = tried[2]["one"].as_object().unwrap();
+    assert_eq!(made.keys().collect::<Vec<_>>(), ["done", "title"]);
+    assert!(made.values().all(|v| !v.is_null()), "{made:?}");
+    assert!(tried[2].contains_key(TRIED_NAMES_ONLY));
 }

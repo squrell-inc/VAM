@@ -6,10 +6,13 @@
 //! no rule plays stay behind too, and the cleaner prints what is left without spaces (AL-R204).
 
 use super::model::{Call, Expr, ExprKind, Program};
+use super::parts::Parts;
 use super::render::HOST_CSS;
 use super::Kind;
+use crate::app_files::design::{CLASS, EFFECTS, USE_CLASS};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
+use vam_page::Motion;
 
 /// Every class of the host templates starts with this.
 const PREFIX: &str = "vam-b-";
@@ -17,6 +20,8 @@ const PREFIX: &str = "vam-b-";
 /// The classes every page can have: the page frame of `page.html`, `sub.html`, `updated.html`.
 pub(super) const SHARED: &[&str] = &["page", "head", "title", "sub", "updated"];
 
+/// The classes that only the moves of an app with screens have.
+const MOVES: &[&str] = &["go", "goback", "pages", "pageof"];
 const GAPS: &[&str] = &["gap-small", "gap-medium", "gap-large"];
 const EMPTY: &[&str] = &["empty"];
 const TABS: &[&str] = &["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
@@ -43,6 +48,9 @@ const SUBMIT: &[&str] = &[
     "confirm-text",
     "confirm-buttons",
 ];
+
+/// The classes of a use of an HTML part, which is no piece of the catalog.
+pub(super) const PART: &[&str] = &["part", "bform"];
 
 /// The classes a piece can bring, without the prefix. `None` for a name the catalog doesn't have.
 pub(super) fn classes(piece: &str) -> Option<Vec<&'static [&'static str]>> {
@@ -121,6 +129,9 @@ pub(super) fn classes(piece: &str) -> Option<Vec<&'static [&'static str]>> {
         "PieChart" => &[CHART, SERIES, TIP, &["pie", "slice", "wedge"]],
         "Form" => &[&["form", "formactions"], SUBMIT],
         "Button" => &[&["bform"], SUBMIT],
+        "Go" => &[&["bform", "go", "btn", "message"]],
+        "Back" => &[&["bform", "goback", "btn", "message", "quiet"]],
+        "Pages" => &[&["pages", "pageof", "bform", "btn", "message", "quiet"]],
         "Ask" => &[&["bform", "btn"]],
         "Input" | "Number" | "Date" | "Select" => &[FIELD],
         "Toggle" => &[FIELD, &["toggle"]],
@@ -149,7 +160,7 @@ pub(super) fn option_classes(piece: &str, option: &str) -> &'static [&'static st
         ("Table", "actions") => &[],
         (_, "actions") => &["top", "acts"],
         ("Stat", "trend") => &["trend"],
-        ("Button", "quiet") => &["quiet"],
+        ("Button" | "Go", "quiet") => &["quiet"],
         ("List", "cols") => &["lgrid", "cols-1", "cols-2", "cols-3", "cols-4"],
         _ => &[],
     }
@@ -198,7 +209,16 @@ impl<'a> Reached<'a> {
     /// The text of a piece's first argument, or of the one named `name`.
     pub(super) fn text(&self, call: &'a Call, name: &str) -> Option<&'a str> {
         let named = call.named.iter().find(|n| n.name == name);
-        let mut e = named.map(|n| &n.value).or_else(|| call.pos.first())?;
+        self.value_text(named.map(|n| &n.value).or_else(|| call.pos.first())?)
+    }
+
+    /// What the statement `name` says, when `root` leads to one.
+    pub(super) fn statement(&self, name: &str) -> Option<&'a Expr> {
+        self.stmts.get(name).copied()
+    }
+
+    /// The text that `e` is, also through statements.
+    pub(super) fn value_text(&self, mut e: &'a Expr) -> Option<&'a str> {
         for _ in 0..64 {
             match &e.kind {
                 ExprKind::Ref(next) => e = self.stmts.get(next.as_str()).copied()?,
@@ -210,18 +230,100 @@ impl<'a> Reached<'a> {
     }
 }
 
-/// The part of [`HOST_CSS`] that `program` can use, in the file's order.
-pub(super) fn style_of(program: &Program, kind: Kind) -> String {
+/// The house names and the effects, sent only when used (full-apps FA-R337, FA-R341).
+pub(super) const HOUSE_CSS: &str = include_str!("../../../../spec/page/blocks/house.css");
+
+/// The effects that the pieces and parts of `program` use.
+pub(super) fn effects_of(program: &Program, parts: &Parts) -> Vec<&'static str> {
+    let reached = Reached::of(program);
+    let classes = reached.calls.iter().flat_map(|call| {
+        call.named
+            .iter()
+            .filter(|n| n.name == CLASS || n.name == USE_CLASS)
+            .filter_map(|n| reached.value_text(&n.value))
+    });
+    let classes: Vec<&str> = classes.flat_map(str::split_whitespace).collect();
+    let filled: Vec<&str> = parts_of(&reached, parts).collect();
+    EFFECTS
+        .into_iter()
+        .filter(|fx| classes.contains(fx) || filled.iter().any(|html| html.contains(fx)))
+        .collect()
+}
+
+/// The HTML of each part that the program uses.
+fn parts_of<'p>(reached: &Reached<'p>, parts: &'p Parts) -> impl Iterator<Item = &'p str> {
+    let names: HashSet<&str> = reached.calls.iter().map(|c| c.name.as_str()).collect();
+    let used = names.into_iter().filter_map(|name| parts.get(name));
+    used.map(|part| part.filler.html.as_str())
+}
+
+/// The rules of [`HOUSE_CSS`] for this page.
+fn house_rules(programs: &[&Program], parts: &Parts, wears: Wears) -> Vec<Rule> {
+    static SHEET: OnceLock<Vec<Rule>> = OnceLock::new();
+    let names = wears.house_names
+        || programs
+            .iter()
+            .any(|p| parts_of(&Reached::of(p), parts).any(|html| html.contains(HOUSE_PREFIX)));
+    // Every effect moves something, so a company that asks for less gets none (FA-R342).
+    let effects: HashSet<&str> = match wears.motion {
+        Motion::Full => programs.iter().flat_map(|p| effects_of(p, parts)).collect(),
+        Motion::Calm | Motion::Still => HashSet::new(),
+    };
+    if !names && !wears.design && effects.is_empty() {
+        return Vec::new();
+    }
+    let may = |selector: &Selector| match EFFECTS.iter().find(|fx| selector.text.contains(*fx)) {
+        Some(fx) => effects.contains(*fx),
+        None if FIXED.iter().any(|f| selector.text.starts_with(f)) => wears.design,
+        None => names,
+    };
+    let mut kept = keep(SHEET.get_or_init(|| parse(HOUSE_CSS)), &may);
+    kept.retain(|rule| !matches!(rule, Rule::Group { rules, .. } if rules.is_empty()));
+    kept
+}
+
+/// How the rules of the fixed look start: the question, VAM's messages and its marks.
+const FIXED: [&str; 4] = [
+    ".vam-b-confirm",
+    "[data-vam-message]",
+    ".vam-b-more",
+    ".vam-b-updated",
+];
+
+/// What a page wears beside VAM's pieces.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Wears {
+    /// The app's design reads a house name (FA-R337).
+    pub(super) house_names: bool,
+    /// The page has a design, so what is VAM's own has a fixed look (FA-R334).
+    pub(super) design: bool,
+    pub(super) motion: Motion,
+}
+
+/// How every house name starts.
+pub(super) const HOUSE_PREFIX: &str = "--h-";
+
+/// The part of [`HOST_CSS`] that `program` can use, in the file's order, and what it needs of
+/// [`HOUSE_CSS`]. With several programs, the screens of one app, what any of them can use
+/// (full-apps FA-R267).
+pub(super) fn style_of(programs: &[&Program], kind: Kind, parts: &Parts, wears: Wears) -> String {
     static SHEET: OnceLock<Vec<Rule>> = OnceLock::new();
     let sheet = SHEET.get_or_init(|| parse(HOST_CSS));
-    let allowed = allowed(program);
+    // `None` for all classes, as soon as one program borrows a look.
+    let allowed = programs.iter().try_fold(HashSet::new(), |mut all, p| {
+        all.extend(allowed(p, parts)?);
+        Some(all)
+    });
+    let calls: Vec<&Call> = programs.iter().flat_map(|p| Reached::of(p).calls).collect();
     // A page that borrows a look gets the whole style, but the value cards and the sizes of a
     // drawing are only for a chart, so their rules come with a chart alone (FA-R305).
-    let charted = Reached::of(program)
-        .calls
-        .iter()
-        .any(|c| c.name.ends_with("Chart"));
+    let charted = calls.iter().any(|c| c.name.ends_with("Chart"));
+    // The same for moves and an app with screens, so other pages keep their style (FA-R243).
+    let screens = programs.iter().any(|p| screened(p));
+    // And for the box of an HTML part, which other pages don't have.
+    let parted = calls.iter().any(|c| parts.get(&c.name).is_some());
     let may = |selector: &Selector| {
+        let moving = selector.classes.iter().any(|c| MOVES.contains(&c.as_str()));
         let launch = kind == Kind::App || !selector.text.contains(LAUNCH);
         let card = selector.text.starts_with(".vam-b-chart:has")
             || selector
@@ -229,12 +331,16 @@ pub(super) fn style_of(program: &Program, kind: Kind) -> String {
                 .iter()
                 .any(|c| CARD.contains(&c.as_str()) || DRAWN.contains(&c.as_str()));
         launch
+            && (parted || !selector.classes.iter().any(|c| c == "part"))
             && (charted || !card)
+            && (screens || !moving)
             && allowed
                 .as_ref()
                 .is_none_or(|a| selector.classes.iter().all(|c| a.contains(c.as_str())))
     };
     let mut kept = keep(sheet, &may);
+    // Before the helpers are dropped, as these read some.
+    kept.extend(house_rules(programs, parts, wears));
     drop_unread(&mut kept);
     let mut out = String::new();
     write(&kept, &mut out);
@@ -242,7 +348,7 @@ pub(super) fn style_of(program: &Program, kind: Kind) -> String {
 }
 
 /// The classes the pieces of `program` can bring. `None` for all of them.
-fn allowed(program: &Program) -> Option<HashSet<&'static str>> {
+fn allowed(program: &Program, parts: &Parts) -> Option<HashSet<&'static str>> {
     let reached = Reached::of(program);
     let mut allowed: HashSet<&str> = SHARED.iter().copied().collect();
     for call in &reached.calls {
@@ -255,12 +361,33 @@ fn allowed(program: &Program) -> Option<HashSet<&'static str>> {
         if borrows {
             return None;
         }
-        allowed.extend(classes(&call.name)?.into_iter().flatten());
+        if let Some(part) = parts.get(&call.name) {
+            allowed.extend(PART.iter().chain(SUBMIT));
+            let go = |p: &vam_page::Press| p.action.starts_with("go_");
+            if screened(program) && part.presses.iter().any(go) {
+                allowed.insert("go");
+            }
+        } else {
+            allowed.extend(classes(&call.name)?.into_iter().flatten());
+        }
+        if call.name == "Form" && moves(program, reached.text(call, "action")) {
+            allowed.insert("go");
+        }
         for n in &call.named {
             allowed.extend(option_classes(&call.name, &n.name));
         }
     }
     Some(allowed)
+}
+
+/// Only a screen of an app has names that start with `~`.
+fn screened(program: &Program) -> bool {
+    program.stmts.iter().any(|s| s.name.starts_with('~'))
+}
+
+/// Whether a form with this action is a move.
+fn moves(program: &Program, action: Option<&str>) -> bool {
+    action.is_some_and(|a| a.starts_with("go_")) && screened(program)
 }
 
 /// The mark the app sets on `<html>` for the first drawing of an app. A card never plays the

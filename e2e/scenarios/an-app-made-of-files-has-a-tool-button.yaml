@@ -1,0 +1,164 @@
+# Proves: FA-R390, FA-R391
+id: an-app-made-of-files-has-a-tool-button
+title: An app made of files has a tool button
+description: >
+  tools.json names a button that calls a connected tool. A first publish names the file and each wrong entry. The app then has the button in a table row, in a form and in an own block, on two screens. A test and an agent's press do not run it. The owner is asked each time, in VAM's words, no action of the app runs and its data stays.
+tags: [chat, apps, connectors]
+needs: process
+given:
+  - org-member
+  - org-administrator
+  - mock-linear-server
+  - agent-that-makes-apps-with-a-tool-button
+when:
+  - connector-node: { id: linear, enabled: true, as: org-administrator }
+  - connector-connect: { id: linear, piece: mock-linear-server, as: org-member }
+  - chat: { text: "e2e-step:build Write the Tickets app", as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:first Publish it", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+  - expect: { thread-records: { kind: message, role: tool, contains: "tools.json: `add`", and: "cannot also be an action name", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "tools.json: `go_ticket`", and: "none that starts with `go_`", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "tools.json: `mark_done`", and: "label is required", min: 1, fields: { kind: message } } }
+  - chat: { text: "e2e-step:mend Mend tools.json", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:test Test it", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:second Publish it", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:press Press the button", thread: continue, as: org-member }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Tickets } }
+then:
+  - expect: { thread: { role: tool, contains: "{\"button\":\"mark_done\",\"result\":\"connected_tool\"" } }
+  - expect: { thread: { role: tool, contains: "button_needs_tool" } }
+  - expect: { mock-requests: { piece: mock-linear-server, path: /mcp, with: "tool=save_issue", count: 0 } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.effects.0: mark_done } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: c1, body: { action: add, input: { ref: "ENG-12", title: "Fix the door" } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, fields: { status: ok, at.screen: tickets, page.clean.body: { matches: "(?s)Fix the door.*data-vam-action=\"mark_done\"" } } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: { at: { screen: ticket, values: { id: 1 } } }, fields: { status: ok, at.screen: ticket, page.clean.body: { matches: "(?s)data-vam-action=\"mark_done\".*data-vam-action=\"mark_done\"" } } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pages/{{pg}}/data", status: 200, remember: { field: currentVersion, as: v }, fields: { state: safe } }
+  # A tool button is no action of the app.
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 404, idempotencyKey: c2, body: { action: mark_done, input: { ticket: "ENG-12" } }, fields: { errorCode: action_not_found } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/mark_done/start", status: 200, body: { values: { ticket: "ENG-12" }, idempotency_key: k1 }, fields: { confirm_id: { matches: "^oc_" }, confirm.action_label: Mark the ticket done, confirm.tool_label: { present: true }, confirm.connection_label: { present: true }, confirm.effect: write, confirm.args.0.name: id, confirm.args.0.value: ENG-12 }, remember: { field: confirm_id, as: cid } }
+  - expect: { mock-requests: { piece: mock-linear-server, path: /mcp, lacks: [tool=save_issue] } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/confirm/{{cid}}", status: 200, body: { decision: confirm }, fields: { status: pending_approval, record_id: { present: true } } }
+  - expect: { approval: pending, tool: linear__save_issue }
+  - approve: { as: org-member }
+  - expect: { mock-requests: { piece: mock-linear-server, path: /mcp, with: "tool=save_issue", count: 1 } }
+  # The owner is asked again the next time.
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/actions/mark_done/start", status: 200, body: { values: { ticket: "ENG-12" }, idempotency_key: k2 }, fields: { confirm_id: { matches: "^oc_" }, confirm.action_label: Mark the ticket done } }
+  - expect: { mock-requests: { piece: mock-linear-server, path: /mcp, with: "tool=save_issue", count: 1 } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pages/{{pg}}/data", status: 200, fields: { currentVersion: "{{v}}" } }
+guards:
+  - vam:crates/vam-spec/src/app_files/tools.rs
+  - vam:crates/vam-spec/src/small_app.rs
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/use_app.rs
+  - vam:crates/vam-orchestrator/src/outside_action.rs
+  - vam:crates/vam-runtime/src/try_app/small.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/tickets/app.blocks
+          content: |
+            root = Page("Tickets", [menu, screen])
+            menu = Nav([tickets], icons: {tickets: "home"})
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/tickets/screens/tickets.blocks
+            content: |
+              route tickets() "Tickets"
+              screen = Column([list, add])
+              list = Table(data.tickets, [Col("Ticket", item.ref), Col("Title", item.title)], actions: [Button("Mark done", "mark_done", values: {ticket: item.ref}), Go("Open", ticket, id: item.id)], empty: "No tickets")
+              add = Form("add", [Input("ref", "Ticket", required: true), Input("title", "Title", required: true)], submit: "Add ticket")
+        - name: write_file
+          args:
+            path: apps/tickets/screens/ticket.blocks
+            content: |
+              route ticket(id: integer) "Ticket"
+              screen = Column([Back(), Heading(data.ticket.title), close, ping])
+              close = Form("mark_done", [Input("ticket", "Ticket", required: true)], submit: "Close in the tracker")
+              ping = CloseCard(data.ticket.ref)
+        - name: write_file
+          args:
+            path: apps/tickets/parts/close_card.html
+            content: |
+              <!-- CloseCard(ref) -->
+              <form data-vam-action="mark_done"><input type="hidden" name="ticket" value="{{ ref }}"><button type="submit">Done with {{ ref }}</button></form>
+        - name: write_file
+          args:
+            path: apps/tickets/queries.sql
+            content: |
+              -- name: tickets :many
+              select id, ref, title from ticket order by id;
+
+              -- name: ticket :one
+              select id, ref, title from ticket where id = :id;
+        - name: write_file
+          args:
+            path: apps/tickets/actions.sql
+            content: |
+              -- name: add (ref: text, title: text) :free "Added {ref}"
+              -- Adds one ticket
+              insert into ticket (ref, title) values (:ref, :title);
+        - name: write_file
+          args:
+            path: apps/tickets/tables.sql
+            content: |
+              -- one row per ticket
+              create table ticket (
+                id INTEGER primary key,
+                ref TEXT not null,
+                title TEXT not null
+              );
+        - name: write_file
+          args:
+            path: apps/tickets/sample.sql
+            content: |
+              insert into ticket (ref, title) values ('ENG-12', 'Fix the door');
+        - name: write_file
+          args:
+            path: apps/tickets/tools.json
+            content: |
+              {
+                "add": { "label": "Add", "tool": { "connection": "linear", "name": "save_issue" } },
+                "go_ticket": { "label": "Go", "tool": { "connection": "linear", "name": "save_issue" } },
+                "mark_done": { "label": " ", "tool": { "connection": "linear", "name": "save_issue" } }
+              }
+  - when: { step: first, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/tickets/app.blocks, kind: app, title: Tickets } } }
+  - when: { step: mend, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/tickets/tools.json
+          content: |
+            {
+              "mark_done": {
+                "label": "Mark the ticket done",
+                "tool": { "connection": "linear", "name": "save_issue" },
+                "args": { "id": "{ticket}", "state": "Done" },
+                "values": { "ticket": { "type": "string", "required": true } }
+              }
+            }
+  - when: { step: test, stepStart: true }
+    reply: { toolCall: { name: try_app, args: { path: apps/tickets/app.blocks, data: sample, presses: [{ button: mark_done, values: { ticket: "ENG-12" } }] } } }
+  - when: { step: second, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/tickets/app.blocks, kind: app, title: Tickets } } }
+  - when: { step: press, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: apps/tickets, button: mark_done, values: { ticket: "ENG-12" } } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: try_app }
+    reply: { text: Tested. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+  - when: { toolName: use_app }
+    reply: { text: Done. }
+status: active

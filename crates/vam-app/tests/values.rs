@@ -193,3 +193,41 @@ fn braces_inside_a_value_stay_and_the_message_is_cut() {
     let (_, message) = made("put", json!({"t": "é".repeat(500)}));
     assert_eq!(message, format!("t={}", "é".repeat(198)));
 }
+
+const BOOK: &str = "\
+-- name: book (lines: list(what: text, amount: number = 0, done: boolean = false) = null) :free \"{lines} lines\"
+insert into v (t, n, b) select value ->> 'what', value ->> 'amount', value ->> 'done' from json_each(:lines);
+";
+
+fn book(values: Value) -> (TempDir, CoreAnswer) {
+    let (dir, folder) = folder();
+    db(&folder, TABLES);
+    let files = [
+        ("tables.sql", TABLES),
+        ("queries.sql", QUERIES),
+        ("actions.sql", BOOK),
+    ];
+    let got = press(&folder, &files, "book", values);
+    (dir, got)
+}
+
+#[test]
+fn a_list_reaches_sql_with_the_defaults_of_each_row() {
+    let (_dir, got) = book(json!({"lines": [{"what": "a \"b\"", "amount": 5}, {"what": "c"}]}));
+    let rows = state(&got)["rows"].clone();
+    assert_eq!(rows[0]["t"], "a \"b\"");
+    assert_eq!(rows[0]["n"], 5.0);
+    assert_eq!(rows[1]["n"], 0.0);
+    assert_eq!(rows[1]["b"], 0);
+    assert_eq!(got.result.unwrap().message, "2 lines");
+
+    for values in [json!({}), json!({"lines": []})] {
+        let (_dir, got) = book(values);
+        assert_eq!(state(&got)["rows"], json!([]));
+        assert_eq!(got.result.unwrap().message, "0 lines");
+    }
+
+    let (_dir, got) = book(json!({"lines": [{"what": "a"}, {"what": "b", "amount": "x"}]}));
+    let words = error(&got).1;
+    assert!(words.contains("row 2, amount: must be a number"), "{words}");
+}

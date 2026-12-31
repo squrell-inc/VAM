@@ -1,23 +1,26 @@
 //! Running the questions of an app (full-apps FA-R9, FA-R16): `:many` gives a list of at most 200
 //! rows, `:one` its first row or null. All of them together stay under the size of an answer.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 
+use rusqlite::types::Value as Bound;
 use rusqlite::{Connection, Statement};
 use serde_json::{Map, Value};
 use vam_ask::lock::json_value;
 use vam_spec::app_ask::Column;
 use vam_spec::app_core::{
-    code, CoreAnswer, CorePart, Fault, Place, MAX_ANSWER_BYTES, MAX_QUESTION_ROWS, MAX_WRONG_CHARS,
-    TOO_MUCH,
+    code, CoreAnswer, CorePart, Fault, PageOf, Place, MAX_ANSWER_BYTES, MAX_QUESTION_ROWS,
+    MAX_WRONG_CHARS, TOO_MUCH,
 };
-use vam_spec::app_files::{App, Question};
+use vam_spec::app_files::{App, Question, Reading};
 use vam_spec::app_output::clip_chars;
 
 use crate::fault::{self, At, Batch};
+use crate::logic::Ended;
+use crate::place;
 use crate::rule::{self, List, Where};
-use crate::{answers, open, Run};
+use crate::{answers, open, reading, values, Run};
 
 /// A statement that did not run: the fault that it may be, and SQLite's error, if it was SQLite
 /// that stopped it.
@@ -120,18 +123,34 @@ pub fn json_size(value: &impl serde::Serialize) -> usize {
     serde_json::to_writer(&mut count, value).map_or(usize::MAX, |()| count.0)
 }
 
-/// How large the answer gets, and which question gives the most of it.
+/// How large the answer gets, and what gives the most of it: a question or reading logic.
 #[derive(Default)]
 pub struct Sizes<'a> {
     total: usize,
-    largest: Option<(usize, &'a Question)>,
+    largest: Option<Largest<'a>>,
+}
+
+struct Largest<'a> {
+    bytes: usize,
+    file: &'a str,
+    name: &'a str,
+    line: u32,
 }
 
 impl<'a> Sizes<'a> {
-    pub fn add(&mut self, question: &'a Question, bytes: usize) {
+    pub fn add_question(&mut self, question: &'a Question, bytes: usize) {
+        self.add(&question.file, &question.name, question.sql.line, bytes);
+    }
+
+    pub fn add(&mut self, file: &'a str, name: &'a str, line: u32, bytes: usize) {
         self.total = self.total.saturating_add(bytes);
-        if self.largest.is_none_or(|(most, _)| bytes > most) {
-            self.largest = Some((bytes, question));
+        if self.largest.as_ref().is_none_or(|most| bytes > most.bytes) {
+            self.largest = Some(Largest {
+                bytes,
+                file,
+                name,
+                line,
+            });
         }
     }
 
@@ -142,18 +161,16 @@ impl<'a> Sizes<'a> {
 
     /// The fault of an answer that is too large (FA-R16).
     pub fn too_much(&self) -> Fault {
-        const FIX: &str = "For this question choose fewer columns.";
-        // There is a largest one whenever the answer is too large.
-        match self.largest {
-            Some((_, question)) => answers::question_fault(question, TOO_MUCH, FIX),
-            None => Fault {
-                file: String::new(),
-                line: None,
-                place: None,
-                wrong: TOO_MUCH.to_string(),
-                fix: FIX.to_string(),
-            },
-        }
+        let (file, name, line) = self
+            .largest
+            .as_ref()
+            .map_or(("queries.sql", "", 1), |l| (l.file, l.name, l.line));
+        let fix = if file.ends_with(".sql") {
+            "For this question choose fewer columns."
+        } else {
+            "Give less from this function."
+        };
+        answers::fault_of(file, name, line, TOO_MUCH, fix)
     }
 }
 
@@ -163,39 +180,71 @@ pub enum NoData {
     Failed(Box<Failed>),
     /// All of it would be over the size of an answer.
     TooMuch(Fault),
+    /// Reading logic was not done in time, with the words that name it.
+    Late(Box<Fault>, String),
+    /// The record of the place is gone (FA-R252).
+    Gone,
 }
 
 impl NoData {
-    pub fn into_fault(self) -> Fault {
+    pub fn into_fault(self) -> Option<Fault> {
         match self {
-            NoData::Failed(bad) => bad.fault,
-            NoData::TooMuch(fault) => fault,
+            NoData::Failed(bad) => Some(bad.fault),
+            NoData::TooMuch(fault) => Some(fault),
+            NoData::Late(fault, _) => Some(*fault),
+            NoData::Gone => None,
         }
     }
 }
 
-/// Runs the questions and gives `answer` with their data in `state`, and in `more` those that
-/// have more rows. No part of it when one fails or when the whole answer is too large.
+/// Runs the questions of `place`, or all of them for an app without screens, and gives `answer`
+/// with their data in `state`, in `more` those that have more rows, and the place that was worked
+/// out (FA-R249). No part of it when one fails, when the whole answer is too large or when the
+/// place is gone.
 pub fn add(
     conn: &mut Connection,
     app: &App,
     run: &Run,
     mut answer: CoreAnswer,
+    place: Option<&place::Place>,
 ) -> Result<CoreAnswer, NoData> {
     let mut state = Map::new();
     let mut more = Vec::new();
+    let mut pages = BTreeMap::new();
     let mut sizes = Sizes::default();
     let mut list = List::default();
-    for question in &app.questions {
+    let mut values = place.map(|place| place.bound.clone()).unwrap_or_default();
+    let required = place.map(|place| place.required()).unwrap_or_default();
+    let mut at = place.map(|place| place.at.clone());
+    let mut questions: Vec<&Question> = app
+        .questions
+        .iter()
+        .filter(|question| place.is_none_or(|place| place.asks(app, &question.name)))
+        .collect();
+    // The one with pages goes first: it says which page the others are asked for.
+    questions.sort_by_key(|question| question.page.is_none());
+    for question in questions {
         run.running(&question.name);
         // What may still be kept. Past it the rows are only measured, to name the largest.
         let room = MAX_ANSWER_BYTES.saturating_sub(sizes.total);
-        let asked = list.under(conn, Where::Question, |conn| ask(conn, question, room));
+        let asked = list.under(conn, Where::Question, |conn| {
+            ask(conn, question, &values, &required, room)
+        });
         match asked {
             Ok(Ok(asked)) => {
-                sizes.add(question, asked.bytes);
+                if asked.gone {
+                    return Err(NoData::Gone);
+                }
+                sizes.add_question(question, asked.bytes);
                 if asked.more {
                     more.push(question.name.clone());
+                }
+                if let Some(page) = asked.page {
+                    values.insert("page".to_string(), Bound::Integer(page.page.into()));
+                    if let Some(at) = &mut at {
+                        at.values.insert("page".to_string(), page.page.into());
+                    }
+                    pages.insert(question.name.clone(), page);
                 }
                 if sizes.over() {
                     state.clear();
@@ -212,10 +261,48 @@ pub fn add(
             }
         };
     }
+    // Only what the place names runs at it (FA-R290), so that one failing function leaves the
+    // other screens working (FA-R292).
+    let readings = app
+        .readings
+        .iter()
+        .filter(|logic| place.is_none_or(|place| place.asks(app, &logic.name)));
+    reading::within_place_time(run, || {
+        for logic in readings {
+            run.running(&logic.name);
+            // The route's values that it takes (FA-R291), with the page that was given.
+            let given = reading::values(logic, at.as_ref());
+            let worked = match reading::work_out(conn, app, run, logic, &given) {
+                Ok(worked) => worked,
+                Err(ended) => return Err(no_reading(logic, ended)),
+            };
+            sizes.add(
+                &logic.file,
+                &logic.name,
+                logic.line,
+                json_size(&worked.data),
+            );
+            if worked.more {
+                more.push(logic.name.clone());
+            }
+            if sizes.over() {
+                state.clear();
+            } else {
+                state.insert(logic.name.clone(), worked.data);
+            }
+        }
+        Ok(())
+    })?;
     if !sizes.over() {
         answer.state = Some(state);
-        if !more.is_empty() {
-            answer.core.get_or_insert_with(CorePart::default).more = more;
+        if !more.is_empty() || at.is_some() {
+            let core = answer.core.get_or_insert_with(CorePart::default);
+            core.more = more;
+            core.pages = pages;
+            // Until there is a picture of the first screen, this data must not be saved as one.
+            core.old_picture = at.as_ref().is_some_and(|at| !place::is_first(app, at));
+            core.at = at;
+            core.went = place.is_some_and(|place| place.went);
         }
         // The exact size, of all that is printed.
         if json_size(&answer) <= MAX_ANSWER_BYTES {
@@ -225,18 +312,120 @@ pub fn add(
     Err(NoData::TooMuch(sizes.too_much()))
 }
 
+/// Why reading logic gives no data, as for a question that failed (FA-R292).
+fn no_reading(logic: &Reading, ended: Ended) -> NoData {
+    let fault = reading::fault(logic, &ended);
+    match ended {
+        Ended::TooSlow { .. } => NoData::Late(Box::new(fault), ended.words()),
+        Ended::Sql(stopped) => NoData::Failed(Box::new(Failed {
+            fault,
+            error: Some(stopped.error),
+        })),
+        _ => NoData::Failed(Box::new(Failed { fault, error: None })),
+    }
+}
+
 /// What one question gave.
-struct Asked {
+pub(crate) struct Asked {
     /// Not all of it when `bytes` is over the room that there was.
-    data: Value,
+    pub(crate) data: Value,
     more: bool,
+    /// The page that was given, of a question with `:page`.
+    page: Option<PageOf>,
+    /// It is the record of the place, and there is none.
+    gone: bool,
     /// At most the size of all of it as JSON.
     bytes: usize,
 }
 
-fn ask(
+/// The rows that were taken of one run of a question.
+#[derive(Default)]
+struct Taken {
+    list: Vec<Value>,
+    more: bool,
+    /// Rows stepped through.
+    seen: u64,
+    bytes: usize,
+}
+
+/// Steps through the question: skips `skip` rows and keeps at most `take`. With `count` it goes
+/// on to the end, else one row past what it takes tells that there are more.
+fn step(
+    statement: &mut Statement<'_>,
+    columns: &[Column],
+    (skip, take, count): (u64, u64, bool),
+    room: usize,
+    keep_fitting: bool,
+) -> rusqlite::Result<Taken> {
+    let names: Vec<usize> = columns.iter().map(|c| json_size(&c.name)).collect();
+    let mut rows = statement.raw_query();
+    let mut taken = Taken::default();
+    let end = skip.saturating_add(take);
+    while let Some(row) = rows.next()? {
+        // The one row too many is not read any further.
+        if !count && taken.seen == end {
+            taken.more = true;
+            break;
+        }
+        taken.seen = taken.seen.saturating_add(1);
+        if taken.seen <= skip || taken.seen > end {
+            continue;
+        }
+        let mut cells = Map::new();
+        for (i, column) in columns.iter().enumerate() {
+            let value = json_value(row.get_ref(i)?);
+            // A colon and a comma, or a brace, go with each cell.
+            let size = names.get(i).copied().unwrap_or_default() + json_size(&value) + 2;
+            taken.bytes = taken.bytes.saturating_add(size);
+            if taken.bytes <= room {
+                cells.insert(column.name.clone(), value);
+            }
+        }
+        if taken.bytes <= room {
+            taken.list.push(Value::Object(cells));
+        } else if !keep_fitting {
+            taken.list.clear();
+        }
+        // A question of one row is not stepped on: a later row could fail it.
+        if !count && end == 1 {
+            break;
+        }
+    }
+    Ok(taken)
+}
+
+/// The first `most` rows of a question, as many of them as `room` bytes hold: a list, or for a
+/// question of one row that row or null.
+pub(crate) fn first_rows(
     conn: &Connection,
     question: &Question,
+    values: &BTreeMap<String, Bound>,
+    most: u64,
+    room: usize,
+) -> rusqlite::Result<Option<Value>> {
+    let mut statement = conn.prepare(&question.sql.text)?;
+    let Ok(columns) = columns(&statement) else {
+        return Ok(None);
+    };
+    values::bind(&mut statement, values)?;
+    let most = match question.page {
+        Some(size) => most.min(size.into()),
+        None if question.many => most,
+        None => 1,
+    };
+    let mut list = step(&mut statement, &columns, (0, most, false), room, true)?.list;
+    Ok(Some(if question.many {
+        Value::Array(list)
+    } else {
+        list.pop().unwrap_or(Value::Null)
+    }))
+}
+
+pub(crate) fn ask(
+    conn: &Connection,
+    question: &Question,
+    values: &BTreeMap<String, Bound>,
+    required: &HashSet<&str>,
     room: usize,
 ) -> rusqlite::Result<Result<Asked, BadColumns>> {
     let mut statement = conn.prepare(&question.sql.text)?;
@@ -244,40 +433,75 @@ fn ask(
         Ok(columns) => columns,
         Err(bad) => return Ok(Err(bad)),
     };
-    let names: Vec<usize> = columns.iter().map(|c| json_size(&c.name)).collect();
-    let mut rows = statement.raw_query();
-    let mut list = Vec::new();
-    let (mut seen, mut bytes, mut more) = (0, 0_usize, false);
-    while let Some(row) = rows.next()? {
-        // The one row too many is not read any further.
-        if seen == MAX_QUESTION_ROWS {
-            more = true;
-            break;
-        }
-        seen += 1;
-        let mut cells = Map::new();
-        for (i, column) in columns.iter().enumerate() {
-            let value = json_value(row.get_ref(i)?);
-            // A colon and a comma, or a brace, go with each cell.
-            let size = names.get(i).copied().unwrap_or_default() + json_size(&value) + 2;
-            bytes = bytes.saturating_add(size);
-            if bytes <= room {
-                cells.insert(column.name.clone(), value);
+    values::bind(&mut statement, values)?;
+    let names_record = (1..=statement.parameter_count()).any(|at| {
+        let name = statement.parameter_name(at);
+        let name = name.and_then(|name| name.strip_prefix(':'));
+        name.is_some_and(|name| required.contains(name))
+    });
+    let mut page = None;
+    let taken = match question.page {
+        // It is stepped through as it is written: another `select` around it could lose its order.
+        Some(size) => {
+            let size = u64::from(size);
+            let asked = match values.get("page") {
+                Some(Bound::Integer(page)) => u64::try_from(*page).unwrap_or(1).max(1),
+                _ => 1,
+            };
+            let skip = |page: u64| (page - 1).saturating_mul(size);
+            let mut taken = step(
+                &mut statement,
+                &columns,
+                (skip(asked), size, true),
+                room,
+                false,
+            )?;
+            let last = taken.seen.div_ceil(size).clamp(1, u32::MAX.into());
+            let given = asked.min(last);
+            if given != asked {
+                let mut values = values.clone();
+                values.insert("page".to_string(), Bound::Integer(given as i64));
+                values::bind(&mut statement, &values)?;
+                taken = step(
+                    &mut statement,
+                    &columns,
+                    (skip(given), size, true),
+                    room,
+                    false,
+                )?;
             }
+            page = Some(PageOf {
+                page: given as u32,
+                last: last as u32,
+                total: taken.seen,
+            });
+            taken
         }
-        if bytes <= room {
-            list.push(Value::Object(cells));
-        } else {
-            list.clear();
+        None => {
+            let most = if question.many {
+                MAX_QUESTION_ROWS as u64
+            } else {
+                1
+            };
+            step(&mut statement, &columns, (0, most, false), room, false)?
         }
-        if !question.many {
-            break;
-        }
-    }
+    };
+    let Taken {
+        mut list,
+        more,
+        seen,
+        bytes,
+    } = taken;
     let data = if question.many {
         Value::Array(list)
     } else {
         list.pop().unwrap_or(Value::Null)
     };
-    Ok(Ok(Asked { data, more, bytes }))
+    Ok(Ok(Asked {
+        data,
+        more: more && question.many,
+        page,
+        gone: !question.many && seen == 0 && names_record,
+        bytes,
+    }))
 }

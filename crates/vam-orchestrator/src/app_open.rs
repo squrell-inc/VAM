@@ -2,9 +2,11 @@
 //! FA-R169). The route (`api/page_calls.rs`) checks the scope, the body and the page.
 //!
 //! An open wakes the app's machine, asks the core for one look with the files of the published
-//! version, and draws the page from what it says. The steps, in order:
+//! version, and draws the page from what it says. An app with screens is opened at a place, its
+//! first screen when none is asked for (FA-R255, FA-R256). The steps, in order:
 //!
-//! 1. Who may open (as a press), and the rate of this route.
+//! 1. Who may open (as a press), the rate of this route, and the place against the published
+//!    version, so that a wrong one starts no machine.
 //! 2. The open's place, last in the Space's line (`app_queue`). In it: the page, the Space and
 //!    who may open are read again, then the data, the machine ([`machine_for_open`]) and the look.
 //!    A run's machine that is on its way up or away gives the place back, and the open tries
@@ -22,8 +24,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use vam_spec::app_core::{code, CoreAsk, CoreError, Needs};
 use vam_spec::app_files::Files;
+use vam_spec::app_place::{self, At};
 use vam_spec::small_app::{is_small_app, page_data};
-use vam_storage::Cause;
+use vam_storage::{Cause, Drive9Layout};
 
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_call::{
@@ -33,6 +36,7 @@ use crate::app_call::{
 };
 use crate::app_call_page::{node_theme, with_page, DRAW_BUDGET};
 use crate::app_data::{CheckpointOutcome, Permit};
+use crate::app_manifest::AppManifest;
 use crate::app_queue::{queues, Busy, HEAD_WAIT};
 use crate::data_sets::saving::Why;
 use crate::manager::SessionManager;
@@ -58,6 +62,8 @@ pub(crate) struct OpenJob {
     pub page: PageRow,
     /// The authenticated caller's owner id.
     pub caller: String,
+    /// The `at` of the body, as it was sent.
+    pub at: Option<Value>,
 }
 
 /// What an open saw: the data, and the version and machine it saw them with.
@@ -69,6 +75,23 @@ pub(crate) struct Seen {
     data: Value,
     session_id: String,
     cold_start: bool,
+    /// The place that was looked at, of an app with screens.
+    place: Option<Place>,
+}
+
+/// A place that a machine was asked for and answered: as it is drawn, and as the answer of a
+/// route says it, with the title of the screen.
+pub(crate) struct Place {
+    pub at: At,
+    pub told: Value,
+}
+
+/// The place that a request asks for in one version.
+struct Asked {
+    /// The `page.json` that the version pins.
+    routes: Value,
+    /// `sent`, or the first screen. `None`: an app without screens.
+    at: Option<At>,
 }
 
 /// Why an open has no data (yet).
@@ -88,6 +111,12 @@ impl From<Reply> for NotSeen {
 pub(crate) async fn open(job: OpenJob) -> Reply {
     if let Err(reply) = at_the_door(&job.store, &job.page, &job.caller) {
         return reply;
+    }
+    // Refused before a machine starts (FA-R255). The place is checked again in the open's turn.
+    if job.at.is_some() {
+        if let Err(reply) = asked(&job.store, &job.page, job.at.as_ref()) {
+            return reply;
+        }
     }
     let task = tokio::spawn(async move {
         let started = std::time::Instant::now();
@@ -124,6 +153,86 @@ pub(crate) fn stay(
             Some(app_call::storage_unavailable())
         }
     }
+}
+
+/// The place that `sent` names in the version of `page` that is published, checked against the
+/// routes that it pins.
+fn asked(
+    store: &SqliteWorkflowStore,
+    page: &PageRow,
+    sent: Option<&Value>,
+) -> Result<(String, Asked), Reply> {
+    let version = store
+        .get_page_version(&page.page_id, page.current_version)
+        .map_err(|_| app_call::storage_unavailable())?
+        .ok_or_else(app_call::storage_unavailable)?;
+    let routes = off_the_runtime(|| {
+        page_publish::read_app_file(
+            &node_layout(),
+            &page.space_id,
+            &version.manifest_hash,
+            crate::app_manifest::MANIFEST_FILE,
+        )
+    })
+    .ok()
+    .flatten()
+    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    .ok_or_else(|| {
+        tracing::warn!(page = %page.page_id, "the published page.json was not read");
+        app_call::storage_unavailable()
+    })?;
+    let at = match sent {
+        Some(sent) => Some(app_place::check(&routes, sent).map_err(|wrong| {
+            let words = format!("{} {}", wrong.field, wrong.words);
+            Reply::error(400, "InvalidArgument", "input_invalid", words)
+                .with("field", Value::String(wrong.field))
+        })?),
+        None => app_place::first(&routes),
+    };
+    Ok((version.manifest_hash, Asked { routes, at }))
+}
+
+/// The place that the machine answered, `told`, if it is to be believed (FA-R266): it passes
+/// FA-R255 for the version that ran and differs from the place `asked` for in nothing but the
+/// value `page`. Its title comes from the pinned `page.json`. `Ok(None)`: an app without screens,
+/// and no place. `Err`: the answer is damaged.
+pub(crate) fn believed(
+    routes: &Value,
+    asked: Option<&At>,
+    told: Option<&At>,
+) -> Result<Option<Place>, ()> {
+    let (asked, told) = match (asked, told) {
+        (None, None) => return Ok(None),
+        (Some(asked), Some(told)) => (asked, told),
+        _ => return Err(()),
+    };
+    let sent = serde_json::to_value(told).map_err(|_| ())?;
+    let at = app_place::check(routes, &sent).map_err(|_| ())?;
+    // A whole number is compared exactly, so that no other record passes for the one asked for.
+    let same =
+        |a: &Value, b: &Value| a == b || (a.is_f64() || b.is_f64()) && a.as_f64() == b.as_f64();
+    let values = at.values.len() == asked.values.len()
+        && asked.values.iter().all(|(name, asked)| {
+            at.values.get(name).is_some_and(|got| {
+                same(asked, got) || name == "page" && asked.is_i64() && got.is_i64()
+            })
+        });
+    if !values || at.screen != asked.screen || told.menu != asked.menu || at.back != asked.back {
+        return Err(());
+    }
+    let told = told_of(routes, &at);
+    Ok(Some(Place { at, told }))
+}
+
+/// `at` as an answer names it, with the title from the pinned `page.json`.
+pub(crate) fn told_of(routes: &Value, at: &At) -> Value {
+    json!({
+        "screen": &at.screen,
+        "title": app_place::title(routes, &at.screen),
+        "values": &at.values,
+        "menu": &at.menu,
+        "back": at.back,
+    })
 }
 
 /// Whether `page` is an app that can be opened: an old app has no look (FA-R150).
@@ -194,6 +303,8 @@ async fn in_the_turn(job: &OpenJob) -> Result<Seen, NotSeen> {
         .map_err(|_| app_call::storage_unavailable())?
         .ok_or_else(crate::page_data::page_not_found)?;
     let (owner, agent) = may_press(store, &page, &job.caller, opens)?;
+    // The version may be a newer one than at the door, so the place is checked against it.
+    let (manifest_hash, place) = asked(store, &page, job.at.as_ref())?;
     let manifest = pinned_manifest(store, &page).await?;
     let layout = node_layout();
     data_before_a_start(store, &layout, &page, &manifest).await?;
@@ -214,35 +325,61 @@ async fn in_the_turn(job: &OpenJob) -> Result<Seen, NotSeen> {
     store
         .app_use
         .opened(&target.session_id, crate::spaces::now());
-    data_in_the_session(store, &layout, &page, &manifest, &target.session_id)?;
-    let has_data = has_data(store, &layout, &page)?;
-    let version = store
-        .get_page_version(&page.page_id, page.current_version)
-        .map_err(|_| app_call::storage_unavailable())?
-        .ok_or_else(app_call::storage_unavailable)?;
-    // The files of the published version, never those of the workspace (FA-R40).
-    let files = off_the_runtime(|| {
-        small_app::pinned_files(&layout, &page.space_id, &version.manifest_hash)
-    })
-    .map_err(|why| {
-        tracing::warn!(page = %page.page_id, why, "the published files were not read");
-        app_call::storage_unavailable()
-    })?;
-    // Nothing is saved after a look (FA-R41), also not by what an earlier request left open in a
-    // run's machine.
-    store.app_data.take_back(&target.session_id);
-    let data = look(store, &page, &target, files, has_data).await;
+    // What was not sent is left to the core, which takes the first screen then.
+    let sent = job.at.as_ref().and(place.at.clone());
+    let looked = look_in(
+        store,
+        &layout,
+        &page,
+        &manifest,
+        &manifest_hash,
+        &target,
+        sent,
+    )
+    .await;
     store
         .app_use
         .opened(&target.session_id, crate::spaces::now());
-    let data = data?;
+    let (data, told) = looked?;
+    let place = believed(&place.routes, place.at.as_ref(), told.as_ref()).map_err(|()| {
+        tracing::warn!(page = %page.page_id, "the core answered another place than asked for");
+        bad_output("the core's answer is for another place than the one asked for")
+    })?;
     Ok(Seen {
         page,
-        manifest_hash: version.manifest_hash,
+        manifest_hash,
         data,
         session_id: target.session_id,
         cold_start: target.cold_start,
+        place,
     })
+}
+
+/// The look of an open, once there is a machine: the data of the place `sent`, and the place
+/// that the core says it is of, which the caller has to check with [`believed`]. The machine
+/// holds the app's data, and the files are those of the version stored as `manifest_hash`. The
+/// caller holds the Space's turn. An agent's `use_app` calls it too, on its run's own machine.
+pub(crate) async fn look_in(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    page: &PageRow,
+    manifest: &AppManifest,
+    manifest_hash: &str,
+    target: &Target,
+    sent: Option<At>,
+) -> Result<(Value, Option<At>), Reply> {
+    data_in_the_session(store, layout, page, manifest, &target.session_id)?;
+    let has_data = has_data(store, layout, page)?;
+    // The files of the published version, never those of the workspace (FA-R40).
+    let files = off_the_runtime(|| small_app::pinned_files(layout, &page.space_id, manifest_hash))
+        .map_err(|why| {
+            tracing::warn!(page = %page.page_id, why, "the published files were not read");
+            app_call::storage_unavailable()
+        })?;
+    // Nothing is saved after a look (FA-R41), also not by what an earlier request left open in a
+    // run's machine.
+    store.app_data.take_back(&target.session_id);
+    look(store, page, target, files, has_data, sent).await
 }
 
 /// One look at the app's data, and the one prepare that a look can ask for (FA-R153).
@@ -252,10 +389,11 @@ async fn look(
     target: &Target,
     files: Files,
     has_data: bool,
-) -> Result<Value, Reply> {
+    at: Option<At>,
+) -> Result<(Value, Option<At>), Reply> {
     let asked = CoreAsk::Look {
         data_folder: String::new(),
-        at: None,
+        at: at.clone(),
     };
     let answered = small_app::ask_within(
         target,
@@ -278,7 +416,7 @@ async fn look(
             "the core does not say what the app's data needs",
         ));
     };
-    prepare(store, page, target, files, has_data, needs).await
+    prepare(store, page, target, files, has_data, needs, at).await
 }
 
 /// Sends the prepare that makes the tables, runs the missing changes or repairs, and allows the
@@ -291,7 +429,8 @@ async fn prepare(
     files: Files,
     has_data: bool,
     needs: Needs,
-) -> Result<Value, Reply> {
+    at: Option<At>,
+) -> Result<(Value, Option<At>), Reply> {
     let permit = Permit {
         page_id: page.page_id.clone(),
         why: Why {
@@ -304,7 +443,7 @@ async fn prepare(
         },
     };
     let (answered, saved) =
-        small_app::prepare(store, target, &page.path, files, has_data, permit).await;
+        small_app::prepare(store, target, &page.path, files, has_data, at, permit).await;
     let answered = answered.map_err(unanswered)?;
     if !answered.answer.ok {
         // The changes are not asked for twice.
@@ -319,6 +458,13 @@ async fn prepare(
         tracing::warn!(page = %page.page_id, ?saved, "what an open prepared was not saved");
     }
     let core = answered.core.clone();
+    // The record can be gone only after the changes ran (FA-R257).
+    if core.gone {
+        return Err(core_refusal(Some(CoreError {
+            code: code::NOT_THERE.to_string(),
+            message: "This is no longer here.".to_string(),
+        })));
+    }
     // Without data, the changes are saved and a question failed after them (FA-R44).
     screen(answered).ok_or_else(|| {
         core_refusal(Some(CoreError {
@@ -328,10 +474,11 @@ async fn prepare(
     })
 }
 
-/// The data of an answer, as a page keeps and draws it.
-fn screen(answered: Answered) -> Option<Value> {
+/// The data of an answer, as a page keeps and draws it, and the place that it says it is of.
+fn screen(answered: Answered) -> Option<(Value, Option<At>)> {
     let state = answered.answer.state?;
-    Some(page_data(state, &answered.core.more))
+    let data = page_data(state, &answered.core.more, &answered.core.pages);
+    Some((data, answered.core.at))
 }
 
 fn asks_for_a_prepare(error: Option<&CoreError>) -> bool {
@@ -365,18 +512,24 @@ pub(crate) async fn drawn(
         data,
         session_id,
         cold_start,
+        place,
     } = seen;
-    let reply = Reply::ok(json!({
+    let mut reply = Reply::ok(json!({
         "status": status::OK,
         "coldStart": cold_start,
         "durationMs": started.elapsed().as_millis() as u64,
     }));
+    let at = place.map(|place| {
+        reply.body["at"] = place.told;
+        place.at
+    });
     let draw = page_publish::read_app_rendered_guarded(
         node_layout(),
         page.space_id.clone(),
         manifest_hash,
         page.path.clone(),
         AppData::Call(data),
+        at,
         node_theme(store),
     );
     let draw = async { draw.await.map(|drawn| drawn.map_err(String::from)) };
@@ -426,6 +579,56 @@ mod tests {
             assert!(check_open_rate(&limiter, "u", "pg", at).is_ok(), "call {n}");
         }
         assert!(check_open_rate(&limiter, "u", "pg", now + half * 120).is_err());
+    }
+
+    /// FA-R266: what is believed of a place that the machine answers.
+    #[test]
+    fn a_machines_place_is_believed_only_for_the_place_asked_for() {
+        let routes = json!({
+            "screens": {
+                "people": {"title": "People", "menu": true, "values": {
+                    "q": {"type": "string", "default": ""},
+                    "page": {"type": "integer", "default": 1},
+                }},
+                "person": {"title": "Person", "menu": false, "values": {
+                    "id": {"type": "integer", "required": true},
+                }},
+            },
+            "first": "people",
+        });
+        let at = |sent: Value| app_place::check(&routes, &sent).expect("a place");
+        let asked = at(json!({"screen": "people", "values": {"page": 9}}));
+        let answered = |told: At| believed(&routes, Some(&asked), Some(&told));
+
+        // The last page was given in place of the one asked for.
+        let last = at(json!({"screen": "people", "values": {"page": 3}}));
+        let place = answered(last).ok().flatten().expect("believed");
+        assert_eq!(
+            place.told,
+            json!({"screen": "people", "title": "People", "values": {"q": "", "page": 3},
+                   "menu": "people", "back": false})
+        );
+        for other in [
+            json!({"screen": "people", "values": {"q": "a", "page": 9}}),
+            json!({"screen": "people", "values": {"page": 9}, "back": true}),
+            json!({"screen": "person", "values": {"id": 1}, "menu": "people"}),
+        ] {
+            assert!(answered(at(other.clone())).is_err(), "{other}");
+        }
+        let mut unknown = asked.clone();
+        unknown.screen = "nobody".to_string();
+        assert!(answered(unknown).is_err());
+        let mut unmarked = asked.clone();
+        unmarked.menu = None;
+        assert!(answered(unmarked).is_err());
+
+        let record = at(json!({"screen": "person", "values": {"id": 9_007_199_254_740_993_i64}}));
+        let other = at(json!({"screen": "person", "values": {"id": 9_007_199_254_740_992_i64}}));
+        assert!(believed(&routes, Some(&record), Some(&other)).is_err());
+        // An older core answers no place, and an app without screens has none.
+        assert!(believed(&routes, Some(&asked), None).is_err());
+        assert!(believed(&json!({}), None, Some(&asked)).is_err());
+        assert!(matches!(believed(&json!({}), None, None), Ok(None)));
     }
 
     /// FA-R150: the allowlist of an App key has no row for the route.

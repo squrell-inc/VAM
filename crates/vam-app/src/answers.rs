@@ -8,6 +8,7 @@ use vam_spec::app_files::{App, Question};
 use vam_spec::app_output::clip_chars;
 
 use crate::open::{self, Unusable};
+use crate::place::Place as Shown;
 use crate::rows::{self, NoData};
 use crate::{rule, Run};
 
@@ -18,6 +19,9 @@ pub use vam_spec::app_core::LATE;
 const TOO_SLOW_WORDS: &str = "it took longer than it may";
 /// The fix for a question whose time ran out.
 pub const LATE_FIX: &str = "Make the questions do less work.";
+
+/// What a look and a prepare say when the record of the place is gone (FA-R252, FA-R257).
+const GONE_WORDS: &str = "This is no longer here.";
 
 /// An answer with an `error`, and no data.
 fn error(code: &str, message: String) -> CoreAnswer {
@@ -48,6 +52,12 @@ pub fn failed(code: &str, words: String) -> CoreAnswer {
         _ => words,
     };
     error(code, message)
+}
+
+/// The answer of a press that would change a column by no allowed step (FA-R263): the sentence of
+/// its line and no other words.
+pub fn step_not_allowed(sentence: &str) -> CoreAnswer {
+    error(code::STEP_NOT_ALLOWED, sentence.to_string())
 }
 
 pub fn too_slow() -> CoreAnswer {
@@ -108,6 +118,12 @@ pub fn saved_without_data(message: String, fault: Option<Fault>) -> CoreAnswer {
         }),
         ..CoreAnswer::default()
     }
+}
+
+/// `answer` of something saved, whose place is gone (FA-R259).
+pub fn gone_after(mut answer: CoreAnswer) -> CoreAnswer {
+    answer.core.get_or_insert_with(CorePart::default).gone = true;
+    answer
 }
 
 /// The answer of a change that failed, after all of them are undone (FA-R68).
@@ -201,14 +217,16 @@ pub fn with_faults(faults: Vec<Fault>) -> CoreAnswer {
 }
 
 /// The answer of a look or a prepare from its questions: the data, or why there is none.
-pub fn seen(conn: &mut Connection, app: &App, run: &Run) -> CoreAnswer {
+pub fn seen(conn: &mut Connection, app: &App, place: Option<&Shown>, run: &Run) -> CoreAnswer {
     let empty = CoreAnswer {
         ok: true,
         ..CoreAnswer::default()
     };
-    match rows::add(conn, app, run, empty) {
+    match rows::add(conn, app, run, empty, place) {
         Ok(answer) => answer,
+        Err(NoData::Gone) => failed(code::NOT_THERE, GONE_WORDS.to_string()),
         Err(NoData::TooMuch(fault)) => failed(code::TOO_MUCH_DATA, fault.to_string()),
+        Err(NoData::Late(_, words)) => failed(code::TOO_SLOW, words),
         Err(NoData::Failed(bad)) => match bad.error.as_ref() {
             // A damaged file, another writer and the time are not faults of the files.
             Some(e) if open::stopped(e).0.is_some() => sqlite(e),

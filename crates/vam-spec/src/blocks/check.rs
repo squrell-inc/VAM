@@ -10,10 +10,21 @@ use super::model::{Call, Expr, ExprKind, PathRoot, Stmt};
 use super::parse::{parse_inner, valid_name};
 use super::schema::{nearest, num_type, stype};
 use super::{ask, Kind};
+use crate::app_files::design::is_class_arg;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use vam_page::{FileSource, ReadError};
+
+/// The check of an app with screens (full-apps FA-R243 to FA-R248).
+#[path = "screens.rs"]
+pub(super) mod screens;
+
+#[path = "part_use.rs"]
+mod part_use;
+
+#[path = "class_use.rs"]
+mod class_use;
 
 pub(crate) const MAX_COLS: usize = 12;
 pub(crate) const MAX_ROW_ACTIONS: usize = 3;
@@ -73,6 +84,8 @@ struct Ctx {
     /// The row schema inside a Table, List or chart ({} when unknown).
     item: Option<Rc<Value>>,
     parent: String,
+    /// The parent of `parent`.
+    grand: String,
     in_form: bool,
     /// The box this is in, at any depth: `Dialog` or `Detail`.
     in_box: Option<&'static str>,
@@ -82,6 +95,7 @@ struct Ctx {
 impl Ctx {
     fn parent(&self, p: &str) -> Ctx {
         Ctx {
+            grand: self.parent.clone(),
             parent: p.to_string(),
             ..self.clone()
         }
@@ -97,6 +111,10 @@ pub(crate) struct Checker<'a> {
     manifest: Option<&'a Value>,
     schema: Option<Value>,
     files: Option<&'a dyn FileSource>,
+    /// See [`super::CheckOptions::stored`].
+    pub(crate) stored: bool,
+    /// The app has a design, which its `Html` blocks are read for.
+    pub(crate) designed: bool,
     pub(crate) issues: Vec<Issue>,
     seen: HashSet<String>,
     pub(crate) used_actions: Vec<String>,
@@ -111,6 +129,12 @@ pub(crate) struct Checker<'a> {
     /// The row schema of each `Table` and `List` of the `Filter` being checked.
     filtered: Option<Vec<Rc<Value>>>,
     aborted: bool,
+    /// Set while a screen of an app with screens is checked with its frame.
+    screens: Option<screens::Screens<'a>>,
+    /// The HTML parts of the app.
+    pub(crate) parts: Option<&'a super::parts::Parts>,
+    /// The app is made of files, so a piece takes `class:` (full-apps FA-R330).
+    pub(crate) classes: bool,
 }
 
 fn relocate(e: &mut Expr, line: u32, col: u32) {
@@ -150,6 +174,11 @@ fn has_scheme(v: &str) -> bool {
     }
 }
 
+/// Whether an object of the schema may have fields that it does not name (`x-open`).
+fn is_open(node: &Value) -> bool {
+    node.get("x-open") == Some(&Value::Bool(true))
+}
+
 /// An input of type `list`: rows, which only an agent can send (UA-R8).
 fn is_list(field: &Value) -> bool {
     field.get("type").and_then(Value::as_str) == Some("list")
@@ -186,6 +215,8 @@ impl<'a> Checker<'a> {
             manifest,
             schema,
             files,
+            stored: false,
+            designed: false,
             issues: Vec::new(),
             seen: HashSet::new(),
             used_actions: Vec::new(),
@@ -198,6 +229,9 @@ impl<'a> Checker<'a> {
             html_cache: HashMap::new(),
             filtered: None,
             aborted: false,
+            screens: None,
+            parts: None,
+            classes: false,
         }
     }
 
@@ -363,7 +397,8 @@ impl<'a> Checker<'a> {
                 "use components instead of Html",
             );
         }
-        if let Some(m) = self.manifest {
+        // With screens, an action is unused only if no screen uses it.
+        if let Some(m) = self.manifest.filter(|_| self.screens.is_none()) {
             let acts: Vec<String> = m
                 .get("actions")
                 .and_then(Value::as_object)
@@ -446,7 +481,8 @@ impl<'a> Checker<'a> {
                 return None;
             }
             let Some(s) = self.by_name.get(name.as_str()).copied() else {
-                let opts = nearest(name, self.by_name.keys().copied(), 3);
+                let side = |n: &str| n.starts_with('~') == name.starts_with('~');
+                let opts = nearest(name, self.by_name.keys().copied().filter(|n| side(n)), 3);
                 let fix = if opts.is_empty() {
                     format!("add {name} = ... or fix the name")
                 } else {
@@ -715,7 +751,11 @@ impl<'a> Checker<'a> {
                 "add at least one item",
             );
         }
-        if what == "children" && ctx.parent == "Page" && self.kind == Kind::App {
+        if what == "children"
+            && ctx.parent == "Page"
+            && self.kind == Kind::App
+            && self.screens.is_none()
+        {
             self.nav_alone(items, path);
         }
         for (i, it) in items.iter().enumerate() {
@@ -734,7 +774,12 @@ impl<'a> Checker<'a> {
             // In a row its own refusal is more helpful (AL-R310).
             let dialog_in_row =
                 ctx.item.is_some() && matches!(&it2.kind, ExprKind::Comp(c) if c.name == "Dialog");
+            // A move stands where a Button may stand.
+            let a_move = self.screens.is_some()
+                && only.contains(&"Button")
+                && matches!(&it2.kind, ExprKind::Comp(c) if c.name == "Go");
             if !only.is_empty()
+                && !a_move
                 && !dialog_in_row
                 && !matches!(&it2.kind, ExprKind::Comp(c) if only.contains(&c.name.as_str()))
             {
@@ -845,7 +890,7 @@ impl<'a> Checker<'a> {
         self.html_bytes += h.len();
         let key = (e.line, e.col);
         if !self.html_cache.contains_key(&key) {
-            let found = check_html(h, self.files);
+            let found = check_html(h, self.files, self.stored, self.designed);
             self.html_cache.insert(key, found);
         }
         let found = self.html_cache.get(&key).cloned().unwrap_or_default();
@@ -1254,7 +1299,9 @@ impl<'a> Checker<'a> {
                     .first()
                     .map(|o| format!("did you mean \"{o}\"? "))
                     .unwrap_or_default();
-                self.err(
+                let tell = if is_open(node) { Self::warn } else { Self::err };
+                tell(
+                    self,
                     Code::BadPath,
                     path,
                     (e.line, e.col),
@@ -1641,6 +1688,9 @@ impl<'a> Checker<'a> {
     ) -> Option<Value> {
         let at = (e.line, e.col);
         let text = ptxt(root, parts);
+        if root == PathRoot::Data && !self.here_ok(parts, e, path) {
+            return None;
+        }
         let mut node: Value = match root {
             PathRoot::Item => match &ctx.item {
                 None => {
@@ -1707,13 +1757,14 @@ impl<'a> Checker<'a> {
                         format!("did you mean {}? ", w.join("."))
                     })
                     .unwrap_or_default();
-                self.err(
-                    Code::BadPath,
-                    path,
-                    at,
-                    format!("{} has no field '{part}'", walked.join(".")),
-                    format!("{hint}fields: {fields}"),
-                );
+                let wrong = format!("{} has no field '{part}'", walked.join("."));
+                let fix = format!("{hint}fields: {fields}");
+                // The sample rows may not show every field of what reading logic gives.
+                if is_open(&node) {
+                    self.warn(Code::BadPath, path, at, wrong, fix);
+                    return Some(Value::Object(Default::default()));
+                }
+                self.err(Code::BadPath, path, at, wrong, fix);
                 return None;
             };
             let next = next.clone();
@@ -1751,8 +1802,22 @@ impl<'a> Checker<'a> {
         let cat = self.cat;
         let name = call.name.as_str();
         let at = (e.line, e.col);
-        let Some(spec) = cat.component(name) else {
-            let names: Vec<&str> = cat.components.iter().map(|c| c.name.as_str()).collect();
+        let with_screens = self.screens.is_some();
+        let found = cat.component(name).filter(|c| with_screens || !c.screens);
+        if found.is_none() {
+            if let Some(parts) = self.parts {
+                if self.part_use(parts, call, e, path, ctx) {
+                    return;
+                }
+            }
+        }
+        let Some(spec) = found else {
+            let names: Vec<&str> = cat
+                .components
+                .iter()
+                .filter(|c| with_screens || !c.screens)
+                .map(|c| c.name.as_str())
+                .collect();
             let alias = cat.aliases.get(name).cloned();
             let sug = alias.or_else(|| nearest(name, names.iter().copied(), 1).into_iter().next());
             let mut fix = String::new();
@@ -1788,6 +1853,10 @@ impl<'a> Checker<'a> {
                 return;
             }
         }
+        self.class_args(call, path, ctx);
+        if self.screen_comp(call, e, path, ctx) {
+            return;
+        }
         self.placement(spec, e, path, ctx);
         if spec.placement == Some(Placement::NotInRow) && ctx.item.is_some() {
             self.err(
@@ -1800,7 +1869,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let sig = spec.signature();
-        let mut all: Vec<PropSpec> = spec.props.clone();
+        let mut all: Vec<PropSpec> = spec.props.iter().filter(|p| !p.screens).cloned().collect();
         if spec.painted {
             all.extend(cat.common.iter().cloned());
         }
@@ -1859,6 +1928,10 @@ impl<'a> Checker<'a> {
         for n in &call.named {
             let k = n.name.as_str();
             let loc = (n.line, n.col);
+            // Checked by `class_args`.
+            if self.classes && is_class_arg(k) {
+                continue;
+            }
             if given.iter().any(|(g, _, _)| g == k) {
                 self.err(
                     Code::DuplicateProp,
@@ -2008,7 +2081,10 @@ impl<'a> Checker<'a> {
         if name == "Ask" {
             self.ask_words(&given, path);
         }
-        if matches!(name, "Form" | "Button") && given.iter().any(|(g, _, _)| g == "action") {
+        if matches!(name, "Form" | "Button")
+            && given.iter().any(|(g, _, _)| g == "action")
+            && !self.a_move(name, &given, path, ctx)
+        {
             self.note_action(&given, path);
             self.check_action(name, &given, path, ctx);
         }

@@ -21,6 +21,7 @@ use crate::users::LOCAL_USER_ID;
 use crate::whose_words::{Cause, Clear, NotCounted, Unchecked};
 
 mod ask;
+mod screens;
 
 const CASH: &str = "apps/petty-cash";
 const RULE: &str = "builtin:use_app";
@@ -245,6 +246,7 @@ fn ended(
         app,
         button,
         values,
+        at,
     }) = parse(&to_args(args))
     else {
         panic!("not a press")
@@ -260,7 +262,7 @@ fn ended(
             user_id: LOCAL_USER_ID,
             action: &button,
             key: Some(&press_key(RUN, call_id)),
-            input_sha256: &press_hash(&app, &button, &values),
+            input_sha256: &press_hash(&app, &button, &values, at.as_ref()),
             input_bytes: 1,
             agent_run: Some(RUN),
         })
@@ -388,7 +390,8 @@ fn arguments_are_app_button_values_and_query_and_nothing_else() {
         Ok(Request::Press {
             app: CASH.into(),
             button: "add".into(),
-            values: Map::new()
+            values: Map::new(),
+            at: None
         })
     );
 }
@@ -566,7 +569,7 @@ fn a_long_button_list_gives_names_and_where_to_read_the_rest() {
         );
     }
     publish_app(&w, CASH, "Petty cash", &manifest(Value::Object(actions)));
-    let answer = answer::read(&cash(&w), json!({}), None);
+    let answer = answer::read(&cash(&w), json!({}), None, None);
     assert!(
         answer.ours.contains("the file under `buttonsIn`")
             && answer
@@ -585,7 +588,7 @@ fn a_long_button_list_gives_names_and_where_to_read_the_rest() {
     // An app made of files has its values in `actions.sql`, not in the file it is named by.
     let mut made_of_files = cash(&w);
     made_of_files.page.path = "apps/petty-cash/app.blocks".into();
-    let answer = answer::read(&made_of_files, json!({}), None);
+    let answer = answer::read(&made_of_files, json!({}), None, None);
     assert!(
         answer
             .app
@@ -601,23 +604,29 @@ fn data_over_16_kib_is_cut_and_says_where_the_rest_is() {
     let mut app = cash(&w);
     // `{"a":"…"}` is 8 bytes around the text.
     let of = |bytes: usize| json!({ "a": "x".repeat(bytes - 8) });
-    let whole = answer::read(&app, of(answer::MAX_DATA_BYTES), None).app;
+    let whole = answer::read(&app, of(answer::MAX_DATA_BYTES), None, None).app;
     assert!(whole.contains(r#""data":{"a":"x"#) && !whole.contains("cut to"));
-    let cut = answer::read(&app, of(answer::MAX_DATA_BYTES + 1), None).app;
+    let cut = answer::read(&app, of(answer::MAX_DATA_BYTES + 1), None, None).app;
     assert!(
         cut.contains("cut to the first 16384 of 16385 bytes"),
         "{cut}"
     );
     assert!(cut.contains("the rest is in the file apps/petty-cash/snapshot.json"));
     // A limit inside a character keeps the character out.
-    let wide = answer::read(&app, json!({ "a": format!("x{}", "é".repeat(9000)) }), None).app;
+    let wide = answer::read(
+        &app,
+        json!({ "a": format!("x{}", "é".repeat(9000)) }),
+        None,
+        None,
+    )
+    .app;
     assert!(
         wide.contains("cut to the first 16383 of"),
         "{}",
         &wide[..900]
     );
     app.manifest.snapshot = None;
-    let cut = answer::read(&app, of(20_000), None).app;
+    let cut = answer::read(&app, of(20_000), None, None).app;
     assert!(cut.contains("no snapshot file that holds the rest"));
 }
 
@@ -683,7 +692,7 @@ fn a_whole_number_passes_although_the_machine_sends_it_as_a_decimal() {
     let Request::Press { values, .. } = parse(&to_args(&delete(5))).unwrap() else {
         panic!()
     };
-    let press = check_press(&w.store, &place, "c1", CASH, "delete_row", &values).unwrap();
+    let press = check_press(&w.store, &place, "c1", CASH, "delete_row", &values, None).unwrap();
     assert_eq!(press.input["row"].to_string(), "5");
 }
 
@@ -1106,6 +1115,7 @@ async fn a_press_runs_on_no_other_machine() {
         CASH,
         "add",
         &json!({ "amount": 1 }).as_object().unwrap().clone(),
+        None,
     )
     .unwrap();
     let args = to_args(&add(1));

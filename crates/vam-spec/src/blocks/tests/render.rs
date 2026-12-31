@@ -1050,7 +1050,14 @@ mod confirm_popover {
 
 fn bypass(src: &str) -> Checked {
     Checked {
+        classes: Default::default(),
+        house_names: false,
+        design: None,
+        look: Vec::new(),
+        origins: Default::default(),
         made_of_files: false,
+        asked_first: vec![],
+        parts: Default::default(),
         program: crate::blocks::parse(src).unwrap(),
         kind: Kind::Card,
         schema: None,
@@ -1146,7 +1153,7 @@ mod html_blocks {
     }
 }
 
-const PNG: [u8; 67] = [
+pub(super) const PNG: [u8; 67] = [
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
     0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
@@ -1514,14 +1521,24 @@ mod golden {
         let heading = format!("\n## {name}\n");
         let recipe = guide.split_once(&heading).unwrap().1;
         let recipe = recipe.split("\n## ").next().unwrap();
-        let mut parts =
-            (recipe.split("```").skip(1).step_by(2)).map(|fence| fence.split_once('\n').unwrap().1);
-        let program = parts.next().unwrap();
-        let mut json = || serde_json::from_str::<Value>(parts.next().unwrap()).unwrap();
-        let manifest = json!({ "format": "blocks/1", "actions": json() });
+        // Its first fence is `app.blocks`; the actions and the data that the golden page is drawn
+        // with stand beside that page. `vam-app` runs the recipe's own SQL.
+        let program = recipe
+            .split("```")
+            .nth(1)
+            .unwrap()
+            .split_once('\n')
+            .unwrap()
+            .1;
+        let slug = name.replace(' ', "-");
+        let fixture = blocks_dir()
+            .join("golden")
+            .join(format!("recipe-{slug}.in.json"));
+        let fixture: Value = serde_json::from_str(&fs::read_to_string(fixture).unwrap()).unwrap();
+        let manifest = json!({ "format": "blocks/1", "actions": fixture["actions"] });
         let page = go_with(
             program,
-            &json(),
+            &fixture["data"],
             &theme(),
             &Files::default(),
             Kind::App,

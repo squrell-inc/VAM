@@ -1,0 +1,7 @@
+route deal(id: integer) "Deal"
+screen = Column([Heading(data.deal.title), facts, offer, won, lost, see])
+facts = Row([Stat("Worth", money(data.deal.value)), Stat("Stage", data.deal.stage)])
+offer = Button("Send offer", "offer_deal", values: {id: data.deal.id}, when: data.deal.stage == "Lead")
+won = Button("Won", "win_deal", values: {id: data.deal.id}, confirm: "Mark this deal as won?", when: data.deal.stage == "Offer")
+lost = Button("Lost", "lose_deal", values: {id: data.deal.id}, tone: "danger", confirm: "Mark this deal as lost?", when: data.deal.stage == "Lead" || data.deal.stage == "Offer")
+see = Go("See {data.deal.name}", person, id: data.deal.person)

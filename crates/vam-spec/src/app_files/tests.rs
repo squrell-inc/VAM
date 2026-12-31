@@ -158,10 +158,11 @@ fn a_file_that_an_app_does_not_have_is_refused_by_name() {
             "not the name of a change file",
             "changes/001-",
         ),
-        ("parts/a.blocks", "not in this part yet", "Remove it."),
-        ("logic/a.js", "not in this part yet", "Remove it."),
-        ("design/a.css", "not in this part yet", "Remove it."),
-        ("look.json", "not in this part yet", "Remove it."),
+        (
+            "logic/A.js",
+            "not the name of a file of logic",
+            "logic/people.js",
+        ),
         ("query.sql", "no file of this name", "queries.sql?"),
         ("Tables.sql", "no file of this name", "tables.sql?"),
         ("x", "no file of this name", "Remove it."),
@@ -1213,5 +1214,39 @@ fn published_tables_are_cut_and_compared_without_comments() {
         "create table t (a text) '",
     ] {
         assert!(!same_statements(old, other), "{other}");
+    }
+}
+
+mod logic;
+
+#[test]
+fn a_value_may_be_a_list_of_rows() {
+    let action = action_of(
+        "(lines: list(what: text, amount: number = 0), more: list(on: date) = null) :free \"{lines}\"",
+        "select :lines, :more",
+    );
+    assert_eq!(action.values[0].kind, ValueKind::List);
+    assert_eq!(
+        action.input_fields(),
+        json!({
+            "lines": {"type": "list", "required": true, "maxItems": 200, "fields": {
+                "what": {"type": "string", "required": true},
+                "amount": {"type": "number", "required": false},
+            }},
+            "more": {"type": "list", "required": false, "maxItems": 200, "fields": {
+                "on": {"type": "date", "required": true},
+            }},
+        })
+    );
+    let seventeen: Vec<String> = (0..17).map(|i| format!("f{i}: text")).collect();
+    for (value, words) in [
+        (format!("list({})", seventeen.join(", ")), "at most 16"),
+        ("list(a: list(b: text))".to_string(), "inside a list"),
+        ("list()".to_string(), "has no fields"),
+        ("list".to_string(), "what a row holds"),
+        ("list(a: text) = []".to_string(), "is not null"),
+    ] {
+        let text = format!("-- name: put (l: {value}) :free\nselect :l;\n");
+        says(ACTIONS, &text, &[words]);
     }
 }

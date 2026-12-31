@@ -1,0 +1,92 @@
+# Proves: FA-R320
+id: a-button-in-html-still-asks-first
+title: A button in HTML still asks first
+description: >
+  An HTML part has a form for an action that is marked to ask. The drawn page holds the question in that form. A second version that names an action the app does not have is not published.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:build Write the snack app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0.kind: app, pages.0.title: Snack money }, remember: { field: pages.0.pageId, as: pg } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: p1, body: { action: add, input: { title: "Tea", cost: "12" } }, fields: { status: ok, page.clean.body: { matches: "(?s)data-vam-action=.remove.*vam-b-confirm.*Are you sure\\?" } } }
+  - chat: { text: "e2e-step:unknown Change the app", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:second Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread-records: { kind: message, role: tool, contains: "parts/remove_list.html, line 3", and: "delete_all", min: 1, fields: { kind: message } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.version: 1 } }
+guards:
+  - vam:crates/vam-spec/src/app_files/mod.rs
+  - vam:crates/vam-spec/src/blocks/check.rs
+  - vam:crates/vam-spec/src/blocks/render.rs
+  - vam:crates/vam-spec/src/small_app.rs
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [RemoveList(data.items), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+        - name: write_file
+          args:
+            path: apps/snacks/parts/remove_list.html
+            content: |
+              <!-- RemoveList(rows) -->
+              <ul>{% for r in rows %}<li>{{ r.title }}
+              <form data-vam-action="remove"><input type="hidden" name="id" value="{{ r.id }}"><button type="submit">Remove</button></form></li>{% endfor %}</ul>
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { step: unknown, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/parts/remove_list.html
+          content: |
+            <!-- RemoveList(rows) -->
+            <ul>{% for r in rows %}<li>{{ r.title }}
+            <form data-vam-action="delete_all"><input type="hidden" name="id" value="{{ r.id }}"><button type="submit">Remove</button></form></li>{% endfor %}</ul>
+  - when: { step: second, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

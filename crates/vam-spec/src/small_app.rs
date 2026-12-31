@@ -9,18 +9,26 @@ use std::collections::{BTreeMap, HashSet};
 use serde_json::{json, Map, Value};
 
 use crate::app_ask::{Column, TableNotes};
+#[cfg(feature = "blocks")]
+use crate::app_core::TRIED_NAMES_ONLY;
 use crate::app_core::{
-    code, CoreAnswer, CorePart, Fault, Place, LATE, MAX_ANSWER_BYTES, MAX_FAULTS, MAX_WRONG_CHARS,
-    TOO_MUCH,
+    code, CoreAnswer, CorePart, Fault, PageOf, Place, LATE, MAX_ANSWER_BYTES, MAX_FAULTS,
+    MAX_WRONG_CHARS, TOO_MUCH,
 };
+use crate::app_files::design::PRINT_CSS;
 use crate::app_files::{self, Action, App, Files, Mark, Question, Screen, ValueDef, ValueKind};
 use crate::app_manifest::{
     self, is_risky_name, AppManifest, DEFAULT_TIMEOUT_SECS, FORMAT, MAX_MANIFEST_BYTES,
 };
 use crate::app_output::{clip_chars, read_core, MAX_APP_MESSAGE_CHARS};
 #[cfg(feature = "blocks")]
+use crate::app_place::At;
+#[cfg(feature = "blocks")]
+use crate::blocks::fill::NOT_THERE;
+#[cfg(feature = "blocks")]
 use crate::blocks::{
-    check_asking, draw_app_issues, CheckOptions, Checked, Issue, Kind, Severity, Theme,
+    check_asking, check_screen, design, draw_app_issues, with_here, CheckOptions, Checked, Code,
+    Issue, Kind, Severity, Theme,
 };
 use crate::v1::RunAppHandlerResponse;
 #[cfg(feature = "blocks")]
@@ -57,15 +65,8 @@ pub struct ReadApp {
 /// error is one fault for each file that is not text, the first [`MAX_FAULTS`] by name. The caller asks
 /// [`app_files::too_large`] before it reads a file.
 ///
-/// Publish and `try_app` both read through this, so both refuse what is not built yet (full-apps
-/// FA10): the files of `screens/` until its W6, and a `-- moves:` line until its W5.
-pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
-    let screens: Vec<String> = raw
-        .keys()
-        .filter(|name| name.starts_with("screens/"))
-        .cloned()
-        .collect();
-    raw.retain(|name, _| !name.starts_with("screens/"));
+/// Publish and `try_app` both read through this.
+pub fn read_app(raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
     let mut files = Files::new();
     let mut not_text = Vec::new();
     for (name, bytes) in raw {
@@ -86,37 +87,12 @@ pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault
     if !not_text.is_empty() {
         return Err(not_text);
     }
-    let mut app = app_files::read(&files).map_err(|mut faults| {
+    let app = app_files::read(&files).map_err(|mut faults| {
         for fault in faults.iter_mut().filter(|f| f.wrong == app_files::MISSING) {
             fault.fix = WRITE_IT.to_string();
         }
         faults
     });
-    let not_yet = |file: String, line, fix: &str| Fault {
-        file,
-        line,
-        place: None,
-        wrong: "not in this part yet".to_string(),
-        fix: fix.to_string(),
-    };
-    let mut early: Vec<Fault> = screens
-        .into_iter()
-        .map(|file| not_yet(clip_chars(&file, MAX_WRONG_CHARS), None, "Remove it."))
-        .collect();
-    let moves = files
-        .get("tables.sql")
-        .map(|sql| app_files::moves_lines(sql));
-    early.extend(moves.into_iter().flatten().map(|line| {
-        let fix = "Remove the `-- moves:` line.";
-        not_yet("tables.sql".to_string(), Some(line), fix)
-    }));
-    if !early.is_empty() {
-        let mut faults = app.err().unwrap_or_default();
-        faults.extend(early);
-        faults.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
-        faults.truncate(MAX_FAULTS);
-        app = Err(faults);
-    }
     Ok(ReadApp { files, app })
 }
 
@@ -223,6 +199,56 @@ fn trusted_columns(app: &App, core: &CorePart) -> Option<BTreeMap<String, Vec<Co
     (bytes <= MAX_ANSWER_BYTES).then(|| core.columns.clone())
 }
 
+/// Most bytes and levels of the shape of one reading logic.
+const MAX_SHAPE_BYTES: usize = 8 * 1024;
+const MAX_SHAPE_DEPTH: usize = 8;
+
+/// The shapes of the reading logic in the answer of a check (FA-R294). The machine is not
+/// trusted: a shape of no reading logic of the files, or one that is no plain schema or too
+/// large, is left out, and the page may then name any field of it.
+pub fn trusted_shapes(app: &App, answered: &Answered) -> BTreeMap<String, Value> {
+    answered
+        .core
+        .shapes
+        .iter()
+        .filter(|(name, _)| app.readings.iter().any(|r| r.name == **name))
+        .filter(|(_, shape)| is_shape(shape, 0))
+        .filter(|(_, shape)| shape.to_string().len() <= MAX_SHAPE_BYTES)
+        .map(|(name, shape)| (name.clone(), shape.clone()))
+        .collect()
+}
+
+fn is_shape(shape: &Value, depth: usize) -> bool {
+    let Some(shape) = shape.as_object() else {
+        return false;
+    };
+    let plain = |name: &str| {
+        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    depth <= MAX_SHAPE_DEPTH
+        && shape.iter().all(|(key, value)| match key.as_str() {
+            "type" => matches!(
+                value.as_str(),
+                Some("object" | "array" | "string" | "integer" | "number" | "boolean")
+            ),
+            "x-open" => value.is_boolean(),
+            "items" => is_shape(value, depth + 1),
+            "properties" => value.as_object().is_some_and(|fields| {
+                fields
+                    .iter()
+                    .all(|(name, field)| plain(name) && is_shape(field, depth + 1))
+            }),
+            _ => false,
+        })
+}
+
+/// Puts the shapes into the schema of a `page.json`, in place of the open one of each.
+pub fn shaped(page_json: &mut Value, shapes: &BTreeMap<String, Value>) {
+    for (name, shape) in shapes {
+        page_json["schema"]["properties"][name] = shape.clone();
+    }
+}
+
 /// The words of what is saved and whose screen can't be given (FA-R44).
 pub fn saved_unseen(core: &CorePart) -> String {
     unseen(core).map_or_else(
@@ -244,9 +270,11 @@ pub enum NotMade {
 pub fn made_page_json(
     app: &App,
     columns: &BTreeMap<String, Vec<Column>>,
+    shapes: &BTreeMap<String, Value>,
     max_secs: u64,
 ) -> Result<(AppManifest, Vec<u8>), NotMade> {
-    let made = page_json(app, columns, max_secs);
+    let mut made = page_json(app, columns, max_secs);
+    shaped(&mut made, shapes);
     let bytes = serde_json::to_vec(&made).map_err(|e| NotMade::Broken(e.to_string()))?;
     if bytes.len() > MAX_MANIFEST_BYTES {
         return Err(NotMade::TooBig);
@@ -259,6 +287,8 @@ pub fn made_page_json(
 /// The key of the page's data that names the questions with more rows than it holds (FA-R48).
 /// A question starts with a letter, so no question has this name.
 pub const MORE: &str = "_more";
+/// The key of the pages of the questions with `:page` in a page's data (FA-R251).
+pub const PAGES: &str = "_pages";
 
 /// The name of the app whose page is at `page_path`: `Some("todo")` for `apps/todo/app.blocks`,
 /// and nothing for any other path (FA-R30).
@@ -312,9 +342,16 @@ pub fn tested_app(path: &str) -> Option<(Vec<String>, bool)> {
 
 /// The data of a page as it is kept and drawn: `state` by question, and `_more` with the names of
 /// the questions that have more rows, when there are any (FA-R48).
-pub fn page_data(mut state: Map<String, Value>, more: &[String]) -> Value {
+pub fn page_data(
+    mut state: Map<String, Value>,
+    more: &[String],
+    pages: &BTreeMap<String, PageOf>,
+) -> Value {
     if !more.is_empty() {
         state.insert(MORE.to_string(), json!(more));
+    }
+    if !pages.is_empty() {
+        state.insert(PAGES.to_string(), json!(pages));
     }
     Value::Object(state)
 }
@@ -363,11 +400,15 @@ pub fn page_json(app: &App, columns: &BTreeMap<String, Vec<Column>>, timeout_sec
         .iter()
         .map(|action| (action.name.clone(), action_entry(action)))
         .collect();
-    let questions: Map<String, Value> = app
+    let mut questions: Map<String, Value> = app
         .questions
         .iter()
         .map(|q| (q.name.clone(), answer_shape(q, columns.get(&q.name))))
         .collect();
+    // Without sample rows nothing is known of reading logic; see `shaped`.
+    for reading in &app.readings {
+        questions.insert(reading.name.clone(), json!({}));
+    }
     let mut database = json!({ "file": "data/app.db" });
     if !app.notes.is_empty() {
         database["tables"] = table_notes(&app.notes);
@@ -386,6 +427,17 @@ pub fn page_json(app: &App, columns: &BTreeMap<String, Vec<Column>>, timeout_sec
         "schema": { "type": "object", "properties": questions },
         "database": database,
     });
+    // The print style of a design is pinned like any app's, and drawn as checked (FA-R345).
+    if app.design.as_ref().is_some_and(|d| d.print.is_some()) {
+        made["printCss"] = json!(PRINT_CSS);
+    }
+    if let Some(colour) = &app.colour {
+        made["accent"] = json!(colour);
+    }
+    // As an older app writes them, so a press asks the owner the same way (FA-R390, FA-R391).
+    if !app.tools.is_empty() {
+        made["effects"] = Value::Object(app.tools.clone());
+    }
     // An app without screens has neither (FA-R254).
     if !app.screens.is_empty() {
         let screens: Map<String, Value> = app
@@ -412,18 +464,7 @@ fn screen_entry(screen: &Screen) -> Value {
 fn input_fields(values: &[ValueDef]) -> Map<String, Value> {
     values
         .iter()
-        .map(|value| {
-            let kind = match value.kind {
-                ValueKind::Text => "string",
-                kind => kind.input_type(),
-            };
-            let mut field = json!({ "type": kind });
-            match &value.default {
-                None => field["required"] = json!(true),
-                Some(default) => field["default"] = default.clone(),
-            }
-            (value.name.clone(), field)
-        })
+        .map(|value| (value.name.clone(), page_field(value)))
         .collect()
 }
 
@@ -434,6 +475,21 @@ fn action_entry(action: &Action) -> Value {
         entry["description"] = json!(description);
     }
     entry
+}
+
+/// One value of an action as `page.json` holds it.
+fn page_field(value: &ValueDef) -> Value {
+    let kind = match value.kind {
+        ValueKind::Text => "string",
+        kind => kind.input_type(),
+    };
+    let mut field = json!({ "type": kind });
+    match &value.default {
+        None => field["required"] = json!(true),
+        Some(default) => field["default"] = default.clone(),
+    }
+    value.add_rows(&mut field, page_field);
+    field
 }
 
 /// The schema of a question's data: a list of rows, or one row or null. Without known columns
@@ -493,30 +549,44 @@ fn table_notes(notes: &TableNotes) -> Value {
 /// warnings, or at most 20 faults of it and of the marks in `actions.sql`, by file and line.
 #[cfg(feature = "blocks")]
 pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checked, Vec<Fault>> {
+    page_faults_tried(files, app, page_json, &[])
+}
+
+/// [`page_faults`], and each screen with HTML parts drawn with each of `tried`, the data of the
+/// check: a hole that names what is not there, or a part over a limit, is a fault
+/// (full-apps FA-R321, FA-R322).
+#[cfg(feature = "blocks")]
+pub fn page_faults_tried(
+    files: &Files,
+    app: &App,
+    page_json: &Value,
+    tried: &[Map<String, Value>],
+) -> Result<Checked, Vec<Fault>> {
     let program = files.get(SCREEN).map(String::as_str).unwrap_or_default();
     let opts = CheckOptions {
         kind: Kind::App,
         files: Some(&NoFiles),
         app: Some(app),
+        stored: false,
     };
+    let mut styled = Styled::of(files, app);
+    if !app.screens.is_empty() {
+        return screens::page_faults(files, app, page_json, &opts, tried, styled);
+    }
     let schema = page_json.get("schema").cloned();
     let (checked, asking) = check_asking(program, Some(page_json), schema, &opts);
 
-    let marks = app
-        .actions
-        .iter()
-        .filter(|a| a.mark == Mark::Free && asking.contains(&a.name))
-        .map(|a| Fault {
-            file: a.file.clone(),
-            line: Some(a.line),
-            place: Some(Place::Action(a.name.clone())),
-            wrong: "marked :free, but the page asks the person there (confirm, or tone danger)"
-                .into(),
-            fix: "Write :ask, or take the confirm and the tone off.".into(),
-        });
-    let mut faults: Vec<Fault> = marks.collect();
+    let mut faults = mark_faults(app, &asking);
     match checked {
-        Ok(checked) if faults.is_empty() => return Ok(checked),
+        Ok(mut checked) if faults.is_empty() => {
+            checked.design = styled.design.clone();
+            faults = tried_faults(&checked, tried, None);
+            faults.append(&mut styled.faults);
+            if faults.is_empty() {
+                checked.warnings.splice(0..0, styled.warnings);
+                return Ok(checked);
+            }
+        }
         Ok(_) => {}
         Err(failed) => faults.extend(
             failed
@@ -526,16 +596,108 @@ pub fn page_faults(files: &Files, app: &App, page_json: &Value) -> Result<Checke
                 .map(screen_fault),
         ),
     }
+    faults.append(&mut styled.faults);
     faults.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
     faults.truncate(MAX_FAULTS);
     Err(faults)
 }
 
-/// An issue of the page check or of the drawing, as a fault of `app.blocks`.
+/// What the one check of an app's design gave, for every screen of the app.
+#[cfg(feature = "blocks")]
+struct Styled {
+    design: Option<vam_page::Design>,
+    faults: Vec<Fault>,
+    warnings: Vec<Issue>,
+}
+
+#[cfg(feature = "blocks")]
+impl Styled {
+    fn of(files: &Files, app: &App) -> Styled {
+        let fixed = |mut fault: Fault| {
+            fault.fix = sentence(fault.fix);
+            fault
+        };
+        let mut styled = Styled {
+            design: None,
+            faults: Vec::new(),
+            warnings: Vec::new(),
+        };
+        match design::check(files, app) {
+            Ok(None) => {}
+            Ok(Some(checked)) => {
+                styled.design = Some(checked.design);
+                styled.warnings = checked
+                    .warnings
+                    .into_iter()
+                    .map(|w| {
+                        let line = w.line.unwrap_or(0);
+                        let mut issue = Issue::new(
+                            Severity::Warning,
+                            Code::Unchecked,
+                            "/",
+                            line,
+                            0,
+                            w.wrong,
+                            w.fix,
+                        );
+                        issue.file = Some(w.file);
+                        issue
+                    })
+                    .collect();
+            }
+            Err(faults) => styled.faults = faults.into_iter().map(fixed).collect(),
+        }
+        styled
+    }
+}
+
+/// The faults of drawing `checked` with each of `tried`, at the place `at` of an app with
+/// screens. Only HTML parts can fail so.
+#[cfg(feature = "blocks")]
+fn tried_faults(checked: &Checked, tried: &[Map<String, Value>], at: Option<&At>) -> Vec<Fault> {
+    let mut faults: Vec<Fault> = Vec::new();
+    if checked.parts.is_empty() {
+        return faults;
+    }
+    for data in tried {
+        // Rows that stand in for none have made-up values, so only their names count (FA-R322).
+        let names_only = data.contains_key(TRIED_NAMES_ONLY);
+        let data = Value::Object(data.clone());
+        let data = at.map_or_else(|| data.clone(), |at| with_here(&data, at));
+        for fault in drawn(checked, &data).err().into_iter().flatten() {
+            if names_only && !fault.wrong.starts_with(NOT_THERE) {
+                continue;
+            }
+            if faults.len() < MAX_FAULTS && !faults.contains(&fault) {
+                faults.push(fault);
+            }
+        }
+    }
+    faults
+}
+
+/// The actions marked `:free` that the page asks about.
+#[cfg(feature = "blocks")]
+fn mark_faults(app: &App, asking: &[String]) -> Vec<Fault> {
+    app.actions
+        .iter()
+        .filter(|a| a.mark == Mark::Free && asking.contains(&a.name))
+        .map(|a| Fault {
+            file: a.file.clone(),
+            line: Some(a.line),
+            place: Some(Place::Action(a.name.clone())),
+            wrong: "marked :free, but the page asks the person there (confirm, or tone danger)"
+                .into(),
+            fix: "Write :ask, or take the confirm and the tone off.".into(),
+        })
+        .collect()
+}
+
+/// An issue of the page check or of the drawing, as a fault of its file.
 #[cfg(feature = "blocks")]
 fn screen_fault(issue: Issue) -> Fault {
     Fault {
-        file: SCREEN.into(),
+        file: issue.file.unwrap_or_else(|| SCREEN.into()),
         line: (issue.line > 0).then_some(issue.line),
         place: None,
         wrong: issue.message,
@@ -543,17 +705,81 @@ fn screen_fault(issue: Issue) -> Fault {
     }
 }
 
+/// The screens that lead to each screen of an app (full-apps FA-R393).
+#[cfg(feature = "blocks")]
+pub fn screen_links(
+    files: &Files,
+    app: &App,
+) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
+    screens::links(files, app)
+}
+
 /// Draws a page that [`page_faults`] passed with `data`: the page, or at most 20 faults of the
 /// drawing, in the same words. An app made of files has no image files.
 #[cfg(feature = "blocks")]
 pub fn drawn(checked: &Checked, data: &Value) -> Result<CleanPage, Vec<Fault>> {
     draw_app_issues(checked, data, &Theme::default(), &NoFiles).map_err(|issues| {
+        let issues = checked.origins.resolve_all(issues);
         issues
             .into_iter()
             .take(MAX_FAULTS)
             .map(screen_fault)
             .collect()
     })
+}
+
+/// [`drawn`] of the screen that `data.here` names (FA-R394). `checked` of an app with screens is
+/// the program of its first screen, so each other screen is checked for its own.
+#[cfg(feature = "blocks")]
+pub fn drawn_here(
+    files: &Files,
+    app: &App,
+    page_json: &Value,
+    checked: &Checked,
+    data: &Value,
+) -> Result<CleanPage, Vec<Fault>> {
+    let name = data.pointer("/here/screen").and_then(Value::as_str);
+    let first = app.first.as_deref();
+    let first = first.or(app.screens.first().map(|s| s.name.as_str()));
+    let other = app.screens.iter().find(|s| Some(s.name.as_str()) == name);
+    let Some(screen) = other.filter(|s| Some(s.name.as_str()) != first) else {
+        return drawn(checked, data);
+    };
+    let text = |file: &str| files.get(file).map(String::as_str).unwrap_or_default();
+    let opts = CheckOptions {
+        kind: Kind::App,
+        files: Some(&NoFiles),
+        app: Some(app),
+        // A draw of a page that passed the check, as a draw of a published one.
+        stored: true,
+    };
+    let (own, _) = check_screen(
+        text(SCREEN),
+        text(&screen.file),
+        &screen.name,
+        page_json,
+        &opts,
+    );
+    match own {
+        Ok(own) => drawn(&own, data),
+        Err(failed) => {
+            let errors = failed.issues.into_iter();
+            Err(errors
+                .filter(|i| i.severity == Severity::Error)
+                .take(MAX_FAULTS)
+                .map(screen_fault)
+                .collect())
+        }
+    }
+}
+
+/// The warning of [`page_faults`] that a try shows too: the screens can't share one look
+/// (full-apps FA-R267).
+#[cfg(feature = "blocks")]
+pub fn look_line(checked: &Checked) -> Option<String> {
+    let mut all = checked.warnings.iter();
+    all.find(|w| w.message.starts_with(crate::blocks::LOOK_WARNING))
+        .map(warning_line)
 }
 
 /// A warning of [`page_faults`] as a publish shows it: `app.blocks, line 2: what. Fix.`
@@ -574,17 +800,19 @@ fn sentence(mut text: String) -> String {
 }
 
 /// A warning for each action that is free to press and has a name like delete or send (UA-R5),
-/// as [`crate::app_manifest::risky_name_warnings`] gives it for an app with `page.json`.
-pub fn risky_name_warnings(app: &App) -> Vec<String> {
+/// as [`crate::app_manifest::risky_name_warnings`] gives it for an app with `page.json`: the
+/// file of the action, and the warning.
+pub fn risky_name_warnings(app: &App) -> Vec<(&str, String)> {
     app.actions
         .iter()
         .filter(|a| a.mark == Mark::Free && is_risky_name(&a.name))
         .map(|a| {
-            format!(
-                "actions.sql, line {}: action {} is marked :free; mark it :ask if the press can't \
+            let text = format!(
+                "{}, line {}: action {} is marked :free; mark it :ask if the press can't \
                  be undone or reaches other people",
-                a.line, a.name
-            )
+                a.file, a.line, a.name
+            );
+            (a.file.as_str(), text)
         })
         .collect()
 }
@@ -601,7 +829,15 @@ impl FileSource for NoFiles {
 }
 
 #[cfg(all(test, feature = "blocks"))]
+mod ask_tests;
+#[cfg(all(test, feature = "blocks"))]
+mod own_tests;
+#[cfg(all(test, feature = "blocks"))]
 mod page_tests;
+#[cfg(all(test, feature = "blocks"))]
+mod part_tests;
+#[cfg(feature = "blocks")]
+mod screens;
 /// The host-only run input with the names of the tools that are offered only for apps, as a
 /// JSON list (FA-R131). The host writes it, the guest reads it, and it grants nothing.
 pub const APP_TOOLS_ONLY_INPUT: &str = "app_tools_only";
@@ -695,9 +931,9 @@ mod tests {
         let Value::Object(map) = state.clone() else {
             unreachable!()
         };
-        assert_eq!(page_data(map.clone(), &[]), state);
+        assert_eq!(page_data(map.clone(), &[], &Default::default()), state);
         assert_eq!(
-            page_data(map, &["todos".into()]),
+            page_data(map, &["todos".into()], &Default::default()),
             json!({"todos": [{"id": 1}], "total": null, "_more": ["todos"]})
         );
     }

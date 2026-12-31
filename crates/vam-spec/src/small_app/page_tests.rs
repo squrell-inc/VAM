@@ -301,11 +301,27 @@ fn a_free_action_with_a_risky_name_is_warned_about() {
         "actions.sql".into(),
         "-- name: delete_all :free\ndelete from snack;\n\n-- name: pay :ask\nselect 1;\n".into(),
     );
+    texts.insert(
+        "actions/more.sql".into(),
+        "-- name: send_all :free\nselect 1;\n".into(),
+    );
+    let app = app_of(&texts);
+    let warned = |file: &str, action: &str| {
+        let text = format!(
+            "{file}, line 1: action {action} is marked :free; mark it :ask if the press can't \
+             be undone or reaches other people"
+        );
+        (file.to_string(), text)
+    };
+    let got: Vec<(String, String)> = risky_name_warnings(&app)
+        .into_iter()
+        .map(|(file, text)| (file.to_string(), text))
+        .collect();
     assert_eq!(
-        risky_name_warnings(&app_of(&texts)),
+        got,
         [
-            "actions.sql, line 1: action delete_all is marked :free; mark it :ask if the press \
-          can't be undone or reaches other people"
+            warned("actions.sql", "delete_all"),
+            warned("actions/more.sql", "send_all"),
         ]
     );
 }
@@ -422,6 +438,7 @@ fn every_code_of_the_check_says_no_old_word() {
             kind,
             files: Some(&NoFiles),
             app: Some(&app),
+            stored: false,
         };
         match check_with_schema(program, Some(manifest), schema, &opts) {
             Ok(checked) => said(&checked.warnings),
@@ -512,5 +529,82 @@ fn the_mistakes_of_one_screen_and_its_marks_come_at_once() {
         &faults,
         "app.blocks, line 1: ",
         "buttons for connected tools are not in this part",
+    );
+}
+
+#[test]
+fn a_field_that_reading_logic_did_not_show_is_a_warning_only() {
+    let mut texts = files(
+        "root = Page(\"A\", [Text(data.sum.line), Text(data.sum.totl), Text(data.other.any)])\n",
+    );
+    let logic =
+        "// name: sum :read\nfunction sum() {}\n// name: other :read\nfunction other() {}\n";
+    texts.insert("logic/r.js".into(), logic.into());
+    let app = app_files::read(&texts).expect("good files");
+    let mut made = page_json(&app, &columns(), DEFAULT_CALL_MAX_SECS);
+    // Without sample rows any field may be named.
+    let open = page_faults(&texts, &app, &made).expect("no fault");
+    assert!(open.warnings.iter().all(|w| !w.message.contains("field")));
+
+    let shape = json!({"type": "object", "x-open": true,
+        "properties": {"line": {"type": "string"}, "total": {"type": "integer"}}});
+    shaped(&mut made, &[("sum".to_string(), shape)].into());
+    let checked = page_faults(&texts, &app, &made).expect("only a warning");
+    let said: Vec<&str> = checked
+        .warnings
+        .iter()
+        .map(|w| w.message.as_str())
+        .collect();
+    assert!(
+        said.iter().any(|w| w.contains("has no field 'totl'")),
+        "{said:?}"
+    );
+}
+
+const TOOLS: &str = r#"{"notify": {
+    "label": "Tell the shop",
+    "tool": {"connection": "linear", "name": "save_issue"},
+    "args": {"title": "{what}"},
+    "values": {"what": {"type": "string", "required": true}}
+}}"#;
+
+#[test]
+fn page_json_has_the_buttons_of_tools_json_as_effects() {
+    let mut texts = files(SCREEN_TEXT);
+    assert!(made(&app_of(&texts)).get("effects").is_none());
+
+    texts.insert("tools.json".into(), TOOLS.into());
+    let page_json = made(&app_of(&texts));
+    let tools: Value = serde_json::from_str(TOOLS).unwrap();
+    assert_eq!(page_json["effects"], tools);
+    let manifest = validate(&page_json, DEFAULT_CALL_MAX_SECS).unwrap();
+    assert_eq!(manifest.effects, ["notify"]);
+    assert!(!manifest.actions.contains(&"notify".to_string()));
+}
+
+#[test]
+fn a_tool_button_stands_in_a_button_a_form_and_an_own_block() {
+    let screen = "root = Page(\"S\", [Button(\"Tell\", \"notify\", values: {what: \"tea\"}), \
+        Form(\"notify\", [Input(\"what\", \"What\", required: true)]), Own(\"bun\")])\n";
+    let mut texts = files(screen);
+    texts.insert("tools.json".into(), TOOLS.into());
+    let part = "<!-- Own(what) -->\n<form data-vam-action=\"notify\"><input type=\"hidden\" \
+        name=\"what\" value=\"{{ what }}\"><button type=\"submit\">Tell</button></form>";
+    texts.insert("parts/own.html".into(), part.into());
+    let app = app_of(&texts);
+    if let Err(faults) = page_faults(&texts, &app, &made(&app)) {
+        panic!("{faults:#?}");
+    }
+}
+
+#[test]
+fn a_wrong_button_of_an_app_with_tools_hears_their_names() {
+    let mut texts = files("root = Page(\"S\", [Button(\"Tell\", \"notfy\")])\n");
+    texts.insert("tools.json".into(), TOOLS.into());
+    let faults = faults_of(&texts);
+    assert_fault(&faults, "app.blocks, line 1: ", "Did you mean \"notify\"?");
+    assert!(
+        !faults.iter().any(|f| f.contains("not in this part")),
+        "{faults:#?}"
     );
 }
