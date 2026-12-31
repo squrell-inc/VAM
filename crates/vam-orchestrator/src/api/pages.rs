@@ -788,6 +788,17 @@ fn audience_invalid(msg: &str) -> ApiError {
     bad(&format!("audience_invalid: {msg}"))
 }
 
+/// An [`audience_invalid`] answer with its code also as `errorCode` (team-apps TA-R176). Any
+/// other error is passed on as it is.
+fn with_error_code(e: ApiError) -> Result<Response, ApiError> {
+    if !e.message.starts_with("audience_invalid:") {
+        return Err(e);
+    }
+    let status = e.status.as_u16();
+    let code = format!("{:?}", e.code);
+    Ok(refuse(status, &code, "audience_invalid", &e.message))
+}
+
 async fn get_audience(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -931,7 +942,10 @@ async fn put_audience(
     state.pdp.authorize(&auth, "PutPageAudience", SCOPE)?;
     // The owner gate comes before the body is read: a stranger learns nothing from a 400.
     let page = owned(&state, &auth, &id)?;
-    let to = parse_audience(page.kind == "app", &body)?;
+    let to = match parse_audience(page.kind == "app", &body) {
+        Ok(to) => to,
+        Err(e) => return with_error_code(e),
+    };
     // SL-R22: the switch is off, so the whole org cannot be chosen. A stored `org` stays as is.
     if to.audience == "org" && !state.store.node_org_sharing()? {
         return Err(OrchestratorError::PermissionDenied(
@@ -943,7 +957,7 @@ async fn put_audience(
         .store
         .audience_user_problem(&page.owner_user_id, &to.user_ids())?
     {
-        return Err(audience_invalid(&problem));
+        return with_error_code(audience_invalid(&problem));
     }
     // Team-apps TA-R3: an old app stays where it is, and private.
     if page.kind == "app" && to.audience != "owner" && !is_small_app(&page.path) {

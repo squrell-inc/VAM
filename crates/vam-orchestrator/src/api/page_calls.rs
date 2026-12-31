@@ -176,7 +176,7 @@ async fn post_call(
     };
     let reply = match bad_key {
         // Who may press is told before anything of the key (team-apps TA-R49).
-        Some(reply) => app_call::at_the_door(&job).err().unwrap_or(reply),
+        Some(reply) => app_call::at_the_door(&job).await.err().unwrap_or(reply),
         None => app_call::handle(job).await,
     };
     Ok(reply_response(reply))

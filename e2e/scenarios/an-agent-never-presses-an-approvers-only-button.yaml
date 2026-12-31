@@ -5,8 +5,7 @@ description: >
   The owner's agent tests the button on made-up data, publishes the app and reads it, where the button carries its mark. When it presses, it is refused before any card, and nothing changes.
 tags: [chat, apps]
 needs: process
-status: pending
-expectFail: { step: when.6, class: product }
+status: active
 given:
   - org-admin
   - agent-that-tests-and-uses-apps

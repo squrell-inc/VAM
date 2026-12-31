@@ -168,6 +168,10 @@ fn buttons(app: &Published) -> Vec<Value> {
                 "asksFirst".into(),
                 Value::Bool(app.manifest.asks_first(name)),
             );
+            // Said only when it is so: an agent can't press it (team-apps TA-R173).
+            if app.manifest.approvers_only(name) {
+                button.insert("approversOnly".into(), Value::Bool(true));
+            }
             Value::Object(button)
         })
         .collect()

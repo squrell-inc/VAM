@@ -80,15 +80,15 @@ Status: met
 **TA-R171** WHEN a person presses an approvers-only button THE SYSTEM SHALL press it for the owner and for approvers, and answer anyone else who may press 403 `approvers_only` before the key, a stored answer and the values are looked at, and check it again at its turn by the version that runs then. "Look" gets `level_too_low`, as for every button.
 Proves: only-approvers-press-an-approvers-only-button; Unproven (unit test: vam-orchestrator an approver who is no longer one: while the press waits, and with an old key; a new version that adds the mark while a press waits)
 Contract: `POST /v1/pages/{id}/calls`, 403 `approvers_only`
-Status: pending
+Status: met
 
 **TA-R172** WHEN such a press is refused THE SYSTEM SHALL count nothing against the 30 a minute and keep it as refused without its key and its values. Of all presses that VAM refuses before they reach the machine, for any reason, it keeps at most 30 a minute for each person and app, and refuses the rest without a row.
 Proves: the-owner-sees-who-did-what; Unproven (unit test: vam-orchestrator 31 refused presses, and the same key later)
-Status: pending
+Status: met
 
 **TA-R173** WHEN an agent presses an approvers-only button of any app, shared or private, also for its owner, THE SYSTEM SHALL refuse with `approvers_only`, "a person must press this button in the app; nothing was pressed", before any card, and show the mark when the agent reads the app.
 Proves: an-agent-never-presses-an-approvers-only-button
-Status: pending
+Status: met
 
 **TA-R174** WHEN `try_app` tests an approvers-only button THE SYSTEM SHALL run it like any other: it is a test on a copy.
 Proves: an-agent-never-presses-an-approvers-only-button (the test before the publish)
