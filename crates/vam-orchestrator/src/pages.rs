@@ -143,6 +143,13 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     // Team-apps TA-R40: the levels on an app. Empty in every row from before, which opens nothing.
     crate::spaces::add_column_if_missing(connection, "pages", "org_level", "TEXT")?;
     crate::spaces::add_column_if_missing(connection, "page_audience_users", "level", "TEXT")?;
+    // Team-apps TA-R176: who the owner picked to approve. Nobody in every row from before.
+    crate::spaces::add_column_if_missing(
+        connection,
+        "page_audience_users",
+        "approver",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
     // Team-apps TA-R182, TA-R185: what people typed, and who has been told that it is kept.
     crate::app_values::create_tables(connection)?;
     Ok(())
@@ -1235,7 +1242,7 @@ mod tests {
         }
         assert_eq!(
             cols("page_audience_users"),
-            vec!["page_id", "user_id", "added_at", "level"]
+            vec!["page_id", "user_id", "added_at", "level", "approver"]
         );
         assert_eq!(
             cols("page_reads"),

@@ -593,7 +593,7 @@ One pull request into `feat/team-apps`, one worktree, waves one after the other,
 | W0 | 6.1 the six scenarios | Sonnet low | Follows a pattern (playbook's row for wave 0) | none | [x] |
 | W1 | 6.2 mark, 6.3 manifest, 6.4 drawn mark | Sonnet medium | Three crates, a field in a stored format | W0 | [x] |
 | W2 | 6.5 `:person` in the files, 6.6 filled in, 6.7 in tests | Sonnet medium | Reader, core, host and guest | W1 | [x] |
-| W3 | 6.8 stored and shown, 6.9 copies | Sonnet medium | A column, two routes, the copy format | W1, **TA2's W5 to W7 merged** | [ ] |
+| W3 | 6.8 stored and shown, 6.9 copies | Sonnet medium | A column, two routes, the copy format | W1, **TA2's W5 to W7 merged** | [x] |
 | W4 | 6.10 the check, 6.11 the limit, 6.12 agents | Sonnet **high** | Security: decides who may approve | W3 | [ ] |
 | W5 | 6.13 keeping, 6.14 hiding secrets, 6.15 deleting, 6.16 the note | Sonnet **high** | Security: secrets and people's words | W4 | [x] |
 | W6 | 6.17 events, 6.18 the list | Sonnet medium | A new route and table; the review reads it | W5 | [ ] |
@@ -784,3 +784,4 @@ R170, R175: W1. R174, R179, R180, R181, **R48**: W2. R176, R177, R178: W3. R171,
 | 2026-12-30 | 2 | W7: the `app.shared` notice, the levels in the copies and the restore, the papers. Scoreboard: the 3 scenarios of the wave green; wall time not recorded |
 | 2026-12-30 | 3 (VAM) | W1 and W2: pins of shared apps and the papers. Scoreboard: the 2 new scenarios are no longer pending and pass. Also passed: lib tests for pins, page_share, pin_refresh, pin_app, app_place (113); pin_refresh_api, pin_stored_call_api; vam-e2e check; 7 scenarios; openapi_yaml (16); sdk (25). Not run: CI, full workspace, microVM; fix cycles and wall time not recorded |
 | 2026-12-30 | 6 | W5, built before W3 and W4 (no code of theirs is needed): the values of presses of a shared app are kept with stored secrets and key shapes hidden, deleted after 90 days, with the data and with the app; `typedValuesNote`. The marketplaces' access keys are hidden too, not only `host_secrets`. TA-R182 to TA-R185 met by unit tests. Scoreboard: the three scenarios of W5 stop at the activity list (W6); 0 fix cycles of the code, wall time not recorded |
+| 2026-12-31 | 6 | W3: the owner picks approvers (`approver` on each named person, told back by the audience route and as `page.approver`), kept in the copies and brought back by a restore. TA-R176 to TA-R178 met by unit tests; `openapi.yaml` is W7's. No scenario run; fix cycles 0, wall time not recorded |

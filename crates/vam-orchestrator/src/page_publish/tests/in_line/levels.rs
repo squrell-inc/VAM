@@ -15,7 +15,7 @@ use crate::app_call::{self, CallJob};
 use crate::app_open::{self, OpenJob};
 use crate::manager::SessionManager;
 use crate::page_calls::Reply;
-use crate::page_share::{Audience, Level};
+use crate::page_share::{Audience, Level, Named};
 
 /// The published app in its own place, and these people, who have no level on it yet.
 pub(super) async fn shared(people: &[&str]) -> (World, String, String) {
@@ -47,7 +47,7 @@ pub(super) fn give(world: &World, id: &str, who: &str, level: Option<Level>) {
         Some(level) => Audience {
             audience: "users".into(),
             org_level: None,
-            people: vec![(who.into(), Some(level))],
+            people: vec![(who.to_string(), Some(level)).into()],
         },
         None => Audience::without_levels("owner", &[]),
     };
@@ -373,6 +373,39 @@ async fn the_core_is_told_who_presses() {
     assert_eq!(refused.body["field"], "person");
 }
 
+/// TA-R177: the owner always reads that they approve, a colleague if the owner picked them.
+#[tokio::test]
+async fn a_read_of_the_app_says_who_approves() {
+    let (world, id, _place) = shared(&["col"]).await;
+    let store = &world.chat.node.store;
+    let owner = owner(&world, &id);
+    let told = |who: String| {
+        let (world, id) = (&world, &id);
+        async move {
+            let (status, body) = super::app_place::read_page(world, &who, id).await;
+            assert_eq!(status, 200, "{body}");
+            body["page"]["approver"].clone()
+        }
+    };
+    assert_eq!(told(owner.clone()).await, true);
+    for approver in [false, true] {
+        let to = Audience {
+            audience: "users".into(),
+            org_level: None,
+            people: vec![Named {
+                user_id: "col".into(),
+                level: Some(Level::Use),
+                approver,
+            }],
+        };
+        assert!(store.save_page_audience(&owner, &id, &to).unwrap());
+        assert_eq!(told("col".into()).await, approver);
+    }
+    // By the company alone nobody is one.
+    company(&world, &id, Level::Use);
+    assert_eq!(told("col".into()).await, false);
+}
+
 // ---- the shared answer (team-apps TA-R56, TA-R57) --------------------------------------------
 
 /// TA-R56: 50 opens of different people after one press make one look. Each is checked right
@@ -387,7 +420,9 @@ async fn fifty_opens_after_a_press_make_one_look() {
         let to = Audience {
             audience: "users".into(),
             org_level: None,
-            people: named.map(|who| (who.clone(), Some(Level::Look))).collect(),
+            people: named
+                .map(|who| (who.clone(), Some(Level::Look)).into())
+                .collect(),
         };
         let owner = owner(&world, &id);
         assert!(store.save_page_audience(&owner, &id, &to).unwrap());

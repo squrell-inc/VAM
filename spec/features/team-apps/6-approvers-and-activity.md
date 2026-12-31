@@ -104,16 +104,16 @@ Status: met
 **TA-R176** WHEN the owner saves the audience THE SYSTEM SHALL store `approver` for each named person in the same commit, and refuse with 400 `audience_invalid` an approver with "look", or a value that is neither `true` nor `false`. Nobody is an approver through the whole company.
 Proves: only-approvers-press-an-approvers-only-button; Unproven (unit test: vam-orchestrator each refusal, a level that goes down to "look")
 Contract: `PUT`, `GET /v1/pages/{id}/audience`
-Status: pending
+Status: met
 
 **TA-R177** WHEN a colleague reads the app THE SYSTEM SHALL say with `approver` if they are one, and the owner always reads `true`.
 Proves: only-approvers-press-an-approvers-only-button
 Contract: `GET /v1/pages/{id}`, `page.approver`
-Status: pending
+Status: met
 
 **TA-R178** WHEN an app is copied and restored THE SYSTEM SHALL bring back who is an approver, and read a list without that field as nobody.
 Proves: Unproven (unit test: vam-storage a list with and without the field; vam-orchestrator a change of approver sends a new list)
-Status: pending
+Status: met
 
 ### Who pressed: `:person`
 
