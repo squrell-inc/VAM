@@ -135,7 +135,7 @@ Status: met
 Proves: the-owner-sees-who-did-what; what-people-typed-goes-with-the-data; Unproven (unit test: vam-orchestrator an app in a workspace, an app that is no longer shared, a press refused at the values or at its turn, VAM stopped right after)
 Status: met
 
-**TA-R183** WHEN values are kept THE SYSTEM SHALL first replace, in every text, each stored secret that is searched for and each text that looks like a key with "[secret]". A secret is matched whole, in all the forms the redactor knows, never by a part of it. A press by the app's owner or their agent is searched for the owner's own secrets only. Any other press is searched for every secret that VAM stores, those under 8 characters only if they are the presser's own. It then cuts a text after 2,000 characters with "…". If it can't read the secrets it keeps the press and "not kept" in place of the values.
+**TA-R183** WHEN values are kept THE SYSTEM SHALL first replace, in every text, each stored secret that is searched for and each text that looks like a key with "[secret]". The presser's own secrets, for an agent's press those of its person, are searched for in all the forms the redactor knows and by their parts, at any length. Company secrets, and other keys that are no person's own such as marketplace access keys, are matched only as whole forms, only if they have 16 characters or more, and not on a press by the app's owner or their agent. Another person's own secrets are not searched for. It then cuts a text after 2,000 characters with "…". If it can't read the secrets it keeps the press and "not kept" in place of the values.
 Proves: a-secret-that-was-typed-is-not-kept; Unproven (unit test: vam-orchestrator a secret across the cut, split by spaces, encoded, in a nested value; a vault that can't be opened)
 Status: met
 
@@ -227,7 +227,7 @@ Update `openapi.yaml` and its types, `apps.md` (at most 300 bytes: the mark and 
 | 2026-12-30 | TA-R48 | B | coordinator for Roshan | | Met by TA-R179: the name of the person who pressed goes to the app |
 | 2026-12-30 | TA-R186 | B | coordinator for Roshan | | `data_went_back` is written right after the change, not in its commit: the data history is a file of its own. Retried once, then logged |
 | 2026-12-30 | TA-R186, TA-R187 | B | coordinator for Roshan | | JSON the spec didn't give: `shared` has `from` and `to` as `{audience, orgLevel}`; `level` has `from` and `to` (`null` for none), `approverFrom`, `approverTo`; `published` has `version` and `madeFrom` if known; `data_deleted` by an admin has `asAdmin` |
-| 2026-12-31 | TA-R183 | B | coordinator for Roshan asked | | Security fix: hiding parts of secrets let a secret be guessed piece by piece. Whole forms only, the owner's own secrets for the owner, short secrets only for their own person |
+| 2026-12-31 | TA-R183 | B | coordinator for Roshan | | Narrows which secrets typed values are checked against: the presser's own, whole and by parts; company and marketplace keys whole only, from 16 characters, and not for the app's owner. Accepted loss: a colleague's own secret typed by someone else is shown to the app's owner |
 
 ## Questions to the owner
 

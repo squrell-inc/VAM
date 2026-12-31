@@ -304,7 +304,7 @@ impl SqliteWorkflowStore {
             items.push(item?);
         }
 
-        items.sort_by(|a, b| b.0.cmp(&a.0));
+        items.sort_by(|(a, _), (b, _)| b.cmp(a));
         items.truncate(limit as usize);
         Ok(items)
     }

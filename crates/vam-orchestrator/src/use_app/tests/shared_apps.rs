@@ -480,3 +480,48 @@ async fn a_wrong_value_names_the_owners_field_in_the_apps_part_only() {
     assert_eq!(ours, "input_invalid: a value is wrong; nothing was pressed");
     assert!(theirs.contains(field), "{told}");
 }
+
+/// TA-R173: in a shared app too an agent is refused before any card, for a colleague with "use"
+/// and for the owner.
+#[tokio::test]
+async fn an_approvers_only_button_of_a_shared_app_is_refused_to_every_agent() {
+    let mut actions = crm_actions();
+    actions["approve"] = json!({ "askFirst": true, "approversOnly": true, "input": {} });
+    for owner in [OMAR, MIRA] {
+        let w = hers(&[(RULE, Ask)]);
+        let app = placed(&w, owner, "apps/crm", "CRM", &manifest(actions.clone()));
+        if owner == OMAR {
+            give(&w, OMAR, &app, Some(Level::Use));
+        }
+        let press = json!({ "app": app, "button": "approve", "values": {} });
+        let (answer, failed) = call(&w, "c1", press).await;
+        assert!(failed, "{answer}");
+        assert!(
+            answer.starts_with("approvers_only: a person must press this button in the app"),
+            "{owner}: {answer}"
+        );
+        assert_eq!(rows(&w), 0, "{owner}");
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM hitl_pending"), 0, "{owner}");
+    }
+}
+
+/// TA-R173: asked again at the press, before a machine is looked for.
+#[tokio::test]
+async fn an_approvers_only_button_of_a_shared_app_is_refused_at_the_press_too() {
+    let w = hers(&[]);
+    let mut actions = crm_actions();
+    actions["approve"] = json!({ "askFirst": true, "approversOnly": true, "input": {} });
+    let app = placed(&w, OMAR, "apps/crm", "CRM", &manifest(actions));
+    give(&w, OMAR, &app, Some(Level::Use));
+    let place = place(&w.store, RUN).unwrap();
+    let values = json!({ "amount": 1 }).as_object().unwrap().clone();
+    let mut press = check_press(&w.store, &place, "c1", &app, "add", &values).unwrap();
+    press.button = "approve".into();
+    let args = to_press(&app, "add");
+    let digest = vam_spec::canonical_args_digest(Some(&to_args(&args))).unwrap();
+    w.store
+        .use_app
+        .keep(SESSION, "c1", &digest, Cleared::Press(Box::new(press)));
+    let (answer, failed) = execute(&w, "c1", args).await;
+    assert!(failed && answer.contains("approvers_only"), "{answer}");
+}

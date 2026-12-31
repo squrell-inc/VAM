@@ -502,6 +502,11 @@ pub(super) async fn press(
     press: CheckedPress,
     call_id: &str,
 ) -> Option<Reply> {
+    // Asked again at the press, before anything is counted or a machine started (TA-R173).
+    if press.app.manifest.approvers_only(&press.button) {
+        let reply = app_call::approvers_only(app_call::PERSON_MUST_PRESS);
+        return Some(refuse(store, call_id, reply));
+    }
     // One count with the person's own presses in the app (TA-R108).
     let counted = check_rate(
         app_call::rate_limiter(),

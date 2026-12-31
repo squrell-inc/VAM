@@ -279,7 +279,7 @@ const APPROVERS_ONLY: &str = "approvers_only";
 pub(crate) const PERSON_MUST_PRESS: &str = "a person must press this button in the app";
 
 /// The answer to a press of a button for approvers only by someone who may not press it.
-fn approvers_only(words: &str) -> Reply {
+pub(crate) fn approvers_only(words: &str) -> Reply {
     Reply::error(403, "PermissionDenied", APPROVERS_ONLY, words)
 }
 
