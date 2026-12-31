@@ -5,8 +5,7 @@ description: >
   After sharing, the owner changes the files in the old folder and publishes after a card, then does it again. There is still one app.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: when.15, class: product }
+status: active
 given:
   - org-admin
   - agent-that-changes-shared-apps

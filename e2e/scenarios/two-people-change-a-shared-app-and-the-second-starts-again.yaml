@@ -5,8 +5,7 @@ description: >
   Two members copy version 1. The second publish is refused with the first person named, with no card. A new copy gets a new folder and its publish works.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: when.20, class: product }
+status: active
 given:
   - org-admin
   - agent-that-changes-shared-apps

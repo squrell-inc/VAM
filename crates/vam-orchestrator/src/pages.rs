@@ -523,6 +523,43 @@ impl SqliteWorkflowStore {
         Ok(out)
     }
 
+    /// Adds the next version to the shared app `page_id` and makes it the base of the linked
+    /// `folder` it came from, in one transaction (team-apps TA-R140). `None`, and nothing is
+    /// written, when the page is not at `(v.space_id, v.path)` at the version `v.made_from`, or
+    /// the folder is not linked to it at that version. It never adds a page.
+    pub(crate) fn publish_to_shared_app(
+        &self,
+        v: &NewVersion<'_>,
+        page_id: &str,
+        folder_space: &str,
+        folder: &str,
+    ) -> Result<Option<Published>, OrchestratorError> {
+        let mut conn = self.pages_conn()?;
+        let tx = conn.transaction()?;
+        let there: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM pages WHERE page_id = ?1 AND space_id = ?2 AND path = ?3 \
+                 AND current_version = ?4",
+                params![page_id, v.space_id, v.path, v.made_from],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if there.is_none() {
+            return Ok(None);
+        }
+        let out = publish_in(&tx, v)?;
+        let based = tx.execute(
+            "UPDATE app_copies SET base_version = ?4 WHERE space_id = ?1 AND path = ?2 \
+             AND page_id = ?3 AND base_version = ?5 AND state = 'made'",
+            params![folder_space, folder, page_id, out.version, v.made_from],
+        )?;
+        if based != 1 {
+            return Ok(None);
+        }
+        tx.commit()?;
+        Ok(Some(out))
+    }
+
     /// The page of `(space_id, path)`, when it has one: a publish to it adds a version and is not
     /// a new page for the per-Space cap.
     pub fn page_at(

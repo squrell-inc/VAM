@@ -20,7 +20,7 @@ use crate::small_app::{self, Answered, NoAnswer, Published, CANT_RUN};
 use crate::workflow::SqliteWorkflowStore;
 
 /// The publish that can't look at the data now (FA-R35).
-const BUSY: &str = "page_not_saved: the app is busy; publish again in a few seconds";
+pub(super) const BUSY: &str = "page_not_saved: the app is busy; publish again in a few seconds";
 /// The publish of new change files that got no answer about the data (FA-R73).
 const NOT_TRIED: &str = "page_not_saved: the change could not be tried on the app's data; publish \
      again in a few seconds";

@@ -1,5 +1,5 @@
 //! The card of a publish to a shared app (team-apps TA-R135 to TA-R137, TA-R145), through the
-//! real gate. The publish itself is refused until the app's own place takes it.
+//! real gate. What the publish does after the yes is in `publish_there.rs`.
 
 use vam_storage::{ChunkStore, ManifestFile, ManifestManager, MerkleManifest};
 
@@ -13,11 +13,11 @@ use crate::page_publish::TOOL as PUBLISH;
 use crate::page_share::{Level, Reach};
 
 const PUBLISH_RULE: &str = "builtin:page_publish";
-const FOLDER: &str = "apps/harbour-crm";
-const SCREEN: &str = "root = Page(\"CRM\", [])";
+pub(super) const FOLDER: &str = "apps/harbour-crm";
+pub(super) const SCREEN: &str = "root = Page(\"CRM\", [])";
 
 /// mira's run with `page_publish` under `rule`.
-fn publishing(rule: PermissionDecision) -> World {
+pub(super) fn publishing(rule: PermissionDecision) -> World {
     let w = hers(&[(PUBLISH_RULE, rule)]);
     // A publish goes by the owner of the App that the run's workspace is in.
     sql(&w, "UPDATE apps SET owner_user_id = ?1", [MIRA]);
@@ -25,7 +25,7 @@ fn publishing(rule: PermissionDecision) -> World {
 }
 
 /// Saves the workspace with these files, as the end of a step does. Gives the manifest's hash.
-fn saved(w: &World, files: &[(&str, &str)]) -> String {
+pub(super) fn saved(w: &World, files: &[(&str, &str)]) -> String {
     let (space, layout) = (space(w), layout());
     let chunks = ChunkStore::new(layout.clone());
     let mut manifest = MerkleManifest::new(space.clone(), None);
@@ -50,7 +50,7 @@ fn saved(w: &World, files: &[(&str, &str)]) -> String {
     hash
 }
 
-fn link(w: &World, page_id: &str, folder: &str, base: i64) {
+pub(super) fn link(w: &World, page_id: &str, folder: &str, base: i64) {
     let link = Link {
         space_id: space(w),
         path: folder.to_string(),
@@ -63,7 +63,7 @@ fn link(w: &World, page_id: &str, folder: &str, base: i64) {
 }
 
 /// A linked copy of omar's app, saved, on which mira has "change".
-fn with_copy(rule: PermissionDecision) -> (World, String) {
+pub(super) fn with_copy(rule: PermissionDecision) -> (World, String) {
     let w = publishing(rule);
     let crm = shared_files(&w, "Harbour CRM", Level::Change);
     link(&w, &crm, FOLDER, 1);
@@ -71,11 +71,11 @@ fn with_copy(rule: PermissionDecision) -> (World, String) {
     (w, crm)
 }
 
-fn args(title: &str) -> Value {
+pub(super) fn args(title: &str) -> Value {
     json!({ "path": "apps/harbour-crm/app.blocks", "kind": "app", "title": title })
 }
 
-fn publish(w: &World, call_id: &str, args: Value) -> ToolIntentResponse {
+pub(super) fn publish(w: &World, call_id: &str, args: Value) -> ToolIntentResponse {
     w.ctx.handle_tool_intent_request(
         &w.store,
         ToolIntentRequest {
@@ -101,7 +101,7 @@ fn message(w: &World, id: &str) -> String {
     field(w, id, "approval_message").unwrap()
 }
 
-fn denied(response: &ToolIntentResponse, part: &str) {
+pub(super) fn denied(response: &ToolIntentResponse, part: &str) {
     assert!(is(response, Disposition::Denied), "{response:?}");
     let told = &response.error.as_ref().unwrap().message;
     assert!(told.contains(part), "{part}: {told}");
@@ -137,7 +137,7 @@ fn colleague(w: &World, app: &str, names: &[&str]) {
 }
 
 /// The card of a first call, answered with yes.
-fn allowed_once(w: &World) -> String {
+pub(super) fn allowed_once(w: &World) -> String {
     let id = card_of(w, &publish(w, "c1", args("Harbour CRM")));
     yes(w, &id);
     id

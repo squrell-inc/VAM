@@ -35,9 +35,9 @@ const MAX_CLEARED: usize = 512;
 
 const FROM_A_JOB: &str = "page_refused: publish it from the chat, after you applied the job";
 const NOT_ITS_APP_FILE: &str = "page_refused: a shared app is published from its app.blocks";
-const CHANGED: &str =
+pub(super) const CHANGED: &str =
     "page_refused: the app is not as it was when the person was asked, publish again";
-const SAVE_GONE: &str =
+pub(super) const SAVE_GONE: &str =
     "page_refused: the files the person was asked about are gone, publish again";
 
 /// The saved files that a yes is for.
@@ -213,16 +213,7 @@ fn checked(store: &SqliteWorkflowStore, linked: &Linked) -> Result<PageRow, Tool
         return Err(ToolFailure::refused(BEING_MADE));
     }
     let page = crate::app_call::let_in(store, &link.page_id, &linked.person, Level::Change)
-        .map_err(|reply| match reply.error_code() {
-            Some("level_too_low") => ToolFailure::refused(refused(
-                "level_too_low",
-                "your level on this app does not let you publish to it; that takes \"change\"",
-            )),
-            Some("page_not_found" | "owner_only") => {
-                ToolFailure::refused(refused("app_not_found", NO_SUCH_APP))
-            }
-            _ => unread(),
-        })?;
+        .map_err(|reply| no_level(&reply).map_or_else(unread, ToolFailure::refused))?;
     // A background job works in a copy of a workspace.
     if link.space_id != linked.space_id
         || crate::background::main_space_of_copy(store, &linked.space_id).is_some()
@@ -242,8 +233,20 @@ fn checked(store: &SqliteWorkflowStore, linked: &Linked) -> Result<PageRow, Tool
     Ok(page)
 }
 
+/// The words for a person who may not publish to the app (TA-R135); `None` for another failure.
+pub(super) fn no_level(reply: &crate::page_calls::Reply) -> Option<String> {
+    match reply.error_code() {
+        Some("level_too_low") => Some(refused(
+            "level_too_low",
+            "your level on this app does not let you publish to it; that takes \"change\"",
+        )),
+        Some("page_not_found" | "owner_only") => Some(refused("app_not_found", NO_SUCH_APP)),
+        _ => None,
+    }
+}
+
 /// TA-R136's words, with the name of who published when VAM knows it.
-fn not_the_newest(store: &SqliteWorkflowStore, page: &PageRow, base: i64) -> String {
+pub(super) fn not_the_newest(store: &SqliteWorkflowStore, page: &PageRow, base: i64) -> String {
     let publisher = store
         .get_page_version(&page.page_id, page.current_version)
         .ok()
@@ -388,7 +391,6 @@ impl Cleared {
     }
 
     /// The plan of this call, once. The publish to the app's place takes it (TA-R138).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn take(&self, session_id: &str, call_id: &str) -> Option<PublishPlan> {
         let key = (session_id.to_string(), call_id.to_string());
         self.0.lock().ok()?.remove(&key)

@@ -47,8 +47,9 @@ use crate::data_sets::moving::{Mover, TurnFiles};
 use crate::data_sets::publishing::TurnData;
 use crate::data_sets::reading;
 use crate::data_sets::starting::report_moves;
+use crate::manager::SessionManager;
 use crate::page_clean::{guarded, CHECK_BUDGET, CHECK_FAILED};
-use crate::pages::{NewVersion, PageRow, Published, MAX_PAGES_PER_SPACE};
+use crate::pages::{NewVersion, PageRow, Published, VersionRow, MAX_PAGES_PER_SPACE};
 use crate::session::ToolCatalogEntry;
 use crate::small_app::{self, CheckFound, NoAnswer, CANT_RUN};
 use crate::turn_commit::TurnCommitRow;
@@ -57,15 +58,18 @@ use vam_spec::small_app::{self as small_app_rules, NotMade, ReadApp, NOT_CHECKED
 
 pub(crate) mod card;
 mod in_the_line;
+mod shared;
 
 pub const TOOL: &str = "page_publish";
 pub const MAX_TITLE_CHARS: usize = 120;
 pub const MAX_REFRESH_CHARS: usize = 1000;
-const MOVED_AWAY: &str =
-    "page_refused: this app is shared and lives in its own place; publishing to \
-                          it is not possible yet";
 /// The folder of a copy that may or may not have arrived (team-apps TA-R132).
 const BEING_MADE: &str = "page_refused: the folder may be there; take a new copy";
+/// A publish from a linked folder for which there is no card with a yes (team-apps TA-R137).
+const NOT_APPROVED: &str =
+    "page_refused: this publish of a shared app was not approved, publish again";
+/// What the answer says when a publish to a shared app asked for a refresh (team-apps TA-R140).
+const NO_REFRESH: &str = "`refresh` was left out: a shared app is not refreshed by an agent";
 /// Prefix of a page manifest's file name in the Space's manifest folder.
 pub const MANIFEST_PREFIX: &str = "page-";
 const INDEX_FILE: &str = "index.html";
@@ -1505,6 +1509,29 @@ fn source_of(
     })
 }
 
+/// One call of the tool, with what the run says about itself.
+struct Ask {
+    session_id: String,
+    run_id: String,
+    call_id: String,
+    ctx: RunContext,
+    args: Args,
+    schedule_offered: bool,
+}
+
+/// What a publish to a shared app has beside that: the yes, and what starts a machine.
+struct Shared {
+    plan: card::PublishPlan,
+    store: Arc<SqliteWorkflowStore>,
+    manager: SessionManager,
+}
+
+/// Where the app of a publish is. The files are always those of the run's workspace.
+struct AppAt {
+    space_id: String,
+    path: String,
+}
+
 /// Runs one call: `Ok` is the tool result text (`{"pageId","version","kind","title"}`, `"size"`
 /// for a card or an app that has one, `"warnings"` when there are any, and `"companyRules"` as
 /// [`company_rules`] says).
@@ -1522,50 +1549,134 @@ pub async fn run(
     store
         .refuse_if_space_is_going(&ctx.space_id)
         .map_err(|e| typed(format!("page_not_saved: {e}")))?;
-    // A linked folder would make a second app (TA-R16).
+    // What the person said yes to on the card of a shared app, once (team-apps TA-R137).
+    let plan = store.publish_cleared.take(session_id, call_id);
+    // A linked folder publishes to the shared app and never makes one of its own (TA-R135).
     let folder = args.path.rsplit_once('/').filter(|_| args.kind == "app");
-    if let Some((folder, _)) = folder {
-        let linked = store
+    let linked = match folder {
+        Some((folder, _)) => store
             .linked_app(&ctx.space_id, folder)
-            .map_err(|_| fault("page_not_saved: the page could not be recorded"))?;
-        if let Some(linked) = linked {
-            return Err(typed(match linked.being_made {
-                true => BEING_MADE,
-                false => MOVED_AWAY,
-            }));
-        }
+            .map_err(|_| fault("page_not_saved: the page could not be recorded"))?,
+        None => None,
+    };
+    match (&linked, &plan) {
+        (Some(linked), _) if linked.being_made => return Err(typed(BEING_MADE)),
+        (Some(_), None) => return Err(typed(NOT_APPROVED)),
+        // The app was deleted since: the yes was not for an app of this folder's own.
+        (None, Some(_)) => return Err(typed(card::CHANGED)),
+        _ => {}
     }
     if !publish_rate().allow(run_id, Instant::now()) {
         return Err(typed(format!(
             "rate_limited: a run publishes at most {MAX_PUBLISHES_PER_WINDOW} pages a minute; wait and try again"
         )));
     }
-
-    let commit = newest_save(
+    let ask = Ask {
+        session_id: session_id.to_string(),
+        run_id: run_id.to_string(),
+        call_id: call_id.to_string(),
+        ctx,
+        args,
+        schedule_offered,
+    };
+    let Some(plan) = plan else {
+        return publish(store, &layout, &ask, None).await;
+    };
+    let (store, manager) = store
+        .machines()
+        .ok_or_else(|| typed("page_not_saved: the app's machine could not be started"))?;
+    let shared = Shared {
+        plan,
         store,
-        &layout,
-        &ctx.space_id,
+        manager,
+    };
+    // A task of its own: a call that is dropped leaves neither half a machine nor a version
+    // without its tables.
+    let task =
+        tokio::spawn(async move { publish(&shared.store, &layout, &ask, Some(&shared)).await });
+    task.await.unwrap_or_else(|e| {
+        tracing::error!("a publish of a shared app stopped unexpectedly: {e}");
+        Err(fault("page_not_saved: the publish stopped unexpectedly"))
+    })
+}
+
+/// The publish of `ask`: of a page of the run's workspace, or with `shared` of the shared app.
+async fn publish(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    ask: &Ask,
+    shared: Option<&Shared>,
+) -> Result<String, PublishError> {
+    let Ask {
         session_id,
         run_id,
-        &args.path,
-    )?;
-    let source = source_of(
+        call_id,
+        ctx,
+        args,
+        schedule_offered,
+    } = ask;
+    let (session_id, run_id, call_id) = (session_id.as_str(), run_id.as_str(), call_id.as_str());
+    let recorded = || fault("page_not_saved: the page could not be recorded");
+    let folder = args.path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let call = shared.map(|shared| shared::Call {
         store,
-        &layout,
-        &ctx.space_id,
-        &commit.session_id,
-        commit.round,
-        &commit.manifest_hash,
-    )?;
+        ctx,
+        session_id,
+        run_id,
+        call_id,
+        folder,
+        plan: &shared.plan,
+    });
+    let at = match shared {
+        Some(Shared { plan, .. }) => {
+            let page = store
+                .get_page_any_owner(&plan.page_id)
+                .map_err(|_| recorded())?;
+            let a_place = |page: &PageRow| store.is_app_place(&page.space_id).unwrap_or(false);
+            let page = page.filter(a_place).ok_or_else(|| typed(card::CHANGED))?;
+            // The card is for an app made of files with this title, and for no other call.
+            let for_this = args.kind == "app"
+                && vam_spec::small_app::is_small_app(&args.path)
+                && args.title == plan.title;
+            if !for_this {
+                return Err(typed(card::CHANGED));
+            }
+            AppAt {
+                space_id: page.space_id,
+                path: page.path,
+            }
+        }
+        None => AppAt {
+            space_id: ctx.space_id.clone(),
+            path: args.path.clone(),
+        },
+    };
+    // The save the card was for, else the newest one.
+    let (saved_by, round, saved) = match shared {
+        Some(Shared { plan, .. }) => (
+            plan.save.session_id.clone(),
+            plan.save.round,
+            plan.save.hash.clone(),
+        ),
+        None => {
+            let commit = newest_save(store, layout, &ctx.space_id, session_id, run_id, &args.path)?;
+            (commit.session_id, commit.round, commit.manifest_hash)
+        }
+    };
+    // A save that the card was for and that can't be read now is gone.
+    let gone = |e: PublishError| match shared {
+        Some(_) => typed(card::SAVE_GONE),
+        None => e,
+    };
+    let source = source_of(store, layout, &ctx.space_id, &saved_by, round, &saved).map_err(gone)?;
     // Files that the commit's list leaves out because an app's data was deleted in their folder.
     let left_out = match &source {
         Source::Manifest { data, .. } => data.clone(),
         Source::Image(_) => TurnData::default(),
     };
-    let recorded = || fault("page_not_saved: the page could not be recorded");
     let page_now = || {
         store
-            .page_at(&ctx.space_id, &args.path)
+            .page_at(&at.space_id, &at.path)
             .map_err(|_| recorded())
     };
     // The stated size, else the one the page has. A card always has one (AH-R306).
@@ -1579,17 +1690,12 @@ pub async fn run(
     let mut known = known.is_some();
     let judged_at =
         (!is_card_refresh(store, run_id)).then(|| size.unwrap_or(crate::pins::DEFAULT_SIZE));
-    let in_line = in_the_line::Publishing {
-        store,
-        layout: &layout,
-        session_id,
-        run_id,
-        space_id: &ctx.space_id,
-        path: &args.path,
-        place: None,
-    };
+    // The app's place in its line, and its machine. For a shared app both are taken before the
+    // check, which needs that machine (TA-R138).
+    let mut turn = None;
+    let mut place = None;
     let mut prepared = if args.kind == "card" {
-        let mut read = read_with(&layout, source, &args.path, blocks_job(&args.path)).await?;
+        let mut read = read_with(layout, source, &args.path, blocks_job(&args.path)).await?;
         let from_data = match (read.value.trial.take(), judged_at) {
             (Some(trial), Some(_)) => data_warnings(trial, read.files.clone(), CHECK_BUDGET).await,
             _ => Vec::new(),
@@ -1597,10 +1703,26 @@ pub async fn run(
         prepare_blocks(read, judged_at, from_data)?
     } else if args.kind == "app" && vam_spec::small_app::is_small_app(&args.path) {
         let job = small_app_job(&args.path);
-        let read = read_with(&layout, source, &args.path, job).await?;
+        let read = read_with(layout, source, &args.path, job)
+            .await
+            .map_err(gone)?;
+        if let (Some(call), Some(shared)) = (&call, shared) {
+            let entered =
+                shared::enter(call, &shared.store, &shared.manager, layout, &at.space_id).await?;
+            (turn, place) = (Some(entered.0), Some(entered.1));
+        }
+        let in_line = in_the_line::Publishing {
+            store,
+            layout,
+            session_id,
+            run_id,
+            space_id: &at.space_id,
+            path: &at.path,
+            place: place.as_ref(),
+        };
         prepare_small_app(&in_line, read.value, judged_at).await?
     } else if args.kind == "app" {
-        let mut read = read_with(&layout, source, &args.path, app_job(&args.path)).await?;
+        let mut read = read_with(layout, source, &args.path, app_job(&args.path)).await?;
         // A refresh of a pinned card hears nothing about its rows, so nothing is drawn for it.
         let from_data = match (read.value.trial.take(), judged_at) {
             (Some(trial), Some(_)) => data_warnings(trial, read.files.clone(), CHECK_BUDGET).await,
@@ -1608,7 +1730,7 @@ pub async fn run(
         };
         prepare_app(read, judged_at, from_data)
     } else {
-        let read = read_with(&layout, source, &args.path, clean_job(&args.path)).await?;
+        let read = read_with(layout, source, &args.path, clean_job(&args.path)).await?;
         prepare_document(read, &args.path)?
     };
 
@@ -1623,11 +1745,15 @@ pub async fn run(
         )));
     }
     let has_room = |data: Option<&DataFolder>, known: bool| {
+        // A shared app is there already, and its data folder stays where it is.
+        if shared.is_some() {
+            return Ok(());
+        }
         if let Some(data) = data {
             let has_files = data.has_files || left_out.has_files(&data.folder);
             check_data_folder(
                 store,
-                &layout,
+                layout,
                 &ctx.space_id,
                 &args.path,
                 &data.folder,
@@ -1652,13 +1778,14 @@ pub async fn run(
     // the new files before anything is stored (FA-R35, FA-R73). The place is given back when this
     // ends.
     let small = prepared.small.take();
-    let mut turn = None;
     let mut to_prepare = None;
     let mut data_warning = None;
     if let Some(small) = small {
-        turn = Some(in_the_line::turn(&ctx.space_id).await?);
+        if turn.is_none() {
+            turn = Some(in_the_line::turn(&at.space_id).await?);
+        }
         store
-            .refuse_if_space_is_going(&ctx.space_id)
+            .refuse_if_space_is_going(&at.space_id)
             .map_err(|e| typed(format!("page_not_saved: {e}")))?;
         // Another publish may have been here while this one waited.
         let page = page_now()?;
@@ -1668,6 +1795,15 @@ pub async fn run(
         }
         (size, known) = (size_of(page.as_ref()), page.is_some());
         let published = small.published.as_ref();
+        let in_line = in_the_line::Publishing {
+            store,
+            layout,
+            session_id,
+            run_id,
+            space_id: &at.space_id,
+            path: &at.path,
+            place: place.as_ref(),
+        };
         let looked = in_the_line::look(&in_line, page.as_ref(), published, &small.files).await?;
         // Nothing is prepared on a machine that has lost the app's data.
         to_prepare = (!looked.data_missing).then(|| (small.files.clone(), looked.runs));
@@ -1679,7 +1815,7 @@ pub async fn run(
     }
 
     let stored = {
-        let (layout, space) = (layout.clone(), ctx.space_id.clone());
+        let (layout, space) = (layout.clone(), at.space_id.clone());
         let (files, count) = (prepared.files, prepared.asset_count as i64);
         tokio::task::spawn_blocking(move || store_files(&layout, &space, &files, count))
             .await
@@ -1693,36 +1829,53 @@ pub async fn run(
 
     let clean_report = prepared.clean_report;
     let mut warnings = prepared.answer_warnings;
-    let published = store
-        .publish_page_version(&NewVersion {
-            owner_user_id: &ctx.owner,
-            space_id: &ctx.space_id,
-            path: &args.path,
-            kind: &args.kind,
-            title: &args.title,
-            size,
-            refresh_note: args.refresh.as_deref(),
-            agent_urn: &ctx.agent_urn,
-            agent_version: &ctx.agent_version,
-            thread_id: &ctx.thread_id,
-            manifest_hash: &stored.manifest_hash,
-            source_manifest: Some(&commit.manifest_hash),
-            run_id,
-            call_id,
-            bytes_total: stored.bytes_total,
-            asset_count: stored.asset_count,
-            clean_report: &clean_report,
-            published_by: Some(&ctx.owner),
-            made_from: None,
-        })
-        .map_err(|_| fault("page_not_saved: the page could not be recorded"))?;
+    // Asked once more right before the version is stored: the look and the trial were waits too.
+    let now = call.as_ref().map(shared::still).transpose()?;
+    // The note of a shared app stays as it is (TA-R140).
+    let refresh_note = match &now {
+        Some((page, _)) => page.refresh_note.as_deref(),
+        None => args.refresh.as_deref(),
+    };
+    let version = NewVersion {
+        owner_user_id: &ctx.owner,
+        space_id: &at.space_id,
+        path: &at.path,
+        kind: &args.kind,
+        title: &args.title,
+        size,
+        refresh_note,
+        agent_urn: &ctx.agent_urn,
+        agent_version: &ctx.agent_version,
+        thread_id: &ctx.thread_id,
+        manifest_hash: &stored.manifest_hash,
+        source_manifest: Some(&saved),
+        run_id,
+        call_id,
+        bytes_total: stored.bytes_total,
+        asset_count: stored.asset_count,
+        clean_report: &clean_report,
+        published_by: Some(&ctx.owner),
+        made_from: shared.map(|shared| shared.plan.base),
+    };
+    let published = match shared {
+        Some(Shared { plan, .. }) => store
+            .publish_to_shared_app(&version, &plan.page_id, &ctx.space_id, folder)
+            .map_err(|_| recorded())?
+            .ok_or_else(|| typed(card::CHANGED))?,
+        None => store
+            .publish_page_version(&version)
+            .map_err(|_| recorded())?,
+    };
+    if shared.is_some() && args.refresh.is_some() {
+        warnings.insert(0, NO_REFRESH.to_string());
+    }
 
     if prepared.data.is_some() {
         settle_data(
             store,
-            &layout,
-            &ctx.space_id,
-            session_id,
+            layout,
+            &at.space_id,
+            place.as_ref().map_or(session_id, |place| &place.session_id),
             run_id,
             &published.page_id,
             known,
@@ -1731,6 +1884,15 @@ pub async fn run(
     // The changes, the tables and the first screen, still in the line (FA-R38, FA-R74). A failure
     // is a warning: the publish stands.
     if let Some((files, runs)) = to_prepare {
+        let in_line = in_the_line::Publishing {
+            store,
+            layout,
+            session_id,
+            run_id,
+            space_id: &at.space_id,
+            path: &at.path,
+            place: place.as_ref(),
+        };
         let prepared = in_the_line::prepare(&in_line, &published.page_id, files, runs).await;
         if let Some(warning) = prepared {
             // After a failed trial of the changes there is one warning of them (FA-R74).
@@ -1752,7 +1914,7 @@ pub async fn run(
     // still names it (identical content shares one file).
     for hash in &published.pruned {
         if !store.page_manifest_in_use(hash).unwrap_or(true) {
-            delete_manifest(store, &layout, &ctx.space_id, hash);
+            delete_manifest(store, layout, &at.space_id, hash);
         }
     }
 
@@ -1765,7 +1927,7 @@ pub async fn run(
             &args.kind,
             &args.title,
             size,
-            &page_card_offers(&args.kind, schedule_offered),
+            &page_card_offers(&args.kind, *schedule_offered),
         );
     }
     let mut answer = json!({
@@ -2544,14 +2706,31 @@ pub fn receipt_lines(store: &SqliteWorkflowStore, run_id: &str) -> Vec<Value> {
         .unwrap_or_default()
         .iter()
         .map(|v| {
-            json!({
+            let mut line = json!({
                 "callId": v.call_id,
                 "pageId": v.page_id,
                 "version": v.version,
                 "manifestHash": v.manifest_hash,
-            })
+            });
+            // A shared app is not the run's own, so its line says which and whose (TA-R143).
+            if let Some(page) = shared_page_of(store, v) {
+                line["title"] = json!(page.title);
+                line["owner"] = json!(store.shown_name(&page.owner_user_id));
+            }
+            line
         })
         .collect()
+}
+
+/// The page of a version in an app's own place, while it exists and the person who published may
+/// still see it: a title and an owner's name can change after that ends.
+fn shared_page_of(store: &SqliteWorkflowStore, version: &VersionRow) -> Option<PageRow> {
+    let page = store.get_page_any_owner(&version.page_id).ok()??;
+    if !store.is_app_place(&page.space_id).ok()? {
+        return None;
+    }
+    let who = version.published_by.as_deref()?;
+    crate::app_call::let_in(store, &version.page_id, who, crate::page_share::Level::Look).ok()
 }
 
 // ---- reading a stored page (the routes' side) ---------------------------------------------

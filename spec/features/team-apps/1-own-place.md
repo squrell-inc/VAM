@@ -157,7 +157,7 @@ Status: met
 ### The old workspace
 
 **TA-R16** WHEN an agent publishes an app from the old folder of a moved app THE SYSTEM SHALL refuse it with `page_refused:` and "this app is shared and lives in its own place; publishing to it is not possible yet", store nothing, and never make a second app for that folder (question 3).
-Proves: publishing-from-the-old-folder-of-a-moved-app-is-refused
+Proves: the-owner-publishes-from-the-old-folder (changed by TA-R135: the old folder publishes to the shared app)
 Status: met
 
 **TA-R17** WHEN a run starts in the old workspace after the move THE SYSTEM SHALL give it the app's files without the app's data, also when it starts from a save made before the move, and treat a file it writes under the old `data/` as an ordinary file that never reaches the app.

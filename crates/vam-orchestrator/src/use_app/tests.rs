@@ -24,6 +24,7 @@ mod ask;
 mod copy;
 mod place;
 mod publish_card;
+mod publish_there;
 mod shared_apps;
 
 const CASH: &str = "apps/petty-cash";
@@ -1442,6 +1443,32 @@ fn the_longest_wait_is_under_what_the_machine_waits() {
     // its machine, which waits this long for its guest, then the press.
     let start = Duration::from_secs(10);
     assert!(HEAD_WAIT + start + press + around < vam_runtime::pep::MAX_HOST_TOOL_TIMEOUT);
+    // A publish to a shared app (TA-R138): the same line and start, then the first word to the
+    // machine, the check, the look, the trial and the prepare, each with the time the guest has to
+    // end it and vamd's grace.
+    use vam_spec::app_core::CoreAsk;
+    let data_folder = String::new;
+    let check = CoreAsk::Check { old: None }.limit();
+    let asks = [
+        check,
+        check,
+        CoreAsk::Look {
+            data_folder: data_folder(),
+        }
+        .limit(),
+        CoreAsk::Trial {
+            data_folder: data_folder(),
+            copy_folder: data_folder(),
+        }
+        .limit(),
+        CoreAsk::Prepare {
+            data_folder: data_folder(),
+        }
+        .limit(),
+    ];
+    let around_each = Duration::from_secs(1) + crate::app_call::GUEST_GRACE;
+    let publish: Duration = asks.iter().map(|limit| *limit + around_each).sum();
+    assert!(HEAD_WAIT + start + publish + around < vam_runtime::pep::MAX_HOST_TOOL_TIMEOUT);
     // A question ends before a press next in line gives up (UA-R85), and before the longest press.
     assert!(vam_spec::app_ask::ASK_LIMIT < super::ask::MACHINE_WAIT);
     assert!(super::ask::MACHINE_WAIT < HEAD_WAIT);
