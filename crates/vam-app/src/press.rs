@@ -2,6 +2,7 @@
 //! action is statements of SQL, or a function of `logic/` (FA-R287, FA-R288).
 
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use rusqlite::Connection;
@@ -12,7 +13,7 @@ use vam_spec::app_files::{Action, App};
 use vam_spec::app_output::clip_chars;
 use vam_spec::near::nearest;
 
-use crate::logic::{self, Ended};
+use crate::logic::{self, Ended, Moves};
 use crate::place::{self, Place};
 use crate::rows::NoData;
 use crate::rule::{self, List, Where};
@@ -47,13 +48,30 @@ pub fn press(
         Ok([]) => {}
         Ok(_) => return answers::needs(Needs::Changes),
     }
+    // Only logic can call `app.go`.
+    let moves = action.logic.as_ref().and_then(|_| Moves::new(&app.screens));
     let saved = match &action.logic {
         None => save(&mut conn, app, action, &filled, run).map(|()| filled.message),
-        Some(file) => call(&mut conn, app, action, file, &filled, by, run),
+        Some(file) => call(
+            &mut conn,
+            app,
+            action,
+            file,
+            &filled,
+            (by, moves.clone()),
+            run,
+        ),
     };
     match saved {
         // Saved. Whatever happens now, the answer is `ok` (FA-R15).
-        Ok(message) => after(&mut conn, app, message, place, run),
+        Ok(message) => {
+            // Where `app.go` went, in place of where the press was sent from (FA-R289).
+            let to = moves
+                .and_then(|moves| moves.taken())
+                .zip(place)
+                .and_then(|(to, from)| place::moved(app, from, to));
+            after(&mut conn, app, message, to.as_ref().or(place), run)
+        }
         Err(answer) => *answer,
     }
 }
@@ -115,7 +133,7 @@ fn call(
     action: &Action,
     file: &str,
     filled: &Filled,
-    by: By,
+    (by, moves): (By, Option<Rc<Moves>>),
     run: &Run,
 ) -> Result<String, Box<CoreAnswer>> {
     let entry = reading::entry(app, file, &action.name);
@@ -123,7 +141,7 @@ fn call(
     conn.execute_batch("BEGIN IMMEDIATE").map_err(sql)?;
     let done = hold(conn, app, action)
         .and_then(|held| {
-            logic::act(conn, run, &entry, &filled.given, by, held)
+            logic::act(conn, run, &entry, &filled.given, by, held, moves)
                 .map_err(|why| Box::new(ended(why)))
         })
         .and_then(|said| {

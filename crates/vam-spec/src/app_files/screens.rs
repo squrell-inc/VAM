@@ -33,7 +33,7 @@ pub struct Screen {
     pub title: String,
     pub values: Vec<ValueDef>,
     pub in_menu: bool,
-    /// The questions that it names with `data.<question>`.
+    /// The questions and reading logic that it names with `data.<name>`.
     pub questions: Vec<String>,
 }
 
@@ -381,8 +381,10 @@ pub(super) fn read(files: &Files, app: &mut App, faults: &mut Faults) {
             questions,
         });
     }
-    // Names that are no question are for the page check to tell.
-    let known: BTreeSet<&str> = app.questions.iter().map(|q| q.name.as_str()).collect();
+    // Names that are neither are for the page check to tell.
+    let questions = app.questions.iter().map(|q| q.name.as_str());
+    let readings = app.readings.iter().map(|r| r.name.as_str());
+    let known: BTreeSet<&str> = questions.chain(readings).collect();
     app.frame.retain(|name| known.contains(name.as_str()));
     for screen in &mut app.screens {
         screen
@@ -391,6 +393,7 @@ pub(super) fn read(files: &Files, app: &mut App, faults: &mut Faults) {
     }
     if all_read {
         fit(app, faults);
+        super::route_values::fit(app, faults);
     }
 }
 

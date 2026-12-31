@@ -233,7 +233,10 @@ async fn tested(args: &Args, setting: &Setting<'_>, deadline: Instant) -> Result
         }
         if let Some(state) = tested.state {
             report.state = Some(state.clone());
-            report.page_after_press(core.draw(&manifest, &tried, state).await);
+            // The page check draws the first screen only, and this may be another screen's data.
+            if !tested.moved {
+                report.page_after_press(core.draw(&manifest, &tried, state).await);
+            }
         }
     }
     Ok(report.text())
@@ -349,6 +352,8 @@ struct Tested {
     press: Press,
     state: Option<Value>,
     fault: Option<String>,
+    /// The data is not that of the first screen: `app.go` went elsewhere (FA-R289).
+    moved: bool,
 }
 
 impl From<Press> for Tested {
@@ -357,7 +362,21 @@ impl From<Press> for Tested {
             press,
             state: None,
             fault: None,
+            moved: false,
         }
+    }
+}
+
+/// `message` with what became of the screen, which stays whole when the message is long.
+fn with_screen(message: &str, screen: Option<&str>) -> String {
+    let Some(screen) = screen else {
+        return message.to_string();
+    };
+    let room = MAX_MESSAGE_CHARS.saturating_sub(screen.chars().count() + 2);
+    let message = clip_chars(message, room);
+    match message.trim_end_matches('.') {
+        "" => screen.to_string(),
+        said => format!("{said}. {screen}"),
     }
 }
 
@@ -420,19 +439,31 @@ fn judge(press: Press, ran: &Ran) -> Tested {
         HandlerAnswer::Worked { result, state } => {
             let found = read_core(response).unwrap_or_default();
             let press = press.result("worked");
+            // What the press says of the screen, when it is not the first one any more.
+            let screen = match &found.at {
+                _ if found.gone => Some("The record is not there".to_string()),
+                Some(at) if found.went => Some(format!("It opened the screen `{}`", at.screen)),
+                _ => None,
+            };
+            let said = |words: &str| with_screen(words, screen.as_deref());
+            let message = result["message"].as_str().unwrap_or_default();
             match state {
-                Some(Value::Object(state)) => Tested {
-                    press: press.message(result["message"].as_str().unwrap_or_default()),
+                Some(Value::Object(state)) if !found.gone => Tested {
+                    press: press.message(&said(message)),
                     state: Some(small_app::page_data(state, &found.more, &found.pages)),
                     fault: None,
+                    moved: found.went,
                 },
+                // Saved, and there is no record to show (FA-R259).
+                _ if found.gone => press.message(&said(message)).into(),
                 // Saved, and a question failed after it: the words of a real press (FA-R44).
                 _ => {
                     let words = small_app::saved_unseen(&found);
                     Tested {
-                        press: press.message(&clip_chars(&words, MAX_MESSAGE_CHARS)),
+                        press: press.message(&said(&words)),
                         state: None,
                         fault: Some(fault_lines(&found)).filter(|f| !f.is_empty()),
+                        moved: found.went,
                     }
                 }
             }
