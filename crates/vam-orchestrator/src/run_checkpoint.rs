@@ -281,7 +281,7 @@ pub(crate) fn bind_data_checkpoint_lease(
     }
     match store.find_run_id_for_session(session_id) {
         Ok(None) => {}
-        Ok(Some(_)) => return Err((3, "lease run_id is required".into())),
+        Ok(Some(_)) => return Err((3, vam_spec::app_core::CHECKPOINT_NEEDS_RUN_LEASE.into())),
         Err(err) => return Err((13, err.to_string())),
     }
     match store.session_origin(session_id) {

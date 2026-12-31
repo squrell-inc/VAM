@@ -1068,6 +1068,10 @@ pub(crate) fn run_is_ending(store: &SqliteWorkflowStore, session_id: &str) -> bo
 /// A run whose machine is down already has no live session, while its finalizer still writes the
 /// files back and holds the workspace: a machine started now could not have them. After a machine
 /// died that takes seconds.
+///
+/// A machine can be dead before vamd has noticed, and its session still says that it runs. A call
+/// sent to it would reach nothing, so it is waited for too: until the run is taken down, and then
+/// until the run, which is picked up again (AR-4.5), has its new machine.
 async fn settled_live_session(
     store: &SqliteWorkflowStore,
     layout: &vam_storage::Drive9Layout,
@@ -1075,13 +1079,32 @@ async fn settled_live_session(
     let_go: Duration,
 ) -> Result<Option<LiveSession>, Reply> {
     let deadline = Instant::now() + let_go;
+    // The run's session whose machine this call found dead.
+    let mut died: Option<String> = None;
     loop {
         let live = store
             .live_session_on_workspace(space_id)
             .map_err(|_| storage_unavailable())?;
         let ending = match &live {
-            Some(l) => l.origin != "app" && run_is_ending(store, &l.session_id),
-            None => files_are_settling(store, layout, space_id),
+            Some(l) if l.origin == "app" => false,
+            Some(l) => {
+                let dead = machine_is_dead(store, &l.session_id);
+                if dead {
+                    died = Some(l.session_id.clone());
+                }
+                (dead && l.state == ObservedState::Running) || run_is_ending(store, &l.session_id)
+            }
+            // The run's dispatch tracks its session until the run waits to be resumed.
+            None => {
+                files_are_settling(store, layout, space_id)
+                    || died
+                        .as_deref()
+                        .is_some_and(|session| store.session_ends.is_tracked(session))
+                    || store
+                        .resume_holding_workspace(space_id)
+                        .map_err(|_| storage_unavailable())?
+                        .is_some()
+            }
         };
         if !ending {
             return Ok(live);
@@ -1093,6 +1116,18 @@ async fn settled_live_session(
             };
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The VMM that `session_id` recorded is gone, or has exited and only waits to be reaped. `false`
+/// when the session recorded none, or what became of it can't be read.
+fn machine_is_dead(store: &SqliteWorkflowStore, session_id: &str) -> bool {
+    let Ok(session) = store.load_session(session_id) else {
+        return false;
+    };
+    match (session.vmm_pid, session.vmm_start_time) {
+        (Some(pid), Some(started)) => !crate::reconcile::process_runs(pid, started),
+        _ => false,
     }
 }
 
@@ -2874,6 +2909,55 @@ mod tests {
         opening.sql("UPDATE sessions SET observed_state = 'RUNNING'");
         opening.sql("UPDATE runs SET state = 'SUCCEEDED'");
         assert!(opening.later().await);
+    }
+
+    /// A microVM can be killed a moment before vamd notices. A press then does not go to it: it
+    /// waits until the run is taken down and picked up again, and goes into the new machine.
+    #[tokio::test]
+    async fn a_press_on_a_run_whose_machine_just_died_waits_for_the_resumed_run() {
+        let opening = Opening::new();
+        let store = &opening.node.store;
+        opening.node.add_session("dead", Some("run-1"));
+        store.session_ends.track("dead");
+        // Its VMM was killed and is not reaped yet.
+        let mut vmm = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let started = crate::reconcile::get_process_start_time(vmm.id()).unwrap();
+        opening.sql(&format!(
+            "UPDATE sessions SET vmm_pid = {}, vmm_start_time = {started}",
+            vmm.id()
+        ));
+        vmm.kill().unwrap();
+        while crate::reconcile::process_runs(vmm.id(), started) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let moment = Duration::from_millis(300);
+        // What `resume::interrupt` and the resume pass do, with a gap after each step.
+        let resume = async {
+            tokio::time::sleep(moment).await;
+            assert!(store.session_ends.begin_interrupt("dead"));
+            opening.sql("UPDATE sessions SET observed_state = 'TERMINATED'");
+            store.session_ends.finish_settle("dead");
+            tokio::time::sleep(moment).await;
+            store
+                .mark_resume_pending("run-1", "guest_crashed", SPACE, "dead")
+                .unwrap();
+            store.session_ends.forget("dead");
+            tokio::time::sleep(moment).await;
+            opening.node.add_session("resumed", None);
+            opening.sql("UPDATE sessions SET origin = 'run' WHERE session_id = 'resumed'");
+            store.set_run_session_id("run-1", "resumed").unwrap();
+        };
+        let need = opening.need(SESSION_CAP);
+        let (target, ()) = tokio::join!(ensure_session_for(&need), resume);
+        let target = target.unwrap();
+        assert_eq!(
+            (target.session_id.as_str(), target.cold_start),
+            ("resumed", false)
+        );
+        vmm.wait().unwrap();
     }
 
     /// DS-R260: a start waits for the daily move, so an open does not start one then.
