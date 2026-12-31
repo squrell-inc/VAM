@@ -668,6 +668,22 @@ pub(crate) struct Captured {
     wall_ms: u64,
 }
 
+#[cfg(test)]
+impl Captured {
+    /// A run that printed `stdout` and ended.
+    pub(crate) fn of(stdout: Vec<u8>, exit_code: i32) -> Self {
+        Self {
+            exit_code,
+            exit_signal: 0,
+            stdout,
+            stderr_tail: Vec::new(),
+            timed_out: false,
+            stdout_truncated: false,
+            wall_ms: 0,
+        }
+    }
+}
+
 /// Exit code of a process ended by a signal, as a shell reports it: never 0.
 fn exit_code_of(status: &std::process::ExitStatus) -> (i32, i32) {
     use std::os::unix::process::ExitStatusExt;

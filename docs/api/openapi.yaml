@@ -1315,12 +1315,12 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallError" }
         "404":
-          description: "`page_not_found`, `not_an_app` or `action_not_found`."
+          description: "`page_not_found`, `not_an_app` or `action_not_found` (also a button that is gone since `version`, or was not in it)."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallError" }
         "409":
-          description: "`idempotency_conflict`: the key was used with another action or input, or its stored answer has expired or was cleared, because the owner went back to older data or the data was deleted."
+          description: "`idempotency_conflict`: the key was used with another action, input, `at` or `version`, or its stored answer has expired or was cleared, because the owner went back to older data or the data was deleted."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallError" }
@@ -1331,7 +1331,8 @@ paths:
               schema: { $ref: "#/components/schemas/AppCallError" }
         "422":
           description: |
-            `app_error` (the handler said `ok: false`; `appCode`, `appMessage`), `handler_exit` or
+            `app_error` (the handler said `ok: false`, or `appCode` `step_not_allowed`: a value may not change
+            like this; `appCode`, `appMessage`), `handler_exit` or
             `handler_bad_output` (`stderrTail` holds the last 4 KiB of stderr). No state is returned.
           content:
             application/json:
@@ -1384,7 +1385,7 @@ paths:
               schema: { $ref: "#/components/schemas/AppOpenResult" }
         "204": { description: "A stay (`stay: true`) was taken, also when there was no machine to keep awake." }
         "400":
-          description: "`input_invalid` (with `field`): the body is not `{}`, `{\"stay\": false}` or `{\"stay\": true}`."
+          description: "`input_invalid` (with `field`): the body is not `{}` with an optional `stay` and `at`, `at` comes with `stay: true`, or `at` does not fit the published version (such as `at.screen` or `at.values.id`; any `at` for an app without screens)."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AppCallError" }
@@ -1401,7 +1402,8 @@ paths:
               schema: { $ref: "#/components/schemas/AppCallError" }
         "422":
           description: |
-            `app_error` (the app's files or data were refused; `appCode`, `appMessage`),
+            `app_error` (the app's files or data were refused, or `appCode` `not_there`: the record of the
+            place is gone, with no `page`; `appCode`, `appMessage`),
             `app_change_failed` (a change to the tables failed; `appCode`, `appMessage`),
             `handler_exit` or `handler_bad_output`.
           content:
@@ -13432,6 +13434,26 @@ components:
           type: object
           additionalProperties: true
           description: "The action's fields. Strings are converted to the manifest's number, integer and boolean types before the check, and a number with no fraction is taken as a whole number (`5.0` is `5`). A field of type `list` takes an array of rows, each an object of plain values."
+        at:
+          description: "Only for an app with screens: the place the button was pressed on; the answer is for that place. Without it, the first screen. A place that does not fit the published version but fits the version that `version` names or the press was sent for becomes the first screen; else 400 `input_invalid` with `field`, such as `at.screen`."
+          allOf:
+            - $ref: "#/components/schemas/AppPlace"
+        version:
+          type: integer
+          description: "The page version the person saw. A button that did not ask then and asks now does not run (400 `input_invalid`), nor one that is gone or was not in that version (404 `action_not_found`) or takes other values than the sent ones (400 with `field`). A version this page does not have is 400 with `field` `version`."
+    AppPlace:
+      type: object
+      required: [screen]
+      description: "A screen of an app with screens and its values; at most 16 KB when sent. An answer fills in every field."
+      properties:
+        screen: { type: string, description: A screen of the published version. }
+        title: { type: string, description: "In answers only: the screen's title." }
+        values:
+          type: object
+          additionalProperties: true
+          description: "The values of the screen's route, converted as an action's input; missing ones get their default, an unknown one is refused."
+        menu: { type: string, nullable: true, description: "The marked menu entry. Missing: `screen` if it is in the menu, else none." }
+        back: { type: boolean, description: "True when there is a place to go back to. Missing: false." }
     AppCallResult:
       type: object
       required: [callId, status, result, coldStart, durationMs, durable]
@@ -13446,6 +13468,11 @@ components:
           type: object
           additionalProperties: true
           description: "The handler's `state`, when it returned one. For an app made of files it holds each question by name, and `_more`, a list of the names of the questions that have more rows than `state` holds, when there are any."
+        at:
+          description: "For an app with screens: the place that `state` and `page` are of. Absent when the place is gone or the screen can't be shown."
+          allOf:
+            - $ref: "#/components/schemas/AppPlace"
+        gone: { type: boolean, description: "True when the record of the place is gone after the press. The press counted and was saved; there is no `at`, `state` or `page`." }
         coldStart: { type: boolean, description: True when this call started the app's machine. }
         durationMs: { type: integer }
         durable:
@@ -13466,6 +13493,10 @@ components:
       additionalProperties: false
       properties:
         stay: { type: boolean, description: "True: only keep the app's machine awake. Absent or false: open the app." }
+        at:
+          description: "Only for an app with screens, and not with `stay: true`: the place to open. Without it, the first screen."
+          allOf:
+            - $ref: "#/components/schemas/AppPlace"
     AppOpenResult:
       type: object
       required: [status, coldStart, durationMs]
@@ -13473,6 +13504,10 @@ components:
         status: { type: string, enum: [ok] }
         coldStart: { type: boolean, description: True when this open started the app's machine. }
         durationMs: { type: integer }
+        at:
+          description: "For an app with screens: the place that `page` is of."
+          allOf:
+            - $ref: "#/components/schemas/AppPlace"
         page:
           type: object
           required: [version, clean]
@@ -13536,7 +13571,7 @@ components:
         retryable: { type: boolean }
         errorCode: { type: string }
         field: { type: string, description: With `input_invalid`; empty when the body itself is wrong. }
-        appCode: { type: string, description: With `app_error` and `app_change_failed`. }
+        appCode: { type: string, description: "With `app_error` and `app_change_failed`. `not_there`: the record of the opened place is gone. `step_not_allowed`: a value may not change like this." }
         appMessage: { type: string, description: With `app_error` and `app_change_failed`; at most 1000 characters. }
         reason: { type: string, description: "With `app_data_unavailable`: `unreadable`, `newer_format`, `move_failed`, `overlap` (another app of the Space uses the same folder), `not_moved`, `deleting` or `missing` (the agent removed it from its machine; it comes back when its work ends)." }
         stderrTail: { type: string, description: With `handler_exit` and `handler_bad_output`; the last 4 KiB of stderr. }

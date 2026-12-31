@@ -269,6 +269,7 @@ All new and `needs: process`, with `org-admin` and `agent-that-builds-apps`. No 
 | 2026-12-29 | FA-R44, FA-R69 | B | coordinator 2026-12-29 12:09Z | | The codes and times also hold for an open, with `app_change_failed` for `change_failed` (FA-R155, FA-R156) |
 | 2026-12-30 | FA-R164 | B | coordinator 2026-12-30 02:49Z | | A file for an app's data folder is refused only after the machine was put away, so a refused upload may put the app to sleep. The next open or press wakes it |
 | 2026-12-30 | FA-R167 | B | coordinator 2026-12-30 02:49Z | | A machine that an outside action started has no press and no open: its 30 minutes count from its start |
+| 2026-12-30 | FA-R151, FA-R152 | B | coordinator 2026-12-30T19:20Z | | The body may have `at`; the look is for one place (FA-R256). From FA10, `full-apps/10-screens.md`. |
 
 FA-R164 changes no requirement: PA-R215 (delegation) and BG-R22 (background jobs) speak of a live task, and the app's machine is none.
 

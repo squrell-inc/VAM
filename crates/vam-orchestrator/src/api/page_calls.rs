@@ -76,9 +76,9 @@ fn any_owners_page(state: &AppState, page_id: &str) -> Result<Option<PageRow>, A
     Ok(state.store.get_page_any_owner(page_id)?)
 }
 
-/// The `stay` of the body of an open (FA-R151): `{}`, `{"stay": false}` or `{"stay": true}`.
-/// `Err` is the field and the words of the 400.
-fn stay_of(body: &[u8]) -> Result<bool, (String, &'static str)> {
+/// The body of an open (FA-R151, FA-R256): `stay`, true or false, and `at`, a place, which
+/// `app_open` checks. `Err` is the field and the words of the 400.
+fn open_body(body: &[u8]) -> Result<(bool, Option<Value>), (String, &'static str)> {
     let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(body) else {
         return Err((String::new(), "the body must be a JSON object"));
     };
@@ -87,9 +87,13 @@ fn stay_of(body: &[u8]) -> Result<bool, (String, &'static str)> {
         Some(Value::Bool(stay)) => stay,
         Some(_) => return Err(("stay".to_string(), "stay must be true or false")),
     };
-    match fields.keys().next() {
-        Some(field) => Err((field.clone(), "the body has no field but stay")),
-        None => Ok(stay),
+    let at = fields.remove("at");
+    if let Some(field) = fields.keys().next() {
+        return Err((field.clone(), "the body has no field but stay and at"));
+    }
+    match at {
+        Some(_) if stay => Err(("at".to_string(), "at is not taken with stay: true")),
+        at => Ok((stay, at)),
     }
 }
 
@@ -102,8 +106,8 @@ async fn post_open(
     ensure_ready(&state, true)?;
     state.pdp.authorize(&auth, "CallApp", SCOPE)?;
 
-    let stay = match stay_of(&body) {
-        Ok(stay) => stay,
+    let (stay, at) = match open_body(&body) {
+        Ok(read) => read,
         Err((field, words)) => return Ok(bad_request(&field, words)),
     };
     let Some(page) = any_owners_page(&state, &page_id)? else {
@@ -119,6 +123,7 @@ async fn post_open(
         manager: state.manager.clone(),
         page,
         caller,
+        at,
     })
     .await;
     Ok(reply_response(reply))
@@ -157,6 +162,14 @@ async fn post_call(
         Some(v @ Value::Object(_)) => v,
         Some(_) => return Ok(bad_request("input", "input must be a map of fields")),
     };
+    let at = fields.remove("at").filter(|at| !at.is_null());
+    let version = match fields.remove("version") {
+        None | Some(Value::Null) => None,
+        Some(sent) => match sent.as_i64() {
+            Some(version) => Some(version),
+            None => return Ok(bad_request("version", "version must be a whole number")),
+        },
+    };
     let key = match call_key(&headers) {
         Ok(key) => key,
         Err(reply) => return Ok(reply_response(reply)),
@@ -173,6 +186,8 @@ async fn post_call(
         key,
         action,
         input,
+        at,
+        version,
     })
     .await;
     Ok(reply_response(reply))
@@ -184,13 +199,21 @@ mod tests {
 
     /// FA-R151.
     #[test]
-    fn the_body_of_an_open_is_empty_or_says_stay() {
+    fn the_body_of_an_open_says_stay_and_a_place() {
         for (body, want) in [
             (r#"{}"#, false),
             (r#"{"stay": false}"#, false),
             (r#"{"stay": true}"#, true),
         ] {
-            assert_eq!(stay_of(body.as_bytes()), Ok(want), "{body}");
+            assert_eq!(open_body(body.as_bytes()), Ok((want, None)), "{body}");
+        }
+        let place = serde_json::json!({"screen": "people"});
+        for body in [
+            r#"{"at": {"screen": "people"}}"#,
+            r#"{"stay": false, "at": {"screen": "people"}}"#,
+        ] {
+            let want = Ok((false, Some(place.clone())));
+            assert_eq!(open_body(body.as_bytes()), want, "{body}");
         }
         for (body, field) in [
             ("", ""),
@@ -202,8 +225,9 @@ mod tests {
             (r#"{"stay": null}"#, "stay"),
             (r#"{"action": "add"}"#, "action"),
             (r#"{"stay": true, "more": 1}"#, "more"),
+            (r#"{"stay": true, "at": {"screen": "people"}}"#, "at"),
         ] {
-            let got = stay_of(body.as_bytes()).map_err(|(field, _)| field);
+            let got = open_body(body.as_bytes()).map_err(|(field, _)| field);
             assert_eq!(got, Err(field.to_string()), "{body}");
         }
     }

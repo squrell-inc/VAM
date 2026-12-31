@@ -6,7 +6,9 @@
 use serde_json::Value;
 use vam_page::{CleanPage, FileSource};
 
-use super::{app_words, check, render_with_print, CheckOptions, Checked, Issue, Kind, Theme};
+use super::{
+    app_words, check, check_screen, render_with_print, CheckOptions, Checked, Issue, Kind, Theme,
+};
 
 fn issues_text(issues: &[Issue]) -> String {
     issues
@@ -30,6 +32,24 @@ pub fn check_app_page(
         app: None,
     };
     check(program, Some(page_json), data, &opts).map_err(|f| f.to_text())
+}
+
+/// [`check_app_page`] for the screen `name` of an app with screens: the frame and that screen,
+/// against the pinned `page.json` (full-apps FA-R256).
+pub fn check_app_screen(
+    frame: &str,
+    screen: &str,
+    name: &str,
+    page_json: &Value,
+    files: &dyn FileSource,
+) -> Result<Checked, String> {
+    let opts = CheckOptions {
+        kind: Kind::App,
+        files: Some(files),
+        app: None,
+    };
+    let (checked, _) = check_screen(frame, screen, name, page_json, &opts);
+    checked.map_err(|f| f.to_text())
 }
 
 /// Draws a checked app page with `data` (none is the empty state) and, when given, the app's own

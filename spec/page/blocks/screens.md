@@ -29,7 +29,8 @@ A move goes to another screen and changes nothing. It has no `confirm` and no `t
   Also `icon` and `quiet`. Every other named argument is a value of the route.
 - `Form("go_people", [Input("q", "Name")])`: a search or filter. Its fields and `values` are values
   of the route.
-- `Pages(data.people)`: Back and Next for a question with `:page`.
+- `Pages(data.people)`: Back and Next for a question with `:page`. The screen's route takes
+  `page: integer = 1`.
 - `Back()`: shows only when there is a place to go back to.
 
 ## Where you are

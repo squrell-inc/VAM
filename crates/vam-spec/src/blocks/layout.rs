@@ -4,6 +4,7 @@
 //! A closed `Section` takes one line until a person opens it, so nothing in it is looked at.
 
 use super::model::{Call, Expr, ExprKind, Program};
+use super::Checked;
 use std::collections::HashMap;
 
 /// So many boxes under one another make a long column.
@@ -18,6 +19,15 @@ pub fn warnings(program: &Program) -> Vec<String> {
 
 /// [`warnings`], for a program in a file with another name.
 pub fn warnings_in(program: &Program, file: &str) -> Vec<String> {
+    said(program, |line| (file, line))
+}
+
+/// [`warnings_in`] for a checked program, whose lines may be of more files than `file`.
+pub fn warnings_of(checked: &Checked, file: &str) -> Vec<String> {
+    said(&checked.program, |line| checked.origins.place(line, file))
+}
+
+fn said<'f>(program: &Program, place: impl Fn(u32) -> (&'f str, u32)) -> Vec<String> {
     let mut reader = Reader {
         by_name: program
             .stmts
@@ -31,17 +41,19 @@ pub fn warnings_in(program: &Program, file: &str) -> Vec<String> {
         reader.walk(root);
     }
     let stack = reader.stack.map(|(at, what, boxes)| {
+        let (file, line) = place(at.line);
         format!(
-            "The {what} at {file}:{}:{} has {boxes} boxes under one another: put the main ones \
+            "The {what} at {file}:{line}:{} has {boxes} boxes under one another: put the main ones \
              in two thirds of the width and the others beside them, with {SIDE_COLUMN}.",
-            at.line, at.col
+            at.col
         )
     });
     let form = reader.form.map(|at| {
+        let (file, line) = place(at.line);
         format!(
-            "The Form at {file}:{}:{} stands before the Table or List that people come for: \
+            "The Form at {file}:{line}:{} stands before the Table or List that people come for: \
              put that first and the form beside it, with {SIDE_COLUMN}, or in a Dialog.",
-            at.line, at.col
+            at.col
         )
     });
     stack.into_iter().chain(form).collect()

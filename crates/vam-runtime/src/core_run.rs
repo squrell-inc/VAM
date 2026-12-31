@@ -15,6 +15,8 @@
 //!
 //! A test of an app (FA-R97) starts the core here too, with the same locks, on the folder of a copy.
 //!
+//! The picture that the core hands over is written here and taken out of the answer (FA-R261).
+//!
 //! This never answers code 13: that is what a runtime answers that is too old for the command.
 
 use std::ffi::{CStr, CString, OsStr};
@@ -45,6 +47,9 @@ const PICTURE: &str = "data/screen.json";
 const PICTURE_FILE: &CStr = c"screen.json";
 /// How long after its time the core is killed; it ends itself before.
 const GRACE: Duration = Duration::from_secs(1);
+/// What the core may print beside an answer: the picture of the first screen, which has a limit
+/// of its own (FA-R261), and its field name.
+const PICTURE_ROOM: usize = MAX_STDOUT_BYTES + 1024;
 /// Address space of the core, as for the other readers (RA-R10).
 #[cfg(target_os = "linux")]
 const MEMORY_BYTES: u64 = 256 * 1024 * 1024;
@@ -180,9 +185,17 @@ async fn run_with(
     let started = Instant::now();
     let copy_folder = copy.as_ref().map(|c| c.folder.as_raw_fd());
     let child = start(program, lock, copy_folder, FILE_BYTES)?;
-    let run = capture(child, input, started, time + GRACE, cap, &|_| true)
-        .await
-        .map_err(|e| unavailable(&e.to_string()))?;
+    let mut run = capture(
+        child,
+        input,
+        started,
+        time + GRACE,
+        cap + PICTURE_ROOM,
+        &|_| true,
+    )
+    .await
+    .map_err(|e| unavailable(&e.to_string()))?;
+    let picture = split(&mut run, cap);
 
     // 5. The picture, after a prepare or a press that answered with data.
     let mut written = false;
@@ -191,7 +204,7 @@ async fn run_with(
         .as_ref()
         .filter(|_| !req.only_look && !req.snapshot_path.is_empty())
     {
-        if let Some(picture) = picture(&run) {
+        if let Some(picture) = picture {
             match SnapshotTarget::file(PICTURE_FILE).write(folder, &picture) {
                 Ok(()) => written = true,
                 Err(e) => error = format!("snapshot not written: {e}"),
@@ -479,15 +492,51 @@ fn start(
     }
 }
 
-/// The picture of a run that ended well with data: what the page keeps (FA-R48).
-fn picture(run: &Captured) -> Option<Vec<u8>> {
-    if run.exit_code != 0 || run.timed_out || run.stdout_truncated {
+/// Splits what the core printed into the picture to save and the answer for vamd, which has no
+/// `core.picture` any more and may be `cap` bytes, as every answer. A longer one is cut and
+/// marked, as output over the cap is, and then there is no picture either.
+fn split(run: &mut Captured, cap: usize) -> Option<Vec<u8>> {
+    let mut picture = None;
+    if !run.stdout_truncated {
+        if let Ok(answer) = serde_json::from_slice::<CoreAnswer>(&run.stdout) {
+            let sent = answer.core.as_ref().is_some_and(|c| c.picture.is_some());
+            if run.exit_code == 0 && !run.timed_out {
+                picture = picture_of(answer);
+            }
+            if sent {
+                if let Some(rest) = without_picture(&run.stdout) {
+                    run.stdout = rest;
+                }
+            }
+        }
+    }
+    if run.stdout.len() > cap {
+        run.stdout.truncate(cap);
+        run.stdout_truncated = true;
         return None;
     }
-    let answer: CoreAnswer = serde_json::from_slice(&run.stdout).ok()?;
-    let state = answer.state.filter(|_| answer.ok)?;
+    picture
+}
+
+/// The printed answer anew, without `core.picture`.
+fn without_picture(stdout: &[u8]) -> Option<Vec<u8>> {
+    let mut answer: serde_json::Value = serde_json::from_slice(stdout).ok()?;
+    answer.get_mut("core")?.as_object_mut()?.remove("picture");
+    serde_json::to_vec(&answer).ok()
+}
+
+/// The picture that an answer asks to keep: the first screen that it hands over (FA-R261), else
+/// its own data, when it is that screen and worked out (FA-R48). `old_picture` keeps the old one.
+fn picture_of(answer: CoreAnswer) -> Option<Vec<u8>> {
     let core = answer.core.unwrap_or_default();
-    let data = vam_spec::small_app::page_data(state, &core.more, &core.pages);
+    let data = match core.picture {
+        Some(first) => serde_json::Value::Object(first),
+        None if core.old_picture => return None,
+        None => {
+            let state = answer.state.filter(|_| answer.ok)?;
+            vam_spec::small_app::page_data(state, &core.more, &core.pages)
+        }
+    };
     let mut bytes = serde_json::to_vec_pretty(&data).ok()?;
     bytes.push(b'\n');
     Some(bytes)

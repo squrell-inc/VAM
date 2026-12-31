@@ -131,6 +131,31 @@ pub fn input_hash(action: &str, input: &Value) -> (String, i64) {
     (hex, input.to_string().len() as i64)
 }
 
+/// [`input_hash`] of a call that also sends a place or a version: each counts only when it is
+/// sent, so that the hash of a call without them stays as it was (FA-R258, FA-R260).
+pub fn sent_hash(
+    action: &str,
+    input: &Value,
+    at: Option<&Value>,
+    version: Option<i64>,
+) -> (String, i64) {
+    let (hash, bytes) = input_hash(action, input);
+    if at.is_none() && version.is_none() {
+        return (hash, bytes);
+    }
+    let mut more = serde_json::Map::new();
+    if let Some(at) = at {
+        more.insert("at".to_string(), at.clone());
+    }
+    if let Some(version) = version {
+        more.insert("version".to_string(), version.into());
+    }
+    let canonical = format!("{hash}{}", canonical_json(&Value::Object(more)));
+    let digest = Sha256::digest(canonical.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    (hex, bytes)
+}
+
 /// JSON text with every object's keys in sorted order (another crate may have turned on
 /// serde_json's `preserve_order`, so the map's own order is not relied on).
 pub(crate) fn canonical_json(v: &Value) -> String {
@@ -794,6 +819,8 @@ impl SqliteWorkflowStore {
         let rows = stmt.query_map(of, |r| r.get::<_, String>(0))?;
         for text in rows {
             let state = Reply::from_stored(&text?)
+                // The state of a place is not the picture of the app (FA-R261).
+                .filter(|reply| reply.body.get("at").is_none())
                 .and_then(|reply| reply.body.get("state").cloned())
                 .filter(Value::is_object);
             if state.is_some() {
@@ -926,6 +953,30 @@ pub use vam_spec::app_output::clip_chars;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FA-R258, FA-R260: the key's hash of a press without a place or a version stays as it was.
+    #[test]
+    fn a_place_and_a_version_count_for_the_hash_only_when_they_are_sent() {
+        let input = json!({"title": "tea"});
+        let plain = sent_hash("add", &input, None, None);
+        // The SHA-256 of `["add",{"title":"tea"}]`.
+        assert_eq!(
+            plain.0,
+            "15b972e039c8fe766f2bad30979c482d00529c7cd60a61faea5e6e6c4326520c"
+        );
+        let at = json!({"screen": "people"});
+        let other = json!({"screen": "notes"});
+        let hashes = [
+            plain,
+            sent_hash("add", &input, Some(&at), None),
+            sent_hash("add", &input, Some(&other), None),
+            sent_hash("add", &input, None, Some(1)),
+            sent_hash("add", &input, None, Some(2)),
+            sent_hash("add", &input, Some(&at), Some(1)),
+        ];
+        let different: std::collections::HashSet<_> = hashes.iter().map(|h| &h.0).collect();
+        assert_eq!(different.len(), hashes.len());
+    }
 
     #[test]
     fn the_hash_ignores_key_order_and_names_the_action() {
