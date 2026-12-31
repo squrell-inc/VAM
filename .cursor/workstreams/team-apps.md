@@ -37,7 +37,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 ## Phases
 
 - [x] 1, the app's own place: built and verified 2026-12-30 (`1-own-place.md`).
-- [x] 2, levels: built and verified (`2-levels.md`). TA-R48 stays pending until `:person` (phase 6).
+- [x] 2, levels: built and verified (`2-levels.md`). TA-R48 met by phase 6 (`:person`).
 - [ ] 3 to 9: see section 8 of the design.
 
 The lane is not released before phase 5: until then no agent can change a shared app.
@@ -597,7 +597,7 @@ One pull request into `feat/team-apps`, one worktree, waves one after the other,
 | W4 | 6.10 the check, 6.11 the limit, 6.12 agents | Sonnet **high** | Security: decides who may approve | W3 | [x] |
 | W5 | 6.13 keeping, 6.14 hiding secrets, 6.15 deleting, 6.16 the note | Sonnet **high** | Security: secrets and people's words | W4 | [x] |
 | W6 | 6.17 events, 6.18 the list | Sonnet medium | A new route and table; the review reads it | W5 | [x] |
-| W7 | 6.19 papers | Sonnet low | Docs, types, statuses | W6 | [ ] |
+| W7 | 6.19 papers | Sonnet low | Docs, types, statuses | W6 | [x] |
 
 No Haiku wave: the only mechanical part (types made from `openapi.yaml`) is one command in W7. No Opus.
 **Can start now:** W0 to W2. They touch none of TA2's open files. W3 waits for TA2's second pull request, because it changes the same function (`set_page_audience_in`, W7 of TA2) and the same copy fields.
@@ -789,3 +789,7 @@ R170, R175: W1. R174, R179, R180, R181, **R48**: W2. R176, R177, R178: W3. R171,
 | 2026-12-31 | 6 | W3: the owner picks approvers (`approver` on each named person, told back by the audience route and as `page.approver`), kept in the copies and brought back by a restore. TA-R176 to TA-R178 met by unit tests; `openapi.yaml` is W7's. No scenario run; fix cycles 0, wall time not recorded |
 | 2026-12-31 | 6 | W4: only the owner and approvers press an approvers-only button, checked at the door, before a stored answer and at its turn; at most 30 refused presses a minute are kept; an agent never presses one. `audience_invalid` of the audience route now also comes as `errorCode`. TA-R171 to TA-R173 met. Scoreboard: `only-approvers-...` and `an-agent-never-...` active and green; `the-owner-sees-who-did-what` (also TA-R172) waits for W6 |
 | 2026-12-31 | 6 | W6: `app_events` and `GET /v1/pages/{id}/activity` (TA-R186, TA-R187); `openapi.yaml` is W7's. Scoreboard: `a-secret-that-was-typed-...` and `what-people-typed-...` active and green; `the-owner-sees-who-did-what` stays pending, it presses faster than the limit of calls allows (green with the burst lifted by hand); 1 fix cycle, wall time not recorded |
+| 2026-12-31 | 6 | W7: `openapi.yaml` and its types, `LevelError` for `approvers_only`, docs, the pages guide, statuses, spec changes. `the-owner-sees-who-did-what` waits 21 s between presses, so the real limit holds; now active and green. Scoreboard: T7 and that scenario green; wall time not recorded |
+
+### Found in W7 (phase 6)
+- A scenario that presses more than 10 times in a row has to wait: 30 a minute per person, 10 at once.

@@ -57,6 +57,8 @@ does, then one or more statements. All of them run, or none.
   question is `here`.
 - Give each one mark: `:free` lets an agent press alone; `:ask` asks the person first. Use `:ask` when the press deletes, sends, pays, approves, can't be undone or reaches other
   people, or when the page asks (`confirm`, or tone `danger`), and `:free` otherwise.
+  `:approvers` instead: only the owner and people they pick can press it, never an agent.
+- `:person` in an action is who pressed, as `Asha Rao (asha)`. Don't declare or send it.
 - To refuse a press, use a `check` in the table, or a trigger with `raise(abort, 'Say why')`.
 
 ## Tables
