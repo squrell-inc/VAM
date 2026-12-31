@@ -1,0 +1,49 @@
+# Proves: FA-R424 (FA-R207). Runs vamd with VAMD_SUSPEND=1 and VAMD_SUSPEND_BETWEEN_RUNS=1 through nodeEnv.
+id: a-waiting-run-gets-the-new-rules
+title: The rules for apps change while a run waits for a yes
+description: >
+  A run reads the guide with the company's rules and then waits at a gate, with its machine
+  parked. The admin changes the rules. After the yes the run goes on and succeeds on its parked
+  machine. The next message in the thread gets a guide with the new rules.
+tags: [gate, playbook, apps, slow]
+needs: process
+given:
+  - org-admin
+  - agent-with-shell-and-steps
+  - playbook-with-short-keep-warm-gate
+when:
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/node/theme, status: 200, body: { appRules: "Always show amounts in euros." } }
+  - start-playbook: { playbook: playbook-with-short-keep-warm-gate, label: run }
+  - expect: { gate: pending, step: confirm }
+  - identity-request: { as: org-admin, credential: key, method: put, path: /v1/node/theme, status: 200, body: { appRules: "Always show amounts in rupees." } }
+  - decide-gate: { option: go }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "> Always show amounts in euros." } }
+  # The machine of the run that just ended is kept, with the old guide.
+  - chat: { text: "e2e-step:after Read how to write an app", thread: continue }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread-records: { kind: message, role: tool, contains: "> Always show amounts in rupees.", min: 1, max: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "> Always show amounts in euros.", min: 1, max: 1, fields: { kind: message } } }
+guards:
+  - vam:crates/vam-orchestrator/src/app_rules.rs
+  - vam:crates/vam-orchestrator/src/suspend.rs
+  - vam:crates/vam-orchestrator/src/manager.rs
+mock:
+  - when: { step: after, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "cat /mnt/drive9/skills/vam-pages/apps.md 2>/dev/null || cat ../skills/vam-pages/apps.md" } } }
+  - when: { step: after, toolName: run }
+    reply: { text: Read. }
+  - when: { step: run, lastRole: user, contains: "was decided with outcome" }
+    reply: { toolCall: { name: step_complete, args: { step_id: finish, outcome: done } } }
+  - when: { step: run, lastRole: user, contains: "Missing required steps: finish" }
+    reply: { toolCall: { name: step_complete, args: { step_id: finish, outcome: done } } }
+  - when: { step: run, afterTool: step_complete }
+    reply: { text: step done }
+  - when: { step: run, afterTool: run }
+    reply: { toolCall: { name: step_complete, args: { step_id: prepare, outcome: done } } }
+  - when: { step: run, stepStart: true }
+    reply: { toolCall: { name: run, args: { command: "cat /mnt/drive9/skills/vam-pages/apps.md 2>/dev/null || cat ../skills/vam-pages/apps.md" } } }
+  - when: { step: run }
+    reply: { text: waiting }
+status: active

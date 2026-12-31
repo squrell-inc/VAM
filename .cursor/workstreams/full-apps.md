@@ -2059,6 +2059,8 @@ The contract is `spec/features/full-apps/14-design.md` (approved); it wins. The 
 Written 2026-12-31 against VAM `d53e766f` and Squrell-App `f9649aa6`, both `feat/full-apps`. The contract is `spec/features/full-apps/8-proof.md` (approved); it wins. Read in code, not run.
 This phase builds scripts and scenarios and runs them. It changes no behaviour, unless FA-R421 needs a step. **No call to a paid or Token Pass model before the coordinator says so** (the gateway answers 402). A cloud session has no `/dev/kvm` (looked 2026-12-31), so everything on a microVM runs on GitHub.
 
+**Plan approved 2026-12-31 by the coordinator, with three changes:** (1) the image fixes are taken over from the rc.12 release branch (`cad82a6c`, `7e0364c1`, `5d0fae3c`, `f5872d92`, cherry-picked); (2) no full VAM suite for this lane, it runs once on the joined release branch in the rc.12 thread, so 8.9 keeps only what nobody has run and GitHub run 1 takes only the microVM, speed and free run; (3) a new wave W3b writes browser tests for the FA14 requirements that protect the "Are you sure?" question or keep an app's style inside the app.
+
 ### Scenario delta
 All `needs: firecracker`. What they show is built already, so they can't be red first; they are written `active` and checked with `vam-e2e check`. A scenario that fails on GitHub is a finding: mend the code, or say so (FA-R433). Never loosen a `then`.
 
@@ -2084,30 +2086,31 @@ All `needs: firecracker`. What they show is built already, so they can't be red 
   - Then the seven of FA-R422, 5 times each, without goals. Memory: what the host holds for the Firecracker process (`smaps_rollup`).
 - **8.4** (FA-R421) With `VAM_TIMING=1`, one line per open and press with the parts: line, machine, core, drawing, checking (`timing.rs` and its callers in `app_open.rs`, `app_call.rs`, `small_app.rs`). Numbers only, no names or values of an app. The script joins them to its rows. Without the switch nothing changes.
 - **8.5** (FA-R420, R424, R426) `rust.yml`, input `apps_speed` (off): the `firecracker` job gets 120 minutes instead of 60, runs the guest tests of `core_run` and `landlock` as root, then the speed scenario with `VAM_SNAPSHOT_RESTORE=1` in its own step (never beside others), the free run of 8.8, and prints the results between `APPS-SPEED-BEGIN` and `-END`, as `bench.yml` does. Uploads them too. Off, the job is as today; no new trigger, no secret.
-  - **Found while planning: the microVM lane's image has no `vam-app`.** `firecracker-assets.sh` puts it in only with `VAM_ASSETS_DOC=1`, which `bench.yml` sets and `rust.yml` doesn't. So the first scenario can't pass there, in the release pull request neither. Set it in the `firecracker` job for every run, and put `doc` into its cache key as `bench.yml` has it.
-  - **Trap:** the machine image is kept by a key and a stamp that leave out `crates/vam-spec` (the key also `crates/vam-app` and `crates/vam-ask`), but the core is built from them. Add all three to the key in `rust.yml` and `bench.yml`, and `vam-spec` to the stamp in `scripts/e2e/firecracker-assets.sh`. Else a run after a fix there tests the old core.
+  - The image and its cache are done (W0, cherry-picks): `vam-app` and `vam-ask` are in every test image, so no `VAM_ASSETS_DOC`; the keys and the stamp cover every crate the guest links (`scripts/ci/check-guest-crates.sh`).
   - Give the speed step `--budget 60m` and its own `--scenario-budget`; the runner's defaults (15 minutes, 120 s) would cut it off.
 - **8.6** (FA-R423) `scripts/apps-speed.sh --kit DIR`: a throwaway node from an installed kit, as `scripts/live-check.sh` does, no model and no key. The runbook in `docs/src/content/docs/orchestrator/` (an existing page, else also `astro.config.mjs`).
 - **8.7** (FA-R428, R429) The task `fa8-crm-from-one-message` in a new set `0.9.0` (0.8.0 and this), and `scripts/bench/crm-judge.mjs`: the nine points of FA-R429, each with yes or no and what was seen. It finds screens, search, note and deal by what the app offers (`page.json`, the answers), not by the names in our CRM. It saves the model's files and each screen as drawn. Pictures in light and dark come from these files in a cloud session with Squrell-App's Playwright, so GitHub needs no browser.
 - **8.8** (FA-R430, R434) `vam-e2e run --bench`: `--stop-run-usd 0.90` adds up the run's `inference.completed` events every 10 s and stops the run through `POST /v1/runs/{id}/stop`; a call without a known cost also stops it. `--reserve-usd 1` starts no trial unless that much is left of `--max-usd`. `bench.yml` gets both as inputs; the key steps stay as they are. The second round gets what the first left as `max_usd_per_job`. Tests with made-up events: 0.89, 0.90, unknown cost, left 0.99.
   - `bench/prices.json` has no Claude Sonnet 5.6, so today its cost would be unknown. Add the gateway's public list price with its source, and check that the node accepts the id.
-- **8.9** (FA-R426) Once on the finished lane. GitHub: the full `rust.yml` run has the integration tests, clippy and all process scenarios but four. Here, detached: those four (tag `slow`), the static build of `vam-app` for both processors (flags as in `scripts/release/build-reader.sh`; the container needs `musl-tools` and the two musl targets first), and Squrell-App's `yarn test` and browser tests.
+- **8.9** (FA-R426) Once on the finished lane, only what nobody has run; here, detached: the static build of `vam-app` for both processors (flags as in `scripts/release/build-reader.sh`; the container needs `musl-tools` and the two musl targets first), and Squrell-App's browser tests; the live specs are 8.10. `vam-orchestrator`'s integration tests, clippy and the process scenarios run once on the joined release branch, in the rc.12 thread. FA-R426 is met only with that run's log.
 - **8.10** (FA-R427, and the browser's part of FA-R420) The two live specs against a node with process guests, as their headers ask, with the counter app and the four-screen app published by the scripted model. From the same run: the time from the answer to the drawn screen, apart.
+- **8.12** (FA-R334, R344) Browser tests in Squrell-App for what `14-design.md` leaves unshown about the "Are you sure?" box (a rule of the app can't hide, recolour or move it) and about an app's design staying inside its own box (frame, widget, share page). The other open browser tests of FA14 stay pending and go into the release note.
 - **8.11** (FA-R432, R433) Every line of "Follow-ups" with "decide before", "for FA8" or "for the release", and the hand-offs to FA8 in the specs, in one table: answer or owner, and the text for the release note. What is kept in the project's memory stays there; the table only says who answers it. Then the statuses of FA-R42, R72, R97, R152, R156 and of FA8, and what stays unshown (the browser tests of `14-design.md`, WebKit, FA-R405, FA-R406).
 
 ### Waves
 
 | Wave | Items | FA-R | Model, effort | Why | Budget | Needs | Status |
 |---|---|---|---|---|---|---|---|
-| **PR 1** W0 | 8.1 | 424, 425 | Sonnet medium | The parked and kept machines can't be tried here | 1 h | none | [ ] |
+| **PR 1** W0 | 8.1 | 424, 425 | Sonnet medium | The parked and kept machines can't be tried here | 1 h | none | [x] |
 | W1 | 8.2 to 8.6 | 420 to 423 | Sonnet medium | Runner, timers, workflow and script; must be right before a GitHub run | 3 h | W0 | [ ] |
 | W2 | 8.7, 8.8 | 428 to 430, 434 (building) | Sonnet medium | The stop guards money; same crate as W1 | 2 h | W1 | [ ] |
-| W3 | 8.9 (here), 8.10 | 426, 427 | Sonnet low | Runs what exists, mends nothing | 1 h, runs detached | PR 1 merged | [ ] |
+| W3 | 8.9 (static builds, browser tests), 8.10 | 426, 427 | Sonnet low | Runs what exists, mends nothing | 1 h, runs detached | PR 1 merged | [ ] |
+| W3b | 8.12 | 334, 344 | Sonnet medium | New browser tests for what protects the question and the frame | 1 h | PR 1 merged | [ ] |
 | **PR 2** W4 | GitHub runs 1 and 2 | 420 to 426, 430 (free run) | Sonnet medium | Reads the numbers, finds a cause | 2 h | PR 1 merged | [ ] |
 | W5 | 8.11, results | 423, 432, 433 | Sonnet low | Text from given answers | 1 h | W3, W4, the coordinator's answers | [ ] |
 | **Later** W6 | GitHub run 3, pictures, one mend of the guide | 428, 429, 431, 434 | Sonnet medium | Judges a model's app | 1 h | The coordinator's word, the keys | [ ] |
 
-W0, W1 and W2 share PR 1, one after the other. W3 and W4 run side by side (W3 in this container, W4 mostly waits). W4 and W5 share PR 2. W6 has its own small PR and doesn't hold up the release (FA-R434).
+W0, W1 and W2 share PR 1, one after the other. W3 and W4 run side by side (W3 in this container, W4 mostly waits); W3b follows W3, in Squrell-App. W4 and W5 share PR 2. W6 has its own small PR and doesn't hold up the release (FA-R434).
 A step of FA-R421 that is needed gets its own wave in PR 2: Sonnet medium for the first two; the third and fourth wait for the coordinator's yes and are planned then.
 **Reviews** (read only): PR 1 against the spec, Sonnet medium; `bench.yml` and 8.8 once by Sonnet high, because they touch a key and money. PR 2 Sonnet low.
 
@@ -2118,9 +2121,9 @@ A step of FA-R421 that is needed gets its own wave in PR 2: Sonnet medium for th
 ### GitHub, in this order
 `workflow_dispatch` uses the workflow file of the ref it is started on, and only asks that a file of that name is on `main`. `rust.yml` and `bench.yml` are, so new inputs on the lane work at once. **No push trigger and no scratch branch are needed**; another lane started `rust.yml` so on 2026-12-30 (27 minutes, microVM job only).
 
-1. **Run 1, everything:** after PR 1 is merged, on the lane's head:
-   `gh workflow run rust.yml --repo squrell-inc/VAM --ref feat/full-apps -f apps_speed=true`. Without `lane_only` it is the full run: tests, clippy, process scenarios, the whole microVM lane, the guest tests, speed, the free run. About 70 to 90 minutes, guessed.
-2. **Run 2, only after a fix or a step of FA-R421:** the same with `-f lane_only=true -f skip_vm_tests=true`. A third needs a new thought about the cause, written in the log row first.
+1. **Run 1, the microVM job only:** after PR 1 is merged, on the lane's head:
+   `gh workflow run rust.yml --repo squrell-inc/VAM --ref feat/full-apps -f lane_only=true -f skip_vm_tests=true -f apps_speed=true`. The microVM scenarios, the guest tests of `core_run` and `landlock` (part of `apps_speed`, not of the skipped steps), speed, the free run. About 30 to 60 minutes, guessed.
+2. **Run 2, only after a fix or a step of FA-R421:** the same. A third needs a new thought about the cause, written in the log row first.
 3. **Run 3, paid, later:** `gh workflow run bench.yml --ref feat/full-apps -f task_set=0.9.0 -f scenarios=a-model-builds-a-crm-from-one-message -f k=1 -f models=zai/glm-5.3 -f key=token-pass -f max_usd_per_job=3 -f stop_run_usd=0.90 -f reserve_usd=1`; then, when the credits key works, `models=anthropic/claude-sonnet-5.6`, `key=credits`, `k=2` and what is left of the 3 USD. Two starts, because a run takes one key.
 
 Before run 1: `scripts/ci/test/run.sh`, `scripts/release/check-workflow.sh`, actionlint if it is there, and both scripts green with process guests.
@@ -2138,8 +2141,8 @@ Before run 1: `scripts/ci/test/run.sh`, `scripts/release/check-workflow.sh`, act
 2. **Is a process node "a real node" for FA-R427?** **Default: yes,** as both files say in their headers. The microVM is shown by FA-R424.
 3. **Roshan's one command (FA-R423) needs the runner `vam-e2e`, which the kit doesn't have.** **Default: he builds it once in a checkout** (`cargo build -p vam-e2e`), as for the live check; the runbook gives both lines. Putting it into the kit would be new.
 4. **GitHub's numbers miss a goal only a little.** **Default: under twice the goal nothing is built before rc.12;** the number goes into the release note (FA-R421).
-5. **When is the lane finished for FA-R426?** **Default: after PR 1.** What PR 2 changes later is covered by run 2 and by the full run of the release pull request.
-6. **The browser tests that `14-design.md` leaves open (ten requirements).** They are FA14's, not in this spec. **Default: they stay pending and the release note says so.** The other answer is a small wave of their own.
+5. **When is the lane finished for FA-R426?** **Default: after PR 1.** The full suite runs on the joined release branch (approval above).
+6. **The browser tests that `14-design.md` leaves open (ten requirements).** **Answered 2026-12-31:** W3b writes those for the question and the frame (8.12); the others stay pending and the release note says so.
 7. **Room to try a change, and testing on a large app** ("decide before any release"). **Default: rc.12 goes with today's limits** (about 60 MiB, and 64 MiB of real data) in the release note. FA8 writes the answer, it builds nothing.
 
 ## Follow-ups
@@ -2312,3 +2315,4 @@ Before run 1: `scripts/ci/test/run.sh`, `scripts/release/check-workflow.sh`, act
 | 2026-12-31 | FA14 W6 | Publish, `try_app` and every drawing check `design/` with the one checker and draw it; `design/print.css` is pinned as `printCss` and drawn as checked; a stored design that no longer passes is left out with a log line; with a design an `Html` block defines no `@counter-style`. The five pending FA14 scenarios active and green. Ran: fmt, check of the workspace, clippy for the touched crates (only lints of code not touched), the unit tests of the wave and 17 scenarios. Not run: the rest of the tests, a microVM, a browser; fix cycles 0 |
 | 2026-12-31 | FA14 W7 | `AGENTS.md`, `page_publish`'s text, `screens.md`; FA-R335 and R336 met. Browser tests of R334, R337, R338, R340 to R344 are not in the repo, so those stay pending; fix cycles 0 |
 | 2026-12-31 | FA16 W7 | `design.md` in the guide, the CRM has `look.json` and `design/app.css`, `AGENTS.md`, `tools.md`; FA-R399 met. Open: FA-R405 and FA-R406, until the vam-marketplace pull request is merged (after nodes run this VAM). Ran: lib `pages_skill` 24, `vam-app` `starter` 5, `vam-spec` all features (only `examples_json`, an untracked `node_modules`, fails), e2e check, the CRM scenario |
+| 2026-12-31 | FA8 W0 | Plan approved. Image and cache fixes cherry-picked from the rc.12 release branch. `an-app-made-of-files-works-on-a-microvm` grown; `a-kept-machine-gets-the-new-rules` and `a-waiting-run-gets-the-new-rules` new. Scoreboard: 3 written, `vam-e2e check` green; 0 run on a microVM. With process guests (without the suspend steps) all 3 passed; fix cycles 0 |
