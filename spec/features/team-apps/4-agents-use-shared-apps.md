@@ -4,7 +4,7 @@ code: TA
 lane: feat/team-apps
 phase: 4 (size M)
 title: Your agent uses shared apps
-status: approved
+status: verified
 approved_by: "the coordinator for Roshan (his messages of 2026-12-30 18:59Z and 19:08Z give it the approving of specs): yes to all questions"
 approved_at: 2026-12-30T19:18Z
 design: "design/team-apps.md (approved by Roshan 2026-12-30), sections 4 and 5; scope, section 5, items 10 and 11"
