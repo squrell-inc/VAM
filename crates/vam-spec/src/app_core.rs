@@ -216,6 +216,9 @@ pub struct CoreError {
     pub message: String,
 }
 
+/// Rows of each question in [`CorePart::tried`].
+pub const MAX_TRIED_ROWS: usize = 20;
+
 /// The part of an answer that only the core gives.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -233,6 +236,10 @@ pub struct CorePart {
     /// The shape of each reading logic on the sample rows, as a schema (FA-R294).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub shapes: BTreeMap<String, Value>,
+    /// The data of the questions with the empty tables, and with the first rows of
+    /// `sample.sql`: what a publish fills the HTML parts with (full-apps FA-R322).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tried: Vec<serde_json::Map<String, Value>>,
     /// The change files that ran (FA-R67).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<String>,
