@@ -159,17 +159,7 @@ fn parts_are_files_of_the_app() {
 }
 
 #[test]
-fn an_app_without_screens_and_parts_has_no_own_blocks() {
-    assert!(blocks(&[]).is_empty());
-    assert_eq!(own_block_line("root = Page(\"T\", [])\n"), None);
-    assert_eq!(
-        own_block_line("a = Text(\"\")\nB() = Text(\"\")\n"),
-        Some(2)
-    );
-}
-
-#[test]
-fn publish_does_not_take_own_blocks_yet() {
+fn publish_and_try_take_own_blocks() {
     for (name, text) in [
         ("parts/a.blocks", "A() = Text(\"\")\n"),
         ("app.blocks", "A() = Text(\"\")\nroot = Page(\"T\", [])\n"),
@@ -178,8 +168,7 @@ fn publish_does_not_take_own_blocks_yet() {
             .into_iter()
             .map(|(file, text)| (file, text.into_bytes()))
             .collect();
-        let faults = crate::small_app::read_app(raw).unwrap().app.unwrap_err();
-        assert_eq!(faults[0].wrong, "not in this part yet");
-        assert_eq!(faults[0].file, name);
+        let app = crate::small_app::read_app(raw).unwrap().app.unwrap();
+        assert_eq!(app.blocks[0].file, name);
     }
 }
