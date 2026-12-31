@@ -322,6 +322,8 @@ fn the_style_uses_only_known_features() {
         ":not",
         // Safari 15.4 and Chrome 105.
         ":has",
+        // Safari 14 and Chrome 88.
+        ":where",
         ":first-child",
         ":last-child",
         ":nth-child",
