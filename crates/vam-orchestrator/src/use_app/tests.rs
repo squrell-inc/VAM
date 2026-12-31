@@ -21,6 +21,8 @@ use crate::users::LOCAL_USER_ID;
 use crate::whose_words::{Cause, Clear, NotCounted, Unchecked};
 
 mod ask;
+mod place;
+mod shared_apps;
 
 const CASH: &str = "apps/petty-cash";
 const RULE: &str = "builtin:use_app";
@@ -250,7 +252,7 @@ fn ended(
         panic!("not a press")
     };
     let place = place(&w.store, RUN).unwrap();
-    let page = find(apps(&w.store, &place).unwrap(), &app).unwrap();
+    let (page, _) = shared::find(&w.store, &place, &app).unwrap();
     let begun = w
         .store
         .begin_app_call(&NewCall {
@@ -457,7 +459,7 @@ fn an_app_is_found_by_folder_path_id_then_title() {
     publish_app(&w, "apps/x", "Same", &m);
     publish_app(&w, "apps/y", "SAME", &m);
     let place = place(&w.store, RUN).unwrap();
-    let find = |name: &str| find(apps(&w.store, &place).unwrap(), name).map(|p| p.page_id);
+    let find = |name: &str| shared::find(&w.store, &place, name).map(|(p, _)| p.page_id);
     for name in [
         CASH,
         "./apps/petty-cash/",
@@ -503,7 +505,7 @@ fn an_app_made_of_files_is_found_by_the_path_of_app_blocks() {
         "/workspace/apps/todo/app.blocks",
         "apps/todo",
     ] {
-        let found = find(apps(&w.store, &place).unwrap(), name).map(|p| p.page_id);
+        let found = shared::find(&w.store, &place, name).map(|(p, _)| p.page_id);
         assert_eq!(found.as_ref(), Ok(&id), "{name}");
     }
 }
@@ -540,11 +542,7 @@ async fn reading_an_app_gives_its_buttons_and_data_and_writes_no_row() {
 
 fn cash(w: &World) -> Published {
     let place = place(&w.store, RUN).unwrap();
-    published(
-        &w.store,
-        find(apps(&w.store, &place).unwrap(), CASH).unwrap(),
-    )
-    .unwrap()
+    shared::open(&w.store, &place, CASH).unwrap()
 }
 
 #[test]
@@ -1220,7 +1218,7 @@ fn a_press_that_works_answers_with_the_result_and_the_new_data() {
     let w = with_cash(&[]);
     let ok = |call: &str, body: Value| {
         let row = ended(&w, call, &add(5), true, status::OK, &Reply::ok(body));
-        answer::pressed(&row, Some("apps/petty-cash/snapshot.json"))
+        answer::pressed(&row, Some("apps/petty-cash/snapshot.json"), false)
     };
     let both = ok(
         "c1",
@@ -1252,7 +1250,7 @@ fn each_failure_starts_with_its_code_and_says_what_may_have_happened() {
     let mut fail = |sent: bool, status: &'static str, reply: Reply| {
         n += 1;
         let row = ended(&w, &format!("c{n}"), &add(5), sent, status, &reply);
-        answer::pressed(&row, None)
+        answer::pressed(&row, None, false)
     };
     for code in [
         "handler_exit",
@@ -1300,7 +1298,7 @@ fn what_the_logic_printed_comes_with_the_failure() {
     let own = Reply::error(422, "X", "app_error", "m").with("appCode", json!("no_money"));
     let mut row = ended(&w, "c0", &add(5), true, status::APP_ERROR, &own);
     row.stderr_tail = Some("Traceback: line 3".to_string());
-    let told = answer::pressed(&row, None);
+    let told = answer::pressed(&row, None, false);
     assert!(
         told.app.starts_with(r#"{"code":"no_money""#),
         "{}",
@@ -1323,13 +1321,48 @@ fn what_the_logic_printed_comes_with_the_failure() {
         &reply,
         Some("KeyError: 'row'"),
     );
-    let told = answer::pressed(&w.store.app_call(&row.call_id).unwrap().unwrap(), None);
+    let told = answer::pressed(
+        &w.store.app_call(&row.call_id).unwrap().unwrap(),
+        None,
+        false,
+    );
     assert!(told.ours.ends_with("printed as error:"), "{}", told.ours);
     let text = told.text(&w.store, SESSION, RUN);
     assert!(
         text.starts_with("handler_exit: ") && text.contains("KeyError: 'row'"),
         "{text}"
     );
+}
+
+#[test]
+fn a_shared_apps_failure_says_and_prints_only_what_the_persons_reply_does() {
+    let w = with_cash(&[]);
+    let mut n = 0;
+    let mut told = |status: &'static str, reply: Reply| {
+        n += 1;
+        let row = ended(&w, &format!("c{n}"), &add(5), true, status::RUNNING, &reply);
+        finish(&w, &row.call_id, status, &reply, Some("secret line"));
+        let row = w.store.app_call(&row.call_id).unwrap().unwrap();
+        answer::pressed(&row, None, true)
+    };
+    let failure = |code: &str| Reply::error(422, "X", code, "no column `do this`");
+    for (status, reply) in [
+        (status::APP_ERROR, failure("app_error")),
+        (status::TIMEOUT, failure("handler_timeout")),
+        (status::FAILED, failure("output_too_large")),
+    ] {
+        let told = told(status, reply);
+        assert!(!told.app.contains("secret line"), "{}", told.app);
+        assert!(!told.ours.contains("do this"), "{}", told.ours);
+    }
+    // A bad exit: the person is shown the printed lines too.
+    for code in ["handler_exit", "handler_bad_output"] {
+        let reply = failure(code).with("stderrTail", json!("secret line"));
+        let told = told(status::FAILED, reply);
+        assert!(told.app.ends_with("secret line"), "{}", told.app);
+        assert!(told.app.starts_with("no column `do this`"), "{}", told.app);
+        assert!(!told.ours.contains("do this"), "{}", told.ours);
+    }
 }
 
 #[test]
@@ -1345,7 +1378,11 @@ fn a_row_cut_short_by_a_restart_tells_which_side_it_was_on() {
             &Reply::ok(json!({})),
         );
         w.store.fail_running_app_calls(0).unwrap();
-        let told = answer::pressed(&w.store.app_call(&row.call_id).unwrap().unwrap(), None);
+        let told = answer::pressed(
+            &w.store.app_call(&row.call_id).unwrap().unwrap(),
+            None,
+            false,
+        );
         assert!(
             told.ours.starts_with("machine_unavailable: "),
             "{}",
@@ -1385,6 +1422,10 @@ fn the_longest_wait_is_under_what_the_machine_waits() {
     let press = Duration::from_secs(vam_spec::app_manifest::DEFAULT_CALL_MAX_SECS + 10);
     let around = Duration::from_secs(60);
     assert!(line + press + around < vam_runtime::pep::MAX_HOST_TOOL_TIMEOUT);
+    // A shared app (team-apps TA-R108): 15 s in the line from joining, then maybe the start of
+    // its machine, which waits this long for its guest, then the press.
+    let start = Duration::from_secs(10);
+    assert!(HEAD_WAIT + start + press + around < vam_runtime::pep::MAX_HOST_TOOL_TIMEOUT);
     // A question ends before a press next in line gives up (UA-R85), and before the longest press.
     assert!(vam_spec::app_ask::ASK_LIMIT < super::ask::MACHINE_WAIT);
     assert!(super::ask::MACHINE_WAIT < HEAD_WAIT);
