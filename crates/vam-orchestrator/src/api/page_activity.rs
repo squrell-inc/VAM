@@ -8,7 +8,6 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde_json::{json, Map, Value};
-use vam_spec::app_manifest::valid_action_name;
 use vam_spec::small_app::is_small_app;
 
 use crate::api::auth::AuthContext;
@@ -17,10 +16,12 @@ use crate::api::page_calls::reply_response;
 use crate::api::pages::rfc3339;
 use crate::api::paging::{self, PageQuery};
 use crate::api::{ensure_ready, json_http_response, AppState};
+use crate::app_call::{node_layout, off_the_runtime, read_pinned_manifest};
 use crate::app_events::{At, Happened};
 use crate::page_calls::{status, Reply};
 use crate::page_data::page_not_found;
 use crate::page_share::{page_access, Access, Caller};
+use crate::pages::PageRow;
 
 const PAGE: usize = 50;
 const CURSOR: &str = "activity";
@@ -90,10 +91,14 @@ pub(super) async fn get_activity(
         paging::token(CURSOR, &parts)
     });
     let mut people = HashMap::new();
-    let items: Vec<Value> = found
-        .into_iter()
-        .map(|(at, happened)| item(&state, at, happened, &mut people))
-        .collect();
+    let mut buttons = Buttons::new();
+    // Reads the manifests of the versions that were pressed.
+    let items: Vec<Value> = off_the_runtime(|| {
+        found
+            .into_iter()
+            .map(|(at, happened)| item(&state, &page, at, happened, &mut people, &mut buttons))
+            .collect()
+    });
     let mut body = json!({ "items": items });
     if let Some(next) = next {
         body["next"] = json!(next);
@@ -148,11 +153,36 @@ fn agent(state: &AppState, user_id: &str, run_id: Option<&str>) -> Value {
     json!({ "name": line })
 }
 
+/// The buttons of each version seen so far; none for a version that can't be read.
+type Buttons = HashMap<i64, Vec<String>>;
+
+/// Whether the published `version` of the app has the button `action`.
+fn has_button(
+    state: &AppState,
+    page: &PageRow,
+    version: i64,
+    action: &str,
+    buttons: &mut Buttons,
+) -> bool {
+    let of_version = buttons.entry(version).or_insert_with(|| {
+        let found = state.store.get_page_version(&page.page_id, version);
+        let Ok(Some(found)) = found else {
+            return Vec::new();
+        };
+        read_pinned_manifest(&node_layout(), page, &found.manifest_hash)
+            .map(|manifest| manifest.actions)
+            .unwrap_or_default()
+    });
+    of_version.iter().any(|a| a == action)
+}
+
 fn item(
     state: &AppState,
+    page: &PageRow,
     (at, _, _): At,
     happened: Happened,
     people: &mut HashMap<String, Value>,
+    buttons: &mut Buttons,
 ) -> Value {
     let mut item = Map::new();
     item.insert("at".into(), json!(rfc3339(at)));
@@ -160,6 +190,7 @@ fn item(
         Happened::Press {
             user_id,
             action,
+            version,
             status: stored,
             error_code,
             unsure,
@@ -172,8 +203,11 @@ fn item(
             if by_agent {
                 item.insert("agent".into(), agent(state, &user_id, agent_run.as_deref()));
             }
-            // A refused press stores what was sent: only a button's name is shown.
-            if let Some(action) = action.filter(|a| valid_action_name(a)) {
+            // A refused press stores what was sent: only the name of a button of the app is shown.
+            let button = action
+                .zip(version)
+                .filter(|(action, version)| has_button(state, page, *version, action, buttons));
+            if let Some((action, _)) = button {
                 item.insert("action".into(), json!(action));
             }
             let result = match stored.as_str() {
@@ -232,13 +266,36 @@ fn item(
 mod tests {
     use rusqlite::params;
     use serde_json::{json, Value};
+    use vam_storage::Drive9Layout;
 
     use crate::api::tests::{Api, ADMIN, MEMBER};
+    use crate::app_call::test_layout;
     use crate::page_calls::{status, Finish, NewCall, Reply};
     use crate::pages::NewVersion;
 
+    /// Puts the node's files of this test in place and stores a `page.json` with the button
+    /// `add` there.
+    fn files() -> String {
+        thread_local! {
+            static ROOT: tempfile::TempDir = tempfile::tempdir().expect("a folder for the test");
+        }
+        let layout = ROOT.with(|root| Drive9Layout::new(root.path().to_path_buf()));
+        test_layout::set(Some(layout.clone()));
+        let manifest = json!({
+            "v": 1, "format": "blocks/1", "page": "page.blocks",
+            "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 3 },
+            "actions": { "add": { "input": {} } },
+            "schema": { "type": "object" }
+        });
+        let files = vec![("page.json".to_string(), manifest.to_string().into_bytes())];
+        crate::page_publish::store_files(&layout, "sp_work", &files, 0)
+            .unwrap()
+            .manifest_hash
+    }
+
     /// An app of `ada`, published by her run `run-1`.
     fn app(api: &Api, path: &str) -> String {
+        let manifest_hash = files();
         let id = api
             .store
             .publish_page_version(&NewVersion {
@@ -252,7 +309,7 @@ mod tests {
                 agent_urn: "urn:vam:agent:x",
                 agent_version: "1.0.0",
                 thread_id: "th_1",
-                manifest_hash: "h1",
+                manifest_hash: &manifest_hash,
                 source_manifest: None,
                 run_id: "run-1",
                 call_id: path,
@@ -365,6 +422,8 @@ mod tests {
             status::REFUSED,
             false,
         );
+        // The name of a button this version doesn't have: it may be anything that was sent.
+        press(&api, &page, "sk_typed_here", false, status::REFUSED, false);
         press(&api, &page, "add", true, status::RUNNING, false);
         sql(
             &api,
@@ -381,12 +440,14 @@ mod tests {
             .collect();
         assert_eq!(
             results,
-            ["running", "refused", "failed", "failed", "unknown", "done"]
+            ["running", "refused", "refused", "failed", "failed", "unknown", "done"]
         );
         assert_eq!(presses[0]["agent"], json!({ "name": "an agent" }), "{body}");
         assert!(presses[1].get("action").is_none(), "{body}");
-        assert_eq!(presses[5]["values"], "not kept");
-        assert_eq!(presses[5]["user"]["displayName"], "olga");
+        assert!(presses[2].get("action").is_none(), "{body}");
+        assert_eq!(presses[6]["action"], "add");
+        assert_eq!(presses[6]["values"], "not kept");
+        assert_eq!(presses[6]["user"]["displayName"], "olga");
         for word in ["run-1", "secret-id", "sp_work", "th_1"] {
             assert!(!body.to_string().contains(word), "{word}: {body}");
         }

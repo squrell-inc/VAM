@@ -452,8 +452,9 @@ impl SqliteWorkflowStore {
         &self,
         call_id: &str,
     ) -> Result<bool, OrchestratorError> {
-        let conn = self.spaces_conn()?;
-        let dropped = conn.execute(
+        let mut conn = self.spaces_conn()?;
+        let tx = conn.transaction()?;
+        let dropped = tx.execute(
             "DELETE FROM page_app_calls AS this
              WHERE call_id = ?1 AND status = 'running' AND kind = ?2
                AND (SELECT COUNT(*) FROM page_app_calls AS kept
@@ -467,6 +468,10 @@ impl SqliteWorkflowStore {
                 REFUSED_KEPT_A_MINUTE,
             ],
         )?;
+        if dropped > 0 {
+            tx.execute("DELETE FROM app_values WHERE call_id = ?1", [call_id])?;
+        }
+        tx.commit()?;
         Ok(dropped > 0)
     }
 
@@ -478,8 +483,9 @@ impl SqliteWorkflowStore {
         finish: &Finish<'_>,
         reply: &Reply,
     ) -> Result<(), OrchestratorError> {
-        let conn = self.spaces_conn()?;
-        conn.execute(
+        let mut conn = self.spaces_conn()?;
+        let tx = conn.transaction()?;
+        let ended = tx.execute(
             "UPDATE page_app_calls SET status = ?2, error_code = ?3, exit_code = ?4, \
              stderr_tail = ?5, session_id = COALESCE(?6, session_id), cold_start = ?7, \
              response_json = ?8, finished_at = ?9, unsure = ?11, \
@@ -499,6 +505,12 @@ impl SqliteWorkflowStore {
                 reply.unsure,
             ],
         )?;
+        // A refused press keeps no values, also one refused after they were written
+        // (team-apps TA-R172).
+        if ended > 0 && finish.status == status::REFUSED {
+            tx.execute("DELETE FROM app_values WHERE call_id = ?1", [call_id])?;
+        }
+        tx.commit()?;
         Ok(())
     }
 }

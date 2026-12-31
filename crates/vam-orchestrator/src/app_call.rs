@@ -441,6 +441,10 @@ async fn refuse_or_free(job: &CallJob, call_id: &str, reply: Reply) -> Reply {
 /// `None` when the first call freed its key while this one waited: the caller starts over.
 async fn replay(job: &CallJob, row: CallRow) -> Option<Reply> {
     let (hash, _) = input_hash(&job.action, &job.input);
+    // Without the hash, what was sent has been deleted: the key still answers 409.
+    if row.input_sha256.is_none() {
+        return Some(expired_reply());
+    }
     if row.input_sha256.as_deref() != Some(hash.as_str()) {
         return Some(Reply::error(
             409,
@@ -475,14 +479,16 @@ async fn replay(job: &CallJob, row: CallRow) -> Option<Reply> {
     if let Err(reply) = still_may_press(job).await {
         return Some(reply);
     }
-    Some(row.reply().unwrap_or_else(|| {
-        Reply::error(
-            409,
-            "AlreadyExists",
-            "idempotency_conflict",
-            "the stored reply for this Idempotency-Key has expired",
-        )
-    }))
+    Some(row.reply().unwrap_or_else(expired_reply))
+}
+
+fn expired_reply() -> Reply {
+    Reply::error(
+        409,
+        "AlreadyExists",
+        "idempotency_conflict",
+        "the stored reply for this Idempotency-Key has expired",
+    )
 }
 
 async fn run_new(job: &CallJob, call_id: &str) -> Reply {
@@ -2733,7 +2739,17 @@ mod tests {
             assert_eq!(reply.error_code(), Some("idempotency_conflict"));
             assert!(reply.body.get("state").is_none());
         }
-        assert_eq!(node.store.app_calls_for_page(&page).unwrap().len(), 1);
+        // The data is deleted, and the hash of what was sent with it: the old key stays taken.
+        {
+            let conn = node.store.connection.lock().unwrap();
+            crate::page_calls::forget_calls_in(&conn, &page).unwrap();
+        }
+        let rows = node.store.app_calls_for_page(&page).unwrap();
+        assert_eq!((rows.len(), &rows[0].input_sha256), (1, &None));
+        let reply = again().await;
+        assert_eq!(reply.http_status, 409);
+        assert_eq!(reply.error_code(), Some("idempotency_conflict"));
+        assert!(reply.body["message"].as_str().unwrap().contains("expired"));
     }
 
     /// A press of "bob", who has "use" on the app of "u".

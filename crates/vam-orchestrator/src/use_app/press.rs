@@ -321,6 +321,17 @@ async fn repeat(
     call: &Call<'_>,
     mut row: CallRow,
 ) -> Result<Answer, String> {
+    // What was sent has been deleted, so this can't be told from another press.
+    if row.input_sha256.is_none() {
+        return Err(format!(
+            "{}; {}",
+            refused(
+                "app_bad_request",
+                "this call id was already used, and what it sent is deleted"
+            ),
+            answer::MAY_HAVE_SAVED
+        ));
+    }
     let same = match parse(call.args) {
         Ok(Request::Press {
             app,

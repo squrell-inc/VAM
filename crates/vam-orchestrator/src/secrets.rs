@@ -1645,6 +1645,26 @@ impl SqliteWorkflowStore {
             .map_err(OrchestratorError::Database)
     }
 
+    /// The secrets that are `user_id`'s own: not the company's (team-apps TA-R183).
+    pub(crate) fn load_own_masking_rows(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<MaskingRow>, OrchestratorError> {
+        let owner = crate::owner::resolved_owner(user_id);
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let mut stmt = connection.prepare(
+            "SELECT nonce, ciphertext, auth FROM host_secrets
+             WHERE scope = 'user' AND owner_user_id = ?1
+             ORDER BY binding_id",
+        )?;
+        let rows = stmt.query_map([owner], masking_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(OrchestratorError::Database)
+    }
+
     pub(crate) fn load_masking_rows(
         &self,
         owner_user_id: &str,
