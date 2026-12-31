@@ -78,15 +78,15 @@ fn data(rows: usize, url: &str) -> Value {
 fn a_good_page_is_drawn_empty_and_with_rows() {
     assert!(matches!(
         draw(&request(SCREEN, None)),
-        AppPageExport::Shown(_)
+        AppPageExport::Shown { .. }
     ));
     let full = request(SCREEN, Some(data(2, "https://vam.dev")));
-    assert!(matches!(draw(&full), AppPageExport::Shown(_)));
+    assert!(matches!(draw(&full), AppPageExport::Shown { .. }));
     let mut cut = data(201, "https://vam.dev");
     cut["_more"] = json!(["items"]);
     assert!(matches!(
         draw(&request(SCREEN, Some(cut))),
-        AppPageExport::Shown(_)
+        AppPageExport::Shown { .. }
     ));
 }
 
@@ -126,7 +126,8 @@ fn a_request_without_app_reads_as_before() {
 
 #[test]
 fn the_buttons_of_the_drawn_screen_are_given() {
-    let AppPageExport::Shown(actions) = draw(&request(SCREEN, Some(data(1, "https://vam.dev"))))
+    let AppPageExport::Shown { actions, .. } =
+        draw(&request(SCREEN, Some(data(1, "https://vam.dev"))))
     else {
         panic!("not drawn");
     };

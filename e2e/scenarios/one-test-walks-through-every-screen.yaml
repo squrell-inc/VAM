@@ -105,5 +105,4 @@ mock:
     reply: { toolCall: { name: try_app, args: { path: apps/club/app.blocks, data: sample } } }
   - when: { toolName: try_app }
     reply: { text: Tested. }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

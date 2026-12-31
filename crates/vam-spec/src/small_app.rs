@@ -652,6 +652,15 @@ fn screen_fault(issue: Issue) -> Fault {
     }
 }
 
+/// The screens that lead to each screen of an app (full-apps FA-R393).
+#[cfg(feature = "blocks")]
+pub fn screen_links(
+    files: &Files,
+    app: &App,
+) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
+    screens::links(files, app)
+}
+
 /// Draws a page that [`page_faults`] passed with `data`: the page, or at most 20 faults of the
 /// drawing, in the same words. An app made of files has no image files.
 #[cfg(feature = "blocks")]

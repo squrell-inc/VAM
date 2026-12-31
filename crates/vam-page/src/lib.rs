@@ -13,6 +13,7 @@ mod css;
 mod house;
 mod html;
 mod issue;
+mod moves;
 mod part;
 mod rules;
 mod sink;
@@ -20,6 +21,7 @@ mod url;
 
 pub use house::{HOUSE_COLOURS, HOUSE_SIZES, READABLE_PAIRS};
 pub use issue::{IssueKind, PageIssue, Severity};
+pub use moves::{moves, Moved};
 pub use part::{
     clean_part, part_class_allowed, part_presses, part_style_property, send_part,
     style_value_fault, Press, Sends, PART_CLASS_PREFIXES, PART_EFFECTS,

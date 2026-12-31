@@ -22,6 +22,7 @@ mod report;
 mod small;
 #[cfg(test)]
 mod tests;
+mod walk;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -48,7 +49,8 @@ throwaway copy and says what broke. The app's real data is never touched. Use it
 or change an app, and press every button. `data` is `copy` (a copy of today's data, the default), \
 `empty` (no data yet) or `sample` (the rows of sample.sql, for an app with app.blocks). Presses \
 run in order, each on the data the last one left. The answer says if the page opens, how each \
-press ended, the buttons not pressed and the data at the end.";
+press ended, the buttons not pressed and the data at the end. \
+It opens every screen that links reach and says how each went.";
 
 pub const INPUT_SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The app's app.blocks, such as apps/todo/app.blocks, or the page.json of an older app"},"data":{"type":"string","enum":["copy","empty","sample"]},"presses":{"type":"array","maxItems":40,"items":{"type":"object","properties":{"button":{"type":"string","description":"A name from actions.sql, or from actions in page.json. Leave it out only with `at`, to open and check that place"},"values":{"type":"object","description":"The values the button sends"},"at":{"type":"object","description":"In an app with screens: the screen to press from. Without it, the first one","properties":{"screen":{"type":"string"},"values":{"type":"object","description":"The values of the screen, such as a record's id or a search's words"}},"required":["screen"]}}}}},"required":["path"]}"#;
 
@@ -87,6 +89,8 @@ struct Limits {
     copy: Duration,
     /// One drawing of the page (UA-R51).
     draw: Duration,
+    /// Both walks through the screens of an app (full-apps FA-R395).
+    walk: Duration,
 }
 
 impl Default for Limits {
@@ -96,6 +100,7 @@ impl Default for Limits {
             busy: Duration::from_secs(35),
             copy: Duration::from_secs(2),
             draw: Duration::from_secs(5),
+            walk: Duration::from_secs(20),
         }
     }
 }
@@ -404,7 +409,7 @@ async fn draw_page(
     deadline: Instant,
     lease: &LeaseSlot,
     request: AppPageRequest,
-) -> (PageCheck, Option<Vec<String>>) {
+) -> (PageCheck, Option<Shown>) {
     let Some(reader) = setting.reader.clone() else {
         return (PageCheck::NotChecked, None);
     };
@@ -418,12 +423,20 @@ async fn draw_page(
         crate::docs::run_child(&reader, &["app-page"], &input, wall).0
     })
     .await;
-    let mut actions = None;
+    let mut found = None;
     let check = match drawn {
         Ok(Ok(out)) => match serde_json::from_slice::<AppPageExport>(&out) {
             Ok(AppPageExport::Ok) => PageCheck::Opens,
-            Ok(AppPageExport::Shown(shown)) => {
-                actions = Some(shown);
+            Ok(AppPageExport::Shown {
+                actions,
+                moves,
+                links,
+            }) => {
+                found = Some(Shown {
+                    actions,
+                    moves,
+                    links,
+                });
                 PageCheck::Opens
             }
             Ok(AppPageExport::Fault(text)) => PageCheck::Fault(text),
@@ -437,7 +450,14 @@ async fn draw_page(
         Ok(Err(e)) => PageCheck::Fault(format!("the page could not be drawn ({e})")),
         Err(e) => PageCheck::Fault(format!("the page could not be drawn ({e})")),
     };
-    (check, actions)
+    (check, found)
+}
+
+/// What a drawn screen of an app made of files told.
+struct Shown {
+    actions: Vec<String>,
+    moves: Vec<vam_doc::app_page::Move>,
+    links: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 // ---- the test ---------------------------------------------------------------------------------

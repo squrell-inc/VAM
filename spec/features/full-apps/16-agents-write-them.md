@@ -60,20 +60,20 @@ Status: met
 ### Testing
 
 **FA-R392** WHEN `try_app` tests an app with screens THE SYSTEM SHALL open the first screen, then follow every link that the drawn screens hold, menu entries first, each kind of move from each screen with the values of its first row, until all screens are seen or a limit is met. It draws and checks each. So one call without a word about screens tests them all.
-Proves: one-test-walks-through-every-screen; Unproven (unit test: vam-runtime a circle of screens, a list without rows)
-Status: pending
+Proves: one-test-walks-through-every-screen; unit tests: vam-runtime `try_app::tests::small::` `a_walk_ends_a_circle_and_says_why_a_screen_was_not_reached`; vam-page `moves::tests`
+Status: met
 
 **FA-R393** WHEN the walk ends THE SYSTEM SHALL give `screens` in the answer: for each screen `ok`, or `failed` with the fault, file and line, or `notReached` with the reason, such as "only people links to it, and people has no rows in this data". A screen that fails doesn't stop the walk. It says too when a search form was not tried.
-Proves: one-test-walks-through-every-screen; Unproven (unit test: vam-runtime a screen that fails, one that nothing leads to)
-Status: pending
+Proves: one-test-walks-through-every-screen; unit tests: vam-runtime `try_app::tests::small::` `a_screen_that_fails_does_not_stop_the_walk`, `faults_of_the_files_are_said_for_the_screens_they_name`, `a_walk_ends_a_circle_and_says_why_a_screen_was_not_reached`
+Status: met
 
 **FA-R394** WHEN a press in `try_app` has `at` with `screen` and `values` THE SYSTEM SHALL check it as FA-R255, press from there, and give the place that the press leads to, or `gone`. Without `at` it presses from the first screen. A press whose button isn't on that screen runs, with a note that says so. An entry with `at` and no button only opens that place, checks and draws it: so a search is tested, with its words in `values`.
 Proves: a-test-presses-from-a-screen; unit tests (vam-runtime `app.go`, a deleted record, an unknown screen)
 Status: met
 
 **FA-R395** WHEN a test runs THE SYSTEM SHALL walk before the presses and once more after them, only over the screens that were `ok` or `notReached`, so a screen that needs a first row is seen too. `screens` gives the worse result of the two walks, and `ok` beats `notReached`. It keeps these limits: 80 openings and 20 s for both walks together, inside the time of FA-R98. What is left out is named. The answer keeps its 16 KiB: the data of the place after the last press, or of the first screen without presses, and of the other screens only their result.
-Proves: Unproven (unit test: vam-runtime 40 screens; an app at the time limit)
-Status: pending
+Proves: unit test: vam-runtime `try_app::tests::small::` `forty_screens_and_the_walks_time_limit`
+Status: met
 
 ### Using
 
@@ -86,8 +86,8 @@ Proves: an-agent-reads-one-screen-of-an-app; Unproven (unit test: vam-orchestrat
 Status: pending
 
 **FA-R398** WHEN the tools are described THE SYSTEM SHALL keep each within today's size limits for descriptions, and name screens in one sentence each in `page_publish`, `try_app` and `use_app`.
-Proves: Unproven (unit test: vam-orchestrator the sizes)
-Status: pending
+Proves: unit test: vam-runtime `try_app::tests::the_description_is_short` (`try_app` only)
+Status: met for `try_app`; `page_publish` and `use_app` are not done
 
 ### The guide
 
