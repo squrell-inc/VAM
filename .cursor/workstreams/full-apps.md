@@ -2102,7 +2102,7 @@ All `needs: firecracker`. What they show is built already, so they can't be red 
 | Wave | Items | FA-R | Model, effort | Why | Budget | Needs | Status |
 |---|---|---|---|---|---|---|---|
 | **PR 1** W0 | 8.1 | 424, 425 | Sonnet medium | The parked and kept machines can't be tried here | 1 h | none | [x] |
-| W1 | 8.2 to 8.6 | 420 to 423 | Sonnet medium | Runner, timers, workflow and script; must be right before a GitHub run | 3 h | W0 | [ ] |
+| W1 | 8.2 to 8.6 | 420 to 423 | Sonnet medium | Runner, timers, workflow and script; must be right before a GitHub run | 3 h | W0 | [ [x] |
 | W2 | 8.7, 8.8 | 428 to 430, 434 (building) | Sonnet medium | The stop guards money; same crate as W1 | 2 h | W1 | [ ] |
 | W3 | 8.9 (static builds, browser tests), 8.10 | 426, 427 | Sonnet low | Runs what exists, mends nothing | 1 h, runs detached | PR 1 merged | [ ] |
 | W3b | 8.12 | 334, 344 | Sonnet medium | New browser tests for what protects the question and the frame | 1 h | PR 1 merged | [ ] |
@@ -2135,6 +2135,13 @@ Before run 1: `scripts/ci/test/run.sh`, `scripts/release/check-workflow.sh`, act
 - One cargo build at a time in one target folder. `yarn install --frozen-lockfile`, never `npm ci`.
 - Results go to `e2e/results/full-apps/`, made-up data only. Numbers are copied from the run, never rounded to a goal. What didn't run is written as not run.
 - The repository is public: a safety fault that a run shows goes to the coordinator, not into this file, a commit or a log.
+
+**After W1 (2026-12-31).** Built and tried with process guests (speed scenario green with 3 rounds, debug build, so its
+times say nothing; the three W0 scenarios green). Not tried: anything on a microVM, `scripts/apps-speed.sh` with a real
+kit, the new `rust.yml` steps on GitHub. Three things differ from the plan: the three W0 scenarios are `needs:
+firecracker` again (they were `process`, so the microVM lane would have skipped them); `apps_speed` alone leaves only the
+microVM job, without the VM test steps and mock benches; the speed step measures a release build of `vamd`. The free run
+step warns and passes until W2 adds its scenario.
 
 ### Open questions
 1. **The guest tests of FA-R425 run on GitHub's machine as root, not inside the small machine.** **Default: yes.** The spec says "on the same machine"; the scenario shows SQL and JavaScript inside it. The results say which is which.

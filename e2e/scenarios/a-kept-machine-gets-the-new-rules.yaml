@@ -6,7 +6,7 @@ description: >
   thread. The admin changes the rules. The next message in the thread does not get that machine:
   its guide has the new rules and not the old ones.
 tags: [chat, apps, slow]
-needs: process
+needs: firecracker
 given:
   - org-admin
   - agent-with-shell
