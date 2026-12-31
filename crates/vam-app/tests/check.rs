@@ -11,7 +11,7 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 use vam_app::check;
 use vam_app::compare::differences;
-use vam_spec::app_core::{CoreAnswer, CoreAsk, OldTables};
+use vam_spec::app_core::{CoreAnswer, CoreAsk, OldTables, TRIED_NAMES_ONLY};
 use vam_spec::app_files::App;
 
 fn check(files: &[(&str, &str)]) -> CoreAnswer {
@@ -763,4 +763,39 @@ fn an_app_with_an_html_part_gets_the_data_of_its_questions() {
         let kept = tried[1]["todos"].as_array().unwrap().len();
         assert!((least..=most).contains(&kept), "{length}: {kept}");
     }
+}
+
+/// FA-R322: a record's question finds no row with the stand-in for its `id`, so it is tried once
+/// more with a row made from its columns, and a misspelled hole has a name to miss.
+#[test]
+fn a_question_that_finds_no_row_is_tried_with_one_made_from_its_columns() {
+    let files = [
+        (
+            "app.blocks",
+            "root = Page(\"T\", [Nav([person]), screen])\n",
+        ),
+        (
+            "screens/person.blocks",
+            "route person(id: integer) \"Person\"\nscreen = Column([One(data.one)])\n",
+        ),
+        ("parts/one.html", "<!-- One(r) -->\n<p>{{ r.titel }}</p>\n"),
+        (
+            "queries.sql",
+            "-- name: one :one\nselect title, done from todo where id = :id;\n",
+        ),
+        (
+            "sample.sql",
+            "insert into todo (id, title) values (7, 'x');\n",
+        ),
+    ];
+    let got = check(&files);
+    assert!(got.ok, "{got:?}");
+    let tried = &got.core.as_ref().unwrap().tried;
+    assert_eq!(tried.len(), 3, "{tried:?}");
+    assert_eq!(tried[0]["one"], Value::Null);
+    assert_eq!(tried[1]["one"], Value::Null);
+    let made = tried[2]["one"].as_object().unwrap();
+    assert_eq!(made.keys().collect::<Vec<_>>(), ["done", "title"]);
+    assert!(made.values().all(|v| !v.is_null()), "{made:?}");
+    assert!(tried[2].contains_key(TRIED_NAMES_ONLY));
 }

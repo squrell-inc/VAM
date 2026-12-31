@@ -68,6 +68,9 @@ pub enum AppPageExport {
         moves: Vec<Move>,
         #[serde(default)]
         links: BTreeMap<String, BTreeSet<String>>,
+        /// Something the agent should know (FA-R267).
+        #[serde(default)]
+        warning: Option<String>,
     },
     /// The fault's text, as a page open words it.
     Fault(String),
@@ -180,13 +183,15 @@ mod draw {
         let drawn = app_files::read(files).and_then(|read| {
             let checked = small_app::page_faults_tried(files, &read, &req.manifest, &app.tried)?;
             let page = small_app::drawn(&checked, data)?;
-            Ok((page, small_app::screen_links(files, &read)))
+            let links = small_app::screen_links(files, &read);
+            Ok((page, links, small_app::look_line(&checked)))
         });
         match drawn {
-            Ok((page, links)) => AppPageExport::Shown {
+            Ok((page, links, warning)) => AppPageExport::Shown {
                 moves: moves(&page.body),
                 actions: page.actions,
                 links,
+                warning,
             },
             Err(faults) => {
                 let lines: Vec<String> = faults.iter().map(ToString::to_string).collect();

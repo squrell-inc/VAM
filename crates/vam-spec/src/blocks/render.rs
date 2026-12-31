@@ -9,7 +9,8 @@ use super::catalog::{catalog, Catalog, Component};
 use super::fill::{Fills, Mode};
 use super::format::{self, Locale, DASH};
 use super::issue::{Code, Issue, Severity};
-use super::model::{Call, Expr, ExprKind, PathRoot};
+use super::look::Look;
+use super::model::{Call, Expr, ExprKind, PathRoot, Program};
 use super::parse::parse_inner;
 use super::parts::Parts;
 use super::style::style_of;
@@ -110,6 +111,8 @@ struct R<'a> {
     now: i64,
     uid: u32,
     html_n: u32,
+    /// The `Html` texts of all screens, which number their boxes (full-apps FA-R267).
+    shared_html: &'a [&'a str],
     issues: Vec<Issue>,
     inner: HashMap<String, Option<Expr>>,
     depth: usize,
@@ -426,6 +429,7 @@ fn draw_with(
         } else {
             "EUR".to_string()
         };
+    let look = Look::of(&checked.look, &checked.parts);
     let mut r = R {
         cat,
         stmts,
@@ -437,6 +441,7 @@ fn draw_with(
         now: theme.now,
         uid: 0,
         html_n: 0,
+        shared_html: &look.html,
         issues: Vec::new(),
         inner: HashMap::new(),
         depth: 0,
@@ -477,16 +482,19 @@ fn draw_with(
     }
     let lang = r.loc.lang;
     let print = print_css.map_or_else(String::new, |css| format!("<style>{css}</style>"));
-    let doc = format!(
-        "<!doctype html><html lang=\"{lang}\"><head><title>{}</title><style>{}</style></head><body>{body}{print}</body></html>",
-        t::esc(&title),
-        style_of(
-            &checked.program,
-            checked.kind,
-            &checked.parts,
-            checked.house_names
+    // With screens, the style is that of all of them.
+    let programs: Vec<&Program> = match checked.look.as_slice() {
+        [] => vec![&checked.program],
+        all => all.iter().map(|(_, program)| program).collect(),
+    };
+    let style = style_of(&programs, checked.kind, &checked.parts, checked.house_names);
+    let doc_of = |body: &str| {
+        format!(
+            "<!doctype html><html lang=\"{lang}\"><head><title>{}</title><style>{style}</style></head><body>{body}{print}</body></html>",
+            t::esc(&title),
         )
-    );
+    };
+    let doc = doc_of(&body);
     let mem = Mem {
         html: doc.into_bytes(),
         others: files,
@@ -503,7 +511,26 @@ fn draw_with(
         ..CleanOptions::default()
     };
     let list: Vec<_> = match clean(ENTRY, &mem, &opts) {
-        Ok(page) => return Ok((page, r.crowded, r.left_empty)),
+        Ok(mut page) => {
+            if !checked.look.is_empty() {
+                let mem = Mem {
+                    html: doc_of(&specimen(&look)).into_bytes(),
+                    others: files,
+                };
+                if one_look(&mut page, &look, &mem).is_err() {
+                    r.left_empty.push(Issue::new(
+                        Severity::Warning,
+                        Code::TooMany,
+                        "/",
+                        0,
+                        0,
+                        "the screens can't share one look",
+                        "",
+                    ));
+                }
+            }
+            return Ok((page, r.crowded, r.left_empty));
+        }
         Err(list) => list.into_iter().filter(|i| !i.kind.is_warning()).collect(),
     };
     // The cap on CSS is a `TooLarge` too, and fewer rows don't help there.
@@ -2267,8 +2294,15 @@ impl<'a> R<'a> {
             ));
             return String::new();
         }
-        self.html_n += 1;
-        let wrap = format!("vam-b-html-{}", self.html_n);
+        let shared = self.shared_html.iter().position(|h| *h == src);
+        let number = shared.map_or_else(
+            || {
+                self.html_n += 1;
+                self.html_n
+            },
+            |at| at as u32 + 1,
+        );
+        let wrap = html_box(number);
         let body = scope_styles(&src, &wrap);
         fill(
             t::HTML,
@@ -2291,6 +2325,67 @@ impl<'s> CloneSlot<'s> for (&'s str, Slot<'s>) {
             },
         )
     }
+}
+
+// ---- One look for every screen (full-apps FA-R267)
+
+/// The class of the box of the `Html` piece with this number.
+fn html_box(number: u32) -> String {
+    format!("vam-b-html-{number}")
+}
+
+/// A body with all that the screens bring besides the style of the host.
+fn specimen(look: &Look) -> String {
+    let mut body = String::from("<p>x</p>");
+    for (at, src) in look.html.iter().enumerate() {
+        body.push_str(&scope_styles(src, &html_box(at as u32 + 1)));
+    }
+    for src in look.images.iter().filter(|src| safe_asset(src)) {
+        body.push_str(&format!("<img src=\"{}\" alt=\"\">", t::esc(src)));
+    }
+    body
+}
+
+/// What the cleaner holds against the look of all screens of `checked`, if anything
+/// (full-apps FA-R267): over an asset, font or CSS limit, each screen keeps its own.
+pub(super) fn look_refused(checked: &Checked, files: &dyn FileSource) -> Option<String> {
+    let look = Look::of(&checked.look, &checked.parts);
+    let programs: Vec<&Program> = checked.look.iter().map(|(_, program)| program).collect();
+    let style = style_of(&programs, checked.kind, &checked.parts, checked.house_names);
+    let body = specimen(&look);
+    let mem = Mem {
+        html: format!("<!doctype html><html lang=\"en\"><head><title>x</title><style>{style}</style></head><body>{body}</body></html>").into_bytes(),
+        others: files,
+    };
+    let said: Vec<String> = clean(ENTRY, &mem, &look_options())
+        .err()?
+        .into_iter()
+        .filter(|i| !i.kind.is_warning())
+        .map(|i| format!("{}: {}", i.kind, i.message))
+        .collect();
+    (!said.is_empty()).then(|| said.join("; "))
+}
+
+fn look_options() -> CleanOptions {
+    CleanOptions {
+        limits: Limits {
+            elements: MAX_DRAWN_ELEMENTS * WHOLE_TIMES,
+            ..Limits::default()
+        },
+        drawn: true,
+        ..CleanOptions::default()
+    }
+}
+
+/// Gives `page` the look of the specimen in `mem`. An error, and the page keeps its own, when the
+/// cleaner refuses all screens together.
+fn one_look(page: &mut CleanPage, look: &Look, mem: &Mem) -> Result<(), Vec<PageIssue>> {
+    let all = clean(ENTRY, mem, &look_options())?;
+    page.css = all.css;
+    page.assets = all.assets;
+    page.fonts = all.fonts;
+    page.actions = look.actions.iter().cloned().collect();
+    Ok(())
 }
 
 // ---- Html CSS scoping (BK-R61)

@@ -239,7 +239,7 @@ async fn tested(args: &Args, setting: &Setting<'_>, deadline: Instant) -> Result
     // HTML parts are tried with the check's data once, at the first drawing that passes.
     let none = Tried::new();
     let tried = match page {
-        PageCheck::Opens => &none,
+        PageCheck::Opens | PageCheck::Warned(_) => &none,
         _ => &tried,
     };
     report.first_page(page.clone());

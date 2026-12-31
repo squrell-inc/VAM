@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::*;
 use crate::app_files::Body;
-use crate::blocks::{check_screen, screen_targets, targets_of, Code, Failed};
+use crate::blocks::{check_screen, look_warning, screen_targets, targets_of, Code, Failed};
 
 /// [`super::page_faults`] for an app with screens: the program of the first screen with the
 /// warnings of all, or at most 20 faults of all, by file and line.
@@ -18,6 +18,7 @@ pub(super) fn page_faults(
     let text = |file: &str| files.get(file).map(String::as_str).unwrap_or_default();
     let frame = text(SCREEN);
     let mut first = None;
+    let mut all = Vec::new();
     let mut used = BTreeSet::new();
     let mut asking = BTreeSet::new();
     let mut faults = Vec::new();
@@ -42,6 +43,7 @@ pub(super) fn page_faults(
                     }
                 }
                 used.extend(checked.actions.iter().cloned());
+                all.push((screen.name.clone(), checked.clone()));
                 warnings.extend(
                     checked
                         .warnings
@@ -86,6 +88,10 @@ pub(super) fn page_faults(
             ),
             "",
         ));
+    }
+    // First, so that a publish's short list of warnings keeps it.
+    if let Some(warning) = look_warning(&mut checked, all, &NoFiles) {
+        warnings.insert(0, warning);
     }
     warnings.extend(unreachable(files, app));
     checked.actions = used.into_iter().collect();

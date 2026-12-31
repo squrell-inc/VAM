@@ -333,6 +333,9 @@ summary.vam-b-section-title { cursor: pointer; }
 /* An HTML part of an app: nothing of it is drawn outside its box, so it can't lie over VAM's own pieces (FA-R319).
  * The room around it keeps the ring of a focused field. In a widget it moves nowhere (FA-R323). */
 .vam-b-part { display: flow-root; contain: paint; margin: -4px; padding: 4px; }
+/* A drawing of a part has no colour of its own, so it takes that of the text, or SVG's black would be lost in a
+ * dark page. A `fill` that the part writes stays, and so does every class (FA-R323). */
+:where(.vam-b-part svg:not([fill], [fill] *)) { fill: currentColor; }
 :root[data-vam-widget] .vam-b-part form.vam-b-go { display: none; }
 :root[data-vam-widget] .vam-b-part button.vam-b-go { pointer-events: none; }
 

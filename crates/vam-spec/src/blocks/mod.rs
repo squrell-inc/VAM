@@ -36,6 +36,8 @@ mod issue;
 #[cfg(feature = "blocks")]
 pub mod layout;
 mod lex;
+#[cfg(feature = "blocks")]
+mod look;
 mod model;
 pub(crate) mod origin;
 pub(crate) mod own;
@@ -59,9 +61,11 @@ mod template;
 mod tests;
 
 #[cfg(feature = "blocks")]
-pub(crate) use app::draw_app_issues;
+pub use app::LOOK_WARNING;
 #[cfg(feature = "blocks")]
-pub use app::{check_app_page, check_app_screen, draw_app_open, draw_app_page};
+pub use app::{check_app_page, check_app_screen, draw_app_open, draw_app_page, share_look};
+#[cfg(feature = "blocks")]
+pub(crate) use app::{draw_app_issues, look_warning};
 #[cfg(feature = "blocks")]
 pub use catalog::{
     catalog, catalog_digest, parse_catalog, Catalog, Component, PropSpec, PropType, CATALOG_JSON,
@@ -182,6 +186,9 @@ pub struct Checked {
     pub classes: std::collections::BTreeSet<String>,
     /// Whether the app's design reads a house name, so the page gets them (full-apps FA-R337).
     pub house_names: bool,
+    /// The programs of all screens by name, of an app with screens: the page gets the look of
+    /// them all (full-apps FA-R267). Empty: the look of `program` alone.
+    pub look: Vec<(String, Program)>,
 }
 
 #[cfg(feature = "blocks")]
@@ -425,6 +432,7 @@ pub(crate) fn check_asking(
         parts,
         classes,
         house_names,
+        look: Vec::new(),
     };
     (Ok(checked), asking)
 }

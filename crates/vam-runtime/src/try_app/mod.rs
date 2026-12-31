@@ -398,6 +398,8 @@ fn read_manifest(folder: &AppFolder) -> Result<AppManifest, String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PageCheck {
     Opens,
+    /// It opens, with a warning.
+    Warned(String),
     Fault(String),
     NotChecked,
 }
@@ -431,13 +433,14 @@ async fn draw_page(
                 actions,
                 moves,
                 links,
+                warning,
             }) => {
                 found = Some(Shown {
                     actions,
                     moves,
                     links,
                 });
-                PageCheck::Opens
+                warning.map_or(PageCheck::Opens, PageCheck::Warned)
             }
             Ok(AppPageExport::Fault(text)) => PageCheck::Fault(text),
             Err(_) => PageCheck::Fault("the page check gave no answer".to_string()),
