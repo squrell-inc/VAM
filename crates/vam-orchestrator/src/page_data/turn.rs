@@ -229,8 +229,11 @@ impl<E: EndAppSession + Clone> Changes<E> {
                 .await?;
             blocking(move || {
                 let _held = held;
-                // Read again: the app may have moved while this waited (team-apps TA-R8).
+                // Read again: the app may have moved while this waited (team-apps TA-R8), or
+                // have been passed on, and then the caller is not its owner (TA-R204).
+                let owner = page.owner_user_id;
                 let page = me.store.get_page_any_owner(&page.page_id)?;
+                let page = page.filter(|page| page.owner_user_id == owner);
                 let page = page.ok_or(Refusal::NotFound)?;
                 Changer::new(&me.store, &me.layout).go_back(&page, number, &who)
             })
@@ -283,6 +286,16 @@ impl<E: EndAppSession + Clone> Changes<E> {
             blocking(move || {
                 // Its removal may have failed while this waited (DS-R444).
                 crate::app_retention::removing::refuse_data_of(&me.store, &space_id)?;
+                // It may have been passed on while this waited (team-apps TA-R204): an old owner
+                // deletes nothing of the new one. An admin's delete of data goes on.
+                if !asker.as_admin {
+                    let page = me.store.get_page_any_owner(&page_id)?;
+                    if page.is_some_and(|page| {
+                        crate::owner::resolved_owner(&page.owner_user_id) != asker.user_id
+                    }) {
+                        return Err(Refusal::NotFound);
+                    }
+                }
                 let changer = Changer::new(&me.store, &me.layout);
                 match held {
                     Some(_held) => changer.delete(&page_id, kind, &asker),

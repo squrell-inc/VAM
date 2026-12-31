@@ -368,6 +368,9 @@ Must stay green: `a-page-shared-with-named-people-reads-for-them-only`, `an-org-
 
 | date | requirement | class | approved by | PR | note |
 |---|---|---|---|---|---|
+| 2026-12-31 | TA-R51 | B | coordinator for Roshan 2026-12-30 19:26Z | | A new route, `PUT /v1/pages/{id}/owner`, for the owner and, for a closed account, an admin (TA-R200). From team-apps/7-owners.md |
+| 2026-12-31 | TA-R53 | B | coordinator for Roshan 2026-12-30 19:26Z | | Sharing and deleting a shared app of a closed account no longer wait for good: an admin passes it on (TA-R200). From team-apps/7-owners.md |
+| 2026-12-31 | TA-R59 | B | coordinator for Roshan 2026-12-30 19:26Z | | A second kind of notice about shared apps, `app.passed_on` (TA-R205). From team-apps/7-owners.md |
 | 2026-12-30 | TA-R2, TA-R12 | B | Roshan 2026-12-30 18:53Z | | Colleagues with a level get in, and the line of a place is 30 (TA-R43, TA-R58). In the design |
 | 2026-12-30 | TA-R51 | B | coordinator for Roshan 2026-12-30 19:18Z | | Table A, POST /v1/pins: "404 until phase 3" ends (TA-R70). From team-apps/3-pins-of-shared-apps.md |
 | 2026-12-30 | SL-R2, SL-R3, SL-R10, SL-R17, SL-R19, SL-R20, SL-R21 | B | Roshan 2026-12-30 18:53Z | | For apps: levels, people beside `org`, a closed owner's account, and what a colleague sees (TA-R40 to TA-R43, TA-R50, TA-R53). In the design |

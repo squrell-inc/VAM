@@ -40,6 +40,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 - [x] 2, levels: built and verified (`2-levels.md`). TA-R48 stays pending until `:person` (phase 6).
 - [x] 4, your agent uses shared apps: built 2026-12-31 (`4-agents-use-shared-apps.md`), security review done.
 - [ ] 5, change a shared app: planned 2026-12-31 (`5-change-a-shared-app.md`), breakdown below.
+- [x] 7, pass a shared app on: built 2026-12-31 (`7-owners.md`); the review of its own is not done yet, and `app_told` waits for phase 6.
 - [ ] 3 to 9: see section 8 of the design.
 
 The lane is not released before phase 5: until then no agent can change a shared app.
@@ -930,6 +931,134 @@ All six defaults approved by the coordinator for Roshan, 2026-12-31.
 R130: 5.8. R131: 5.9. R132: 5.6, 5.7, 5.9. R133: 5.7, 5.8. R134: 5.10. R135, R136: 5.11. R137: 5.12, 5.13, 5.23, 5.24. R138, R139, R141: 5.15. R140: 5.5, 5.16. R142: 5.16. R143: 5.17. R144: 5.4. R145: 5.11 (a job's copy finds the link of its main workspace by `linked_app`, 5.3).
 R146, R148, R149: 5.18. R147: 5.19. R150: 5.20. R151: 5.8, 5.21. R152: 5.3. All 23 have an item.
 
+## Phase 7 breakdown
+
+Written 2026-12-31 against `7cae9c77`. The contract is `spec/features/team-apps/7-owners.md` (approved); nothing here adds to it. All is read in code; nothing was built or run. **Benchmark delta:** none.
+Files without a crate are in `crates/vam-orchestrator/src/`. A wave's agent reads this head, "Decided for all waves", its own part, "Rules for every wave" of phase 1, and the TA-R ids named there.
+
+### Facts checked in code
+**Fits the spec:** the columns to change are `owner_user_id` in `pages`, `spaces` and `data_sets`, no fourth. `app_copies` names no owner, a place has no agent, App, background job or create key. The rows of ended
+sessions, runs, presses and finished deletes (`data_removals`) name who it was then and stay. The copies read the owner from `pages` and `spaces` (`copies/facts.rs:134, 173`), so a change alone makes a new list.
+
+**Gaps in today's code that an owner change opens**
+1. **A change that waits doesn't look at the owner again.** `share` (`app_move.rs:97`) saves with the owner of *now*; `go_back` and `delete` (`page_data/turn.rs:193, 233`) read the page again but not whose it
+   is. So an old owner's request that waited would share, set back or **delete** the new owner's app.
+2. **A press keeps the owner from before its wait.** `ctx.owner` is set in `gate` (`app_call.rs:437`), and `published_since` (`core_press.rs:343`) returns early when the version is the same. The machine would start for
+   the old owner. An open reads fresh (`app_open.rs:269`).
+3. `may_press` (`app_call.rs:489`) uses the page in hand for the owner, and `home_of_page` (`app_place.rs:158`) wants its owner to match the place's. A person who becomes owner between two reads gets a false 404.
+4. `Refusal::Busy` answers **409** and `NotSaved` `app_data_not_saved` (`page_data.rs:84`). The spec's table wants 429 `app_busy` and 503 `app_data_unavailable`: the route needs its own mapping.
+5. `set_page_audience_in` can't be used: it sends the old owner `app.shared` and, with phase 6, writes `shared` and `level` events.
+6. Notices are unique by person, kind and subject. Moving one with `UPDATE user_id` breaks when an app comes back to an earlier owner, and leaves its unsent mails with the old one. Resolve and write anew with `record`.
+7. `proto_to_json` leaves out empty lists, zero and false: `sharedApps: []` must be written by hand. `runId` is `required` in `openapi.yaml:1255` and must become optional.
+8. VAM's own accounts (`operator`, `local`) never get a level (`is_nameable_user_id`). See question 3.
+
+### Scenario delta
+Both new ones: `needs: process`, `agent-that-builds-apps`, land `pending` with `expectFail: { step, class: product }`. No new step or world piece. The maker is an `org-member`, never `org-admin` (fact 8).
+
+| Scenario | Proves (TA-R) | Copy from | Red today at | Green in |
+|---|---|---|---|---|
+| `an-owner-passes-an-app-on` | 200 to 205 | `only-the-owner-manages-a-shared-app` | the `PUT .../owner`: 404, not 200 | W3 |
+| `an-admin-passes-on-the-apps-of-a-closed-account` | 200, 206, 208, 209 | `a-shared-app-works-after-its-owners-account-is-closed` | the admin's first `PUT`: a 404 without `errorCode: page_not_found` | W2 |
+
+Unchanged and green: `a-shared-app-works-after-its-owners-account-is-closed`. TA-R207 and 210, and all races, have unit tests only, as the spec says.
+
+### Waves
+One after the other in one worktree, each in a fresh agent. **One pull request** into `feat/team-apps`. Needs only phase 2.
+
+| Wave | Items | Model, effort | Why | Depends on | Size | Status |
+|---|---|---|---|---|---|---|
+| W0 | 7.1 | Sonnet low | Two scenarios after a pattern | none | S, 250 YAML | [x] |
+| W1 | 7.2 to 7.5 | Sonnet **high** | Security and concurrency: one commit, and every waiting request | W0 | M, 800 | [x] |
+| W2 | 7.6 to 7.8 | Sonnet **high** | Security: who may pass on, admins, the closed account | W1 | M, 700 | [x] |
+| W3 | 7.9 to 7.12 | Sonnet medium | Notices and fields after a pattern, copies, papers | W2 | M, 600 | [x] |
+
+`CI: scenarios=an-owner-passes-an-app-on,an-admin-passes-on-the-apps-of-a-closed-account,a-shared-app-works-after-its-owners-account-is-closed,only-the-owner-manages-a-shared-app,a-removed-person-is-refused-at-the-next-click,a-colleague-opens-and-presses-a-shared-app,a-colleague-is-told-once-that-an-app-was-shared,the-owner-goes-back-in-the-data-of-a-moved-app,deleting-a-moved-app-leaves-nothing-on-the-disk,a-moved-app-comes-back-in-its-own-place-after-a-restore,a-failed-save-tells-the-owner-once`
+No CI runs on the lane: the thread runs this line itself, once, after W3, with what phase 1 lists under "Once per pull request". **Not run until the release:** `vam-orchestrator`'s integration tests, a microVM.
+
+### Decided for all waves
+- **Order of locks:** `audience_order.turn(page)`, then `hold_for_move(place, page, 15 s)`, then the store. So a share and a pass-on never cross, and presses that wait go after it. The work is `detached`.
+- **The machine:** a save that fails while it is put away refuses. An old "not saved" mark with no machine there doesn't (question 2). A delete that has begun refuses with 503.
+- **`home_of_page`** finds a place by `app_place_of` alone. Its callers have checked the person before; the owner stays a condition for ordinary workspaces.
+- **"Shared with anyone now"** is `shared_with_anyone_in(conn, page_id)` in `page_share.rs`: in its place, and an active person other than the owner has a level now. Phase 6's branch (`claude/project-thread-di9m7t`) has it. If it isn't in the lane yet, copy it with that name and signature.
+- **`app_events`** (phase 6's plan, W6, is the agreement): `(id INTEGER PRIMARY KEY AUTOINCREMENT, page_id, user_id, kind, detail TEXT NOT NULL, at INTEGER NOT NULL)`, index `(page_id, at, id)`, new file `app_events.rs`, `add_event_in(tx, page_id, user_id, kind, &detail)`.
+  Ours: kind `owner`, `user_id` = who did it, `detail` `{"from","to","asAdmin"}`. Look in the lane at the start of W1. **There:** add only the kind. **Not there:** make the file, `CREATE TABLE IF NOT EXISTS`, delete the rows in `delete_page_rows`, and name the table in `app_retention/tests.rs:1249` and `copies/tests/secrecy.rs`; tell phase 6's thread.
+- **`app_told`** (phase 6, `app_values.rs`): **there**, `DELETE ... WHERE page_id` in the commit, with a test. **Not there:** don't make it; write one line under "Found in" here, and phase 6 adds the delete to `app_owner.rs`. TA-R205 then stays pending for that part.
+- **Phase 4**: if its presses are in the lane, they must take the owner at their turn too (`rg owner_user_id use_app*`). If not, leave that line for phase 4.
+
+### W0: the scenarios
+- [x] `TA-7.1` Both (R200 to 206, 208, 209), as in the spec's table. Written without the activity step: the route is not in the lane, so R206 is left for the later phase. In the second: `sharedApps.0` with title, `people`, `wholeCompany`, the same on a repeat, and `sharedApps: []` at the end. The activity step (R206) only if `GET .../activity` is in the lane; else leave it for the later phase and say so. The new owner deletes the app at the end.
+**T0:** `cargo run -p vam-e2e -- check`; both once, red at the named step. **Files:** the two models above, `e2e/README.md:616`.
+
+### W1: the change itself (new file `app_owner.rs`)
+- [x] `TA-7.2` **Waiting requests** (R200, R204). `share`, `go_back`, `delete`: at their turn, `NotFound` when the owner is no longer the one the caller was read as; an admin's delete of data goes on. Tests: each waits, the owner changes, nothing happens to the app.
+- [x] `TA-7.3` **A press at its turn** (R201). In `admit`, `ctx.owner` and the owner in `ctx.page` from the page read there, whatever its version; `home_of_page` as decided. Tests: a press and an open of the old owner, the new owner and a third person wait over the change: they work, and the session's owner is the new one.
+- [x] `TA-7.4` **The commit** (R201, R202, R206). In one `durably` transaction, after reading again: page, place, old owner as expected, no delete begun, the new person active and nameable, the right of the caller. Then the three tables, `audience_updated_at`, the new owner's row out, the old owner's row deleted and written as `change` if
+  their account is open, `owner` becomes `users` then, the event, `app_told`. After an error, where the owner is says what happened, as `write_step` does.
+- [x] `TA-7.5` **Stops** (R201, R202). A `Watch` as in `app_move.rs`. Tests: a stop before and after the commit, an unsure commit; a machine that can't save; **a test that lists every column of the schema whose name has `owner` and fails on one that is neither changed nor on a list with a reason**; each audience, 50 people become 51, a closed old owner, an app back to its first owner.
+**Read:** `app_move.rs:66-132, 316-420`, `page_data/turn.rs:180-430`, `app_call.rs:437-530, 786-880`, `core_press.rs:343`, `page_share.rs:337`.
+**T1:** `cargo test -p vam-orchestrator --lib -- app_owner app_move app_place app_call app_open page_data page_share app_retention copies::tests::secrecy`. Scenarios: `a-colleague-opens-and-presses-...`, `only-the-owner-manages-...`.
+
+### Found in W1
+- `app_events` was not in the lane: `app_events.rs` is new, with the table, `add_event_in` and the delete with the page. **Phase 6** adds its kinds only.
+- `app_told` is not in the lane. **Phase 6** adds `DELETE FROM app_told WHERE page_id` to `in_the_commit` of `app_owner.rs`, with a test; that part of TA-R205 is pending until then. Its `approver` column needs nothing: the old owner's new row takes the default 0.
+- Phase 4's presses are not in the lane. When they are, they take the owner at their turn too.
+- `shared_with_anyone_in` is copied into `page_share.rs` with phase 6's name and signature.
+- Every rule of the route's table but the body and the replay (TA-7.7) is in `may_pass_on`, which `pass_on` asks before the place is held and again in the commit. It answers `NotPassed`, one value for each row.
+- `app_owner.rs` has `#[allow(dead_code)]` on `pass_on`: W2 removes it with the route.
+- A second pass-on that waited answers `owner_only`, not "not found": it is checked as a new one. A share, a going back and a delete that waited answer "not found".
+
+### W2: the route and the closed account
+- [x] `TA-7.6` **`PUT /v1/pages/{id}/owner`** (R200, R209), new file `api/page_owner.rs`. App key as on the audience route. An admin (`has_users_admin`) counts only while the owner's account is closed, asked fresh and again in the commit, before "a level but not the owner" gives 403. For an admin also `shared_with_anyone_in`, else 409. The answer has the three fields and no more. Tests: each row of the table, each pair in order, a person closed and an owner's
+  account closed while it waits, an admin with and without a level, an admin who names themselves (allowed, the event says so).
+- [x] `TA-7.7` **The same request again** (R207). Before the access check: the last `owner` event is by this caller and to this person, who still has the app: 200, no notice, no event. Tests: old owner, admin, passed on once more, passed back.
+- [x] `TA-7.8` **`sharedApps`** (R208). `api/users_admin.rs:117`: after `deactivate_user`, also for a closed account; one query, the apps in a place owned by them that `shared_with_anyone_in` accepts. `people` = active named people with a level, `wholeCompany` = `orgLevel` while the switch is on. Fact 7. Tests: private, stopped, org with the switch off, two apps, none.
+**Read:** `api/pages.rs:118-133, 892-940`, `api/page_data.rs:137-165`, `api/users_admin.rs`, `users.rs:1010-1046`, `page_share.rs:127-225`.
+**T2:** `cargo test -p vam-orchestrator --lib -- app_owner api::page_owner api::pages api::page_data users page_share`. Scenarios: `an-admin-passes-on-...`, `a-shared-app-works-after-...`.
+
+### Found in W2
+- `users:admin` is asked again in `may_pass_on`, by the asker's account as it is then (role and closed), so also in the commit. A key or session that is revoked or runs out during the wait (15 s at most for the place) is not read again, as on every route.
+- The replay (7.7) is inside `pass_on`, after the page's turn and not in the route: a second copy that waited behind the first hears 200 too.
+- `an-owner-passes-an-app-on` stays pending, now red at `then.1` (the notice, W3). The activity step of R206 is still left out: the route is phase 6's.
+- `openapi.yaml` has neither the route nor `sharedApps` until TA-7.12.
+
+### W3: what the people see, copies, papers
+- [x] `TA-7.9` **Notices** (R205), in the commit. `Kind::AppPassedOn` (`app.passed_on`, info), text of the spec, target the page, no agent fields, as `record_app_shared`; none for who did it to themselves. The new owner's `app.shared` is resolved; an open `app_data.not_saved` as in fact 6. It ends when the app is passed on again or deleted. Kind list in `crates/vam-e2e/src/notifications.rs`.
+- [x] `TA-7.10` **Fields** (R203). For an app in a place, `page_json` leaves out `originThreadId` unless the thread's workspace belongs to the page's owner, and the versions leave out `runId` unless the run is theirs (`run_owner_user_id`). Private pages stay as they are. Tests: page, list, pins, versions; an app that was never passed on shows both.
+- [x] `TA-7.11` **Copies and old saves** (R210; the spec's builder note, R18). Tests only, unless one fails: the next round sends new lists, a restore gives the new owner, an older copy the old one; the new owner deletes the data, and the next clean-up clears the old saves in the old owner's workspace.
+- [x] `TA-7.12` **Papers** (R200, 203, 205, 208). `openapi.yaml` and types, `docs/src/content/docs/orchestrator/notifications.md`, one sentence in `AGENTS.md`, `e2e/docs-features.yaml`, "Spec changes" rows for R51, R53 and R59 in `2-levels.md`, statuses, this tracker.
+**Read:** `notifications.rs:438-505, 618-690, 834, 2205`, `api/pages.rs:85-115, 530`, `pages.rs:168-205`, `copies/facts.rs:120-190`.
+**T3:** `cargo test -p vam-orchestrator --lib -- app_owner notifications notify_delivery api::pages api::pins copies restore cleanup`; `cargo test -p vam-e2e --lib`; `npm run check:gen` and `npm test` in `sdk/typescript`. Scenarios: `an-owner-passes-...`, `a-colleague-is-told-once-...`, then the CI line.
+
+### Found in W3
+- Phase 6 is not in the lane (no `app_told`, no activity route): the `app_told` part of TA-R205 stays pending, and no scenario reads the activity.
+- Phase 4's presses are in the lane. A shared press waits in the place's line with the page read before: it now takes the owner of its turn for the data and the machine (`use_app/shared.rs`).
+- TA-7.11 (R210): `restore/tests/app_place.rs` has a pass-on before a copy and after it. No test yet that the new owner's delete of the data clears the old saves in the old owner's workspace.
+
+### The final review (read-only, Sonnet high, a security review of its own)
+1. **Who gets in:** every row of the route's table, order included; no answer tells a stranger that the app exists or who owns it; the replay (7.7) answers only who did it.
+2. **An admin:** nothing while the owner's account is open, asked again in the commit; naming themselves works only for a closed account, and the event has `asAdmin`; passing to another gives them no new access.
+3. **Races:** press, open, kept answer, share, go back, delete, a second pass-on and closing either account, each before, during and after the commit. No machine of the old owner is left or starts.
+4. **Every table that names an owner:** the test of 7.5, and what is held in memory (`app_queue`, `app_use`, `CallContext`).
+5. **What leaks from the old owner:** `originThreadId`, `runId`, workspace ids, notices and their mails.
+
+### Found in the review (passed, small findings, fixed)
+- The data's history of an app in its own place named runs of an earlier owner (`agent_edit`, `tables_changed`, an old press of an agent). `page_data/looking.rs` now leaves `runId` out unless the run is the current owner's, as the versions do.
+- Added the test that a new owner's delete of the data clears the old saves in the old owner's workspace (TA-7.11).
+- `get_thread` has its doc comment again (`spaces.rs`).
+- "Safety" of the spec says that the replay (TA-R207) answers also after the caller lost their admin right.
+
+### Open questions
+| No | Question | Default | Changes behaviour? |
+|---|---|---|---|
+| 1 | The table puts "is the owner already" (400) before access (404). A stranger could then find out that an app exists and who owns it | Body and `person_not_active` first, then access, and "is the owner already" after it | **Yes, the order** of one row. Against TA-R46 otherwise |
+| 2 | Refuse when an old save failed and no machine is there? R201 says "can't save" refuses, R205 moves an open "not saved" notice | Only a save that fails now refuses. Else a closed owner's app could stay stuck | No, the only reading that fits both |
+| 3 | The old owner is `operator`: such an account can't have a level | No row; they lose access, and an app only they had stays `owner` | No, today's rule. Only on nodes used with the bootstrap key |
+| 4 | "`Idempotency-Key` as for the other writes": the page's audience route asks for none | Taken, not required; R207 makes a retry safe | No |
+| 5 | A closed owner's app goes to the only named person: `users` with nobody named | Leave it so; nobody else has access | No |
+
+### Coverage
+R200: 7.2, 7.6. R201: 7.3 to 7.5. R202: 7.4, 7.5. R203: 7.10. R204: 7.1, 7.2. R205: 7.4, 7.9. R206: 7.4. R207: 7.7. R208: 7.8. R209: 7.6. R210: 7.11. All 11 have an item.
+
 ## Progress log
 
 | Date | Phase | What landed (end with the scoreboard: scenarios green, red, fix cycles, wall time) |
@@ -939,6 +1068,8 @@ R146, R148, R149: 5.18. R147: 5.19. R150: 5.20. R151: 5.8, 5.21. R152: 5.3. All 
 | 2026-12-30 | 1 | Verified, with the last review points: the report of a restore for an app in its own place, the missing tests and the spec changes found in the build. Pull requests 632 and 635; waves 3 to 6 are in one pull request. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |
 | 2026-12-30 | 2 | W7: the `app.shared` notice, the levels in the copies and the restore, the papers. Scoreboard: the 3 scenarios of the wave green; wall time not recorded |
 | 2026-12-30 | 3 (VAM) | W1 and W2: pins of shared apps and the papers. Scoreboard: the 2 new scenarios are no longer pending and pass. Also passed: lib tests for pins, page_share, pin_refresh, pin_app, app_place (113); pin_refresh_api, pin_stored_call_api; vam-e2e check; 7 scenarios; openapi_yaml (16); sdk (25). Not run: CI, full workspace, microVM; fix cycles and wall time not recorded |
+| 2026-12-31 | 7 | W1: the change of owner itself (`app_owner.rs`), `app_events`, waiting requests and presses read the owner again. Scoreboard: the 2 scenarios of the wave green, the 2 new ones pending (W2, W3); lib tests of the wave green; wall time not recorded |
 | 2026-12-31 | 4 | W0 to W4: agents find, read, ask and press shared apps; history, receipt, tool and guide texts, docs, openapi. All 14 requirements met. Scoreboard: the 3 new scenarios green, 0 red; fix cycles and wall time not recorded |
 | 2026-12-31 | 2 | Verified. Scoreboard: all 13 scenarios of the phase green; 5092 lib tests; two reviews on Opus; the app spec `team-apps.live` passed. Next: plan and build phase 4 (`4-agents-use-shared-apps.md`); phase 3 in Squrell App is its own work. The lane is not released before phase 5 |
 | 2026-12-31 | 5 | W0: plan and six default answers approved (coordinator for Roshan); the eight scenarios and `agent-that-changes-shared-apps`, pending; the `:approvers` rule in spec 5. Scoreboard: 0 green, 8 red for the right reason, 0 fix cycles |
+| 2026-12-31 | 7 | W3: the notice, no earlier chat or run for the new owner, `openapi.yaml`, docs. Phase 4 merged in. Scoreboard: `an-owner-passes-an-app-on` active; the CI line (11) and phase 4's 4 shared-app scenarios pass; lib tests of the wave green; fmt, `cargo check --workspace`, clippy of `vam-orchestrator` and `vam-e2e` clean; wall time not recorded |

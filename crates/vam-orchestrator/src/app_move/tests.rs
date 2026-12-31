@@ -20,13 +20,13 @@ use crate::session_end::Disposition;
 
 mod after;
 
-const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-mv";
+pub(crate) const RUN: &str = "urn:vam:run:local.vam.dev/acme/run-mv";
 
 /// Ends app sessions as the idle sweep does, and can fail to save what the machine had.
 #[derive(Clone)]
-struct Machines {
-    node: Arc<Node>,
-    unsaved: Arc<AtomicBool>,
+pub(crate) struct Machines {
+    pub(crate) node: Arc<Node>,
+    pub(crate) unsaved: Arc<AtomicBool>,
 }
 
 impl EndAppSession for Machines {
@@ -41,13 +41,13 @@ impl EndAppSession for Machines {
     }
 }
 
-struct Rig {
-    node: Arc<Node>,
-    page: String,
-    changes: Changes<Machines>,
+pub(crate) struct Rig {
+    pub(crate) node: Arc<Node>,
+    pub(crate) page: String,
+    pub(crate) changes: Changes<Machines>,
 }
 
-fn alice() -> Asker {
+pub(crate) fn alice() -> Asker {
     Asker {
         user_id: "alice".into(),
         as_admin: false,
@@ -55,11 +55,11 @@ fn alice() -> Asker {
 }
 
 /// The data with `a` = these bytes, as [`Node::newest`] tells it.
-fn a(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+pub(crate) fn a(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     vec![("a".to_string(), bytes.to_vec())]
 }
 
-fn yes() -> Watch {
+pub(crate) fn yes() -> Watch {
     Arc::new(|_| true)
 }
 
@@ -70,7 +70,7 @@ fn stop_at(at: MoveStep) -> Watch {
 
 /// Holds the move at `at` until the answered sender says go on. The receiver hears that it is
 /// there.
-fn held_at(at: MoveStep) -> (Watch, mpsc::Receiver<()>, mpsc::Sender<()>) {
+pub(crate) fn held_at(at: MoveStep) -> (Watch, mpsc::Receiver<()>, mpsc::Sender<()>) {
     let (there, reached) = mpsc::channel();
     let (go, wait) = mpsc::channel::<()>();
     let wait = Mutex::new(wait);
@@ -85,7 +85,7 @@ fn held_at(at: MoveStep) -> (Watch, mpsc::Receiver<()>, mpsc::Sender<()>) {
     (watch, reached, go)
 }
 
-async fn arrives(reached: mpsc::Receiver<()>) {
+pub(crate) async fn arrives(reached: mpsc::Receiver<()>) {
     tokio::task::spawn_blocking(move || reached.recv_timeout(Duration::from_secs(30)).unwrap())
         .await
         .unwrap();
@@ -94,7 +94,7 @@ async fn arrives(reached: mpsc::Receiver<()>) {
 impl Rig {
     /// The app `bills` in the workspace of alice, with `a` = one in version 1 of its data and
     /// two in version 2.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let (node, page) = Node::with_bills(&[("a", b"one")]);
         node.add_version(&page, &files(&[("a", b"two")]));
         let node = Arc::new(node);
@@ -125,12 +125,12 @@ impl Rig {
         rig
     }
 
-    fn sql(&self, sql: &str) {
+    pub(crate) fn sql(&self, sql: &str) {
         let conn = self.node.store.connection.lock().unwrap();
         conn.execute_batch(sql).unwrap();
     }
 
-    fn text(&self, sql: &str) -> Vec<String> {
+    pub(crate) fn text(&self, sql: &str) -> Vec<String> {
         let conn = self.node.store.connection.lock().unwrap();
         let mut stmt = conn.prepare(sql).unwrap();
         let columns = stmt.column_count();
@@ -143,7 +143,7 @@ impl Rig {
     }
 
     /// Every row of every table.
-    fn tables(&self) -> BTreeMap<String, Vec<String>> {
+    pub(crate) fn tables(&self) -> BTreeMap<String, Vec<String>> {
         let names = {
             let conn = self.node.store.connection.lock().unwrap();
             let sql = "SELECT name FROM sqlite_master WHERE type = 'table'";
@@ -159,13 +159,13 @@ impl Rig {
         names.iter().map(|n| (n.clone(), rows(n))).collect()
     }
 
-    fn row(&self) -> PageRow {
+    pub(crate) fn row(&self) -> PageRow {
         let store = &self.node.store;
         store.get_page_any_owner(&self.page).unwrap().unwrap()
     }
 
     /// Publishes a version of the app whose list holds `note`.
-    fn publish(&self, note: &str) {
+    pub(crate) fn publish(&self, note: &str) {
         let list = [
             (
                 "page.json".to_string(),
@@ -200,18 +200,18 @@ impl Rig {
             .unwrap();
     }
 
-    fn kept(&self) -> Vec<String> {
+    pub(crate) fn kept(&self) -> Vec<String> {
         let versions = self.node.store.list_page_versions(&self.page).unwrap();
         versions.into_iter().map(|v| v.manifest_hash).collect()
     }
 
-    fn list(&self, space: &str, hash: &str) -> std::path::PathBuf {
+    pub(crate) fn list(&self, space: &str, hash: &str) -> std::path::PathBuf {
         let name = manifest_file_name(hash);
         self.node.layout.manifest_path(space, &name)
     }
 
     /// Every kept version and the newest data can be read where the app is.
-    fn whole(&self) {
+    pub(crate) fn whole(&self) {
         let space = self.row().space_id;
         for hash in self.kept() {
             read_list(&self.list(&space, &hash), &hash).unwrap();
@@ -227,14 +227,14 @@ impl Rig {
     }
 
     /// The folders under `workspaces/` that are not the old workspace.
-    fn folders(&self) -> Vec<String> {
+    pub(crate) fn folders(&self) -> Vec<String> {
         let dir = std::fs::read_dir(self.node.layout.workspaces_dir()).unwrap();
         let names = dir.map(|e| e.unwrap().file_name().into_string().unwrap());
         names.filter(|name| name != SPACE).collect()
     }
 
     /// Nothing moved and nothing changed.
-    fn stayed(&self) {
+    pub(crate) fn stayed(&self) {
         let page = self.row();
         assert_eq!(page.space_id, SPACE);
         assert_eq!(page.audience, "owner");
@@ -245,7 +245,7 @@ impl Rig {
     }
 
     /// The app is in a place of its own, shared as asked, and its old folder is linked.
-    fn moved(&self) -> String {
+    pub(crate) fn moved(&self) -> String {
         let page = self.row();
         assert_ne!(page.space_id, SPACE);
         assert!(self.node.store.is_app_place(&page.space_id).unwrap());
@@ -263,7 +263,7 @@ impl Rig {
         page.space_id
     }
 
-    async fn share_watched(&self, page: PageRow, watch: Watch) -> Result<(), Refusal> {
+    pub(crate) async fn share_watched(&self, page: PageRow, watch: Watch) -> Result<(), Refusal> {
         let users = vec!["bob".to_string()];
         self.changes
             .share_watched(
@@ -274,11 +274,11 @@ impl Rig {
             .await
     }
 
-    async fn share(&self) -> Result<(), Refusal> {
+    pub(crate) async fn share(&self) -> Result<(), Refusal> {
         self.share_watched(self.row(), yes()).await
     }
 
-    fn start_of_vamd(&self) {
+    pub(crate) fn start_of_vamd(&self) {
         sweep_orphan_manifests(&self.node.store, &self.node.layout);
     }
 }
