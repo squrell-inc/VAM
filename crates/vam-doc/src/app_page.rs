@@ -5,7 +5,7 @@
 //! value on stdout. The check and the drawing are the ones a page open uses
 //! (`vam_spec::blocks::{check_app_page, draw_app_page}`); the runtime never runs them itself.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -42,14 +42,33 @@ pub struct SmallPage {
     pub at: Option<Value>,
 }
 
+/// A move of a drawn screen: the screen it leads to, with the values it sends as text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Move {
+    pub screen: String,
+    #[serde(default)]
+    pub values: BTreeMap<String, String>,
+    #[serde(default)]
+    pub menu: bool,
+    /// A form with fields to fill: a search.
+    #[serde(default)]
+    pub fields: bool,
+}
+
 /// Whether the page opens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AppPageExport {
     Ok,
-    /// An app made of files that opens, with the names that its drawn screen can send
-    /// (FA-R394).
-    Shown(Vec<String>),
+    /// An app made of files that opens: the names that its drawn screen can send (FA-R394), its
+    /// moves, and which screens lead to which (FA-R392, FA-R393).
+    Shown {
+        actions: Vec<String>,
+        #[serde(default)]
+        moves: Vec<Move>,
+        #[serde(default)]
+        links: BTreeMap<String, BTreeSet<String>>,
+    },
     /// The fault's text, as a page open words it.
     Fault(String),
 }
@@ -67,7 +86,7 @@ mod draw {
     use vam_spec::blocks::{check_app_page, draw_app_page, with_here, Theme};
     use vam_spec::{app_files, app_place, small_app};
 
-    use super::{AppPageExport, AppPageRequest};
+    use super::{AppPageExport, AppPageRequest, Move};
 
     /// The stack the check needs, the same as `vamd`'s page check thread: the page may nest deeply.
     pub const STACK_BYTES: usize = 8 * 1024 * 1024;
@@ -133,6 +152,18 @@ mod draw {
         }
     }
 
+    fn moves(body: &str) -> Vec<Move> {
+        let moves = vam_page::moves(body).into_iter();
+        moves
+            .map(|m| Move {
+                screen: m.screen,
+                values: m.values.into_iter().collect(),
+                menu: m.menu,
+                fields: m.fields,
+            })
+            .collect()
+    }
+
     /// The same for an app made of files, with the words of a publish: one fault per line.
     fn draw_small(app: &super::SmallPage, req: &AppPageRequest) -> AppPageExport {
         let files = &app.files;
@@ -146,11 +177,17 @@ mod draw {
         let at = sent.or_else(|| app_place::first(&req.manifest));
         let here = at.map(|at| with_here(data, &at));
         let data = here.as_ref().unwrap_or(data);
-        let drawn = app_files::read(files)
-            .and_then(|read| small_app::page_faults_tried(files, &read, &req.manifest, &app.tried))
-            .and_then(|checked| small_app::drawn(&checked, data));
+        let drawn = app_files::read(files).and_then(|read| {
+            let checked = small_app::page_faults_tried(files, &read, &req.manifest, &app.tried)?;
+            let page = small_app::drawn(&checked, data)?;
+            Ok((page, small_app::screen_links(files, &read)))
+        });
         match drawn {
-            Ok(page) => AppPageExport::Shown(page.actions),
+            Ok((page, links)) => AppPageExport::Shown {
+                moves: moves(&page.body),
+                actions: page.actions,
+                links,
+            },
             Err(faults) => {
                 let lines: Vec<String> = faults.iter().map(ToString::to_string).collect();
                 AppPageExport::Fault(lines.join("\n"))

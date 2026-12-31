@@ -19,8 +19,9 @@ use vam_spec::v1::RunAppHandlerResponse;
 
 use super::copy::{has_data, AppFolder, CopyStop, SmallCopy};
 use super::report::{Press, Report};
+use super::walk::Walk;
 use super::{
-    draw_page, hold_files, left, sweep_slot, Args, Data, LeaseSlot, PageCheck, Setting,
+    draw_page, hold_files, left, sweep_slot, Args, Data, LeaseSlot, PageCheck, Setting, Shown,
     WantedPress, MAX_INPUT_BYTES, MAX_TIMEOUT_SECS,
 };
 
@@ -67,7 +68,7 @@ struct First {
 /// The data of the core's check, which HTML parts are also tried with (full-apps FA-R322).
 type Tried = Vec<serde_json::Map<String, Value>>;
 
-struct Core<'a> {
+pub(super) struct Core<'a> {
     setting: &'a Setting<'a>,
     program: &'a std::path::Path,
     files: Files,
@@ -100,13 +101,13 @@ impl Core<'_> {
     }
 
     /// Checks and draws the screen at `at`, or the first one, with its `data`.
-    async fn draw(
+    pub(super) async fn draw(
         &self,
         manifest: &AppManifest,
         tried: &Tried,
         data: Value,
         at: Option<At>,
-    ) -> (PageCheck, Option<Vec<String>>) {
+    ) -> (PageCheck, Option<Shown>) {
         let request = AppPageRequest {
             app: Some(SmallPage {
                 files: self.files.clone(),
@@ -232,32 +233,52 @@ async fn tested(args: &Args, setting: &Setting<'_>, deadline: Instant) -> Result
     };
 
     report.changes = first.changes;
-    let (page, on_first) = core
+    let (page, shown) = core
         .draw(&manifest, &tried, first.state.clone(), None)
         .await;
-    report.first_page(page);
+    // HTML parts are tried with the check's data once, at the first drawing that passes.
+    let none = Tried::new();
+    let tried = match page {
+        PageCheck::Opens => &none,
+        _ => &tried,
+    };
+    report.first_page(page.clone());
     report.state = Some(first.state);
     let mut test = Test {
         core: &core,
         app: &app,
         manifest: &manifest,
-        tried: &tried,
+        tried,
         copy: &copy,
         data_folder,
-        on_first,
+        on_first: shown.as_ref().map(|shown| shown.actions.clone()),
     };
+    let mut walk = Walk::new(&app, &manifest, setting.limits.walk);
+    walk.pass(&test, &page, shown).await;
     for wanted in &args.presses {
         test.entry(wanted, &mut report).await?;
     }
+    if report.ran_any() {
+        walk.again(&test).await;
+    }
+    walk.tell(&mut report);
     Ok(report.text())
 }
 
+/// What opening a screen gave.
+pub(super) enum Opened {
+    Data(Value),
+    Gone,
+    OutOfTime,
+    Failed(String),
+}
+
 /// The entries of a test, one after another on the copy.
-struct Test<'a> {
-    core: &'a Core<'a>,
+pub(super) struct Test<'a> {
+    pub(super) core: &'a Core<'a>,
     app: &'a App,
-    manifest: &'a AppManifest,
-    tried: &'a Tried,
+    pub(super) manifest: &'a AppManifest,
+    pub(super) tried: &'a Tried,
     copy: &'a SmallCopy,
     data_folder: &'a str,
     /// What the first screen can send with the data as it is; `None` until it is drawn again.
@@ -342,12 +363,36 @@ impl Test<'_> {
                     .draw(self.manifest, self.tried, state, place)
                     .await;
                 if first {
-                    self.on_first = shown;
+                    self.on_first = shown.map(|shown| shown.actions);
                 }
                 report.page_after_press(page);
             }
         }
         Ok(())
+    }
+
+    /// One screen for the walk: its data, or why it has none. `by` ends it.
+    pub(super) async fn open(&self, at: Option<At>, by: Instant) -> Opened {
+        let core = Core {
+            files: self.core.files.clone(),
+            deadline: by.min(self.core.deadline),
+            ..*self.core
+        };
+        let ask = CoreAsk::Look {
+            data_folder: self.data_folder.to_string(),
+            at,
+        };
+        let ran = match core.ask(ask, Some(self.copy)).await {
+            Ok(ran) => ran,
+            Err(why) => return Opened::Failed(why),
+        };
+        let tested = judge(Press::new(""), &ran);
+        match tested.state {
+            Some(state) => Opened::Data(state),
+            None if tested.press.is_gone() => Opened::Gone,
+            None if ran.cut => Opened::OutOfTime,
+            None => Opened::Failed(tested.press.why()),
+        }
     }
 
     async fn look(&self, at: Option<At>) -> Result<Ran, String> {
@@ -372,7 +417,8 @@ impl Test<'_> {
                 let shown = match looked.state {
                     Some(state) => {
                         let at = at.cloned();
-                        self.core.draw(self.manifest, self.tried, state, at).await.1
+                        let drawn = self.core.draw(self.manifest, self.tried, state, at).await;
+                        drawn.1.map(|shown| shown.actions)
                     }
                     None => None,
                 };

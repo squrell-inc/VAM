@@ -674,7 +674,7 @@ async fn a_press_from_a_place_says_where_it_led() {
     // The drawn screen can send `add` and nothing else.
     app.app = app
         .app
-        .with_reader("cat >/dev/null; echo '{\"shown\":[\"add\"]}'");
+        .with_reader("cat >/dev/null; echo '{\"shown\":{\"actions\":[\"add\"]}}'");
     let person =
         |id: u32| json!({"screen": "person", "values": {"id": id}, "menu": null, "back": false});
     // `app.go` to another record.
@@ -727,4 +727,133 @@ async fn an_app_without_screens_takes_no_place() {
     let args = json!({"path": "apps/todo/app.blocks", "presses": [{"values": {}}]});
     let error = app.run(args, &setting).await.unwrap_err();
     assert!(error.contains("must name a button"), "{error}");
+}
+
+/// An app with a screen for each of `names`, the first one first, and a `vam-doc` stand-in that
+/// answers by the screen it draws.
+fn walked(app: &mut Small, names: &[String], drawn: &[(&str, Value)], first: Value) {
+    let first_name = &names[0];
+    let entry = format!("root = Page(\"Club\", [menu, screen])\nmenu = Nav([{first_name}])\n");
+    std::fs::create_dir_all(app.app.folder.join("screens")).unwrap();
+    for name in names {
+        app.app.write(
+            &format!("screens/{name}.blocks"),
+            format!("route {name}() \"S\"\nscreen = Column([Heading(\"S\")])\n"),
+        );
+    }
+    let look = json!({"ok": true, "state": {"rows": []}});
+    let marks =
+        format!("# ANSWER check {CHECK}##\n# ANSWER prepare {START}##\n# ANSWER look {look}##\n");
+    app.app.write("app.blocks", format!("{entry}{marks}"));
+    give_to_agent(&app.app.workspace);
+    let case = |pattern: &str, answer: &Value| format!("{pattern}) echo '{answer}';;\n");
+    let cases: String = drawn
+        .iter()
+        .map(|(name, answer)| case(&format!("*'\"screen\":\"{name}\",\"values\"'*"), answer))
+        .collect();
+    let script = format!("case \"$(cat)\" in\n{cases}{}esac", case("*", &first));
+    app.app = std::mem::replace(&mut app.app, App::new()).with_reader(&script);
+}
+
+/// A drawn screen with a move to each of `to`, and who leads where.
+fn drawn(to: &[&str], links: Value) -> Value {
+    let moves: Vec<Value> = to.iter().map(|screen| json!({"screen": screen})).collect();
+    json!({"shown": {"actions": [], "moves": moves, "links": links}})
+}
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|n| n.to_string()).collect()
+}
+
+async fn walk(app: &Small) -> Value {
+    let args = json!({"path": "apps/todo/app.blocks"});
+    let setting = app.setting(Some(app.core.clone()), None);
+    app.run(args, &setting).await.unwrap()
+}
+
+/// FA-R392, FA-R393: a circle ends, and a screen that shows no move and one that nothing leads
+/// to are said as that.
+#[tokio::test]
+async fn a_walk_ends_a_circle_and_says_why_a_screen_was_not_reached() {
+    let Some(mut app) = Small::new() else { return };
+    let links = json!({"b": ["a"], "a": ["c"], "c": ["b"], "d": ["c"]});
+    walked(
+        &mut app,
+        &names(&["a", "b", "c", "d", "e"]),
+        &[
+            ("b", drawn(&["c"], json!({}))),
+            ("c", drawn(&["a", "b"], json!({}))),
+        ],
+        drawn(&["b"], links),
+    );
+    let answer = walk(&app).await;
+    assert_eq!(
+        answer["screens"],
+        json!({"a": "ok", "b": "ok", "c": "ok",
+            "d": "notReached: only c links to it, and c has no rows in this data",
+            "e": "notReached: no menu entry, Go or form leads to it"}),
+        "{answer}"
+    );
+}
+
+/// FA-R393: a screen that fails stops nothing.
+#[tokio::test]
+async fn a_screen_that_fails_does_not_stop_the_walk() {
+    let Some(mut app) = Small::new() else { return };
+    let fault = json!({"fault": "screens/b.blocks, line 2: no such name"});
+    walked(
+        &mut app,
+        &names(&["a", "b", "c"]),
+        &[("b", fault), ("c", drawn(&[], json!({})))],
+        drawn(&["b", "c"], json!({})),
+    );
+    let answer = walk(&app).await;
+    let screens = &answer["screens"];
+    assert_eq!(
+        screens["b"],
+        "failed: screens/b.blocks, line 2: no such name"
+    );
+    assert_eq!(screens["c"], "ok", "{answer}");
+}
+
+/// Question 3 of the plan: with a fault on the first screen's drawing, the named screens failed.
+#[tokio::test]
+async fn faults_of_the_files_are_said_for_the_screens_they_name() {
+    let Some(mut app) = Small::new() else { return };
+    let fault = json!({"fault": "screens/b.blocks, line 2: no such name"});
+    walked(&mut app, &names(&["a", "b"]), &[], fault);
+    let answer = walk(&app).await;
+    assert_eq!(
+        answer["screens"],
+        json!({"a": "notReached: mend the faults first",
+            "b": "failed: screens/b.blocks, line 2: no such name"}),
+        "{answer}"
+    );
+}
+
+/// FA-R395: 40 screens fit the answer, and the walk's own time ends it with the rest named.
+#[tokio::test]
+async fn forty_screens_and_the_walks_time_limit() {
+    let Some(mut app) = Small::new() else { return };
+    let all: Vec<String> = (0..40).map(|i| format!("s{i}")).collect();
+    let to: Vec<&str> = all[1..].iter().map(String::as_str).collect();
+    // Every screen but the first draws the same.
+    let rest: Vec<(&str, Value)> = to
+        .iter()
+        .map(|name| (*name, drawn(&[], json!({}))))
+        .collect();
+    walked(&mut app, &all, &rest, drawn(&to, json!({})));
+    let answer = walk(&app).await;
+    let screens = answer["screens"].as_object().unwrap();
+    assert_eq!(screens.len(), 40);
+    assert!(screens.values().all(|said| said == "ok"), "{answer}");
+
+    app.app.limits.walk = Duration::ZERO;
+    let answer = walk(&app).await;
+    assert_eq!(answer["screens"]["s0"], "ok");
+    assert_eq!(
+        answer["screens"]["s39"],
+        "notReached: the walk stopped at its limit of 80 openings or 20 s",
+        "{answer}"
+    );
 }
