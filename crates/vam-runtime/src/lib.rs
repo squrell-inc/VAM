@@ -35,6 +35,7 @@ pub mod memory;
 pub mod outbox;
 pub mod pep;
 pub mod primitives;
+pub mod put_folder;
 pub mod read_threads;
 pub mod resample;
 pub mod review;
