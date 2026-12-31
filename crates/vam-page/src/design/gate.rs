@@ -1,0 +1,106 @@
+//! The second gate of a design (full-apps FA-R336): the written text is read again as a stranger
+//! would read it, and holds only what a design may.
+
+use super::{selector, value};
+use lightningcss::declaration::DeclarationBlock;
+use lightningcss::rules::{CssRule, CssRuleList};
+use lightningcss::stylesheet::{ParserOptions, PrinterOptions, StyleSheet};
+use lightningcss::traits::ToCss;
+
+/// Whether `css` may go into a page. `paper` for what stands for print.
+pub(super) fn passes(css: &str, paper: bool) -> bool {
+    if css.is_empty() {
+        return true;
+    }
+    let options = ParserOptions {
+        error_recovery: false,
+        ..ParserOptions::default()
+    };
+    let Some(guard) = canonical_guard() else {
+        return false;
+    };
+    StyleSheet::parse(css, options).is_ok_and(|sheet| rules(&sheet.rules, &guard, paper))
+}
+
+/// The guard as the parser writes it.
+fn canonical_guard() -> Option<String> {
+    let text = format!("a{}{{top:0}}", selector::guard());
+    let sheet = StyleSheet::parse(&text, ParserOptions::default()).ok()?;
+    let CssRule::Style(style) = sheet.rules.0.first()? else {
+        return None;
+    };
+    let written = style
+        .selectors
+        .to_css_string(PrinterOptions::default())
+        .ok()?;
+    written.strip_prefix('a').map(str::to_string)
+}
+
+fn rules(list: &CssRuleList<'_>, guard: &str, paper: bool) -> bool {
+    list.0.iter().all(|rule| match rule {
+        CssRule::Style(style) => {
+            let selectors = style.selectors.0.iter().all(|one| {
+                let mut alone = style.selectors.clone();
+                alone.0.retain(|s| s == one);
+                let text = alone.to_css_string(PrinterOptions::default());
+                text.is_ok_and(|text| subject_is_guarded(&text, guard))
+            });
+            selectors && style.rules.0.is_empty() && declarations(&style.declarations, paper)
+        }
+        CssRule::Media(rule) => rules(&rule.rules, guard, paper),
+        CssRule::Supports(rule) => rules(&rule.rules, guard, paper),
+        CssRule::Container(rule) => rules(&rule.rules, guard, paper),
+        CssRule::Keyframes(rule) => {
+            crate::block::keyframes_name(&rule.name).starts_with("app-")
+                && rule
+                    .keyframes
+                    .iter()
+                    .all(|k| declarations(&k.declarations, paper))
+        }
+        CssRule::Page(rule) => paper && rule.rules.is_empty(),
+        _ => false,
+    })
+}
+
+/// Whether the subject ends with the guard, and no name of VAM is out of place.
+fn subject_is_guarded(selector: &str, guard: &str) -> bool {
+    let mut rest = selector;
+    for pseudo in ["::before", "::after", ":before", ":after"] {
+        if let Some(cut) = rest.strip_suffix(pseudo) {
+            rest = cut;
+            break;
+        }
+    }
+    let Some(before) = rest.strip_suffix(guard) else {
+        return false;
+    };
+    // Of VAM's names a selector holds only the pieces', and never a kept one.
+    let kept = [
+        ".vam-b-confirm",
+        ".vam-b-more",
+        ".vam-b-updated",
+        "data-vam",
+    ];
+    let low = before.to_ascii_lowercase().replace(guard, "");
+    let pieces = low
+        .match_indices("vam-")
+        .all(|(at, _)| low[..at].ends_with('.') && low[at..].starts_with("vam-b-"));
+    pieces && !kept.iter().any(|k| low.contains(k)) && !low.contains('&')
+}
+
+fn declarations(block: &DeclarationBlock<'_>, paper: bool) -> bool {
+    block.important_declarations.is_empty()
+        && block.declarations.iter().all(|property| {
+            let Ok(text) = property.to_css_string(false, PrinterOptions::default()) else {
+                return false;
+            };
+            let Some((name, value)) = text.split_once(':') else {
+                return false;
+            };
+            let known = match name.strip_prefix("--") {
+                Some(_) => !value::reserved(name),
+                None => value::PROPERTIES.contains(&name),
+            };
+            known && value::tokens(name, value.trim(), paper).is_ok()
+        })
+}
