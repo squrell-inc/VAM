@@ -19,6 +19,7 @@ then:
   - expect: { thread: { role: tool, contains: "screens.md" } }
   - expect: { thread: { role: tool, contains: "logic.md" } }
   - expect: { thread: { role: tool, contains: "parts.md" } }
+  - expect: { thread: { role: tool, contains: "design.md" } }
   - expect: { thread: { role: tool, contains: "crm.md" } }
   - expect: { thread: { role: tool, contains: "older kind and keeps working" } }
   - expect: { thread-records: { kind: message, role: tool, contains: "old-apps.md", absent: true } }
@@ -35,7 +36,7 @@ then:
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: CRM } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: p1, body: { action: add_person, input: { name: "Mira Shah", company: "Harbour Books" } }, fields: { status: ok, durable: true, at.screen: person, at.values.id: 1 } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: d1, body: { action: add_deal, input: { person: 1, title: "Shop refit", value: 4200 } }, fields: { status: ok, durable: true } }
-  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: { at: { screen: person, values: { id: 1 } } }, fields: { status: ok, at.screen: person, page.clean.body: { matches: "(?s)Harbour Books" } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: { at: { screen: person, values: { id: 1 } } }, fields: { status: ok, at.screen: person, page.clean.body: { matches: "(?s)Harbour Books" }, page.clean.accent: teal } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: n1, body: { action: add_note, input: { person: 1, what: "Asked for a call in spring" }, at: { screen: person, values: { id: 1 } } }, fields: { status: ok, durable: true, at.screen: person, page.clean.body: { matches: "(?s)Asked for a call in spring" } } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: m1, body: { action: offer_deal, input: { id: 1 }, at: { screen: deal, values: { id: 1 }, menu: deals, back: true } }, fields: { status: ok, durable: true, at.screen: deal, at.back: true, page.clean.body: { matches: "(?s)Offer" } } }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: { at: { screen: person, values: { id: 1 }, menu: people } }, fields: { status: ok, at.screen: person, page.clean.body: { matches: "(?s)Shop refit moved to Offer" } } }
@@ -184,6 +185,18 @@ mock:
               insert into person (name, company) values ('Mira Shah', 'Harbour Books'), ('Tom Hale', 'Elm Bakery');
               insert into deal (person, title, value, stage) values (1, 'Shop refit', 4200, 'Lead'), (2, 'Autumn order', 900, 'Offer');
               insert into talk (person, at, what) values (1, '2026-12-01', 'Met at the fair');
+        - name: write_file
+          args:
+            path: apps/crm/look.json
+            content: |
+              {"colour": "teal"}
+        - name: write_file
+          args:
+            path: apps/crm/design/app.css
+            content: |
+              .DealCard { border-left: 3px solid var(--h-main); transition: border-color var(--h-fast); }
+              .DealCard:hover { border-color: var(--h-deep); }
+              .facts .Stat-value { color: var(--h-deep); }
   - when: { step: test, stepStart: true }
     reply: { toolCall: { name: try_app, args: { path: apps/crm/app.blocks, data: sample } } }
   - when: { step: publish, stepStart: true }

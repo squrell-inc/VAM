@@ -48,6 +48,14 @@ pub const LOGIC_MD: &str = include_str!("../skills/vam-pages/logic.md");
 /// `parts.md`: own blocks, HTML parts and tool buttons (FA-R399).
 pub const PARTS_MD: &str = include_str!("../skills/vam-pages/parts.md");
 
+/// `design.md`: an app's own design (FA-R399), with the CRM's design file as its example.
+pub const DESIGN_MD: &str = concat!(
+    include_str!("../skills/vam-pages/design.md"),
+    "`apps/crm/design/app.css`\n```\n",
+    include_str!("../skills/vam-pages/crm/design/app.css"),
+    "```\n",
+);
+
 /// `crm.md`: the example CRM with screens, put together from its real files (FA-R399, FA-R400).
 pub const CRM_MD: &str = concat!(
     include_str!("../skills/vam-pages/crm.head.md"),
@@ -83,6 +91,12 @@ pub const CRM_MD: &str = concat!(
     "```\n",
     "\n`apps/crm/sample.sql`\n```\n",
     include_str!("../skills/vam-pages/crm/sample.sql"),
+    "```\n",
+    "\n`apps/crm/look.json`\n```\n",
+    include_str!("../skills/vam-pages/crm/look.json"),
+    "```\n",
+    "\n`apps/crm/design/app.css`\n```\n",
+    include_str!("../skills/vam-pages/crm/design/app.css"),
     "```\n",
 );
 
@@ -139,6 +153,7 @@ pub fn seed(skills_dir: &Path, rules: &str) -> std::io::Result<()> {
     std::fs::write(dir.join("screens.md"), SCREENS_MD)?;
     std::fs::write(dir.join("logic.md"), LOGIC_MD)?;
     std::fs::write(dir.join("parts.md"), PARTS_MD)?;
+    std::fs::write(dir.join("design.md"), DESIGN_MD)?;
     std::fs::write(dir.join("crm.md"), CRM_MD)?;
     std::fs::write(dir.join("pieces.md"), PIECES_MD)?;
     std::fs::write(dir.join("recipes.md"), RECIPES_MD)?;
@@ -307,6 +322,7 @@ mod tests {
             "- `screens.md`: read it when",
             "- `logic.md`: read it when",
             "- `parts.md`: read it for",
+            "- `design.md`: read it when",
             "- `crm.md`: read it",
             "## An app with a `page.json`",
             "An app folder with a `page.json` is of the older kind and keeps working.",
@@ -423,6 +439,7 @@ mod tests {
                     "screens.md",
                     "logic.md",
                     "parts.md",
+                    "design.md",
                     "crm.md",
                     "pieces.md",
                     "recipes.md",
@@ -435,15 +452,16 @@ mod tests {
         // Every new app is sent to `apps.md`, which names the chapters in their folder.
         assert!(SKILLS_MD.contains("/mnt/drive9/skills/vam-pages/apps.md"));
         assert!(APPS_MD.contains("/mnt/drive9/skills/vam-pages/"));
-        for name in ["screens.md", "logic.md", "parts.md", "crm.md"] {
+        for name in ["screens.md", "logic.md", "parts.md", "design.md", "crm.md"] {
             assert!(code_spans(APPS_MD).contains(&name), "{name}");
         }
         assert!(RECIPES_MD.contains("`apps.md`"));
     }
 
     /// Every chapter of the skill, by its place in the skill's folder.
-    const CHAPTERS: [&str; 8] = [
-        SKILLS_MD, APPS_MD, SCREENS_MD, LOGIC_MD, PARTS_MD, CRM_MD, PIECES_MD, RECIPES_MD,
+    const CHAPTERS: [&str; 9] = [
+        SKILLS_MD, APPS_MD, SCREENS_MD, LOGIC_MD, PARTS_MD, DESIGN_MD, CRM_MD, PIECES_MD,
+        RECIPES_MD,
     ];
 
     /// FA-R403: no chapter names the old format's chapter or shows an app of that format.
@@ -500,7 +518,7 @@ mod tests {
     }
 
     /// The files of the CRM, as `crm.md` and the scenario hold them.
-    const CRM: [(&str, &str); 11] = [
+    const CRM: [(&str, &str); 13] = [
         (
             "app.blocks",
             include_str!("../skills/vam-pages/crm/app.blocks"),
@@ -545,6 +563,14 @@ mod tests {
             "sample.sql",
             include_str!("../skills/vam-pages/crm/sample.sql"),
         ),
+        (
+            "look.json",
+            include_str!("../skills/vam-pages/crm/look.json"),
+        ),
+        (
+            "design/app.css",
+            include_str!("../skills/vam-pages/crm/design/app.css"),
+        ),
     ];
 
     /// FA-R400: the CRM stands in `crm.md` as it is in the repository, within 8 KiB, and the
@@ -572,12 +598,7 @@ mod tests {
         }
         let files: usize = CRM.iter().map(|(_, file)| file.len()).sum();
         assert!(files <= 8 * 1024, "the CRM is {files} bytes");
-        // What is left of the 8 KiB of the chapter is for the design.
-        assert!(
-            CRM_MD.len() <= 8 * 1024 - 600,
-            "crm.md is {} bytes",
-            CRM_MD.len()
-        );
+        assert!(CRM_MD.len() <= 8 * 1024, "crm.md is {} bytes", CRM_MD.len());
     }
 
     /// The files that `text` shows as `apps/club/<name>` with a fence under it.
@@ -804,6 +825,31 @@ mod tests {
         }
     }
 
+    /// FA-R399: `design.md` names every part of a piece and every house name.
+    #[test]
+    fn the_design_chapter_names_what_the_code_takes() {
+        let names: serde_json::Value =
+            serde_json::from_str(include_str!("../../../spec/page/blocks/names.json")).unwrap();
+        let text = flat(DESIGN_MD);
+        let at = text.find("Parts:").expect("the list of parts");
+        let list = &text[at..at + text[at..].find("of.").expect("its end") + 3];
+        for (piece, entry) in names.as_object().unwrap() {
+            let Some(parts) = entry.get("parts").and_then(|p| p.as_object()) else {
+                continue;
+            };
+            let from = list.find(&format!("`{piece}` ")).expect(piece);
+            let said = list[from..].split([';', '.']).next().unwrap_or_default();
+            let said: Vec<&str> = said.split_whitespace().skip(1).collect();
+            assert_eq!(said.len(), parts.len(), "{piece}: {said:?}");
+            for part in parts.keys() {
+                assert!(said.contains(&part.as_str()), "{piece}-{part}");
+            }
+        }
+        for colour in vam_spec::accents::accent_names() {
+            assert!(text.contains(colour.as_str()), "{colour}");
+        }
+    }
+
     #[test]
     fn vam_pages_stays_within_its_size() {
         assert!(
@@ -816,6 +862,7 @@ mod tests {
             ("screens.md", SCREENS_MD),
             ("logic.md", LOGIC_MD),
             ("parts.md", PARTS_MD),
+            ("design.md", DESIGN_MD),
             ("crm.md", CRM_MD),
             ("pieces.md", PIECES_MD),
             ("recipes.md", RECIPES_MD),
@@ -843,6 +890,7 @@ mod tests {
             ("screens.md", SCREENS_MD),
             ("logic.md", LOGIC_MD),
             ("parts.md", PARTS_MD),
+            ("design.md", DESIGN_MD),
             ("crm.md", CRM_MD),
             ("pieces.md", PIECES_MD),
             ("recipes.md", RECIPES_MD),
@@ -891,6 +939,7 @@ mod tests {
             ("screens.md", SCREENS_MD),
             ("logic.md", LOGIC_MD),
             ("parts.md", PARTS_MD),
+            ("design.md", DESIGN_MD),
             ("crm.md", CRM_MD),
             ("pieces.md", PIECES_MD),
             ("recipes.md", RECIPES_MD),

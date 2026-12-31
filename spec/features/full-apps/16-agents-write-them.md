@@ -103,8 +103,8 @@ Status: met
 | `crm.md` | The example app: people, person, deals, deal |
 
 The company's rules (FA-R204) stay at the top of `apps.md`.
-Proves: an-agent-builds-a-crm-from-the-guide; unit tests: vam-orchestrator `pages_skill::tests::` `vam_pages_stays_within_its_size`, `each_link_of_the_skill_leads_to_a_file`, `the_guide_for_apps_made_of_files_says_each_part_in_order`. `design.md` waits for FA14
-Status: pending
+Proves: an-agent-builds-a-crm-from-the-guide; unit tests: vam-orchestrator `pages_skill::tests::` `vam_pages_stays_within_its_size`, `each_link_of_the_skill_leads_to_a_file`, `the_guide_for_apps_made_of_files_says_each_part_in_order`, `the_design_chapter_names_what_the_code_takes`
+Status: met
 
 **FA-R400** WHEN VAM is built THE SYSTEM SHALL take the example CRM from real files in the repo, at most 8 KiB, and test it like the to-do app: check, publish, open every screen, press every button, draw in light and dark. All code in the guide is taken from tested files.
 Proves: an-agent-builds-a-crm-from-the-guide; unit tests: vam-app `tests/starter.rs` (both apps: check, draw, every screen and button; light and dark are one drawn page), vam-orchestrator `pages_skill::tests::the_guide_and_its_scenario_hold_the_crm_whole`
@@ -180,3 +180,4 @@ Status: met
 | 2026-12-30 | FA-R104 to FA-R106 | B | coordinator 2026-12-30T19:50Z | | New chapters, a second example, no old format (FA-R399 to FA-R403) |
 | 2026-12-31 | FA-R396, FA-R397 (UA-R19, UA-R80) | B | coordinator 2026-12-31 | | `use_app` names a place as `at: {screen, values}`, as `try_app` and the routes do, because `values` is already what a button sends. A read of an app with screens names them also without `at` |
 | 2026-12-31 | FA-R394 (fix) | A | | | A test drew the first screen at every place, so a walk followed only its links. Each place is now drawn with its own screen; unit test `vam-doc` `a_place_is_drawn_with_its_own_screen` |
+| 2026-12-31 | FA-R399, FA-R400 (note) | A | | | `design.md` is written, from FA14 as merged, and the CRM has `look.json` and `design/app.css`. FA-R405 and FA-R406 stay pending: the change to the listing in vam-marketplace is not merged |
