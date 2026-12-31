@@ -2,10 +2,12 @@
 //! on, and the machine that starts for them is the new owner's.
 
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use vam_core::{CidAllocator, MockVmm};
+use vam_spec::app_press::PressedBy;
+use vam_spec::v1::AgentSpec;
 use vam_storage::StorageProfile;
 
 use super::app_place::{move_out, moved_page, sql};
@@ -18,6 +20,7 @@ use crate::data_sets::saving::DataSession;
 use crate::data_sets::test_node::QUOTA;
 use crate::error::OrchestratorError;
 use crate::manager::{ManagerCommand, SessionManager};
+use crate::page_calls::{Begun, NewCall};
 use crate::page_data::turn::{Changes, EndAppSession};
 use crate::page_share::{Audience, Level};
 
@@ -157,10 +160,25 @@ async fn presses_and_opens_that_waited_over_a_change_of_owner_start_the_new_owne
         std::os::unix::fs::symlink(vam_core::jail::vsock_uds_path(&guest), &socket).unwrap();
         running(&store, &session_id);
         reply.send(Ok(())).unwrap();
-        (session_id, socket)
+        (session_id, vm_id, socket)
+    };
+    // The old owner's agent has its press written too, and waits.
+    let call = NewCall {
+        page_id: &id,
+        version: before.current_version,
+        space_id: &place,
+        user_id: &old,
+        action: "add",
+        key: Some("waited-agent"),
+        input_sha256: "h",
+        input_bytes: 2,
+        agent_run: Some(&world.chat.run),
+    };
+    let Ok(Begun::New { call_id }) = store.begin_app_call(&call) else {
+        panic!("no new call");
     };
     go.send(()).unwrap();
-    let (session, socket) = booted.await;
+    let (session, vm_id, socket) = booted.await;
     let passed = passing.await.unwrap().unwrap();
     assert_eq!(passed.owner_user_id, "nia");
 
@@ -172,7 +190,38 @@ async fn presses_and_opens_that_waited_over_a_change_of_owner_start_the_new_owne
         let answer = opened.await.unwrap();
         assert_eq!(answer.http_status, 200, "{who}: {}", answer.body);
     }
+    let page = moved_page(&world, &id);
+    let ctx = app_call::CallContext {
+        call_id,
+        space_id: place.clone(),
+        owner: "nia".into(),
+        caller: old.clone(),
+        agent: AgentSpec::default(),
+        manifest: app_call::pinned_manifest(&store, &page).await.unwrap(),
+        action: "add".into(),
+        input: [("title".to_string(), json!("tea"))].into_iter().collect(),
+        by: PressedBy::Agent {
+            name: "Helper".into(),
+        },
+        started: Instant::now(),
+        page,
+    };
+    let target = app_call::Target {
+        session_id: session.clone(),
+        vm_id,
+        cold_start: false,
+    };
+    let answer = app_call::forward(&store, &ctx, &target).await;
+    assert_eq!(answer.http_status, 200, "{}", answer.body);
+
     let _ = std::fs::remove_file(socket);
+    // What the old owner or their agent typed before the change is not kept after it.
+    let gone = |by: &str| (old.clone(), by.to_string(), "gone".to_string(), false);
+    let kept = |who: &str| (who.to_string(), "person".into(), "kept".to_string(), true);
+    assert_eq!(
+        values_of(&store),
+        [kept("nia"), gone("agent"), gone("person"), kept("tom")]
+    );
     let conn = store.connection.lock().unwrap();
     let owner: String = conn
         .query_row(
@@ -182,6 +231,19 @@ async fn presses_and_opens_that_waited_over_a_change_of_owner_start_the_new_owne
         )
         .unwrap();
     assert_eq!(owner, "nia");
+}
+
+/// Who pressed and how, the state of what is kept, and whether values are there.
+fn values_of(store: &SqliteWorkflowStore) -> Vec<(String, String, String, bool)> {
+    let conn = store.connection.lock().unwrap();
+    let sql = "SELECT c.user_id, c.pressed_by, v.state, v.values_json IS NOT NULL
+         FROM app_values v JOIN page_app_calls c ON c.call_id = v.call_id
+         ORDER BY c.user_id, c.pressed_by";
+    let mut stmt = conn.prepare(sql).unwrap();
+    let rows = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
 }
 
 fn running(store: &SqliteWorkflowStore, session: &str) {

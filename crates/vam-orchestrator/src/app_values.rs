@@ -174,7 +174,22 @@ impl SqliteWorkflowStore {
         if !shared_with_anyone_in(&tx, page_id)? {
             return Ok(());
         }
-        let state = if kept.is_some() { KEPT } else { NOT_KEPT };
+        // A delete of the data or a change of owner while the press waited emptied the hash of
+        // what it sent, which every press is written with: its values are gone too (TA-R184).
+        let forgotten = tx
+            .query_row(
+                "SELECT input_sha256 IS NULL FROM page_app_calls WHERE call_id = ?1",
+                [call_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        let kept = kept.filter(|_| !forgotten);
+        let state = match &kept {
+            _ if forgotten => GONE,
+            Some(_) => KEPT,
+            None => NOT_KEPT,
+        };
         let now = crate::page_share::now_secs();
         tx.execute(
             "INSERT OR IGNORE INTO app_values (call_id, page_id, state, values_json, created_at)
