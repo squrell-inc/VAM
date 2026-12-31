@@ -111,20 +111,20 @@ Proves: an-agent-builds-a-crm-from-the-guide; Unproven (unit test: `vam-app/test
 Status: pending
 
 **FA-R401** THE SYSTEM SHALL teach what agents get wrong, in the chapter where it matters: a menu screen needs defaults; something that may be missing is `:many`; names of the frame aren't known in a screen; a `Go` in every row of a list that leads to more; no text joined into SQL; months may stay `2026-07`; `try_app` before `page_publish`, and read `screens`.
-Proves: Unproven (unit test: vam-orchestrator each sentence is there)
-Status: pending
+Proves: unit test: vam-orchestrator `pages_skill::tests::each_chapter_says_what_agents_get_wrong`
+Status: met
 
 **FA-R402** WHEN an agent looks for examples THE SYSTEM SHALL have `recipes.md` in the new format, each tested by a publish.
 Proves: Unproven (unit test: vam-orchestrator all recipes)
 Status: pending
 
 **FA-R403** THE SYSTEM SHALL no longer teach the old format: `old-apps.md` goes, and `SKILLS.md` and `apps.md` don't name it. An agent that opens a folder with a `page.json` reads in `apps.md`: this app is of the older kind and keeps working. A small fix may be made in its own files. An app whose own skill explains it, such as the Today app, follows that skill. For more, offer to write it anew in the new format in another folder, and do so only when the person wants it, because the data stays with the old one.
-Proves: an-agent-builds-a-crm-from-the-guide; Unproven (unit test: vam-orchestrator no example of the old format in the skill)
-Status: pending
+Proves: an-agent-builds-a-crm-from-the-guide; unit test: vam-orchestrator `pages_skill::tests::the_old_format_is_no_longer_taught`
+Status: met
 
 **FA-R404** WHEN an agent publishes an old app THE SYSTEM SHALL still take it, so that apps of today can be mended, with one warning that this format goes away.
-Proves: Unproven (unit test: vam-orchestrator the warning; the scenarios of old apps stay green)
-Status: pending
+Proves: unit test: vam-orchestrator `page_publish::tests::an_old_app_is_published_with_one_warning_that_its_format_goes_away`
+Status: met
 
 ### Squrell PA
 
