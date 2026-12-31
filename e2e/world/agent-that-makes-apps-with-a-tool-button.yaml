@@ -1,0 +1,21 @@
+piece: agent-that-makes-apps-with-a-tool-button
+kind: agent
+release: true
+body:
+  spec:
+    resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
+    displayName: Agent that writes apps made of files with a tool button
+    description: Agent offered read_file, write_file, try_app, page_publish, use_app and the Linear save_issue tool (all allowed); default deny
+    role: Tester
+    systemInstructions: Use the tools when asked. Finish with task_complete.
+    allowAnyPlaybook: true
+    permissions:
+      tools:
+        default: deny
+        rules:
+          - { target: "builtin:read_file", decision: allow }
+          - { target: "builtin:write_file", decision: allow }
+          - { target: "builtin:try_app", decision: allow }
+          - { target: "builtin:page_publish", decision: allow }
+          - { target: "builtin:use_app", decision: allow }
+          - { target: "mcp:mcp.linear.app/mcp/save_issue", decision: allow }
