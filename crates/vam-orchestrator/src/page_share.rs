@@ -7,6 +7,8 @@
 //! on the next read (SL-R5). Every refusal is `None`, which the routes answer exactly as a missing
 //! page (SL-R3).
 
+use std::collections::HashMap;
+
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::error::OrchestratorError;
@@ -258,6 +260,35 @@ impl SqliteWorkflowStore {
         for page in rows {
             if let Some(level) = level_on_app(&connection, &page, reader)? {
                 apps.push((page, level));
+            }
+        }
+        Ok(apps)
+    }
+
+    /// The apps of someone else that `caller` has pinned and has a level on now, by page id, each
+    /// with that level (team-apps TA-R71, TA-R72). The query only picks the candidates: the level
+    /// is [`page_access`]'s, from [`level_on_app`], all read under one lock.
+    pub fn pinned_shared_apps(
+        &self,
+        caller: &Caller<'_>,
+    ) -> Result<HashMap<String, (PageRow, Level)>, OrchestratorError> {
+        let connection = self.pages_conn()?;
+        let reader = crate::owner::resolved_owner(caller.user_id);
+        if caller.app_key || !is_nameable_user_id(reader) || !is_active_user(&connection, reader)? {
+            return Ok(HashMap::new());
+        }
+        let mut stmt = connection.prepare(&format!(
+            "SELECT {PAGE_COLUMNS} FROM pages
+             WHERE kind = 'app' AND owner_user_id <> ?1
+               AND page_id IN (SELECT page_id FROM pins WHERE user_id = ?1)"
+        ))?;
+        let rows = stmt
+            .query_map(params![reader], page_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut apps = HashMap::new();
+        for page in rows {
+            if let Some(level) = level_on_app(&connection, &page, reader)? {
+                apps.insert(page.page_id.clone(), (page, level));
             }
         }
         Ok(apps)
@@ -667,7 +698,8 @@ mod tests {
     }
 
     /// Team-apps TA-R52: the list has exactly the apps the check lets in, with the same level, and
-    /// its pages are full although apps without access lie between.
+    /// its pages are full although apps without access lie between. Team-apps TA-R71: so have the
+    /// pinned apps, when every app is pinned.
     #[test]
     fn the_shared_list_and_the_check_agree() {
         use Level::{Look, Use};
@@ -693,6 +725,15 @@ mod tests {
             give(&store, &id, audience, org_level, &people);
             ids.push(id);
         }
+        assert!(store.pinned_shared_apps(&who("bob")).unwrap().is_empty());
+        for user in ["alice", "bob", "carol", "nobody"] {
+            for id in &ids {
+                // It asks nothing about who may pin, so everyone pins every app here.
+                store
+                    .pin_shared_app(user, id, &Default::default(), None)
+                    .unwrap();
+            }
+        }
         let agree = |user: &str| {
             let listed = store.list_shared_apps(&who(user), None, 100).unwrap();
             let mut checked = Vec::new();
@@ -704,6 +745,17 @@ mod tests {
                 }
             }
             assert_eq!(listed, checked, "{user}");
+            let pinned = store.pinned_shared_apps(&who(user)).unwrap();
+            let of_pins: std::collections::HashMap<_, _> = checked
+                .iter()
+                .map(|(page, level)| (page.page_id.clone(), (page.clone(), *level)))
+                .collect();
+            assert_eq!(pinned, of_pins, "{user}");
+            let key = Caller {
+                user_id: user,
+                app_key: true,
+            };
+            assert!(store.pinned_shared_apps(&key).unwrap().is_empty());
             let mut paged = Vec::new();
             let mut after = None;
             loop {
