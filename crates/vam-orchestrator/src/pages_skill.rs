@@ -577,9 +577,15 @@ mod tests {
     /// scripted agent of its scenario writes the same files.
     #[test]
     fn the_guide_and_its_scenario_hold_the_crm_whole() {
-        let scenario =
-            include_str!("../../../e2e/scenarios/an-agent-builds-a-crm-from-the-guide.yaml");
-        for (name, file) in CRM {
+        let scenarios = [
+            include_str!("../../../e2e/scenarios/an-agent-builds-a-crm-from-the-guide.yaml"),
+            // The speed measurement writes the same CRM (FA-R420).
+            include_str!("../../../e2e/scenarios/a-crm-with-many-people-is-measured.yaml"),
+        ];
+        for (scenario, (name, file)) in scenarios
+            .iter()
+            .flat_map(|s| CRM.iter().map(move |f| (s, f)))
+        {
             assert!(file.ends_with('\n'), "{name}");
             let block = format!("`apps/crm/{name}`\n```\n{file}```\n");
             assert!(CRM_MD.contains(&block), "{name}");

@@ -4,7 +4,7 @@ title: An app made of files works on a microVM
 description: >
   On a real microVM the agent tests an app made of files on its sample rows, publishes an app made of files and the owner presses it, with the program of the image and under its real locks. Then it publishes a change to the tables: both rows are still there. Opening the app shows the newest rows, right after a press and again after the machine has slept. A second app with two screens and an action in JavaScript is published, opened at a place and pressed, awake and asleep. SQL and JavaScript that try to reach outside the app are refused and its data is as before.
 tags: [chat, apps, slow]
-needs: process
+needs: firecracker
 nodeEnv:
   VAMD_APP_IDLE_SECS: "5"
 given:

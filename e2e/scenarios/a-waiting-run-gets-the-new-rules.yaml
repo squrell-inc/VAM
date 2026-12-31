@@ -6,7 +6,7 @@ description: >
   parked. The admin changes the rules. After the yes the run goes on and succeeds on its parked
   machine. The next message in the thread gets a guide with the new rules.
 tags: [gate, playbook, apps, slow]
-needs: process
+needs: firecracker
 given:
   - org-admin
   - agent-with-shell-and-steps
