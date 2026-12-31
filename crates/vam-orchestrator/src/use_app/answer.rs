@@ -18,6 +18,8 @@ pub(crate) const MAX_DATA_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_RESULT_BYTES: usize = 4 * 1024;
 /// Most of the button list, as JSON (UA-R22).
 pub(crate) const MAX_BUTTONS_BYTES: usize = 24 * 1024;
+/// Most of the screen list with its values, as JSON (FA-R396).
+const MAX_SCREENS_BYTES: usize = 8 * 1024;
 /// Room for a whole answer under the limit of one message.
 pub(super) const MAX_ANSWER_BYTES: usize = 56 * 1024;
 /// What a failed press says when it may have run (UA-R35).
@@ -174,11 +176,13 @@ fn buttons(app: &Published) -> Vec<Value> {
 }
 
 /// `tables` is what the machine said about the app's database: its tables, or why there are none.
-/// `None` when the app keeps no data folder.
+/// `None` when the app keeps no data folder. `there`: the place that `data` is of, when one was
+/// asked for; else the data is the saved one, of the first screen.
 pub(crate) fn read(
     app: &Published,
     data: Value,
     tables: Option<Result<Tables, &'static str>>,
+    there: Option<Value>,
 ) -> Answer {
     let mut ours = "The app, its buttons and its data now. To press a button, call use_app with \
                     `app`, `button` and its `values`."
@@ -186,6 +190,19 @@ pub(crate) fn read(
     let mut body = Map::new();
     body.insert("app".into(), Value::from(folder(&app.page)));
     body.insert("title".into(), Value::from(app.page.title.as_str()));
+    // The saved data file holds the first screen's data, so it has not the rest of a place's.
+    let snapshot = app.manifest.snapshot.as_deref().filter(|_| there.is_none());
+    if let Some(there) = there {
+        ours.push_str(" `data` is what the screen under `at` shows.");
+        body.insert("at".into(), there);
+    }
+    if let Some(screens) = screens(&app.manifest.value) {
+        ours.push_str(
+            " For the data of one screen under `screens`, call use_app with `app` and `at`: \
+             {screen, values}.",
+        );
+        body.insert("screens".into(), screens);
+    }
     let list = Value::Array(buttons(app));
     if list.to_string().len() <= MAX_BUTTONS_BYTES {
         body.insert("buttons".into(), list);
@@ -222,7 +239,7 @@ pub(crate) fn read(
             .collect();
         body.insert("toolButtons".into(), Value::Array(tools));
     }
-    let file = snapshot_file(&app.page, app.manifest.snapshot.as_deref());
+    let file = snapshot_file(&app.page, snapshot);
     let data = Data::new(data, file.as_deref());
     if let Some(whole) = data.whole {
         body.insert("data".into(), whole);
@@ -247,6 +264,24 @@ pub(crate) fn read(
         }
     }
     Answer::of(ours, format!("{}{}", Value::Object(body), data.cut))
+}
+
+/// Every screen with the values it takes, or the names alone when that is too long. `None`: an
+/// app without screens.
+fn screens(page_json: &Value) -> Option<Value> {
+    let screens = page_json.get("screens")?.as_object()?;
+    let all = screens
+        .iter()
+        .map(|(name, screen)| {
+            let values = screen.get("values").cloned().unwrap_or_else(|| json!({}));
+            json!({ "screen": name, "values": values })
+        })
+        .collect::<Vec<_>>();
+    let all = Value::Array(all);
+    if all.to_string().len() <= MAX_SCREENS_BYTES {
+        return Some(all);
+    }
+    Some(json!(screens.keys().collect::<Vec<_>>()))
 }
 
 /// Room for the fence around the app's part and for the last words of VAM's.
@@ -296,6 +331,17 @@ pub(crate) fn pressed(row: &CallRow, snapshot: Option<&str>) -> Answer {
                 kept.len(),
                 written.len()
             );
+        }
+        // An app with screens says which place the data is of, or that it is gone (FA-R397).
+        let there = body.get("at").map(
+            |at| json!({ "screen": at["screen"], "values": at["values"], "title": at["title"] }),
+        );
+        let snapshot = snapshot.filter(|_| there.is_none());
+        if let Some(there) = there {
+            shown.insert("at".into(), there);
+        }
+        if body.get("gone") == Some(&Value::Bool(true)) {
+            shown.insert("gone".into(), Value::Bool(true));
         }
         let state = body.get("state").filter(|s| !s.is_null()).cloned();
         if let Some(state) = state {
