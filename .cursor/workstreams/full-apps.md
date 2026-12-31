@@ -2294,6 +2294,8 @@ and has not run on a microVM.
 >   test of an app copies at most 64 MiB of real data. An app itself may hold 255 MiB.
 > - There is no way back to an older VAM. An older VAM calls a history entry with the cause `tables_changed` damaged.
 > - A button press that names an older version of a page can now be refused, also in old apps.
+> - After a lost answer, a `page.json` app does not say that the press "may have been saved", so a person may press
+>   again, which counts as a new press.
 > - Not tried: a real model building an app (the test is built, not run), WebKit, the desktop app, mobile. Some design
 >   features have no browser test yet (FA-R337 to FA-R343, FA-R345).
 > - Squrell PA still has its old page guide until its marketplace listing is updated.
