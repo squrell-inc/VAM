@@ -1009,6 +1009,7 @@ fn answers_pass(scores: &[ModelScore]) -> Option<bool> {
     Some(haiku && opus)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate(
     first: &Set,
     second: &Set,
