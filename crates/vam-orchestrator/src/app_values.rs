@@ -1,12 +1,12 @@
 //! The values of the presses of a shared app, kept for its owner (team-apps TA-R182 to TA-R185).
 //!
 //! They are kept before the machine gets them. Before that, stored secrets and every text that
-//! looks like a key are replaced in every text. A secret is found whole only: a hidden piece
-//! would tell who typed it that their guess is part of somebody's secret. What the app's owner
-//! typed, or their agent, is searched for their own secrets; what anybody else typed, for every
-//! secret, those under 8 characters only if they are the presser's own. Only the table
-//! `app_values` holds them: they are in no receipt, log, event or copy, and nothing here puts one
-//! into an error text.
+//! looks like a key are replaced in every text. The presser's own secrets, for an agent those of
+//! its person, are found whole and by their parts, at any length. The company's secrets and the
+//! marketplaces' access keys are found whole only, from 16 characters on, and not in what the
+//! app's owner or their agent typed. Another person's own secrets are not looked for. Only the
+//! table `app_values` holds the values: they are in no receipt, log, event or copy, and nothing
+//! here puts one into an error text.
 
 use std::sync::{Arc, Mutex};
 
@@ -29,8 +29,8 @@ const KEEP_SECS: i64 = 90 * 24 * 3600;
 /// A longer text is cut after this many characters, once its secrets are hidden (TA-R183).
 const CUT_AFTER: usize = 2000;
 const HIDDEN: &str = "[secret]";
-/// A secret of fewer characters is looked for only in what its own person typed.
-const MIN_OTHERS_SECRET: usize = 8;
+/// A secret that is nobody's own is looked for only if it has this many characters.
+const MIN_SHARED_SECRET: usize = 16;
 
 /// `state` of a row: the values are there, they couldn't be kept safely, or they were deleted.
 const KEPT: &str = "kept";
@@ -59,7 +59,8 @@ pub(crate) fn create_tables(connection: &Connection) -> Result<(), OrchestratorE
     Ok(())
 }
 
-/// The search for everybody's secrets, held in memory and made again when a stored row changes.
+/// The search for the secrets that are nobody's own, held in memory and made again when a stored
+/// row changes.
 #[derive(Default)]
 pub(crate) struct SecretSearch(Mutex<Option<([u8; 32], Arc<SecretRedactor>)>>);
 
@@ -79,12 +80,13 @@ impl SqliteWorkflowStore {
             .load_own_masking_rows(presser)
             .map_err(|_| Unreadable)?;
         if !own.is_empty() {
-            searches.push(Arc::new(self.search_of(&own, 0)?));
+            let texts = self.secret_texts(&own, 0)?;
+            searches.push(Arc::new(SecretRedactor::with_replacement(&texts, HIDDEN)));
         }
         if owns_app {
             return Ok(searches);
         }
-        let rows = self.load_every_masking_row().map_err(|_| Unreadable)?;
+        let rows = self.load_unowned_masking_rows().map_err(|_| Unreadable)?;
         let mut held = self
             .secret_search
             .0
@@ -98,7 +100,8 @@ impl SqliteWorkflowStore {
         let search = match held.as_ref().filter(|(of, _)| *of == hash) {
             Some((_, search)) => search.clone(),
             None => {
-                let search = Arc::new(self.search_of(&rows, MIN_OTHERS_SECRET)?);
+                let texts = self.secret_texts(&rows, MIN_SHARED_SECRET)?;
+                let search = Arc::new(SecretRedactor::whole_forms(&texts, HIDDEN));
                 *held = Some((hash, search.clone()));
                 search
             }
@@ -107,22 +110,22 @@ impl SqliteWorkflowStore {
         Ok(searches)
     }
 
-    /// The search for the secrets of `rows` that have `min_chars` characters or more.
-    fn search_of(
+    /// The texts of the secrets of `rows` that have `min_chars` characters or more.
+    fn secret_texts(
         &self,
         rows: &[MaskingRow],
         min_chars: usize,
-    ) -> Result<SecretRedactor, Unreadable> {
+    ) -> Result<Vec<Vec<u8>>, Unreadable> {
         let vault = self.host_vault().ok_or(Unreadable)?;
         let values = vault.masking_values(rows).map_err(|_| Unreadable)?;
         // A secret stored with a line break at its end is typed without it.
-        let texts: Vec<&[u8]> = values
+        Ok(values
             .iter()
             .map(|v| v.expose_secret())
             .filter(|text| text.trim().chars().count() >= min_chars)
             .flat_map(|text| [text.as_bytes(), text.trim().as_bytes()])
-            .collect();
-        Ok(SecretRedactor::whole_forms(&texts, HIDDEN))
+            .map(<[u8]>::to_vec)
+            .collect())
     }
 
     /// Keeps the values of one press, if the app is shared with anyone now. `presser` is who

@@ -971,6 +971,7 @@ R100, R101, R102: 4.4. R103: 4.5, 4.9. R104: 4.8, 4.9. R105: 4.7, 4.8, 4.10. R10
 | 2026-12-31 | 6 | W6: `app_events` and `GET /v1/pages/{id}/activity` (TA-R186, TA-R187); `openapi.yaml` is W7's. Scoreboard: `a-secret-that-was-typed-...` and `what-people-typed-...` active and green; `the-owner-sees-who-did-what` stays pending, it presses faster than the limit of calls allows (green with the burst lifted by hand); 1 fix cycle, wall time not recorded |
 | 2026-12-31 | 6 | W7: `openapi.yaml` and its types, `LevelError` for `approvers_only`, docs, the pages guide, statuses, spec changes. `the-owner-sees-who-did-what` waits 21 s between presses, so the real limit holds; now active and green. Scoreboard: T7 and that scenario green; wall time not recorded |
 | 2026-12-31 | 6 | Security review fixes: a typed secret is hidden whole only, the owner's press is searched for their own secrets (TA-R183 reworded); a refused press keeps no values; the hash of what was sent goes with the values; the activity list names only buttons of the pressed version. Unit tests added for each |
+| 2026-12-31 | 6 | Narrowed which secrets typed values are checked against (TA-R183 reworded; replaces the rule of the row above). An approvers-only button is also refused to an agent in a shared app before its machine is started. Unit tests updated and added |
 
 ### Found in W7 (phase 6)
 - A scenario that presses more than 10 times in a row has to wait: 30 a minute per person, 10 at once.

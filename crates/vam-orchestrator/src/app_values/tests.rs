@@ -170,15 +170,15 @@ impl Node {
     }
 }
 
-/// TA-R183: everybody's secrets, in the forms the redactor knows, in a key and in a nested value.
+/// TA-R183: the presser's own and the company's secrets, in the forms the redactor knows, in a key
+/// and in a nested value.
 #[test]
-fn every_secret_of_everybody_is_hidden_in_every_form() {
+fn own_and_company_secrets_are_hidden_in_every_form() {
     let node = Node::shared();
-    let (company, own, third) = (value("company"), value("alices"), value("of cat"));
+    let (company, own) = (value("company"), "Vn3kTq9wXr5m".repeat(3));
     node.secret(None, "company/key", &company);
-    node.secret(Some("alice"), "alice/key", &own);
-    node.secret(Some("cat"), "cat/key", &third);
-    for (n, secret) in [&company, &own, &third].into_iter().enumerate() {
+    node.secret(Some("bob"), "bob/key", &own);
+    for (n, secret) in [&company, &own].into_iter().enumerate() {
         for (form, needle) in vam_security::secret_forms::forms_of(secret.as_bytes()) {
             let typed = format!("see {} now", String::from_utf8_lossy(&needle));
             let got = node.kept(&format!("{n}-{form}-{}", needle.len()), &typed);
@@ -188,12 +188,14 @@ fn every_secret_of_everybody_is_hidden_in_every_form() {
         let (a, b) = secret.split_at(10);
         let split = node.kept(&format!("{n}-split"), &format!("{a} \n {b}"));
         assert_eq!(split, HIDDEN);
-        // A part of a secret stays: hiding it would confirm a guess.
-        let part = format!("ab {}", &secret[3..20]);
-        assert_eq!(node.kept(&format!("{n}-part"), &part), part);
     }
+    // A part is hidden of the presser's own secret, and left of the company's.
+    let part = format!("ab {}", &own[3..20]);
+    assert_eq!(node.kept("own-part", &part), "ab [secret]");
+    let part = format!("ab {}", &company[3..20]);
+    assert_eq!(node.kept("company-part", &part), part);
     let nested = json!({
-        "rows": [{ "name": third, "deep": [{ "x": format!("is {own}") }] }],
+        "rows": [{ "name": company, "deep": [{ "x": format!("is {own}") }] }],
         company.clone(): 1,
         own.clone(): true,
         "number": 7,
@@ -210,7 +212,9 @@ fn every_secret_of_everybody_is_hidden_in_every_form() {
             "number": 7,
         })
     );
-    assert!(!kept.to_string().contains("q7Zr0pLm"), "{kept}");
+    for part in ["q7Zr0pLm", "Vn3kTq9w"] {
+        assert!(!kept.to_string().contains(part), "{kept}");
+    }
 }
 
 /// TA-R183: a text that looks like a key, the marketplace's stored key, and an e-mail address,
@@ -307,7 +311,7 @@ fn secrets_that_cannot_be_read_keep_no_value() {
 #[test]
 fn only_an_app_shared_with_someone_keeps_values() {
     let node = node();
-    let shared = || shared_with_anyone_in(&*node.store.pages_conn().unwrap(), &node.app).unwrap();
+    let shared = || shared_with_anyone_in(&node.store.pages_conn().unwrap(), &node.app).unwrap();
     let typed = json!({ "t": "x" });
     node.keep("private", Some("alice"), typed.clone());
     assert!(!shared() && node.row("private").is_none());
@@ -423,66 +427,88 @@ fn values_go_with_their_age_the_data_and_the_app() {
 #[test]
 fn the_owners_press_is_searched_for_the_owners_secrets_only() {
     let node = Node::shared();
-    let (company, own, third) = (value("company"), value("alices"), value("of cat"));
+    // No run of one is in another.
+    let (company, third) = (value("company"), "Vn3kTq9w".repeat(3));
+    let own = "Xm4pZs8d".repeat(3);
     node.secret(None, "company/key", &company);
     node.secret(Some("alice"), "alice/key", &own);
     node.secret(Some("cat"), "cat/key", &third);
     for by_person in [true, false] {
         let call = |what: &str| format!("{what}-{by_person}");
         assert_eq!(node.typed(&call("own"), "alice", by_person, &own), HIDDEN);
+        let part = node.typed(&call("part"), "alice", by_person, &own[..14]);
+        assert_eq!(part, HIDDEN);
         for (what, other) in [("company", &company), ("third", &third)] {
             assert_eq!(node.typed(&call(what), "alice", by_person, other), *other);
         }
-    }
-    for (n, secret) in [&company, &own, &third].into_iter().enumerate() {
-        let got = node.typed(&format!("colleague-{n}"), "bob", false, secret);
+        // Anybody else's press is searched for the company's.
+        let got = node.typed(&call("colleague"), "bob", by_person, &company);
         assert_eq!(got, HIDDEN);
     }
 }
 
-/// TA-R183: a secret under 8 characters is looked for only in what its own person typed.
+/// TA-R183: the presser's own secrets at any length, the others only from 16 characters on.
 #[test]
-fn a_short_secret_is_hidden_from_its_own_person_only() {
+fn a_company_secret_is_looked_for_from_16_characters_on() {
     let node = Node::shared();
-    let (company, cats, bobs, alices) = ("co7#kq2", "ct4!mz9", "bb8?wd3", "al5%tj6");
-    node.secret(None, "company/pin", company);
-    node.secret(Some("cat"), "cat/pin", cats);
-    node.secret(Some("bob"), "bob/pin", bobs);
-    node.secret(Some("alice"), "alice/pin", alices);
-    node.secret(None, "company/eight", "ei8ht$xy");
-    for (n, other) in [company, cats, alices].into_iter().enumerate() {
-        assert_eq!(node.typed(&format!("bob-{n}"), "bob", true, other), other);
-    }
-    assert_eq!(node.typed("bob-own", "bob", true, bobs), HIDDEN);
-    assert_eq!(node.typed("alice-own", "alice", true, alices), HIDDEN);
-    assert_eq!(node.typed("alice-bob", "alice", true, bobs), bobs);
-    assert_eq!(node.typed("eight", "bob", true, "ei8ht$xy"), HIDDEN);
+    let (short, long) = ("co7#kq2Lm9$xT4v", "ei8ht$xyPq2!Ws6z");
+    assert_eq!((short.len(), long.len()), (15, 16));
+    node.secret(None, "company/short", short);
+    node.secret(None, "company/long", long);
+    node.secret(Some("bob"), "bob/pin", "bb8?wd3");
+    node.secret(Some("alice"), "alice/pin", "al5%tj6");
+    assert_eq!(node.typed("short", "bob", true, short), short);
+    assert_eq!(node.typed("long", "bob", true, long), HIDDEN);
+    assert_eq!(node.typed("bob-own", "bob", true, "bb8?wd3"), HIDDEN);
+    assert_eq!(node.typed("alice-own", "alice", true, "al5%tj6"), HIDDEN);
 }
 
-/// TA-R183: guessing a secret of somebody else piece by piece, and watching for "[secret]",
-/// finds nothing.
+/// TA-R183: another person's own secret is not looked for, whole or short, typed by a person or
+/// by their agent.
 #[test]
-fn a_secret_cant_be_guessed_piece_by_piece() {
+fn another_persons_secret_is_left_as_typed() {
     let node = Node::shared();
-    let secret = "h3Jq8Lw2Nf5Rt9Yb4Ck7Md1Px6Sv0Ga";
-    node.secret(Some("cat"), "cat/key", secret);
-    node.secret(None, "company/key", &value("company"));
-    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    for presser in ["alice", "bob"] {
-        // The first 11 characters and each possible 12th, then on from there, one more each time.
-        let mut guesses: Vec<String> = alphabet
-            .chars()
-            .map(|c| format!("{}{c}", &secret[..11]))
-            .collect();
-        guesses.extend((12..secret.len()).map(|to| secret[..to].to_string()));
-        // Every 12 characters of it.
-        guesses.extend((0..=secret.len() - 12).map(|at| secret[at..at + 12].to_string()));
-        for (n, guess) in guesses.iter().enumerate() {
-            let got = node.typed(&format!("{presser}-{n}"), presser, true, guess);
-            assert_eq!(got, *guess, "{presser} learned something");
+    let (long, short) = (value("of cat"), "ct4!mz9");
+    node.secret(Some("cat"), "cat/key", &long);
+    node.secret(Some("cat"), "cat/pin", short);
+    node.secret(Some("alice"), "alice/key", "h3Jq8Lw2Nf5Rt9Yb4Ck7");
+    for by_person in [true, false] {
+        for (n, other) in [&long, short, "h3Jq8Lw2Nf5Rt9Yb4Ck7"]
+            .into_iter()
+            .enumerate()
+        {
+            let got = node.typed(&format!("{n}-{by_person}"), "bob", by_person, other);
+            assert_eq!(got, other);
         }
     }
-    assert_eq!(node.typed("whole", "bob", true, secret), HIDDEN);
+}
+
+/// TA-R183: a part of a secret that is not the presser's own is left as typed.
+#[test]
+fn parts_of_secrets_of_others_are_left_as_typed() {
+    let node = Node::shared();
+    let (cats, company) = ("h3Jq8Lw2Nf5Rt9Yb4Ck7Md1Px6Sv0Ga", value("company"));
+    node.secret(Some("cat"), "cat/key", cats);
+    node.secret(None, "company/key", &company);
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    for presser in ["alice", "bob"] {
+        for (of, secret) in [cats, company.as_str()].into_iter().enumerate() {
+            // The first 11 characters and each possible 12th, then one more each time.
+            let mut typed: Vec<String> = alphabet
+                .chars()
+                .map(|c| format!("{}{c}", &secret[..11]))
+                .collect();
+            typed.extend((12..secret.len()).map(|to| secret[..to].to_string()));
+            // Every 12 characters of it.
+            typed.extend((0..=secret.len() - 12).map(|at| secret[at..at + 12].to_string()));
+            for (n, part) in typed.iter().enumerate() {
+                let got = node.typed(&format!("{presser}-{of}-{n}"), presser, true, part);
+                assert_eq!(got, *part, "{presser}");
+            }
+        }
+    }
+    assert_eq!(node.typed("whole", "bob", true, cats), cats);
+    assert_eq!(node.typed("company", "bob", true, &company), HIDDEN);
 }
 
 /// A press refused after its values were written keeps none (TA-R172), also one over the limit,
