@@ -66,7 +66,7 @@ Status: met
 
 **FA-R423** WHEN GitHub's machines give the numbers THE SYSTEM SHALL say so beside them, with their size, because the person's server may be faster or slower, and give one command that measures there.
 Proves: the results file; the runbook in `docs/`
-Status: met
+Status: pending (the numbers say so; the command has not been run with an installed kit)
 
 ### Real machines
 

@@ -2278,8 +2278,8 @@ Every line of "Follow-ups" marked for FA8 or the release, and the hand-offs to F
 | FA10 and FA11 specs: screens and logic on a real machine | The microVM scenario and the speed run passed |
 | FA16: a real model writes the CRM | Not run. Owner: Roshan, with his own models |
 
-FA-R42, FA-R72, FA-R97, FA-R152 and FA-R156 are met. FA8 stays open: FA-R420 (the browser's time), FA-R426 (the joined
-branch's run), FA-R428 to FA-R431 and FA-R434 (paid and Token Pass runs). Not shown: the browser tests of FA-R337 to FA-R343
+FA-R42, FA-R72, FA-R97, FA-R152 and FA-R156 are met. FA8 stays open: FA-R420 (the browser's time), FA-R423
+(`scripts/apps-speed.sh` was not run with an installed kit), FA-R426 (the joined branch's run), FA-R428 to FA-R431 and FA-R434 (paid and Token Pass runs). Not shown: the browser tests of FA-R337 to FA-R343
 and FA-R345, WebKit, FA-R405, FA-R406. `a-killed-microvm-keeps-every-press-that-said-saved` was mended after the last run
 and has not run on a microVM.
 
@@ -2380,3 +2380,4 @@ and has not run on a microVM.
 | 2026-12-31 | FA8 W3, W3b | Static `vam-app` for x86_64 and aarch64. Squrell App unit tests 3288 passed (one golden test fixed after); live specs counter 1 of 1, screens 10 passed, 1 skipped; 17 browser tests fail on `main` too. FA-R334 and FA-R344 met. After the change to the confirm question 103 of 104 question and app-page specs on desktop Chromium, the other 4 of 4 when run again |
 | 2026-12-31 | FA8 W4 | GitHub runs 52951310081 and 52964269159: the FA9 and grown microVM scenarios, the guest lock tests (as root on the runner) and the free CRM run passed; speed in `e2e/results/full-apps/`, one slow end missed. `a-killed-microvm-keeps-every-press-that-said-saved` failed in both, no saved press lost; mended in a717cda0, not run on a microVM since |
 | 2026-12-31 | FA8 W5 | Results, follow-ups and release note text; statuses set from what ran. No paid or Token Pass run. Rows above that say "not run on a microVM" are from before W4. Docs only |
+| 2026-12-31 | FA8, last check | A press that was saved and got no answer is not run again, for both kinds of app: two tests, seen to fail when a request is sent twice. FA-R423 back to pending. Ran: fmt, `vam-orchestrator` lib `app_call::tests`, `in_line::presses`, `run_checkpoint` (80 passed). Not run: a microVM, the rest of the tests |
