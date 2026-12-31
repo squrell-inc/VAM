@@ -802,7 +802,7 @@ All are new, `needs: process`, `status: pending` with `expectFail: { step, class
 | W2 | 5.6, 5.7 | Sonnet high | Security: VAM writes into a machine | `vsock_rpc.proto`, `vam-runtime`, `driver.rs` | W0 | M, 500 | [x] |
 | W3 | 5.8 to 5.10 | Sonnet high | Security: whose files go where, half-made copies | new `app_copy.rs`, `use_app*`, `security.rs` | W1, W2 | M, 600 | [x] |
 | W4 | 5.11 to 5.13 | Sonnet high | Security: a card that can't be skipped, and what its yes is for | new `page_publish/card.rs`, `security.rs`, `hitl.rs` | W3 | M, 600 | [x] |
-| W5 | 5.14 to 5.17 | Sonnet high | Security and concurrency: two workspaces, the line, one commit | `page_publish.rs`, `page_publish/{in_the_line,shared}.rs`, `pages.rs` | W4 | L, 900 | [ ] |
+| W5 | 5.14 to 5.17 | Sonnet high | Security and concurrency: two workspaces, the line, one commit | `page_publish.rs`, `page_publish/{in_the_line,shared}.rs`, `pages.rs` | W4 | L, 900 | [x] |
 | W6 | 5.18 to 5.20 | Sonnet medium | A new route, on checks, line and keys that are there | new `page_restore.rs`, `api/pages.rs`, `page_calls.rs` | W5 | M, 600 | [ ] |
 | W7 | 5.21, 5.22 | Sonnet low | Texts, types, statuses | `openapi.yaml`, `apps.head.md`, docs | W6 | S, 300 | [ ] |
 | W8 | 5.23, 5.24 | Sonnet high | Security: who may open an approval | `page_publish/card.rs`, `page_restore.rs` | W6, **TA6 W1** | S, 250 | [ ] |
@@ -863,11 +863,11 @@ W1 and W2 share no file and may run side by side in two worktrees.
 3. The path of the call is cleaned first (`normalize_entry_path`), or `apps/x/../y` finds no link. **T4:** `cargo test -p vam-orchestrator --lib -- page_publish security hitl choice_use use_app`. Scenario: `an-agent-publishes-an-app-made-of-files-and-its-owner-presses-it`.
 
 ### W5: publishing back
-- [ ] `TA-5.14` **The target**, a change without a new behaviour, committed by itself: `run`, `prepare_small_app`, `Publishing`, `look`, `prepare` take it. T5 is green before the next item.
-- [ ] `TA-5.15` **In the place** (R138, R139, R141). The files of the card's save, the shared reader, the line as the person (`place_turn`), the start, level, base, title and people again, then check, look, trial. Tests: which machine each request goes to; a level that ends in the line; a full node; the pairs of R141.
-- [ ] `TA-5.16` **The commit** (R140, R142). `store_files` in the place, the page's own path in `page.json`, version, `published_by`, `made_from` and the base in one commit; then the prepare, still in the line. `refresh` is left out with a warning and an old note stays. Tests: VAM stopped before and after; `?since=`; a kept
+- [x] `TA-5.14` **The target**, a change without a new behaviour, committed by itself: `run`, `prepare_small_app`, `Publishing`, `look`, `prepare` take it. T5 is green before the next item.
+- [x] `TA-5.15` **In the place** (R138, R139, R141). The files of the card's save, the shared reader, the line as the person (`place_turn`), the start, level, base, title and people again, then check, look, trial. Tests: which machine each request goes to; a level that ends in the line; a full node; the pairs of R141.
+- [x] `TA-5.16` **The commit** (R140, R142). `store_files` in the place, the page's own path in `page.json`, version, `published_by`, `made_from` and the base in one commit; then the prepare, still in the line. `refresh` is left out with a warning and an old note stays. Tests: VAM stopped before and after; `?since=`; a kept
   look isn't shown; pins keep their size; a second publish from the same folder.
-- [ ] `TA-5.17` **Told** (R143). The card in the chat, the receipt with title and owner, the company's rules. The old scenario goes, four turn green.
+- [x] `TA-5.17` **Told** (R143). The card in the chat, the receipt with title and owner, the company's rules. The old scenario goes, four turn green.
 
 **Traps**
 1. Never hold the lines of two workspaces. Nothing takes the chat's line here.
@@ -1074,3 +1074,4 @@ R200: 7.2, 7.6. R201: 7.3 to 7.5. R202: 7.4, 7.5. R203: 7.10. R204: 7.1, 7.2. R2
 | 2026-12-31 | 5 | W0: plan and six default answers approved (coordinator for Roshan); the eight scenarios and `agent-that-changes-shared-apps`, pending; the `:approvers` rule in spec 5. Scoreboard: 0 green, 8 red for the right reason, 0 fix cycles |
 | 2026-12-31 | 7 | W3: the notice, no earlier chat or run for the new owner, `openapi.yaml`, docs. Phase 4 merged in. Scoreboard: `an-owner-passes-an-app-on` active; the CI line (11) and phase 4's 4 shared-app scenarios pass; lib tests of the wave green; fmt, `cargo check --workspace`, clippy of `vam-orchestrator` and `vam-e2e` clean; wall time not recorded |
 | 2026-12-31 | 5 | W4: the card of a publish to a shared app and its yes (`page_publish/card.rs`). The old-folder scenario approves the card. Scoreboard: 5 delta scenarios red at later steps (W5, W6), old-folder, W3's two and `a-wrong-change` green; lib tests of the wave green; clippy of `vam-orchestrator` clean; wall time not recorded |
+| 2026-12-31 | 5 | W5: a publish from a linked folder goes to the shared app, checked, tried and stored in the app's own place (`page_publish/shared.rs`); the old-folder refusal and its scenario are gone. Scoreboard: 4 more delta scenarios green, 4 red (W6, W8); 94 app and sharing scenarios pass; 884 affected lib tests; clippy and fmt of `vam-orchestrator` clean; no CI, no microVM; wall time not recorded |

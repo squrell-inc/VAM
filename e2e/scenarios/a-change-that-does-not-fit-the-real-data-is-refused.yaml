@@ -5,8 +5,7 @@ description: >
   A change file passes the sample rows and fails on a real row. The publish is refused with the file, and version and rows are as before.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: when.16, class: product }
+status: active
 given:
   - org-admin
   - agent-that-changes-shared-apps
