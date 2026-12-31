@@ -13,6 +13,7 @@ use super::*;
 use crate::app_queue::queues;
 use crate::small_app::tests::{guest, old_guest, Guest, Reply};
 
+mod app_owner;
 mod app_place;
 mod levels;
 mod opens;
