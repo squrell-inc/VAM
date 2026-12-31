@@ -60,7 +60,7 @@ impl Shared {
     }
 
     /// What a card and a list of names say after the title or the id.
-    pub(super) fn said(&self) -> String {
+    pub(crate) fn said(&self) -> String {
         match self {
             Shared::Own => "your shared app".to_string(),
             Shared::By { owner, .. } => format!("shared by {}", owner.replace('"', "'")),
@@ -87,7 +87,7 @@ impl Shared {
 
 // ---- which apps (TA-R100 to TA-R102) --------------------------------------------------------
 
-fn by(store: &SqliteWorkflowStore, page: &PageRow, level: Level) -> Shared {
+pub(crate) fn by(store: &SqliteWorkflowStore, page: &PageRow, level: Level) -> Shared {
     let owner = one_line(&store.shown_name(&page.owner_user_id), MAX_OWNER_CHARS);
     Shared::By {
         owner: if owner.is_empty() {

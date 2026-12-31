@@ -21,6 +21,9 @@ when:
   - chat: { text: "e2e-step:change Add a heading", as: maker, thread: continue }
   - expect: { run: succeeded }
   - chat: { text: "e2e-step:again Publish it", as: maker, thread: continue }
+  # A publish from a linked folder asks on a card first (TA-R137).
+  - expect: { approval: pending, tool: page_publish }
+  - approve: latest
   - expect: { run: succeeded }
 then:
   - expect: { thread: { role: tool, contains: "page_refused:" } }
@@ -44,6 +47,8 @@ mock:
             root = Page("Snack money", [Text("What we bought"), Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
   - when: { step: again, stepStart: true }
     reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { step: again }
+    reply: { text: Done. }
   - when: { step: build, stepStart: true }
     reply:
       toolCall:
