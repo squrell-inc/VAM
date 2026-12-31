@@ -1,8 +1,8 @@
-# Proves: TA-R24
+# Proves: TA-R24, TA-R61
 id: a-moved-app-comes-back-in-its-own-place-after-a-restore
 title: A moved app comes back in its own place after a restore
 description: >
-  The owner shares an app that is being copied and presses it again. After a restore on an empty machine the app works, and the list of workspaces has no new entry.
+  The owner shares an app that is being copied and presses it again. After a restore on an empty machine the app works for the owner and for the colleague with use, and the list of workspaces has no new entry.
 tags: [workspace, apps]
 needs: process
 nodeEnv:
@@ -38,6 +38,8 @@ then:
   - identity-request: { as: maker, credential: session, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k3, body: { action: add, input: { title: Tea, cost: "10" } }, fields: { status: ok, durable: true, state.items.0.title: marker-before-5e21, state.items.1.title: marker-after-5e21, state.items.2.title: Tea } }
   - identity-request: { as: maker, credential: session, path: "/v1/pages/{{pg}}", status: 200, fields: { page.spaceId: { absent: true }, audience: users } }
   - identity-request: { as: maker, credential: session, path: "/v1/spaces", status: 200, fields: { spaces.0: { absent: true } } }
+  - login: { as: colleague }
+  - identity-request: { as: colleague, credential: session, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k4, body: { action: add, input: { title: Nuts, cost: "5" } }, fields: { status: ok, durable: true, state.items.3.title: Nuts } }
 guards:
   - vam:crates/vam-orchestrator/src/restore/switch.rs
   - vam:crates/vam-orchestrator/src/restore/bring.rs

@@ -82,6 +82,32 @@ fn taking_a_reader_away_reaches_the_copy() {
     assert_eq!(list.agent.user_ids, ["alice", "bob"]);
 }
 
+/// The levels are part of the copy, also of the people named beside the company (team-apps
+/// TA-R61).
+#[test]
+fn a_new_level_alone_reaches_the_copy() {
+    use crate::page_share::{Audience, Level};
+    let lab = CopiesLab::with_copies();
+    lab.add_user("bob");
+    let page = lab.app("bills", &[("a", b"1")]);
+    let share = |org: Level, bob: Level| {
+        let to = Audience {
+            audience: "org".into(),
+            org_level: Some(org),
+            people: vec![("bob".into(), Some(bob))],
+        };
+        assert!(lab.store.save_page_audience("alice", &page, &to).unwrap());
+        lab.good_round();
+        let list = lab.opened(&page).list.page;
+        assert_eq!(list.audience_user_ids, ["bob"]);
+        (list.org_level, list.audience_levels["bob"].clone())
+    };
+    let said = |org: &str, bob: &str| (Some(org.to_string()), bob.to_string());
+    assert_eq!(share(Level::Look, Level::Use), said("look", "use"));
+    assert_eq!(share(Level::Look, Level::Change), said("look", "change"));
+    assert_eq!(share(Level::Use, Level::Change), said("use", "change"));
+}
+
 #[test]
 fn a_new_publish_replaces_the_files_piece() {
     let lab = CopiesLab::with_copies();

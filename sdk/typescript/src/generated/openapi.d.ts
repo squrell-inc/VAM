@@ -1721,6 +1721,9 @@ export interface paths {
                 query?: {
                     version?: number;
                     dataVersion?: number;
+                    /** @description `<version>.<change>` of an app: asks only whether there is news. Everyone who may read the app may ask. Answered from the database alone: no machine is started and nothing is counted as a read. Not with `version` or `dataVersion`.
+                     *      */
+                    since?: string;
                 };
                 header?: never;
                 path: {
@@ -1730,16 +1733,23 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description The page and the version. */
+                /** @description The page and the version. With `since`, the two numbers as they are now. */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["PageRead"];
+                        "application/json": components["schemas"]["PageRead"] | components["schemas"]["PageNews"];
                     };
                 };
-                /** @description `version` is not a whole number from 1; or `input_invalid`: `dataVersion` is not. */
+                /** @description With `since`: the numbers sent are the current ones. */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `version` is not a whole number from 1; or `input_invalid`: `dataVersion` is not, or `since` is not `<version>.<change>` of an app alone. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -1834,7 +1844,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description Only for an app with data. `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, four others already wait, or the app's machine couldn't be stopped. */
+                /** @description Only for an app with data. `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, the line is full (4 in a workspace; in a shared app's own place 30, 4 of one person), or the app's machine couldn't be stopped. */
                 409: {
                     headers: {
                         "Retry-After"?: number;
@@ -1989,7 +1999,7 @@ export interface paths {
                         "application/json": components["schemas"]["PageDataError"];
                     };
                 };
-                /** @description `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, four others already wait, or the app's machine couldn't be stopped. */
+                /** @description `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, the line is full (4 in a workspace; in a shared app's own place 30, 4 of one person), or the app's machine couldn't be stopped. */
                 409: {
                     headers: {
                         "Retry-After"?: number;
@@ -2096,7 +2106,7 @@ export interface paths {
                         "application/json": components["schemas"]["PageDataError"];
                     };
                 };
-                /** @description `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, four others already wait, or the app's machine couldn't be stopped. */
+                /** @description `app_in_use`: an agent works in the workspace, or its run is paused, waits to be resumed or is just ending (`message` says which and what to do, `runId` names it); or `app_busy` (`retryable`, `Retry-After: 10`): a press or VAM's own daily job didn't finish in 15 seconds, the line is full (4 in a workspace; in a shared app's own place 30, 4 of one person), or the app's machine couldn't be stopped. */
                 409: {
                     headers: {
                         "Retry-After"?: number;
@@ -2593,7 +2603,7 @@ export interface paths {
          *     `Idempotency-Key` is required and any string of 1 to 255 printable characters: a retry with
          *     the same key and the same action and input returns the stored answer (an error after the
          *     gate included) and waits for it while the first call runs; the same key with another input
-         *     is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) or a refusal over unusable data (`app_data_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time in a Space, up to 4 wait in order (each at most 15 s once it is next), and the next gets 429 `app_busy`.
+         *     is 409. An answer after the gate is stored under its key and replayed with it, a refusal (`rate_limited`, `app_busy`) and a capacity failure (`node_full`, `machine_unavailable`) or a refusal over unusable data (`app_data_unavailable`) included: retry with a new key. A user may make 30 calls a minute on one page (burst 10, else 429 `rate_limited`). One call runs at a time. In a workspace up to 4 wait in order (each at most 15 s once it is next). In a shared app's own place up to 30 wait, 4 of one person, each at most 15 s from joining the line; behind a running open one more may wait, with 15 s from the end of the open. The next gets 429 `app_busy`.
          *     The owner of the page may call, and for a shared app a colleague with the level `use` or
          *     `change`; their press counts against their own limit, and their user id goes into the data
          *     history. `look` is 403 `level_too_low`. Without access the answer is 404 `page_not_found`,
@@ -18648,6 +18658,12 @@ export interface components {
                 /** @description Unix seconds. */
                 createdAt: number;
             };
+        };
+        PageNews: {
+            /** @description The app's current version. */
+            version: number;
+            /** @description A number that goes up when the app's data changes; 0 for an app without data. */
+            change: number;
         };
         PageRead: {
             /**

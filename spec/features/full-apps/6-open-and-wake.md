@@ -305,3 +305,4 @@ a second route or a message to the machine.
    waits without a machine answers "busy" at once. (c) VAM gives up on a look 2 s after the machine should have. **Recommended: yes**
    (FA-R168, FA-R162, FA-R156).
 | 2026-12-30 | FA-R150, FA-R155 | B | Roshan 2026-12-30 18:53Z | | Colleagues with a level open and stay; 404 without access (TA-R46, TA-R47). From `team-apps/2-levels.md`. |
+| 2026-12-30 | FA-R159, FA-R160 | B | Roshan 2026-12-30 18:53Z | | Opens of an app in a place share an answer (TA-R56), and its line takes 30, 4 from one person, with 15 s from joining or from the end of an open (TA-R58). From `team-apps/2-levels.md`. |
