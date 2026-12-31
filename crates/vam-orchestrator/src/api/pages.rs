@@ -409,6 +409,16 @@ async fn get_page(
     if let Some(data) = looked {
         body["data"] = data;
     }
+    // Who can press a shared app is told once that what they type is kept (team-apps TA-R185).
+    if is_app {
+        let reader = crate::owner::resolved_owner(auth.owner_user_id());
+        let note = state
+            .store
+            .typed_values_note(&page.page_id, reader, level)?;
+        if let Some(note) = note {
+            body["page"]["typedValuesNote"] = json!(note);
+        }
+    }
     if let Some(effects) = effects {
         body["version"]["effects"] = json!(effects);
     }

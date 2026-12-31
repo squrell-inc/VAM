@@ -757,6 +757,8 @@ impl SqliteWorkflowStore {
              WHERE stderr_tail IS NOT NULL AND created_at <= ?1",
             params![now.saturating_sub(STDERR_KEEP_SECS)],
         )?;
+        // What people typed is kept 90 days (team-apps TA-R184).
+        crate::app_values::sweep_in(&conn, now)?;
         Ok((answers, tails))
     }
 
@@ -926,6 +928,7 @@ pub(crate) fn forget_calls_in(
          WHERE page_id = ?1 AND (response_json IS NOT NULL OR stderr_tail IS NOT NULL)",
         [page_id],
     )?;
+    crate::app_values::forget_in(conn, page_id)?;
     Ok(forgotten)
 }
 

@@ -143,6 +143,8 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     // Team-apps TA-R40: the levels on an app. Empty in every row from before, which opens nothing.
     crate::spaces::add_column_if_missing(connection, "pages", "org_level", "TEXT")?;
     crate::spaces::add_column_if_missing(connection, "page_audience_users", "level", "TEXT")?;
+    // Team-apps TA-R182, TA-R185: what people typed, and who has been told that it is kept.
+    crate::app_values::create_tables(connection)?;
     Ok(())
 }
 
@@ -194,6 +196,8 @@ pub(crate) fn delete_page_rows(
         "DELETE FROM restored_agents WHERE page_id = ?1",
         params![page_id],
     )?;
+    // TA-R184: what people typed goes with the app.
+    crate::app_values::delete_rows_in(tx, page_id)?;
     // DB-R15: every pin of the page goes in the same transaction.
     crate::pins::delete_rows_of_page(tx, page_id)?;
     tx.execute("DELETE FROM pages WHERE page_id = ?1", params![page_id])?;

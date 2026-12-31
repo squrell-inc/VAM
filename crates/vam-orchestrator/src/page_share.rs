@@ -204,6 +204,31 @@ fn level_on_app(
     Ok(named.as_deref().and_then(Level::parse).max(company))
 }
 
+/// Whether someone who isn't the owner has a level on the app now, so that the values of its
+/// presses are kept (team-apps TA-R182): it is in its own place, and an active person is named
+/// with a level or, while the org switch is on, the company has one and has such a person.
+pub(crate) fn shared_with_anyone_in(
+    connection: &Connection,
+    page_id: &str,
+) -> Result<bool, OrchestratorError> {
+    let company_on = crate::node_sharing::settings_on(connection)?.org_sharing;
+    let shared = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pages p JOIN users u
+             ON u.user_id <> p.owner_user_id AND u.deactivated_at IS NULL
+                 AND u.user_id NOT IN (?3, ?4) AND u.user_id NOT LIKE 'marketplace:%'
+         WHERE p.page_id = ?1 AND p.kind = 'app' AND p.audience IN ('users', 'org')
+             AND EXISTS (SELECT 1 FROM spaces s
+                 WHERE s.space_id = p.space_id AND s.app_place_of = p.page_id)
+             AND (EXISTS (SELECT 1 FROM page_audience_users a
+                     WHERE a.page_id = p.page_id AND a.user_id = u.user_id
+                         AND a.level IN ('look', 'use', 'change'))
+                 OR (?2 AND p.audience = 'org' AND p.org_level IN ('look', 'use', 'change'))))",
+        params![page_id, company_on, OPERATOR_USER_ID, LOCAL_USER_ID],
+        |r| r.get(0),
+    )?;
+    Ok(shared)
+}
+
 fn org_level_of(
     connection: &Connection,
     page_id: &str,

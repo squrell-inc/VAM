@@ -1624,6 +1624,27 @@ impl SqliteWorkflowStore {
         without_copies(rows.collect::<Result<Vec<_>, _>>())
     }
 
+    /// Every secret that VAM stores, whoever it belongs to, the access keys of private
+    /// marketplaces too: what is hidden in kept values (team-apps TA-R183). One statement.
+    pub(crate) fn load_every_masking_row(&self) -> Result<Vec<MaskingRow>, OrchestratorError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OrchestratorError::StorageUnavailable)?;
+        let mut stmt = connection.prepare(
+            "SELECT nonce, ciphertext, auth FROM (
+                 SELECT 0 AS source, scope, owner_user_id, binding_id, nonce, ciphertext, auth
+                 FROM host_secrets
+                 UNION ALL
+                 SELECT 1, '', '', marketplace_id, nonce, ciphertext, NULL
+                 FROM node_marketplace_keys)
+             ORDER BY source, scope, owner_user_id, binding_id",
+        )?;
+        let rows = stmt.query_map([], masking_row)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(OrchestratorError::Database)
+    }
+
     pub(crate) fn load_masking_rows(
         &self,
         owner_user_id: &str,
