@@ -462,7 +462,8 @@ fn run(
     })
 }
 
-const NOT_THERE: &str = "a name of this part is not in its data";
+/// How the fault of a name that is not there starts.
+pub(crate) const NOT_THERE: &str = "a name of this part is not in its data";
 
 /// The words of a name that is not there, with the paths that line `line` of the part writes: the
 /// agent's own words, never the data's.
