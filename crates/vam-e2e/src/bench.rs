@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use vam_inference::{ModelCatalog, ModelCatalogEntry};
+use vam_spec::v1::ModelPreference;
 
 pub const RESULTS_FILE: &str = "bench-results.json";
 /// The grid report a `--grid` run writes beside the results (HH-R98).
@@ -136,10 +137,30 @@ pub fn check_models(
 /// The catalog entry that routes `model` through `provider`.
 fn route_entry(catalog: &ModelCatalog, model: &str, provider: &str) -> Option<ModelCatalogEntry> {
     if provider == PROVIDER_VERCEL {
-        catalog.gateway_entry(model)
+        gateway_route(catalog, model)
     } else {
         catalog.get(model).cloned()
     }
+}
+
+/// Gateway ids newer than the catalog that a bench may run: the node serves each as a gateway id.
+const GATEWAY_ONLY: [&str; 1] = ["anthropic/claude-sonnet-5.6"];
+
+/// How the node serves a gateway id: the catalog's gateway entry, else, for a model in
+/// `GATEWAY_ONLY`, the free entry the node makes up for a `vercel` run (`ModelCatalog::resolve`).
+/// Its cost comes from `bench/prices.json`, as every bench cost does.
+pub(crate) fn gateway_route(catalog: &ModelCatalog, model: &str) -> Option<ModelCatalogEntry> {
+    catalog.gateway_entry(model).or_else(|| {
+        if !GATEWAY_ONLY.contains(&model) {
+            return None;
+        }
+        let pref = ModelPreference {
+            provider: PROVIDER_VERCEL.to_string(),
+            model_name: model.to_string(),
+            ..Default::default()
+        };
+        catalog.resolve(Some(&pref), None).ok()
+    })
 }
 
 // ---- prices ----------------------------------------------------------------------------------
@@ -848,10 +869,42 @@ pub fn cap_check(spent: i64, trial: Option<i64>, cap_micro: i64) -> Result<i64, 
 
 /// `--max-usd` as micro-USD: finite and above zero.
 pub fn parse_max_usd(v: f64) -> Result<i64, String> {
+    parse_usd("--max-usd", v)
+}
+
+/// A USD flag as micro-USD: finite and above zero.
+pub fn parse_usd(flag: &str, v: f64) -> Result<i64, String> {
     if !v.is_finite() || v <= 0.0 {
-        return Err(format!("--max-usd must be above 0 (got {v})"));
+        return Err(format!("{flag} must be above 0 (got {v})"));
     }
     Ok((v * 1_000_000.0).round() as i64)
+}
+
+/// Why a running trial must be stopped (`--stop-run-usd`, full-apps FA-R430): the calls of its
+/// runs so far cost `limit_micro` or more (`stop-run-usd`), or one has no known cost
+/// (`cost-missing`). The cost is the rows' own (`usage::measure`). The mock costs nothing.
+pub fn run_stop_reason(runs: &[RunInput], limit_micro: i64) -> Option<&'static str> {
+    let m = measure(runs, 0);
+    if m.usage.calls == 0 || m.usage.estimated {
+        return None;
+    }
+    match m.usage.spend_micro {
+        None => Some("cost-missing"),
+        Some(c) if c >= limit_micro => Some("stop-run-usd"),
+        Some(_) => None,
+    }
+}
+
+/// `--reserve-usd`: a trial starts only when that much of `--max-usd` is left.
+pub fn reserve_check(spent: i64, cap_micro: i64, reserve_micro: i64) -> Result<(), CapStop> {
+    if cap_micro.saturating_sub(spent) < reserve_micro {
+        Err(CapStop {
+            reason: "reserve-usd",
+            spend_micro: spent,
+        })
+    } else {
+        Ok(())
+    }
 }
 
 /// Refuses anything that must never be published: mock, recorded, synthetic, stopped at a cap,
@@ -2034,6 +2087,71 @@ mod tests {
         assert_eq!(cap_cost_micro(&t.measure), None);
     }
 
+    /// One made-up `inference.completed`: `output` tokens at Sonnet's 10 USD a million.
+    fn call(model: &str, prompt: i64, output: i64) -> Value {
+        json!({ "eventType": "vam.v1.inference.completed", "payload": { "data": {
+            "modelName": model, "promptTokens": prompt, "completionTokens": output,
+        }}})
+    }
+
+    fn stop_of(calls: &[Value]) -> Option<&'static str> {
+        let run = RunInput {
+            events: calls,
+            ..Default::default()
+        };
+        run_stop_reason(&[run], 900_000)
+    }
+
+    /// FA-R430: the calls add up, and the run is stopped from 0.90 USD on.
+    #[test]
+    fn a_run_is_stopped_from_ninety_cents_on() {
+        let m = "anthropic/claude-sonnet-5.6";
+        // 0.89 USD: 1000 prompt tokens (2,000 micro) and 88,800 written (888,000 micro).
+        assert_eq!(stop_of(&[call(m, 1000, 88_800)]), None);
+        let half = call(m, 500, 44_900);
+        assert_eq!(stop_of(std::slice::from_ref(&half)), None);
+        assert_eq!(stop_of(&[half.clone(), half]), Some("stop-run-usd"));
+        assert_eq!(stop_of(&[call(m, 1000, 89_800)]), Some("stop-run-usd"));
+        assert_eq!(stop_of(&[]), None);
+    }
+
+    /// FA-R430: a call without a known cost stops the run too; the mock costs nothing.
+    #[test]
+    fn a_call_without_a_known_cost_stops_the_run() {
+        for unknown in [
+            call("acme/unpriced", 10, 10),
+            call("anthropic/claude-sonnet-5.6", 0, 10),
+            call("", 10, 10),
+        ] {
+            assert_eq!(stop_of(&[unknown]), Some("cost-missing"));
+        }
+        assert_eq!(stop_of(&[call(MOCK_MODEL, 9_000_000, 9_000_000)]), None);
+    }
+
+    /// FA-R430: with 0.99 USD left of the cap, no trial starts.
+    #[test]
+    fn a_trial_starts_only_while_the_reserve_is_left() {
+        assert_eq!(reserve_check(2_000_000, 3_000_000, 1_000_000), Ok(()));
+        let stop = reserve_check(2_010_000, 3_000_000, 1_000_000).unwrap_err();
+        assert_eq!((stop.reason, stop.spend_micro), ("reserve-usd", 2_010_000));
+        assert!(reserve_check(3_500_000, 3_000_000, 1_000_000).is_err());
+    }
+
+    /// The paid run's model is newer than the catalog: the node serves it as a gateway id, and
+    /// the gates let it through at its list price.
+    #[test]
+    fn sonnet_5_6_runs_through_the_gateway_at_its_list_price() {
+        let catalog = ModelCatalog::new();
+        let id = "anthropic/claude-sonnet-5.6".to_string();
+        let entry = gateway_route(&catalog, &id).expect("served");
+        assert_eq!(
+            (entry.provider.as_str(), entry.model_name.as_str()),
+            ("vercel", id.as_str())
+        );
+        check_models(&[id], true, &catalog, true, PROVIDER_VERCEL).unwrap();
+        assert!(gateway_route(&catalog, "acme/unpriced").is_none());
+    }
+
     #[test]
     fn a_missing_cost_stops_the_run_and_the_mock_counts_tokens() {
         let s = cap_check(10, None, 1_000_000).unwrap_err();
@@ -2066,7 +2184,7 @@ mod tests {
     }
 
     /// The spec's table (MS-R1): id, input, cached input, cache write, output, date read.
-    const TABLE: [(&str, i64, i64, i64, i64, &str); 12] = [
+    const TABLE: [(&str, i64, i64, i64, i64, &str); 13] = [
         (
             "anthropic/claude-haiku-5.5",
             100_000,
@@ -2163,10 +2281,18 @@ mod tests {
             10_000_000,
             "2026-12-23",
         ),
+        (
+            "anthropic/claude-sonnet-5.6",
+            2_000_000,
+            100_000,
+            2_500_000,
+            10_000_000,
+            "2026-12-31",
+        ),
     ];
 
     #[test]
-    fn the_file_holds_the_twelve_models() {
+    fn the_file_holds_the_thirteen_models() {
         let p = Prices::parse(PRICES_JSON).unwrap();
         assert_eq!(p.0.len(), TABLE.len());
         for (id, input, cached_input, cache_write, output, read_on) in TABLE {

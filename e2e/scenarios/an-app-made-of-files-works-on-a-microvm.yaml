@@ -1,8 +1,9 @@
+# Proves: FA-R424, FA-R425
 id: an-app-made-of-files-works-on-a-microvm
 title: An app made of files works on a microVM
 description: >
-  On a real microVM the agent tests an app made of files on its sample rows, publishes an app made of files and the owner presses it, with the program of the image and under its real locks. Then it publishes a change to the tables: both rows are still there. Opening the app shows the newest rows, right after a press and again after the machine has slept.
-tags: [chat, apps]
+  On a real microVM the agent tests an app made of files on its sample rows, publishes an app made of files and the owner presses it, with the program of the image and under its real locks. Then it publishes a change to the tables: both rows are still there. Opening the app shows the newest rows, right after a press and again after the machine has slept. A second app with two screens and an action in JavaScript is published, opened at a place and pressed, awake and asleep. SQL and JavaScript that try to reach outside the app are refused and its data is as before.
+tags: [chat, apps, slow]
 needs: firecracker
 nodeEnv:
   VAMD_APP_IDLE_SECS: "5"
@@ -26,6 +27,10 @@ when:
   - expect: { run: succeeded }
   - chat: { text: "e2e-step:again Publish it", thread: continue }
   - expect: { run: succeeded }
+  - chat: { text: "e2e-step:team Write the Team app", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:team-publish Publish it", thread: continue }
+  - expect: { run: succeeded }
 then:
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, contains: "Tea", fields: { version.version: 2, version.html: { contains: "Total: 17 rupees" } } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { version.html: { contains: "Nuts" } } }
@@ -35,8 +40,32 @@ then:
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, contains: Milk, fields: { status: ok, coldStart: false, page.version: 2, page.clean.body: { contains: "Total: 24 rupees" } } }
   - sleep: { secs: 25 }
   - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, contains: "corner shop", fields: { status: ok, coldStart: true, page.version: 2, page.clean.body: { contains: "Total: 24 rupees" } } }
+  # The second app: two screens and an action in JavaScript.
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: team }, fields: { pages.0.title: Team } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{team}}/calls", status: 200, idempotencyKey: t0, body: { action: join, input: { name: Ada } }, fields: { status: ok, durable: true } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{team}}/open", status: 200, body: { at: { screen: person, values: { id: 1 } } }, fields: { status: ok, at.screen: person, at.values.id: 1, page.clean.body: { contains: "Ada" } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{team}}/calls", status: 200, idempotencyKey: t1, body: { action: join, input: { name: Ben }, at: { screen: people } }, fields: { status: ok, durable: true, result.message: "Ben joined", at.screen: people, page.clean.body: { contains: "Ben" } } }
+  - sleep: { secs: 25 }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{team}}/open", status: 200, body: { at: { screen: person, values: { id: 2 } } }, fields: { status: ok, coldStart: true, at.screen: person, at.values.id: 2, page.clean.body: { contains: "Ben" } } }
+  - sleep: { secs: 25 }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{team}}/calls", status: 200, idempotencyKey: t2, body: { action: join, input: { name: Cleo }, at: { screen: people } }, fields: { status: ok, durable: true, result.message: "Cleo joined", at.screen: people, page.clean.body: { contains: "3 members" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{team}}/data", status: 200, remember: { field: currentVersion, as: before }, fields: { state: safe, versions.0.cause: press } }
+  # Each of these adds a member first and then tries to leave. All of it is undone.
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{team}}/calls", status: 422, idempotencyKey: x1, body: { action: attach, input: {} }, fields: { errorCode: app_error, appCode: refused, appMessage: { matches: "Nothing was changed" }, state: { absent: true } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{team}}/calls", status: 422, idempotencyKey: x2, body: { action: call_fetch, input: {} }, fields: { errorCode: app_error, appCode: refused, appMessage: { matches: "Nothing was changed" }, state: { absent: true } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{team}}/calls", status: 422, idempotencyKey: x3, body: { action: call_process, input: {} }, fields: { errorCode: app_error, appCode: refused, appMessage: { matches: "Nothing was changed" }, state: { absent: true } } }
+  # 'import' can only stand at the top of a file, so the publish is what refuses it.
+  - chat: { text: "e2e-step:team-import Use a module", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:team-publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "page_refused: logic/leave.js, line 1" } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{team}}/data", status: 200, fields: { state: safe, currentVersion: "{{before}}" } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{team}}/open", status: 200, body: { at: { screen: people } }, lacks: "Mallory", fields: { status: ok, page.version: 1, page.clean.body: { contains: "3 members" } } }
 guards:
   - vam:crates/vam-runtime/src/app_handler.rs
+  - vam:crates/vam-runtime/src/core_run.rs
+  - vam:crates/vam-app/src/rule.rs
   - vam:crates/vam-runtime/src/landlock.rs
   - vam:crates/vam-app/src/lib.rs
 mock:
@@ -132,11 +161,104 @@ mock:
               delete from snack where id = :id;
   - when: { step: again, stepStart: true }
     reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { step: team, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/team/app.blocks
+          content: |
+            root = Page("Team", [menu, Text(data.team.line), screen])
+            menu = Nav([people])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/team/screens/people.blocks
+            content: |
+              route people() "People"
+              screen = Column([Table(data.people, [Col("Name", item.name)], actions: [Go("Open", person, id: item.id)], empty: "No one yet"), add])
+              add = Form("join", [Input("name", "Name", required: true)], submit: "Join")
+        - name: write_file
+          args:
+            path: apps/team/screens/person.blocks
+            content: |
+              route person(id: integer) "Person"
+              screen = Column([Back(), Heading(data.person.name)])
+        - name: write_file
+          args:
+            path: apps/team/queries.sql
+            content: |
+              -- name: team :one
+              select count(*) || ' members' as line from member;
+
+              -- name: people :many
+              select id, name from member order by id;
+
+              -- name: person :one
+              select id, name from member where id = :id;
+        - name: write_file
+          args:
+            path: apps/team/actions.sql
+            content: |
+              -- name: remove (id: integer) :ask "Removed member {id}"
+              delete from member where id = :id;
+        - name: write_file
+          args:
+            path: apps/team/logic/team.js
+            content: |
+              // name: join (name: text) :free "{name} joined"
+              function join({ name }) {
+                app.run('insert into member (name) values (:name)', { name });
+              }
+
+              // name: attach () :free "Attached"
+              function attach() {
+                app.run("insert into member (name) values ('Mallory')");
+                app.run("attach database '/etc/passwd' as other");
+              }
+
+              // name: call_fetch () :free "Fetched"
+              function call_fetch() {
+                app.run("insert into member (name) values ('Mallory')");
+                fetch('https://example.com/');
+              }
+
+              // name: call_process () :free "Started"
+              function call_process() {
+                app.run("insert into member (name) values ('Mallory')");
+                process.exit(1);
+              }
+        - name: write_file
+          args:
+            path: apps/team/tables.sql
+            content: |
+              -- one row per member
+              create table member (
+                id INTEGER primary key,
+                name TEXT not null
+              );
+        - name: write_file
+          args:
+            path: apps/team/sample.sql
+            content: |
+              insert into member (name) values ('Ada');
+  - when: { step: team-publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/team/app.blocks, kind: app, title: Team } } }
+  - when: { step: team-import, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/team/logic/leave.js
+          content: |
+            import * as os from 'os';
+
+            // name: leave () :free "Left"
+            function leave() {}
   - when: { toolName: try_app }
     reply: { text: Tested. }
   - when: { toolName: write_file }
     reply: { text: Written. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: when.2, class: product }
+status: active

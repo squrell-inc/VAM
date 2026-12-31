@@ -201,6 +201,9 @@ pub struct RunRec {
 
 #[derive(Debug, Default)]
 struct Ctx {
+    /// The trial's run was stopped for its cost, and when the stop was last sent.
+    cost_stop: Option<&'static str>,
+    stop_sent: Option<Instant>,
     /// Unix seconds when the scenario began: a grant made after it is the scenario's own, even
     /// when it points at a Space no run of the scenario ran in (a NEW workspace).
     started_unix: i64,
@@ -342,6 +345,8 @@ pub struct Engine {
     grid: Option<(String, Value)>,
     /// A chat of this scenario set the grid's switch itself, so its value won.
     grid_pinned: bool,
+    /// `--stop-run-usd` in micro-USD: a run that costs this much is stopped.
+    run_stop_micro: Option<i64>,
     /// Real models the node allows besides `mock-model` (a bench selection).
     extra_models: Vec<String>,
     /// What `{{advisorModel}}` becomes in pieces and `set-node` steps (HH-R144): the live check's
@@ -373,6 +378,8 @@ pub struct Engine {
     node_reader_touched: bool,
     /// The `nodeEnv` the running vamd was started with; a scenario with another one restarts it.
     node_env_applied: std::collections::BTreeMap<String, String>,
+    /// The run's `--out` folder: `node-script` steps get it as `VAM_OUT`.
+    run_dir: Option<std::path::PathBuf>,
     /// The folders under the node's `suspend/` when the scenario started; the suspend steps look
     /// only at folders made since.
     suspend_baseline: Vec<std::path::PathBuf>,
@@ -426,6 +433,7 @@ impl Engine {
             node_gateway_touched: false,
             node_reader_touched: false,
             node_env_applied: std::collections::BTreeMap::new(),
+            run_dir: None,
             suspend_baseline: Vec::new(),
             model_provider: None,
             mode_override: None,
@@ -435,7 +443,18 @@ impl Engine {
             marketplace_root: None,
             marketplace_server: None,
             verbatim_chat: false,
+            run_stop_micro: None,
         }
+    }
+
+    /// Stops a run through the node once its trial's calls cost this much (`--stop-run-usd`).
+    pub fn set_run_stop(&mut self, limit_micro: Option<i64>) {
+        self.run_stop_micro = limit_micro;
+    }
+
+    /// Why the last trial's run was stopped for its cost (`stop-run-usd` or `cost-missing`).
+    pub fn cost_stop(&self) -> Option<&'static str> {
+        self.ctx.cost_stop
     }
 
     /// Chat text is sent as written (a bench slice run, BB2).
@@ -701,6 +720,11 @@ impl Engine {
             ..Ctx::default()
         };
         self.deadline = Instant::now() + self.cfg.scenario_budget;
+    }
+
+    /// Sets the run's `--out` folder.
+    pub fn set_run_dir(&mut self, dir: std::path::PathBuf) {
+        self.run_dir = Some(dir);
     }
 
     /// Gives the next scenario this budget instead of the configured one (an image build takes
@@ -1289,6 +1313,16 @@ impl Engine {
                 &format!("/v1/runs/{}/events?after={cursor}", seg(&run_id)),
             )
             .map_err(conn)?;
+        if !r.ok() && self.run_stop_micro.is_some() {
+            // Without the events the cost can't be watched: the trial ends, which cancels it.
+            self.ctx.cost_stop = Some("cost-missing");
+            self.stop_run(i);
+            return Err(Fail::new(
+                Class::Harness,
+                "run events readable",
+                format!("GET run events -> {} {}", r.status, r.body),
+            ));
+        }
         if r.ok() {
             let v = r.json();
             let rec = &mut self.ctx.runs[i];
@@ -1302,7 +1336,54 @@ impl Engine {
                 rec.events.push(e);
             }
         }
+        self.watch_cost(i);
         Ok(())
+    }
+
+    /// `--stop-run-usd`: adds up the trial's calls as the rows will and stops run `i` past the
+    /// limit. Every read of the run's events comes through here, far more often than every 10 s;
+    /// the stop itself is sent again only after 10 s.
+    fn watch_cost(&mut self, i: usize) {
+        let Some(limit) = self.run_stop_micro else {
+            return;
+        };
+        if is_terminal(&self.ctx.runs[i].state) {
+            return;
+        }
+        let inputs: Vec<crate::usage::RunInput> = self
+            .ctx
+            .runs
+            .iter()
+            .map(|r| crate::usage::RunInput {
+                events: &r.events,
+                ..Default::default()
+            })
+            .collect();
+        let Some(reason) = crate::bench::run_stop_reason(&inputs, limit) else {
+            return;
+        };
+        drop(inputs);
+        self.ctx.cost_stop = Some(reason);
+        if self
+            .ctx
+            .stop_sent
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
+        {
+            eprintln!("vam-e2e run: stopping the run ({reason})");
+            self.stop_run(i);
+        }
+    }
+
+    /// `POST /v1/runs/{id}/stop`. A stop the node is slow to answer goes on without the caller.
+    fn stop_run(&mut self, i: usize) {
+        self.ctx.stop_sent = Some(Instant::now());
+        let key = self.run_key(i);
+        let path = format!("/v1/runs/{}/stop", seg(&self.ctx.runs[i].run_id));
+        match self.api.post_as(key.as_deref(), &path, &json!({})) {
+            Ok(r) if r.ok() => {}
+            Ok(r) => eprintln!("vam-e2e run: stop -> {} {}", r.status, r.body),
+            Err(_) => eprintln!("vam-e2e run: the node did not answer the stop yet"),
+        }
     }
 
     fn wait_for(

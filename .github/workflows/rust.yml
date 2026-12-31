@@ -38,6 +38,10 @@ on:
           - node
           - minimal
         default: standard
+      apps_speed:
+        description: "Apps proof (full-apps FA8): only the microVM job, without the VM test steps and mock benches, plus the core's guest tests as root, the speed measurement and the free run"
+        type: boolean
+        default: false
 
 # Only a newer run of the same pull request cancels an older one. Every other run (a push to main,
 # a workflow_dispatch) has its own group, so nothing cancels or replaces it: GitHub drops a *pending*
@@ -109,7 +113,7 @@ jobs:
   checks:
     name: checks
     runs-on: ubuntu-latest
-    if: ${{ !inputs.lane_only && github.event.pull_request.draft != true }}
+    if: ${{ !inputs.lane_only && !inputs.apps_speed && github.event.pull_request.draft != true }}
     timeout-minutes: 25
     env:
       CARGO_INCREMENTAL: "0"
@@ -147,6 +151,8 @@ jobs:
       # The tier planner: CI: line parser, affected crates, plan (offline, fixture metadata).
       - name: CI tier script tests
         run: scripts/ci/test/run.sh
+      - name: Guest image inputs
+        run: scripts/ci/check-guest-crates.sh
       - name: release gate
         if: github.event_name == 'push' || github.base_ref == 'main'
         run: scripts/e2e/check-release-gate.sh
@@ -181,7 +187,7 @@ jobs:
   clippy:
     name: clippy
     runs-on: ubuntu-latest
-    if: ${{ !inputs.lane_only && github.event.pull_request.draft != true }}
+    if: ${{ !inputs.lane_only && !inputs.apps_speed && github.event.pull_request.draft != true }}
     timeout-minutes: 25
     env:
       CARGO_INCREMENTAL: "0"
@@ -211,7 +217,7 @@ jobs:
     name: cargo test (workspace)
     runs-on: ubuntu-latest
     needs: changes
-    if: ${{ !inputs.lane_only && github.event.pull_request.draft != true && needs.changes.outputs.tests_scope != 'none' }}
+    if: ${{ !inputs.lane_only && !inputs.apps_speed && github.event.pull_request.draft != true && needs.changes.outputs.tests_scope != 'none' }}
     env:
       # The hosted runner has limited disk, and debug info plus incremental state
       # for every test binary makes the target directory large. Run 38075017480
@@ -278,7 +284,7 @@ jobs:
     name: sdk (typescript)
     runs-on: ubuntu-latest
     needs: changes
-    if: ${{ !inputs.lane_only && github.event.pull_request.draft != true }}
+    if: ${{ !inputs.lane_only && !inputs.apps_speed && github.event.pull_request.draft != true }}
     defaults:
       run:
         working-directory: sdk/typescript
@@ -308,7 +314,7 @@ jobs:
       matrix:
         part: [1, 2, 3, 4]
     needs: changes
-    if: ${{ !inputs.lane_only && github.event.pull_request.draft != true && needs.changes.outputs.scenarios != '' }}
+    if: ${{ !inputs.lane_only && !inputs.apps_speed && github.event.pull_request.draft != true && needs.changes.outputs.scenarios != '' }}
     # The build (~1-2 min with the cache) plus the smoke budget below, plus the artifact upload.
     timeout-minutes: 50
     env:
@@ -379,7 +385,7 @@ jobs:
     name: scenarios (smoke)
     runs-on: ubuntu-latest
     needs: [changes, scenario-parts]
-    if: ${{ always() && !inputs.lane_only && github.event.pull_request.draft != true && needs.changes.outputs.scenarios != '' }}
+    if: ${{ always() && !inputs.lane_only && !inputs.apps_speed && github.event.pull_request.draft != true && needs.changes.outputs.scenarios != '' }}
     timeout-minutes: 5
     steps:
       - name: Every part passed
@@ -397,7 +403,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: changes
     if: ${{ needs.changes.outputs.lane == 'true' && github.event.pull_request.draft != true }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ inputs.apps_speed && 120 || 60 }}
     defaults:
       run:
         # pipefail: a failing step must not be masked by the `| tee` log pipes below.
@@ -450,7 +456,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/vam-assets
-          key: fc-assets-v2-${{ inputs.base || 'standard' }}-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'scripts/release/build-guest.sh', 'scripts/base/**', 'scripts/images/**', 'Cargo.lock', 'crates/vam-runtime/**') }}
+          key: fc-assets-v2-${{ inputs.base || 'standard' }}-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'scripts/release/build-guest.sh', 'scripts/base/**', 'scripts/images/**', 'Cargo.lock', 'crates/vam-app/**', 'crates/vam-ask/**', 'crates/vam-doc/**', 'crates/vam-page/**', 'crates/vam-runtime/**', 'crates/vam-security/**', 'crates/vam-spec/**', 'crates/vam-vsock/**', 'spec/jig/**', 'spec/page/**') }}
           restore-keys: fc-assets-v2-${{ inputs.base || 'standard' }}-
       - name: Check assets (cheap, first)
         env:
@@ -496,12 +502,12 @@ jobs:
           cp -a "$VAMD_IMAGES_DIR" "$run_images"
           echo "VAMD_IMAGES_DIR=$run_images" >> "$GITHUB_ENV"
       - name: VM tests (vam-core)
-        if: ${{ !inputs.skip_vm_tests }}
+        if: ${{ !inputs.skip_vm_tests && !inputs.apps_speed }}
         run: |
           mkdir -p "$RUNNER_TEMP/vmlogs"
           cargo test -p vam-core --test integration -- --ignored --test-threads=1 --nocapture 2>&1 | tee "$RUNNER_TEMP/vmlogs/vm-core.log"
       - name: VM tests (vamd)
-        if: ${{ !inputs.skip_vm_tests }}
+        if: ${{ !inputs.skip_vm_tests && !inputs.apps_speed }}
         env:
           VAM_DRIVE9_ROOT: ${{ runner.temp }}/drive9
         run: |
@@ -509,7 +515,7 @@ jobs:
       # The jailer needs root, so the jailed tests run as root: build as the runner (the
       # target dir stays the runner's), then `sudo` the test binary.
       - name: VM tests (jailer, root)
-        if: ${{ !inputs.skip_vm_tests }}
+        if: ${{ !inputs.skip_vm_tests && !inputs.apps_speed }}
         env:
           VAM_DRIVE9_ROOT: ${{ runner.temp }}/drive9-jailed
         run: |
@@ -531,7 +537,7 @@ jobs:
       # extraction a stop does). TMPDIR is set in the step: a job-level `env` cannot
       # read the `runner` context (working-agreement.md, CI rule).
       - name: Turn commit cost probe
-        if: always()
+        if: ${{ always() && !inputs.apps_speed }}
         run: |
           mkdir -p "$RUNNER_TEMP/vmlogs"
           export TMPDIR="$RUNNER_TEMP"
@@ -565,13 +571,61 @@ jobs:
             VAM_E2E_TEST_BROKER="$PWD/target/e2e-bin-vm/hsp-echo-broker" \
             VAM_E2E_CLI="$PWD/target/e2e-bin-vm/vam" \
             scripts/e2e/run.sh --firecracker --budget 40m --out "$RUNNER_TEMP/e2e-fc" 2>&1 | tee "$RUNNER_TEMP/vmlogs/scenarios.log"
+      # ---- apps_speed (full-apps FA8): each in its own step, never beside another. ----
+      # The locks of the apps' core on the runner itself, as root (FA-R425): a test that the kernel
+      # skips counts as a failure here.
+      - name: Guest tests of the core's locks (root)
+        if: ${{ always() && inputs.apps_speed }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/vmlogs"
+          bin=$(cargo test -p vam-runtime --lib --no-run --message-format=json | jq -r 'select(.profile.test == true and .target.name == "vam_runtime") | .executable' | tail -n 1)
+          [ -x "$bin" ] || { echo "no test binary for vam-runtime --lib"; exit 1; }
+          sudo env "PATH=$PATH" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_TOOLCHAIN=stable" \
+            "$bin" core_run:: landlock:: --test-threads=1 --nocapture 2>&1 | tee "$RUNNER_TEMP/vmlogs/guest-core.log"
+          if grep -q 'skipped: ' "$RUNNER_TEMP/vmlogs/guest-core.log"; then
+            echo "::error::a test of the core's locks was skipped"; exit 1
+          fi
+      # What ships is measured: a release build of vamd (the lane's own vamd is a debug build,
+      # whose drawing is many times slower).
+      - name: Release vamd for the measurement
+        if: ${{ always() && inputs.apps_speed }}
+        run: cargo build --release -p vam-orchestrator --bin vamd
+      - name: Apps speed (microVM)
+        if: ${{ always() && inputs.apps_speed }}
+        env:
+          VAM_SNAPSHOT_RESTORE: "1"
+          VAM_TIMING: "1"
+        run: |
+          mkdir -p "$RUNNER_TEMP/vmlogs"
+          mapfile -t VENV < <(env | grep -E '^VAMD?_[A-Za-z0-9_]*=')
+          sudo env "PATH=$PATH" "${VENV[@]}" VAM_E2E_SKIP_BUILD=1 VAM_E2E_VAMD="$PWD/target/release/vamd" \
+            VAM_E2E_CLI="$PWD/target/e2e-bin-vm/vam" \
+            scripts/e2e/run.sh --firecracker --scenarios a-crm-with-many-people-is-measured \
+            --budget 60m --scenario-budget 55m --out "$RUNNER_TEMP/e2e-speed" 2>&1 | tee "$RUNNER_TEMP/vmlogs/apps-speed.log"
+      # The task of the paid run with a scripted model (FA-R430): no key, not a cent. It is built
+      # in FA8 wave W2; until it is there, this says so.
+      - name: Apps free run (microVM, scripted model)
+        if: ${{ always() && inputs.apps_speed }}
+        env:
+          VAM_SNAPSHOT_RESTORE: "1"
+        run: |
+          mkdir -p "$RUNNER_TEMP/vmlogs"
+          id=a-model-builds-a-crm-from-one-message
+          if [ ! -f "e2e/scenarios/$id.yaml" ]; then
+            echo "::warning::$id is not built yet: the free run did not run"
+            exit 0
+          fi
+          mapfile -t VENV < <(env | grep -E '^VAMD?_[A-Za-z0-9_]*=')
+          sudo env "PATH=$PATH" "${VENV[@]}" VAM_E2E_SKIP_BUILD=1 VAM_E2E_VAMD="$PWD/target/e2e-bin-vm/vamd" \
+            scripts/e2e/run.sh --firecracker --bench --mock --scenarios "$id" -k 1 \
+            --out "$RUNNER_TEMP/e2e-free" 2>&1 | tee "$RUNNER_TEMP/vmlogs/apps-free-run.log"
       # Mock bench trials on the vm node: prove the real-model path's plumbing (task on the
       # microVM lane, `inputs.model`, results file) without a key or a cent. One `--bench` call per
       # task-set version (the runner refuses to mix versions), each with its own --out.
       # A failed trial (exit 1) is advisory: a warning. A usage or selection error (exit 2) means
       # the bench ran nothing, and fails the step.
       - name: Bench, mock (microVM)
-        if: always()
+        if: ${{ always() && !inputs.apps_speed }}
         env:
           VAM_SNAPSHOT_RESTORE: "1"
         run: |
@@ -599,8 +653,37 @@ jobs:
       - name: Hand the run back to the runner user
         if: always()
         run: |
-          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/e2e-fc" "$RUNNER_TEMP/e2e-fc-bench" "$RUNNER_TEMP/e2e-fc-bench-grid" "$RUNNER_TEMP/e2e-fc-bench-toolchain" "$RUNNER_TEMP/vmlogs" 2>/dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/e2e-fc" "$RUNNER_TEMP/e2e-fc-bench" "$RUNNER_TEMP/e2e-fc-bench-grid" "$RUNNER_TEMP/e2e-fc-bench-toolchain" "$RUNNER_TEMP/e2e-speed" "$RUNNER_TEMP/e2e-free" "$RUNNER_TEMP/vmlogs" 2>/dev/null || true
           find /srv/jailer/firecracker -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort | sed 's/^/jail left: /' || true
+      # The artifact store is not always reachable from review tooling: print the results in the
+      # log too, between markers, as bench.yml does.
+      - name: Apps results
+        if: ${{ always() && inputs.apps_speed }}
+        run: |
+          echo "APPS-SPEED-BEGIN"
+          md="$RUNNER_TEMP/e2e-speed/apps-speed.md"
+          if [ -s "$md" ]; then
+            echo "Measured on a GitHub runner (ubuntu-latest, $(nproc) cores, $(awk '/MemTotal/ {printf "%.0f GiB", $2/1048576}' /proc/meminfo)). A person's own server may be faster or slower."
+            cat "$md"
+            cat "$RUNNER_TEMP/e2e-speed/apps-speed.json"
+          else
+            echo "The speed measurement wrote no result: see the step 'Apps speed (microVM)'."
+            for f in "$RUNNER_TEMP"/e2e-speed/briefs/*.md; do [ -f "$f" ] && head -c 6000 "$f"; done
+          fi
+          grep -hE "^(PASS|FAIL|RED|SKIP)|^test result|scenario\(s\):" "$RUNNER_TEMP"/vmlogs/{scenarios,apps-speed,apps-free-run,guest-core}.log 2>/dev/null || true
+          echo "APPS-SPEED-END"
+      - name: Upload apps results
+        if: ${{ always() && inputs.apps_speed }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: apps-speed-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/e2e-speed/apps-speed.json
+            ${{ runner.temp }}/e2e-speed/apps-speed.md
+            ${{ runner.temp }}/e2e-free/bench-results.json
+            ${{ runner.temp }}/vmlogs/
+          if-no-files-found: warn
+          retention-days: 30
       # The artifact store is not always reachable from review tooling: print the evidence in the log too.
       - name: Scenario diagnostics
         if: always()

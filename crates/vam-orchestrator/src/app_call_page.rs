@@ -204,7 +204,9 @@ pub(crate) async fn with_page<F>(
 where
     F: Future<Output = Result<Result<StoredVersion, String>, ()>>,
 {
+    let started = std::time::Instant::now();
     let drawn = tokio::time::timeout(budget, draw).await.unwrap_or(Err(()));
+    crate::timing::app_part(crate::timing::AppPart::Drawing, started);
     if let Some(page) = page_field(page_id, version, drawn) {
         if let Some(map) = reply.body.as_object_mut() {
             map.insert("page".to_string(), page);

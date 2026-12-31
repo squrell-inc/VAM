@@ -1,0 +1,251 @@
+# Proves: FA-R420, FA-R421, FA-R422 (measuring; the numbers are in the results file)
+id: a-crm-with-many-people-is-measured
+title: A CRM with many people is measured
+description: >
+  Run only when named. The agent writes the example CRM and publishes it, fills it with 5,000
+  people and 20,000 notes of made-up data (fixed seed) and publishes it again, which has to keep
+  them. Then `scripts/bench/apps-speed.mjs` measures the speed goals and, without goals, the seven
+  things of FA-R422, and writes `apps-speed.json` and `apps-speed.md` into the run's folder. It
+  passes when everything could be measured; whether a goal is met is in the results. It runs on
+  either lane; only the microVM lane's numbers count.
+tags: [apps, slow]
+needs: process
+onlyNamed: true
+nodeEnv:
+  VAMD_APP_IDLE_SECS: "5"
+  VAM_TIMING: "1"
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+  - org-admin
+  - agent-that-makes-apps-from-the-guide
+when:
+  - chat: { text: "e2e-step:write Write the CRM", agent: agent-that-makes-apps-from-the-guide }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue, agent: agent-that-makes-apps-from-the-guide }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.title: CRM } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, fields: { status: ok } }
+  - chat: { text: "e2e-step:fill Fill it with made-up people", thread: continue, agent: agent-that-makes-apps-from-the-guide }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "people 5000 notes 20000" } }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue, agent: agent-that-makes-apps-from-the-guide }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: { at: { screen: people, values: { page: 200 } } }, contains: "Person 05000", fields: { status: ok } }
+  - node-script: { script: scripts/bench/apps-speed.mjs, as: shared-app, ownerAs: org-admin, args: ["{{pg}}"], exit: ok, sends: [write, publish, hello, big, big-publish, big-touch], contains: ["# Speed of apps"], timeout: 3200 }
+guards:
+  - vam:scripts/bench/apps-speed.mjs
+mock:
+  - when: { step: write, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/crm/app.blocks
+          content: |
+            root = Page("CRM", [menu, Back(), screen])
+            menu = Nav([people, deals], icons: {people: "users", deals: "briefcase"})
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/crm/screens/people.blocks
+            content: |
+              route people(q: text = "", page: integer = 1) "People"
+              screen = Column([top, table, Pages(data.people)])
+              top = Row([find, add])
+              find = Form("go_people", [Input("q", "Find a person or company", value: data.here.q)], submit: "Find")
+              add = Form("add_person", [Input("name", "Name", required: true), Input("company", "Company", required: true)], submit: "Add")
+              table = Table(data.people, [Col("Name", item.name), Col("Company", item.company)], actions: [Go("Open", person, id: item.id)], empty: "Nobody found")
+        - name: write_file
+          args:
+            path: apps/crm/screens/person.blocks
+            content: |
+              route person(id: integer) "Person"
+              screen = Column([Heading(data.person.name), Text(data.person.company), body])
+              body = Grid([Column([theirs, talks], span: 2), Column([add_deal, note], span: 1)], cols: 3, gap: "large")
+              theirs = List(data.deals_of, DealCard(item), empty: "No deals yet")
+              add_deal = Form("add_deal", [Input("title", "Deal", required: true), Number("value", "Worth", required: true)], values: {person: data.person.id}, submit: "Add deal")
+              note = Form("add_note", [Input("what", "Write a note", required: true)], values: {person: data.person.id}, submit: "Save note")
+              talks = List(data.talks, Talk(item), empty: "Nothing yet")
+        - name: write_file
+          args:
+            path: apps/crm/screens/deals.blocks
+            content: |
+              route deals(stage: text = "") "Deals"
+              screen = Column([all, stages, cards])
+              all = Go("All deals", deals)
+              stages = List(data.stages, Go("{item.stage} ({item.n})", deals, stage: item.stage), cols: 4)
+              cards = List(data.deals, DealCard(item), empty: "No deals here")
+        - name: write_file
+          args:
+            path: apps/crm/screens/deal.blocks
+            content: |
+              route deal(id: integer) "Deal"
+              screen = Column([Heading(data.deal.title), facts, offer, won, lost, see])
+              facts = Row([Stat("Worth", money(data.deal.value)), Stat("Stage", data.deal.stage)])
+              offer = Button("Send offer", "offer_deal", values: {id: data.deal.id}, when: data.deal.stage == "Lead")
+              won = Button("Won", "win_deal", values: {id: data.deal.id}, confirm: "Mark this deal as won?", when: data.deal.stage == "Offer")
+              lost = Button("Lost", "lose_deal", values: {id: data.deal.id}, tone: "danger", confirm: "Mark this deal as lost?", when: data.deal.stage == "Lead" || data.deal.stage == "Offer")
+              see = Go("See {data.deal.name}", person, id: data.deal.person)
+        - name: write_file
+          args:
+            path: apps/crm/parts/cards.blocks
+            content: |
+              DealCard(d) = Card([Text(money(d.value)), Text(d.stage, tone: "muted")], title: d.title, actions: [Go("Open", deal, id: d.id)])
+              Talk(t) = Row([Text(date(t.at), tone: "muted"), Text(t.what)])
+        - name: write_file
+          args:
+            path: apps/crm/queries.sql
+            content: |
+              -- name: people :page 25
+              select id, name, company from person where instr(lower(name || ' ' || company), lower(:q)) > 0 order by name, id;
+
+              -- name: person :one
+              select id, name, company from person where id = :id;
+
+              -- name: talks :many
+              select at, what from talk where person = :id order by id desc;
+
+              -- name: deals_of :many
+              select id, title, value, stage from deal where person = :id order by id;
+
+              -- name: stages :many
+              select stage, count(*) as n from deal group by stage order by stage;
+
+              -- name: deals :many
+              select id, title, value, stage from deal where :stage = '' or stage = :stage order by value desc, id;
+
+              -- name: deal :one
+              select d.id, d.person, d.title, d.value, d.stage, p.name from deal d join person p on p.id = d.person where d.id = :id;
+        - name: write_file
+          args:
+            path: apps/crm/actions.sql
+            content: |
+              -- name: add_deal (person: integer, title: text, value: number) :free "Deal added"
+              -- A new lead for a person
+              insert into deal (person, title, value, stage) values (:person, :title, :value, 'Lead');
+
+              -- name: add_note (person: integer, what: text) :free "Note saved"
+              -- A talk or note, dated today
+              insert into talk (person, at, what) values (:person, date('now'), :what);
+
+              -- name: offer_deal (id: integer) :free "Moved to Offer"
+              -- Moves a lead to Offer
+              insert into talk (person, at, what) select person, date('now'), title || ' moved to Offer' from deal where id = :id and stage = 'Lead';
+              update deal set stage = 'Offer' where id = :id and stage = 'Lead';
+
+              -- name: win_deal (id: integer) :ask "Deal won"
+              -- Closes an offer as won, for good
+              update deal set stage = 'Won' where id = :id and stage = 'Offer';
+
+              -- name: lose_deal (id: integer) :ask "Deal lost"
+              -- Closes an open deal as lost, for good
+              update deal set stage = 'Lost' where id = :id and stage in ('Lead', 'Offer');
+        - name: write_file
+          args:
+            path: apps/crm/logic/people.js
+            content: |
+              // name: add_person (name: text, company: text) :free "{name} added"
+              // Adds a person and opens them
+              function add_person({ name, company }) {
+                if (app.one('select 1 from person where name = :name and company = :company', { name, company })) app.stop('Already here.');
+                const id = app.run('insert into person (name, company) values (:name, :company)', { name, company });
+                app.go('person', { id });
+              }
+        - name: write_file
+          args:
+            path: apps/crm/tables.sql
+            content: |
+              -- one row per person
+              create table person (id integer primary key, name text not null, company text not null);
+              -- moves: deal.stage Lead > Offer | Lost, Offer > Won | Lost
+              create table deal (id integer primary key, person integer not null, title text not null, value real not null, stage text not null);
+              -- one row per talk or note
+              create table talk (id integer primary key, person integer not null, at date not null, what text not null);
+        - name: write_file
+          args:
+            path: apps/crm/sample.sql
+            content: |
+              insert into person (name, company) values ('Mira Shah', 'Harbour Books'), ('Tom Hale', 'Elm Bakery');
+              insert into deal (person, title, value, stage) values (1, 'Shop refit', 4200, 'Lead'), (2, 'Autumn order', 900, 'Offer');
+              insert into talk (person, at, what) values (1, '2026-12-01', 'Met at the fair');
+        - name: write_file
+          args:
+            path: apps/crm/look.json
+            content: |
+              {"colour": "teal"}
+        - name: write_file
+          args:
+            path: apps/crm/design/app.css
+            content: |
+              .DealCard { border-left: 3px solid var(--h-main); transition: border-color var(--h-fast); }
+              .DealCard:hover { border-color: var(--h-deep); }
+              .facts .Stat-value { color: var(--h-deep); }
+  - when: { step: fill, stepStart: true }
+    reply:
+      toolCall:
+        name: run
+        args:
+          command: |
+            python3 - <<'PY'
+            import os, random, sqlite3
+            r = random.Random(42)
+            os.makedirs('apps/crm/data', exist_ok=True)
+            db = sqlite3.connect('apps/crm/data/app.db')
+            db.executescript(open('apps/crm/tables.sql').read().replace('create table', 'create table if not exists'))
+            for t in ('person', 'deal', 'talk'):
+                db.execute('delete from ' + t)
+            words = 'called about the spring order and asked for a quote met at the fair sent the price list'.split()
+            db.executemany('insert into person (id, name, company) values (?, ?, ?)', [(i, 'Person %05d' % i, 'Company %03d' % r.randrange(1, 401)) for i in range(1, 5001)])
+            db.executemany('insert into talk (person, at, what) values (?, ?, ?)', [(1 + i % 5000, '2026-%02d-%02d' % (1 + r.randrange(12), 1 + r.randrange(28)), ' '.join(r.choice(words) for _ in range(10))) for i in range(20000)])
+            db.executemany('insert into deal (person, title, value, stage) values (?, ?, ?, ?)', [(1 + r.randrange(5000), 'Deal %d' % i, r.randrange(100, 20000), r.choice(['Lead', 'Offer', 'Won', 'Lost'])) for i in range(1000)])
+            db.commit()
+            print('people', db.execute('select count(*) from person').fetchone()[0], 'notes', db.execute('select count(*) from talk').fetchone()[0])
+            PY
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/crm/app.blocks, kind: app, title: CRM } } }
+  - when: { step: hello, stepStart: true }
+    reply: { text: Hello. }
+  - when: { step: big, stepStart: true }
+    reply:
+      toolCall:
+        name: run
+        args:
+          command: |
+            python3 - <<'PY'
+            import os
+            os.makedirs('apps/big/screens', exist_ok=True)
+            w = lambda p, t: open('apps/big/' + p, 'w').write(t)
+            w('app.blocks', 'root = Page("Big 1", [menu, screen])\nmenu = Nav([s00])\n')
+            for i in range(40):
+                links = ', '.join('Go("Screen %d", s%02d)' % (j, j) for j in (i - 1, i + 1) if 0 <= j < 40)
+                w('screens/s%02d.blocks' % i, 'route s%02d() "Screen %d"\nscreen = Column([Heading("Screen %d"), list, %s])\nlist = List(data.things, Text(item.name), empty: "Nothing yet")\n' % (i, i, i, links))
+            w('queries.sql', '-- name: things :many\nselect id, name from thing order by id;\n')
+            w('tables.sql', '-- one row per thing\ncreate table thing (id integer primary key, name text not null);\n')
+            w('actions.sql', '-- name: add_thing (name: text) :free "Added"\n-- Adds a thing\ninsert into thing (name) values (:name);\n')
+            print('40 screens written')
+            PY
+  - when: { step: big-publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/big/app.blocks, kind: app, title: Big } } }
+  - when: { step: big-touch, stepStart: true }
+    reply:
+      toolCall:
+        name: run
+        args:
+          command: |
+            python3 - <<'PY'
+            import re
+            p = 'apps/big/app.blocks'
+            t = open(p).read()
+            open(p, 'w').write(re.sub(r'Big (\d+)', lambda m: 'Big %d' % (int(m.group(1)) + 1), t))
+            print('changed')
+            PY
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: run }
+    reply: { text: Done. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

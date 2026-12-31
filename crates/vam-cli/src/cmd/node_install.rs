@@ -458,8 +458,8 @@ pub(crate) fn kit_line(explicit: Option<&Path>) -> Option<Line> {
     })
 }
 
-/// A hash of what goes into the image: the build script, the base files, the guest runtime
-/// source and the lockfile. Recorded in `rootfs.stamp` after a build here.
+/// A hash of what goes into the image: the build script, the base files, the source of every
+/// crate and spec file the guest binaries are built from, and the lockfile. Recorded in `rootfs.stamp` after a build here.
 fn build_stamp(checkout: &Path) -> String {
     fn walk(p: &Path, out: &mut Vec<PathBuf>) {
         if let Ok(rd) = std::fs::read_dir(p) {
@@ -479,7 +479,22 @@ fn build_stamp(checkout: &Path) -> String {
         checkout.join("Cargo.lock"),
     ];
     walk(&checkout.join("scripts/base"), &mut files);
-    walk(&checkout.join("crates/vam-runtime"), &mut files);
+    // Everything compiled into the guest binaries: the same list as GUEST_CRATES in
+    // scripts/e2e/firecracker-assets.sh.
+    for dir in [
+        "crates/vam-app",
+        "crates/vam-ask",
+        "crates/vam-doc",
+        "crates/vam-page",
+        "crates/vam-runtime",
+        "crates/vam-security",
+        "crates/vam-spec",
+        "crates/vam-vsock",
+        "spec/jig",
+        "spec/page",
+    ] {
+        walk(&checkout.join(dir), &mut files);
+    }
     files.retain(|p| !p.components().any(|c| c.as_os_str() == "target"));
     files.sort();
     let mut h = Sha256::new();
