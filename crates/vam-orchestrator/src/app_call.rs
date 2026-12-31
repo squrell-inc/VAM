@@ -797,6 +797,10 @@ async fn admit(job: &CallJob, mut ctx: CallContext) -> Reply {
             if let Err(reply) = still_let_in(job) {
                 return refuse_and_free(&job.store, &ctx.call_id, reply);
             }
+            // It may have been passed on while this waited, also with no new version: the
+            // machine and its data are those of the owner of now (team-apps TA-R201).
+            ctx.owner.clone_from(&now.owner_user_id);
+            ctx.page.owner_user_id.clone_from(&now.owner_user_id);
             if let Err(reply) = core_press::published_since(job, &mut ctx, now).await {
                 return refuse(&job.store, &ctx.call_id, reply);
             }

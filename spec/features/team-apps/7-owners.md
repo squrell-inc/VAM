@@ -152,6 +152,7 @@ One pull request. Needs phase 2 only. Can be built beside phases 4, 5 and 6; the
 | 2026-12-30 | TA-R51 | B | coordinator for Roshan | | A new route for the owner and, for a closed account, an admin (TA-R200). In the design |
 | 2026-12-30 | TA-R53 | B | coordinator for Roshan | | Sharing and deleting no longer wait for good (TA-R200). In the design |
 | 2026-12-30 | TA-R59 | B | coordinator for Roshan | | A second kind of notice about shared apps (TA-R205) |
+| 2026-12-31 | TA-R200 | B | coordinator for Roshan | | The check "that person is the owner already" (400) comes after access (403, 404), not with the body: a stranger can't learn that an app exists (TA-R46). Body and `person_not_active` stay first |
 
 ## Questions to the owner
 
