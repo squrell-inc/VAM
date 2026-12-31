@@ -373,6 +373,8 @@ pub struct Engine {
     node_reader_touched: bool,
     /// The `nodeEnv` the running vamd was started with; a scenario with another one restarts it.
     node_env_applied: std::collections::BTreeMap<String, String>,
+    /// The run's `--out` folder: `node-script` steps get it as `VAM_OUT`.
+    run_dir: Option<std::path::PathBuf>,
     /// The folders under the node's `suspend/` when the scenario started; the suspend steps look
     /// only at folders made since.
     suspend_baseline: Vec<std::path::PathBuf>,
@@ -426,6 +428,7 @@ impl Engine {
             node_gateway_touched: false,
             node_reader_touched: false,
             node_env_applied: std::collections::BTreeMap::new(),
+            run_dir: None,
             suspend_baseline: Vec::new(),
             model_provider: None,
             mode_override: None,
@@ -701,6 +704,11 @@ impl Engine {
             ..Ctx::default()
         };
         self.deadline = Instant::now() + self.cfg.scenario_budget;
+    }
+
+    /// Sets the run's `--out` folder.
+    pub fn set_run_dir(&mut self, dir: std::path::PathBuf) {
+        self.run_dir = Some(dir);
     }
 
     /// Gives the next scenario this budget instead of the configured one (an image build takes
