@@ -42,8 +42,7 @@ then:
 guards:
   - vam:crates/vam-orchestrator/src/pages_skill.rs
   - vam:crates/vam-orchestrator/skills/vam-pages/SKILLS.head.md
-# The files below are a cut-down form of apps/harbour of the playground. The wave that writes
-# guide/crm/ puts its files here; a unit test compares the two.
+# The files of the mock are those of skills/vam-pages/crm/; a unit test compares the two.
 # A guest of this lane is a process, so its skills folder is beside the workspace.
 mock:
   - when: { step: load, stepStart: true }
@@ -60,14 +59,15 @@ mock:
           path: apps/crm/app.blocks
           content: |
             root = Page("CRM", [menu, Back(), screen])
-            menu = Nav([people, deals], icons: {people: "home", deals: "chart"})
+            menu = Nav([people, deals], icons: {people: "users", deals: "briefcase"})
       alsoToolCalls:
         - name: write_file
           args:
             path: apps/crm/screens/people.blocks
             content: |
-              route people(q: text = "") "People"
-              screen = Column([find, add, table])
+              route people(q: text = "", page: integer = 1) "People"
+              screen = Column([top, table, Pages(data.people)])
+              top = Row([find, add])
               find = Form("go_people", [Input("q", "Find a person or company", value: data.here.q)], submit: "Find")
               add = Form("add_person", [Input("name", "Name", required: true), Input("company", "Company", required: true)], submit: "Add")
               table = Table(data.people, [Col("Name", item.name), Col("Company", item.company)], actions: [Go("Open", person, id: item.id)], empty: "Nobody found")
@@ -76,8 +76,9 @@ mock:
             path: apps/crm/screens/person.blocks
             content: |
               route person(id: integer) "Person"
-              screen = Column([Heading(data.person.name), Text(data.person.company), their_deals, add_deal, note, talks])
-              their_deals = List(data.deals_of, DealCard(item), empty: "No deals yet")
+              screen = Column([Heading(data.person.name), Text(data.person.company), body])
+              body = Grid([Column([theirs, talks], span: 2), Column([add_deal, note], span: 1)], cols: 3, gap: "large")
+              theirs = List(data.deals_of, DealCard(item), empty: "No deals yet")
               add_deal = Form("add_deal", [Input("title", "Deal", required: true), Number("value", "Worth", required: true)], values: {person: data.person.id}, submit: "Add deal")
               note = Form("add_note", [Input("what", "Write a note", required: true)], values: {person: data.person.id}, submit: "Save note")
               talks = List(data.talks, Talk(item), empty: "Nothing yet")
@@ -85,28 +86,33 @@ mock:
           args:
             path: apps/crm/screens/deals.blocks
             content: |
-              route deals() "Deals"
-              screen = List(data.deals, DealCard(item), empty: "No deals here")
+              route deals(stage: text = "") "Deals"
+              screen = Column([all, stages, cards])
+              all = Go("All deals", deals)
+              stages = List(data.stages, Go("{item.stage} ({item.n})", deals, stage: item.stage), cols: 4)
+              cards = List(data.deals, DealCard(item), empty: "No deals here")
         - name: write_file
           args:
             path: apps/crm/screens/deal.blocks
             content: |
               route deal(id: integer) "Deal"
-              screen = Column([Heading(data.deal.title), Text(data.deal.stage), offer, won, see])
-              offer = Button("Send offer", "move_deal", values: {id: data.deal.id, to: "Offer"})
-              won = Button("Won", "move_deal", values: {id: data.deal.id, to: "Won"})
-              see = Go("See the person", person, id: data.deal.person)
+              screen = Column([Heading(data.deal.title), facts, offer, won, lost, see])
+              facts = Row([Stat("Worth", money(data.deal.value)), Stat("Stage", data.deal.stage)])
+              offer = Button("Send offer", "move_deal", values: {id: data.deal.id, to: "Offer"}, when: data.deal.stage == "Lead")
+              won = Button("Won", "move_deal", values: {id: data.deal.id, to: "Won"}, when: data.deal.stage == "Offer")
+              lost = Button("Lost", "lose_deal", values: {id: data.deal.id}, tone: "danger", confirm: "Mark this deal as lost?", when: data.deal.stage == "Lead" || data.deal.stage == "Offer")
+              see = Go("See {data.deal.name}", person, id: data.deal.person)
         - name: write_file
           args:
             path: apps/crm/parts/cards.blocks
             content: |
-              DealCard(d) = Card([Text(d.stage)], title: d.title, actions: [Go("Open", deal, id: d.id)])
-              Talk(t) = Row([Text(t.at), Text(t.what)])
+              DealCard(d) = Card([Text(money(d.value)), Text(d.stage, tone: "muted")], title: d.title, actions: [Go("Open", deal, id: d.id)])
+              Talk(t) = Row([Text(date(t.at), tone: "muted"), Text(t.what)])
         - name: write_file
           args:
             path: apps/crm/queries.sql
             content: |
-              -- name: people :many
+              -- name: people :page 25
               select id, name, company from person where instr(lower(name || ' ' || company), lower(:q)) > 0 order by name, id;
 
               -- name: person :one
@@ -118,16 +124,19 @@ mock:
               -- name: deals_of :many
               select id, title, value, stage from deal where person = :id order by id;
 
+              -- name: stages :many
+              select stage, count(*) as n from deal group by stage order by stage;
+
               -- name: deals :many
-              select id, title, value, stage from deal order by id;
+              select id, title, value, stage from deal where :stage = '' or stage = :stage order by value desc, id;
 
               -- name: deal :one
-              select id, person, title, value, stage from deal where id = :id;
+              select d.id, d.person, d.title, d.value, d.stage, p.name from deal d join person p on p.id = d.person where d.id = :id;
         - name: write_file
           args:
             path: apps/crm/actions.sql
             content: |
-              -- name: add_deal (person: integer, title: text, value: integer) :free "Deal added"
+              -- name: add_deal (person: integer, title: text, value: number) :free "Deal added"
               insert into deal (person, title, value, stage) values (:person, :title, :value, 'Lead');
 
               -- name: add_note (person: integer, what: text) :free "Note saved"
@@ -136,14 +145,19 @@ mock:
               -- name: move_deal (id: integer, to: text) :free "Moved to {to}"
               update deal set stage = :to where id = :id;
               insert into talk (person, at, what) select person, date('now'), title || ' moved to ' || :to from deal where id = :id;
+
+              -- name: lose_deal (id: integer) :ask "Deal lost"
+              update deal set stage = 'Lost' where id = :id;
         - name: write_file
           args:
             path: apps/crm/logic/people.js
             content: |
               // name: add_person (name: text, company: text) :free "{name} added"
+              // Adds a person and opens them
               function add_person({ name, company }) {
-                const id = app.run("insert into person(name, company) values (:name, :company)", { name, company });
-                app.go("person", { id });
+                if (app.one('select 1 from person where name = :name and company = :company', { name, company })) app.stop('Already here.');
+                const id = app.run('insert into person (name, company) values (:name, :company)', { name, company });
+                app.go('person', { id });
               }
         - name: write_file
           args:
@@ -151,11 +165,10 @@ mock:
             content: |
               -- one row per person
               create table person (id integer primary key, name text not null, company text not null);
-              -- one row per deal
-              create table deal (id integer primary key, person integer not null, title text not null, value integer not null, stage text not null);
-              -- one row per talk or note
-              create table talk (id integer primary key, person integer not null, at text not null, what text not null);
               -- moves: deal.stage Lead > Offer | Lost, Offer > Won | Lost
+              create table deal (id integer primary key, person integer not null, title text not null, value real not null, stage text not null);
+              -- one row per talk or note
+              create table talk (id integer primary key, person integer not null, at date not null, what text not null);
         - name: write_file
           args:
             path: apps/crm/sample.sql
@@ -177,5 +190,4 @@ mock:
     reply: { text: Tested. }
   - when: { toolName: page_publish }
     reply: { text: Published. }
-status: pending
-expectFail: { step: then.0, class: product }
+status: active

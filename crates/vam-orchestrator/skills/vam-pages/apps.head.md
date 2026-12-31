@@ -19,6 +19,7 @@ read `actions.sql`. More, each in this folder, `/mnt/drive9/skills/vam-pages/`:
 - `screens.md`: read it when the app needs more than one view, a record's own page, search or paging.
 - `logic.md`: read it when SQL isn't enough, a screen works out data, or a press takes a list of rows.
 - `parts.md`: read it for a block used twice, a drawing of your own, or a button that calls a tool.
+- `crm.md`: read it to start an app with records that have screens of their own: a whole CRM.
 
 ## An app with a `page.json`
 

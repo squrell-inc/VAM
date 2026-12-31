@@ -80,7 +80,7 @@ Only these names. A name from the data that is not here shows no icon.
 
 ## Example: app with a menu
 
-page.json actions: `start_week {}`, `finish {id: integer required}`
+`actions.sql` has `start_week ()`, `finish (id: integer)`
 ```
 root = Page("Studio", [Nav([overview, tasks, projects, people, reports])], updated: data.updated_at)
 overview = Screen("Overview", [numbers, late], icon: "home", actions: [Button("Start the week", "start_week", icon: "send")])

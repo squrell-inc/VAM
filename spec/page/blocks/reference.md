@@ -98,7 +98,7 @@ trend = LineChart(data.months, "month", ["spend", "budget"], names: ["Spent", "B
 `item.month` and `item.spend` work in place of the strings.
 
 ## Example: app
-page.json actions: `add_expense {note: string required, amount: number required, category: string required}`, `approve {id: integer required}`
+`actions.sql` has `add_expense (note: text, amount: number, category: text)`, `approve (id: integer)`
 ```
 root = Page("Petty cash", [stats, main], updated: data.updated_at)
 main = Grid([Column([table], span: 2), Column([new], span: 1)], cols: 3, gap: "large")
