@@ -13399,9 +13399,15 @@ components:
           required: [kind]
           properties:
             kind: { type: string, enum: [user, agent, vam] }
-            userId: { type: string, description: With `user`. }
-            displayName: { type: string, description: With `user`. }
-            runId: { type: string, description: With `agent`. }
+            userId: { type: string, description: "With `user`, and with an `agent` that pressed in a shared app: the person it works for." }
+            displayName: { type: string, description: "With `userId`." }
+            agent:
+              type: object
+              description: "With an `agent` that pressed in a shared app."
+              required: [name]
+              properties:
+                name: { type: string, description: "Empty when the agent is gone." }
+            runId: { type: string, description: "With `agent`. Left out for a press in a shared app by a colleague's run." }
         action: { type: string, nullable: true, description: "The button's name in `page.json`, for a press of this app." }
         pageVersion: { type: integer, nullable: true, description: The app version then in use. }
         sizeBytes: { type: integer }

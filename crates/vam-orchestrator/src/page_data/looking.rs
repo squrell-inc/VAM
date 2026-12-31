@@ -73,7 +73,7 @@ pub fn list(
     let mut shown: Vec<&Version> = versions.iter().filter(older).take(size + 1).collect();
     let more = shown.len() > size;
     shown.truncate(size);
-    let entries: Result<Vec<Value>, _> = shown.iter().map(|v| entry(store, id, v)).collect();
+    let entries: Result<Vec<Value>, _> = shown.iter().map(|v| entry(store, page, v)).collect();
     let body = json!({
         "state": state.as_str(),
         "stateReason": reason.filter(|_| state != State::Safe),
@@ -114,20 +114,56 @@ fn cause_word(version: &Version, press: Option<&CallRow>) -> &'static str {
     }
 }
 
+/// The `by` of a press by an agent. In an app's own place it also names the person the agent works
+/// for and the agent, and it keeps a colleague's run from the owner (team-apps TA-R106).
+pub(crate) fn agent_by(
+    store: &SqliteWorkflowStore,
+    owner_user_id: &str,
+    press: &CallRow,
+) -> Result<Value, OrchestratorError> {
+    let run_id = press.agent_run.as_deref().unwrap_or_default();
+    if !store.is_app_place(&press.space_id)? {
+        return Ok(json!({ "kind": "agent", "runId": run_id }));
+    }
+    let mut by = json!({
+        "kind": "agent",
+        "userId": press.user_id,
+        "displayName": store.shown_name(&press.user_id),
+        "agent": { "name": agent_of(store, run_id, &press.user_id) },
+    });
+    if press.user_id == owner_user_id {
+        by["runId"] = json!(run_id);
+    }
+    Ok(by)
+}
+
+/// The name of the run's agent, or "" when the run or the agent is gone.
+fn agent_of(store: &SqliteWorkflowStore, run_id: &str, person: &str) -> String {
+    store
+        .get_run_spec_context(run_id)
+        .ok()
+        .and_then(|(_, _, agent_urn)| agent_urn)
+        .and_then(|urn| store.get_agent_record_admitted(&urn, person, true).ok())
+        .and_then(|record| record.spec)
+        .map(|spec| spec.display_name.trim().to_string())
+        .unwrap_or_default()
+}
+
 fn entry(
     store: &SqliteWorkflowStore,
-    page_id: &str,
+    page: &PageRow,
     version: &Version,
 ) -> Result<Value, OrchestratorError> {
     let facts = &version.facts;
-    let press = press_of(store, page_id, version)?;
+    let press = press_of(store, &page.page_id, version)?;
     let cause = cause_word(version, press.as_ref());
     // The agent that pressed the button, when it was no person (UA-R38).
-    let agent_run = press.as_ref().and_then(|call| call.agent_run.as_deref());
+    let agent = press.as_ref().filter(|call| call.agent_run.is_some());
     let by = match cause {
-        "press" | "failed_press" if agent_run.is_some() => {
-            json!({ "kind": "agent", "runId": agent_run })
-        }
+        "press" | "failed_press" if agent.is_some() => agent
+            .map(|call| agent_by(store, &page.owner_user_id, call))
+            .transpose()?
+            .unwrap_or_default(),
         _ if facts.who == "vam" => json!({ "kind": "vam" }),
         "moved_in" | "new_app" => json!({ "kind": "vam" }),
         // Changed tables are saved after a publish, by its run, or before a press, by VAM.

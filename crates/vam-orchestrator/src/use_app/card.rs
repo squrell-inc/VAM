@@ -3,6 +3,7 @@
 use serde_json::Value;
 
 use super::ask::Question;
+use super::shared::only_its_words;
 use super::{folder, CheckedPress, Cleared, Published};
 use crate::whose_words::Verdict;
 
@@ -54,12 +55,17 @@ fn shown_value(value: &Value) -> String {
     }
 }
 
-/// `"Petty cash" (apps/petty-cash)`. A quote mark in the title can't end it early.
+/// `"Petty cash" (apps/petty-cash)`, or `"Harbour CRM" (shared by Omar)`. A quote mark in the
+/// title can't end it early.
 fn named(app: &Published) -> String {
+    let which = match &app.shared {
+        Some(shared) => shared.said(),
+        None => folder(&app.page).to_string(),
+    };
     format!(
         "\"{}\" ({})",
         shown(&app.page.title).replace('"', "'"),
-        shown(folder(&app.page))
+        shown(&which)
     )
 }
 
@@ -198,7 +204,11 @@ impl Card {
                 "this app was published before its buttons were marked"
             });
         }
-        if !matches!(words, Verdict::Clear(_)) {
+        // A free button of a shared app stays free although colleagues wrote its data (TA-R111).
+        let excused = press.app.shared.is_some()
+            && !press.app.manifest.asks_first(&press.button)
+            && only_its_words(words, &press.app.page.page_id);
+        if !matches!(words, Verdict::Clear(_)) && !excused {
             reasons.push(
                 words
                     .card_reason()

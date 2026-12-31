@@ -1221,3 +1221,12 @@ features:
       - catalog-and-key-scopes-never-make-an-agent-admin
       - a-demoted-or-deactivated-admin-is-handled-by-the-rule
       - access-follows-the-agent-across-its-releases
+  - id: agents-use-shared-apps
+    area: "Pages and apps"
+    surface: "tool use_app on apps shared with the person"
+    dev: [runtime/tools]
+    arch: [security/permissions, security/run-receipt]
+    proves:
+      - an-agent-asks-and-presses-a-shared-app
+      - an-agent-is-refused-like-its-person
+      - a-free-button-of-a-shared-app-stays-free

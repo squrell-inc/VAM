@@ -648,7 +648,7 @@ pub(crate) fn app_has_moved() -> Reply {
         409,
         "FailedPrecondition",
         "app_changed",
-        "the app is shared and lives in its own place now; an agent can't use it yet",
+        "the app is shared now and has moved, call again",
     )
 }
 
@@ -1696,7 +1696,7 @@ pub fn receipt_lines(store: &SqliteWorkflowStore, run_id: &str) -> Vec<Value> {
             } else {
                 ("owner", RECEIPT_NOTE)
             };
-            json!({
+            let mut line = json!({
                 "callId": c.call_id,
                 "pageId": c.page_id,
                 "version": c.version,
@@ -1705,9 +1705,25 @@ pub fn receipt_lines(store: &SqliteWorkflowStore, run_id: &str) -> Vec<Value> {
                 "by": by,
                 "reportedBy": "guest",
                 "note": note,
-            })
+            });
+            // A shared app is not the run's own, so its line says which and whose (TA-R106).
+            if let Some(page) = shared_page_of(store, c) {
+                line["title"] = json!(page.title);
+                line["owner"] = json!(store.shown_name(&page.owner_user_id));
+            }
+            line
         })
         .collect()
+}
+
+/// The page of a press in an app's own place, while it exists and the person who pressed may
+/// still see it: a title and an owner's name can change after that ends.
+fn shared_page_of(store: &SqliteWorkflowStore, call: &CallRow) -> Option<PageRow> {
+    let page_id = call.page_id.as_deref()?;
+    if !store.is_app_place(&call.space_id).ok()? {
+        return None;
+    }
+    let_in(store, page_id, &call.user_id, Level::Look).ok()
 }
 
 /// How a receipt line reads (AP-R24).
