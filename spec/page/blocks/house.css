@@ -1,0 +1,49 @@
+/* The house names of an app's design and the three ready effects (full-apps FA-R337, FA-R341). Sent after
+ * blocks.css, only with a page that uses one. The colours stand under the selector list of the first rule of
+ * blocks.css: a menu in the company colour and the light panel of an `Html` block set --b-* again, so these are
+ * worked out there again too. No rule names a colour but as the fallback of a theme. */
+:root, :root[data-vam-mode=dark] .vam-b-html,
+:root[data-vam-menu] .vam-b-nav, :root[data-vam-menu] .vam-b-shell > .vam-b-head,
+:root[data-vam-menu] .vam-b-shell > .vam-b-head dialog, :root[data-vam-menu] .vam-b-shell > .vam-b-head [popover] {
+  --h-main: var(--vam-brand, #1f6feb);
+  --h-on-main: var(--vam-brand-text, #fff);
+  --h-deep: color-mix(in srgb, var(--b-link) 80%, var(--b-ink));
+  --h-soft: color-mix(in srgb, var(--b-link) 12%, var(--b-raised));
+  --h-ground: var(--b-alt);
+  --h-paper: var(--b-raised);
+  --h-ink: var(--b-ink);
+  --h-quiet: var(--b-soft);
+  --h-line: var(--b-edge);
+  --h-good: var(--b-good);
+  --h-warn: var(--b-warn);
+  --h-bad: var(--b-danger);
+}
+/* A menu in the company colour takes the quiet text on itself and on a shade that is near it, and no other. */
+:root[data-vam-menu]:not([data-vam-contrast=high]) .vam-b-nav, :root[data-vam-menu]:not([data-vam-contrast=high]) .vam-b-shell > .vam-b-head {
+  --h-ground: var(--b-raised);
+  --h-soft: color-mix(in srgb, var(--b-link) 4%, var(--b-raised));
+}
+/* The page itself: a widget and the small look are on their paper. */
+:root {
+  --h-ground: var(--b-canvas);
+  --h-t1: 2rem;
+  --h-t2: 1.5rem;
+  --h-t3: 1.25rem;
+  --h-t4: 1rem;
+  --h-t5: 0.875rem;
+  --h-t6: 0.75rem;
+  --h-r1: var(--b-ctl);
+  --h-r2: var(--b-wide);
+  --h-r3: var(--b-pill);
+  --h-fast: calc(0.15s * var(--b-motion));
+  --h-slow: calc(0.4s * var(--b-motion));
+  --h-ease: var(--b-ease);
+}
+@media screen and (prefers-reduced-motion: no-preference) {
+  :root[data-vam-opening] .fx-rise { animation: vam-b-rise calc(0.4s * var(--b-motion)) var(--b-ease) backwards; }
+  :root[data-vam-opening] .fx-draw { animation: vam-b-draw calc(0.6s * var(--b-motion)) var(--b-ease) backwards; }
+  .fx-lift { transition: transform var(--b-lift-time); }
+}
+@media screen and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .fx-lift:hover { transform: translateY(-2px); }
+}

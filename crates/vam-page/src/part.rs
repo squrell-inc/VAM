@@ -6,6 +6,7 @@
 //! [`clean_part`] takes one fragment alone, so an element left open ends with it. It never uses
 //! the rules of a page drawn from Blocks.
 
+use crate::house::{HOUSE_COLOURS, HOUSE_SIZES};
 use crate::issue::{IssueKind, PageIssue};
 use crate::{
     html, CleanOptions, CleanPage, FileSource, Limits, ReadError, MAX_DRAWN_ELEMENTS, WHOLE_TIMES,
@@ -109,7 +110,9 @@ const PAINT_WORDS: &[&str] = &["none", "currentColor", "inherit", "transparent"]
 /// Whether a part may have this class.
 pub fn part_class_allowed(class: &str) -> bool {
     let low = class.to_ascii_lowercase();
-    PART_EFFECTS.contains(&class) || !PART_CLASS_PREFIXES.iter().any(|p| low.starts_with(p))
+    PART_EFFECTS.contains(&class)
+        || !class.starts_with(char::is_uppercase)
+            && !PART_CLASS_PREFIXES.iter().any(|p| low.starts_with(p))
 }
 
 /// Whether a part may set this `style` property.
@@ -334,12 +337,12 @@ pub(crate) fn attributes(
                 }),
             _ if PAINT_ATTRS.contains(&lower) => value
                 .split_ascii_whitespace()
-                .any(|w| !PAINT_WORDS.iter().any(|p| p.eq_ignore_ascii_case(w)))
+                .any(|w| !paint_word(w))
                 .then(|| {
                     (
                         IssueKind::AttributeNotAllowed,
                         format!("`{name}` may not give a colour of its own"),
-                        "write none or currentColor",
+                        "write none, currentColor or a house name such as var(--h-main)",
                     )
                 }),
             "clip-path" if value.to_ascii_lowercase().contains("url") => {
@@ -352,6 +355,9 @@ pub(crate) fn attributes(
         }
     }
     if let Some(style) = style {
+        if let Some((message, fix)) = style_value_fault(style) {
+            refuse(IssueKind::CssParse, message, fix);
+        }
         if style.to_ascii_lowercase().contains("url(") {
             refuse(
                 IssueKind::OutsideAddress,
@@ -377,6 +383,89 @@ pub(crate) fn attributes(
         }
     }
     out
+}
+
+/// Whether a paint attribute may say this: a plain word, or one house colour and nothing more.
+fn paint_word(word: &str) -> bool {
+    let house = word
+        .strip_prefix("var(--h-")
+        .and_then(|w| w.strip_suffix(')'));
+    house.is_some_and(|name| HOUSE_COLOURS.contains(&name))
+        || PAINT_WORDS.iter().any(|p| p.eq_ignore_ascii_case(word))
+}
+
+/// What the values of a `style` may not say (full-apps FA-R339, FA-R335), judged on what the CSS
+/// tokenizer reads, so that escapes and comments change nothing.
+pub fn style_value_fault(style: &str) -> Option<(String, &'static str)> {
+    let mut input = cssparser::ParserInput::new(style);
+    value_fault(&mut cssparser::Parser::new(&mut input), 0)
+}
+
+fn value_fault(input: &mut cssparser::Parser<'_, '_>, depth: u8) -> Option<(String, &'static str)> {
+    use cssparser::Token;
+    loop {
+        let token = input.next().ok()?.clone();
+        let inside = match &token {
+            Token::Delim('!') => {
+                let message = "`!important` is not allowed in the style of a part".to_string();
+                return Some((message, "remove it"));
+            }
+            Token::Function(name) => Some(name.to_ascii_lowercase()),
+            Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock => {
+                Some(String::new())
+            }
+            _ => None,
+        };
+        let Some(function) = inside else {
+            continue;
+        };
+        if function == "url" || function.ends_with("image-set") {
+            let message = format!("`{function}()` is not allowed in the style of a part");
+            return Some((message, "remove it"));
+        }
+        if depth > 16 {
+            let message = "the style of this element is nested too deep".to_string();
+            return Some((message, "write it plainly"));
+        }
+        // The result of `parse_nested_block` says only whether all was read, so what was found is
+        // carried out beside it.
+        let mut found = None;
+        let _ = input.parse_nested_block(|inner| {
+            found = if function == "var" {
+                var_fault(inner, depth)
+            } else {
+                value_fault(inner, depth + 1)
+            };
+            Ok::<_, cssparser::ParseError<'_, ()>>(())
+        });
+        if found.is_some() {
+            return found;
+        }
+    }
+}
+
+/// The inside of one `var()`.
+fn var_fault(input: &mut cssparser::Parser<'_, '_>, depth: u8) -> Option<(String, &'static str)> {
+    const FIX: &str = "read a house name such as var(--h-r1), alone";
+    let Ok(name) = input.expect_ident_cloned() else {
+        let message = "a `var()` with no name is not allowed in the style of a part".to_string();
+        return Some((message, FIX));
+    };
+    if name.starts_with("--b-") || name.starts_with("--vam-") {
+        let message = format!("`{}` is one of VAM's own names", &*name);
+        return Some((message, FIX));
+    }
+    if let Some(house) = name.strip_prefix("--h-") {
+        let known = HOUSE_COLOURS.contains(&house) || HOUSE_SIZES.contains(&house);
+        if !known || !input.is_exhausted() {
+            let message = format!(
+                "`{}` is no house name, or has a second value beside it",
+                &*name
+            );
+            return Some((message, FIX));
+        }
+    }
+    value_fault(input, depth + 1)
 }
 
 /// The property names of a `style` value, read with the CSS tokenizer; `None` when it is not a
