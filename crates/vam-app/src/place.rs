@@ -10,11 +10,14 @@ use serde_json::{Map, Value};
 use vam_spec::app_core::{code, CoreAnswer, CorePart, MAX_ANSWER_BYTES};
 use vam_spec::app_files::{App, Screen};
 use vam_spec::app_output::clip_chars;
-use vam_spec::app_place::At;
+use vam_spec::app_place::{At, MAX_AT_BYTES};
 use vam_spec::small_app::page_data;
 
 use crate::values::{self, MAX_NAME_CHARS};
 use crate::{rows, Run};
+
+/// Bytes of a place kept free for the name of its menu entry.
+const MENU_ROOM: usize = 64;
 
 /// The one log line of a picture that could not be made. It holds no value and no row.
 pub const NO_PICTURE: &str = "vam-app could not make the saved picture; the old one stays";
@@ -26,10 +29,14 @@ pub struct Place<'a> {
     pub at: At,
     /// What SQLite is given for its values, by name.
     pub bound: BTreeMap<String, Bound>,
+    /// The request named it: it is not the first screen for want of `at`.
+    sent: bool,
+    /// Action logic named it with `app.go`.
+    pub went: bool,
 }
 
 impl Place<'_> {
-    /// Whether this screen or the frame names the question.
+    /// Whether this screen or the frame names the question or reading logic.
     pub fn asks(&self, app: &App, question: &str) -> bool {
         let named = |names: &[String]| names.iter().any(|name| name == question);
         named(&self.screen.questions) || named(&app.frame)
@@ -89,7 +96,52 @@ pub fn resolve<'a>(app: &'a App, sent: Option<&At>) -> Result<Option<Place<'a>>,
         menu,
         back: sent.is_some_and(|at| at.back),
     };
-    Ok(Some(Place { screen, at, bound }))
+    Ok(Some(Place {
+        screen,
+        at,
+        bound,
+        sent: sent.is_some(),
+        went: false,
+    }))
+}
+
+/// The place that `app.go` names, with its values checked and filled in as those of a sent place
+/// (FA-R289, FA-R255), or what is wrong with it.
+pub(crate) fn wanted(
+    screens: &[Screen],
+    name: &str,
+    given: &Map<String, Value>,
+) -> Result<At, String> {
+    let shown = |name: &str| clip_chars(name, MAX_NAME_CHARS);
+    let screen = screens.iter().find(|screen| screen.name == name);
+    let screen = screen.ok_or_else(|| format!("there is no screen `{}`", shown(name)))?;
+    let taken = values::take(&screen.values, given)
+        .map_err(|e| format!("value `{}`: {}", shown(&e.field), e.message))?;
+    let at = At {
+        screen: screen.name.clone(),
+        values: taken.used,
+        menu: None,
+        back: false,
+    };
+    // Who reads the answer takes no larger place; its menu entry has a name of its own.
+    let most = MAX_AT_BYTES - MENU_ROOM;
+    if serde_json::to_vec(&at).map_or(true, |bytes| bytes.len() > most) {
+        return Err("the values of the screen are more than 16 KB".to_string());
+    }
+    Ok(at)
+}
+
+/// The place after a press whose logic called `app.go` for `to`, sent from `from`: a press with
+/// `at` keeps its `menu`, and goes `back` when the screen is another one (FA-R289).
+pub(crate) fn moved<'a>(app: &'a App, from: &Place, mut to: At) -> Option<Place<'a>> {
+    // `to` names no menu entry, so without `at` it gets the one of FA-R255.
+    to.back = from.sent && to.screen != from.at.screen;
+    let mut place = resolve(app, Some(&to)).ok()??;
+    if from.sent {
+        place.at.menu.clone_from(&from.at.menu);
+    }
+    place.went = true;
+    Some(place)
 }
 
 /// Whether `at` shows what the first screen with its defaults shows.

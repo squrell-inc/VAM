@@ -216,6 +216,13 @@ pub struct CoreError {
     pub message: String,
 }
 
+/// Rows of each question in [`CorePart::tried`].
+pub const MAX_TRIED_ROWS: usize = 20;
+/// The key that marks a round of `core.tried` in which only a hole that names what is not there is
+/// a fault: its rows stand in for those of questions that found none (full-apps FA-R322). No
+/// question has this name.
+pub const TRIED_NAMES_ONLY: &str = "";
+
 /// The part of an answer that only the core gives.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -233,6 +240,10 @@ pub struct CorePart {
     /// The shape of each reading logic on the sample rows, as a schema (FA-R294).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub shapes: BTreeMap<String, Value>,
+    /// The data of the questions with the empty tables, and with the first rows of
+    /// `sample.sql`: what a publish fills the HTML parts with (full-apps FA-R322).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tried: Vec<serde_json::Map<String, Value>>,
     /// The change files that ran (FA-R67).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<String>,
@@ -242,6 +253,9 @@ pub struct CorePart {
     /// The record of the place is gone (FA-R259).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
+    /// Action logic called `app.go`, so `at` is the place that it named (FA-R289).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub went: bool,
     /// The page of each question with `:page` (FA-R251).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub pages: BTreeMap<String, PageOf>,

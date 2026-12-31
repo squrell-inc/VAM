@@ -87,7 +87,7 @@ alter table todo add column owner text;
 
 ## Not possible yet
 
-`screens/`, `parts/`, `logic/`, `design/`, `look.json`, image files, and any file not in the table above.
+`screens/`, `logic/`, `design/`, `look.json`, image files, and any file not in the table above.
 
 ## Example: to-do app
 

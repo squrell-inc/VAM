@@ -271,7 +271,17 @@ impl Fills {
                     let value = self.shared.entry(found).or_insert_with(|| data::value(arg));
                     values.insert(name.as_str(), value.clone());
                 }
-                let filled = run(filler, values, &self.theme, self.mode, allowed);
+                let mut filled = run(filler, values, &self.theme, self.mode, allowed);
+                // Null reads as nothing (FA-R322): a name that was not found may be one of a
+                // null, so the part is tried again with nulls that can be read through.
+                let not_found =
+                    matches!(&filled.result, Err(i) if i.message.starts_with(NOT_THERE));
+                if self.mode == Mode::Strict && not_found && args.iter().any(data::has_null) {
+                    let values = (filler.params.iter().zip(args))
+                        .map(|(name, arg)| (name.as_str(), data::through_nulls(arg)))
+                        .collect();
+                    filled = run(filler, values, &self.theme, self.mode, allowed);
+                }
                 // A filling that the page's limit cut short says nothing about the next drawing.
                 if filled.result.is_ok() || allowed == MAX_FILL_STEPS {
                     self.kept.insert(key, filled.clone());
@@ -347,7 +357,7 @@ impl Context {
 
     fn missing(&self) -> Error {
         self.stop(
-            "a name of this part is not in its data",
+            NOT_THERE,
             "Check the spelling; a part sees only its parameters and their fields.",
         )
     }
@@ -452,6 +462,35 @@ fn run(
     })
 }
 
+/// How the fault of a name that is not there starts.
+pub(crate) const NOT_THERE: &str = "a name of this part is not in its data";
+
+/// The words of a name that is not there, with the paths that line `line` of the part writes: the
+/// agent's own words, never the data's.
+fn missing_words(source: &str, line: u32) -> String {
+    let text = source
+        .split('\n')
+        .nth((line as usize).saturating_sub(1))
+        .unwrap_or_default();
+    let mut paths: Vec<&str> = Vec::new();
+    for code in text.split('{').skip(1) {
+        let code = code.split('}').next().unwrap_or_default();
+        let inside = code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'));
+        for word in inside {
+            let path = word.contains('.')
+                && word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+            if path && !paths.contains(&word) && paths.len() < 4 {
+                paths.push(word);
+            }
+        }
+    }
+    let mut words = NOT_THERE.to_string();
+    if !paths.is_empty() {
+        words.push_str(&format!(" (this line reads {})", paths.join(", ")));
+    }
+    words
+}
+
 fn engine_and_check(
     filler: &Filler,
     values: BTreeMap<&str, Value>,
@@ -487,12 +526,13 @@ fn engine_and_check(
     );
     let ctx = context.clone();
     engine.add_filter(WRITE_FILTER, move |value: Value, at: usize| {
-        hole(&ctx, &value, at)
+        hole(&ctx, &data::plain(value), at)
     });
     for name in holes::FILTERS {
         let ctx = context.clone();
         engine.add_filter(name, move |value: Value, args: Rest<Value>| {
-            filters::apply(&ctx, name, value, &args)
+            let args: Vec<Value> = args.iter().cloned().map(data::plain).collect();
+            filters::apply(&ctx, name, data::plain(value), &args)
         });
     }
 
@@ -518,6 +558,10 @@ fn engine_and_check(
             let why = context.used.lock().ok().and_then(|used| used.why);
             return match (why, error.kind()) {
                 _ if output.full => fault(Code::TooMany, line, TOO_LONG, TOO_LONG_FIX),
+                (Some((NOT_THERE, fix)), _) => {
+                    let words = missing_words(&filler.source, line);
+                    fault(Code::HtmlInvalid, line, &words, fix)
+                }
                 (Some((message, fix)), _) => fault(Code::HtmlInvalid, line, message, fix),
                 (None, ErrorKind::OutOfFuel) => fault(
                     Code::TooMany,
@@ -528,7 +572,7 @@ fn engine_and_check(
                 (None, ErrorKind::UndefinedError) => fault(
                     Code::BadPath,
                     line,
-                    "a name of this part is not in its data",
+                    &missing_words(&filler.source, line),
                     "Check the spelling; a part sees only its parameters and their fields.",
                 ),
                 _ => fault(

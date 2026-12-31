@@ -9,14 +9,15 @@ use std::sync::Arc;
 use rusqlite::config::DbConfig;
 use rusqlite::types::Value as Bound;
 use rusqlite::{ffi, Connection, Statement};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use vam_ask::Clock;
 use vam_spec::app_ask::{Column, Stop};
 use vam_spec::app_core::{
-    code, Fault, OldTables, Place, MAX_FAULTS, MAX_QUESTION_ROWS, MAX_WRONG_CHARS,
+    code, Fault, OldTables, Place, MAX_FAULTS, MAX_QUESTION_ROWS, MAX_TRIED_ROWS, MAX_WRONG_CHARS,
+    TRIED_NAMES_ONLY,
 };
 use vam_spec::app_files::sql::Sql;
-use vam_spec::app_files::{self, App, Question, Reading, ValueDef, ValueKind, LIB};
+use vam_spec::app_files::{self, App, Body, Question, Reading, Screen, ValueDef, ValueKind, LIB};
 use vam_spec::app_output::clip_chars;
 
 use crate::fault::{self, At, Batch};
@@ -30,9 +31,17 @@ pub type Columns = BTreeMap<String, Vec<Column>>;
 /// The shape of each reading logic, by its name; none without sample rows.
 pub type Shapes = BTreeMap<String, Value>;
 
+/// The data that a publish fills the HTML parts with (FA-R322): of the empty tables, of the
+/// sample rows, and, when a question found no row in either, one more with a row made from its
+/// columns ([`names_round`]). None for an app without HTML parts.
+pub type Tried = Vec<Map<String, Value>>;
+
+/// Most bytes of one round of [`Tried`].
+const TRIED_BYTES: usize = 48 * 1024;
+
 /// What a check of sound files gives.
 pub enum Checked {
-    Columns(Columns, Shapes),
+    Columns(Columns, Shapes, Tried),
     /// The columns would be over the size of an answer: the question with the most of them.
     TooMuch(Fault),
 }
@@ -220,32 +229,61 @@ pub fn check(
         .iter()
         .filter(|r| !broken.contains(r.file.as_str()) && !broken.contains(LIB))
         .collect();
+    let places = places(app, &readings, &today);
     let mut shapes = Shapes::new();
 
+    let html = app.blocks.iter().any(|b| matches!(b.body, Body::Html(_)));
+    let mut tried = Tried::new();
     run_questions(&mut conn, &mut batch, &sound, &mut failed);
-    // All reading logic of one place shares a time, as in a look (FA-R286).
-    reading::within_place_time(run, || {
-        run_readings(&mut conn, app, run, &readings, &mut failed)
-    });
+    let mut round = Map::new();
+    if html {
+        tried_questions(&conn, &sound, &mut round);
+    }
+    run_readings(
+        &mut conn,
+        app,
+        run,
+        &places,
+        &mut failed,
+        html.then_some(&mut round),
+    );
+    if html {
+        tried.push(round);
+    }
     if !app.sample.is_empty() {
         for sql in &app.sample {
             step(&mut conn, &mut batch, sample(sql), &mut failed);
         }
         run_questions(&mut conn, &mut batch, &sound, &mut failed);
-        shapes = reading::within_place_time(run, || {
-            run_readings(&mut conn, app, run, &readings, &mut failed)
-        });
+        let mut round = Map::new();
+        if html {
+            tried_questions(&conn, &sound, &mut round);
+        }
+        shapes = run_readings(
+            &mut conn,
+            app,
+            run,
+            &places,
+            &mut failed,
+            html.then_some(&mut round),
+        );
+        if html {
+            tried.push(round);
+        }
     }
 
     if let Some(late) = failed.late {
         return Err(late);
+    }
+    if let Some(round) = names_round(&tried, &sound, &columns) {
+        tried.push(round);
     }
     Ok(if !failed.first.is_empty() {
         Err(failed.first)
     } else if sizes.over() {
         Ok(Checked::TooMuch(sizes.too_much()))
     } else {
-        Ok(Checked::Columns(columns, shapes))
+        Ok(Checked::Columns(columns, shapes, tried))
     })
 }
 
@@ -304,52 +342,211 @@ fn time_is_over(run: &Run, failed: &mut Failures) -> bool {
     late
 }
 
-/// Runs each reading logic as a look would, and gives the shape of what each returned.
+/// Reading logic with the values that it is run with.
+type Called<'a> = (&'a Reading, Map<String, Value>);
+
+/// The reading logic of each place, with the values of FA-R253: for each screen what it and the
+/// frame name, and then what none names. A function is run once with the same values.
+fn places<'a>(app: &'a App, readings: &[&'a Reading], today: &str) -> Vec<Vec<Called<'a>>> {
+    let mut seen = HashSet::new();
+    let mut named = HashSet::new();
+    let mut places: Vec<Vec<Called<'a>>> = Vec::new();
+    for screen in &app.screens {
+        let (_, values) = screen_values(screen, today);
+        let mut place = Vec::new();
+        for &logic in readings {
+            let name = &logic.name;
+            if !screen.questions.contains(name) && !app.frame.contains(name) {
+                continue;
+            }
+            named.insert(name.as_str());
+            let given: Map<String, Value> = logic
+                .values
+                .iter()
+                .filter_map(|v| Some((v.name.clone(), values.get(&v.name)?.clone())))
+                .collect();
+            if seen.insert((name.as_str(), Value::Object(given.clone()).to_string())) {
+                place.push((logic, given));
+            }
+        }
+        places.push(place);
+    }
+    let rest = readings.iter().copied();
+    let rest = rest.filter(|logic| !named.contains(logic.name.as_str()));
+    places.push(rest.map(|logic| (logic, Map::new())).collect());
+    places
+}
+
+/// Runs the reading logic of each place as a look would, and gives the shape of what each
+/// returned.
 fn run_readings(
     conn: &mut Connection,
     app: &App,
     run: &Run,
-    readings: &[&Reading],
+    places: &[Vec<Called<'_>>],
     failed: &mut Failures,
+    mut data: Option<&mut Map<String, Value>>,
 ) -> Shapes {
     let mut shapes = Shapes::new();
-    for logic in readings {
-        // Without screens there is no route that could give values, and those of a route are not
-        // given to logic yet (FA-R291).
-        if !logic.values.is_empty() {
-            failed.add(Fault {
-                file: logic.file.clone(),
-                line: Some(logic.line),
-                place: Some(Place::Question(logic.name.clone())),
-                wrong: if app.screens.is_empty() {
-                    "an app without screens gives reading logic no values"
-                } else {
-                    "reading logic can't take the values of a screen yet"
+    let mut wrong = HashSet::new();
+    for place in places {
+        // All reading logic of one place shares a time, as in a look (FA-R286).
+        reading::within_place_time(run, || {
+            for (logic, values) in place {
+                // Without screens there is no route that could give values.
+                if app.screens.is_empty() && !logic.values.is_empty() {
+                    failed.add(Fault {
+                        file: logic.file.clone(),
+                        line: Some(logic.line),
+                        place: Some(Place::Question(logic.name.clone())),
+                        wrong: "an app without screens gives reading logic no values".to_string(),
+                        fix: "Remove the values from the header.".to_string(),
+                    });
+                    continue;
                 }
-                .to_string(),
-                fix: "Remove the values from the header.".to_string(),
-            });
-            continue;
-        }
-        match reading::work_out(conn, app, run, logic) {
-            Ok(worked) => {
-                shapes.insert(logic.name.clone(), reading::shape(&worked.data));
+                // One fault of a function is enough: the next screen would say it again.
+                if wrong.contains(&logic.name) {
+                    continue;
+                }
+                match reading::work_out(conn, app, run, logic, values) {
+                    Ok(worked) => {
+                        let shape = reading::shape(&worked.data);
+                        let shape = match shapes.remove(&logic.name) {
+                            Some(known) => reading::merged(known, shape),
+                            None => shape,
+                        };
+                        shapes.insert(logic.name.clone(), shape);
+                        if let Some(data) = data.as_deref_mut() {
+                            keep(data, &logic.name, worked.data);
+                        }
+                    }
+                    Err(ended) => {
+                        // Only the time of the check says nothing about the files.
+                        if run.clock.late(Default::default()) == Some(Stop::OutOfTime) {
+                            time_is_over(run, failed);
+                            break;
+                        }
+                        failed.add(reading::fault(logic, &ended));
+                        wrong.insert(logic.name.clone());
+                        // The time of the place is over: the rest of it has none.
+                        if run.clock.late(Default::default()).is_some() {
+                            break;
+                        }
+                    }
+                }
             }
-            Err(ended) => {
-                // Only the time of the check says nothing about the files.
-                if run.clock.late(Default::default()) == Some(Stop::OutOfTime) {
-                    time_is_over(run, failed);
-                    break;
-                }
-                failed.add(reading::fault(logic, &ended));
-                // The time of the place is over: the rest has none.
-                if run.clock.late(Default::default()).is_some() {
-                    break;
-                }
-            }
+        });
+        if failed.late.is_some() {
+            break;
         }
     }
     shapes
+}
+
+/// The first rows of each question, as a look gives them. What fails here failed
+/// [`run_questions`] too, which tells it.
+fn tried_questions(
+    conn: &Connection,
+    questions: &[(&Question, Vec<BTreeMap<String, Bound>>)],
+    data: &mut Map<String, Value>,
+) {
+    for (question, runs) in questions {
+        // The values of the first screen that find a row: another screen's may find none.
+        let mut kept = None;
+        for values in runs {
+            // Cut to the rows first, so that long rows beyond them take no room.
+            let most = MAX_TRIED_ROWS as u64;
+            let found = rows::first_rows(conn, question, values, most, TRIED_BYTES);
+            let Ok(Some(found)) = found else {
+                continue;
+            };
+            let row = has_row(&found);
+            if row || kept.is_none() {
+                kept = Some(found);
+            }
+            if row {
+                break;
+            }
+        }
+        if let Some(found) = kept {
+            keep(data, &question.name, found);
+        }
+    }
+}
+
+fn has_row(found: &Value) -> bool {
+    match found {
+        Value::Null => false,
+        Value::Array(list) => !list.is_empty(),
+        _ => true,
+    }
+}
+
+/// A question that found no row, as with a stand-in for a record's `id`, shows none of its
+/// columns, so a misspelled hole would read as nothing (FA-R322). The last round again, with one
+/// row made from the columns of each such question, marked [`TRIED_NAMES_ONLY`]: only a name that
+/// is not there counts in it, since the values are made up.
+fn names_round(
+    tried: &[Map<String, Value>],
+    questions: &[(&Question, Vec<BTreeMap<String, Bound>>)],
+    columns: &Columns,
+) -> Option<Map<String, Value>> {
+    let mut round = tried.last()?.clone();
+    let mut stood_in = false;
+    for (question, _) in questions {
+        let name = &question.name;
+        if tried
+            .iter()
+            .any(|round| round.get(name).is_some_and(has_row))
+        {
+            continue;
+        }
+        let Some(columns) = columns.get(name) else {
+            continue;
+        };
+        let row: Map<String, Value> = columns
+            .iter()
+            .map(|column| (column.name.clone(), made_up(&column.kind)))
+            .collect();
+        let row = Value::Object(row);
+        let found = if question.many {
+            Value::Array(vec![row])
+        } else {
+            row
+        };
+        round.insert(name.clone(), found);
+        stood_in = true;
+    }
+    round.insert(TRIED_NAMES_ONLY.to_string(), Value::Bool(true));
+    stood_in.then_some(round)
+}
+
+/// A value of a column of the declared type `kind`: a date for text and dates, and else a number.
+fn made_up(kind: &str) -> Value {
+    let kind = kind.to_ascii_uppercase();
+    let text = ["CHAR", "TEXT", "CLOB", "DATE", "TIME"];
+    if text.iter().any(|word| kind.contains(word)) {
+        Value::from("2026-01-01")
+    } else {
+        Value::from(1)
+    }
+}
+
+/// Puts `found` into a round, a list cut to the rows that still fit.
+fn keep(data: &mut Map<String, Value>, name: &str, mut found: Value) {
+    if let Value::Array(list) = &mut found {
+        list.truncate(MAX_TRIED_ROWS);
+    }
+    let room = TRIED_BYTES.saturating_sub(rows::json_size(data));
+    while rows::json_size(&found) > room {
+        match &mut found {
+            Value::Array(list) if !list.is_empty() => {
+                list.pop();
+            }
+            _ => return,
+        }
+    }
+    data.insert(name.to_string(), found);
 }
 
 fn sample(sql: &Sql) -> At<'_> {
@@ -422,15 +619,39 @@ struct Uses {
 }
 
 /// What a check gives for a value without a default: zero, nothing or today.
-fn stand_in(kind: ValueKind, today: &str) -> Bound {
+fn stand_in(kind: ValueKind, today: &str) -> (Bound, Value) {
     match kind {
-        ValueKind::Text => Bound::Text(String::new()),
-        ValueKind::Date => Bound::Text(today.to_string()),
-        ValueKind::Integer | ValueKind::Boolean => Bound::Integer(0),
-        ValueKind::Number => Bound::Real(0.0),
+        ValueKind::Text => (Bound::Text(String::new()), Value::from("")),
+        ValueKind::Date => (Bound::Text(today.to_string()), Value::from(today)),
+        ValueKind::Integer => (Bound::Integer(0), Value::from(0)),
+        ValueKind::Boolean => (Bound::Integer(0), Value::from(false)),
+        ValueKind::Number => (Bound::Real(0.0), Value::from(0.0)),
         // A route takes no list.
-        ValueKind::List => Bound::Null,
+        ValueKind::List => (Bound::Null, Value::Null),
     }
+}
+
+/// The values of a screen in a check (FA-R253): its defaults, and a stand-in where it has none;
+/// what SQLite is given, and the same as JSON.
+fn screen_values(screen: &Screen, today: &str) -> (BTreeMap<String, Bound>, Map<String, Value>) {
+    // With nothing sent, the values are the defaults; each without one gets its stand-in.
+    let given: Vec<ValueDef> = screen
+        .values
+        .iter()
+        .filter(|value| value.default.is_some())
+        .cloned()
+        .collect();
+    let (mut bound, mut used) = values::take(&given, &Default::default())
+        .map(|taken| (taken.bound, taken.used))
+        .unwrap_or_default();
+    for value in &screen.values {
+        if !bound.contains_key(&value.name) {
+            let (sql, json) = stand_in(value.kind, today);
+            bound.insert(value.name.clone(), sql);
+            used.insert(value.name.clone(), json);
+        }
+    }
+    (bound, used)
 }
 
 fn uses(app: &App, question: &Question, today: &str) -> Uses {
@@ -440,21 +661,7 @@ fn uses(app: &App, question: &Question, today: &str) -> Uses {
     };
     let screens = app.screens.iter();
     for screen in screens.filter(|screen| screen.questions.contains(&question.name)) {
-        // With nothing sent, the values are the defaults; each without one gets its stand-in.
-        let given: Vec<ValueDef> = screen
-            .values
-            .iter()
-            .filter(|value| value.default.is_some())
-            .cloned()
-            .collect();
-        let mut bound = values::take(&given, &Default::default())
-            .map(|taken| taken.bound)
-            .unwrap_or_default();
-        for value in &screen.values {
-            bound
-                .entry(value.name.clone())
-                .or_insert_with(|| stand_in(value.kind, today));
-        }
+        let (bound, _) = screen_values(screen, today);
         uses.defs.extend(screen.values.iter().cloned());
         if !uses.runs.contains(&bound) {
             uses.runs.push(bound);

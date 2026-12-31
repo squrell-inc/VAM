@@ -7,7 +7,7 @@ use serde_json::{json, Map, Value};
 use crate::app_input::check_input;
 
 /// Most bytes of an `at`.
-pub(crate) const MAX_AT_BYTES: usize = 16 * 1024;
+pub const MAX_AT_BYTES: usize = 16 * 1024;
 const FIELDS: [&str; 4] = ["screen", "values", "menu", "back"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
