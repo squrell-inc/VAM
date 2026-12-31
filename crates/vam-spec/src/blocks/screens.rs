@@ -11,6 +11,7 @@ use crate::app_files::screen_source;
 use crate::blocks::model::Program;
 use crate::blocks::origin::Origins;
 use crate::blocks::parse::parse;
+use crate::blocks::parts::Parts;
 use crate::blocks::{app_words, catalog_digest, CheckOptions, Checked, Failed};
 
 /// Before a name of a screen.
@@ -318,6 +319,11 @@ pub fn check_screen(
         opts.files,
     );
     ck.lim.actions = crate::app_manifest::MAX_SMALL_ACTIONS;
+    let blocks: Vec<_> = opts
+        .app
+        .map_or_else(Vec::new, |app| app.blocks.iter().collect());
+    let (parts, part_issues) = Parts::read(&blocks);
+    ck.parts = Some(&parts);
     ck.screens = Some(Screens {
         all,
         frame_lines,
@@ -345,8 +351,14 @@ pub fn check_screen(
     let used = std::mem::take(&mut ck.used_actions);
     let asking = std::mem::take(&mut ck.asking_actions);
     let mut issues = std::mem::take(&mut ck.issues);
+    issues.extend(part_issues);
     for issue in &mut issues {
-        if issue.line > frame_lines {
+        // A part's faults have its own file and lines already.
+        let part = issue
+            .file
+            .as_deref()
+            .is_some_and(|f| f.starts_with("parts/"));
+        if !part && issue.line > frame_lines {
             issue.line -= frame_lines;
             issue.file = Some(file.clone());
         } else if issue.file.is_none() {
@@ -374,10 +386,12 @@ pub fn check_screen(
         actions: used,
         asking_actions: asking.clone(),
         made_of_files: true,
+        asked_first: crate::blocks::marked_ask(manifest),
         warnings: issues,
         warnings_omitted: 0,
         origins: Origins::of_screen(frame_lines, file.clone()),
         catalog_digest: catalog_digest(),
+        parts,
     };
     (Ok(checked), asking)
 }
@@ -542,7 +556,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The route of the screen `name`, or the fault that lists the screens.
-    fn route(&mut self, name: &str, at: (u32, u32), path: &str) -> Option<&'a Value> {
+    pub(super) fn route(&mut self, name: &str, at: (u32, u32), path: &str) -> Option<&'a Value> {
         let all = self.screens.as_ref()?.all;
         if let Some(route) = all.get(name) {
             return Some(route);
@@ -563,7 +577,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The route's value `key`, or the fault that says what the route takes.
-    fn route_value(
+    pub(super) fn route_value(
         &mut self,
         screen: &str,
         route: &'a Value,
@@ -626,7 +640,14 @@ impl<'a> Checker<'a> {
         );
     }
 
-    fn missing(&mut self, screen: &str, route: &Value, sent: &[&str], at: (u32, u32), path: &str) {
+    pub(super) fn missing(
+        &mut self,
+        screen: &str,
+        route: &Value,
+        sent: &[&str],
+        at: (u32, u32),
+        path: &str,
+    ) {
         for (key, def) in route["values"].as_object().into_iter().flatten() {
             if def.get("default").is_none() && !sent.contains(&key.as_str()) {
                 self.err(

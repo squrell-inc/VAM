@@ -2,7 +2,7 @@
 
 use super::render::{go_with, theme, Files};
 use super::*;
-use crate::blocks::style::{classes, flat, option_classes, SHARED};
+use crate::blocks::style::{classes, flat, option_classes, PART, SHARED};
 use crate::blocks::{catalog, HOST_CSS};
 use std::collections::HashSet;
 use vam_page::CleanPage;
@@ -284,7 +284,7 @@ fn no_matching_rule_is_left_out() {
 /// piece or class can't be forgotten.
 #[test]
 fn the_table_knows_every_piece_and_every_class() {
-    let mut known: HashSet<&str> = SHARED.iter().copied().collect();
+    let mut known: HashSet<&str> = SHARED.iter().chain(PART).copied().collect();
     let cat = catalog().unwrap();
     for c in &cat.components {
         for option in cat.common.iter().chain(&c.props) {

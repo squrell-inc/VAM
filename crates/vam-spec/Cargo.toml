@@ -12,7 +12,7 @@ default = ["client", "server"]
 client = ["dep:tonic", "dep:tonic-prost"]
 server = ["dep:tonic", "dep:tonic-prost"]
 # Blocks checker (`blocks/1`): pulls vam-page (html5ever, lightningcss), so it stays off for the guest build.
-blocks = ["dep:vam-page"]
+blocks = ["dep:vam-page", "dep:minijinja"]
 
 [dependencies]
 prost = "0.14"
@@ -27,6 +27,9 @@ sha2.workspace = true
 thiserror.workspace = true
 url = "2.5"
 vam-page = { path = "../vam-page", optional = true }
+# The engine of HTML parts (full-apps FA-R317, FA-R325). No default features: no builtin filters,
+# loader, macros or includes. Pinned: `blocks/holes.rs` relies on how it reads an expression.
+minijinja = { version = "=2.24.0", default-features = false, features = ["fuel", "serde"], optional = true }
 
 [build-dependencies]
 tonic-prost-build = "0.14"
