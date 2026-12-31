@@ -488,8 +488,11 @@ fn a_killed_pass_removes_nothing_that_is_used() {
         runs.into_iter().map(|r| r.join().unwrap()).max().unwrap()
     });
 
+    // This node has no dead place of a deleted app, so that step is never reached here; it is
+    // watched in `cleanup/moved/tests.rs`.
     let mut rounds: Vec<(String, Option<Duration>)> = Step::ALL
         .iter()
+        .filter(|step| **step != Step::PlaceRemoved)
         .map(|step| (format!("{step:?}"), None))
         .collect();
     let mut waits = seed;

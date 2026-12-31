@@ -795,7 +795,10 @@ fn a_question_that_finds_no_row_is_tried_with_one_made_from_its_columns() {
     assert_eq!(tried[0]["one"], Value::Null);
     assert_eq!(tried[1]["one"], Value::Null);
     let made = tried[2]["one"].as_object().unwrap();
-    assert_eq!(made.keys().collect::<Vec<_>>(), ["done", "title"]);
+    // The order of the keys depends on serde_json's features, which differ between builds.
+    let mut names: Vec<_> = made.keys().collect();
+    names.sort();
+    assert_eq!(names, ["done", "title"]);
     assert!(made.values().all(|v| !v.is_null()), "{made:?}");
     assert!(tried[2].contains_key(TRIED_NAMES_ONLY));
 }

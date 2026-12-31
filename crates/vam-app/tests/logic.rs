@@ -167,12 +167,14 @@ fn values_go_into_sql_and_come_back() {
              { t: true, f: false, z: null, l: [1, 'a'], o: { k: 1 }, r: 1.5 });
          return JSON.stringify([big, back, kinds, typeof app.one('select 9007199254740992 as n').n]);",
     );
+    // Compared as values: the order of the keys depends on serde_json's features.
+    let parsed = |text: &str| serde_json::from_str::<Value>(text).unwrap();
     assert_eq!(
-        said,
-        concat!(
+        parsed(&said),
+        parsed(concat!(
             r#"["9007199254740993",{"big":"9007199254740993","t":"integer"},"#,
             r#"{"f":0,"l":"[1,\"a\"]","o":"{\"k\":1}","r":1.5,"t":1,"z":null},"number"]"#
-        )
+        ))
     );
     // The values of the press, large ones as text, and booleans as they are.
     let got = app.press_with(

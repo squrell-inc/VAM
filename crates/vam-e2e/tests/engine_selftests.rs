@@ -683,6 +683,7 @@ fn selection_rules() {
         .filter(|(_, s)| {
             s.needs == vam_e2e::scenario::Needs::Firecracker
                 && s.status != vam_e2e::scenario::Status::Retired
+                && !s.only_named
         })
         .map(|(_, s)| s.id.clone())
         .collect();

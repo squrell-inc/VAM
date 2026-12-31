@@ -990,7 +990,8 @@ async fn the_page_of_a_press_an_open_and_a_read_marks_an_approvers_only_button()
         .chat
         .write("apps/snacks/actions.sql", actions.as_bytes());
     assert_eq!(world.publish(SNACKS).await.unwrap()["version"], 2);
-    let marked = "data-vam-action=\"add\" data-vam-approvers=\"true\"";
+    // An approvers-only button asks first, so its form names the action in `data-vam-asks`.
+    let marked = "data-vam-asks=\"add\" data-vam-approvers=\"true\"";
 
     let pressed = press(&world, "marked").await;
     let body = pressed.body["page"]["clean"]["body"].as_str().unwrap();
