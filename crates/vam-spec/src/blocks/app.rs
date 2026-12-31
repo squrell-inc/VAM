@@ -7,13 +7,13 @@ use serde_json::Value;
 use vam_page::{CleanPage, FileSource};
 
 use super::check::screens::check_screen_own;
+use super::design::Shown;
 use super::fill::Mode;
 use super::render::look_refused;
 use super::{
     app_words, check, draw, render_with_print, CheckOptions, Checked, Code, Failed, Issue, Kind,
     Severity, Theme,
 };
-use crate::app_files::{App, OwnBlock};
 
 fn issues_text(issues: &[Issue]) -> String {
     issues
@@ -24,28 +24,23 @@ fn issues_text(issues: &[Issue]) -> String {
 }
 
 /// Checks an app's program against its `page.json` and the data it is about to show. The error
-/// is the fault's text. `blocks` are the own blocks of an app made of files; a part that can't
-/// be filled leaves its place empty (full-apps FA-R321).
+/// is the fault's text. `shown` holds the own blocks and the checked design of an app made of
+/// files; a part that can't be filled leaves its place empty (full-apps FA-R321).
 pub fn check_app_page(
     program: &str,
     page_json: &Value,
     data: Option<&Value>,
     files: &dyn FileSource,
-    blocks: &[OwnBlock],
+    shown: &Shown,
 ) -> Result<Checked, String> {
-    let own = App {
-        blocks: blocks.to_vec(),
-        ..App::default()
-    };
     let opts = CheckOptions {
         kind: Kind::App,
         files: Some(files),
-        // Only an app with own blocks is read as one made of files here.
-        app: (!blocks.is_empty()).then_some(&own),
+        app: shown.read_as(),
         stored: true,
     };
     let checked = check(program, Some(page_json), data, &opts);
-    opened(checked)
+    opened(checked, shown)
 }
 
 /// [`check_app_page`] for the screen `name` of an app with screens: the frame and that screen,
@@ -56,21 +51,23 @@ pub fn check_app_screen(
     name: &str,
     page_json: &Value,
     files: &dyn FileSource,
-    blocks: &[OwnBlock],
+    shown: &Shown,
 ) -> Result<Checked, String> {
     let opts = CheckOptions {
         kind: Kind::App,
         files: Some(files),
-        app: None,
+        app: shown.read_as(),
         stored: true,
     };
+    let blocks = &shown.app.blocks;
     let (checked, _) = check_screen_own(frame, screen, name, page_json, &opts, blocks);
-    opened(checked)
+    opened(checked, shown)
 }
 
-fn opened(checked: Result<Checked, Failed>) -> Result<Checked, String> {
+fn opened(checked: Result<Checked, Failed>, shown: &Shown) -> Result<Checked, String> {
     let mut checked = checked.map_err(|f| f.to_text())?;
     checked.parts.mode = Mode::Open;
+    checked.design = shown.design.clone();
     Ok(checked)
 }
 
