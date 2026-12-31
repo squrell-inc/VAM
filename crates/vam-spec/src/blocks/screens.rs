@@ -9,6 +9,7 @@ use serde_json::{json, Map, Value};
 use super::*;
 use crate::app_files::screen_source;
 use crate::blocks::model::Program;
+use crate::blocks::origin::Origins;
 use crate::blocks::parse::parse;
 use crate::blocks::parts::Parts;
 use crate::blocks::{app_words, catalog_digest, CheckOptions, Checked, Failed};
@@ -388,7 +389,7 @@ pub fn check_screen(
         asked_first: crate::blocks::marked_ask(manifest),
         warnings: issues,
         warnings_omitted: 0,
-        origins: Default::default(),
+        origins: Origins::of_screen(frame_lines, file.clone()),
         catalog_digest: catalog_digest(),
         parts,
     };

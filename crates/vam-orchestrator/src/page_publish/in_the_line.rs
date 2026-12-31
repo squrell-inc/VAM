@@ -334,7 +334,7 @@ pub(super) async fn prepare(
         },
     };
     let (answered, saved) =
-        small_app::prepare(at.store, &target, at.path, files, has_data, permit).await;
+        small_app::prepare(at.store, &target, at.path, files, has_data, None, permit).await;
     let Answered { answer, core } = match answered {
         Ok(answered) => answered,
         Err(NoAnswer::NoData) => return failed(DATA_MISSING),

@@ -505,3 +505,26 @@ fn logic_in_an_app_with_screens_gets_nothing_of_a_screen_yet() {
         "{message}"
     );
 }
+
+#[test]
+fn a_press_of_logic_answers_at_its_place_as_one_of_sql_does() {
+    let (_dir, folder) = members(&["ann", "bob"]);
+    let file = "// name: enrol (name: text) :free \"{name} enrolled\"\n\
+                function enrol({ name }) {\n\
+                  app.run('insert into person (name) values (:name)', { name });\n\
+                }\n";
+    let own = [("logic/people.js", file)];
+    let ask = placed(
+        press_ask(&folder, "enrol", json!({"name": "cy"})),
+        at("person", json!({"id": 3})),
+    );
+    let got = run(&own, ask);
+    assert!(got.ok, "{got:?}");
+    assert_eq!(state(&got)["person"], json!({"name": "cy"}));
+    let part = core(&got);
+    assert_eq!(part.at.as_ref().unwrap().screen, "person");
+    // Another place than the first, so the picture of the first screen goes with it.
+    let picture = part.picture.as_ref().unwrap();
+    assert_eq!(picture["club"], json!({"total": 3}));
+    assert!(picture.get("person").is_none(), "{picture:?}");
+}

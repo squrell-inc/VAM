@@ -14,6 +14,7 @@ use crate::app_queue::queues;
 use crate::small_app::tests::{guest, old_guest, Guest, Reply};
 
 mod opens;
+mod places;
 mod presses;
 mod table;
 
