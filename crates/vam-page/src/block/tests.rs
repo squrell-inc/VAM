@@ -142,3 +142,21 @@ fn a_page_being_written_takes_no_name_of_vam_and_an_older_one_is_still_read() {
         }
     }
 }
+
+#[test]
+fn a_block_has_no_pop_ups_of_its_own() {
+    for fragment in [
+        "<div popover>x</div>",
+        "<div popover=\"manual\">x</div>",
+        "<div id=\"mine\" POPOVER=\"auto\">x</div>",
+        "<dialog popover=\"manual\">x</dialog>",
+        "<button popovertarget=\"mine\">x</button>",
+        "<button popovertargetaction=\"show\">x</button>",
+        "<svg viewBox=\"0 0 1 1\" popover=\"manual\"></svg>",
+    ] {
+        refused(fragment);
+        let (body, _) = placed(fragment);
+        assert!(!body.to_ascii_lowercase().contains("popover"), "{body}");
+        assert!(!body.is_empty(), "{fragment}");
+    }
+}

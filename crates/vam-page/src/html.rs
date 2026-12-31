@@ -952,9 +952,26 @@ impl<'w, 'a, 's> Walker<'w, 'a, 's> {
                 }
                 continue;
             }
+            // VAM makes the pop-ups: a block has none of its own.
+            if let Some(mode) = self.cx.block {
+                if matches!(
+                    lower.as_str(),
+                    "popover" | "popovertarget" | "popovertargetaction"
+                ) {
+                    if mode == block::Mode::Refuse {
+                        self.issue(
+                            IssueKind::AttributeNotAllowed,
+                            line,
+                            format!("`{name}` is not allowed in an `Html` block"),
+                            "VAM makes the pop-ups, use Dialog or Detail",
+                        );
+                    }
+                    continue;
+                }
+            }
             // VAM's own ids are `vam-…`: a block takes none and points at none.
             if let Some(mode) = self.cx.block {
-                if matches!(name.as_str(), "id" | "popovertarget") && value.starts_with("vam-") {
+                if name == "id" && value.starts_with("vam-") {
                     if mode == block::Mode::Refuse {
                         self.issue(
                             IssueKind::ReservedAttribute,
