@@ -110,7 +110,7 @@ Status: met
 
 **FA-R97** WHEN the machine starts the core for a test THE SYSTEM SHALL set the locks of FA-R42, but with the file limit of FA-R98, and with the copy's data folder as the only one it can write in or read, and none for the check. So a test never runs code or opens a path that the agent chose: only SQL, inside the core. FA5 rests on this. If a lock can't be set, the answer is `machine_unavailable`. Without a `vam-app` in the machine it is the text of FA-R33.
 Proves: a-test-of-an-app-made-of-files-leaves-the-real-data-alone; an-app-made-of-files-works-on-a-microvm (FA2's, changed); unit tests: vam-runtime `core_run::tests::` `the_core_of_a_test_reaches_the_copy_and_nothing_else`, `a_check_in_a_test_reaches_no_data`, `a_test_without_its_lock_or_its_program_starts_no_core`
-Status: pending
+Status: met
 
 **FA-R98** WHEN a test runs THE SYSTEM SHALL keep these limits:
 

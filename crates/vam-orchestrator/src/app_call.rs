@@ -1355,6 +1355,10 @@ pub(crate) fn run_is_ending(store: &SqliteWorkflowStore, session_id: &str) -> bo
 /// A run whose machine is down already has no live session, while its finalizer still writes the
 /// files back and holds the workspace: a machine started now could not have them. After a machine
 /// died that takes seconds.
+///
+/// A machine can be dead before vamd has noticed, and its session still says that it runs. A call
+/// sent to it would reach nothing, so it is waited for too: until the run is taken down, and then
+/// until the run, which is picked up again (AR-4.5), has its new machine.
 async fn settled_live_session(
     store: &SqliteWorkflowStore,
     layout: &vam_storage::Drive9Layout,
@@ -1362,13 +1366,32 @@ async fn settled_live_session(
     let_go: Duration,
 ) -> Result<Option<LiveSession>, Reply> {
     let deadline = Instant::now() + let_go;
+    // The run's session whose machine this call found dead.
+    let mut died: Option<String> = None;
     loop {
         let live = store
             .live_session_on_workspace(space_id)
             .map_err(|_| storage_unavailable())?;
         let ending = match &live {
-            Some(l) => l.origin != "app" && run_is_ending(store, &l.session_id),
-            None => files_are_settling(store, layout, space_id),
+            Some(l) if l.origin == "app" => false,
+            Some(l) => {
+                let dead = machine_is_dead(store, &l.session_id);
+                if dead {
+                    died = Some(l.session_id.clone());
+                }
+                (dead && l.state == ObservedState::Running) || run_is_ending(store, &l.session_id)
+            }
+            // The run's dispatch tracks its session until the run waits to be resumed.
+            None => {
+                files_are_settling(store, layout, space_id)
+                    || died
+                        .as_deref()
+                        .is_some_and(|session| store.session_ends.is_tracked(session))
+                    || store
+                        .resume_holding_workspace(space_id)
+                        .map_err(|_| storage_unavailable())?
+                        .is_some()
+            }
         };
         if !ending {
             return Ok(live);
@@ -1380,6 +1403,18 @@ async fn settled_live_session(
             };
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The VMM that `session_id` recorded is gone, or has exited and only waits to be reaped. `false`
+/// when the session recorded none, or what became of it can't be read.
+fn machine_is_dead(store: &SqliteWorkflowStore, session_id: &str) -> bool {
+    let Ok(session) = store.load_session(session_id) else {
+        return false;
+    };
+    match (session.vmm_pid, session.vmm_start_time) {
+        (Some(pid), Some(started)) => !crate::reconcile::process_runs(pid, started),
+        _ => false,
     }
 }
 
@@ -2925,6 +2960,80 @@ mod tests {
         }
     }
 
+    /// The same as `a_press_that_was_saved_and_got_no_answer_is_never_run_again` of an app made of
+    /// files, for an app with a handler of its own.
+    #[tokio::test]
+    async fn a_handler_whose_saved_press_got_no_answer_is_never_run_again() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (node, page) = Node::with_bills(&[("rows", b"")]);
+        test_layout::set(Some(node.wm.layout().clone()));
+        node.start(S, None);
+        let (manager, _stopped) = SessionManager::new(
+            node.store.clone(),
+            Arc::new(vam_core::CidAllocator::default()),
+            Arc::new(|_, _| Box::new(vam_core::MockVmm::new())),
+        );
+        let job = CallJob {
+            store: node.store.clone(),
+            manager,
+            page: node.store.get_page_any_owner(&page).unwrap().unwrap(),
+            caller: "u".into(),
+            key: Some("key-1".into()),
+            action: "add".into(),
+            input: json!({}),
+            at: None,
+            version: None,
+        };
+        let mut target = target();
+        target.vm_id = format!("saved-no-answer-{}", std::process::id());
+        let socket = vam_core::jail::vsock_uds_path(&target.vm_id);
+        let _ = std::fs::create_dir_all(socket.parent().unwrap());
+        let _ = std::fs::remove_file(&socket);
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let ran = std::sync::atomic::AtomicUsize::new(0);
+        // Each request adds a row and has it saved. Then the connection ends.
+        let machine = async {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                stream.read_exact(&mut [0u8; 11]).await.unwrap();
+                stream.write_all(b"OK 52\n").await.unwrap();
+                vam_vsock::frame::Frame::read_from(&mut stream)
+                    .await
+                    .unwrap();
+                let rows = ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                node.write(S, "apps/bills/data/rows", "row\n".repeat(rows).as_bytes());
+                assert!(node.save_after_press(S, None).await.accepted);
+            }
+        };
+        let press = async || match begin(&job).unwrap() {
+            Begun::New { call_id } => {
+                let mut call = call_of(&page, "bills", Some("data"));
+                call.call_id = call_id;
+                forward(&node.store, &call, &target).await
+            }
+            Begun::Existing(row) => replay(&job, *row).await.expect("the first answer"),
+        };
+        let presses = async {
+            // The second comes while the first runs, the third after it.
+            let (first, second) = tokio::join!(press(), press());
+            (first, second, press().await)
+        };
+        let (first, second, third) = tokio::select! {
+            () = machine => unreachable!(),
+            answers = presses => answers,
+        };
+        let _ = std::fs::remove_file(&socket);
+        assert_eq!(first.http_status, 503);
+        assert_eq!(first.error_code(), Some("machine_unavailable"));
+        assert_eq!((&second.body, &third.body), (&first.body, &first.body));
+        assert_eq!(ran.into_inner(), 1);
+        assert_eq!(
+            node.newest(&page),
+            [("rows".to_string(), b"row\n".to_vec())]
+        );
+    }
+
     /// The app was deleted while the press waited for its turn.
     #[tokio::test]
     async fn a_press_that_waited_for_a_delete_is_not_found() {
@@ -3316,6 +3425,55 @@ mod tests {
         opening.sql("UPDATE sessions SET observed_state = 'RUNNING'");
         opening.sql("UPDATE runs SET state = 'SUCCEEDED'");
         assert!(opening.later().await);
+    }
+
+    /// A microVM can be killed a moment before vamd notices. A press then does not go to it: it
+    /// waits until the run is taken down and picked up again, and goes into the new machine.
+    #[tokio::test]
+    async fn a_press_on_a_run_whose_machine_just_died_waits_for_the_resumed_run() {
+        let opening = Opening::new();
+        let store = &opening.node.store;
+        opening.node.add_session("dead", Some("run-1"));
+        store.session_ends.track("dead");
+        // Its VMM was killed and is not reaped yet.
+        let mut vmm = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let started = crate::reconcile::get_process_start_time(vmm.id()).unwrap();
+        opening.sql(&format!(
+            "UPDATE sessions SET vmm_pid = {}, vmm_start_time = {started}",
+            vmm.id()
+        ));
+        vmm.kill().unwrap();
+        while crate::reconcile::process_runs(vmm.id(), started) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let moment = Duration::from_millis(300);
+        // What `resume::interrupt` and the resume pass do, with a gap after each step.
+        let resume = async {
+            tokio::time::sleep(moment).await;
+            assert!(store.session_ends.begin_interrupt("dead"));
+            opening.sql("UPDATE sessions SET observed_state = 'TERMINATED'");
+            store.session_ends.finish_settle("dead");
+            tokio::time::sleep(moment).await;
+            store
+                .mark_resume_pending("run-1", "guest_crashed", SPACE, "dead")
+                .unwrap();
+            store.session_ends.forget("dead");
+            tokio::time::sleep(moment).await;
+            opening.node.add_session("resumed", None);
+            opening.sql("UPDATE sessions SET origin = 'run' WHERE session_id = 'resumed'");
+            store.set_run_session_id("run-1", "resumed").unwrap();
+        };
+        let need = opening.need(SESSION_CAP);
+        let (target, ()) = tokio::join!(ensure_session_for(&need), resume);
+        let target = target.unwrap();
+        assert_eq!(
+            (target.session_id.as_str(), target.cold_start),
+            ("resumed", false)
+        );
+        vmm.wait().unwrap();
     }
 
     /// DS-R260: a start waits for the daily move, so an open does not start one then.

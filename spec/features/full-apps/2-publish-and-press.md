@@ -120,7 +120,7 @@ Status: met
 
 **FA-R42** WHEN the guest starts the core THE SYSTEM SHALL give it the agent's user, no environment, 256 MiB of memory, no network and only the data folder, read-only for a look, and none for a check or for a look whose folder is missing, besides its own program and `/dev/urandom`. A trial also gets a private folder to write in (FA-R72). If a lock can't be set, the core does not start. It may write files up to 256 MiB, where a press today stops at 100 MiB. `app.db` itself stops at 255 MiB, because VAM saves at most 256 MiB after a press and the picture counts too (question 7). The guest kills it 1 s after its time is over, and vamd waits 10 s longer than that, as today.
 Proves: an-app-made-of-files-works-on-a-microvm; unit tests: vam-runtime `core_run::tests::` (a static stand-in) `a_press_reaches_its_data_folder_and_nothing_else`, `a_look_only_reads_and_a_check_reaches_no_data`, `a_lock_that_cannot_be_set_is_an_error`, `a_core_that_cannot_be_started_is_machine_unavailable`, `a_core_that_hangs_is_killed_with_its_group_and_the_next_press_works`, `no_more_than_the_allowed_output_is_read`
-Status: pending (unit tests met; the microVM scenario runs in the release PR)
+Status: met
 
 ### Pressing
 
@@ -140,7 +140,7 @@ Status: met
 | Saved the press, but a question failed after it (FA-R15) | 200 without `state`. `result.message` is "Saved, but the screen could not be updated: `<question>` failed", or "took too long", or "gives too much data" (question 6). A damaged or busy file counts as "failed". The page is drawn as a page open would, and the last picture stays |
 
 The words say that nothing was changed only when the core said so. If the change is or may be saved, they say that, so that nobody presses twice.
-Proves: a-refused-press-of-an-app-made-of-files-changes-nothing (`refused`, and a saved press whose screen is too large); an-app-made-of-files-whose-data-folder-was-removed-keeps-its-data (lost data); unit tests: vam-spec `small_app::tests::` `why_a_saved_press_has_no_data_is_read_from_the_fault`, `each_message_of_a_saved_press_says_that_it_is_saved`; vam-orchestrator `app_call::tests::a_press_on_a_machine_that_lost_the_data_says_so_and_that_nothing_changed`; vam-orchestrator `page_publish::tests::in_line::presses::` `each_answer_of_the_core_has_its_code_and_says_when_it_may_be_saved`, `a_press_that_fails_after_it_was_sent_says_that_it_may_be_saved`, `a_saved_press_without_data_says_that_it_is_saved_and_shows_the_last_screen`, `a_press_on_a_machine_that_lost_the_data_changes_nothing`, `a_press_cut_short_by_a_stop_of_vamd_says_that_it_may_be_saved`
+Proves: a-refused-press-of-an-app-made-of-files-changes-nothing (`refused`, and a saved press whose screen is too large); an-app-made-of-files-whose-data-folder-was-removed-keeps-its-data (lost data); unit tests: vam-spec `small_app::tests::` `why_a_saved_press_has_no_data_is_read_from_the_fault`, `each_message_of_a_saved_press_says_that_it_is_saved`; vam-orchestrator `app_call::tests::a_press_on_a_machine_that_lost_the_data_says_so_and_that_nothing_changed`; vam-orchestrator `page_publish::tests::in_line::presses::` `each_answer_of_the_core_has_its_code_and_says_when_it_may_be_saved`, `a_press_that_fails_after_it_was_sent_says_that_it_may_be_saved`, `a_saved_press_without_data_says_that_it_is_saved_and_shows_the_last_screen`, `a_press_on_a_machine_that_lost_the_data_changes_nothing`, `a_press_cut_short_by_a_stop_of_vamd_says_that_it_may_be_saved`, `a_press_that_was_saved_and_got_no_answer_is_never_run_again`
 Status: met
 
 **FA-R45** WHEN something goes wrong around a press THE SYSTEM SHALL do this:
@@ -269,6 +269,7 @@ stand-in is needed.
 | 2026-12-30 | FA-R46 | B | Roshan 2026-12-30 04:20Z | | A press or an open that waits during the move goes on in the new place (TA-R9). From `team-apps/1-own-place.md`. |
 | 2026-12-30 | FA-R30 | B | Roshan 2026-12-30 04:20Z | | The old folder of a moved app can't publish (TA-R16). From `team-apps/1-own-place.md`. |
 | 2026-12-30 | FA-R30, FA-R32, FA-R38 | B | coordinator for Roshan | | From a linked folder a publish goes to the shared app: all requests go to the app's own place, after a card (team-apps TA-R135, TA-R137, TA-R138) |
+| 2026-12-31 | AP-R24 (page-apps), DF-R30 (app-data) | B | the coordinator for Roshan | #668 | A press right after the app's machine died waits up to 15 s while it restarts, and the guest sends a save that was refused again |
 
 ## Questions to the owner
 

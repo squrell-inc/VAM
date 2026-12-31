@@ -262,10 +262,48 @@ pub fn app_session_lease() -> ExecutionLease {
 pub async fn run_app_handler_checkpointed(
     req: &RunAppHandlerRequest,
 ) -> Result<RunAppHandlerResponse, AppHandlerError> {
-    run_then_checkpoint(req.only_look, run_app_handler(req), || async {
-        crate::pep::checkpoint_app_data(&checkpoint_lease()).await
+    run_then_checkpoint(req.only_look, run_app_handler(req), || {
+        checkpoint_as_this_machine(
+            |lease| async move { crate::pep::checkpoint_app_data(&lease).await },
+            crate::agent::active_run_lease,
+        )
     })
     .await
+}
+
+/// How long a checkpoint waits for the task of a run whose machine has only just started.
+const TASK_ARRIVES_WITHIN: Duration = Duration::from_secs(5);
+
+/// Sends a data checkpoint under [`checkpoint_lease`]. A run's machine takes calls from the
+/// moment it is up, which can be before its task arrives, above all when a run is picked up
+/// again after its machine died. vamd then refuses the app session's lease, and the checkpoint
+/// is sent again under the run's lease once the task has brought it. The workspace is not frozen
+/// while this waits.
+async fn checkpoint_as_this_machine<Fut>(
+    send: impl Fn(ExecutionLease) -> Fut,
+    task_lease: impl Fn() -> Option<ExecutionLease>,
+) -> crate::pep::DataCheckpointOutcome
+where
+    Fut: std::future::Future<Output = crate::pep::DataCheckpointOutcome>,
+{
+    use crate::pep::DataCheckpointOutcome::NotDurable;
+
+    if let Some(lease) = task_lease() {
+        return send(lease).await;
+    }
+    let first = send(app_session_lease()).await;
+    let needs_run = vam_spec::app_core::CHECKPOINT_NEEDS_RUN_LEASE;
+    if !matches!(&first, NotDurable(why) if why.contains(needs_run)) {
+        return first;
+    }
+    let deadline = Instant::now() + TASK_ARRIVES_WITHIN;
+    while Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if let Some(lease) = task_lease() {
+            return send(lease).await;
+        }
+    }
+    first
 }
 
 /// `run`, and `checkpoint` after it when the handler ran (`Ok`) and may have written.
@@ -1010,6 +1048,38 @@ mod tests {
         .await;
         assert!(answer.is_err());
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// A call can reach a run's machine before the run's task does.
+    #[tokio::test]
+    async fn a_checkpoint_waits_for_the_task_of_a_run_whose_machine_just_started() {
+        use crate::pep::DataCheckpointOutcome::{Accepted, NotDurable};
+
+        let run = ExecutionLease {
+            run_id: Some(vam_spec::v1::ResourceId {
+                urn: "urn:vam:run:r".to_string(),
+            }),
+            ..app_session_lease()
+        };
+        let looks = std::sync::atomic::AtomicUsize::new(0);
+        let answer = checkpoint_as_this_machine(
+            |lease| async move {
+                match lease.run_id {
+                    Some(_) => Accepted("m".into()),
+                    None => NotDurable(vam_spec::app_core::CHECKPOINT_NEEDS_RUN_LEASE.into()),
+                }
+            },
+            // The task arrives after the first looks.
+            || (looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 2).then(|| run.clone()),
+        )
+        .await;
+        assert_eq!(answer, Accepted("m".into()));
+
+        // Any other refusal is the answer at once.
+        let answer =
+            checkpoint_as_this_machine(|_| async { NotDurable("over_entries".into()) }, || None)
+                .await;
+        assert_eq!(answer, NotDurable("over_entries".into()));
     }
 
     #[test]

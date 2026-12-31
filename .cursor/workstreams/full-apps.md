@@ -2102,12 +2102,12 @@ All `needs: firecracker`. What they show is built already, so they can't be red 
 | Wave | Items | FA-R | Model, effort | Why | Budget | Needs | Status |
 |---|---|---|---|---|---|---|---|
 | **PR 1** W0 | 8.1 | 424, 425 | Sonnet medium | The parked and kept machines can't be tried here | 1 h | none | [x] |
-| W1 | 8.2 to 8.6 | 420 to 423 | Sonnet medium | Runner, timers, workflow and script; must be right before a GitHub run | 3 h | W0 | [ [x] |
+| W1 | 8.2 to 8.6 | 420 to 423 | Sonnet medium | Runner, timers, workflow and script; must be right before a GitHub run | 3 h | W0 | [x] |
 | W2 | 8.7, 8.8 | 428 to 430, 434 (building) | Sonnet medium | The stop guards money; same crate as W1 | 2 h | W1 | [x] |
-| W3 | 8.9 (static builds, browser tests), 8.10 | 426, 427 | Sonnet low | Runs what exists, mends nothing | 1 h, runs detached | PR 1 merged | [ ] |
-| W3b | 8.12 | 334, 344 | Sonnet medium | New browser tests for what protects the question and the frame | 1 h | PR 1 merged | [ ] |
-| **PR 2** W4 | GitHub runs 1 and 2 | 420 to 426, 430 (free run) | Sonnet medium | Reads the numbers, finds a cause | 2 h | PR 1 merged | [ ] |
-| W5 | 8.11, results | 423, 432, 433 | Sonnet low | Text from given answers | 1 h | W3, W4, the coordinator's answers | [ ] |
+| W3 | 8.9 (static builds, browser tests), 8.10 | 426, 427 | Sonnet low | Runs what exists, mends nothing | 1 h, runs detached | PR 1 merged | [x] |
+| W3b | 8.12 | 334, 344 | Sonnet medium | New browser tests for what protects the question and the frame | 1 h | PR 1 merged | [x] |
+| **PR 2** W4 | GitHub runs 1 and 2 | 420 to 426, 430 (free run) | Sonnet medium | Reads the numbers, finds a cause | 2 h | PR 1 merged | [x] |
+| W5 | 8.11, results | 423, 432, 433 | Sonnet low | Text from given answers | 1 h | W3, W4, the coordinator's answers | [x] |
 | **Later** W6 | GitHub run 3, pictures, one mend of the guide | 428, 429, 431, 434 | Sonnet medium | Judges a model's app | 1 h | The coordinator's word, the keys | [ ] |
 
 W0, W1 and W2 share PR 1, one after the other. W3 and W4 run side by side (W3 in this container, W4 mostly waits); W3b follows W3, in Squrell-App. W4 and W5 share PR 2. W6 has its own small PR and doesn't hold up the release (FA-R434).
@@ -2156,6 +2156,7 @@ step warns and passes until W2 adds its scenario.
 
 - **Open from FA2, for the release PR:** `an-app-made-of-files-works-on-a-microvm` (FA-R42 stays `pending` until it is green) and
   vam-orchestrator's integration tests. Neither was run on the lane.
+  The microVM scenario passed in FA8; the integration tests wait for the joined release branch.
 - **From FA2's build, for FA3:**
   - FA-R36 is `tables_changed` in `page_publish/in_the_line.rs`; the same file has `look` (FA-R35) and `prepare` (FA-R38). Replace it there.
   - A look's answer is read by `in_the_line::judge`; `needs` (`Needs::Tables`, `Needs::Repair`) comes in `core.needs`.
@@ -2250,6 +2251,55 @@ step warns and passes until W2 adds its scenario.
   - The question's wording in languages other than English is unchecked.
   - FA16: the app guide does not teach own blocks or HTML parts yet.
 
+## FA8: follow-ups and the release note
+
+Every line of "Follow-ups" marked for FA8 or the release, and the hand-offs to FA8 in the specs (FA-R432).
+
+| Line | Answer or owner |
+|---|---|
+| FA2: the microVM scenario for the release PR | Passed on GitHub's microVMs |
+| FA2: `vam-orchestrator`'s integration tests | Owner: the rc.12 thread, on the joined release branch |
+| FA3 before any release | Built. Nothing left here |
+| Room to try a change | rc.12 goes with today's limits (about 60 MiB of data). Release note |
+| Testing on a large app | The same: at most 64 MiB of real data is copied. Release note |
+| The recipes in the old format | Done in FA16: `recipes.md` shows whole apps of files |
+| Squrell PA's own guide (FA-R405) | Owner: the `vam-marketplace` pull request, merged after nodes run this VAM. Open |
+| The Today app (FA-R406) | Stays in the old format. That it opens was not tried here. Open |
+| A press from a page opened before a publish | Owner: the coordinator; the details are not kept in this repository |
+| History cause `tables_changed` and older VAM | Release note |
+| A press that names a `version` can be refused | Release note |
+| FA7: time to new data is the read and the open together | Noted. The browser's time was not measured |
+| FA6: open asleep and awake, press during a wake, message and upload, four apps | Measured, `e2e/results/full-apps/speed.md` |
+| FA6: stop a look, or end a machine that only looked | Not taken: no step of FA-R421 is needed |
+| FA6: keeping the core running | No: only the slow end of one step misses, by less than twice |
+| FA6: a first check of up to 21 s; an open that takes back an open save | No change. The data is kept by the next save or the machine's end |
+| FA9: new rules between messages and while a run waits, on a microVM | Both passed |
+| FA2 spec: what look and prepare add to a publish | Only the whole publish was measured (40 screens) |
+| FA10 and FA11 specs: screens and logic on a real machine | The microVM scenario and the speed run passed |
+| FA16: a real model writes the CRM | Not run. Owner: Roshan, with his own models |
+
+FA-R42, FA-R72, FA-R97, FA-R152 and FA-R156 are met. FA8 stays open: FA-R420 (the browser's time), FA-R423
+(`scripts/apps-speed.sh` was not run with an installed kit), FA-R426 (the joined branch's run), FA-R428 to FA-R431 and FA-R434 (paid and Token Pass runs). Not shown: the browser tests of FA-R337 to FA-R343
+and FA-R345, WebKit, FA-R405, FA-R406. `a-killed-microvm-keeps-every-press-that-said-saved` was mended after the last run
+and has not run on a microVM.
+
+### Text for the release note
+
+> **Apps with many screens**
+>
+> - Update Squrell App together with the node. With an older app, the confirm buttons of new pages do nothing.
+> - Speed, measured on one of GitHub's machines (4 cores, 15.6 GiB; yours may differ): all goals are met but one. The first
+>   click after an app's machine slept takes 0.26 s in the middle, and 1.23 s at the slow end against a goal of 1 s.
+> - Changing tables of a large app: a change works on up to about 60 MiB of data (30 MiB if it rewrites every row), and a
+>   test of an app copies at most 64 MiB of real data. An app itself may hold 255 MiB.
+> - There is no way back to an older VAM. An older VAM calls a history entry with the cause `tables_changed` damaged.
+> - A button press that names an older version of a page can now be refused, also in old apps.
+> - After a lost answer, a `page.json` app does not say that the press "may have been saved", so a person may press
+>   again, which counts as a new press.
+> - Not tried: a real model building an app (the test is built, not run), WebKit, the desktop app, mobile. Some design
+>   features have no browser test yet (FA-R337 to FA-R343, FA-R345).
+> - Squrell PA still has its old page guide until its marketplace listing is updated.
+
 ## Progress log
 
 | Date | Phase | What landed |
@@ -2329,3 +2379,7 @@ step warns and passes until W2 adds its scenario.
 | 2026-12-31 | FA8 W0 | Plan approved. Image and cache fixes cherry-picked from the rc.12 release branch. `an-app-made-of-files-works-on-a-microvm` grown; `a-kept-machine-gets-the-new-rules` and `a-waiting-run-gets-the-new-rules` new. Scoreboard: 3 written, `vam-e2e check` green; 0 run on a microVM. With process guests (without the suspend steps) all 3 passed; fix cycles 0 |
 | 2026-12-31 | FA8 W2 | The task `fa8-crm-from-one-message` (set 0.9.0), its scenario and `crm-judge.mjs`; `--stop-run-usd`, `--reserve-usd` and both as inputs of `bench.yml`; Claude Sonnet 5.6 priced and let through the runner as a gateway id (not in the node's catalog: 128k window). Free run with process guests: 9 of 9, no model call. The stop tested with made-up events only. Finding for FA-R431, mended after by 0e85fdf3: a chart over an SQL aggregate (`sum(value) as total`) was refused at publish with "field 'total' is , expected a number". Not run: microVM, GitHub, a real model; fix cycles 0 |
 | 2026-12-31 | FA8 W2 review | Money: the task carries its guards (`model.money`); `VAMD_MAX_OUTPUT_TOKENS` bounds each call; a run stops while two calls still fit under 1 USD; a cut-off run counts one more; the 3 USD are carried by hand as `--spent-usd`; a failing free run exits 1 and `bench.yml` runs it before a paid run. Judge: a refusal is the winning press answered by the app with the deal still a Lead; an app with no delete fails "asks first". Speed: awake rows hold no cold start. No paid or Token Pass call; not run on GitHub or a microVM |
+| 2026-12-31 | FA8 W3, W3b | Static `vam-app` for x86_64 and aarch64. Squrell App unit tests 3288 passed (one golden test fixed after); live specs counter 1 of 1, screens 10 passed, 1 skipped; 17 browser tests fail on `main` too. FA-R334 and FA-R344 met. After the change to the confirm question 103 of 104 question and app-page specs on desktop Chromium, the other 4 of 4 when run again |
+| 2026-12-31 | FA8 W4 | GitHub runs 52951310081 and 52964269159: the FA9 and grown microVM scenarios, the guest lock tests (as root on the runner) and the free CRM run passed; speed in `e2e/results/full-apps/`, one slow end missed. `a-killed-microvm-keeps-every-press-that-said-saved` failed in both, no saved press lost; mended in a717cda0, not run on a microVM since |
+| 2026-12-31 | FA8 W5 | Results, follow-ups and release note text; statuses set from what ran. No paid or Token Pass run. Rows above that say "not run on a microVM" are from before W4. Docs only |
+| 2026-12-31 | FA8, last check | A press that was saved and got no answer is not run again, for both kinds of app: two tests, seen to fail when a request is sent twice. FA-R423 back to pending. Ran: fmt, `vam-orchestrator` lib `app_call::tests`, `in_line::presses`, `run_checkpoint` (80 passed). Not run: a microVM, the rest of the tests |

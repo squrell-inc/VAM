@@ -63,7 +63,7 @@ Status: met
 
 **FA-R152** WHEN an app is opened THE SYSTEM SHALL wait for its place (FA-R159), read the page again, get the machine (FA-R161), and send one look with the files of the version that is published now. Then it gives its place back, and draws the page from the data of the look and the blocks of the version it looked at, also when a newer one was published since. `page.version` names it. The drawing is today's, with "There are more rows" (FA-R48). Nothing is saved after the look (FA-R41).
 Proves: opening-an-app-wakes-it-and-shows-the-newest-data; Unproven (unit test: vam-orchestrator a publish while the open waits, and one right after the look)
-Status: met (the microVM scenario runs in the release PR)
+Status: met
 
 **FA-R153** WHEN the look answers `needs` THE SYSTEM SHALL, still in its place, send one prepare that saves. Its answer is the screen, so no second look follows. The history then gets one version, only if the data changed, and never with an agent or a press as its author:
 
@@ -102,7 +102,7 @@ Status: met
 
 **FA-R156** WHEN an open runs THE SYSTEM SHALL allow 5 s for the look, and for a prepare the limits of FA-R69: 5 s, or 10 s if it runs changes. A look that answers `needs` runs no question, so it takes almost no time. So the 5 s of the design hold for every open but the few that change tables, and one that needs a prepare may take a little more (question 4). vamd sends 10 s with each prepare, and the core itself stops at 5 s when no change is missing. Waiting for a place and starting the machine come before it, with the limits of a press. For the look of an open vamd waits 2 s longer than the guest and not 10, because the 10 are for saving.
 Proves: Unproven (unit test: vam-orchestrator a guest that never answers a look is given up after 8 s, a prepare after 21 s: 10, 1 for the guest and 10 for saving)
-Status: met (the microVM scenario runs in the release PR)
+Status: met
 
 **FA-R157** WHEN an open worked without a prepare THE SYSTEM SHALL leave the picture as it is (question 5). So reading the page without the machine, as a dashboard does, shows the screen of the last save. It can be older than what the open showed in two cases: an agent's script changed the data, or a question depends on today's date. The next press mends that. An open never makes a new version only for the picture.
 Proves: opening-an-app-changes-nothing-and-leaves-no-trace
