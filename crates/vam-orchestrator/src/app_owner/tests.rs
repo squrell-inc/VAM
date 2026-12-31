@@ -10,10 +10,6 @@ use crate::data_sets::removals::{Asker, RemovalKind};
 use crate::data_sets::tests::SPACE;
 use crate::page_share::{Audience, Level};
 
-fn yes() -> Watch {
-    Arc::new(|_| true)
-}
-
 fn stop_at(at: PassStep) -> Watch {
     Arc::new(move |step| step != at)
 }
@@ -46,9 +42,12 @@ fn add_user(rig: &Rig, who: &str) {
 /// The app `bills` of alice in its own place, shared like this.
 async fn shared_as(to: Audience) -> Rig {
     let rig = Rig::new();
-    for who in ["carol", "dan", "root"] {
+    for who in ["carol", "dan"] {
         add_user(&rig, who);
     }
+    let admin = crate::users::UserRole::OrgAdmin;
+    let store = &rig.node.store;
+    store.create_user_with_role("root", "root", admin).unwrap();
     assert_eq!(rig.share().await, Ok(()));
     // Only an app made of files is passed on, and the move's tests have the other kind.
     rig.sql("UPDATE pages SET path = 'apps/bills/app.blocks'");
@@ -395,6 +394,88 @@ async fn what_changed_while_it_waited_is_asked_again() {
         assert_eq!(owners(&rig), ["alice"; 3]);
         assert!(events(&rig).is_empty());
     }
+}
+
+/// TA-R200: the admin's `users:admin` is asked again at the turn, not only the flag that came with
+/// the request.
+#[tokio::test]
+async fn an_admin_who_is_none_any_more_at_their_turn_passes_nothing_on() {
+    for lost in ["role", "account"] {
+        let rig = shared().await;
+        close(&rig, "alice");
+        let (watch, reached, go) = held_at(PassStep::Held);
+        let changes = rig.changes.clone();
+        let asked = admin(&rig, "carol");
+        let passing = tokio::spawn(async move { changes.pass_on_watched(asked, watch).await });
+        arrives(reached).await;
+        match lost {
+            "role" => {
+                let member = crate::users::UserRole::Member;
+                rig.node.store.set_user_role("root", member).unwrap();
+            }
+            _ => close(&rig, "root"),
+        }
+        go.send(()).unwrap();
+        assert_eq!(passing.await.unwrap(), Err(NotPassed::NotFound), "{lost}");
+        assert_eq!(owners(&rig), ["alice"; 3], "{lost}");
+        assert!(events(&rig).is_empty(), "{lost}");
+    }
+}
+
+/// TA-R207: the old owner and an admin ask again, as after a lost answer.
+#[tokio::test]
+async fn the_same_request_again_gives_the_page_and_writes_nothing() {
+    let rig = shared_as(named(&[("bob", Level::Use), ("dan", Level::Use)])).await;
+    pass(&rig, "alice", "bob").await.unwrap();
+    let before = rig.tables();
+    let again = pass(&rig, "alice", "bob").await.unwrap();
+    assert_eq!(again.owner_user_id, "bob");
+    assert_eq!(rig.tables(), before);
+    // Another person named, or another person asking, is a new request.
+    assert_eq!(
+        pass(&rig, "alice", "carol").await,
+        Err(NotPassed::OwnerOnly)
+    );
+    assert_eq!(pass(&rig, "dan", "bob").await, Err(NotPassed::OwnerOnly));
+    assert_eq!(pass(&rig, "carol", "bob").await, Err(NotPassed::NotFound));
+
+    // Passed on once more in between, and then back to the person it was passed to.
+    pass(&rig, "bob", "carol").await.unwrap();
+    assert_eq!(pass(&rig, "alice", "bob").await, Err(NotPassed::OwnerOnly));
+    pass(&rig, "carol", "bob").await.unwrap();
+    assert_eq!(pass(&rig, "alice", "bob").await, Err(NotPassed::OwnerOnly));
+    assert_eq!(events(&rig).len(), 3);
+
+    // An admin, also one who named themselves.
+    for to in ["carol", "root"] {
+        let rig = shared().await;
+        close(&rig, "alice");
+        rig.changes.pass_on(admin(&rig, to)).await.unwrap();
+        let again = rig.changes.pass_on(admin(&rig, to)).await.unwrap();
+        assert_eq!(again.owner_user_id, to);
+        assert_eq!(events(&rig).len(), 1, "{to}");
+    }
+}
+
+/// TA-R207: a second copy of a request that is still at work waits, and hears the same.
+#[tokio::test]
+async fn a_copy_that_waited_behind_the_first_hears_the_same() {
+    let rig = shared().await;
+    let (watch, reached, go) = held_at(PassStep::Held);
+    let changes = rig.changes.clone();
+    let asked = ask(&rig, "alice", "bob");
+    let first = tokio::spawn(async move { changes.pass_on_watched(asked, watch).await });
+    arrives(reached).await;
+    let changes = rig.changes.clone();
+    let asked = ask(&rig, "alice", "bob");
+    let second = tokio::spawn(async move { changes.pass_on(asked).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!second.is_finished());
+    go.send(()).unwrap();
+    for done in [first, second] {
+        assert_eq!(done.await.unwrap().unwrap().owner_user_id, "bob");
+    }
+    assert_eq!(events(&rig).len(), 1);
 }
 
 /// TA-R204: what the old owner asked for before the change, and waited with, does nothing to the

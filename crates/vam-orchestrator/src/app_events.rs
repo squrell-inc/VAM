@@ -1,7 +1,7 @@
 //! The activity of an app: one row for each thing that was done to it (team-apps TA-R206). The
 //! table is shared with the activity of phase 6, which adds its kinds here.
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::error::OrchestratorError;
@@ -46,6 +46,22 @@ pub(crate) fn add_event_in(
         ],
     )?;
     Ok(())
+}
+
+/// Who did the last thing of this kind to the app, and its detail.
+pub(crate) fn last_event_in(
+    connection: &Connection,
+    page_id: &str,
+    kind: &str,
+) -> rusqlite::Result<Option<(String, String)>> {
+    connection
+        .query_row(
+            "SELECT user_id, detail FROM app_events WHERE page_id = ?1 AND kind = ?2
+             ORDER BY id DESC LIMIT 1",
+            params![page_id, kind],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
 }
 
 /// The events go with the page.
