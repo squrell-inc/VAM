@@ -1034,3 +1034,23 @@ async fn a_published_app_with_screens_is_drawn_at_a_place() {
     let there = draw(Some(&at));
     assert!(there.contains("Ada"), "{there}");
 }
+
+/// FA-R241: a version of an app made of files holds more files than the 40 of other pages.
+#[tokio::test]
+async fn an_app_made_of_files_is_published_with_60_files() {
+    let names: Vec<String> = (0..57).map(|n| format!("queries/q{n}.sql")).collect();
+    let texts: Vec<String> = (0..57)
+        .map(|n| format!("-- name: q{n} :many\nselect id from snack;\n"))
+        .collect();
+    let mut with: Vec<(&str, &str)> = Vec::new();
+    for (name, text) in names.iter().zip(&texts) {
+        with.push((name, text));
+    }
+    let mut columns = columns();
+    for n in 0..57 {
+        columns[format!("q{n}")] = json!([{"name": "id", "type": "INTEGER"}]);
+    }
+    let machine = guest_with_columns(columns);
+    let f = with_app(&machine, &with);
+    publish(&f, "call-1").await.unwrap();
+}
