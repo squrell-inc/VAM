@@ -797,7 +797,7 @@ All are new, `needs: process`, `status: pending` with `expectFail: { step, class
 | Wave | Items | Model, effort | Why | Files | Depends on | Size | Status |
 |---|---|---|---|---|---|---|---|
 | W0 | 5.1, 5.2 | Sonnet low | Scenarios after a pattern, one spec row | `e2e/scenarios/`, `e2e/world/`, spec 5 | none | M, 700 YAML | [x] |
-| W1 | 5.3 to 5.5 | Sonnet medium | Two migrations, and each reader named here | `app_place.rs`, `cleanup*`, `app_retention.rs`, `pages.rs`, `data_sets/` | W0 | M, 500 | [ ] |
+| W1 | 5.3 to 5.5 | Sonnet medium | Two migrations, and each reader named here | `app_place.rs`, `cleanup*`, `app_retention.rs`, `pages.rs`, `data_sets/` | W0 | M, 500 | [x] |
 | W2 | 5.6, 5.7 | Sonnet high | Security: VAM writes into a machine | `vsock_rpc.proto`, `vam-runtime`, `driver.rs` | W0 | M, 500 | [ ] |
 | W3 | 5.8 to 5.10 | Sonnet high | Security: whose files go where, half-made copies | new `app_copy.rs`, `use_app*`, `security.rs` | W1, W2 | M, 600 | [ ] |
 | W4 | 5.11 to 5.13 | Sonnet high | Security: a card that can't be skipped, and what its yes is for | new `page_publish/card.rs`, `security.rs`, `hitl.rs` | W3 | M, 600 | [ ] |
@@ -823,10 +823,10 @@ W1 and W2 share no file and may run side by side in two worktrees.
 **T0:** `cargo run -p vam-e2e -- check`; the eight once, each red at its named step.
 
 ### W1: links and versions
-- [ ] `TA-5.3` **The kind of a link** (R152). The two columns, old rows `moved`, the readers of fact 1 one by one, `linked_app`. Tests: each reader with a link of each kind; a workspace of a colleague that is deleted, emptied and cleaned while the app lives; the app's data deleted, and the
+- [x] `TA-5.3` **The kind of a link** (R152). The two columns, old rows `moved`, the readers of fact 1 one by one, `linked_app`. Tests: each reader with a link of each kind; a workspace of a colleague that is deleted, emptied and cleaned while the app lives; the app's data deleted, and the
   colleague's saves are untouched; a database from before.
-- [ ] `TA-5.4` **The end of a link** (R144). Copies' links go with the app (`delete_page_rows`) and with the workspace; `moved` ones as today. Tests: an app deleted; a level that ended and came back; a folder with a dead and a living link; a workspace whose old saves hold data.
-- [ ] `TA-5.5` **Who and from what** (R140's columns, R148's version without a run). The two columns, `published_by` for every publish, and the readers of fact 7: no event for a version without a run. Tests: a version from before, from a restore, without a run.
+- [x] `TA-5.4` **The end of a link** (R144). Copies' links go with the app (`delete_page_rows`) and with the workspace; `moved` ones as today. Tests: an app deleted; a level that ended and came back; a folder with a dead and a living link; a workspace whose old saves hold data.
+- [x] `TA-5.5` **Who and from what** (R140's columns, R148's version without a run). The two columns, `published_by` for every publish, and the readers of fact 7: no event for a version without a run. Tests: a version from before, from a restore, without a run.
 
 **Trap:** `moved_away` must go on refusing in W1. **T1:** `cargo test -p vam-orchestrator --lib -- app_place app_move cleanup app_retention data_sets pages:: copies restore`. Scenarios: `a-moved-app-outlives-its-old-workspace,deleting-a-moved-app-leaves-nothing-on-the-disk`.
 

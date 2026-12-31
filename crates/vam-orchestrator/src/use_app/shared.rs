@@ -129,34 +129,39 @@ pub(super) fn all(
     Ok(all)
 }
 
-/// The app that moved out of the folder `name` of this workspace, if the person may still see it.
-fn moved_from(
+/// The app that the folder `name` of this workspace is linked to (it moved out of it, or a copy
+/// was taken into it), if the person may still see it.
+fn linked_from(
     store: &SqliteWorkflowStore,
     place: &Place,
     name: &str,
 ) -> Result<Option<(PageRow, Option<Shared>)>, String> {
-    let links = store
-        .links_of_space(&place.space_id)
-        .map_err(|_| unavailable())?;
-    // The newest first: a folder may have been used again after its app was deleted.
-    for link in links.into_iter().rev() {
-        let Some(rest) = name.strip_prefix(&link.path) else {
-            continue;
-        };
-        if !rest.is_empty() && !rest.starts_with('/') {
-            continue;
-        }
+    let linked = |folder: &str| {
+        store
+            .linked_app(&place.space_id, folder)
+            .map_err(|_| unavailable())
+    };
+    // By the folder, or by a file in it.
+    let parent = name.rsplit_once('/').map(|(folder, _)| folder);
+    let found = match linked(name)? {
+        Some(app) => Some((app.link, "")),
+        None => match parent {
+            Some(folder) => linked(folder)?.map(|app| (app.link, &name[folder.len()..])),
+            None => None,
+        },
+    };
+    if let Some((link, rest)) = found {
         let access = page_share::page_access(store, &caller(&place.owner), &link.page_id)
             .map_err(|_| unavailable())?;
         let (page, level) = match access {
             Some(Access::Owner(page)) => (page, None),
             Some(Access::Viewer(page, Some(level))) => (page, Some(level)),
-            _ => continue,
+            _ => return Ok(None),
         };
         // Not by a name that is another file in that folder.
         let file = page.path.rsplit_once('/').map_or("", |(_, file)| file);
         if !rest.is_empty() && &rest[1..] != file {
-            continue;
+            return Ok(None);
         }
         let placed = store
             .is_app_place(&page.space_id)
@@ -195,8 +200,8 @@ pub(super) fn find(
     if let Some(at) = at {
         return Ok((own.swap_remove(at), None));
     }
-    if let Some(moved) = moved_from(store, place, path)? {
-        return Ok(moved);
+    if let Some(linked) = linked_from(store, place, path)? {
+        return Ok(linked);
     }
     let mut shared = all(store, place)?;
     if let Some(at) = shared.iter().position(|(page, _)| page.page_id == name) {
