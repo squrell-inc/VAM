@@ -16,6 +16,7 @@ use crate::small_app::tests::{guest, old_guest, Guest, Reply};
 mod app_owner;
 mod app_place;
 mod approvers;
+mod approvers_route;
 mod levels;
 mod opens;
 mod places;
