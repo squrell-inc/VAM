@@ -61,6 +61,44 @@ pub fn check(files: &Files, app: &App) -> Result<Option<Checked>, Vec<Fault>> {
     }
 }
 
+/// What a drawing of a published app takes from its files. The design goes through [`check`]
+/// each time: the stored files are never trusted.
+#[derive(Debug, Clone, Default)]
+pub struct Shown {
+    pub app: App,
+    pub design: Option<vam_page::Design>,
+    /// The first fault of a design that no longer passes, so that it was left out.
+    pub left_out: Option<Fault>,
+}
+
+impl Shown {
+    pub fn of(files: &Files) -> Shown {
+        let (mut app, wrong) = crate::app_files::shown(files);
+        let checked = match wrong.is_empty() {
+            true => check(files, &app),
+            false => Err(wrong),
+        };
+        let (design, left_out) = match checked {
+            Ok(checked) => (checked.map(|c| c.design), None),
+            Err(faults) => {
+                app.design = None;
+                (None, faults.into_iter().next())
+            }
+        };
+        Shown {
+            app,
+            design,
+            left_out,
+        }
+    }
+
+    /// The app as a page check takes it: only one with own blocks or a design is read as one.
+    pub(crate) fn read_as(&self) -> Option<&App> {
+        let made = !self.app.blocks.is_empty() || self.app.design.is_some();
+        made.then_some(&self.app)
+    }
+}
+
 fn fault(issue: &PageIssue) -> Fault {
     let capped = |text: &str| text.chars().take(MAX_WRONG_CHARS).collect();
     Fault {

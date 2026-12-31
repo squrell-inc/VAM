@@ -15,6 +15,7 @@ use crate::app_core::{
     code, CoreAnswer, CorePart, Fault, PageOf, Place, LATE, MAX_ANSWER_BYTES, MAX_FAULTS,
     MAX_WRONG_CHARS, TOO_MUCH,
 };
+use crate::app_files::design::PRINT_CSS;
 use crate::app_files::{self, Action, App, Files, Mark, Question, Screen, ValueDef, ValueKind};
 use crate::app_manifest::{
     self, is_risky_name, AppManifest, DEFAULT_TIMEOUT_SECS, FORMAT, MAX_MANIFEST_BYTES,
@@ -26,7 +27,8 @@ use crate::app_place::At;
 use crate::blocks::fill::NOT_THERE;
 #[cfg(feature = "blocks")]
 use crate::blocks::{
-    check_asking, draw_app_issues, with_here, CheckOptions, Checked, Issue, Kind, Severity, Theme,
+    check_asking, design, draw_app_issues, with_here, CheckOptions, Checked, Code, Issue, Kind,
+    Severity, Theme,
 };
 use crate::v1::RunAppHandlerResponse;
 #[cfg(feature = "blocks")]
@@ -63,12 +65,8 @@ pub struct ReadApp {
 /// error is one fault for each file that is not text, the first [`MAX_FAULTS`] by name. The caller asks
 /// [`app_files::too_large`] before it reads a file.
 ///
-/// Publish and `try_app` both read through this, so both refuse what is not built yet: `design/`,
-/// until FA14 W6.
-pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
-    let later = |name: &str| name.starts_with("design/");
-    let not_built: Vec<String> = raw.keys().filter(|name| later(name)).cloned().collect();
-    raw.retain(|name, _| !later(name));
+/// Publish and `try_app` both read through this.
+pub fn read_app(raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
     let mut files = Files::new();
     let mut not_text = Vec::new();
     for (name, bytes) in raw {
@@ -89,25 +87,12 @@ pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault
     if !not_text.is_empty() {
         return Err(not_text);
     }
-    let mut app = app_files::read(&files).map_err(|mut faults| {
+    let app = app_files::read(&files).map_err(|mut faults| {
         for fault in faults.iter_mut().filter(|f| f.wrong == app_files::MISSING) {
             fault.fix = WRITE_IT.to_string();
         }
         faults
     });
-    if !not_built.is_empty() {
-        let mut faults = app.err().unwrap_or_default();
-        faults.extend(not_built.into_iter().map(|file| Fault {
-            file: clip_chars(&file, MAX_WRONG_CHARS),
-            line: None,
-            place: None,
-            wrong: "not in this part yet".to_string(),
-            fix: "Remove it.".to_string(),
-        }));
-        faults.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
-        faults.truncate(MAX_FAULTS);
-        app = Err(faults);
-    }
     Ok(ReadApp { files, app })
 }
 
@@ -442,6 +427,10 @@ pub fn page_json(app: &App, columns: &BTreeMap<String, Vec<Column>>, timeout_sec
         "schema": { "type": "object", "properties": questions },
         "database": database,
     });
+    // The print style of a design is pinned like any app's, and drawn as checked (FA-R345).
+    if app.design.as_ref().is_some_and(|d| d.print.is_some()) {
+        made["printCss"] = json!(PRINT_CSS);
+    }
     if let Some(colour) = &app.colour {
         made["accent"] = json!(colour);
     }
@@ -580,17 +569,21 @@ pub fn page_faults_tried(
         app: Some(app),
         stored: false,
     };
+    let mut styled = Styled::of(files, app);
     if !app.screens.is_empty() {
-        return screens::page_faults(files, app, page_json, &opts, tried);
+        return screens::page_faults(files, app, page_json, &opts, tried, styled);
     }
     let schema = page_json.get("schema").cloned();
     let (checked, asking) = check_asking(program, Some(page_json), schema, &opts);
 
     let mut faults = mark_faults(app, &asking);
     match checked {
-        Ok(checked) if faults.is_empty() => {
+        Ok(mut checked) if faults.is_empty() => {
+            checked.design = styled.design.clone();
             faults = tried_faults(&checked, tried, None);
+            faults.append(&mut styled.faults);
             if faults.is_empty() {
+                checked.warnings.splice(0..0, styled.warnings);
                 return Ok(checked);
             }
         }
@@ -603,9 +596,59 @@ pub fn page_faults_tried(
                 .map(screen_fault),
         ),
     }
+    faults.append(&mut styled.faults);
     faults.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
     faults.truncate(MAX_FAULTS);
     Err(faults)
+}
+
+/// What the one check of an app's design gave, for every screen of the app.
+#[cfg(feature = "blocks")]
+struct Styled {
+    design: Option<vam_page::Design>,
+    faults: Vec<Fault>,
+    warnings: Vec<Issue>,
+}
+
+#[cfg(feature = "blocks")]
+impl Styled {
+    fn of(files: &Files, app: &App) -> Styled {
+        let fixed = |mut fault: Fault| {
+            fault.fix = sentence(fault.fix);
+            fault
+        };
+        let mut styled = Styled {
+            design: None,
+            faults: Vec::new(),
+            warnings: Vec::new(),
+        };
+        match design::check(files, app) {
+            Ok(None) => {}
+            Ok(Some(checked)) => {
+                styled.design = Some(checked.design);
+                styled.warnings = checked
+                    .warnings
+                    .into_iter()
+                    .map(|w| {
+                        let line = w.line.unwrap_or(0);
+                        let mut issue = Issue::new(
+                            Severity::Warning,
+                            Code::Unchecked,
+                            "/",
+                            line,
+                            0,
+                            w.wrong,
+                            w.fix,
+                        );
+                        issue.file = Some(w.file);
+                        issue
+                    })
+                    .collect();
+            }
+            Err(faults) => styled.faults = faults.into_iter().map(fixed).collect(),
+        }
+        styled
+    }
 }
 
 /// The faults of drawing `checked` with each of `tried`, at the place `at` of an app with

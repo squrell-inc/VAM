@@ -66,21 +66,21 @@ None new. `openapi.yaml` gets `appAccents` in the company theme.
 
 A value in `class:` is made small, with `-` for all but letters and digits. The list of pieces with their parts is one file in `spec/page/blocks/`, and names in it are kept from then on.
 Proves: an-app-wears-its-own-design; unit tests: vam-spec `every_name_stands_on_its_piece`, `the_open_screen_is_a_class_of_the_page`, `what_is_known_is_exact_names_and_fixed_starts`
-Status: pending
+Status: met
 
 **FA-R331** WHEN a page is drawn THE SYSTEM SHALL write only those classes that the app's CSS uses. An app without `design/` is drawn byte for byte as before.
 Proves: unit tests: vam-spec `a_page_gets_only_the_classes_that_the_css_uses`, golden pages
-Status: pending
+Status: met
 
 **FA-R332** WHEN a class in the CSS is none of these THE SYSTEM SHALL refuse the app with file, line and a near name. A class with a value in it is known by its fixed start of at least two letters. `class:`, also in an HTML part, can't start with a capital or `vam-`, nor with `fx-` or `at-` unless VAM gives that name (FA-R330, FA-R341).
-Proves: a-mistake-in-the-design-names-file-line-and-fix; unit tests: vam-spec `a_class_that_could_be_a_name_of_vam_is_refused`, `class_is_for_apps_made_of_files_only`; Unproven (unit test: vam-spec the CSS refuses `.poeple_table`, `.vam-b-page`)
-Status: pending
+Proves: a-mistake-in-the-design-names-file-line-and-fix; unit tests: vam-spec `a_class_that_could_be_a_name_of_vam_is_refused`, `class_is_for_apps_made_of_files_only`, `a_design_gives_its_faults_by_file_and_line_with_a_near_name`
+Status: met
 
 ### The files
 
 **FA-R333** WHEN an app is read THE SYSTEM SHALL accept `design/<name>.css` and take `design/app.css` as the start. `@import "cards.css";` at its top brings in files of `design/`, each once. They hold at most 64 KB together. A file that nothing brings in warns.
 Proves: an-app-wears-its-own-design; unit tests: vam-spec `an_import_of_no_file_of_design_is_a_fault`, `a_design_starts_with_app_css_and_is_at_most_64_kb`, `a_file_that_nothing_brings_in_is_warned_about`
-Status: pending
+Status: met
 
 **FA-R334** WHEN the CSS is read THE SYSTEM SHALL let every rule start from a known class, `:opening` or, for own values, `:root`, and allow behind it tags, `:hover`, `:focus-visible`, `:active`, `:first-child` and its family, `:has`, `:is`, `:not`, `::before`, `::after`, `[open]` and `[aria-current]`. The classes sit on pieces inside the page only. The "Are you sure?" box, VAM's messages and marks are no part of any piece's names, and rules are written so that they don't match inside them. VAM's own style for the box starts from fixed values and takes nothing over from the page around it: no colour, visibility, spacing, size or motion. `*`, ids, other attributes and names with `vam-` are refused. `@media` for width, contrast and motion, `@container`, `@supports` and `@keyframes` are allowed.
 Proves: a-design-can-not-touch-the-question-that-asks-first; Unproven (unit test: vam-spec each allowed and refused form, nested rules, `.hot ~ *`; browser test: `.at-people { color: transparent; visibility: hidden }`, `.at-people button`, and `:has` against the box, wherever it is drawn)
@@ -109,7 +109,7 @@ Proves: a-design-keeps-the-house-rules; Unproven (unit test: vam-spec each row, 
 Status: pending
 
 **FA-R336** WHEN VAM checks the CSS THE SYSTEM SHALL read it with the checker that all page CSS goes through, and add the rules above on what was read, never on the text. What the checker can't read is refused, not passed on. The result is written new from what was read.
-Proves: a-design-keeps-the-house-rules; Unproven (unit test: vam-page the known tricks of the page check's tests run on `design/`)
+Proves: a-design-keeps-the-house-rules; unit test: vam-spec `a_stored_design_that_no_longer_passes_is_left_out`; Unproven (unit test: vam-page the known tricks of the page check's tests run on `design/`)
 Status: pending
 
 **FA-R337** THE SYSTEM SHALL give these house names, worked out from the names that the looks already set (`--b-…`, `--vam-…`), so they follow light, dark, high contrast, compact, the company and the app's colour:
@@ -160,7 +160,7 @@ Proves: Unproven (browser test: a widget with negative margins, `absolute` and `
 Status: pending
 
 **FA-R345** WHEN an app has `design/print.css` THE SYSTEM SHALL use it as `printCss` is used today (CO-R205 to CO-R210), with its 32 KB, the names of FA-R330 and the house rules, but with `@page` allowed. `@media print` in `app.css` is refused and points there.
-Proves: Unproven (unit test: vam-spec the made `page.json`; an app without screens)
+Proves: unit test: vam-spec `a_design_is_pinned_with_its_print_style_and_its_faults_name_the_file`; Unproven (unit test: vam-spec an app without screens)
 Status: pending
 
 ### The app's colour
@@ -180,8 +180,8 @@ Status: met
 ### The check
 
 **FA-R349** WHEN an app is published or checked THE SYSTEM SHALL list all faults of the design with the others, at most 20, by file and line of the file that the agent wrote, also for a file that was brought in.
-Proves: a-mistake-in-the-design-names-file-line-and-fix; Unproven (unit test: vam-spec a fault in the second of three files)
-Status: pending
+Proves: a-mistake-in-the-design-names-file-line-and-fix; unit test: vam-spec `a_design_is_pinned_with_its_print_style_and_its_faults_name_the_file`
+Status: met
 
 ## Scenarios
 
