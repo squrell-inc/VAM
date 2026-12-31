@@ -837,6 +837,12 @@ No CI runs on the lane: the thread runs this line itself, once, after W3, with w
 4. **Every table that names an owner:** the test of 7.5, and what is held in memory (`app_queue`, `app_use`, `CallContext`).
 5. **What leaks from the old owner:** `originThreadId`, `runId`, workspace ids, notices and their mails.
 
+### Found in the review (passed, small findings, fixed)
+- The data's history of an app in its own place named runs of an earlier owner (`agent_edit`, `tables_changed`, an old press of an agent). `page_data/looking.rs` now leaves `runId` out unless the run is the current owner's, as the versions do.
+- Added the test that a new owner's delete of the data clears the old saves in the old owner's workspace (TA-7.11).
+- `get_thread` has its doc comment again (`spaces.rs`).
+- "Safety" of the spec says that the replay (TA-R207) answers also after the caller lost their admin right.
+
 ### Open questions
 | No | Question | Default | Changes behaviour? |
 |---|---|---|---|

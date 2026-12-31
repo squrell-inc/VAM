@@ -9,6 +9,8 @@ use crate::app_move::tests::{a, alice, arrives, Rig};
 use crate::data_sets::removals::{Asker, RemovalKind};
 use crate::data_sets::tests::SPACE;
 use crate::page_share::{Audience, Level};
+use serde_json::json;
+use vam_storage::{Cause, Version, VersionFacts};
 
 fn stop_at(at: PassStep) -> Watch {
     Arc::new(move |step| step != at)
@@ -192,6 +194,51 @@ async fn an_app_passed_on_names_its_new_owner_everywhere() {
     assert_eq!(page.owner_user_id, "alice");
     assert_eq!(owners(&rig), ["alice"; 3]);
     assert_eq!(people(&rig), [pair("bob", "change"), pair("carol", "look")]);
+}
+
+/// The data's history names no run of an earlier owner (TA-R203).
+#[tokio::test]
+async fn the_history_names_no_run_of_the_owner_before() {
+    let rig = shared().await;
+    pass(&rig, "alice", "bob").await.unwrap();
+    for who in ["alice", "bob"] {
+        rig.sql(&format!(
+            "INSERT INTO runs (run_id, state, revision, owner_user_id)
+             VALUES ('run-of-{who}', 'SUCCEEDED', 1, '{who}')"
+        ));
+    }
+    // A press of an agent from before the app had its own place.
+    rig.sql(&format!(
+        "INSERT INTO page_app_calls (call_id, page_id, space_id, user_id, status, created_at,
+             pressed_by, run_id)
+         VALUES ('old-press', '{}', '{SPACE}', 'alice', 'ok', 0, 'agent', 'run-of-alice')",
+        rig.page
+    ));
+    let page = rig.row();
+    let by = |cause: Cause, who: &str, press: Option<&str>| {
+        let version = Version {
+            number: 3,
+            facts: VersionFacts {
+                at_ms: 0,
+                cause,
+                who: who.to_string(),
+                press: press.map(str::to_string),
+                app_version: None,
+            },
+            total_bytes: 0,
+        };
+        let entry = crate::page_data::looking::entry(&rig.node.store, &page, &version);
+        entry.unwrap()["by"].clone()
+    };
+    for cause in [Cause::AgentEdit, Cause::TablesChanged] {
+        assert_eq!(by(cause, "run-of-alice", None), json!({ "kind": "agent" }));
+        assert_eq!(
+            by(cause, "run-of-bob", None),
+            json!({ "kind": "agent", "runId": "run-of-bob" })
+        );
+    }
+    let old = by(Cause::Press, "alice", Some("old-press"));
+    assert_eq!(old, json!({ "kind": "agent" }));
 }
 
 /// A page that was read before the change still finds its place (TA-R201): the callers have
