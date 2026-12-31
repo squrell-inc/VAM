@@ -110,7 +110,7 @@ Status: met
 
 **FA-R72** WHEN the guest starts a trial THE SYSTEM SHALL mark it `only_look` (FA-R41) and set the locks of FA-R42, with the data folder read-only and one more folder to write in: a fresh private one beside the workspace on the machine's data disk, made and removed as in UA-R90. It is not `/tmp`, which is the machine's memory. When the disk has no room, or the files are over 256 MiB, the publish is refused with "this machine has no room to try the change on a copy of the app's data (180 MB). Nothing was changed." (question 6). vamd adds "The old app stays." only when it refuses the publish.
 Proves: unit tests: vam-runtime `core_run::tests` `a_trial_writes_in_its_copy_folder_and_nowhere_else` (also a write into the data folder), `the_copy_folder_is_the_agents_alone_and_gone_after_a_crash_and_a_kill`, `a_dropped_trial_is_killed_and_its_copy_folder_removed`, `only_a_full_disk_leaves_a_trial_without_a_folder`, `a_trial_whose_folder_cant_be_made_is_a_fault_of_the_machine`, `nothing_is_saved_after_a_check_and_a_look` (also a trial); no room and a full disk: vam-app `tests/trial.rs`; vam-orchestrator `page_publish::tests::in_line::table::` `line_6_a_change_that_fails_refuses_only_new_changes` ("The old app stays." only when the publish is refused)
-Status: met by its unit tests; the real locks wait for `an-app-made-of-files-works-on-a-microvm` in the release pull request
+Status: met
 
 ### Publishing
 
