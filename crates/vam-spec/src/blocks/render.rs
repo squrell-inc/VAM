@@ -18,12 +18,13 @@ use super::template::{self as t, fill, h, Slot};
 use super::{ask, Checked, Kind, TONES};
 use pop_ups::row_is;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use vam_page::{
     clean, CleanOptions, CleanPage, FileSource, IssueKind, Limits, PageIssue, ReadError,
     MAX_DRAWN_ELEMENTS, WHOLE_TIMES,
 };
 
+mod classes;
 mod moves;
 mod parts;
 mod pieces;
@@ -93,6 +94,9 @@ impl<'a> Args<'a> {
     }
 }
 
+/// The label, value and alignment of one `Col` of a `Table`, and the `Col`.
+type Column<'a> = (String, Option<&'a Expr>, String, (&'a Expr, &'a Call));
+
 struct R<'a> {
     cat: &'static Catalog,
     stmts: HashMap<&'a str, &'a Expr>,
@@ -138,6 +142,10 @@ struct R<'a> {
     /// The HTML parts of the app, and their fillings.
     parts: &'a Parts,
     fills: &'a mut Fills,
+    /// The classes that the app's CSS uses (full-apps FA-R331): no other is written.
+    used: &'a BTreeSet<String>,
+    /// The names of the statements of each piece; empty without `used`.
+    names: classes::Names<'a>,
     /// The places of parts that this drawing left empty, for the log.
     left_empty: Vec<Issue>,
 }
@@ -448,6 +456,8 @@ fn draw_with(
         menu_of_screens: None,
         parts: &checked.parts,
         fills,
+        used: &checked.classes,
+        names: classes::names(checked),
         left_empty: Vec::new(),
     };
     let Some(root) = r.stmts.get("root").copied() else {
@@ -851,6 +861,7 @@ impl<'a> R<'a> {
                 t::NAV,
                 &[
                     ("label", t::t(self.loc.menu())),
+                    ("cls", t::t(&menu.cls)),
                     ("items", h(&menu.items)),
                     ("rest", h(&menu.rest)),
                     ("screens", h(&screen)),
@@ -858,6 +869,7 @@ impl<'a> R<'a> {
             );
         }
         let head = self.titled(t::PAGE_TITLE, &title, &a, sc);
+        let cls = self.page_classes(e, call, sc);
         let boxes = std::mem::take(&mut self.boxes);
         let icons = self.icon_shapes();
         // A menu is the only child, and it stands beside the title in a wide app.
@@ -865,6 +877,7 @@ impl<'a> R<'a> {
         let html = fill(
             if has_menu { t::PAGE_NAV } else { t::PAGE },
             &[
+                ("cls", t::t(&cls)),
                 ("title", h(&head)),
                 ("sub", h(&sub)),
                 ("updated", h(&updated)),
@@ -975,7 +988,8 @@ impl<'a> R<'a> {
             return String::new();
         };
         let Some(spec) = self.cat.component(&call.name) else {
-            return self.part(call, e, sc, extra);
+            let extra = format!("{extra}{}", self.classes(e, call, sc));
+            return self.part(call, e, sc, &extra);
         };
         let a = Args {
             call,
@@ -987,8 +1001,9 @@ impl<'a> R<'a> {
         if self.depth >= MAX_DEPTH {
             return String::new();
         }
+        let extra = format!("{extra}{}", self.classes(e, call, sc));
         self.depth += 1;
-        let out = self.component(spec, &a, e, sc, extra);
+        let out = self.component(spec, &a, e, sc, &extra);
         self.depth -= 1;
         out
     }
@@ -1083,8 +1098,8 @@ impl<'a> R<'a> {
                 fill(t::GRID, &[("cls", t::t(&c)), ("body", h(&body))])
             }
             "Tabs" => self.tabs(a, sc, &cls),
-            "Nav" if self.screens.is_some() => self.moves_menu(a, sc),
-            "Nav" => self.nav(a, sc),
+            "Nav" if self.screens.is_some() => self.moves_menu(a, sc, &cls),
+            "Nav" => self.nav(a, sc, &cls),
             "Go" => self.go(a, sc, &cls),
             "Back" => self.back(&cls),
             "Pages" => self.pages(a, &cls),
@@ -1360,6 +1375,7 @@ impl<'a> R<'a> {
                 .map(|c| self.kids(c, sc))
                 .unwrap_or_default();
             let body = joined(&kids);
+            let cls = self.classes(it, call, sc);
             let n = (i + 1).to_string();
             let tid = format!("{name}-{n}");
             let checked = if i == 0 { " checked" } else { "" };
@@ -1381,7 +1397,10 @@ impl<'a> R<'a> {
                     ("count", h(&count)),
                 ],
             ));
-            panels.push_str(&fill(t::TAB_PANEL, &[("n", t::t(&n)), ("body", h(&body))]));
+            panels.push_str(&fill(
+                t::TAB_PANEL,
+                &[("n", t::t(&n)), ("cls", t::t(&cls)), ("body", h(&body))],
+            ));
         }
         fill(
             t::TABS,
@@ -1498,8 +1517,8 @@ impl<'a> R<'a> {
         let limit = self.row_limit(a, rows.len());
         let picked = self.picked_by(rows);
         let detail = a.get("detail");
-        // Columns: (label, value expr, align).
-        let mut cols: Vec<(String, Option<&'a Expr>, String)> = Vec::new();
+        // Columns: (label, value expr, align, the `Col` itself).
+        let mut cols: Vec<Column<'a>> = Vec::new();
         if let Some(list) = a.get("columns") {
             let list = self.deref(list);
             if let ExprKind::List(items) = &list.kind {
@@ -1520,7 +1539,7 @@ impl<'a> R<'a> {
                         .map(|x| self.text(x, sc))
                         .unwrap_or_default();
                     let align = self.token(ca.get("align"), &["start", "center", "end"], "start");
-                    cols.push((label, ca.get("value"), align));
+                    cols.push((label, ca.get("value"), align, (it, call)));
                 }
             }
         }
@@ -1534,7 +1553,7 @@ impl<'a> R<'a> {
         let id = format!("vam-tbl{}", self.next_id());
         let mut head: String = cols
             .iter()
-            .map(|(l, _, al)| fill(t::TH, &[("align", t::t(al)), ("label", t::t(l))]))
+            .map(|(l, _, al, _)| fill(t::TH, &[("align", t::t(al)), ("label", t::t(l))]))
             .collect();
         if !actions.is_empty() {
             head.push_str(t::TH_ACTIONS);
@@ -1543,7 +1562,7 @@ impl<'a> R<'a> {
         for row in rows.iter().take(limit) {
             let rs = Scope { item: Some(row) };
             let mut cells = String::new();
-            for (i, (_, v, al)) in cols.iter().enumerate() {
+            for (i, (label, v, al, (col, call))) in cols.iter().enumerate() {
                 let mut inner = match v {
                     Some(v) => {
                         let d = self.deref(v);
@@ -1558,7 +1577,15 @@ impl<'a> R<'a> {
                 if let Some(detail) = detail.filter(|_| i == 0) {
                     inner = self.opener(detail, rs, &inner);
                 }
-                cells.push_str(&fill(t::TD, &[("align", t::t(al)), ("body", h(&inner))]));
+                let cls = self.column_classes(col, call, label, rs);
+                cells.push_str(&fill(
+                    t::TD,
+                    &[
+                        ("align", t::t(al)),
+                        ("cls", t::t(&cls)),
+                        ("body", h(&inner)),
+                    ],
+                ));
             }
             if !actions.is_empty() {
                 let mut btns = String::new();
@@ -2040,7 +2067,12 @@ impl<'a> R<'a> {
             let v = a.get(p).map(|x| r.val(x, sc))?;
             (!v.is_null()).then(|| format::plain(&v))
         };
-        let base = [("name", t::t(&name)), ("label", t::t(&label))];
+        let cls = self.classes(e, call, sc);
+        let base = [
+            ("name", t::t(&name)),
+            ("label", t::t(&label)),
+            ("cls", t::t(&cls)),
+        ];
         match call.name.as_str() {
             "Input" => {
                 if let Some(p) = self.opt_text(a.get("placeholder"), sc) {
@@ -2058,6 +2090,7 @@ impl<'a> R<'a> {
                         &[
                             base[0].clone_slot(),
                             base[1].clone_slot(),
+                            base[2].clone_slot(),
                             ("attrs", h(&attrs)),
                             ("value", t::t(&v)),
                         ],
@@ -2071,6 +2104,7 @@ impl<'a> R<'a> {
                         &[
                             base[0].clone_slot(),
                             base[1].clone_slot(),
+                            base[2].clone_slot(),
                             ("attrs", h(&attrs)),
                         ],
                     )
@@ -2093,6 +2127,7 @@ impl<'a> R<'a> {
                     &[
                         base[0].clone_slot(),
                         base[1].clone_slot(),
+                        base[2].clone_slot(),
                         ("attrs", h(&attrs)),
                     ],
                 )
@@ -2113,6 +2148,7 @@ impl<'a> R<'a> {
                     &[
                         base[0].clone_slot(),
                         base[1].clone_slot(),
+                        base[2].clone_slot(),
                         ("attrs", h(&attrs)),
                     ],
                 )
@@ -2130,6 +2166,7 @@ impl<'a> R<'a> {
                     &[
                         base[0].clone_slot(),
                         base[1].clone_slot(),
+                        base[2].clone_slot(),
                         ("attrs", h(&attrs)),
                     ],
                 )
@@ -2168,6 +2205,7 @@ impl<'a> R<'a> {
                     &[
                         base[0].clone_slot(),
                         base[1].clone_slot(),
+                        base[2].clone_slot(),
                         ("attrs", h(&attrs)),
                         ("options", h(&opts)),
                     ],

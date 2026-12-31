@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use serde_json::{json, Map, Value};
 
 use super::*;
+use crate::app_files::design::is_class_arg;
 use crate::app_files::screen_source;
 use crate::blocks::model::Program;
 use crate::blocks::parse::parse;
@@ -23,7 +24,7 @@ const HERE: [&str; 3] = ["screen", "menu", "back"];
 /// What the checker knows of the screens while one of them is checked.
 pub(super) struct Screens<'a> {
     /// `screens` of `page.json`.
-    all: &'a Map<String, Value>,
+    pub(super) all: &'a Map<String, Value>,
     /// The lines of the frame: a line after them is one of the screen.
     frame_lines: u32,
     /// The questions with `:page`, when the app's files are at hand.
@@ -318,6 +319,7 @@ pub fn check_screen(
         opts.files,
     );
     ck.lim.actions = crate::app_manifest::MAX_SMALL_ACTIONS;
+    ck.classes = true;
     let blocks: Vec<_> = opts
         .app
         .map_or_else(Vec::new, |app| app.blocks.iter().collect());
@@ -391,6 +393,7 @@ pub fn check_screen(
         origins: Default::default(),
         catalog_digest: catalog_digest(),
         parts,
+        classes: crate::blocks::design::used(opts.app),
     };
     (Ok(checked), asking)
 }
@@ -494,7 +497,7 @@ impl<'a> Checker<'a> {
                     || call
                         .named
                         .iter()
-                        .any(|n| n.name != "when" && n.name != "span");
+                        .any(|n| n.name != "when" && n.name != "span" && !is_class_arg(&n.name));
                 if extra {
                     self.err(
                         Code::UnknownProp,
@@ -512,7 +515,13 @@ impl<'a> Checker<'a> {
 
     fn pages(&mut self, call: &Call, at: (u32, u32), path: &str, ctx: &Ctx) {
         let rows = match (call.pos.as_slice(), call.named.as_slice()) {
-            ([rows], named) if named.iter().all(|n| n.name == "when" || n.name == "span") => rows,
+            ([rows], named)
+                if named
+                    .iter()
+                    .all(|n| n.name == "when" || n.name == "span" || is_class_arg(&n.name)) =>
+            {
+                rows
+            }
             _ => {
                 return self.err(
                     Code::MissingProp,
@@ -683,6 +692,7 @@ impl<'a> Checker<'a> {
             let p = format!("{path}/{}", n.name);
             match n.name.as_str() {
                 "when" | "span" => {}
+                extra if is_class_arg(extra) => {}
                 "icon" => self.check_expr(&n.value, &PropType::Icon, &p, ctx),
                 "quiet" => self.check_expr(&n.value, &PropType::Bool, &p, ctx),
                 key => {
@@ -852,7 +862,7 @@ impl<'a> Checker<'a> {
         }
         let allowed = ["icons", "counts", "when", "span"];
         for n in &call.named {
-            if !allowed.contains(&n.name.as_str()) {
+            if !allowed.contains(&n.name.as_str()) && !is_class_arg(&n.name) {
                 self.err(
                     Code::UnknownProp,
                     &format!("{path}/{}", n.name),

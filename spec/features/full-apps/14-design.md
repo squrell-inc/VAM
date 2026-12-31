@@ -65,21 +65,21 @@ None new. `openapi.yaml` gets `appAccents` in the company theme.
 | `class="…"` in an HTML part | As written |
 
 A value in `class:` is made small, with `-` for all but letters and digits. The list of pieces with their parts is one file in `spec/page/blocks/`, and names in it are kept from then on.
-Proves: an-app-wears-its-own-design; Unproven (unit test: vam-spec each row, a value `Won / lost`, two columns of one name)
+Proves: an-app-wears-its-own-design; unit tests: vam-spec `every_name_stands_on_its_piece`, `the_open_screen_is_a_class_of_the_page`, `what_is_known_is_exact_names_and_fixed_starts`
 Status: pending
 
 **FA-R331** WHEN a page is drawn THE SYSTEM SHALL write only those classes that the app's CSS uses. An app without `design/` is drawn byte for byte as before.
-Proves: Unproven (unit test: vam-spec golden pages; an app with one rule)
+Proves: unit tests: vam-spec `a_page_gets_only_the_classes_that_the_css_uses`, golden pages
 Status: pending
 
 **FA-R332** WHEN a class in the CSS is none of these THE SYSTEM SHALL refuse the app with file, line and a near name. A class with a value in it is known by its fixed start of at least two letters. `class:`, also in an HTML part, can't start with a capital or `vam-`, nor with `fx-` or `at-` unless VAM gives that name (FA-R330, FA-R341).
-Proves: a-mistake-in-the-design-names-file-line-and-fix; Unproven (unit test: vam-spec `.poeple_table`, `.stage-x`, `.vam-b-page`)
+Proves: a-mistake-in-the-design-names-file-line-and-fix; unit tests: vam-spec `a_class_that_could_be_a_name_of_vam_is_refused`, `class_is_for_apps_made_of_files_only`; Unproven (unit test: vam-spec the CSS refuses `.poeple_table`, `.vam-b-page`)
 Status: pending
 
 ### The files
 
 **FA-R333** WHEN an app is read THE SYSTEM SHALL accept `design/<name>.css` and take `design/app.css` as the start. `@import "cards.css";` at its top brings in files of `design/`, each once. They hold at most 64 KB together. A file that nothing brings in warns.
-Proves: an-app-wears-its-own-design; Unproven (unit test: vam-spec a circle, `../`, an address, `app.css` missing, 65 KB)
+Proves: an-app-wears-its-own-design; unit tests: vam-spec `an_import_of_no_file_of_design_is_a_fault`, `a_design_starts_with_app_css_and_is_at_most_64_kb`, `a_file_that_nothing_brings_in_is_warned_about`
 Status: pending
 
 **FA-R334** WHEN the CSS is read THE SYSTEM SHALL let every rule start from a known class, `:opening` or, for own values, `:root`, and allow behind it tags, `:hover`, `:focus-visible`, `:active`, `:first-child` and its family, `:has`, `:is`, `:not`, `::before`, `::after`, `[open]` and `[aria-current]`. The classes sit on pieces inside the page only. The "Are you sure?" box, VAM's messages and marks are no part of any piece's names, and rules are written so that they don't match inside them. VAM's own style for the box starts from fixed values and takes nothing over from the page around it: no colour, visibility, spacing, size or motion. `*`, ids, other attributes and names with `vam-` are refused. `@media` for width, contrast and motion, `@container`, `@supports` and `@keyframes` are allowed.
