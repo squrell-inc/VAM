@@ -10,6 +10,7 @@ mod charts;
 mod corpus;
 mod data;
 mod house;
+mod html_block;
 mod look;
 mod menu;
 mod pieces;

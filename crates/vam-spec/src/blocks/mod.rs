@@ -133,6 +133,9 @@ pub struct CheckOptions<'a> {
     /// The app made of files that the program belongs to: the issues then name its files and not
     /// those of an app with `page.json` (full-apps FA-R34).
     pub app: Option<&'a crate::app_files::App>,
+    /// The program was published before and is checked again to be drawn: what only the writing
+    /// of a page refuses in an `Html` block is left out of the drawing instead.
+    pub stored: bool,
 }
 
 #[cfg(feature = "blocks")]
@@ -142,6 +145,7 @@ impl CheckOptions<'_> {
             kind,
             files: None,
             app: None,
+            stored: false,
         }
     }
 }
@@ -361,6 +365,7 @@ pub(crate) fn check_asking(
         .and_then(|m| m.pointer("/handler/command"))
         .is_some_and(|c| *c == serde_json::json!([crate::small_app::COMMAND]));
     ck.classes = made_of_files || opts.app.is_some();
+    ck.stored = opts.stored;
     ck.run();
     let found = origins.resolve_all(std::mem::take(&mut ck.issues));
     let used = ck.used_actions.clone();

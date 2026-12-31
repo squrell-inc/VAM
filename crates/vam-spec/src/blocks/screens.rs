@@ -321,6 +321,7 @@ pub fn check_screen(
     );
     ck.lim.actions = crate::app_manifest::MAX_SMALL_ACTIONS;
     ck.classes = true;
+    ck.stored = opts.stored;
     let blocks: Vec<_> = opts
         .app
         .map_or_else(Vec::new, |app| app.blocks.iter().collect());

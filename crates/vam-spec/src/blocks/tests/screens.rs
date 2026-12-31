@@ -443,6 +443,7 @@ fn drawn_at(files: &Files, sent: Value, data: Value) -> CleanPage {
         kind: Kind::App,
         files: None,
         app: Some(&app),
+        stored: false,
     };
     let checked = check_screen(&files["app.blocks"], screen, &at.screen, &manifest, &opts)
         .0

@@ -30,6 +30,7 @@ pub fn check_app_page(
         kind: Kind::App,
         files: Some(files),
         app: None,
+        stored: true,
     };
     check(program, Some(page_json), data, &opts).map_err(|f| f.to_text())
 }
@@ -47,6 +48,7 @@ pub fn check_app_screen(
         kind: Kind::App,
         files: Some(files),
         app: None,
+        stored: true,
     };
     let (checked, _) = check_screen(frame, screen, name, page_json, &opts);
     checked.map_err(|f| f.to_text())
