@@ -1,7 +1,7 @@
 // Measures the speed of apps (full-apps FA-R420 to FA-R423) on the node of the scenario
 // `a-crm-with-many-people-is-measured`, which publishes the example CRM and fills it first.
 // Node without packages. Run it through the runner, never by hand:
-//   scripts/e2e/run.sh --scenarios a-crm-with-many-people-is-measured --budget 60m --scenario-budget 55m
+//   scripts/e2e/run.sh --firecracker --scenarios a-crm-with-many-people-is-measured --budget 60m --scenario-budget 55m
 //   scripts/apps-speed.sh --kit DIR      (a node with real small machines)
 // VAM_SPEED_ROUNDS (40) and VAM_SPEED_EXTRA_ROUNDS (5) make a shorter trial run, which is not a
 // measurement. It writes apps-speed.json and apps-speed.md into the run's folder (VAM_OUT).
