@@ -271,7 +271,17 @@ impl Fills {
                     let value = self.shared.entry(found).or_insert_with(|| data::value(arg));
                     values.insert(name.as_str(), value.clone());
                 }
-                let filled = run(filler, values, &self.theme, self.mode, allowed);
+                let mut filled = run(filler, values, &self.theme, self.mode, allowed);
+                // Null reads as nothing (FA-R322): a name that was not found may be one of a
+                // null, so the part is tried again with nulls that can be read through.
+                let not_found =
+                    matches!(&filled.result, Err(i) if i.message.starts_with(NOT_THERE));
+                if self.mode == Mode::Strict && not_found && args.iter().any(data::has_null) {
+                    let values = (filler.params.iter().zip(args))
+                        .map(|(name, arg)| (name.as_str(), data::through_nulls(arg)))
+                        .collect();
+                    filled = run(filler, values, &self.theme, self.mode, allowed);
+                }
                 // A filling that the page's limit cut short says nothing about the next drawing.
                 if filled.result.is_ok() || allowed == MAX_FILL_STEPS {
                     self.kept.insert(key, filled.clone());
@@ -515,12 +525,13 @@ fn engine_and_check(
     );
     let ctx = context.clone();
     engine.add_filter(WRITE_FILTER, move |value: Value, at: usize| {
-        hole(&ctx, &value, at)
+        hole(&ctx, &data::plain(value), at)
     });
     for name in holes::FILTERS {
         let ctx = context.clone();
         engine.add_filter(name, move |value: Value, args: Rest<Value>| {
-            filters::apply(&ctx, name, value, &args)
+            let args: Vec<Value> = args.iter().cloned().map(data::plain).collect();
+            filters::apply(&ctx, name, data::plain(value), &args)
         });
     }
 
