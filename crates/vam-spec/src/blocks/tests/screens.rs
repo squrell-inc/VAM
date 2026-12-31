@@ -446,6 +446,7 @@ fn drawn_at(files: &Files, sent: Value, data: Value) -> CleanPage {
         kind: Kind::App,
         files: None,
         app: Some(&app),
+        stored: false,
     };
     let checked = check_screen(&files["app.blocks"], screen, &at.screen, &manifest, &opts)
         .0
@@ -604,7 +605,7 @@ chart = BarChart(data.notes, "body", ["id"])
 card = Card([Stat("a", 1), Badge("a"), Progress(1), Banner("a"), Avatar("Ada")], title: "c")
 pop = Dialog("Open", [KeyValue("a", 1)])
 logo = Image("img/logo.png", "Logo")
-shown = Html("<style>@font-face { font-family: Club; src: url(club.woff2) } p { font-family: Club }</style><p>x</p>", when: data.notes)
+shown = Html("<style>p { font-family: Georgia }</style><p>x</p>", when: data.notes)
 add = Form("note_add", [Input("body", "Note", required: true)], submit: "Add note")
 "#
         .into(),
@@ -613,13 +614,11 @@ add = Form("note_add", [Input("body", "Note", required: true)], submit: "Add not
     let manifest = page_json(&app, &columns(), 30);
     let mut assets = super::render::Files::default();
     assets.0.insert("img/logo.png".into(), PNG.to_vec());
-    assets
-        .0
-        .insert("club.woff2".into(), b"wOF2 0123456789".to_vec());
     let opts = CheckOptions {
         kind: Kind::App,
         files: Some(&assets),
         app: Some(&app),
+        stored: false,
     };
     let checked = |name: &str| {
         let screen = &files[&format!("screens/{name}.blocks")];
@@ -673,8 +672,8 @@ add = Form("note_add", [Input("body", "Note", required: true)], submit: "Add not
             "rename"
         ]
     );
-    assert_eq!(first.assets.len(), 2);
-    assert_eq!(first.fonts, ["Club"]);
+    assert_eq!(first.assets.len(), 1);
+    assert_eq!(first.fonts, ["Georgia"]);
     for name in names {
         for data in [empty.clone(), full.clone()] {
             let page = drawn(name, data);
@@ -731,4 +730,65 @@ fn screens_too_big_together_warn() {
     let checked = crate::small_app::page_faults(&plain, &app, &page_json(&app, &columns(), 30))
         .unwrap_or_else(|f| panic!("{f:?}"));
     assert_eq!(crate::small_app::look_line(&checked), None);
+}
+
+/// FA-R267 with FA14: each screen of a designed app sends the same style, with the design and
+/// the effects and house names that only some screen uses. A design names no font (FA-R333).
+#[test]
+fn every_screen_of_a_designed_app_has_the_same_look() {
+    let mut files = club();
+    files.insert(
+        "screens/notes.blocks".into(),
+        "route notes() \"Notes\"\nscreen = Column([note])\nnote = Text(\"hi\", class: \"hero fx-rise\")\n"
+            .into(),
+    );
+    files.insert(
+        "screens/more.blocks".into(),
+        "route more() \"More\"\nscreen = Column([Text(\"x\")])\n".into(),
+    );
+    files.insert(
+        "design/app.css".into(),
+        ".hero { color: var(--h-ink) }".into(),
+    );
+    let app = read(&files).unwrap();
+    let manifest = page_json(&app, &columns(), 30);
+    let design = crate::blocks::design::check(&files, &app)
+        .unwrap()
+        .expect("a design")
+        .design;
+    let opts = CheckOptions {
+        kind: Kind::App,
+        files: None,
+        app: Some(&app),
+        stored: false,
+    };
+    let checked = |name: &str| {
+        let screen = &files[&format!("screens/{name}.blocks")];
+        let mut checked = check_screen(&files["app.blocks"], screen, name, &manifest, &opts)
+            .0
+            .unwrap_or_else(|f| panic!("{:?}", f.issues));
+        checked.design = Some(design.clone());
+        checked
+    };
+    let names = ["more", "notes"];
+    let drawn = |name: &str| {
+        let at = app_place::check(&manifest, &json!({ "screen": name })).unwrap();
+        let mut open = checked(name);
+        let all = names.iter().map(|n| (n.to_string(), checked(n)));
+        share_look(&mut open, all.collect());
+        render_at(
+            &open,
+            &json!({"club": {"line": "x"}}),
+            Some(&at),
+            &Theme::default(),
+            &super::render::Files::default(),
+        )
+        .unwrap_or_else(|i| panic!("{i:?}"))
+    };
+    let (more, notes) = (drawn("more"), drawn("notes"));
+    assert_eq!(more.css, notes.css);
+    assert_eq!(more.fonts, notes.fonts);
+    for part in [".hero", ".fx-rise", "--h-ink:", ".vam-b-confirm"] {
+        assert!(more.css.contains(part), "{part}: {}", more.css);
+    }
 }

@@ -683,6 +683,7 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
         kind: vam_spec::blocks::Kind::App,
         files: Some(&folder),
         app: None,
+        stored: false,
     };
     let checked =
         vam_spec::blocks::check(&program, Some(&manifest.value), snapshot.as_ref(), &opts)
@@ -2310,6 +2311,7 @@ fn blocks_job(entry: &str) -> Job<BlocksOut> {
             kind: Kind::Card,
             files: Some(&scoped),
             app: None,
+            stored: false,
         };
         let checked = check(&program, manifest.as_ref(), snapshot.as_ref(), &opts)
             .map_err(|f| refuse(f.to_text()))?;
@@ -2716,6 +2718,7 @@ fn render_blocks(
         kind: Kind::Card,
         files: Some(&files),
         app: None,
+        stored: true,
     };
     let draw = || {
         let checked = check(&program, page_json.as_ref(), snapshot.as_ref(), &opts)

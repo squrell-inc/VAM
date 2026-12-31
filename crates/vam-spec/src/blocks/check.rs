@@ -111,6 +111,10 @@ pub(crate) struct Checker<'a> {
     manifest: Option<&'a Value>,
     schema: Option<Value>,
     files: Option<&'a dyn FileSource>,
+    /// See [`super::CheckOptions::stored`].
+    pub(crate) stored: bool,
+    /// The app has a design, which its `Html` blocks are read for.
+    pub(crate) designed: bool,
     pub(crate) issues: Vec<Issue>,
     seen: HashSet<String>,
     pub(crate) used_actions: Vec<String>,
@@ -211,6 +215,8 @@ impl<'a> Checker<'a> {
             manifest,
             schema,
             files,
+            stored: false,
+            designed: false,
             issues: Vec::new(),
             seen: HashSet::new(),
             used_actions: Vec::new(),
@@ -884,7 +890,7 @@ impl<'a> Checker<'a> {
         self.html_bytes += h.len();
         let key = (e.line, e.col);
         if !self.html_cache.contains_key(&key) {
-            let found = check_html(h, self.files);
+            let found = check_html(h, self.files, self.stored, self.designed);
             self.html_cache.insert(key, found);
         }
         let found = self.html_cache.get(&key).cloned().unwrap_or_default();

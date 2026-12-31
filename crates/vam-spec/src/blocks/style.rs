@@ -12,6 +12,7 @@ use super::Kind;
 use crate::app_files::design::{CLASS, EFFECTS, USE_CLASS};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
+use vam_page::Motion;
 
 /// Every class of the host templates starts with this.
 const PREFIX: &str = "vam-b-";
@@ -256,24 +257,47 @@ fn parts_of<'p>(reached: &Reached<'p>, parts: &'p Parts) -> impl Iterator<Item =
     used.map(|part| part.filler.html.as_str())
 }
 
-/// The rules of [`HOUSE_CSS`] for this page. `designed` when the app's design reads a house name.
-fn house_rules(programs: &[&Program], parts: &Parts, designed: bool) -> Vec<Rule> {
+/// The rules of [`HOUSE_CSS`] for this page.
+fn house_rules(programs: &[&Program], parts: &Parts, wears: Wears) -> Vec<Rule> {
     static SHEET: OnceLock<Vec<Rule>> = OnceLock::new();
-    let names = designed
+    let names = wears.house_names
         || programs
             .iter()
             .any(|p| parts_of(&Reached::of(p), parts).any(|html| html.contains(HOUSE_PREFIX)));
-    let effects: HashSet<&str> = programs.iter().flat_map(|p| effects_of(p, parts)).collect();
-    if !names && effects.is_empty() {
+    // Every effect moves something, so a company that asks for less gets none (FA-R342).
+    let effects: HashSet<&str> = match wears.motion {
+        Motion::Full => programs.iter().flat_map(|p| effects_of(p, parts)).collect(),
+        Motion::Calm | Motion::Still => HashSet::new(),
+    };
+    if !names && !wears.design && effects.is_empty() {
         return Vec::new();
     }
     let may = |selector: &Selector| match EFFECTS.iter().find(|fx| selector.text.contains(*fx)) {
         Some(fx) => effects.contains(*fx),
+        None if FIXED.iter().any(|f| selector.text.starts_with(f)) => wears.design,
         None => names,
     };
     let mut kept = keep(SHEET.get_or_init(|| parse(HOUSE_CSS)), &may);
     kept.retain(|rule| !matches!(rule, Rule::Group { rules, .. } if rules.is_empty()));
     kept
+}
+
+/// How the rules of the fixed look start: the question, VAM's messages and its marks.
+const FIXED: [&str; 4] = [
+    ".vam-b-confirm",
+    "[data-vam-message]",
+    ".vam-b-more",
+    ".vam-b-updated",
+];
+
+/// What a page wears beside VAM's pieces.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Wears {
+    /// The app's design reads a house name (FA-R337).
+    pub(super) house_names: bool,
+    /// The page has a design, so what is VAM's own has a fixed look (FA-R334).
+    pub(super) design: bool,
+    pub(super) motion: Motion,
 }
 
 /// How every house name starts.
@@ -282,7 +306,7 @@ pub(super) const HOUSE_PREFIX: &str = "--h-";
 /// The part of [`HOST_CSS`] that `program` can use, in the file's order, and what it needs of
 /// [`HOUSE_CSS`]. With several programs, the screens of one app, what any of them can use
 /// (full-apps FA-R267).
-pub(super) fn style_of(programs: &[&Program], kind: Kind, parts: &Parts, designed: bool) -> String {
+pub(super) fn style_of(programs: &[&Program], kind: Kind, parts: &Parts, wears: Wears) -> String {
     static SHEET: OnceLock<Vec<Rule>> = OnceLock::new();
     let sheet = SHEET.get_or_init(|| parse(HOST_CSS));
     // `None` for all classes, as soon as one program borrows a look.
@@ -316,7 +340,7 @@ pub(super) fn style_of(programs: &[&Program], kind: Kind, parts: &Parts, designe
     };
     let mut kept = keep(sheet, &may);
     // Before the helpers are dropped, as these read some.
-    kept.extend(house_rules(programs, parts, designed));
+    kept.extend(house_rules(programs, parts, wears));
     drop_unread(&mut kept);
     let mut out = String::new();
     write(&kept, &mut out);
