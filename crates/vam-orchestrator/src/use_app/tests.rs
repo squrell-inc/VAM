@@ -21,6 +21,7 @@ use crate::users::LOCAL_USER_ID;
 use crate::whose_words::{Cause, Clear, NotCounted, Unchecked};
 
 mod ask;
+mod copy;
 mod place;
 mod shared_apps;
 
@@ -90,12 +91,27 @@ fn armed(mut w: World) -> World {
 
 /// Publishes an app and gives its page id.
 fn publish_in(w: &World, space: &str, owner: &str, folder: &str, title: &str, m: &Value) -> String {
+    let files = vec![("page.json".to_string(), m.to_string().into_bytes())];
+    let id = publish_files(w, space, owner, folder, title, files);
+    if let Some(data) = m["dataFolder"].as_str() {
+        holds(&id, &format!("{folder}/{data}"));
+    }
+    id
+}
+
+fn publish_files(
+    w: &World,
+    space: &str,
+    owner: &str,
+    folder: &str,
+    title: &str,
+    files: Vec<(String, Vec<u8>)>,
+) -> String {
     let path = if folder.is_empty() {
         "page.json".to_string()
     } else {
         format!("{folder}/page.json")
     };
-    let files = vec![("page.json".to_string(), m.to_string().into_bytes())];
     let stored = crate::page_publish::store_files(&layout(), space, &files, 0).unwrap();
     let published = w
         .store
@@ -127,9 +143,6 @@ fn publish_in(w: &World, space: &str, owner: &str, folder: &str, title: &str, m:
         "UPDATE page_versions SET created_at = created_at - 60 WHERE page_id = ?1",
         [&published.page_id],
     );
-    if let Some(data) = m["dataFolder"].as_str() {
-        holds(&published.page_id, &format!("{folder}/{data}"));
-    }
     published.page_id
 }
 

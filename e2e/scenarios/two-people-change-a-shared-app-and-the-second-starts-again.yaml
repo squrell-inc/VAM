@@ -6,7 +6,7 @@ description: >
 tags: [workspace, apps]
 needs: process
 status: pending
-expectFail: { step: when.8, class: product }
+expectFail: { step: when.16, class: product }
 given:
   - org-admin
   - agent-that-changes-shared-apps

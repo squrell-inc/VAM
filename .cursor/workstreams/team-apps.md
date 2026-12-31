@@ -799,7 +799,7 @@ All are new, `needs: process`, `status: pending` with `expectFail: { step, class
 | W0 | 5.1, 5.2 | Sonnet low | Scenarios after a pattern, one spec row | `e2e/scenarios/`, `e2e/world/`, spec 5 | none | M, 700 YAML | [x] |
 | W1 | 5.3 to 5.5 | Sonnet medium | Two migrations, and each reader named here | `app_place.rs`, `cleanup*`, `app_retention.rs`, `pages.rs`, `data_sets/` | W0 | M, 500 | [x] |
 | W2 | 5.6, 5.7 | Sonnet high | Security: VAM writes into a machine | `vsock_rpc.proto`, `vam-runtime`, `driver.rs` | W0 | M, 500 | [x] |
-| W3 | 5.8 to 5.10 | Sonnet high | Security: whose files go where, half-made copies | new `app_copy.rs`, `use_app*`, `security.rs` | W1, W2 | M, 600 | [ ] |
+| W3 | 5.8 to 5.10 | Sonnet high | Security: whose files go where, half-made copies | new `app_copy.rs`, `use_app*`, `security.rs` | W1, W2 | M, 600 | [x] |
 | W4 | 5.11 to 5.13 | Sonnet high | Security: a card that can't be skipped, and what its yes is for | new `page_publish/card.rs`, `security.rs`, `hitl.rs` | W3 | M, 600 | [ ] |
 | W5 | 5.14 to 5.17 | Sonnet high | Security and concurrency: two workspaces, the line, one commit | `page_publish.rs`, `page_publish/{in_the_line,shared}.rs`, `pages.rs` | W4 | L, 900 | [ ] |
 | W6 | 5.18 to 5.20 | Sonnet medium | A new route, on checks, line and keys that are there | new `page_restore.rs`, `api/pages.rs`, `page_calls.rs` | W5 | M, 600 | [ ] |
@@ -840,10 +840,10 @@ W1 and W2 share no file and may run side by side in two worktrees.
 2. The rename must fail when the target is there, an empty folder too (`RENAME_NOREPLACE`). **T2:** `cargo test -p vam-runtime --lib -- put_folder app_handler`; `cargo test -p vam-orchestrator --lib -- driver`; `cargo check --workspace`.
 
 ### W3: taking a copy
-- [ ] `TA-5.8` **The call** (R130, R133). `copy` in `parse`, `Request`, `plan`; `let_in` with "change", also again after a wait; the refusals; the mark of the chat before the answer. No card unless the rule asks. The version's files by `pinned_files`, so `data/` can't be in them. The text of the tool,
+- [x] `TA-5.8` **The call** (R130, R133). `copy` in `parse`, `Request`, `plan`; `let_in` with "change", also again after a wait; the refusals; the mark of the chat before the answer. No card unless the rule asks. The version's files by `pinned_files`, so `data/` can't be in them. The text of the tool,
   and its length. Tests: each refusal and its order, a shared App's run, a job, each cause of a mark.
-- [ ] `TA-5.9` **Name and link** (R131, R132). The name; then the link as "being made" with the kind `copy`; then the message to the run's own machine; then "made". "There is already one" from the machine takes the next number, at most five times. Tests: the spec's, and VAM stopped before and after the message.
-- [ ] `TA-5.10` **`try_app`** (R134), as in fact 4, for a folder and a file in it.
+- [x] `TA-5.9` **Name and link** (R131, R132). The name; then the link as "being made" with the kind `copy`; then the message to the run's own machine; then "made". "There is already one" from the machine takes the next number, at most five times. Tests: the spec's, and VAM stopped before and after the message.
+- [x] `TA-5.10` **`try_app`** (R134), as in fact 4, for a folder and a file in it.
 
 **Traps**
 1. The files of the machine may be newer than the saved ones: the machine has the last word on a name.
