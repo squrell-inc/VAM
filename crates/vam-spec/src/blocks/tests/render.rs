@@ -1050,6 +1050,7 @@ mod confirm_popover {
 
 fn bypass(src: &str) -> Checked {
     Checked {
+        classes: Default::default(),
         origins: Default::default(),
         made_of_files: false,
         asked_first: vec![],

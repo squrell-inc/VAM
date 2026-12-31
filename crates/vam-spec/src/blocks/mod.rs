@@ -19,6 +19,8 @@ mod catalog;
 #[cfg(feature = "blocks")]
 mod check;
 #[cfg(feature = "blocks")]
+pub mod design;
+#[cfg(feature = "blocks")]
 pub mod fill;
 #[cfg(feature = "blocks")]
 pub mod fit;
@@ -174,6 +176,8 @@ pub struct Checked {
     /// The HTML parts of the app (FA-R316). Its `mode` says what an open does with one that
     /// can't be filled.
     pub parts: Parts,
+    /// The classes that the app's CSS uses: a drawing writes no other (full-apps FA-R331).
+    pub classes: std::collections::BTreeSet<String>,
 }
 
 #[cfg(feature = "blocks")]
@@ -322,7 +326,8 @@ pub(crate) fn check_asking(
         parts = read;
         issues.extend(wrong);
         let screens = app.screens.iter().map(|s| s.name.as_str()).collect();
-        match own::expand(&blocks, &screens, &[("app.blocks", &prog)]) {
+        let named = app.design.is_some();
+        match own::expand(&blocks, &screens, &[("app.blocks", &prog)], named) {
             Ok(mut done) => {
                 origins = done.origins;
                 prog = done.programs.pop().unwrap_or(prog);
@@ -346,6 +351,11 @@ pub(crate) fn check_asking(
         ck.lim.actions = crate::app_manifest::MAX_SMALL_ACTIONS;
     }
     ck.parts = Some(&parts);
+    // `class:` belongs to apps made of files (full-apps FA-R330): others keep "has no prop".
+    let made_of_files = manifest
+        .and_then(|m| m.pointer("/handler/command"))
+        .is_some_and(|c| *c == serde_json::json!([crate::small_app::COMMAND]));
+    ck.classes = made_of_files || opts.app.is_some();
     ck.run();
     let found = origins.resolve_all(std::mem::take(&mut ck.issues));
     let used = ck.used_actions.clone();
@@ -379,9 +389,6 @@ pub(crate) fn check_asking(
     if has_error {
         return (Err(Failed { issues, omitted }), asking);
     }
-    let made_of_files = manifest
-        .and_then(|m| m.pointer("/handler/command"))
-        .is_some_and(|c| *c == serde_json::json!([crate::small_app::COMMAND]));
     let asked_first = manifest
         .filter(|_| made_of_files || !parts.is_empty())
         .map_or_else(Vec::new, marked_ask);
@@ -398,6 +405,7 @@ pub(crate) fn check_asking(
         origins,
         asked_first,
         parts,
+        classes: design::used(opts.app),
     };
     (Ok(checked), asking)
 }

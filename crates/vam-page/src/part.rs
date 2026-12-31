@@ -109,7 +109,9 @@ const PAINT_WORDS: &[&str] = &["none", "currentColor", "inherit", "transparent"]
 /// Whether a part may have this class.
 pub fn part_class_allowed(class: &str) -> bool {
     let low = class.to_ascii_lowercase();
-    PART_EFFECTS.contains(&class) || !PART_CLASS_PREFIXES.iter().any(|p| low.starts_with(p))
+    PART_EFFECTS.contains(&class)
+        || !class.starts_with(char::is_uppercase)
+            && !PART_CLASS_PREFIXES.iter().any(|p| low.starts_with(p))
 }
 
 /// Whether a part may set this `style` property.
