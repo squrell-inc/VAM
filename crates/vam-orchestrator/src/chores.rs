@@ -586,9 +586,9 @@ pub(crate) fn words_note(verdict: &Verdict) -> &'static str {
         Verdict::Clear(_) => "",
         Verdict::Paused(Cause::Colleague) => "A colleague's words are in this chat.",
         Verdict::Paused(Cause::SuspiciousText) => "Suspicious text is in this chat.",
-        Verdict::Paused(Cause::SharedApp | Cause::OutsideTrigger | Cause::Others) => {
-            "Someone else's words are in this chat."
-        }
+        Verdict::Paused(
+            Cause::SharedApp | Cause::OutsideTrigger | Cause::Others | Cause::AppWords(_),
+        ) => "Someone else's words are in this chat.",
         Verdict::CouldNotCheck(_) | Verdict::NotCounted(_) => {
             "VAM couldn't check whose words are in this chat."
         }

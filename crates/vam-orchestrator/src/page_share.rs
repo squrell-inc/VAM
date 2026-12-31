@@ -344,6 +344,27 @@ impl SqliteWorkflowStore {
     }
 }
 
+impl SqliteWorkflowStore {
+    /// The apps of `owner` that are in their own place, newest first.
+    pub(crate) fn list_own_placed_apps(
+        &self,
+        owner: &str,
+    ) -> Result<Vec<PageRow>, OrchestratorError> {
+        let connection = self.pages_conn()?;
+        let mut stmt = connection.prepare(&format!(
+            "SELECT {PAGE_COLUMNS} FROM pages
+             WHERE kind = 'app' AND owner_user_id = ?1
+               AND EXISTS (SELECT 1 FROM spaces s
+                   WHERE s.space_id = pages.space_id AND s.app_place_of = pages.page_id)
+             ORDER BY seq DESC"
+        ))?;
+        let apps = stmt
+            .query_map(params![crate::owner::resolved_owner(owner)], page_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(apps)
+    }
+}
+
 /// One reader in the owner's "who opened it" list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReaderRow {

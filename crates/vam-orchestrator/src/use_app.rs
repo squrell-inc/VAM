@@ -1,5 +1,6 @@
 //! `use_app` (agent-apps UA-R18 to UA-R39, UA-R80 to UA-R96): the agent lists the page apps of its
 //! workspace, reads one, presses its buttons as the person does, and asks an app's data with SQL.
+//! It reaches the shared apps of its person too (team-apps, phase 4: [`shared`]).
 //!
 //! A call passes through here twice. The host's gate asks [`plan`] before the call is allowed:
 //! it finds the app and the button, checks the values against the published version and says
@@ -16,7 +17,6 @@ use std::time::{Duration, Instant};
 
 use prost_types::value::Kind;
 use prost_types::Struct;
-use rusqlite::{params, OptionalExtension};
 use serde_json::{Map, Value};
 use vam_spec::app_ask::MAX_QUERY_BYTES;
 
@@ -31,6 +31,7 @@ pub(crate) mod answer;
 pub(crate) mod ask;
 pub(crate) mod card;
 pub(crate) mod press;
+pub(crate) mod shared;
 
 use answer::Answer;
 pub use card::Card;
@@ -311,55 +312,14 @@ fn plain_path(name: &str) -> &str {
         .trim_end_matches('/')
 }
 
-/// Finds an app by its folder, the path of its `page.json`, its page id or its title.
-fn find(apps: Vec<PageRow>, name: &str) -> Result<PageRow, Answer> {
-    let path = plain_path(name);
-    let title = name.to_lowercase();
-    let by = |rule: &dyn Fn(&PageRow) -> bool| apps.iter().position(rule);
-    let found = by(&|a| folder(a) == path)
-        .or_else(|| by(&|a| a.path == path))
-        .or_else(|| by(&|a| a.page_id == name));
-    let found = match found {
-        Some(at) => at,
-        None => {
-            let same: Vec<usize> = (0..apps.len())
-                .filter(|&i| apps[i].title.to_lowercase() == title)
-                .collect();
-            match same[..] {
-                [one] => one,
-                [] => {
-                    return Err(refused(
-                        "app_not_found",
-                        "this workspace has no app of that name; call use_app with nothing to list them",
-                    )
-                    .into())
-                }
-                _ => {
-                    let folders: Vec<&str> = same.iter().map(|&i| folder(&apps[i])).collect();
-                    // Whoever wrote the apps named the folders.
-                    return Err(Answer {
-                        ours: refused(
-                            "app_unclear",
-                            "more than one app has that title, name one by its folder",
-                        ),
-                        app: card::one_line(&folders.join(", "), 1000),
-                        failed: true,
-                    });
-                }
-            }
-        }
-    };
-    apps.into_iter()
-        .nth(found)
-        .ok_or_else(|| refused("app_not_found", "this workspace has no app of that name").into())
-}
-
 /// An app with its published version.
 #[derive(Debug, Clone)]
 pub(crate) struct Published {
     pub page: PageRow,
     pub version: VersionRow,
     pub manifest: AppManifest,
+    /// `None` for an app of the run's own workspace.
+    pub shared: Option<shared::Shared>,
 }
 
 fn published(store: &SqliteWorkflowStore, page: PageRow) -> Result<Published, String> {
@@ -374,6 +334,7 @@ fn published(store: &SqliteWorkflowStore, page: PageRow) -> Result<Published, St
         page,
         version,
         manifest,
+        shared: None,
     })
 }
 
@@ -476,7 +437,7 @@ fn plan_new(
             card: rule_asks.then(Card::list),
         },
         Request::Read { app } => {
-            let app = published(store, find(apps(store, place)?, &app)?)?;
+            let app = shared::open(store, place, &app)?;
             Plan {
                 card: rule_asks.then(|| Card::read(&app)),
                 cleared: Cleared::Read(Box::new(app)),
@@ -484,8 +445,10 @@ fn plan_new(
         }
         // Reading never asks because of the chat's words (UA-R83).
         Request::Ask { app, query } => {
-            let app = published(store, find(apps(store, place)?, &app)?)?;
-            let question = ask::Question::check(place, app, query)?;
+            let app = shared::open(store, place, &app)?;
+            let words = app.words();
+            let question = ask::Question::check(place, app, query)
+                .map_err(|fault| Answer { words, ..fault })?;
             Plan {
                 card: rule_asks.then(|| Card::question(&question)),
                 cleared: Cleared::Ask(Box::new(question)),
@@ -503,11 +466,13 @@ fn plan_new(
                 && crate::host_tools::struct_to_json(args).len()
                     > crate::hitl::REQUESTED_ARGS_MAX_BYTES
             {
-                return Err(refused(
-                    "input_too_large",
-                    "the values are too big for one approval, send fewer rows",
-                )
-                .into());
+                return Err(Answer {
+                    words: press.app.words(),
+                    ..Answer::refusal(refused(
+                        "input_too_large",
+                        "the values are too big for one approval, send fewer rows",
+                    ))
+                });
             }
             Plan {
                 cleared: Cleared::Press(Box::new(press)),
@@ -530,8 +495,26 @@ fn check_press(
         return Err(bad_request("the call has no id, make it again").into());
     }
     let app_name = app;
-    let app = published(store, find(apps(store, place)?, app)?)?;
-    crate::app_call::runnable_agent(store, &app.page).map_err(|reply| reply_fault(&reply))?;
+    let app = shared::open(store, place, app)?;
+    let words = app.words();
+    check_button(store, place, app, app_name, button, values)
+        .map_err(|fault| Answer { words, ..fault })
+}
+
+/// The checks of the app that the name led to.
+fn check_button(
+    store: &SqliteWorkflowStore,
+    place: &Place,
+    app: Published,
+    app_name: &str,
+    button: &str,
+    values: &Map<String, Value>,
+) -> Result<CheckedPress, Answer> {
+    if app.shared.is_some() {
+        shared::may_press_it(store, place, &app.page)?;
+    } else {
+        crate::app_call::runnable_agent(store, &app.page).map_err(|reply| reply_fault(&reply))?;
+    }
     if app.manifest.effects.iter().any(|e| e == button) {
         return Err(refused(
             "button_needs_tool",
@@ -570,7 +553,15 @@ fn check_press(
         let field = card::one_line(&e.field, 80);
         // For a bad row the message names it: "row 3, amount: must be a number".
         let message = card::one_line(&e.message, 300);
-        refused("input_invalid", format!("{field}: {message}"))
+        let wrong = format!("{field}: {message}");
+        match app.shared {
+            // The field names are words of the app's owner (TA-R109).
+            Some(_) => Answer {
+                app: wrong,
+                ..Answer::refusal(refused("input_invalid", "a value is wrong"))
+            },
+            None => refused("input_invalid", wrong).into(),
+        }
     })?;
     Ok(CheckedPress {
         input_sha256: press_hash(app_name, button, values),
@@ -616,22 +607,13 @@ pub(crate) fn yes_stands(
     args_digest: &str,
     plan: &Plan,
 ) -> bool {
-    let approved: Option<(String, i64)> = store.connection.lock().ok().and_then(|conn| {
-        conn.query_row(
-            "SELECT approval_message, created_at FROM approvals
-             WHERE run_id = ?1 AND tool_name = ?2 AND args_digest = ?3
-               AND decision = 'APPROVED'
-             ORDER BY created_at DESC, rowid DESC LIMIT 1",
-            params![run_id, TOOL, args_digest],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .ok()
-        .flatten()
-    });
-    let Some((message, asked_at)) = approved else {
+    let Some((message, asked_at, app)) = shared::last_yes(store, run_id, args_digest) else {
         return false;
     };
+    // A title and an owner's name can be the same for two apps (TA-R112).
+    if plan.cleared.shared_page() != app.as_deref() {
+        return false;
+    }
     let same_card = card::first_line(&plan.cleared).as_deref() == message.lines().next();
     let published_at = match &plan.cleared {
         Cleared::Press(press) => press.app.version.created_at,
