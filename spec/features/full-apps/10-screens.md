@@ -19,7 +19,7 @@ changed_internal_messages:
   - "vam:app: `at` in look, press, prepare and trial; `at`, `gone`, `pages` and `picture` in the answer; `page_publish` checks every screen"
 new_dependencies: []
 changed_requirements: [FA-R2, FA-R3, FA-R5, FA-R6, FA-R7, FA-R16, FA-R43, FA-R46, FA-R60, FA-R151, FA-R152, AL-R210]
-id_range: FA10 uses FA-R240 to FA-R267 (FA-R268 to FA-R279 stay free); FA-R267 was added after the build and is pending
+id_range: FA10 uses FA-R240 to FA-R267 (FA-R268 to FA-R279 stay free); FA-R267 was added after the build
 depends_on_specs:
   - full-apps/1-the-core.md, 2-publish-and-press.md, 3-tables-that-change.md, 6-open-and-wake.md
   - app-look/2-look-and-layout.md (AL-R210 to AL-R215)
@@ -192,8 +192,8 @@ Status: met
 ### One look for every screen
 
 **FA-R267** WHEN an app with screens is drawn THE SYSTEM SHALL give every screen of one version the same `css`, `actions`, `assets`, `fonts`, `lang` and `format`: those of all its screens and the frame together, worked out from the published files and never from the data. A widget keeps only what the first screen needs. Reason: Squrell App swaps a screen in place only if these are equal (`LOOK_FIELDS` in its `src/pageframe/PageFrame.tsx`); else the page flashes and loads anew.
-Proves: every-screen-of-an-app-has-the-same-look
-Status: pending
+Proves: every-screen-of-an-app-has-the-same-look; unit tests (vam-spec screens with different pieces, all together under 32 KB)
+Status: met
 
 ### Allowed steps
 

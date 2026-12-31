@@ -1880,6 +1880,9 @@ update of a ruled table that writes rows (it can change the row between the look
 - [x] `FA-10.29` `docs/api/openapi.yaml` (`at`, `version`, `gone`, codes) and the made types.
 - [x] `FA-10.30` `AGENTS.md`, the text of `page_publish`, the `Status` lines, the dated rows of the changed specs, "From FA10's build" in Follow-ups, the release note, the log row.
 
+### After the build: one look for every screen
+- [x] `FA-10.31` **One look** (R267), its own small pull request: an open and a press give each screen the style, actions, pictures and fonts of all screens (`blocks/look.rs`). A page read, and so a widget, keeps the first screen's own.
+
 **Coverage.** R240, 242: 10.4, 10.5. R241: 10.4, 10.22. R243: 10.8, 10.14. R244: 10.9, 10.13. R245: 10.9. R246, 247: 10.10, 10.12. R248: 10.6, 10.11, 10.12. R249, 250: 10.6, 10.15. R251, 252: 10.6, 10.16.
 R253: 10.11, 10.17, 10.22. R254: 10.7, 10.22. R255: 10.7, 10.24, 10.25. R256: 10.24. R257: 10.16, 10.24. R258: 10.25. R259: 10.16, 10.27. R260: 10.26. R261: 10.18, 10.21, 10.28. R262: 10.14. R263, 264: 10.19. R265: 10.7, 10.20. R266: 10.24, 10.25.
 

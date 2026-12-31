@@ -2952,6 +2952,7 @@ fn published_page_json(
 /// PG-R47): checked against the pinned `page.json`, drawn through lane 1's renderer and cleaner.
 /// No VM is started. `page_path` is the page's `page.json` path in the Space. An app with screens
 /// is drawn at the place `at`, or on its first screen (full-apps FA-R256): `data` is that place's.
+/// Each of its screens gets the look of all of them (FA-R267).
 pub fn read_app_rendered(
     layout: &Drive9Layout,
     space_id: &str,
@@ -2961,7 +2962,42 @@ pub fn read_app_rendered(
     at: Option<&At>,
     theme: &vam_spec::blocks::Theme,
 ) -> Result<StoredVersion, DrawError> {
-    use vam_spec::blocks::{check_app_page, check_app_screen, draw_app_open, with_here};
+    let look = Look::AllScreens;
+    render_app(
+        layout,
+        space_id,
+        manifest_hash,
+        page_path,
+        data,
+        at,
+        theme,
+        look,
+    )
+}
+
+/// Which style and names a screen of an app is drawn with.
+#[derive(Clone, Copy)]
+enum Look {
+    /// Those of every screen, so that a move swaps the screen in place (FA-R267).
+    AllScreens,
+    /// Its own alone, which is all that a widget needs.
+    OwnScreen,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_app(
+    layout: &Drive9Layout,
+    space_id: &str,
+    manifest_hash: &str,
+    page_path: &str,
+    data: &AppData,
+    at: Option<&At>,
+    theme: &vam_spec::blocks::Theme,
+    look: Look,
+) -> Result<StoredVersion, DrawError> {
+    use vam_spec::blocks::{
+        check_app_page, check_app_screen, draw_app_open, share_look, with_here,
+    };
     let manifest = load_manifest(layout, space_id, manifest_hash)?;
     let chunks = ChunkStore::new(layout.clone());
     let files = PinnedFiles(Listed::new(&chunks, &manifest));
@@ -3014,11 +3050,35 @@ pub fn read_app_rendered(
     // The print style reads through its own source, so a fault in it never counts against the page.
     let print_files = PinnedFiles(Listed::new(&chunks, &manifest));
     let draw = || {
-        let checked = match &screen {
+        let mut checked = match &screen {
             Some((name, text)) => check_app_screen(&program, text, name, &value, &files, &blocks),
             None => check_app_page(&program, &value, snapshot.as_ref(), &files, &blocks),
         }
         .map_err(DrawError::Page)?;
+        if let (Look::AllScreens, Some((open, _))) = (look, &screen) {
+            let mut all = Vec::new();
+            for name in value["screens"]
+                .as_object()
+                .into_iter()
+                .flat_map(|s| s.keys())
+            {
+                if name == open {
+                    all.push((name.clone(), checked.clone()));
+                    continue;
+                }
+                // A screen that can't be read or checked opens for no one, so it adds nothing.
+                let file = format!("screens/{name}.blocks");
+                let Some(bytes) = read_file(&chunks, &manifest, &file)? else {
+                    continue;
+                };
+                let text = String::from_utf8_lossy(&bytes);
+                if let Ok(other) = check_app_screen(&program, &text, name, &value, &files, &blocks)
+                {
+                    all.push((name.clone(), other));
+                }
+            }
+            share_look(&mut checked, all);
+        }
         let render = |source: &PinnedFiles<'_>, print: Option<&str>| {
             let (page, left_empty) =
                 draw_app_open(&checked, snapshot.as_ref(), theme, source, print)
@@ -3099,6 +3159,31 @@ pub async fn read_app_rendered_guarded(
             &data,
             at.as_ref(),
             &theme,
+        )
+    })
+    .await
+}
+
+/// The first screen of an app as a page read shows it, and so a widget: with no more style than
+/// it needs itself (FA-R261, FA-R267).
+pub async fn read_app_widget_guarded(
+    layout: Drive9Layout,
+    space_id: String,
+    manifest_hash: String,
+    page_path: String,
+    data: AppData,
+    theme: vam_spec::blocks::Theme,
+) -> Result<Result<StoredVersion, DrawError>, ()> {
+    guarded(Duration::from_secs(5), move || {
+        render_app(
+            &layout,
+            &space_id,
+            &manifest_hash,
+            &page_path,
+            &data,
+            None,
+            &theme,
+            Look::OwnScreen,
         )
     })
     .await
