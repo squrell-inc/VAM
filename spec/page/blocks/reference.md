@@ -55,8 +55,8 @@ Actions
 - `Button(label, "action"; values, confirm, tone)` sends only values, e.g. `values: {id: item.id}`; not inside a Form
 - `Html("""<div class="x">...</div><style>.x{...}</style>""")` static HTML and CSS for what the list lacks; no script, no outside links, no data, no actions
 
-## Actions and page.json
-Every action name must be in page.json `actions`. Send exactly its inputs: each field `name` and each `values` key must be an input, and every required input must be sent. Types: Input sends string, Number number, Select string, Date date, Toggle boolean. Add `required: true` to fields whose input is required. `confirm: "Delete this?"` asks first.
+## Actions
+Every action name must be in `actions.sql` or `logic/` (an app with a `page.json`: in its `actions`). Send exactly its inputs: each field `name` and each `values` key must be an input, and every required input must be sent. Types: Input sends string, Number number, Select string, Date date, Toggle boolean. Add `required: true` to fields whose input is required. `confirm: "Delete this?"` asks first.
 
 ## Errors and edits
 The host replies with lines like `error page.blocks:14:22 /table/columns/2/value bad_path: item has no field 'amont'. Fix: did you mean item.amount?`. The path is statement/prop/index. Apply every fix and publish again. To change one piece, replace just that statement.

@@ -6,7 +6,8 @@ Use these with the pieces of `SKILLS.md`. The syntax and the rules are the same.
 
 - `Nav([Screen(name, [children]; icon, count, actions), ...])`: a menu with 2 to 8 screens. Only in an
   app, and only as the one child of `Page`. The menu shows each `name`, and the screen has it as its
-  heading. `Nav` and `Screen` take no `when` and no `span`.
+  heading. `Nav` and `Screen` take no `when` and no `span`. An app of files has `screens/` instead
+  (`screens.md`).
 - `Card([children]; title, subtitle, icon, actions)`: a box for one thing, such as a project or a
   person. Good as the template of a `List`. A `Card` in a `Card` or `Section` has no frame.
 - `Banner(text; title, tone, icon)`: a strip for one message that matters now. `tone` is "info" unless
@@ -60,6 +61,8 @@ Only in an app; a card shows a `Filter` without its choices. Boxes never hold an
 | 1 view | Neither |
 | 2 to 4 views | `Tabs` |
 | 5 to 8 views | `Nav` |
+
+This is for a page with a `page.json`. An app of files puts each view in `screens/` (`screens.md`).
 
 - Put the main number first: a widget on the dashboard shows only the first screen.
 - Never start the first screen with a `Banner`: a small widget would show it in place of the number.

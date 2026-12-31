@@ -272,7 +272,8 @@ fn the_crm_publishes_draws_each_screen_and_takes_each_button() {
             "add_note",
             "add_person",
             "lose_deal",
-            "move_deal"
+            "offer_deal",
+            "win_deal"
         ]
     );
     for (action, values, message) in [
@@ -291,12 +292,10 @@ fn the_crm_publishes_draws_each_screen_and_takes_each_button() {
             json!({"person": 3, "what": "Called"}),
             "Note saved",
         ),
-        (
-            "move_deal",
-            json!({"id": 1, "to": "Offer"}),
-            "Moved to Offer",
-        ),
+        ("offer_deal", json!({"id": 1}), "Moved to Offer"),
         ("lose_deal", json!({"id": 2}), "Deal lost"),
+        // The free move can't reopen a closed deal.
+        ("offer_deal", json!({"id": 2}), "Moved to Offer"),
     ] {
         let got = press(&files, &folder, action, values);
         assert_eq!(got.result.as_ref().unwrap().message, message);
@@ -304,6 +303,14 @@ fn the_crm_publishes_draws_each_screen_and_takes_each_button() {
     assert!(drawn("person", json!({"id": 3})).contains("Yearly plan"));
     assert!(drawn("deal", json!({"id": 1})).contains("Won"));
     assert!(drawn("person", json!({"id": 1})).contains("Shop refit moved to Offer"));
+    press(&files, &folder, "win_deal", json!({"id": 1}));
+    assert_eq!(
+        rows(
+            &folder,
+            "select id, stage from deal where id < 3 order by id"
+        ),
+        [[json!(1), json!("Won")], [json!(2), json!("Lost")]]
+    );
 }
 
 /// The recipes of the guide as apps (FA-R402), each with its files.
@@ -352,6 +359,10 @@ fn every_recipe_publishes_draws_and_takes_each_button() {
             },
         ));
         small_app::drawn(&checked, &sample).unwrap_or_else(|f| panic!("{name}: {f:?}"));
+        if name == "form" {
+            // 25 days less the 12 of the approved request, both ends counted.
+            assert_eq!(sample["days"], json!({"remaining": 13}));
+        }
         for action in &app.actions {
             let values = match action.name.as_str() {
                 "close_month" => json!({}),
@@ -369,6 +380,112 @@ fn every_recipe_publishes_draws_and_takes_each_button() {
                 .unwrap_or_else(|f| panic!("{name}, {}: {f:?}", action.name));
         }
     }
+}
+
+/// The files that a chapter shows as `apps/club/<name>` with a fence under it.
+fn club(chapter: &'static str) -> impl Iterator<Item = (String, String)> {
+    chapter.split("\n`apps/club/").skip(1).map(|part| {
+        let (name, rest) = part.split_once("`\n```\n").expect("a fence under the name");
+        let body = rest.split("```").next().expect("a closed fence");
+        (name.to_string(), body.to_string())
+    })
+}
+
+/// The SQL and JavaScript of `screens.md`, `logic.md` and `parts.md` are one app that runs
+/// (FA-R400).
+#[test]
+fn the_examples_of_the_chapters_run_on_rows() {
+    const LOGIC: &str = include_str!("../../vam-orchestrator/skills/vam-pages/logic.md");
+    let mut files: Files = club(include_str!(
+        "../../vam-orchestrator/skills/vam-pages/screens.md"
+    ))
+    .chain(club(LOGIC))
+    .chain(club(include_str!(
+        "../../vam-orchestrator/skills/vam-pages/parts.md"
+    )))
+    .collect();
+    // No screen of the chapters shows the parts or the reading logic, so one does here.
+    let person = files.get_mut("screens/person.blocks").expect("the screen");
+    let shown = person.replace(
+        "Heading(data.person.name), ",
+        "Heading(data.person.name), MemberCard(data.person), \
+         StageBar(data.summary, \"Stages\"), Leave(data.person.id), ",
+    );
+    assert_ne!(&shown, person);
+    *person = shown;
+    let (_, page_json, checked) = published(&files);
+    let (_dir, folder) = folder();
+    for (action, values, message) in [
+        ("add_person", json!({"name": "Ada"}), "Ada added"),
+        ("add_member", json!({"name": "Ben"}), "Ben joined"),
+        ("add_note", json!({"person": 1, "body": "Met"}), "Noted"),
+        (
+            "add_notes",
+            json!({"person": 2, "lines": [{"body": "Paid"}, {"body": "Came"}]}),
+            "2 notes added",
+        ),
+        ("set_stage", json!({"id": 2, "stage": "Left"}), "Now Left"),
+    ] {
+        let got = press(&files, &folder, action, values);
+        assert_eq!(got.result.as_ref().expect(action).message, message);
+    }
+    assert_eq!(
+        rows(&folder, "select name, stage from person order by id"),
+        [[json!("Ada"), json!("New")], [json!("Ben"), json!("Left")]]
+    );
+    let drawn =
+        |name: &str, values: Value| screen(&files, &page_json, &checked, &folder, name, values);
+    assert!(drawn("people", json!({"q": "ad"})).contains("Ada"));
+    let person = drawn("person", json!({"id": 2}));
+    assert!(
+        person.contains("Paid") && person.contains("Left: 1"),
+        "{person}"
+    );
+    assert!(drawn("notes", json!({})).contains("Came"));
+
+    // The statement for a list of rows, as `logic.md` shows it.
+    let sql = LOGIC.split("```sql\n").nth(1).expect("the statement");
+    let sql = &sql[..sql.find("```").unwrap()];
+    let request = |ask| {
+        common::request(
+            &[
+                (
+                    "tables.sql",
+                    "create table item (id integer primary key, what text not null);\n",
+                ),
+                (
+                    "queries.sql",
+                    "-- name: items :many\nselect what from item order by id;\n",
+                ),
+                (
+                    "actions.sql",
+                    &format!("-- name: add_items (lines: list(what: text)) :free\n{sql}"),
+                ),
+            ],
+            ask,
+        )
+    };
+    let (_dir, folder) = common::folder();
+    let got = common::answer(&request(CoreAsk::Prepare {
+        data_folder: at(&folder),
+        at: None,
+    }));
+    assert!(got.ok, "{got:?}");
+    let got = common::answer(&request(CoreAsk::Press {
+        data_folder: at(&folder),
+        action: "add_items".to_string(),
+        values: json!({"lines": [{"what": "a"}, {"what": "b"}]})
+            .as_object()
+            .unwrap()
+            .clone(),
+        by: None,
+        at: None,
+    }));
+    assert!(got.ok, "{got:?}");
+    assert_eq!(
+        rows(&folder, "select what from item order by id"),
+        [[json!("a")], [json!("b")]]
+    );
 }
 
 const ROWS: &str = "select id, title, due, done from todo order by id";
