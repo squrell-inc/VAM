@@ -74,10 +74,12 @@ pub enum Kind {
     CopiesStopped,
     /// A workspace, or an app's data, that someone deleted can't be removed (DS-R445).
     WorkspaceRemovalStuck,
+    /// Someone was given a level on an app by name (team-apps TA-R59).
+    AppShared,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 23] = [
+    pub const ALL: [Kind; 24] = [
         Kind::ApprovalPending,
         Kind::QuestionAsked,
         Kind::GateOpened,
@@ -101,6 +103,7 @@ impl Kind {
         Kind::AppDataNotSaved,
         Kind::CopiesStopped,
         Kind::WorkspaceRemovalStuck,
+        Kind::AppShared,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -128,6 +131,7 @@ impl Kind {
             Kind::AppDataNotSaved => "app_data.not_saved",
             Kind::CopiesStopped => "copies.stopped",
             Kind::WorkspaceRemovalStuck => "workspace.removal_stuck",
+            Kind::AppShared => "app.shared",
         }
     }
 
@@ -153,7 +157,8 @@ impl Kind {
             | Kind::ChangeDecided
             | Kind::RequestReplied
             | Kind::RequestDeclined
-            | Kind::AgentUpdated => Severity::Info,
+            | Kind::AgentUpdated
+            | Kind::AppShared => Severity::Info,
             Kind::DelegationStopped
             | Kind::DelegationExpired
             | Kind::GrantExpiring
@@ -243,6 +248,8 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
         // Its `detail` is whole sentences of VAM's own (`CopiesNotice`).
         Kind::CopiesStopped => "Copies of app data have stopped".to_string(),
         Kind::WorkspaceRemovalStuck => format!("{agent}: something can't be deleted"),
+        // `agent` is the owner's name and `detail` the app's title, each cut to one line.
+        Kind::AppShared => format!("{agent} shared {detail} with you"),
     };
     let mut body = match kind {
         Kind::ApprovalPending => format!("Tool: {detail}"),
@@ -256,6 +263,7 @@ pub fn render(kind: Kind, agent: &str, detail: &str, expires_at: Option<i64>) ->
         Kind::RequestReceived => "Open the request thread to read it and reply.".to_string(),
         Kind::RequestReplied => "Open the thread to read the reply.".to_string(),
         Kind::RequestDeclined => "Open the thread to see what happened.".to_string(),
+        Kind::AppShared => "Open the app to see it.".to_string(),
         Kind::AppDataNotSaved if detail == UNREADABLE => {
             "The app's buttons are off. An administrator should look at this node.".to_string()
         }
@@ -605,6 +613,72 @@ fn resolve_removal_stuck(
     resolve_all_of(tx, Kind::WorkspaceRemovalStuck, space_id, reason)
 }
 
+/// Writes the `app.shared` record of a person who now has a level by name (team-apps TA-R59). An
+/// open one from before gives way to it (TA-R60). It names no workspace and no agent.
+pub(crate) fn record_app_shared(
+    tx: &Connection,
+    page_id: &str,
+    user_id: &str,
+) -> Result<(), OrchestratorError> {
+    let (owner, app): (String, String) = tx.query_row(
+        "SELECT COALESCE(NULLIF(u.display_name, ''), u.username, p.owner_user_id), p.title
+         FROM pages p LEFT JOIN users u ON u.user_id = p.owner_user_id WHERE p.page_id = ?1",
+        [page_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    resolve_app_shared(tx, page_id, Some(user_id), "superseded")?;
+    let kind = Kind::AppShared;
+    let one_line = crate::use_app::card::one_line;
+    let (title, body) = render(kind, &one_line(&owner, 60), &one_line(&app, 60), None);
+    record(
+        tx,
+        &NewNotification {
+            user_id: user_id.to_string(),
+            kind,
+            severity: kind.severity(),
+            subject_key: page_id.to_string(),
+            run_id: None,
+            space_id: None,
+            thread_id: None,
+            approval_id: None,
+            grant_id: None,
+            receipt_digest: None,
+            agent_urn: String::new(),
+            agent_label: String::new(),
+            via: None,
+            title,
+            body,
+            action: json!({
+                "verb": kind.action_verb(),
+                "target": { "kind": "page", "id": page_id },
+                "api": format!("GET /v1/pages/{page_id}"),
+            }),
+        },
+    )?;
+    Ok(())
+}
+
+/// Resolves the open `app.shared` records of an app: of one person, or of everybody.
+pub(crate) fn resolve_app_shared(
+    tx: &Connection,
+    page_id: &str,
+    user_id: Option<&str>,
+    reason: &str,
+) -> Result<(), OrchestratorError> {
+    let ids: Vec<String> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT id FROM notifications
+             WHERE kind = ?1 AND subject_key = ?2 AND resolved_at IS NULL
+                 AND (?3 IS NULL OR user_id = ?3)",
+        )?;
+        let rows = stmt.query_map(params![Kind::AppShared.as_str(), page_id, user_id], |r| {
+            r.get(0)
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    resolve_ids(tx, &ids, reason)
+}
+
 /// Resolves the open `app_data.not_saved` record of an app (DS-R337).
 pub(crate) fn resolve_app_data_not_saved(
     tx: &Connection,
@@ -629,7 +703,12 @@ fn resolve_all_of(
         let rows = stmt.query_map([kind.as_str(), subject], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    for id in &ids {
+    resolve_ids(tx, &ids, reason)?;
+    Ok(ids.len())
+}
+
+fn resolve_ids(tx: &Connection, ids: &[String], reason: &str) -> Result<(), OrchestratorError> {
+    for id in ids {
         tx.execute(
             "UPDATE notifications SET resolved_at = ?2, resolved_reason = ?3, updated_at = ?2
              WHERE id = ?1",
@@ -640,7 +719,7 @@ fn resolve_all_of(
             crate::notify_delivery::Resolved::Notification(id),
         )?;
     }
-    Ok(ids.len())
+    Ok(())
 }
 
 /// What an open `copies.stopped` record is about. There is one set of settings.
@@ -2128,8 +2207,11 @@ impl Row {
         put("approvalId", json!(self.approval_id));
         put("grantId", json!(self.grant_id));
         put("receiptDigest", json!(self.receipt_digest));
-        put("agentUrn", json!(self.agent_urn));
-        put("agentLabel", json!(self.agent_label));
+        // A share names no agent (team-apps TA-R59): the two are left out, not empty.
+        if self.kind != Kind::AppShared.as_str() {
+            put("agentUrn", json!(self.agent_urn));
+            put("agentLabel", json!(self.agent_label));
+        }
         put(
             "via",
             self.via
@@ -3254,7 +3336,7 @@ mod tests {
         assert!(Kind::ALL.contains(&Kind::RequestDeclined));
         assert_eq!(Kind::parse("request.replied"), Some(Kind::RequestReplied));
         assert_eq!(Kind::parse("request.declined"), Some(Kind::RequestDeclined));
-        assert_eq!(Kind::ALL.len(), 23);
+        assert_eq!(Kind::ALL.len(), 24);
         let ends = [
             (
                 End::Replied {

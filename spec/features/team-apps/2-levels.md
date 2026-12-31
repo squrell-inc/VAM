@@ -183,47 +183,47 @@ Status: met
 
 **TA-R54** WHEN a change to an app's data is saved THE SYSTEM SHALL raise its `change_no` as table C says, after the history has the change and before the person who made it gets the answer.
 Proves: an-open-app-hears-of-a-change-and-wakes-no-machine; Unproven (unit test: vam-orchestrator each row of table C, and VAM stopped between the save and the number)
-Status: pending
+Status: met
 
 **TA-R55** WHEN someone who may read an app sends `?since=<version>.<change>` THE SYSTEM SHALL answer 204 if both numbers are the current ones, else 200 with the current ones, also when they are lower than those sent, from its own database alone: no machine, no history file, no place in the line, no stay and no entry among the readers.
 Proves: an-open-app-hears-of-a-change-and-wakes-no-machine; Unproven (unit test: vam-orchestrator bad values; an app without data has change 0; a document is refused with 400; nothing is written)
 Contract: `GET /v1/pages/{id}`, `since`, 200, 204, 400, 404
-Status: pending
+Status: met
 
 ### One answer for the same screen
 
 **TA-R56** WHEN an app in its own place is opened and VAM still has the data of a good look at it that counts (TA-R57) THE SYSTEM SHALL check the caller, draw the page from that data and answer without the line and the machine, with `coldStart` false, and count it as an open for the machine's sleep and for the person's 120 a minute.
 Proves: Unproven (unit test: vam-orchestrator 50 opens of different people after one press make one look, each is checked, one without access among them gets 404; a scenario can't see how often the machine was asked)
 Contract: none changed (`POST /v1/pages/{id}/open`)
-Status: pending
+Status: met
 
 **TA-R57** WHEN VAM decides whether such data still counts THE SYSTEM SHALL use it only if it is of the version published now, nothing but opens had a turn in the place since, and the look began at most 10 seconds ago (question 5); a look that failed is never shared.
 Proves: Unproven (unit test: vam-orchestrator each reason alone: a press, one whose save failed, going back, deleting data, the machine put to sleep, 11 seconds, a failed look)
-Status: pending
+Status: met
 
 ### The line
 
 **TA-R58** WHEN presses wait for an app in its own place THE SYSTEM SHALL let at most 30 wait, of which 4 from one person, the owner too, each for at most 15 s from joining the line, and answer any other press 429 `app_busy` with `Retry-After`, while behind a running open one more may wait, of all and of one person, with 15 s from the end of the open (FA-R160), and an app in a workspace keeps its line of 4.
 Proves: Unproven (unit test: vam-orchestrator 30 and 31 waiting from eight people, the fifth of one person while others still get in, 15 s for the last and not only for the first in the line, behind an open, a private app); phase 9 measures it
 Contract: none changed (429 `app_busy`)
-Status: pending
+Status: met
 
 ### The notice
 
 **TA-R59** WHEN an audience is saved that gives a level to a named person who had none by name before THE SYSTEM SHALL write one notice `app.shared` for that person in the same commit: "<owner> shared <app> with you", severity `info`, which opens the app and names no workspace and no agent, and none for the owner or for people who get in only through the whole company.
 Proves: a-colleague-is-told-once-that-an-app-was-shared; Unproven (unit test: vam-orchestrator a long title, the first share that is refused sends nothing, a person named in phase 1 without a level)
 Contract: the kinds of `GET /v1/notifications`
-Status: pending
+Status: met
 
 **TA-R60** WHEN a level changes, the same list is saved again, sharing changes between `users` and `org` with the person still named, or a copy is restored THE SYSTEM SHALL send nobody a second notice, and clear the open notice only when a save of the audience ends the person's access or the app is deleted, so that a person who is named again later gets a new one in place of any old one (question 7).
 Proves: a-colleague-is-told-once-that-an-app-was-shared; a-removed-person-is-refused-at-the-next-click
-Status: pending
+Status: met
 
 ### Copies and restore
 
 **TA-R61** WHEN a shared app is copied and restored on an empty machine THE SYSTEM SHALL bring back the audience with the levels of the copy, also the people named beside `org`, send a new list when only a level changed, and start `change_no` above every number given out before (questions 4 and 5), while a copy without levels brings the app back for its owner alone.
 Proves: a-moved-app-comes-back-in-its-own-place-after-a-restore (existing, changed); Unproven (unit test: vam-storage a list with and without levels; vam-orchestrator a level change sends a new list)
-Status: pending
+Status: met
 
 ## Tables
 

@@ -13,6 +13,10 @@
 //!    request of an open that saves (FA-R153).
 //! 4. The place goes back, and the page is drawn.
 //!
+//! An app in its own place keeps what a good look saw for the next opens (team-apps TA-R56,
+//! TA-R57): they check who asks, draw from it and take no place and ask no machine. `app_queue`
+//! drops it when anyone but an open takes the place.
+//!
 //! An open writes no call row, so it is on no receipt (FA-R158). It runs in its own task, so a
 //! caller that hangs up does not leave a machine half started (FA-R169).
 
@@ -33,7 +37,7 @@ use crate::app_call::{
 };
 use crate::app_call_page::{node_theme, with_page, DRAW_BUDGET};
 use crate::app_data::{CheckpointOutcome, Permit};
-use crate::app_queue::{queues, Busy, HEAD_WAIT};
+use crate::app_queue::{queues, Busy, KeptLook, Opening, ScreenKey, HEAD_WAIT};
 use crate::data_sets::saving::Why;
 use crate::manager::SessionManager;
 use crate::page_calls::{status, Reply};
@@ -70,6 +74,21 @@ pub(crate) struct Seen {
     data: Value,
     session_id: String,
     cold_start: bool,
+    /// When the look began: what a kept answer's age counts from (team-apps TA-R57).
+    began: tokio::time::Instant,
+}
+
+impl Seen {
+    /// What of this is kept for the next opens.
+    fn to_keep(&self) -> KeptLook {
+        KeptLook {
+            version: self.page.current_version,
+            manifest_hash: self.manifest_hash.clone(),
+            data: self.data.clone(),
+            session_id: self.session_id.clone(),
+            began: self.began,
+        }
+    }
 }
 
 /// Why an open has no data (yet).
@@ -164,6 +183,7 @@ fn check_open_rate(
 }
 
 /// Waits for the open's place and looks, within [`OPEN_WAIT`] for all the waiting (FA-R159).
+/// In an app's own place an earlier look may answer in its stead (team-apps TA-R56).
 pub(crate) async fn looked(job: &OpenJob) -> Result<Seen, Reply> {
     let until = tokio::time::Instant::now() + OPEN_WAIT;
     // After a wait, who is no longer let in is told that and not that the app is busy
@@ -174,9 +194,32 @@ pub(crate) async fn looked(job: &OpenJob) -> Result<Seen, Reply> {
     };
     let mut space = job.page.space_id.clone();
     loop {
-        let turn = queues().open_turn(&space, until).await.map_err(busy)?;
-        let seen = in_the_turn(job, &space).await;
-        drop(turn);
+        // Only in an app's own place does nothing change without a turn there.
+        let in_place = job.store.is_app_place(&space);
+        let key = in_place
+            .map_err(|_| app_call::storage_unavailable())?
+            .then_some(ScreenKey);
+        let opening = queues().open_turn_or_kept(&space, key, until).await;
+        let seen = match opening.map_err(busy)? {
+            Opening::Turn(turn) => {
+                let seen = in_the_turn(job, &space).await;
+                // Kept while the place is still this open's. A look that failed is not.
+                if let (Some(key), Ok(seen)) = (key, &seen) {
+                    turn.keep(key, seen.to_keep());
+                }
+                drop(turn);
+                seen
+            }
+            Opening::Kept(look) => match from_kept(job, &space, &look) {
+                Ok(Some(seen)) => Ok(seen),
+                // Of a version that is not the published one: look again.
+                Ok(None) => {
+                    queues().forget(&space, &look);
+                    continue;
+                }
+                Err(not) => Err(not),
+            },
+        };
         match seen {
             Ok(seen) => return Ok(seen),
             Err(NotSeen::No(reply)) => return Err(reply),
@@ -192,6 +235,34 @@ pub(crate) async fn looked(job: &OpenJob) -> Result<Seen, Reply> {
             }
         }
     }
+}
+
+/// The answer to an open from what an earlier one saw (team-apps TA-R56): no place in the line,
+/// no machine, and it counts as an open for the machine's sleep. `None`: what is kept is of
+/// another version than the published one.
+fn from_kept(job: &OpenJob, space: &str, look: &KeptLook) -> Result<Option<Seen>, NotSeen> {
+    let store = &job.store;
+    let page = store
+        .get_page_any_owner(&job.page.page_id)
+        .map_err(|_| app_call::storage_unavailable())?
+        .ok_or_else(crate::page_data::page_not_found)?;
+    if page.space_id != space {
+        return Err(NotSeen::Moved(page.space_id));
+    }
+    // Asked right before the answer, so after any wait (TA-R45).
+    may_press(store, &page, &job.caller, Level::Look, opens)?;
+    if page.current_version != look.version {
+        return Ok(None);
+    }
+    store.app_use.opened(&look.session_id, crate::spaces::now());
+    Ok(Some(Seen {
+        page,
+        manifest_hash: look.manifest_hash.clone(),
+        data: look.data.clone(),
+        session_id: look.session_id.clone(),
+        cold_start: false,
+        began: look.began,
+    }))
 }
 
 /// What an open does in its place in the line of `space`. All is read again: it may have waited.
@@ -243,6 +314,7 @@ async fn in_the_turn(job: &OpenJob, space: &str) -> Result<Seen, NotSeen> {
     // Nothing is saved after a look (FA-R41), also not by what an earlier request left open in a
     // run's machine.
     store.app_data.take_back(&target.session_id);
+    let began = tokio::time::Instant::now();
     let data = look(store, &page, &target, files, has_data).await;
     store
         .app_use
@@ -254,6 +326,7 @@ async fn in_the_turn(job: &OpenJob, space: &str) -> Result<Seen, NotSeen> {
         data,
         session_id: target.session_id,
         cold_start: target.cold_start,
+        began,
     })
 }
 
@@ -376,6 +449,7 @@ pub(crate) async fn drawn(
         data,
         session_id,
         cold_start,
+        began: _,
     } = seen;
     let reply = Reply::ok(json!({
         "status": status::OK,
