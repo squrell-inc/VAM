@@ -120,7 +120,7 @@ Status: met
 
 **FA-R42** WHEN the guest starts the core THE SYSTEM SHALL give it the agent's user, no environment, 256 MiB of memory, no network and only the data folder, read-only for a look, and none for a check or for a look whose folder is missing, besides its own program and `/dev/urandom`. A trial also gets a private folder to write in (FA-R72). If a lock can't be set, the core does not start. It may write files up to 256 MiB, where a press today stops at 100 MiB. `app.db` itself stops at 255 MiB, because VAM saves at most 256 MiB after a press and the picture counts too (question 7). The guest kills it 1 s after its time is over, and vamd waits 10 s longer than that, as today.
 Proves: an-app-made-of-files-works-on-a-microvm; unit tests: vam-runtime `core_run::tests::` (a static stand-in) `a_press_reaches_its_data_folder_and_nothing_else`, `a_look_only_reads_and_a_check_reaches_no_data`, `a_lock_that_cannot_be_set_is_an_error`, `a_core_that_cannot_be_started_is_machine_unavailable`, `a_core_that_hangs_is_killed_with_its_group_and_the_next_press_works`, `no_more_than_the_allowed_output_is_read`
-Status: pending (unit tests met; the microVM scenario runs in the release PR)
+Status: met
 
 ### Pressing
 
