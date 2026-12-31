@@ -165,7 +165,9 @@ fn crm() -> Files {
         "actions.sql",
         "logic/people.js",
         "tables.sql",
-        "sample.sql"
+        "sample.sql",
+        "look.json",
+        "design/app.css"
     )
     .map(|(name, text)| (name.to_string(), text.to_string()))
     .into()

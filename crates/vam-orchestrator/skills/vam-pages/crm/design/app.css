@@ -1,0 +1,3 @@
+.DealCard { border-left: 3px solid var(--h-main); transition: border-color var(--h-fast); }
+.DealCard:hover { border-color: var(--h-deep); }
+.facts .Stat-value { color: var(--h-deep); }

@@ -237,7 +237,9 @@ presses go on. `data` is `copy` (the default; only `app.db` and its helper files
 have not run yet run on the copy), `empty`, or `sample` (the rows of `sample.sql`). Each press is done by `vam-app`,
 under the locks of a real press, and it gets only the copy's data folder. A test caps a written file at 100 MiB. A test
 that is fine doesn't promise a publish, because the machine has no published version. The `vam-pages` skill tells an
-agent how to write such an app (`apps.md` and its chapters `screens.md`, `logic.md` and `parts.md`). It no longer
+agent how to write such an app (`apps.md`, its chapters `screens.md`, `logic.md`, `parts.md` and `design.md`, and the
+example CRM in `crm.md`). The rules of `design/app.css` are checked only once the other files read well and the SQL and
+logic pass. `try_app` gives the faults of a design but not its warnings; `page_publish` gives both. The skill no longer
 teaches the older format with a `page.json`; publishing such an app still works and answers one warning.
 
 The answer is one JSON object:
