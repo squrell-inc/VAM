@@ -1,0 +1,114 @@
+# Proves: TA-R131, TA-R136, TA-R141
+id: two-people-change-a-shared-app-and-the-second-starts-again
+title: Two people change a shared app and the second starts again
+description: >
+  Two members copy version 1. The second publish is refused with the first person named, with no card. A new copy gets a new folder and its publish works.
+tags: [workspace, apps]
+needs: process
+status: pending
+expectFail: { step: when.8, class: product }
+given:
+  - org-admin
+  - agent-that-changes-shared-apps
+  - { piece: org-member, as: ann }
+  - { piece: org-member, as: bob }
+when:
+  - chat: { text: "e2e-step:build Write the snack app", thread: { name: "owner work" } }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: { name: "owner work" } }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.title: Snack money } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: {"audience": "users", "people": [{"userId": "{ann.userId}", "level": "change"}, {"userId": "{bob.userId}", "level": "change"}]} }
+  - chat: { text: "e2e-step:copy Take a copy", as: ann, thread: { name: "ann work" } }
+  - expect: { run: succeeded }
+  - expect: { thread-records: { kind: message, role: tool, contains: "apps/snack-money", min: 1, fields: { kind: message } } }
+  - chat: { text: "e2e-step:copyb Take a copy", as: bob, thread: { name: "bob work" } }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:change Add a heading", as: ann, thread: { name: "ann work" } }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:changeb Add a heading", as: bob, thread: { name: "bob work" } }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:pub Publish it", as: ann, thread: { name: "ann work" } }
+  - expect: { approval: pending, tool: page_publish, fields: { alwaysOffered: false, approvalMessage: { contains: "Made from version 1" } } }
+  - approve: latest
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:pubb Publish it", as: bob, thread: { name: "bob work" } }
+  - expect: { run: succeeded }
+  - expect: { thread-records: { kind: message, role: tool, contains: "version 2 was published by ", min: 1, fields: { kind: message } } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "since you took your copy (version 1)", min: 1, fields: { kind: message } } }
+  - chat: { text: "e2e-step:again Take a new copy", as: bob, thread: { name: "bob work" } }
+  - expect: { run: succeeded }
+  - expect: { thread-records: { kind: message, role: tool, contains: "apps/snack-money-2", min: 1, fields: { kind: message } } }
+  - chat: { text: "e2e-step:change2 Add the heading again", as: bob, thread: { name: "bob work" } }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:pub2 Publish it", as: bob, thread: { name: "bob work" } }
+  - expect: { approval: pending, tool: page_publish, fields: { alwaysOffered: false, approvalMessage: { contains: "Made from version 2" } } }
+  - approve: latest
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { "pages.0.currentVersion": 3, "pages.1": {"absent": true} } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: {}, fields: { "status": "ok", "page.clean.body": {"contains": "Bob was here"} } }
+guards:
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/use_app.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall: {"name": "write_file", "args": {"path": "apps/snacks/app.blocks", "content": "root = Page(\"Snack money\", [Text(data.total.line), Table(data.items, [Col(\"What\", item.title), Col(\"Cost\", item.cost)], empty: \"No snacks yet\"), Form(\"add\", [Input(\"title\", \"What\", required: true), Number(\"cost\", \"Cost\", required: true)])])\n"}}
+      alsoToolCalls:
+        - {"name": "write_file", "args": {"path": "apps/snacks/queries.sql", "content": "-- name: items :many\nselect id, title, cost from snack order by id;\n\n-- name: total :one\nselect 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;\n"}}
+        - {"name": "write_file", "args": {"path": "apps/snacks/actions.sql", "content": "-- name: add (title: text, cost: integer = 1) :free \"Added {title}\"\n-- Adds one thing to the list\ninsert into snack (title, cost) values (:title, :cost);\n\n-- name: remove (id: integer) :ask \"Removed item {id}\"\ndelete from snack where id = :id;\n"}}
+        - {"name": "write_file", "args": {"path": "apps/snacks/tables.sql", "content": "-- one row per thing bought\ncreate table snack (\n  id INTEGER primary key,\n  title TEXT not null,\n  cost INTEGER not null check (cost > 0) -- whole rupees\n);\n"}}
+        - {"name": "write_file", "args": {"path": "apps/snacks/sample.sql", "content": "insert into snack (title, cost) values ('Sample tea', 3);\n"}}
+  - when: { step: publish, stepStart: true }
+    reply:
+      toolCall: {"name": "page_publish", "args": {"path": "apps/snacks/app.blocks", "kind": "app", "title": "Snack money"}}
+  - when: { step: copy, stepStart: true }
+    reply:
+      toolCall: {"name": "use_app", "args": {"app": "Snack money", "copy": true}}
+  - when: { step: copyb, stepStart: true }
+    reply:
+      toolCall: {"name": "use_app", "args": {"app": "Snack money", "copy": true}}
+  - when: { step: change, stepStart: true }
+    reply:
+      toolCall: {"name": "write_file", "args": {"path": "apps/snack-money/app.blocks", "content": "root = Page(\"Snack money\", [Text(\"Ann was here\"), Text(data.total.line), Table(data.items, [Col(\"What\", item.title), Col(\"Cost\", item.cost)], empty: \"No snacks yet\"), Form(\"add\", [Input(\"title\", \"What\", required: true), Number(\"cost\", \"Cost\", required: true)])])\n"}}
+  - when: { step: changeb, stepStart: true }
+    reply:
+      toolCall: {"name": "write_file", "args": {"path": "apps/snack-money/app.blocks", "content": "root = Page(\"Snack money\", [Text(\"Bob too early\"), Text(data.total.line), Table(data.items, [Col(\"What\", item.title), Col(\"Cost\", item.cost)], empty: \"No snacks yet\"), Form(\"add\", [Input(\"title\", \"What\", required: true), Number(\"cost\", \"Cost\", required: true)])])\n"}}
+  - when: { step: pub, stepStart: true }
+    reply:
+      toolCall: {"name": "page_publish", "args": {"path": "apps/snack-money/app.blocks", "kind": "app", "title": "Snack money"}}
+  - when: { step: pubb, stepStart: true }
+    reply:
+      toolCall: {"name": "page_publish", "args": {"path": "apps/snack-money/app.blocks", "kind": "app", "title": "Snack money"}}
+  - when: { step: again, stepStart: true }
+    reply:
+      toolCall: {"name": "use_app", "args": {"app": "Snack money", "copy": true}}
+  - when: { step: change2, stepStart: true }
+    reply:
+      toolCall: {"name": "write_file", "args": {"path": "apps/snack-money-2/app.blocks", "content": "root = Page(\"Snack money\", [Text(\"Bob was here\"), Text(data.total.line), Table(data.items, [Col(\"What\", item.title), Col(\"Cost\", item.cost)], empty: \"No snacks yet\"), Form(\"add\", [Input(\"title\", \"What\", required: true), Number(\"cost\", \"Cost\", required: true)])])\n"}}
+  - when: { step: pub2, stepStart: true }
+    reply:
+      toolCall: {"name": "page_publish", "args": {"path": "apps/snack-money-2/app.blocks", "kind": "app", "title": "Snack money"}}
+  - when: { step: build }
+    reply: { text: Done. }
+  - when: { step: publish }
+    reply: { text: Done. }
+  - when: { step: copy }
+    reply: { text: Done. }
+  - when: { step: copyb }
+    reply: { text: Done. }
+  - when: { step: change }
+    reply: { text: Done. }
+  - when: { step: changeb }
+    reply: { text: Done. }
+  - when: { step: pub }
+    reply: { text: Done. }
+  - when: { step: pubb }
+    reply: { text: Done. }
+  - when: { step: again }
+    reply: { text: Done. }
+  - when: { step: change2 }
+    reply: { text: Done. }
+  - when: { step: pub2 }
+    reply: { text: Done. }

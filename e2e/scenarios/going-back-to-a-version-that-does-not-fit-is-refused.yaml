@@ -1,0 +1,65 @@
+# Proves: TA-R147
+id: going-back-to-a-version-that-does-not-fit-is-refused
+title: Going back to a version that does not fit is refused
+description: >
+  Version 2 drops an empty column that version 1 shows. Going back is refused with the file and the column, and nothing is stored.
+tags: [workspace, apps]
+needs: process
+status: pending
+expectFail: { step: when.10, class: product }
+given:
+  - org-admin
+  - agent-that-changes-shared-apps
+  - { piece: org-member, as: ann }
+when:
+  - chat: { text: "e2e-step:build Write the snack app", thread: { name: "owner work" } }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: { name: "owner work" } }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.title: Snack money } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: {"audience": "users", "people": [{"userId": "{ann.userId}", "level": "use"}]} }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: o1, body: {"action": "add", "input": {"title": "Tea", "cost": "12"}}, fields: { "status": "ok" } }
+  - chat: { text: "e2e-step:change Drop the note", thread: { name: "owner work" } }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:again Publish it", thread: { name: "owner work" } }
+  - expect: { approval: pending, tool: page_publish, fields: { alwaysOffered: false, approvalMessage: { contains: "Made from version 1" } } }
+  - approve: latest
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/versions/restore", status: 409, idempotencyKey: r1, body: {"version": 1}, contains: does_not_fit }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/versions/restore", status: 409, idempotencyKey: r2, body: {"version": 1}, contains: queries.sql }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/versions/restore", status: 409, idempotencyKey: r3, body: {"version": 1}, contains: note }
+then:
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { "pages.0.currentVersion": 2, "pages.1": {"absent": true} } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall: {"name": "write_file", "args": {"path": "apps/snacks/app.blocks", "content": "root = Page(\"Snack money\", [Text(data.total.line), Table(data.items, [Col(\"What\", item.title), Col(\"Cost\", item.cost), Col(\"Note\", item.note)], empty: \"No snacks yet\"), Form(\"add\", [Input(\"title\", \"What\", required: true), Number(\"cost\", \"Cost\", required: true)])])\n"}}
+      alsoToolCalls:
+        - {"name": "write_file", "args": {"path": "apps/snacks/queries.sql", "content": "-- name: items :many\nselect id, title, cost, note from snack order by id;\n\n-- name: total :one\nselect 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;\n"}}
+        - {"name": "write_file", "args": {"path": "apps/snacks/actions.sql", "content": "-- name: add (title: text, cost: integer = 1) :free \"Added {title}\"\n-- Adds one thing to the list\ninsert into snack (title, cost) values (:title, :cost);\n\n-- name: remove (id: integer) :ask \"Removed item {id}\"\ndelete from snack where id = :id;\n"}}
+        - {"name": "write_file", "args": {"path": "apps/snacks/tables.sql", "content": "-- one row per thing bought\ncreate table snack (\n  id INTEGER primary key,\n  title TEXT not null,\n  cost INTEGER not null check (cost > 0), -- whole rupees\n  note TEXT\n);\n"}}
+        - {"name": "write_file", "args": {"path": "apps/snacks/sample.sql", "content": "insert into snack (title, cost) values ('Sample tea', 3);\n"}}
+  - when: { step: publish, stepStart: true }
+    reply:
+      toolCall: {"name": "page_publish", "args": {"path": "apps/snacks/app.blocks", "kind": "app", "title": "Snack money"}}
+  - when: { step: change, stepStart: true }
+    reply:
+      toolCall: {"name": "write_file", "args": {"path": "apps/snacks/changes/001-drop-note.sql", "content": "alter table snack drop column note;\n"}}
+      alsoToolCalls:
+        - {"name": "write_file", "args": {"path": "apps/snacks/tables.sql", "content": "-- one row per thing bought\ncreate table snack (\n  id INTEGER primary key,\n  title TEXT not null,\n  cost INTEGER not null check (cost > 0) -- whole rupees\n);\n"}}
+        - {"name": "write_file", "args": {"path": "apps/snacks/queries.sql", "content": "-- name: items :many\nselect id, title, cost from snack order by id;\n\n-- name: total :one\nselect 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;\n"}}
+        - {"name": "write_file", "args": {"path": "apps/snacks/app.blocks", "content": "root = Page(\"Snack money\", [Text(data.total.line), Table(data.items, [Col(\"What\", item.title), Col(\"Cost\", item.cost)], empty: \"No snacks yet\"), Form(\"add\", [Input(\"title\", \"What\", required: true), Number(\"cost\", \"Cost\", required: true)])])\n"}}
+  - when: { step: again, stepStart: true }
+    reply:
+      toolCall: {"name": "page_publish", "args": {"path": "apps/snacks/app.blocks", "kind": "app", "title": "Snack money"}}
+  - when: { step: build }
+    reply: { text: Done. }
+  - when: { step: publish }
+    reply: { text: Done. }
+  - when: { step: change }
+    reply: { text: Done. }
+  - when: { step: again }
+    reply: { text: Done. }

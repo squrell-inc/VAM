@@ -44,7 +44,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 
 The lane is not released before phase 5: until then no agent can change a shared app.
 
-**Next step:** phase 5, change a shared app: the coordinator approves the breakdown, then W0.
+**Next step:** phase 5, change a shared app: W1.
 
 ## Phase 1 breakdown
 
@@ -729,7 +729,7 @@ R100, R101, R102: 4.4. R103: 4.5, 4.9. R104: 4.8, 4.9. R105: 4.7, 4.8, 4.10. R10
 
 ## Phase 5 breakdown
 
-**Planned 2026-12-31 against `cc656cbf`** (phases 1, 2, pins and 4 are in), waits for the coordinator's yes. The contract is `spec/features/team-apps/5-change-a-shared-app.md` (TA-R130 to R152), with one addition
+**Planned 2026-12-31 against `cc656cbf`** (phases 1, 2, pins and 4 are in), approved by the coordinator for Roshan 2026-12-31 with all six default answers under "Open questions". The contract is `spec/features/team-apps/5-change-a-shared-app.md` (TA-R130 to R152), with one addition
 of the coordinator at TA-R137 (see "The addition"). All is read in code; nothing was built or run. **Benchmark delta:** none. Files without a crate are in `crates/vam-orchestrator/src/`. **The place** = the app's own place;
 **the chat** = the workspace of the agent's run. A wave's agent reads this head, "Facts", "Decided for all waves", its own part, "Rules for every wave" of phase 1, and in the spec its TA-R ids with "Notes for the builder".
 
@@ -796,7 +796,7 @@ All are new, `needs: process`, `status: pending` with `expectFail: { step, class
 
 | Wave | Items | Model, effort | Why | Files | Depends on | Size | Status |
 |---|---|---|---|---|---|---|---|
-| W0 | 5.1, 5.2 | Sonnet low | Scenarios after a pattern, one spec row | `e2e/scenarios/`, `e2e/world/`, spec 5 | none | M, 700 YAML | [ ] |
+| W0 | 5.1, 5.2 | Sonnet low | Scenarios after a pattern, one spec row | `e2e/scenarios/`, `e2e/world/`, spec 5 | none | M, 700 YAML | [x] |
 | W1 | 5.3 to 5.5 | Sonnet medium | Two migrations, and each reader named here | `app_place.rs`, `cleanup*`, `app_retention.rs`, `pages.rs`, `data_sets/` | W0 | M, 500 | [ ] |
 | W2 | 5.6, 5.7 | Sonnet high | Security: VAM writes into a machine | `vsock_rpc.proto`, `vam-runtime`, `driver.rs` | W0 | M, 500 | [ ] |
 | W3 | 5.8 to 5.10 | Sonnet high | Security: whose files go where, half-made copies | new `app_copy.rs`, `use_app*`, `security.rs` | W1, W2 | M, 600 | [ ] |
@@ -815,9 +815,9 @@ W1 and W2 share no file and may run side by side in two worktrees.
 **Guest image:** new. `scripts/build-rootfs.sh` once W2 to W5 are merged, then one real run by hand on a microVM: copy, change, publish, go back. **Not run until the release:** that run and `vam-orchestrator`'s integration tests.
 
 ### W0: the scenarios
-- [ ] `TA-5.1` **The eight scenarios and the world piece**, pending; what each shows is in the spec's table and under "The addition". The folder comes from the title (`Snack money`: `apps/snack-money`, then `-2`). In the last one: the owner shares an app with an approvers-only button; a
+- [x] `TA-5.1` **The eight scenarios and the world piece**, pending; what each shows is in the spec's table and under "The addition". The folder comes from the title (`Snack money`: `apps/snack-money`, then `-2`). In the last one: the owner shares an app with an approvers-only button; a
   colleague with "change" publishes it as `:free`, and is refused without a card; the owner's agent does the same and the card names the button; after that the colleague's going back is not refused.
-- [ ] `TA-5.2` **The addition in the spec**, as above.
+- [x] `TA-5.2` **The addition in the spec**, as above.
 
 **Trap:** the scenario of the old folder stays green until W5; don't touch it here.
 **T0:** `cargo run -p vam-e2e -- check`; the eight once, each red at its named step.
@@ -915,6 +915,8 @@ W1 and W2 share no file and may run side by side in two worktrees.
 5. **A publish holds the line of everybody** for its start, check, look and trial. A press waits 15 s and then hears `app_busy`. The spec accepts it (question 2 there).
 
 ### Open questions
+All six defaults approved by the coordinator for Roshan, 2026-12-31.
+
 | No | Question | Default | Changes behaviour, a route, a code, a format or a decision? |
 |---|---|---|---|
 | 1 | The gate can't read the files of a microVM's save, but R137 and the addition want the marks and "these files" judged before the card. Read them where? | Give the gate the few files through a blocking read off the runtime, at most 5 s; if that fails, refuse and show no card. The yes is for the save | No, but it is the one new way of reading in the gate |
@@ -939,3 +941,4 @@ R146, R148, R149: 5.18. R147: 5.19. R150: 5.20. R151: 5.8, 5.21. R152: 5.3. All 
 | 2026-12-30 | 3 (VAM) | W1 and W2: pins of shared apps and the papers. Scoreboard: the 2 new scenarios are no longer pending and pass. Also passed: lib tests for pins, page_share, pin_refresh, pin_app, app_place (113); pin_refresh_api, pin_stored_call_api; vam-e2e check; 7 scenarios; openapi_yaml (16); sdk (25). Not run: CI, full workspace, microVM; fix cycles and wall time not recorded |
 | 2026-12-31 | 4 | W0 to W4: agents find, read, ask and press shared apps; history, receipt, tool and guide texts, docs, openapi. All 14 requirements met. Scoreboard: the 3 new scenarios green, 0 red; fix cycles and wall time not recorded |
 | 2026-12-31 | 2 | Verified. Scoreboard: all 13 scenarios of the phase green; 5092 lib tests; two reviews on Opus; the app spec `team-apps.live` passed. Next: plan and build phase 4 (`4-agents-use-shared-apps.md`); phase 3 in Squrell App is its own work. The lane is not released before phase 5 |
+| 2026-12-31 | 5 | W0: plan and six default answers approved (coordinator for Roshan); the eight scenarios and `agent-that-changes-shared-apps`, pending; the `:approvers` rule in spec 5. Scoreboard: 0 green, 8 red for the right reason, 0 fix cycles |
