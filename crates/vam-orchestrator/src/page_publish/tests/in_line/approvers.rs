@@ -16,7 +16,7 @@ use crate::page_share::{Audience, Level, Named};
 
 /// The app of [`pressing`] published again with `add` for approvers only (version 2), in its own
 /// place, and these people, who have no level on it yet.
-async fn guarded(people: &[&str]) -> (World, String, String) {
+pub(super) async fn guarded(people: &[&str]) -> (World, String, String) {
     let mut world = pressing().await;
     world.write_small(SNACKS, TABLES);
     let actions = ACTIONS.replace(":free", ":approvers");
@@ -35,7 +35,7 @@ async fn guarded(people: &[&str]) -> (World, String, String) {
     (world, id, place)
 }
 
-fn named(who: &str, level: Level, approver: bool) -> Named {
+pub(super) fn named(who: &str, level: Level, approver: bool) -> Named {
     Named {
         user_id: who.to_string(),
         level: Some(level),
@@ -44,7 +44,7 @@ fn named(who: &str, level: Level, approver: bool) -> Named {
 }
 
 /// Saves the audience: the named people and, with a level, the whole company.
-fn share(world: &World, id: &str, company: Option<Level>, people: Vec<Named>) {
+pub(super) fn share(world: &World, id: &str, company: Option<Level>, people: Vec<Named>) {
     let audience = match (company, people.is_empty()) {
         (Some(_), _) => "org",
         (None, false) => "users",
@@ -99,7 +99,7 @@ fn told(how: &str) -> (u16, &'static str) {
     }
 }
 
-fn row_of(world: &World, id: &str, who: &str, key: &str) -> Option<CallRow> {
+pub(super) fn row_of(world: &World, id: &str, who: &str, key: &str) -> Option<CallRow> {
     let store = &world.chat.node.store;
     store.app_call_by_key(id, who, key).unwrap()
 }
@@ -228,7 +228,7 @@ async fn a_lost_right_is_told_to_a_press_that_waited() {
     }
 }
 
-fn publish_back_to(world: &World, id: &str, version: i64) {
+pub(super) fn publish_back_to(world: &World, id: &str, version: i64) {
     let sql = "UPDATE pages SET current_version = ?2 WHERE page_id = ?1";
     let store = &world.chat.node.store;
     let conn = store.connection.lock().unwrap();

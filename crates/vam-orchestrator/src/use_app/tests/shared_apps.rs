@@ -542,3 +542,44 @@ async fn a_call_checked_before_a_change_of_owner_follows_it() {
     execute(&w, "c1", to_press(&app, "add")).await;
     assert_eq!((rows(&w), count(&w, hashes)), (2, 1));
 }
+
+/// TA-R171, TA-R173: a mark that a button gains after the check of an agent's press stops that
+/// press, for a button that was free and for one that waited for a yes.
+#[tokio::test]
+async fn a_mark_added_after_the_check_stops_an_agents_press() {
+    for button in ["add", "remove"] {
+        let w = hers(&[]);
+        // A node that can start machines, so the press gets as far as the app's line.
+        let factory: crate::VmmFactory =
+            std::sync::Arc::new(|_, _| Box::new(vam_core::MockVmm::new()));
+        let cids = std::sync::Arc::new(vam_core::CidAllocator::default());
+        let _node = crate::manager::SessionManager::new(w.store.clone(), cids, factory);
+        let app = shared_with_her(&w, "apps/crm", "CRM", Level::Use);
+        let args = to_press(&app, button);
+        let first = intent(&w, "c1", args.clone());
+        if button == "remove" {
+            yes(&w, &card(&w, &first));
+            assert_allowed(&intent(&w, "c1", args.clone()));
+        } else {
+            assert_allowed(&first);
+        }
+        let mut actions = crm_actions();
+        actions[button] = json!({ "askFirst": true, "approversOnly": true, "input": {} });
+        let space: String = text(&w, "SELECT space_id FROM pages WHERE page_id = ?1", [&app])
+            .expect("the app's place");
+        let again = publish_in(&w, &space, OMAR, "apps/crm", "CRM", &manifest(actions));
+        assert_eq!(again, app, "a new version of the same app");
+
+        let (answer, failed) = execute(&w, "c1", args.clone()).await;
+        assert!(failed, "{button}: {answer}");
+        assert!(answer.starts_with("app_changed"), "{button}: {answer}");
+        assert_eq!(
+            count(
+                &w,
+                "SELECT COUNT(*) FROM page_app_calls WHERE status = 'ok'"
+            ),
+            0,
+            "{button}"
+        );
+    }
+}
