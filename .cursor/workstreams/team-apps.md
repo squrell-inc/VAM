@@ -596,7 +596,7 @@ One pull request into `feat/team-apps`, one worktree, waves one after the other,
 | W3 | 6.8 stored and shown, 6.9 copies | Sonnet medium | A column, two routes, the copy format | W1, **TA2's W5 to W7 merged** | [x] |
 | W4 | 6.10 the check, 6.11 the limit, 6.12 agents | Sonnet **high** | Security: decides who may approve | W3 | [x] |
 | W5 | 6.13 keeping, 6.14 hiding secrets, 6.15 deleting, 6.16 the note | Sonnet **high** | Security: secrets and people's words | W4 | [x] |
-| W6 | 6.17 events, 6.18 the list | Sonnet medium | A new route and table; the review reads it | W5 | [ ] |
+| W6 | 6.17 events, 6.18 the list | Sonnet medium | A new route and table; the review reads it | W5 | [x] |
 | W7 | 6.19 papers | Sonnet low | Docs, types, statuses | W6 | [ ] |
 
 No Haiku wave: the only mechanical part (types made from `openapi.yaml`) is one command in W7. No Opus.
@@ -788,3 +788,4 @@ R170, R175: W1. R174, R179, R180, R181, **R48**: W2. R176, R177, R178: W3. R171,
 | 2026-12-30 | 6 | W5, built before W3 and W4 (no code of theirs is needed): the values of presses of a shared app are kept with stored secrets and key shapes hidden, deleted after 90 days, with the data and with the app; `typedValuesNote`. The marketplaces' access keys are hidden too, not only `host_secrets`. TA-R182 to TA-R185 met by unit tests. Scoreboard: the three scenarios of W5 stop at the activity list (W6); 0 fix cycles of the code, wall time not recorded |
 | 2026-12-31 | 6 | W3: the owner picks approvers (`approver` on each named person, told back by the audience route and as `page.approver`), kept in the copies and brought back by a restore. TA-R176 to TA-R178 met by unit tests; `openapi.yaml` is W7's. No scenario run; fix cycles 0, wall time not recorded |
 | 2026-12-31 | 6 | W4: only the owner and approvers press an approvers-only button, checked at the door, before a stored answer and at its turn; at most 30 refused presses a minute are kept; an agent never presses one. `audience_invalid` of the audience route now also comes as `errorCode`. TA-R171 to TA-R173 met. Scoreboard: `only-approvers-...` and `an-agent-never-...` active and green; `the-owner-sees-who-did-what` (also TA-R172) waits for W6 |
+| 2026-12-31 | 6 | W6: `app_events` and `GET /v1/pages/{id}/activity` (TA-R186, TA-R187); `openapi.yaml` is W7's. Scoreboard: `a-secret-that-was-typed-...` and `what-people-typed-...` active and green; `the-owner-sees-who-did-what` stays pending, it presses faster than the limit of calls allows (green with the burst lifted by hand); 1 fix cycle, wall time not recorded |

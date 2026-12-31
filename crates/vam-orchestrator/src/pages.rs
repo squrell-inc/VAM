@@ -105,9 +105,18 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         "TEXT NOT NULL DEFAULT 'person'",
     )?;
     crate::spaces::add_column_if_missing(connection, "page_app_calls", "run_id", "TEXT")?;
+    // Team-apps TA-R186: a failed press that may have been saved, and the list's order.
+    crate::spaces::add_column_if_missing(
+        connection,
+        "page_app_calls",
+        "unsure",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
     connection.execute_batch(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_page_app_calls_confirm
              ON page_app_calls(confirm_id) WHERE confirm_id IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_page_app_calls_page
+             ON page_app_calls(page_id, created_at);
          CREATE INDEX IF NOT EXISTS idx_page_app_calls_run
              ON page_app_calls(run_id) WHERE run_id IS NOT NULL;",
     )?;
@@ -152,6 +161,7 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
     )?;
     // Team-apps TA-R182, TA-R185: what people typed, and who has been told that it is kept.
     crate::app_values::create_tables(connection)?;
+    crate::app_events::create_tables(connection)?;
     Ok(())
 }
 
@@ -205,6 +215,7 @@ pub(crate) fn delete_page_rows(
     )?;
     // TA-R184: what people typed goes with the app.
     crate::app_values::delete_rows_in(tx, page_id)?;
+    crate::app_events::delete_rows_in(tx, page_id)?;
     // DB-R15: every pin of the page goes in the same transaction.
     crate::pins::delete_rows_of_page(tx, page_id)?;
     // The open notices about the share go with the app (team-apps TA-R60).

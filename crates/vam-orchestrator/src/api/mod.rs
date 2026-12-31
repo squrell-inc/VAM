@@ -34,6 +34,7 @@ pub mod notifications;
 pub mod org_secrets_admin;
 mod outcomes;
 pub mod page_actions;
+pub mod page_activity;
 pub mod page_calls;
 pub mod page_data;
 pub mod page_templates;

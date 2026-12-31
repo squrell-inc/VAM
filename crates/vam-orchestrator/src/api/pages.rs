@@ -39,7 +39,7 @@ use crate::page_publish::{self, DrawError};
 use crate::page_share::{self, Access, Audience, Caller, Level, Named};
 use crate::pages::{PageFilter, PageRow, VersionRow};
 
-const SCOPE: &str = "runs:write";
+pub(super) const SCOPE: &str = "runs:write";
 
 /// Packs an answer of 1 KB or more with gzip for a caller that accepts it (AL-R105). Only for the
 /// two routes that answer with a whole page; neither streams.
@@ -60,13 +60,17 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v1/pages/{id}/versions", get(list_versions))
         .route(
+            "/v1/pages/{id}/activity",
+            get(crate::api::page_activity::get_activity),
+        )
+        .route(
             "/v1/pages/{id}/audience",
             get(get_audience).put(put_audience),
         )
         .route("/v1/pages/{id}/assets/{*path}", get(get_asset))
 }
 
-fn rfc3339(secs: i64) -> String {
+pub(super) fn rfc3339(secs: i64) -> String {
     chrono::DateTime::from_timestamp(secs, 0)
         .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
         .unwrap_or_default()

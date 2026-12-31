@@ -394,6 +394,8 @@ pub(crate) fn set_page_audience_in(
     let now = now_secs();
     // Read before the rows go: who already had a level by name is not told again (TA-R60).
     let told_before = named_levels_in(tx, page_id)?;
+    // Read before the change too: the activity list says what it was (TA-R186).
+    let had = crate::app_events::sharing_in(tx, page_id)?;
     let changed = tx.execute(
         "UPDATE pages SET audience = ?3, audience_updated_at = ?4,
              org_level = CASE WHEN kind = 'app' AND ?3 = 'org' THEN ?5 END
@@ -435,6 +437,10 @@ pub(crate) fn set_page_audience_in(
             (SELECT user_id FROM users WHERE deactivated_at IS NOT NULL)",
         params![page_id],
     )?;
+    if let Some(had) = &had {
+        let by = crate::owner::resolved_owner(owner);
+        crate::app_events::note_sharing_in(tx, page_id, by, had)?;
+    }
     let named = named_levels_in(tx, page_id)?;
     for person in named.keys() {
         if !told_before.contains_key(person) {
