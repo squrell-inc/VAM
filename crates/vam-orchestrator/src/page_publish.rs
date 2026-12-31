@@ -3013,6 +3013,8 @@ fn render_app(
     theme: &vam_spec::blocks::Theme,
     look: Look,
 ) -> Result<StoredVersion, DrawError> {
+    use vam_spec::app_files::design::PRINT_CSS;
+    use vam_spec::blocks::design::Shown;
     use vam_spec::blocks::{
         check_app_page, check_app_screen, draw_app_open, share_look, with_here,
     };
@@ -3045,15 +3047,18 @@ fn render_app(
         }
         None => None,
     };
-    // The own blocks of an app made of files, from the files that the version pins.
-    let blocks = match vam_spec::small_app::is_small_app(page_path) {
+    // The own blocks and the design of an app made of files, from the files that the version
+    // pins. The design is checked again here, once for all screens.
+    let small = vam_spec::small_app::is_small_app(page_path);
+    let shown = match small {
         true => {
             let mut sources = app_files::Files::new();
             for file in &manifest.files {
                 let name = file.path.as_str();
-                let holds_blocks =
-                    name.starts_with("parts/") || name.starts_with("screens/") || name == app.page;
-                if holds_blocks {
+                let drawn = ["parts/", "screens/", "design/"]
+                    .iter()
+                    .any(|folder| name.starts_with(folder));
+                if drawn || name == app.page {
                     if let Some(bytes) = read_file(&chunks, &manifest, name)? {
                         let text =
                             String::from_utf8(bytes).map_err(|e| DrawError::Page(e.to_string()))?;
@@ -3061,16 +3066,26 @@ fn render_app(
                     }
                 }
             }
-            app_files::own_blocks(&sources)
+            Shown::of(&sources)
         }
-        false => Vec::new(),
+        false => Shown::default(),
     };
+    if let Some(fault) = &shown.left_out {
+        tracing::warn!(
+            page = page_path,
+            file = fault.file,
+            line = fault.line.unwrap_or_default(),
+            "the app's design no longer passes and was left out"
+        );
+    }
+    // The design's own print style is drawn as checked, never read as a file (FA-R345).
+    let own_paper = small && matches!(&app.print_css, Ok(Some(name)) if name == PRINT_CSS);
     // The print style reads through its own source, so a fault in it never counts against the page.
     let print_files = PinnedFiles(Listed::new(&chunks, &manifest));
     let draw = || {
         let mut checked = match &screen {
-            Some((name, text)) => check_app_screen(&program, text, name, &value, &files, &blocks),
-            None => check_app_page(&program, &value, snapshot.as_ref(), &files, &blocks),
+            Some((name, text)) => check_app_screen(&program, text, name, &value, &files, &shown),
+            None => check_app_page(&program, &value, snapshot.as_ref(), &files, &shown),
         }
         .map_err(DrawError::Page)?;
         if let (Look::AllScreens, Some((open, _))) = (look, &screen) {
@@ -3090,8 +3105,7 @@ fn render_app(
                     continue;
                 };
                 let text = String::from_utf8_lossy(&bytes);
-                if let Ok(other) = check_app_screen(&program, &text, name, &value, &files, &blocks)
-                {
+                if let Ok(other) = check_app_screen(&program, &text, name, &value, &files, &shown) {
                     all.push((name.clone(), other));
                 }
             }
@@ -3115,7 +3129,8 @@ fn render_app(
         };
         // A page that is too big keeps its print style and shows fewer rows (AL-R114). A print
         // style that breaks another cap never stops the page from opening (CO-R210).
-        if let Some(css) = app_print_css(&app, &print_files) {
+        let print = (!own_paper).then(|| app_print_css(&app, &print_files));
+        if let Some(css) = print.flatten() {
             match print_files.0.settle(render(&print_files, Some(&css))) {
                 Ok(page) => return Ok(page),
                 Err(with_style) => {

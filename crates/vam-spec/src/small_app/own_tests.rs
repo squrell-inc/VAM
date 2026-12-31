@@ -78,7 +78,7 @@ fn rows() -> Value {
 /// What an open draws, from the own blocks of the pinned files.
 fn opened(screen: &str, made: &Value) -> String {
     let files = files(&[]);
-    let blocks = crate::app_files::own_blocks(&files);
+    let shown = crate::blocks::design::Shown::of(&files);
     let name = format!("screens/{screen}.blocks");
     let checked = check_app_screen(
         &files["app.blocks"],
@@ -86,7 +86,7 @@ fn opened(screen: &str, made: &Value) -> String {
         screen,
         made,
         &NoFiles,
-        &blocks,
+        &shown,
     )
     .unwrap_or_else(|e| panic!("{e}"));
     let at = At {
@@ -156,4 +156,33 @@ fn an_action_or_a_move_named_only_in_a_part_is_checked() {
         let said = checked(&[("parts/rows.html", &part)], &[]).unwrap_err();
         assert!(said.iter().any(|s| s.contains(word)), "{said:?}");
     }
+}
+
+/// FA-R345, FA-R349.
+#[test]
+fn a_design_is_pinned_with_its_print_style_and_its_faults_name_the_file() {
+    let good = checked(
+        &[
+            ("design/app.css", ".Page { color: var(--h-ink); }"),
+            ("design/print.css", "@page { margin: 1cm; }"),
+        ],
+        &[],
+    );
+    let (checked_app, made) = good.unwrap();
+    assert!(checked_app.design.is_some());
+    assert_eq!(made["printCss"], "design/print.css");
+
+    let faults = checked(
+        &[
+            ("design/app.css", "@import \"b.css\";\n@import \"c.css\";"),
+            (
+                "design/b.css",
+                ".Page { color: var(--h-ink); }\n.Page { color: red; }",
+            ),
+            ("design/c.css", ".Page { color: var(--h-ink); }"),
+        ],
+        &[],
+    )
+    .unwrap_err();
+    assert!(faults[0].starts_with("design/b.css, line 2"), "{faults:?}");
 }

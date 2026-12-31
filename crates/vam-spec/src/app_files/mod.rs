@@ -216,6 +216,35 @@ pub fn input_fields(values: &[ValueDef]) -> Value {
     Value::Object(fields)
 }
 
+#[cfg(feature = "blocks")]
+/// What a drawing of a published app needs of its files: the own blocks, the screens by name and
+/// the design, with what is wrong in the design's files.
+pub(crate) fn shown(files: &Files) -> (App, Vec<Fault>) {
+    let mut app = App::default();
+    parts::read(files, &mut app, &mut Faults::default());
+    app.screens = files
+        .keys()
+        .filter_map(|file| {
+            Some(Screen {
+                name: screen_name(file)?.to_string(),
+                file: file.clone(),
+                title: String::new(),
+                values: Vec::new(),
+                in_menu: false,
+                questions: Vec::new(),
+            })
+        })
+        .collect();
+    // Only the design's own faults count here: the rest passed the reader at the publish.
+    let mut faults = Faults::default();
+    design::read(files, &mut app, &mut faults);
+    let wrong = match faults.found() {
+        0 => Vec::new(),
+        _ => faults.listed(),
+    };
+    (app, wrong)
+}
+
 /// Reads an app's files: all they say, or at most 20 faults, by file and line.
 pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
     let listed: Vec<(&str, u64)> = files

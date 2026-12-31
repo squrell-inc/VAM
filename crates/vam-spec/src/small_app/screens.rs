@@ -14,6 +14,7 @@ pub(super) fn page_faults(
     page_json: &Value,
     opts: &CheckOptions<'_>,
     tried: &[Map<String, Value>],
+    mut styled: Styled,
 ) -> Result<Checked, Vec<Fault>> {
     let text = |file: &str| files.get(file).map(String::as_str).unwrap_or_default();
     let frame = text(SCREEN);
@@ -32,7 +33,8 @@ pub(super) fn page_faults(
         asking.extend(asks);
         // A fault of the frame comes once, not once for each screen.
         match checked {
-            Ok(checked) => {
+            Ok(mut checked) => {
+                checked.design = styled.design.clone();
                 for fault in tried_faults(&checked, tried, Some(&place(screen))) {
                     if said.insert((
                         Some(fault.file.clone()),
@@ -66,6 +68,7 @@ pub(super) fn page_faults(
 
     let asking: Vec<String> = asking.into_iter().collect();
     faults.extend(mark_faults(app, &asking));
+    faults.append(&mut styled.faults);
     faults.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
     faults.truncate(MAX_FAULTS);
     let Some(mut checked) = first.filter(|_| faults.is_empty()) else {
@@ -89,7 +92,8 @@ pub(super) fn page_faults(
             "",
         ));
     }
-    // First, so that a publish's short list of warnings keeps it.
+    // These first, so that a publish's short list of warnings keeps them.
+    warnings.splice(0..0, styled.warnings);
     if let Some(warning) = look_warning(&mut checked, all, &NoFiles) {
         warnings.insert(0, warning);
     }
