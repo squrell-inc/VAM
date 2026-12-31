@@ -164,7 +164,6 @@ fn a_file_that_an_app_does_not_have_is_refused_by_name() {
             "logic/people.js",
         ),
         ("design/a.css", "not in this part yet", "Remove it."),
-        ("look.json", "not in this part yet", "Remove it."),
         ("query.sql", "no file of this name", "queries.sql?"),
         ("Tables.sql", "no file of this name", "tables.sql?"),
         ("x", "no file of this name", "Remove it."),

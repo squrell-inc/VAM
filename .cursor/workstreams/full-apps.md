@@ -2045,7 +2045,7 @@ The contract is `spec/features/full-apps/14-design.md` (approved); it wins. The 
 | Wave | What | Status |
 |---|---|---|
 | W0 | The six scenarios | [x] |
-| W1 | The app's colour: `look.json` and the admin's list (turns `an-app-has-its-own-colour-until-an-admin-says-no` green) | [ ] |
+| W1 | The app's colour: `look.json` and the admin's list (turns `an-app-has-its-own-colour-until-an-admin-says-no` green) | [x] |
 | W2 | Design files and class names | [ ] |
 | W3 | House names | [ ] |
 | W4 | Style checker | [ ] |
@@ -2196,3 +2196,4 @@ The contract is `spec/features/full-apps/14-design.md` (approved); it wins. The 
 - FA15 (2026-12-31): built against a made-up node and merged (VAM #638, Squrell-App #182). Run by hand once FA10 is on the lane: `e2e/full-apps-screens.live.spec.ts` in Squrell-App, and recheck the field names (`at`, `version`, `gone`, `field`, `appAccents`). A widget move answers "This isn't possible here."
 | 2026-12-30 | FA13 | Wave plan approved by the coordinator with five defaults. W1a merged (#640). W0: five scenarios, all pending; `cargo run -p vam-e2e -- check` only, none run |
 | 2026-12-31 | FA14 W0 | Six scenarios, all pending; `vam-e2e check` green, each run once and red at `then.0`. 0 green, 6 red; fix cycles 0 |
+| 2026-12-31 | FA14 W1 | `look.json`, `appAccents` and `accent` in a drawn page. FA-R346 to R348 met; `an-app-has-its-own-colour-until-an-admin-says-no` active and green. Open, press and read share one drawing, tested there and not per caller; fix cycles 0 |

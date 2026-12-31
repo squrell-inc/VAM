@@ -4411,7 +4411,7 @@ export interface paths {
                         "application/json": components["schemas"]["NodeTheme"];
                     };
                 };
-                /** @description `InvalidArgument` (InvalidContract). An unknown token name, a colour that is not `#RRGGBB`, text on surface or brandText on brand under 4.5:1 contrast, a font token that names a font that is neither bundled nor uploaded, a logo over 64 KiB or not a `data:` PNG, JPEG, WebP, GIF, AVIF or SVG, `locked` naming anything but `logo` or `brand`, a bad `locale` or `currency`, an `appRules` that is no text, over 4,096 bytes or with a control character, a body over 96 KiB, or a missing Idempotency-Key. */
+                /** @description `InvalidArgument` (InvalidContract). An unknown token name, a colour that is not `#RRGGBB`, text on surface or brandText on brand under 4.5:1 contrast, a font token that names a font that is neither bundled nor uploaded, a logo over 64 KiB or not a `data:` PNG, JPEG, WebP, GIF, AVIF or SVG, `locked` naming anything but `logo` or `brand`, a bad `locale` or `currency`, an `appAccents` that is no list of the colour names, each once, an `appRules` that is no text, over 4,096 bytes or with a control character, a body over 96 KiB, or a missing Idempotency-Key. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -18363,6 +18363,8 @@ export interface components {
              * @enum {string}
              */
             motion: "normal" | "calm" | "none";
+            /** @description The colours that apps may use. Left out means all eight, empty means none. */
+            appAccents?: ("amber" | "blue" | "green" | "grey" | "pink" | "red" | "teal" | "violet")[];
             /** @description The company's rules for apps. Left out, the saved rules stay. An empty text, or one
              *     of only spaces, removes them. Line ends become `\n` and white space at both ends is
              *     dropped; then at most 4,096 bytes of UTF-8 fit, with no control character other than
@@ -18384,6 +18386,8 @@ export interface components {
             look?: "clean" | "paper" | "soft" | "slate" | "bold";
             /** @enum {string} */
             motion: "normal" | "calm" | "none";
+            /** @description The colours that apps may use. Empty means none. */
+            appAccents: ("amber" | "blue" | "green" | "grey" | "pink" | "red" | "teal" | "violet")[];
             /** @description The company's rules for apps, `""` when there are none. */
             appRules: string;
             fonts: components["schemas"]["ThemeFont"][];
@@ -18582,7 +18586,7 @@ export interface components {
                 html: string;
                 /** @description App pages only: the names of the outside-effect actions in this version's `page.json` `effects` (names only, in manifest order), so the app knows which action names start a confirm (OA-R6). Empty when there are none. */
                 effects?: string[];
-                /** @description The lane 1 `CleanPage` (format, title, lang, css, body, assets, fonts, actions, warnings). */
+                /** @description The lane 1 `CleanPage` (format, title, lang, css, body, assets, fonts, actions, warnings). An app page also has `accent`, the name of its colour, while the company allows that name. */
                 clean: {
                     [key: string]: unknown;
                 };

@@ -451,6 +451,9 @@ pub fn page_json(app: &App, columns: &BTreeMap<String, Vec<Column>>, timeout_sec
         "schema": { "type": "object", "properties": questions },
         "database": database,
     });
+    if let Some(colour) = &app.colour {
+        made["accent"] = json!(colour);
+    }
     // An app without screens has neither (FA-R254).
     if !app.screens.is_empty() {
         let screens: Map<String, Value> = app
