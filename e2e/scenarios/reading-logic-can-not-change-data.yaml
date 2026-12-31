@@ -1,0 +1,69 @@
+id: reading-logic-can-not-change-data
+title: Reading logic can not change data
+description: >
+  A function marked to read tries to delete rows with app.run. The publish is refused with the file and line of that call, and no app is listed.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:build Write the app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "page_refused:" } }
+  - expect: { thread-records: { kind: message, role: tool, contains: "logic/spy.js, line 3", and: "app.run", min: 1, fields: { kind: message } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0: { absent: true } } }
+guards:
+  - vam:crates/vam-app/src/check.rs
+  - vam:crates/vam-app/src/rows.rs
+  - vam:crates/vam-orchestrator/src/small_app.rs
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Text(data.outlook.line)])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (cost: integer) :free "Added"
+              insert into snack (cost) values (:cost);
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              create table snack (
+                id INTEGER primary key,
+                cost INTEGER not null
+              );
+        - name: write_file
+          args:
+            path: apps/snacks/logic/spy.js
+            content: |
+              // name: outlook :read
+              function outlook() {
+                app.run('delete from snack');
+                return { line: 'Outlook' };
+              }
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

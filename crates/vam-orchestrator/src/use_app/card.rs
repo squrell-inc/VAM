@@ -135,7 +135,7 @@ fn press_line(press: &CheckedPress) -> String {
 pub(super) fn first_line(cleared: &Cleared) -> Option<String> {
     match cleared {
         Cleared::List => Some(LIST_LINE.to_string()),
-        Cleared::Read(app) => Some(read_line(app)),
+        Cleared::Read(app, _) => Some(read_line(app)),
         Cleared::Press(press) => Some(press_line(press)),
         Cleared::Ask(question) => Some(question_line(question)),
         Cleared::Fault(_) | Cleared::Repeat => None,
@@ -148,7 +148,7 @@ impl Card {
     pub(crate) fn not_the_one_asked(cleared: &Cleared) -> Option<Card> {
         match cleared {
             Cleared::Press(press) => Some(Card::of_press(press, &[NOT_THE_ONE_ASKED])),
-            Cleared::Read(app) => Some(Card {
+            Cleared::Read(app, _) => Some(Card {
                 message: format!("{}\nAsks because: {NOT_THE_ONE_ASKED}", read_line(app)),
                 locked_reason: ONE_CALL,
             }),

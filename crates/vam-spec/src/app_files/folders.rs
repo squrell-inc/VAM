@@ -1,5 +1,5 @@
-//! The files of the folders `screens/`, `queries/` and `actions/` (full-apps FA-R240), and how
-//! many files an app may have (FA-R241).
+//! The files of the folders `screens/`, `queries/`, `actions/` (full-apps FA-R240) and `parts/`
+//! (FA-R310), and how many files an app may have (FA-R241).
 
 use super::fault::{Bad, Faults};
 use super::{change_name, is_app_file, Files};
@@ -7,11 +7,16 @@ use super::{change_name, is_app_file, Files};
 const SCREENS: &str = "screens";
 const QUERIES: &str = "queries";
 const ACTIONS: &str = "actions";
+const PARTS: &str = "parts";
+const DESIGN: &str = "design";
 /// Each folder with the end of its files and the name of an example.
-const FOLDERS: [(&str, &str, &str); 3] = [
+const FOLDERS: [(&str, &str, &str); 6] = [
     (SCREENS, ".blocks", "people"),
     (QUERIES, ".sql", "people"),
     (ACTIONS, ".sql", "people"),
+    (PARTS, ".blocks", "person_card"),
+    (PARTS, ".html", "stage_bar"),
+    (DESIGN, ".css", "app"),
 ];
 
 /// Most files of an app, the change files not counted, and most screens (FA-R241).
@@ -37,14 +42,24 @@ pub fn screen_name(file: &str) -> Option<&str> {
     stem(file, SCREENS, ".blocks")
 }
 
-/// Whether `file` is a file of one of the three folders.
+/// Whether `file` is `parts/<name>.blocks`.
+pub(super) fn is_blocks_part(file: &str) -> bool {
+    stem(file, PARTS, ".blocks").is_some()
+}
+
+/// Whether `file` is `parts/<name>.html`.
+pub(super) fn is_html_part(file: &str) -> bool {
+    stem(file, PARTS, ".html").is_some()
+}
+
+/// Whether `file` is a file of one of the folders.
 pub(super) fn is_folder_file(file: &str) -> bool {
     FOLDERS
         .iter()
         .any(|(folder, end, _)| stem(file, folder, end).is_some())
 }
 
-/// What is wrong with a name that is in one of the three folders and is no file of it.
+/// What is wrong with a name that is in one of the folders and is no file of it.
 pub(super) fn wrong_name(file: &str) -> Option<Bad> {
     let (first, _) = file.split_once('/')?;
     let (folder, end, example) = FOLDERS.iter().find(|(folder, _, _)| *folder == first)?;

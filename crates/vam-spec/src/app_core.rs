@@ -59,6 +59,8 @@ pub mod code {
     pub const TOO_SLOW: &str = "too_slow";
     pub const BUSY: &str = "busy";
     pub const CHANGE_FAILED: &str = "change_failed";
+    /// Logic ended a press with `app.stop`; the message is the app's own (FA-R288).
+    pub const STOPPED: &str = "stopped";
     /// The record of the place is gone (FA-R257).
     pub const NOT_THERE: &str = "not_there";
     /// A press would change a column by a step that is not listed (FA-R263).
@@ -118,10 +120,21 @@ pub enum CoreAsk {
         data_folder: String,
         action: String,
         values: Map<String, Value>,
+        /// Who presses, for `app.by` of logic (FA-R283). A request without it is an older one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<By>,
         /// The place to work out; none is the first screen (FA-R255).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<At>,
     },
+}
+
+/// Who presses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum By {
+    Person,
+    Agent,
 }
 
 /// What a check compares the new tables with (FA-R63).
@@ -203,6 +216,13 @@ pub struct CoreError {
     pub message: String,
 }
 
+/// Rows of each question in [`CorePart::tried`].
+pub const MAX_TRIED_ROWS: usize = 20;
+/// The key that marks a round of `core.tried` in which only a hole that names what is not there is
+/// a fault: its rows stand in for those of questions that found none (full-apps FA-R322). No
+/// question has this name.
+pub const TRIED_NAMES_ONLY: &str = "";
+
 /// The part of an answer that only the core gives.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -217,6 +237,13 @@ pub struct CorePart {
     /// The columns of each question, by its name (FA-R7).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub columns: BTreeMap<String, Vec<app_ask::Column>>,
+    /// The shape of each reading logic on the sample rows, as a schema (FA-R294).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shapes: BTreeMap<String, Value>,
+    /// The data of the questions with the empty tables, and with the first rows of
+    /// `sample.sql`: what a publish fills the HTML parts with (full-apps FA-R322).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tried: Vec<serde_json::Map<String, Value>>,
     /// The change files that ran (FA-R67).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<String>,
@@ -226,6 +253,9 @@ pub struct CorePart {
     /// The record of the place is gone (FA-R259).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
+    /// Action logic called `app.go`, so `at` is the place that it named (FA-R289).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub went: bool,
     /// The page of each question with `:page` (FA-R251).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub pages: BTreeMap<String, PageOf>,
@@ -313,7 +343,8 @@ mod tests {
             "limit_ms": 5,
         }))
         .unwrap();
-        assert!(matches!(request.ask, CoreAsk::Press { .. }));
+        // A press of a VAM that knows no `by` reads as before.
+        assert!(matches!(request.ask, CoreAsk::Press { by: None, .. }));
         assert_eq!(
             serde_json::to_value(CoreAsk::Check { old: None }).unwrap(),
             json!({"kind": "check"})
@@ -375,8 +406,10 @@ mod tests {
             data_folder: data_folder(),
             action: "a".into(),
             values: Map::new(),
+            by: Some(By::Person),
             at: None,
         };
+        assert_eq!(serde_json::to_value(&press).unwrap()["by"], json!("person"));
         let look = CoreAsk::Look {
             data_folder: data_folder(),
             at: None,

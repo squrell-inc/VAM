@@ -1,0 +1,2 @@
+DealCard(d) = Card([Text(money(d.value)), Text(d.stage, tone: "muted")], title: d.title, actions: [Go("Open", deal, id: d.id)])
+Talk(t) = Row([Text(date(t.at), tone: "muted"), Text(t.what)])

@@ -8,7 +8,7 @@ use super::*;
 const TREND_POINTS: usize = 60;
 
 /// How many screens a phone shows beside "More", when there is more than one other (AL-R214).
-const IN_THE_BAR: usize = 4;
+pub(super) const IN_THE_BAR: usize = 4;
 
 impl<'a> R<'a> {
     // ---- shared by several pieces
@@ -20,7 +20,7 @@ impl<'a> R<'a> {
     }
 
     /// The name of an icon that exists: live data may hold anything (AL-R232).
-    fn icon_name(&mut self, e: Option<&'a Expr>, sc: Scope<'a>) -> Option<&'static str> {
+    pub(super) fn icon_name(&mut self, e: Option<&'a Expr>, sc: Scope<'a>) -> Option<&'static str> {
         match self.val(e?, sc) {
             Value::String(name) => icons::shape(name.trim()).map(|(name, _)| name),
             _ => None,
@@ -28,14 +28,14 @@ impl<'a> R<'a> {
     }
 
     /// One use of an icon. Its drawing goes to the end of the page, once.
-    fn draw_icon(&mut self, name: &'static str, cls: &str, attrs: &str) -> String {
+    pub(super) fn draw_icon(&mut self, name: &'static str, cls: &str, attrs: &str) -> String {
         if let Some((name, shape)) = icons::shape(name) {
             self.icons.insert(name, shape);
         }
         self.icon_use(name, cls, attrs)
     }
 
-    fn icon_use(&self, name: &str, cls: &str, attrs: &str) -> String {
+    pub(super) fn icon_use(&self, name: &str, cls: &str, attrs: &str) -> String {
         fill(
             t::ICON,
             &[
@@ -61,7 +61,12 @@ impl<'a> R<'a> {
 
     /// The `count:` of a piece in a small round mark; nothing for zero or no number (AL-R242).
     pub(super) fn count(&mut self, a: &Args<'a>, sc: Scope<'a>) -> String {
-        let Some(e) = a.get("count") else {
+        self.count_mark(a.get("count"), sc)
+    }
+
+    /// [`R::count`] of a number from the data.
+    pub(super) fn count_mark(&mut self, e: Option<&'a Expr>, sc: Scope<'a>) -> String {
+        let Some(e) = e else {
             return String::new();
         };
         let text = match format::as_number(&self.val(e, sc)) {
@@ -93,7 +98,7 @@ impl<'a> R<'a> {
     /// The menu of an app and its screens (AL-R210, R211). Only the first screen shows, and the
     /// page's script opens the others. From the sixth screen on, those after the fourth stand in
     /// the list of "More" too, which only a phone shows (AL-R214).
-    pub(super) fn nav(&mut self, a: &Args<'a>, sc: Scope<'a>) -> String {
+    pub(super) fn nav(&mut self, a: &Args<'a>, sc: Scope<'a>, cls: &str) -> String {
         let Some(list) = a.get("screens") else {
             return String::new();
         };
@@ -153,9 +158,11 @@ impl<'a> R<'a> {
                 .unwrap_or_default();
             let head = self.titled(t::SCREEN_TITLE, &name, &sa, sc);
             let hidden = if i == 0 { "" } else { " hidden" };
+            let own = self.classes(it, call, sc);
             screens.push_str(&fill(
                 t::SCREEN,
                 &[
+                    ("cls", t::t(&own)),
                     ("id", t::t(&id)),
                     ("hidden", h(hidden)),
                     ("name", t::t(&name)),
@@ -178,6 +185,7 @@ impl<'a> R<'a> {
             t::NAV,
             &[
                 ("label", t::t(self.loc.menu())),
+                ("cls", t::t(cls)),
                 ("items", h(&bar)),
                 ("rest", h(&rest)),
                 ("screens", h(&screens)),
@@ -355,7 +363,7 @@ impl<'a> R<'a> {
 }
 
 /// The first letter or digit of a word, as a capital.
-fn initial(word: &str) -> String {
+pub(super) fn initial(word: &str) -> String {
     word.chars()
         .find(|c| c.is_alphanumeric())
         .and_then(|c| c.to_uppercase().next())

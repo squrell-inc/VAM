@@ -9,6 +9,8 @@ mod caps;
 mod charts;
 mod corpus;
 mod data;
+mod house;
+mod html_block;
 mod look;
 mod menu;
 mod pieces;
@@ -16,9 +18,11 @@ mod pop_ups;
 mod print;
 mod render;
 mod rows;
+mod screens;
 mod style;
 mod syntax;
 mod usage;
+mod worn;
 
 pub(super) type Res = Result<Checked, Failed>;
 

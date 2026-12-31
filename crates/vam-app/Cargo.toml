@@ -9,11 +9,15 @@ description = "Runs an app made of files: one request in, one answer out, in the
 
 [dependencies]
 # SQLite is inside (C code), as in vam-ask (full-apps FA-R18).
-rusqlite = { workspace = true, features = ["column_decltype"] }
+rusqlite = { workspace = true, features = ["column_decltype", "hooks"] }
 # The room of a disk (full-apps FA-R72).
 rustix = { version = "1", features = ["fs"] }
 serde = "1.0"
 serde_json = "1.0"
+# The engine of `logic/` (full-apps FA-R282). It is C code with ready Rust bindings for both musl
+# targets, and it gets the language only: no `std` or `os` module of the engine (FA-R285). The
+# feature `std` is Rust's, so that an error keeps the name of its file.
+rquickjs = { version = "0.15", default-features = false, features = ["std"] }
 vam-ask = { path = "../vam-ask" }
 vam-spec = { path = "../vam-spec", default-features = false }
 

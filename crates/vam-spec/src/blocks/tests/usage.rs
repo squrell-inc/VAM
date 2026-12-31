@@ -12,6 +12,7 @@ mod components {
             .unwrap()
             .components
             .iter()
+            .filter(|c| !c.screens)
             .map(|c| c.name.as_str())
             .collect();
         assert_eq!(

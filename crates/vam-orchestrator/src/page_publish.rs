@@ -34,6 +34,7 @@ use vam_page::{CleanOptions, CleanPage, FileSource, IssueKind, PageIssue, ReadEr
 use vam_spec::app_ask::Column;
 use vam_spec::app_core::{CoreAsk, OldTables, MAX_FAULTS};
 use vam_spec::app_files::{self, App, Files};
+use vam_spec::app_place::At;
 use vam_spec::blocks::fit::{self, Contents};
 use vam_spec::blocks::layout;
 use vam_spec::widget_size::WidgetSize;
@@ -129,6 +130,14 @@ fn publish_rate() -> &'static PublishRate {
 
 /// Most warnings the answer for an app carries (UA-R5). The stored report keeps all of them.
 const MAX_ANSWER_WARNINGS: usize = 10;
+
+/// What a publish of an app with a `page.json` hears (full-apps FA-R404). It asks for nothing: such
+/// an app, the Today app among them, is published as before.
+const OLD_FORMAT_WARNING: &str =
+    "This app is of the older kind, with a page.json. It is published \
+    and keeps working. This format goes away in a later version of VAM.";
+/// Where that warning stands in the stored report.
+const OLD_FORMAT_PATH: &str = "/format";
 
 /// The content types the asset route serves (lane 1's allow-list).
 pub const ASSET_TYPES: &[&str] = &[
@@ -594,6 +603,7 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
         .map_err(|e| invalid_at("", format!("page.json is not valid JSON ({e})")))?;
     let manifest = am::validate(&value).map_err(manifest_error)?;
     let print_file = manifest.print_css.clone().map_err(manifest_error)?;
+    manifest.accent.clone().map_err(manifest_error)?;
 
     // The files to pin (AP-R6); every one counts against the version caps.
     let skip_dir = manifest.data_folder.as_ref().map(|d| format!("{d}/"));
@@ -673,6 +683,7 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
         kind: vam_spec::blocks::Kind::App,
         files: Some(&folder),
         app: None,
+        stored: false,
     };
     let checked =
         vam_spec::blocks::check(&program, Some(&manifest.value), snapshot.as_ref(), &opts)
@@ -724,7 +735,7 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
         settings_warnings: am::risky_name_warnings(&manifest),
         blocks_warnings,
         layout_warnings: layout::warnings(&checked.program),
-        contents: fit::contents(&checked.program),
+        contents: fit::contents_of(&checked),
         data,
         // With no data there are no rows to be too many.
         trial: snapshot.map(|data| Trial {
@@ -849,7 +860,14 @@ fn prepare_app(
     warnings.extend(fit.map(|text| (FIT_PATH.to_string(), text)));
     warnings.extend(from_data);
     warnings.extend(blocks_warnings);
-    app_version(pinned, warnings, data)
+    // Last in the list; the answer keeps it also when there are more than it carries.
+    warnings.push((OLD_FORMAT_PATH.to_string(), OLD_FORMAT_WARNING.to_string()));
+    let cut = warnings.len() > MAX_ANSWER_WARNINGS;
+    let mut version = app_version(pinned, warnings, data);
+    if let Some(last) = version.answer_warnings.last_mut().filter(|_| cut) {
+        *last = OLD_FORMAT_WARNING.to_string();
+    }
+    version
 }
 
 /// An app version of `pinned` files, with the warnings as `(path, message)`.
@@ -899,6 +917,8 @@ struct Small {
     warnings: Vec<(String, String)>,
     /// Where the warnings from the app's data belong in `warnings`.
     rows_at: usize,
+    /// The first screen of an app with screens, which the look's data is of.
+    first: Option<vam_spec::app_place::At>,
     /// The newest published version of the app, if one is kept (FA-R62, FA-R63).
     published: Option<small_app::Published>,
     /// The page as the check saw it: its id and version, `None` before a first publish.
@@ -918,9 +938,14 @@ impl Small {
             judged,
             mut warnings,
             rows_at,
+            first,
             ..
         } = self;
         if let Some(data) = looked.data.filter(|_| judged) {
+            let data = match &first {
+                Some(at) => vam_spec::blocks::with_here(&data, at),
+                None => data,
+            };
             let trial = Trial {
                 checked,
                 data,
@@ -1099,8 +1124,10 @@ async fn prepare_small_app(
         Some(CheckFound::Wrong(lines)) => return Err(refused(&lines)),
         None => return Err(not_checked("the answer can't be used".to_string())),
     };
+    let shapes = small_app_rules::trusted_shapes(&app, &answered);
+    let tried = answered.core.tried;
     let checked = guarded(CHECK_BUDGET * 5, move || {
-        check_small_page(files, &app, &columns, data, judged_at)
+        check_small_page(files, &app, &columns, &shapes, &tried, data, judged_at)
     })
     .await;
     let mut version = checked.unwrap_or_else(|()| Err(typed(CHECK_FAILED)))?;
@@ -1117,6 +1144,8 @@ fn check_small_page(
     files: Files,
     app: &App,
     columns: &BTreeMap<String, Vec<Column>>,
+    shapes: &BTreeMap<String, Value>,
+    tried: &[serde_json::Map<String, Value>],
     data: DataFolder,
     judged_at: Option<WidgetSize>,
 ) -> Result<Prepared, PublishError> {
@@ -1128,17 +1157,19 @@ fn check_small_page(
         ))
     };
     let max_secs = am::call_max_secs();
-    let (manifest, made) =
-        small_app_rules::made_page_json(app, columns, max_secs).map_err(|e| match e {
+    let (manifest, made) = small_app_rules::made_page_json(app, columns, shapes, max_secs)
+        .map_err(|e| match e {
             NotMade::TooBig => typed(TOO_BIG),
             NotMade::Broken(why) => broken(why),
         })?;
-    let page_json = small_app_rules::page_json(app, columns, max_secs);
-    let checked =
-        small_app_rules::page_faults(&files, app, &page_json).map_err(|faults| refused(&faults))?;
+    let mut page_json = small_app_rules::page_json(app, columns, max_secs);
+    small_app_rules::shaped(&mut page_json, shapes);
+    let first = vam_spec::app_place::first(&page_json);
+    let checked = small_app_rules::page_faults_tried(&files, app, &page_json, tried)
+        .map_err(|faults| refused(&faults))?;
     am::check_publish_rules(&manifest, &checked.asking_actions).map_err(|e| broken(e.text()))?;
 
-    let mut warnings: Vec<(String, String)> = layout::warnings_in(&checked.program, "app.blocks")
+    let mut warnings: Vec<(String, String)> = layout::warnings_of(&checked, "app.blocks")
         .into_iter()
         .map(|text| (LAYOUT_PATH.to_string(), text))
         .collect();
@@ -1146,14 +1177,17 @@ fn check_small_page(
     warnings.extend(
         risky
             .into_iter()
-            .map(|text| ("/actions.sql".to_string(), text)),
+            .map(|(file, text)| (format!("/{file}"), text)),
     );
-    let fit = judged_at.and_then(|size| fit::warning(&fit::contents(&checked.program), size));
+    let fit = judged_at.and_then(|size| fit::warning(&fit::contents_of(&checked), size));
     warnings.extend(fit.map(|text| (FIT_PATH.to_string(), text)));
     let rows_at = warnings.len();
+    let of_file = |file: &str, text: String| (format!("/{file}"), text);
+    let of_files = app.warnings.iter();
+    warnings.extend(of_files.map(|w| of_file(&w.file, w.to_string())));
     warnings.extend(checked.warnings.iter().map(|w| {
         let text = vam_spec::small_app::warning_line(w);
-        ("/app.blocks".to_string(), text)
+        of_file(w.file.as_deref().unwrap_or("app.blocks"), text)
     }));
 
     let mut pinned: Vec<(String, Vec<u8>)> = files
@@ -1168,6 +1202,7 @@ fn check_small_page(
         judged: judged_at.is_some(),
         warnings,
         rows_at,
+        first,
         published: None,
         seen: None,
     }));
@@ -1560,12 +1595,18 @@ pub async fn run(
 
     // Caps (PG-R12): the cleaner enforces the version's, this checks what is about to be stored,
     // and a new page must fit the Space.
-    // The change files of an app made of files don't count towards the files (FA-R60).
-    let changes = prepared.small.as_ref();
-    let changes = changes.map_or(0, |small| small_app::change_count(&small.files) as usize);
-    if prepared.asset_count - changes > MAX_ASSETS || prepared.asset_bytes > MAX_VERSION_BYTES {
+    // An app made of files may hold more files (FA-R241). Its change files don't count towards
+    // them (FA-R60), and neither does the `page.json` that VAM made.
+    let (files, most) = match &prepared.small {
+        Some(small) => {
+            let own = small.files.len() - small_app::change_count(&small.files) as usize;
+            (own, app_files::MAX_FILES)
+        }
+        None => (prepared.asset_count, MAX_ASSETS),
+    };
+    if files > most || prepared.asset_bytes > MAX_VERSION_BYTES {
         return Err(typed(format!(
-            "too_large: a version holds at most {MAX_ASSETS} files and {MAX_VERSION_BYTES} bytes"
+            "too_large: a version holds at most {most} files and {MAX_VERSION_BYTES} bytes"
         )));
     }
     let has_room = |data: Option<&DataFolder>, known: bool| {
@@ -2270,6 +2311,7 @@ fn blocks_job(entry: &str) -> Job<BlocksOut> {
             kind: Kind::Card,
             files: Some(&scoped),
             app: None,
+            stored: false,
         };
         let checked = check(&program, manifest.as_ref(), snapshot.as_ref(), &opts)
             .map_err(|f| refuse(f.to_text()))?;
@@ -2319,7 +2361,7 @@ fn blocks_job(entry: &str) -> Job<BlocksOut> {
                 "catalogDigest": checked.catalog_digest,
                 "warnings": checked.warnings,
             }),
-            contents: fit::contents(&checked.program),
+            contents: fit::contents_of(&checked),
             root: root.clone(),
             trial: too_big.then(|| Trial {
                 checked: checked.clone(),
@@ -2676,6 +2718,7 @@ fn render_blocks(
         kind: Kind::Card,
         files: Some(&files),
         app: None,
+        stored: true,
     };
     let draw = || {
         let checked = check(&program, page_json.as_ref(), snapshot.as_ref(), &opts)
@@ -2925,16 +2968,56 @@ fn published_page_json(
 
 /// Renders an app version's pinned `page.blocks` with `theme` and the data `data` names (AP-R35,
 /// PG-R47): checked against the pinned `page.json`, drawn through lane 1's renderer and cleaner.
-/// No VM is started. `page_path` is the page's `page.json` path in the Space.
+/// No VM is started. `page_path` is the page's `page.json` path in the Space. An app with screens
+/// is drawn at the place `at`, or on its first screen (full-apps FA-R256): `data` is that place's.
+/// Each of its screens gets the look of all of them (FA-R267).
 pub fn read_app_rendered(
     layout: &Drive9Layout,
     space_id: &str,
     manifest_hash: &str,
     page_path: &str,
     data: &AppData,
+    at: Option<&At>,
     theme: &vam_spec::blocks::Theme,
 ) -> Result<StoredVersion, DrawError> {
-    use vam_spec::blocks::{check_app_page, draw_app_page};
+    let look = Look::AllScreens;
+    render_app(
+        layout,
+        space_id,
+        manifest_hash,
+        page_path,
+        data,
+        at,
+        theme,
+        look,
+    )
+}
+
+/// Which style and names a screen of an app is drawn with.
+#[derive(Clone, Copy)]
+enum Look {
+    /// Those of every screen, so that a move swaps the screen in place (FA-R267).
+    AllScreens,
+    /// Its own alone, which is all that a widget needs.
+    OwnScreen,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_app(
+    layout: &Drive9Layout,
+    space_id: &str,
+    manifest_hash: &str,
+    page_path: &str,
+    data: &AppData,
+    at: Option<&At>,
+    theme: &vam_spec::blocks::Theme,
+    look: Look,
+) -> Result<StoredVersion, DrawError> {
+    use vam_spec::app_files::design::PRINT_CSS;
+    use vam_spec::blocks::design::Shown;
+    use vam_spec::blocks::{
+        check_app_page, check_app_screen, draw_app_open, share_look, with_here,
+    };
     let manifest = load_manifest(layout, space_id, manifest_hash)?;
     let chunks = ChunkStore::new(layout.clone());
     let files = PinnedFiles(Listed::new(&chunks, &manifest));
@@ -2946,19 +3029,108 @@ pub fn read_app_rendered(
     let program =
         read_file(&chunks, &manifest, &app.page)?.ok_or_else(|| format!("{} missing", app.page))?;
     let program = String::from_utf8(program).map_err(|e| DrawError::Page(e.to_string()))?;
-    let snapshot = data.read(layout, space_id, page_path, app.snapshot.as_deref())?;
+    let mut snapshot = data.read(layout, space_id, page_path, app.snapshot.as_deref())?;
+    // Only an app made of files has screens: a place with its file.
+    let screen = match vam_spec::small_app::is_small_app(page_path) {
+        true => at.cloned().or_else(|| vam_spec::app_place::first(&value)),
+        false => None,
+    };
+    let screen = match screen {
+        Some(at) => {
+            let name = format!("screens/{}.blocks", at.screen);
+            let bytes =
+                read_file(&chunks, &manifest, &name)?.ok_or_else(|| format!("{name} missing"))?;
+            let text = String::from_utf8(bytes).map_err(|e| DrawError::Page(e.to_string()))?;
+            let empty = Value::Object(Default::default());
+            snapshot = Some(with_here(snapshot.as_ref().unwrap_or(&empty), &at));
+            Some((at.screen, text))
+        }
+        None => None,
+    };
+    // The own blocks and the design of an app made of files, from the files that the version
+    // pins. The design is checked again here, once for all screens.
+    let small = vam_spec::small_app::is_small_app(page_path);
+    let shown = match small {
+        true => {
+            let mut sources = app_files::Files::new();
+            for file in &manifest.files {
+                let name = file.path.as_str();
+                let drawn = ["parts/", "screens/", "design/"]
+                    .iter()
+                    .any(|folder| name.starts_with(folder));
+                if drawn || name == app.page {
+                    if let Some(bytes) = read_file(&chunks, &manifest, name)? {
+                        let text =
+                            String::from_utf8(bytes).map_err(|e| DrawError::Page(e.to_string()))?;
+                        sources.insert(name.to_string(), text);
+                    }
+                }
+            }
+            Shown::of(&sources)
+        }
+        false => Shown::default(),
+    };
+    if let Some(fault) = &shown.left_out {
+        tracing::warn!(
+            page = page_path,
+            file = fault.file,
+            line = fault.line.unwrap_or_default(),
+            "the app's design no longer passes and was left out"
+        );
+    }
+    // The design's own print style is drawn as checked, never read as a file (FA-R345).
+    let own_paper = small && matches!(&app.print_css, Ok(Some(name)) if name == PRINT_CSS);
     // The print style reads through its own source, so a fault in it never counts against the page.
     let print_files = PinnedFiles(Listed::new(&chunks, &manifest));
     let draw = || {
-        let checked =
-            check_app_page(&program, &value, snapshot.as_ref(), &files).map_err(DrawError::Page)?;
+        let mut checked = match &screen {
+            Some((name, text)) => check_app_screen(&program, text, name, &value, &files, &shown),
+            None => check_app_page(&program, &value, snapshot.as_ref(), &files, &shown),
+        }
+        .map_err(DrawError::Page)?;
+        if let (Look::AllScreens, Some((open, _))) = (look, &screen) {
+            let mut all = Vec::new();
+            for name in value["screens"]
+                .as_object()
+                .into_iter()
+                .flat_map(|s| s.keys())
+            {
+                if name == open {
+                    all.push((name.clone(), checked.clone()));
+                    continue;
+                }
+                // A screen that can't be read or checked opens for no one, so it adds nothing.
+                let file = format!("screens/{name}.blocks");
+                let Some(bytes) = read_file(&chunks, &manifest, &file)? else {
+                    continue;
+                };
+                let text = String::from_utf8_lossy(&bytes);
+                if let Ok(other) = check_app_screen(&program, &text, name, &value, &files, &shown) {
+                    all.push((name.clone(), other));
+                }
+            }
+            share_look(&mut checked, all);
+        }
         let render = |source: &PinnedFiles<'_>, print: Option<&str>| {
-            draw_app_page(&checked, snapshot.as_ref(), theme, source, print)
-                .map_err(DrawError::Page)
+            let (page, left_empty) =
+                draw_app_open(&checked, snapshot.as_ref(), theme, source, print)
+                    .map_err(DrawError::Page)?;
+            // Never the words of a fault: they could quote the app's data.
+            for issue in left_empty {
+                tracing::warn!(
+                    page = page_path,
+                    file = issue.file.as_deref().unwrap_or_default(),
+                    line = issue.line,
+                    code = ?issue.code,
+                    "a place of an HTML part was left empty"
+                );
+            }
+            Ok(page)
         };
         // A page that is too big keeps its print style and shows fewer rows (AL-R114). A print
         // style that breaks another cap never stops the page from opening (CO-R210).
-        if let Some(css) = app_print_css(&app, &print_files) {
+        let print = (!own_paper).then(|| app_print_css(&app, &print_files));
+        if let Some(css) = print.flatten() {
             match print_files.0.settle(render(&print_files, Some(&css))) {
                 Ok(page) => return Ok(page),
                 Err(with_style) => {
@@ -2970,7 +3142,13 @@ pub fn read_app_rendered(
     };
     let outcome = draw();
     let page = files.0.settle(outcome)?;
-    let clean = serde_json::to_value(&page).map_err(|e| e.to_string())?;
+    let mut clean = serde_json::to_value(&page).map_err(|e| e.to_string())?;
+    // The app's colour, if the company allows that name now (FA-R347).
+    if let Ok(Some(accent)) = &app.accent {
+        if theme.accents.contains(accent) {
+            clean["accent"] = Value::from(accent.as_str());
+        }
+    }
     Ok(StoredVersion {
         html: index_html(&page),
         assets: assets_of(&clean),
@@ -3002,6 +3180,7 @@ pub async fn read_app_rendered_guarded(
     manifest_hash: String,
     page_path: String,
     data: AppData,
+    at: Option<At>,
     theme: vam_spec::blocks::Theme,
 ) -> Result<Result<StoredVersion, DrawError>, ()> {
     guarded(Duration::from_secs(5), move || {
@@ -3011,7 +3190,33 @@ pub async fn read_app_rendered_guarded(
             &manifest_hash,
             &page_path,
             &data,
+            at.as_ref(),
             &theme,
+        )
+    })
+    .await
+}
+
+/// The first screen of an app as a page read shows it, and so a widget: with no more style than
+/// it needs itself (FA-R261, FA-R267).
+pub async fn read_app_widget_guarded(
+    layout: Drive9Layout,
+    space_id: String,
+    manifest_hash: String,
+    page_path: String,
+    data: AppData,
+    theme: vam_spec::blocks::Theme,
+) -> Result<Result<StoredVersion, DrawError>, ()> {
+    guarded(Duration::from_secs(5), move || {
+        render_app(
+            &layout,
+            &space_id,
+            &manifest_hash,
+            &page_path,
+            &data,
+            None,
+            &theme,
+            Look::OwnScreen,
         )
     })
     .await
@@ -3981,7 +4186,7 @@ mod tests {
     async fn an_apps_warnings_are_in_the_answer_and_the_report() {
         let (_, out) = publish_app(&app_manifest(), APP_PAGE, &[]).await;
         let answer: Value = serde_json::from_str(&out.unwrap()).unwrap();
-        assert!(answer.get("warnings").is_none(), "{answer}");
+        assert_eq!(answer["warnings"], json!([OLD_FORMAT_WARNING]), "{answer}");
 
         let mut m = app_manifest();
         for i in 0..9 {
@@ -4001,10 +4206,11 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("action pay has askFirst false"));
-        assert!(shown[2..].iter().all(|w| w
+        assert!(shown[2..9].iter().all(|w| w
             .as_str()
             .unwrap()
             .contains("is not used by any Form or Button")));
+        assert_eq!(shown[9], OLD_FORMAT_WARNING);
         let v = f
             .store
             .page_versions_for_run(&f.run)
@@ -4012,11 +4218,38 @@ mod tests {
             .pop()
             .unwrap();
         let report: Vec<Value> = serde_json::from_str(&v.clean_report).unwrap();
-        // Two names, and eleven actions no button uses.
-        assert_eq!(report.len(), 13);
+        // Two names, eleven actions no button uses, and the older kind.
+        assert_eq!(report.len(), 14);
+        assert_eq!(report[13]["message"], OLD_FORMAT_WARNING);
         assert_eq!(report[0]["path"], "/actions/delete_row/askFirst");
         assert_eq!(report[0]["message"], shown[0]);
         assert_eq!(report[12].as_object().unwrap().len(), 2);
+    }
+
+    /// FA-R404: an app with a `page.json` is still published, and hears once, after all else, that
+    /// its format goes away.
+    #[tokio::test]
+    async fn an_old_app_is_published_with_one_warning_that_its_format_goes_away() {
+        let mut m = app_manifest();
+        m["actions"]["pay"] = json!({ "askFirst": false });
+        let (f, out) = publish_app(&m, APP_PAGE, &[]).await;
+        let answer: Value = serde_json::from_str(&out.unwrap()).unwrap();
+        assert_eq!(answer["version"], 1);
+        let shown = answer["warnings"].as_array().unwrap();
+        assert!(shown.len() > 1, "{answer}");
+        assert_eq!(shown[shown.len() - 1], OLD_FORMAT_WARNING);
+        assert_eq!(shown.iter().filter(|w| *w == OLD_FORMAT_WARNING).count(), 1);
+        let v = f
+            .store
+            .page_versions_for_run(&f.run)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let report: Vec<Value> = serde_json::from_str(&v.clean_report).unwrap();
+        assert_eq!(
+            report.last().unwrap(),
+            &json!({ "path": "/format", "message": OLD_FORMAT_WARNING })
+        );
     }
 
     /// AL-R262: what wastes the width comes first, and the app is published all the same.
@@ -4164,6 +4397,7 @@ more = Card([Text("More")])
             &v.manifest_hash,
             "apps/c/page.json",
             &drawn,
+            None,
             &Default::default(),
         )
         .unwrap();
@@ -4478,6 +4712,7 @@ more = Card([Text("More")])
             hash,
             "apps/c/page.json",
             data,
+            None,
             &vam_spec::blocks::Theme::default(),
         )
     }
@@ -4653,6 +4888,43 @@ more = Card([Text("More")])
 
     fn css_of(v: &StoredVersion) -> String {
         v.clean["css"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn an_app_carries_its_colour_only_while_the_company_allows_it() {
+        let mut m = app_manifest();
+        m["accent"] = json!("teal");
+        let (f, out) = publish_app(&m, APP_PAGE, &[]).await;
+        let hash = hash_of(&f, &out.unwrap());
+        let drawn = |theme: &vam_spec::blocks::Theme| {
+            let path = "apps/c/page.json";
+            read_app_rendered(
+                &f.layout,
+                "sp_one",
+                &hash,
+                path,
+                &AppData::Head,
+                None,
+                theme,
+            )
+            .unwrap()
+            .clean
+        };
+        let mut theme = vam_spec::blocks::Theme::default();
+        assert_eq!(drawn(&theme)["accent"], "teal");
+        theme.accents = vec!["red".into()];
+        assert!(drawn(&theme).get("accent").is_none());
+
+        for wrong in [json!("Teal"), json!("turquoise"), json!(3)] {
+            m["accent"] = wrong;
+            let (f, out) = publish_app(&m, APP_PAGE, &[]).await;
+            let text = text_of(out);
+            assert!(text.starts_with("manifest_invalid: /accent"), "{text}");
+            assert!(f.store.page_versions_for_run(&f.run).unwrap().is_empty());
+        }
+        // A version pinned before the field had a meaning still opens.
+        let parsed = crate::app_manifest::validate(&m).unwrap();
+        assert!(parsed.accent.is_err());
     }
 
     #[tokio::test]
@@ -4857,6 +5129,7 @@ more = Card([Text("More")])
                 &hash,
                 "apps/c/page.json",
                 &data,
+                None,
                 &vam_spec::blocks::Theme::default(),
             )
         };
@@ -4960,6 +5233,7 @@ more = Card([Text("More")])
                 hash,
                 "apps/c/page.json",
                 &AppData::Call(json!({})),
+                None,
                 &theme,
             )
         };
@@ -6402,9 +6676,17 @@ more = Card([Text("More")])
         let hash = version.unwrap().unwrap().manifest_hash;
         let theme = vam_spec::blocks::Theme::default();
         let layout = node.wm.layout();
-        read_app_rendered(layout, &row.space_id, &hash, &row.path, picture, &theme)
-            .unwrap()
-            .html
+        read_app_rendered(
+            layout,
+            &row.space_id,
+            &hash,
+            &row.path,
+            picture,
+            None,
+            &theme,
+        )
+        .unwrap()
+        .html
     }
 
     /// The counter app, with these picture files as its versions.

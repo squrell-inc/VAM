@@ -70,6 +70,8 @@ pub(super) fn job(world: &World, key: &str, action: &str, input: Value) -> CallJ
         key: Some(key.into()),
         action: action.into(),
         input,
+        at: None,
+        version: None,
     }
 }
 
@@ -879,6 +881,7 @@ async fn agent_press(world: &World, key: &str) -> (Answer, crate::page_calls::Ca
         manifest,
         action: "add".into(),
         input: [("title".to_string(), json!("tea"))].into_iter().collect(),
+        at: None,
         by: vam_spec::app_press::PressedBy::Agent {
             name: "Helper".into(),
         },

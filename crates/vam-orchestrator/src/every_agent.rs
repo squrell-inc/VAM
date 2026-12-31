@@ -508,9 +508,9 @@ pub(crate) fn limit_sentence(tool: &str) -> Option<&'static str> {
     Some(match tool {
         "read_file" => "Without a permission of its own, this agent may read only the files in apps/ and the app guide in /mnt/drive9/skills/vam-pages/.",
         "glob" => "Without a permission of its own, this agent may search only apps/ and /mnt/drive9/skills/vam-pages/, and must give path.",
-        "write_file" => "Without a permission of its own, this agent may write only an app's files: app.blocks, queries.sql, actions.sql, tables.sql, sample.sql and changes/ in apps/<name>/.",
-        "edit_file" => "Without a permission of its own, this agent may edit only an app's files: app.blocks, queries.sql, actions.sql, tables.sql, sample.sql and changes/ in apps/<name>/.",
-        "delete_file" => "Without a permission of its own, this agent may delete only an app's files: app.blocks, queries.sql, actions.sql, tables.sql, sample.sql and changes/ in apps/<name>/.",
+        "write_file" => "Without a permission of its own, this agent may write only an app's files: app.blocks, queries.sql, actions.sql, tables.sql, sample.sql, screens/, parts/, queries/, actions/, logic/ and changes/ in apps/<name>/.",
+        "edit_file" => "Without a permission of its own, this agent may edit only an app's files: app.blocks, queries.sql, actions.sql, tables.sql, sample.sql, screens/, parts/, queries/, actions/, logic/ and changes/ in apps/<name>/.",
+        "delete_file" => "Without a permission of its own, this agent may delete only an app's files: app.blocks, queries.sql, actions.sql, tables.sql, sample.sql, screens/, parts/, queries/, actions/, logic/ and changes/ in apps/<name>/.",
         "page_publish" => "Without a permission of its own, this agent may publish only an app made of files: kind app with the path apps/<name>/app.blocks.",
         "try_app" => "Without a permission of its own, this agent may test only an app made of files: apps/<name>/app.blocks.",
         "load_skill" => "Without a permission of its own, this agent may load only the vam-pages skill.",

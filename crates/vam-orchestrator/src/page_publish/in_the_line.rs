@@ -251,7 +251,7 @@ fn judge(answered: Result<Answered, NoAnswer>, trial: bool) -> Data {
     if answer.ok {
         let data = answer
             .state
-            .map(|state| vam_spec::small_app::page_data(state, &core.more));
+            .map(|state| vam_spec::small_app::page_data(state, &core.more, &core.pages));
         return Data::Seen(data);
     }
     let Some(error) = answer.error else {
@@ -334,7 +334,7 @@ pub(super) async fn prepare(
         },
     };
     let (answered, saved) =
-        small_app::prepare(at.store, &target, at.path, files, has_data, permit).await;
+        small_app::prepare(at.store, &target, at.path, files, has_data, None, permit).await;
     let Answered { answer, core } = match answered {
         Ok(answered) => answered,
         Err(NoAnswer::NoData) => return failed(DATA_MISSING),

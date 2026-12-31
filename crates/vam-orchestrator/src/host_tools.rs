@@ -8417,6 +8417,7 @@ permit (principal, action == Action::"ExecuteTool", resource == Tool::"echo");
             ("use_app.rs", include_str!("use_app.rs")),
             ("use_app/press.rs", include_str!("use_app/press.rs")),
             ("use_app/ask.rs", include_str!("use_app/ask.rs")),
+            ("use_app/place.rs", include_str!("use_app/place.rs")),
         ] {
             let code = code.split("#[cfg(test)]").next().unwrap();
             for call in ["Changer::new", "Changes {", "looking::", "api::page_data"] {

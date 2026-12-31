@@ -16,9 +16,10 @@ use std::future::Future;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use vam_spec::app_place::At;
 use vam_spec::small_app::is_small_app;
 
-use crate::app_call::{node_layout, CallJob};
+use crate::app_call::{has_screens, node_layout, CallJob};
 use crate::error::OrchestratorError;
 use crate::page_calls::{status, Reply};
 use crate::page_publish::{self, AppData, StoredVersion};
@@ -84,14 +85,14 @@ pub(crate) fn node_theme(store: &SqliteWorkflowStore) -> vam_spec::blocks::Theme
     store
         .node_theme()
         .map(|(t, _)| {
-            vam_spec::blocks::Theme::new(
-                &t.locale,
-                &t.currency,
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0),
-            )
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let mut theme = vam_spec::blocks::Theme::new(&t.locale, &t.currency, now);
+            theme.accents = t.app_accents;
+            theme.motion = t.motion;
+            theme
         })
         .unwrap_or_default()
 }
@@ -141,7 +142,8 @@ pub async fn attach_page(job: &CallJob, reply: Reply) -> Reply {
     // A press that waited while the app was published ran a newer version (FA-R46), which its
     // row names.
     let version = match reply.body.get("callId").and_then(Value::as_str) {
-        Some(call_id) if is_small_app(&job.page.path) => job
+        // So did one of another app that named the version it saw (FA-R260).
+        Some(call_id) if is_small_app(&job.page.path) || job.version.is_some() => job
             .store
             .app_call(call_id)
             .ok()
@@ -152,6 +154,14 @@ pub async fn attach_page(job: &CallJob, reply: Reply) -> Reply {
     let version = version.unwrap_or(job.page.current_version);
     let store = job.store.clone();
     let state = reply.body.get("state").cloned();
+    let at = reply.body.get("at").cloned();
+    let at: Option<At> = at.and_then(|at| serde_json::from_value(at).ok());
+    // A place that is gone, or saved and not shown, has no page: the first screen would look
+    // like a jump (FA-R259).
+    let not_shown = state.is_none() && at.is_none() && is_small_app(&job.page.path);
+    if not_shown && has_screens(&store, job, version) {
+        return reply;
+    }
     let draw = async move {
         // The page row is read again: a page deleted since the call has nothing to draw.
         let page = match store.get_page_any_owner(&page_id) {
@@ -174,6 +184,7 @@ pub async fn attach_page(job: &CallJob, reply: Reply) -> Reply {
             row.manifest_hash,
             page.path.clone(),
             data,
+            at,
             node_theme(&store),
         )
         .await

@@ -3,6 +3,7 @@
 //! `actions.sql` here. The line of an issue is one of `app.blocks`.
 
 use super::issue::{Code, Issue};
+use crate::app_files::App;
 
 /// The words of the check, and what they are for an app made of files. A longer one stands before
 /// a shorter one that is part of it.
@@ -52,17 +53,33 @@ const WORDS: [(&str, &str); 24] = [
     ("set \"format\": \"blocks/1\"", "publish again"),
 ];
 
-/// Says `issue` in the words of an app made of files.
-pub(super) fn reword(issue: &mut Issue) {
+/// The words that name `actions.sql`, for an app that has actions in `logic/` too.
+const LOGIC_WORDS: [(&str, &str); 7] = [
+    ("actions in actions.sql", "actions in the app"),
+    ("actions.sql action '", "action '"),
+    ("is not in actions.sql", "is not in actions.sql or logic/"),
+    ("has no actions.sql to name it", "has no action to name it"),
+    ("add it to actions.sql", "add it to actions.sql or logic/"),
+    ("is required by actions.sql", "is required by its action"),
+    ("as in actions.sql", "as in its action"),
+];
+
+/// Says `issue` in the words of an app made of files; `app` is what its files say, if they are
+/// at hand.
+pub(super) fn reword(issue: &mut Issue, app: Option<&App>) {
+    let logic = app.is_some_and(|app| app.actions.iter().any(|a| a.logic.is_some()));
+    let tools = app.is_some_and(|app| !app.tools.is_empty());
+    let more: &[(&str, &str)] = if logic { &LOGIC_WORDS } else { &[] };
     for text in [&mut issue.message, &mut issue.fix] {
-        for (old, new) in WORDS {
+        for (old, new) in WORDS.iter().chain(more) {
             if text.contains(old) {
                 *text = text.replace(old, new);
             }
         }
     }
     match issue.code {
-        Code::UnknownAction => {
+        // With a `tools.json`, the names that the fault lists have its buttons too.
+        Code::UnknownAction if !tools => {
             issue
                 .fix
                 .push_str("; buttons for connected tools are not in this part");

@@ -1,14 +1,22 @@
 //! The reader of an app made of files (full-apps FA-R1), shared by vamd and `vam-app`. It never
 //! runs SQL and needs no SQLite. [`read`] gives all that the files say, or their faults (FA-R4).
 
+// The class rules are read by the drawing and the page check, which the core does not have.
+#[cfg_attr(not(feature = "blocks"), allow(dead_code))]
+pub mod design;
 mod fault;
 mod folders;
 mod header;
+mod logic;
+mod look;
 mod notes;
+mod parts;
+mod route_values;
 mod screens;
 pub mod sql;
 mod statement;
 mod steps;
+mod tools;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -16,14 +24,17 @@ use serde_json::{json, Map, Value};
 
 use crate::app_ask::TableNotes;
 use crate::app_core::{Fault, Place, MAX_APP_BYTES};
+use crate::app_input::MAX_LIST_ROWS;
 use crate::app_manifest::{MAX_DESCRIPTION_CHARS, MAX_SMALL_ACTIONS};
 use fault::{near, Bad, Faults};
 pub use folders::{screen_name, MAX_FILES, MAX_SCREENS};
 pub use header::slots;
+pub use logic::LIB;
+pub use parts::{own_blocks, Body, OwnBlock, MAX_OWN_BLOCKS, MAX_PARAMS};
 pub use screens::{questions_of, screen_source, Screen};
 pub use sql::Sql;
 use statement::Of;
-pub use steps::{moves_lines, Steps};
+pub use steps::Steps;
 
 /// The files of an app: name inside the app folder, and text.
 pub type Files = BTreeMap<String, String>;
@@ -50,16 +61,42 @@ pub struct App {
     pub notes: TableNotes,
     /// The change files, by number.
     pub changes: Vec<Change>,
+    /// The files of `logic/`, [`LIB`] too: name and text.
+    pub scripts: Files,
+    /// The reading logic, by file and line.
+    pub readings: Vec<Reading>,
     /// The screens, by name (FA-R242). None for an app without `screens/`.
     pub screens: Vec<Screen>,
     /// The first screen: the first entry of the frame's `Nav`.
     pub first: Option<String>,
-    /// The questions that the frame names.
+    /// The questions and reading logic that the frame names.
     pub frame: Vec<String>,
     /// The `-- moves:` lines of `tables.sql` (FA-R263).
     pub steps: Vec<Steps>,
     /// What is worth saying of files without faults.
     pub warnings: Vec<Fault>,
+    /// The own blocks, of `parts/`, the screens and the frame (FA-R310).
+    pub blocks: Vec<OwnBlock>,
+    /// The colour of `look.json` (FA-R346).
+    pub colour: Option<String>,
+    /// The files of `design/` (FA-R333). None for an app without them.
+    pub design: Option<design::Design>,
+    /// The buttons of `tools.json`, by name, as `page.json` holds them under `effects`
+    /// (FA-R390).
+    pub tools: Map<String, Value>,
+}
+
+/// One reading logic: a function of `logic/` that works out data for a screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reading {
+    pub name: String,
+    /// Without defaults.
+    pub values: Vec<ValueDef>,
+    pub description: Option<String>,
+    /// The file of the function, a key of [`App::scripts`].
+    pub file: String,
+    /// The line of its header.
+    pub line: u32,
 }
 
 /// One change file: what turns the tables of the version before into newer ones.
@@ -89,7 +126,10 @@ pub struct Action {
     pub mark: Mark,
     pub message: Option<String>,
     pub description: Option<String>,
+    /// Empty for an action in JavaScript.
     pub statements: Vec<Sql>,
+    /// The file of the function of an action in JavaScript, a key of [`App::scripts`].
+    pub logic: Option<String>,
     /// The line of its header in its file.
     pub line: u32,
     /// The file that it stands in.
@@ -101,7 +141,32 @@ pub struct Action {
 pub struct ValueDef {
     pub name: String,
     pub kind: ValueKind,
+    /// A list's default is null.
     pub default: Option<Value>,
+    /// The values of one row of a list, none of them a list; empty for any other type.
+    pub fields: Vec<ValueDef>,
+}
+
+impl ValueDef {
+    /// Adds to the definition of this value what a list takes: its rows' fields, each made by
+    /// `field`, and the most rows.
+    pub(crate) fn add_rows(&self, def: &mut Value, field: fn(&ValueDef) -> Value) {
+        if self.kind == ValueKind::List {
+            let fields = self.fields.iter().map(|f| (f.name.clone(), field(f)));
+            def["fields"] = Value::Object(fields.collect());
+            def["maxItems"] = json!(MAX_LIST_ROWS);
+        }
+    }
+
+    /// The definition as [`crate::app_input::check_input`] takes it.
+    fn input_field(&self) -> Value {
+        let mut def = json!({
+            "type": self.kind.input_type(),
+            "required": self.default.is_none(),
+        });
+        self.add_rows(&mut def, Self::input_field);
+        def
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +176,8 @@ pub enum ValueKind {
     Number,
     Date,
     Boolean,
+    /// Rows, with the fields of [`ValueDef::fields`].
+    List,
 }
 
 impl ValueKind {
@@ -122,6 +189,7 @@ impl ValueKind {
             Self::Number => "number",
             Self::Date => "date",
             Self::Boolean => "boolean",
+            Self::List => "list",
         }
     }
 }
@@ -135,19 +203,46 @@ pub enum Mark {
 impl Action {
     /// The values as the field map that [`crate::app_input::check_input`] takes.
     pub fn input_fields(&self) -> Value {
-        let fields: Map<String, Value> = self
-            .values
-            .iter()
-            .map(|value| {
-                let def = json!({
-                    "type": value.kind.input_type(),
-                    "required": value.default.is_none(),
-                });
-                (value.name.clone(), def)
-            })
-            .collect();
-        Value::Object(fields)
+        input_fields(&self.values)
     }
+}
+
+/// [`Action::input_fields`] for any list of values, such as that of a screen's route.
+pub fn input_fields(values: &[ValueDef]) -> Value {
+    let fields: Map<String, Value> = values
+        .iter()
+        .map(|value| (value.name.clone(), value.input_field()))
+        .collect();
+    Value::Object(fields)
+}
+
+#[cfg(feature = "blocks")]
+/// What a drawing of a published app needs of its files: the own blocks, the screens by name and
+/// the design, with what is wrong in the design's files.
+pub(crate) fn shown(files: &Files) -> (App, Vec<Fault>) {
+    let mut app = App::default();
+    parts::read(files, &mut app, &mut Faults::default());
+    app.screens = files
+        .keys()
+        .filter_map(|file| {
+            Some(Screen {
+                name: screen_name(file)?.to_string(),
+                file: file.clone(),
+                title: String::new(),
+                values: Vec::new(),
+                in_menu: false,
+                questions: Vec::new(),
+            })
+        })
+        .collect();
+    // Only the design's own faults count here: the rest passed the reader at the publish.
+    let mut faults = Faults::default();
+    design::read(files, &mut app, &mut faults);
+    let wrong = match faults.found() {
+        0 => Vec::new(),
+        _ => faults.listed(),
+    };
+    (app, wrong)
 }
 
 /// Reads an app's files: all they say, or at most 20 faults, by file and line.
@@ -163,14 +258,6 @@ pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
     let mut faults = Faults::default();
     check_names(files.keys().map(String::as_str), &mut faults);
     folders::count(files, &mut faults);
-    for name in NAMES.iter().filter(|name| **name != SAMPLE) {
-        let in_folder =
-            [QUERIES, ACTIONS].contains(name) && !folders::sources(files, name).is_empty();
-        if !files.contains_key(*name) && !in_folder {
-            let missing = Bad::new(MISSING, format!("Add {name}."));
-            faults.push(missing.at(name, None, None));
-        }
-    }
     let mut app = App::default();
     let has_screens = files.keys().any(|name| screen_name(name).is_some());
     app.questions = questions(&folders::sources(files, QUERIES), has_screens, &mut faults);
@@ -186,13 +273,39 @@ pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
     if let Some(source) = files.get(SAMPLE) {
         app.sample = statements(SAMPLE, source, Of::Sample, &mut faults);
     }
+    let before = faults.found();
+    logic::read(files, &mut app, &mut faults);
+    // Logic may stand for `queries.sql` or `actions.sql`. A fault in it may be what hides that.
+    let logic_wrong = faults.found() > before;
+    for name in NAMES.iter().filter(|name| **name != SAMPLE) {
+        let in_logic = match *name {
+            QUERIES => !app.readings.is_empty() || logic_wrong,
+            ACTIONS => app.actions.iter().any(|a| a.logic.is_some()) || logic_wrong,
+            _ => false,
+        } || ([QUERIES, ACTIONS].contains(name)
+            && !folders::sources(files, name).is_empty());
+        if !files.contains_key(*name) && !in_logic {
+            let missing = Bad::new(MISSING, format!("Add {name}."));
+            faults.push(missing.at(name, None, None));
+        }
+    }
     // The names come in order, and so do the numbers of three digits.
     for (name, source) in files {
         if change_name(name).is_some() {
             app.changes.push(change(name, source, &mut faults));
         }
     }
+    if let Some(source) = files.get(look::LOOK) {
+        app.colour = look::read(source, &mut faults);
+    }
+    // After the logic: a tool button's name counts with those of all actions.
+    if let Some(source) = files.get(tools::TOOLS) {
+        app.tools = tools::read(source, &app.actions, &mut faults);
+    }
+    parts::read(files, &mut app, &mut faults);
     screens::read(files, &mut app, &mut faults);
+    // After the screens, which set the warnings.
+    design::read(files, &mut app, &mut faults);
     if faults.found() == 0 {
         Ok(app)
     } else {
@@ -218,10 +331,15 @@ pub fn is_change_file(name: &str) -> bool {
     change_name(name).is_some()
 }
 
-/// Whether an app may have a file of this name: one of [`NAMES`], a change file, or a file of
-/// `screens/`, `queries/` or `actions/`.
+/// Whether an app may have a file of this name: one of [`NAMES`], `look.json`, `tools.json`, a
+/// change file, or a file of `screens/`, `queries/`, `actions/`, `parts/`, `design/` or `logic/`.
 pub fn is_app_file(name: &str) -> bool {
-    NAMES.contains(&name) || is_change_file(name) || folders::is_folder_file(name)
+    NAMES.contains(&name)
+        || name == look::LOOK
+        || name == tools::TOOLS
+        || is_change_file(name)
+        || folders::is_folder_file(name)
+        || logic::is_logic_name(name)
 }
 
 /// The faults of files that are too large together, and those of their names. It goes by the
@@ -301,10 +419,14 @@ fn check_names<'a>(names: impl Iterator<Item = &'a str>, faults: &mut Faults) {
                      a-z, 0-9 and -."
                 ),
             )
+        } else if first == "logic" {
+            Bad::new(
+                "not the name of a file of logic",
+                "Name it like logic/people.js: a small letter, then at most 31 small letters, \
+                 digits and _.",
+            )
         } else if let Some(bad) = folders::wrong_name(name) {
             bad
-        } else if ["parts", "logic", "design"].contains(&first) || name == "look.json" {
-            Bad::new("not in this part yet", "Remove it.")
         } else {
             Bad::new(
                 "an app has no file of this name",
@@ -686,6 +808,7 @@ fn action(entry: Entry, faults: &mut Faults) -> Option<Action> {
         message: head.message,
         description,
         statements: entry.statements,
+        logic: None,
         line: entry.line,
         file,
     })

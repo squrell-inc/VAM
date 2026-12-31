@@ -10,6 +10,8 @@ use vam_spec::app_core::{code, CoreAnswer, CorePart};
 use vam_spec::app_files::{self, App, Sql};
 
 use crate::open::{self, Found};
+use crate::place::{self, Place};
+use crate::rows::NoData;
 use crate::rule::{self, List, Where};
 use crate::{answers, changes, rows, Run, Saved};
 
@@ -106,7 +108,7 @@ fn step(conn: &mut Connection, list: &mut List, place: Where, sql: &Sql) -> Resu
     Ok(())
 }
 
-pub fn prepare(app: &App, data_folder: &Path, run: &Arc<Run>) -> CoreAnswer {
+pub fn prepare(app: &App, data_folder: &Path, place: Option<&Place>, run: &Arc<Run>) -> CoreAnswer {
     let mut conn = match ready(app, data_folder, run) {
         Ok(conn) => conn,
         Err(answer) => return *answer,
@@ -121,16 +123,25 @@ pub fn prepare(app: &App, data_folder: &Path, run: &Arc<Run>) -> CoreAnswer {
         Err(answer) => *answer,
         // Also when another prepare ran them meanwhile.
         Ok(files) if files.is_empty() => match open::to_read(&conn) {
-            Ok(()) => answers::seen(&mut conn, app, run),
+            Ok(()) => {
+                let answer = answers::seen(&mut conn, app, place, run);
+                place::with_picture(&mut conn, app, run, place, answer)
+            }
             Err(e) => answers::sqlite(&e),
         },
-        Ok(files) => changed(&mut conn, app, files, run),
+        Ok(files) => changed(&mut conn, app, files, place, run),
     }
 }
 
 /// The answer after the changes of `files` are saved: the data, or why there is none. Whatever
 /// happens now, it is `ok` (FA-R67).
-fn changed(conn: &mut Connection, app: &App, files: Vec<String>, run: &Run) -> CoreAnswer {
+fn changed(
+    conn: &mut Connection,
+    app: &App,
+    files: Vec<String>,
+    place: Option<&Place>,
+    run: &Run,
+) -> CoreAnswer {
     // Without the lock against changes no question runs.
     if let Err(e) = open::to_read(conn) {
         let (_, words) = open::stopped(&e);
@@ -145,8 +156,10 @@ fn changed(conn: &mut Connection, app: &App, files: Vec<String>, run: &Run) -> C
         }),
         ..CoreAnswer::default()
     };
-    match rows::add(conn, app, run, saved) {
+    let answer = match rows::add(conn, app, run, saved, place) {
         Ok(answer) => answer,
-        Err(no_data) => answers::changed_without_data(files, Some(no_data.into_fault())),
-    }
+        Err(NoData::Gone) => answers::gone_after(answers::changed_without_data(files, None)),
+        Err(no_data) => answers::changed_without_data(files, no_data.into_fault()),
+    };
+    place::with_picture(conn, app, run, place, answer)
 }

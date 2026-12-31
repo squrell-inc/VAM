@@ -51,7 +51,11 @@ fn request(screen: &str, data: Option<Value>) -> AppPageRequest {
         program: String::new(),
         manifest: small_app::page_json(&app, &columns, 60),
         data,
-        app: Some(SmallPage { files }),
+        app: Some(SmallPage {
+            files,
+            tried: Vec::new(),
+            at: None,
+        }),
     }
 }
 
@@ -72,12 +76,18 @@ fn data(rows: usize, url: &str) -> Value {
 
 #[test]
 fn a_good_page_is_drawn_empty_and_with_rows() {
-    assert_eq!(draw(&request(SCREEN, None)), AppPageExport::Ok);
+    assert!(matches!(
+        draw(&request(SCREEN, None)),
+        AppPageExport::Shown { .. }
+    ));
     let full = request(SCREEN, Some(data(2, "https://vam.dev")));
-    assert_eq!(draw(&full), AppPageExport::Ok);
+    assert!(matches!(draw(&full), AppPageExport::Shown { .. }));
     let mut cut = data(201, "https://vam.dev");
     cut["_more"] = json!(["items"]);
-    assert_eq!(draw(&request(SCREEN, Some(cut))), AppPageExport::Ok);
+    assert!(matches!(
+        draw(&request(SCREEN, Some(cut))),
+        AppPageExport::Shown { .. }
+    ));
 }
 
 #[test]
@@ -112,4 +122,66 @@ fn a_request_without_app_reads_as_before() {
     }))
     .unwrap();
     assert!(old.app.is_none());
+}
+
+#[test]
+fn the_buttons_of_the_drawn_screen_are_given() {
+    let AppPageExport::Shown { actions, .. } =
+        draw(&request(SCREEN, Some(data(1, "https://vam.dev"))))
+    else {
+        panic!("not drawn");
+    };
+    assert!(actions.iter().any(|name| name == "remove"), "{actions:?}");
+}
+
+/// FA-R394: a place of an app with screens is drawn with its own screen, not the first one.
+#[test]
+fn a_place_is_drawn_with_its_own_screen() {
+    let files: BTreeMap<String, String> = [
+        (
+            "app.blocks",
+            "root = Page(\"Club\", [menu, screen])\nmenu = Nav([one, two])\n",
+        ),
+        (
+            "screens/one.blocks",
+            "route one()\nscreen = Text(\"first\")\n",
+        ),
+        (
+            "screens/two.blocks",
+            "route two()\nscreen = Column([Text(\"second\"), Go(\"Deeper\", three)])\n",
+        ),
+        (
+            "screens/three.blocks",
+            "route three()\nscreen = Text(\"third\")\n",
+        ),
+        (
+            "queries.sql",
+            "-- name: items :many\nselect title from t;\n",
+        ),
+        (
+            "actions.sql",
+            "-- name: add (title: text) :free\ninsert into t values (:title);\n",
+        ),
+        ("tables.sql", "create table t (title text);\n"),
+    ]
+    .into_iter()
+    .map(|(name, text)| (name.to_string(), text.to_string()))
+    .collect();
+    let app = app_files::read(&files).expect("the files are fine");
+    let request = AppPageRequest {
+        dir: String::new(),
+        files: Vec::new(),
+        program: String::new(),
+        manifest: small_app::page_json(&app, &Default::default(), 60),
+        data: None,
+        app: Some(SmallPage {
+            files,
+            tried: Vec::new(),
+            at: Some(json!({"screen": "two", "values": {}})),
+        }),
+    };
+    let AppPageExport::Shown { moves, .. } = draw(&request) else {
+        panic!("not drawn");
+    };
+    assert!(moves.iter().any(|m| m.screen == "three"), "{moves:?}");
 }

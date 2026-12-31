@@ -6,24 +6,33 @@
 //! does no I/O: files come through the caller's file source, the time from `Theme::now`.
 
 use super::catalog::{catalog, Catalog, Component};
+use super::fill::{Fills, Mode};
 use super::format::{self, Locale, DASH};
+use super::html::place_html;
 use super::issue::{Code, Issue, Severity};
-use super::model::{Call, Expr, ExprKind, PathRoot};
+use super::look::Look;
+use super::model::{Call, Expr, ExprKind, PathRoot, Program};
 use super::parse::parse_inner;
-use super::style::style_of;
+use super::parts::Parts;
+use super::style::{style_of, Wears};
 use super::svg;
 use super::template::{self as t, fill, h, Slot};
 use super::{ask, Checked, Kind, TONES};
 use pop_ups::row_is;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use vam_page::{
-    clean, CleanOptions, CleanPage, FileSource, IssueKind, Limits, PageIssue, ReadError,
-    MAX_DRAWN_ELEMENTS, WHOLE_TIMES,
+    clean, CleanOptions, CleanPage, FileSource, IssueKind, Limits, Motion, PageIssue, ReadError,
+    MAX_DESIGNED_CSS_BYTES, MAX_DRAWN_ELEMENTS, WHOLE_TIMES,
 };
 
+mod classes;
+mod moves;
+mod parts;
 mod pieces;
 mod pop_ups;
+
+pub use moves::{render_at, with_here};
 
 /// The host CSS, emitted as the page CSS.
 pub const HOST_CSS: &str = include_str!("../../../../spec/page/blocks/blocks.css");
@@ -38,6 +47,10 @@ pub struct Theme {
     pub locale: String,
     pub currency: String,
     pub now: i64,
+    /// The colours that apps may use now (full-apps FA-R347).
+    pub accents: Vec<String>,
+    /// How much apps move: `normal`, `calm` or `none`.
+    pub motion: String,
 }
 
 impl Theme {
@@ -46,6 +59,8 @@ impl Theme {
             locale: locale.to_string(),
             currency: currency.to_string(),
             now,
+            accents: crate::accents::accent_names().to_vec(),
+            motion: "normal".to_string(),
         }
     }
 }
@@ -81,17 +96,26 @@ impl<'a> Args<'a> {
     }
 }
 
+/// The label, value and alignment of one `Col` of a `Table`, and the `Col`.
+type Column<'a> = (String, Option<&'a Expr>, String, (&'a Expr, &'a Call));
+
 struct R<'a> {
     cat: &'static Catalog,
     stmts: HashMap<&'a str, &'a Expr>,
     data: &'a Value,
     /// See [`Checked::made_of_files`].
     made_of_files: bool,
+    /// See [`Checked::asked_first`].
+    asked_first: &'a [String],
+    /// The page wears the app's design.
+    designed: bool,
     loc: &'static Locale,
     currency: String,
     now: i64,
     uid: u32,
     html_n: u32,
+    /// The `Html` texts of all screens, which number their boxes (full-apps FA-R267).
+    shared_html: &'a [&'a str],
     issues: Vec<Issue>,
     inner: HashMap<String, Option<Expr>>,
     depth: usize,
@@ -117,6 +141,21 @@ struct R<'a> {
     share: f64,
     /// The columns of the `Grid` whose children are drawn next.
     cols: i64,
+    /// The routes of an app with screens, from `page.json`.
+    screens: Option<&'a Value>,
+    /// The menu of those, once its `Nav` is drawn.
+    menu_of_screens: Option<moves::Menu>,
+    /// The HTML parts of the app, and their fillings.
+    parts: &'a Parts,
+    fills: &'a mut Fills,
+    /// The classes that the app's CSS uses (full-apps FA-R331): no other is written.
+    used: &'a BTreeSet<String>,
+    /// The names of the statements of each piece; empty without `used`.
+    names: classes::Names<'a>,
+    /// The places of parts that this drawing left empty, for the log.
+    left_empty: Vec<Issue>,
+    /// Where an `Html` block's images are read from.
+    files: &'a dyn FileSource,
 }
 
 /// One child of a list of children, as drawn.
@@ -227,6 +266,8 @@ pub struct Drawn {
     /// (AL-R110).
     pub row_limit: Option<usize>,
     pub crowded: Vec<CrowdedFilter>,
+    /// The HTML parts that could not be filled, at an open (FA-R321); the caller logs them.
+    pub left_empty: Vec<Issue>,
 }
 
 /// A `Filter` whose field has more values than it has choices (AL-R330).
@@ -266,13 +307,20 @@ pub fn draw(
     files: &dyn FileSource,
     print_css: Option<&str>,
 ) -> Result<Drawn, Vec<Issue>> {
-    let once = |limit| draw_with(checked, snapshot, theme, files, print_css, limit, false);
+    let mut fills = Fills::new(theme.clone(), checked.parts.mode);
+    let mut once = |limit| {
+        let fills = &mut fills;
+        draw_with(
+            checked, snapshot, theme, files, print_css, limit, false, fills,
+        )
+    };
     let (first, longest) = match once(None) {
-        Ok((page, crowded)) => {
+        Ok((page, crowded, left_empty)) => {
             return Ok(Drawn {
                 page,
                 row_limit: None,
                 crowded,
+                left_empty,
             })
         }
         Err(Refused::TooBig { issues, longest }) => (issues, longest),
@@ -284,11 +332,12 @@ pub fn draw(
     while low < high {
         let limit = low + (high - low) / 2;
         match once(Some(limit)) {
-            Ok((page, crowded)) => {
+            Ok((page, crowded, left_empty)) => {
                 best = Some(Drawn {
                     page,
                     row_limit: Some(limit),
                     crowded,
+                    left_empty,
                 });
                 low = limit + 1;
             }
@@ -325,7 +374,12 @@ pub fn draw_once(
     print_css: Option<&str>,
     row_limit: Option<usize>,
 ) -> Result<CleanPage, Refused> {
-    draw_with(checked, snapshot, theme, files, print_css, row_limit, false).map(|(page, _)| page)
+    let mut fills = Fills::new(theme.clone(), checked.parts.mode);
+    let fills = &mut fills;
+    draw_with(
+        checked, snapshot, theme, files, print_css, row_limit, false, fills,
+    )
+    .map(|(page, ..)| page)
 }
 
 /// The files that a page too big to show uses with all its rows, checked as those of any page. So
@@ -337,10 +391,17 @@ pub fn files_of_all_rows(
     theme: &Theme,
     files: &dyn FileSource,
 ) -> Result<Vec<String>, Refused> {
-    let (page, _) = draw_with(checked, snapshot, theme, files, None, None, true)?;
+    let mut fills = Fills::new(theme.clone(), checked.parts.mode);
+    let (page, ..) = draw_with(
+        checked, snapshot, theme, files, None, None, true, &mut fills,
+    )?;
     Ok(page.assets.into_iter().map(|a| a.path).collect())
 }
 
+/// A drawn page, its crowded filters and its empty places.
+type Once = (CleanPage, Vec<CrowdedFilter>, Vec<Issue>);
+
+#[allow(clippy::too_many_arguments)]
 fn draw_with(
     checked: &Checked,
     snapshot: &Value,
@@ -349,7 +410,9 @@ fn draw_with(
     print_css: Option<&str>,
     row_limit: Option<usize>,
     whole: bool,
-) -> Result<(CleanPage, Vec<CrowdedFilter>), Refused> {
+    fills: &mut Fills,
+) -> Result<Once, Refused> {
+    fills.draw_again();
     let cat = catalog().map_err(|e| {
         Refused::Other(vec![Issue::new(
             Severity::Error,
@@ -371,16 +434,20 @@ fn draw_with(
         } else {
             "EUR".to_string()
         };
+    let look = Look::of(&checked.look, &checked.parts);
     let mut r = R {
         cat,
         stmts,
         data: snapshot,
         made_of_files: checked.made_of_files,
+        asked_first: &checked.asked_first,
+        designed: checked.design.is_some(),
         loc: format::locale(&theme.locale),
         currency,
         now: theme.now,
         uid: 0,
         html_n: 0,
+        shared_html: &look.html,
         issues: Vec::new(),
         inner: HashMap::new(),
         depth: 0,
@@ -396,6 +463,14 @@ fn draw_with(
         crowded: Vec::new(),
         share: 1.0,
         cols: 0,
+        screens: checked.schema.as_ref().and_then(|s| s.get("screens")),
+        menu_of_screens: None,
+        parts: &checked.parts,
+        fills,
+        used: &checked.classes,
+        names: classes::names(checked),
+        left_empty: Vec::new(),
+        files,
     };
     let Some(root) = r.stmts.get("root").copied() else {
         return Err(Refused::Other(vec![Issue::new(
@@ -413,12 +488,43 @@ fn draw_with(
         return Err(Refused::Other(r.issues));
     }
     let lang = r.loc.lang;
-    let print = print_css.map_or_else(String::new, |css| format!("<style>{css}</style>"));
-    let doc = format!(
-        "<!doctype html><html lang=\"{lang}\"><head><title>{}</title><style>{}</style></head><body>{body}{print}</body></html>",
-        t::esc(&title),
-        style_of(&checked.program, checked.kind)
+    // The design comes after all of VAM's CSS and before the print style (FA-R343). Its type is
+    // made by the checker alone, so no other CSS can stand here.
+    let design = checked.design.as_ref();
+    let motion = Motion::of(&theme.motion);
+    let styled = |css: String| {
+        if css.is_empty() {
+            css
+        } else {
+            format!("<style>{css}</style>")
+        }
+    };
+    let own = styled(design.map_or_else(String::new, |d| d.css(motion)));
+    // `design/print.css` is the app's print style when it has one (FA-R345).
+    let paper = design.map(|d| d.print_css()).filter(|css| !css.is_empty());
+    let print = styled(
+        paper
+            .or_else(|| print_css.map(str::to_string))
+            .unwrap_or_default(),
     );
+    let wears = Wears {
+        house_names: checked.house_names,
+        design: design.is_some(),
+        motion,
+    };
+    // With screens, the style is that of all of them.
+    let programs: Vec<&Program> = match checked.look.as_slice() {
+        [] => vec![&checked.program],
+        all => all.iter().map(|(_, program)| program).collect(),
+    };
+    let style = style_of(&programs, checked.kind, &checked.parts, wears);
+    let doc_of = |body: &str| {
+        format!(
+            "<!doctype html><html lang=\"{lang}\"><head><title>{}</title><style>{style}</style></head><body>{body}{own}{print}</body></html>",
+            t::esc(&title),
+        )
+    };
+    let doc = doc_of(&body);
     let mem = Mem {
         html: doc.into_bytes(),
         others: files,
@@ -428,6 +534,7 @@ fn draw_with(
         limits: Limits {
             elements: MAX_DRAWN_ELEMENTS * times,
             html_bytes: Limits::default().html_bytes * times,
+            css_bytes: css_room(design.is_some()),
             ..Limits::default()
         },
         drawn: true,
@@ -435,7 +542,26 @@ fn draw_with(
         ..CleanOptions::default()
     };
     let list: Vec<_> = match clean(ENTRY, &mem, &opts) {
-        Ok(page) => return Ok((page, r.crowded)),
+        Ok(mut page) => {
+            if !checked.look.is_empty() {
+                let mem = Mem {
+                    html: doc_of(&specimen(&look, files, design.is_some())).into_bytes(),
+                    others: files,
+                };
+                if one_look(&mut page, &look, &mem, design.is_some()).is_err() {
+                    r.left_empty.push(Issue::new(
+                        Severity::Warning,
+                        Code::TooMany,
+                        "/",
+                        0,
+                        0,
+                        "the screens can't share one look",
+                        "",
+                    ));
+                }
+            }
+            return Ok((page, r.crowded, r.left_empty));
+        }
         Err(list) => list.into_iter().filter(|i| !i.kind.is_warning()).collect(),
     };
     // The cap on CSS is a `TooLarge` too, and fewer rows don't help there.
@@ -789,15 +915,32 @@ impl<'a> R<'a> {
             .get("children")
             .map(|c| self.kids(c, sc))
             .unwrap_or_default();
-        let body = joined(&kids);
+        let mut body = joined(&kids);
+        let shell = self.menu_of_screens.take();
+        let has_shell = shell.is_some();
+        if let Some(menu) = shell {
+            let screen = fill(t::SCREEN_BODY, &[("body", h(&body))]);
+            body = fill(
+                t::NAV,
+                &[
+                    ("label", t::t(self.loc.menu())),
+                    ("cls", t::t(&menu.cls)),
+                    ("items", h(&menu.items)),
+                    ("rest", h(&menu.rest)),
+                    ("screens", h(&screen)),
+                ],
+            );
+        }
         let head = self.titled(t::PAGE_TITLE, &title, &a, sc);
+        let cls = self.page_classes(e, call, sc);
         let boxes = std::mem::take(&mut self.boxes);
         let icons = self.icon_shapes();
         // A menu is the only child, and it stands beside the title in a wide app.
-        let has_menu = kids.iter().any(|k| k.name == "Nav");
+        let has_menu = has_shell || kids.iter().any(|k| k.name == "Nav");
         let html = fill(
             if has_menu { t::PAGE_NAV } else { t::PAGE },
             &[
+                ("cls", t::t(&cls)),
                 ("title", h(&head)),
                 ("sub", h(&sub)),
                 ("updated", h(&updated)),
@@ -869,7 +1012,8 @@ impl<'a> R<'a> {
             return false;
         };
         match call.name.as_str() {
-            "Button" | "Ask" | "Link" | "Badge" | "Icon" | "Avatar" | "Dialog" | "Menu" => true,
+            "Button" | "Go" | "Back" | "Ask" | "Link" | "Badge" | "Icon" | "Avatar" | "Dialog"
+            | "Menu" => true,
             "Row" => {
                 let Some(list) = call.pos.first().or_else(|| {
                     let named = call.named.iter().find(|n| n.name == "children");
@@ -907,7 +1051,8 @@ impl<'a> R<'a> {
             return String::new();
         };
         let Some(spec) = self.cat.component(&call.name) else {
-            return String::new();
+            let extra = format!("{extra}{}", self.classes(e, call, sc));
+            return self.part(call, e, sc, &extra);
         };
         let a = Args {
             call,
@@ -919,8 +1064,9 @@ impl<'a> R<'a> {
         if self.depth >= MAX_DEPTH {
             return String::new();
         }
+        let extra = format!("{extra}{}", self.classes(e, call, sc));
         self.depth += 1;
-        let out = self.component(spec, &a, e, sc, extra);
+        let out = self.component(spec, &a, e, sc, &extra);
         self.depth -= 1;
         out
     }
@@ -1015,7 +1161,11 @@ impl<'a> R<'a> {
                 fill(t::GRID, &[("cls", t::t(&c)), ("body", h(&body))])
             }
             "Tabs" => self.tabs(a, sc, &cls),
-            "Nav" => self.nav(a, sc),
+            "Nav" if self.screens.is_some() => self.moves_menu(a, sc, &cls),
+            "Nav" => self.nav(a, sc, &cls),
+            "Go" => self.go(a, sc, &cls),
+            "Back" => self.back(&cls),
+            "Pages" => self.pages(a, &cls),
             "Heading" => {
                 let level = self.int(a.get("level"), 2, 1, 3);
                 let text = a.get("text").map(|x| self.text(x, sc)).unwrap_or_default();
@@ -1288,6 +1438,7 @@ impl<'a> R<'a> {
                 .map(|c| self.kids(c, sc))
                 .unwrap_or_default();
             let body = joined(&kids);
+            let cls = self.classes(it, call, sc);
             let n = (i + 1).to_string();
             let tid = format!("{name}-{n}");
             let checked = if i == 0 { " checked" } else { "" };
@@ -1309,7 +1460,10 @@ impl<'a> R<'a> {
                     ("count", h(&count)),
                 ],
             ));
-            panels.push_str(&fill(t::TAB_PANEL, &[("n", t::t(&n)), ("body", h(&body))]));
+            panels.push_str(&fill(
+                t::TAB_PANEL,
+                &[("n", t::t(&n)), ("cls", t::t(&cls)), ("body", h(&body))],
+            ));
         }
         fill(
             t::TABS,
@@ -1426,8 +1580,8 @@ impl<'a> R<'a> {
         let limit = self.row_limit(a, rows.len());
         let picked = self.picked_by(rows);
         let detail = a.get("detail");
-        // Columns: (label, value expr, align).
-        let mut cols: Vec<(String, Option<&'a Expr>, String)> = Vec::new();
+        // Columns: (label, value expr, align, the `Col` itself).
+        let mut cols: Vec<Column<'a>> = Vec::new();
         if let Some(list) = a.get("columns") {
             let list = self.deref(list);
             if let ExprKind::List(items) = &list.kind {
@@ -1448,7 +1602,7 @@ impl<'a> R<'a> {
                         .map(|x| self.text(x, sc))
                         .unwrap_or_default();
                     let align = self.token(ca.get("align"), &["start", "center", "end"], "start");
-                    cols.push((label, ca.get("value"), align));
+                    cols.push((label, ca.get("value"), align, (it, call)));
                 }
             }
         }
@@ -1462,7 +1616,7 @@ impl<'a> R<'a> {
         let id = format!("vam-tbl{}", self.next_id());
         let mut head: String = cols
             .iter()
-            .map(|(l, _, al)| fill(t::TH, &[("align", t::t(al)), ("label", t::t(l))]))
+            .map(|(l, _, al, _)| fill(t::TH, &[("align", t::t(al)), ("label", t::t(l))]))
             .collect();
         if !actions.is_empty() {
             head.push_str(t::TH_ACTIONS);
@@ -1471,7 +1625,7 @@ impl<'a> R<'a> {
         for row in rows.iter().take(limit) {
             let rs = Scope { item: Some(row) };
             let mut cells = String::new();
-            for (i, (_, v, al)) in cols.iter().enumerate() {
+            for (i, (label, v, al, (col, call))) in cols.iter().enumerate() {
                 let mut inner = match v {
                     Some(v) => {
                         let d = self.deref(v);
@@ -1486,7 +1640,15 @@ impl<'a> R<'a> {
                 if let Some(detail) = detail.filter(|_| i == 0) {
                     inner = self.opener(detail, rs, &inner);
                 }
-                cells.push_str(&fill(t::TD, &[("align", t::t(al)), ("body", h(&inner))]));
+                let cls = self.column_classes(col, call, label, rs);
+                cells.push_str(&fill(
+                    t::TD,
+                    &[
+                        ("align", t::t(al)),
+                        ("cls", t::t(&cls)),
+                        ("body", h(&inner)),
+                    ],
+                ));
             }
             if !actions.is_empty() {
                 let mut btns = String::new();
@@ -1791,9 +1953,21 @@ impl<'a> R<'a> {
         out
     }
 
+    /// The words of the question before an `:ask` action: the program's, or VAM's (FA-R320).
+    fn sure(&mut self, confirm: Option<&'a Expr>, sc: Scope<'a>) -> String {
+        let words = confirm.map_or(Value::Null, |e| self.val(e, sc));
+        // Null, a list and a group all read as the dash.
+        let words = format::plain(&words);
+        if words == DASH || words.trim().is_empty() {
+            self.loc.are_you_sure().to_string()
+        } else {
+            words
+        }
+    }
+
     /// The button that sends, or the one that asks first. A `quiet` one is sent as `neutral` or
     /// `danger`, which the locked company colour leaves alone (AL-R241); its question is not quiet.
-    fn submit(&mut self, a: &Args<'a>, label: &str, sc: Scope<'a>) -> String {
+    fn submit(&mut self, a: &Args<'a>, action: &str, label: &str, sc: Scope<'a>) -> String {
         let sure = self.token(a.get("tone"), &["accent", "neutral", "danger"], "accent");
         let quiet = self.in_menu || self.flag(a.get("quiet"), false, sc);
         let (tone, cls) = match sure.as_str() {
@@ -1802,7 +1976,12 @@ impl<'a> R<'a> {
             own => (own, ""),
         };
         let icon = self.icon(a, sc);
-        match self.opt_text(a.get("confirm"), sc) {
+        let question = if self.asked_first.iter().any(|name| name == action) {
+            Some(self.sure(a.get("confirm"), sc))
+        } else {
+            self.opt_text(a.get("confirm"), sc)
+        };
+        match question {
             Some(msg) => {
                 let id = format!("vam-c{}", self.next_id());
                 fill(
@@ -1837,7 +2016,7 @@ impl<'a> R<'a> {
         };
         let label = a.get("label").map(|x| self.text(x, sc)).unwrap_or_default();
         let hidden = self.hidden_values(a, sc);
-        let submit = self.submit(a, &label, sc);
+        let submit = self.submit(a, &action, &label, sc);
         fill(
             t::BUTTON_FORM,
             &[
@@ -1899,11 +2078,17 @@ impl<'a> R<'a> {
         let label = self
             .opt_text(a.get("submit"), sc)
             .unwrap_or_else(|| "Save".to_string());
-        let submit = self.submit(a, &label, sc);
+        let submit = self.submit(a, &action, &label, sc);
+        // A move's form changes nothing (FA-R246).
+        let cls = if self.screens.is_some() && action.starts_with("go_") {
+            format!("{cls} vam-b-go")
+        } else {
+            cls.to_string()
+        };
         fill(
             t::FORM,
             &[
-                ("cls", t::t(cls)),
+                ("cls", t::t(&cls)),
                 ("action", t::t(&action)),
                 ("hidden", h(&hidden)),
                 ("fields", h(&fields)),
@@ -1945,7 +2130,12 @@ impl<'a> R<'a> {
             let v = a.get(p).map(|x| r.val(x, sc))?;
             (!v.is_null()).then(|| format::plain(&v))
         };
-        let base = [("name", t::t(&name)), ("label", t::t(&label))];
+        let cls = self.classes(e, call, sc);
+        let base = [
+            ("name", t::t(&name)),
+            ("label", t::t(&label)),
+            ("cls", t::t(&cls)),
+        ];
         match call.name.as_str() {
             "Input" => {
                 if let Some(p) = self.opt_text(a.get("placeholder"), sc) {
@@ -1963,6 +2153,7 @@ impl<'a> R<'a> {
                         &[
                             base[0].clone_slot(),
                             base[1].clone_slot(),
+                            base[2].clone_slot(),
                             ("attrs", h(&attrs)),
                             ("value", t::t(&v)),
                         ],
@@ -1976,6 +2167,7 @@ impl<'a> R<'a> {
                         &[
                             base[0].clone_slot(),
                             base[1].clone_slot(),
+                            base[2].clone_slot(),
                             ("attrs", h(&attrs)),
                         ],
                     )
@@ -1998,6 +2190,7 @@ impl<'a> R<'a> {
                     &[
                         base[0].clone_slot(),
                         base[1].clone_slot(),
+                        base[2].clone_slot(),
                         ("attrs", h(&attrs)),
                     ],
                 )
@@ -2018,6 +2211,7 @@ impl<'a> R<'a> {
                     &[
                         base[0].clone_slot(),
                         base[1].clone_slot(),
+                        base[2].clone_slot(),
                         ("attrs", h(&attrs)),
                     ],
                 )
@@ -2035,6 +2229,7 @@ impl<'a> R<'a> {
                     &[
                         base[0].clone_slot(),
                         base[1].clone_slot(),
+                        base[2].clone_slot(),
                         ("attrs", h(&attrs)),
                     ],
                 )
@@ -2073,6 +2268,7 @@ impl<'a> R<'a> {
                     &[
                         base[0].clone_slot(),
                         base[1].clone_slot(),
+                        base[2].clone_slot(),
                         ("attrs", h(&attrs)),
                         ("options", h(&opts)),
                     ],
@@ -2129,9 +2325,33 @@ impl<'a> R<'a> {
             ));
             return String::new();
         }
-        self.html_n += 1;
-        let wrap = format!("vam-b-html-{}", self.html_n);
-        let body = scope_styles(&src, &wrap);
+        let shared = self.shared_html.iter().position(|h| *h == src);
+        let number = shared.map_or_else(
+            || {
+                self.html_n += 1;
+                self.html_n
+            },
+            |at| at as u32 + 1,
+        );
+        let wrap = html_box(number);
+        let block = match place_html(&src, self.files, self.designed) {
+            Ok(block) => block,
+            Err(why) => {
+                self.issues.push(issue(
+                    Code::HtmlInvalid,
+                    &format!("/{}/html", self.cur),
+                    e,
+                    why,
+                    "fix the Html block",
+                ));
+                return String::new();
+            }
+        };
+        let css = block.css(&wrap);
+        let mut body = block.body;
+        if !css.is_empty() {
+            body = format!("{body}<style>{css}</style>");
+        }
         fill(
             t::HTML,
             &[("wrap", t::t(&format!("{wrap}{cls}"))), ("body", h(&body))],
@@ -2155,75 +2375,100 @@ impl<'s> CloneSlot<'s> for (&'s str, Slot<'s>) {
     }
 }
 
-// ---- Html CSS scoping (BK-R61)
+// ---- One look for every screen (full-apps FA-R267)
 
-/// Rewrites the content of every `<style>` element of the fragment so its rules sit inside one
-/// nested rule under `.wrap`. Rules that cannot nest (`@keyframes`, `@font-face`, ...) stay as
-/// they are; the cleaner judges them.
-fn scope_styles(fragment: &str, wrap: &str) -> String {
-    let low = fragment.to_ascii_lowercase();
-    let mut out = String::with_capacity(fragment.len() + 64);
-    let mut pos = 0;
-    while let Some(rel) = low[pos..].find("<style") {
-        let start = pos + rel;
-        let after = start + "<style".len();
-        let next = low.as_bytes().get(after).copied();
-        if !matches!(
-            next,
-            Some(b'>')
-                | Some(b'/')
-                | Some(b' ')
-                | Some(b'\t')
-                | Some(b'\n')
-                | Some(b'\r')
-                | Some(0x0c)
-        ) {
-            out.push_str(&fragment[pos..after]);
-            pos = after;
-            continue;
-        }
-        let Some(gt) = low[after..].find('>').map(|i| after + i + 1) else {
-            break;
-        };
-        let Some(end) = low[gt..].find("</style").map(|i| gt + i) else {
-            break;
-        };
-        out.push_str(&fragment[pos..gt]);
-        out.push_str(&scope_css(&fragment[gt..end], wrap));
-        pos = end;
-    }
-    out.push_str(&fragment[pos..]);
-    out
+/// The class of the box of the `Html` piece with this number.
+fn html_box(number: u32) -> String {
+    format!("vam-b-html-{number}")
 }
 
-fn scope_css(css: &str, wrap: &str) -> String {
-    let mut nested = String::new();
-    let mut free = String::new();
-    for rule in split_rules(css) {
-        let r = rule.trim_start();
-        let lower = r.to_ascii_lowercase();
-        let keep = [
-            "@keyframes",
-            "@-webkit-keyframes",
-            "@font-face",
-            "@property",
-            "@layer",
-            "@import",
-            "@namespace",
-            "@charset",
-            "@page",
-        ]
-        .iter()
-        .any(|p| lower.starts_with(p));
-        if keep {
-            free.push_str(&rule);
-            free.push('\n');
-        } else {
-            nested.push_str(&rule);
-            nested.push('\n');
+/// A body with all that the screens bring besides the style of the host and the app's design.
+fn specimen(look: &Look, files: &dyn FileSource, designed: bool) -> String {
+    let mut body = String::from("<p>x</p>");
+    for (at, src) in look.html.iter().enumerate() {
+        // A piece that is refused fails the drawing of its own screen.
+        if let Ok(block) = place_html(src, files, designed) {
+            let css = block.css(&html_box(at as u32 + 1));
+            body.push_str(&block.body);
+            if !css.is_empty() {
+                body.push_str(&format!("<style>{css}</style>"));
+            }
         }
     }
-    format!("{free}.{wrap} {{\n{nested}}}\n")
+    for src in look.images.iter().filter(|src| safe_asset(src)) {
+        body.push_str(&format!("<img src=\"{}\" alt=\"\">", t::esc(src)));
+    }
+    body
+}
+
+/// What the cleaner holds against the look of all screens of `checked`, if anything
+/// (full-apps FA-R267): over an asset, font or CSS limit, each screen keeps its own.
+pub(super) fn look_refused(checked: &Checked, files: &dyn FileSource) -> Option<String> {
+    let look = Look::of(&checked.look, &checked.parts);
+    let programs: Vec<&Program> = checked.look.iter().map(|(_, program)| program).collect();
+    let design = checked.design.as_ref();
+    // All motion, which is the most CSS that a company's choice can give.
+    let wears = Wears {
+        house_names: checked.house_names,
+        design: design.is_some(),
+        motion: Motion::Full,
+    };
+    let style = style_of(&programs, checked.kind, &checked.parts, wears);
+    let body = specimen(&look, files, design.is_some());
+    let own = design.map_or_else(String::new, |d| {
+        format!(
+            "<style>{}</style><style>{}</style>",
+            d.css(wears.motion),
+            d.print_css()
+        )
+    });
+    let mem = Mem {
+        html: format!("<!doctype html><html lang=\"en\"><head><title>x</title><style>{style}</style></head><body>{body}{own}</body></html>").into_bytes(),
+        others: files,
+    };
+    let said: Vec<String> = clean(ENTRY, &mem, &look_options(design.is_some()))
+        .err()?
+        .into_iter()
+        .filter(|i| !i.kind.is_warning())
+        .map(|i| format!("{}: {}", i.kind, i.message))
+        .collect();
+    (!said.is_empty()).then(|| said.join("; "))
+}
+
+/// A design has its own room for CSS beside VAM's (FA-R343).
+fn css_room(designed: bool) -> usize {
+    match designed {
+        true => MAX_DESIGNED_CSS_BYTES,
+        false => Limits::default().css_bytes,
+    }
+}
+
+fn look_options(designed: bool) -> CleanOptions {
+    CleanOptions {
+        limits: Limits {
+            elements: MAX_DRAWN_ELEMENTS * WHOLE_TIMES,
+            css_bytes: css_room(designed),
+            ..Limits::default()
+        },
+        drawn: true,
+        ..CleanOptions::default()
+    }
+}
+
+/// Gives `page` the look of the specimen in `mem`. An error, and the page keeps its own, when the
+/// cleaner refuses all screens together.
+fn one_look(
+    page: &mut CleanPage,
+    look: &Look,
+    mem: &Mem,
+    designed: bool,
+) -> Result<(), Vec<PageIssue>> {
+    let all = clean(ENTRY, mem, &look_options(designed))?;
+    page.css = all.css;
+    page.assets = all.assets;
+    page.fonts = all.fonts;
+    page.actions = look.actions.iter().cloned().collect();
+    Ok(())
 }
 
 /// Top-level rules of a stylesheet: each up to its closing `}` or `;`, comments dropped.
@@ -2260,7 +2505,7 @@ pub(super) fn split_rules(css: &str) -> Vec<String> {
             continue;
         }
         if c == '}' && depth == 0 {
-            // A stray closing brace would close the scoping wrapper early: drop it.
+            // A stray closing brace ends no rule: drop it.
             i += 1;
             continue;
         }
