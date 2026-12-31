@@ -2051,7 +2051,7 @@ The contract is `spec/features/full-apps/14-design.md` (approved); it wins. The 
 | W3 | House names | [ ] |
 | W4 | Style checker | [ ] |
 | W5 | The question and the page | [ ] |
-| W6 | Wiring (turns the other five green) | [ ] |
+| W6 | Wiring (turns the other five green) | [x] |
 | W7 | Papers | [ ] |
 
 ## Follow-ups
@@ -2221,3 +2221,4 @@ The contract is `spec/features/full-apps/14-design.md` (approved); it wins. The 
 | 2026-12-31 | FA14 W5 | A design stands in the drawn page after VAM's CSS and before the print style, the question has its own fixed look, and motion follows the device and the company (`:opening`, `calm`, `none`, the ready effects too). A page with a design may hold 192 KB of CSS. An `Html` block has no pop-ups of its own. Publish and open do not pass a design yet (W6). Ran: fmt, check of the workspace, clippy 1.97.0 for `vam-page` and `vam-spec`, `vam-page` 155, `vam-spec` `design house blocks small_app` 456, orchestrator `page_publish app_open app_call_page` 219, a browser script in Chromium (outside the repo), 3 of 4 scenarios. `an-app-made-of-files-with-mistakes-is-not-published-and-each-has-a-fix` fails at `when.6`: it still expects `screens/` to be refused, which FA10 ended. Not run: Safari, Firefox, the other tests and scenarios, a microVM |
 | 2026-12-31 | FA13 W7, W8 | Publish, open and `try_app` take apps with own blocks and HTML parts (#655); the five scenarios are active. W8: `screens.md`, `AGENTS.md`, the texts of `page_publish` and of the sentence on limits, the app guide no longer calls `parts/` unavailable, follow-ups |
 | 2026-12-31 | FA13 | Verified, after a review's findings: a misspelled hole on a record screen is a fault at publish, and a part's SVG takes the text colour. Ran: fmt, `vam-spec` lib 1,124, `vam-app`, `vam-doc`, clippy 1.97.0 for `vam-spec` and `vam-app`, a musl debug build of `vam-doc`, the five scenarios (5 of 5 pass), a Chromium script for the question of an `:ask` action (Enter and a second submit button). Not run: WebKit, a microVM, the rest of the orchestrator's tests |
+| 2026-12-31 | FA14 W6 | Publish, `try_app` and every drawing check `design/` with the one checker and draw it; `design/print.css` is pinned as `printCss` and drawn as checked; a stored design that no longer passes is left out with a log line; with a design an `Html` block defines no `@counter-style`. The five pending FA14 scenarios active and green. Ran: fmt, check of the workspace, clippy for the touched crates (only lints of code not touched), the unit tests of the wave and 17 scenarios. Not run: the rest of the tests, a microVM, a browser; fix cycles 0 |
