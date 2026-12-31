@@ -18717,11 +18717,16 @@ export interface components {
             by: {
                 /** @enum {string} */
                 kind: "user" | "agent" | "vam";
-                /** @description With `user`. */
+                /** @description With `user`, and with an `agent` that pressed in a shared app: the person it works for. */
                 userId?: string;
-                /** @description With `user`. */
+                /** @description With `userId`. */
                 displayName?: string;
-                /** @description With `agent`. */
+                /** @description With an `agent` that pressed in a shared app. */
+                agent?: {
+                    /** @description Empty when the agent is gone. */
+                    name: string;
+                };
+                /** @description With `agent`. Left out for a press in a shared app by a colleague's run. */
                 runId?: string;
             };
             /** @description The button's name in `page.json`, for a press of this app. */

@@ -149,6 +149,49 @@ async fn a_press_starts_the_machine_of_the_place_and_is_the_persons() {
         row,
         Some(format!("{MIRA} agent {RUN} {}", place_of(&w, &crm)))
     );
+    // The receipt says which app and whose, and no value (TA-R106).
+    let lines = crate::app_call::receipt_lines(&w.store, RUN);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["title"], "CRM");
+    assert_eq!(lines[0]["owner"], OMAR);
+    assert_eq!(lines[0]["by"], "agent");
+    assert!(lines[0].get("values").is_none() && lines[0].get("input").is_none());
+}
+
+/// The history's `by` of an agent's press (TA-R106).
+#[tokio::test]
+async fn the_history_names_the_person_and_the_agent_and_keeps_a_colleagues_run() {
+    let w = hers(&[]);
+    let crm = shared_with_her(&w, "apps/crm", "CRM", Level::Use);
+    let _node = node(&w, Duration::ZERO);
+    call(&w, "c0", to_press(&crm, "add")).await;
+    let call_id = text(&w, "SELECT call_id FROM page_app_calls", []).unwrap();
+    let mut press = w.store.app_call(&call_id).unwrap().unwrap();
+    let by = |press: &crate::page_calls::CallRow| {
+        crate::page_data::looking::agent_by(&w.store, OMAR, press).unwrap()
+    };
+    let run = place(&w.store, RUN).unwrap();
+    let agent = press::agent_name(&w.store, &run);
+    // A colleague's agent: the person and the agent, and no run of theirs.
+    let colleagues = by(&press);
+    assert_eq!(
+        colleagues,
+        json!({ "kind": "agent", "userId": MIRA, "displayName": MIRA,
+                "agent": { "name": agent } })
+    );
+    // The owner's own agent: the run too.
+    let mut owners = colleagues.clone();
+    owners["runId"] = json!(RUN);
+    assert_eq!(
+        crate::page_data::looking::agent_by(&w.store, MIRA, &press).unwrap(),
+        owners
+    );
+    // A run that is gone has no agent's name.
+    press.agent_run = Some("run-gone".into());
+    assert_eq!(by(&press)["agent"], json!({ "name": "" }));
+    // A press in a workspace app keeps its old form.
+    press.space_id = run.space_id.clone();
+    assert_eq!(by(&press), json!({ "kind": "agent", "runId": "run-gone" }));
 }
 
 #[tokio::test]

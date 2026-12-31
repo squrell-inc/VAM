@@ -807,7 +807,7 @@ pub fn use_app_tool_spec() -> ToolSpec {
         "type": "object",
         "properties": {
             "app": {"type": "string",
-                    "description": "The app's folder, such as apps/petty-cash, or its title. Leave out to list the apps."},
+                    "description": "The app's folder, such as apps/petty-cash, its title, or a shared app's page id from the list. Leave out to list the apps."},
             "button": {"type": "string",
                        "description": "The button to press. Leave out to read the app."},
             "values": {"type": "object",
@@ -818,7 +818,7 @@ pub fn use_app_tool_spec() -> ToolSpec {
     });
     ToolSpec {
         name: USE_APP_TOOL_NAME.to_string(),
-        description: "Use an app in this workspace. When the person asks for something an app here does, use this tool and not the app's files. With nothing it lists the apps; with `app` it reads one: its buttons, the values each takes, and its data now; with `button` and `values` it presses a button. Read the app first. A press is real: it runs the app and changes its saved data, and the person may be asked to approve it. If a button takes a list, send many rows in one press. If a press fails, read the app before you press again. When the person wants a number or a list from an app's data, ask it with one SQL query in `query`: it only reads. Read the app first for its tables, and let the query count and add. When you give a number from the data, put the query at the end of your answer.".to_string(),
+        description: "Use an app in this workspace, or one shared with the person. When the person asks for something an app here does, use this tool and not the app's files. With nothing it lists the apps; with `app` (a shared app: its page id from the list) it reads one: its buttons, the values each takes, and its data now; with `button` and `values` it presses a button. Read the app first. A press is real: it runs the app and changes its saved data, and the person may be asked to approve it. If a button takes a list, send many rows in one press. If a press fails, read the app before you press again. When the person wants a number or a list from an app's data, ask it with one SQL query in `query`: it only reads. Read the app first for its tables, and let the query count and add. When you give a number from the data, put the query at the end of your answer.".to_string(),
         input_schema_json: schema.to_string(),
         execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
             HostExecSpec {
@@ -1970,6 +1970,8 @@ mod tests {
             "Read the app first",
             "A press is real",
             "send many rows in one press",
+            "shared with the person",
+            "its page id from the list",
         ] {
             assert!(spec.description.contains(says), "{says}");
         }
