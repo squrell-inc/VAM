@@ -196,6 +196,7 @@ VAM `e2e/scenarios/` (process):
 | 2026-12-29 | UA-R49, UA-R51, UA-R53, UA-R54 (agent-apps) | B | coordinator 2026-12-29 12:03Z | | For small apps: the core's codes, with up to 1,000 characters; all faults of FA-R34, for which `vam-doc` gets names, lines and columns; `changes` in the answer (FA-R92, FA-R95, FA-R96) |
 | 2026-12-29 | UA-R56 | A | coordinator 2026-12-29 12:03Z | | Its text for `apps.md` now stands in `old-apps.md`. What holds for small apps too is also in the new `apps.md` (FA-R104, FA-R105, `full-apps/4-agents-test-and-use.md`) |
 | 2026-12-29 | UA-R41 | B | coordinator 2026-12-29 12:18Z | | `try_app` needs `run` only for an app with `page.json` (FA-R126). `an-agent-that-may-not-run-commands-is-not-offered-the-app-test` is replaced by `an-agent-that-may-not-run-commands-tests-only-apps-made-of-files` |
+| 2026-12-30 | UA-R45 | B | coordinator for Roshan | | No `copy` of data for a linked folder (team-apps TA-R134) |
 
 ## Questions to the owner
 

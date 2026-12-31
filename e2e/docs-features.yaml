@@ -1217,6 +1217,19 @@ features:
       - catalog-and-key-scopes-never-make-an-agent-admin
       - a-demoted-or-deactivated-admin-is-handled-by-the-rule
       - access-follows-the-agent-across-its-releases
+  - id: changing-a-shared-app
+    area: "Pages and apps"
+    surface: "tool use_app with copy, page_publish from a linked folder; API GET /v1/pages/{id}/versions, POST /v1/pages/{id}/versions/restore"
+    dev: [runtime/tools]
+    arch: [security/permissions, security/run-receipt]
+    proves:
+      - a-colleague-changes-a-shared-app-from-their-own-chat
+      - the-owner-publishes-from-the-old-folder
+      - two-people-change-a-shared-app-and-the-second-starts-again
+      - a-change-that-does-not-fit-the-real-data-is-refused
+      - only-an-editor-copies-publishes-and-goes-back
+      - going-back-a-version-keeps-todays-data
+      - going-back-to-a-version-that-does-not-fit-is-refused
   - id: agents-use-shared-apps
     area: "Pages and apps"
     surface: "tool use_app on apps shared with the person"

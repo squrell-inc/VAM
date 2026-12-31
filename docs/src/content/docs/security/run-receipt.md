@@ -3,6 +3,7 @@ title: Run Receipt
 description: The signed record of what the host observed during a run, how to verify it offline, and the node signing keys.
 status: shipped
 proves:
+  - a-colleague-changes-a-shared-app-from-their-own-chat
   - an-agent-asks-and-presses-a-shared-app
   - receipt-separates-host-facts-from-model-text
   - allow-for-this-run-holds-until-the-run-ends
@@ -125,7 +126,7 @@ ids, agent URNs, states and digests, never a message or a reply.
 | The report run (brings the answer back to the asker) | `requestReply` | `{requestId, outcome, repliedRunId}`; `outcome` is `replied`, `declined`, `expired` or `closed`; `repliedRunId` is left out for `expired` and `closed`. The two runs are linked by run id, not by digest |
 | The child run | `requestDelegate` | `{parentRunId, agentUrn}`: the run that asked and its agent (the asker) |
 | The report run | `requestReports` | `[{childRunId, receiptDigest}]`, one per child the run reports, in the order the children ended; `receiptDigest` is left out when the child had no receipt |
-| A run that published pages | `pages` | `{lines: [{callId, pageId, version, manifestHash}]}`, one per `page_publish` call that stored a version, oldest first; absent when the run published none |
+| A run that published pages | `pages` | `{lines: [{callId, pageId, version, manifestHash}]}`, one per `page_publish` call that stored a version, oldest first; a version published to a shared app also has `title` and `owner` (the owner's name), while the app exists; absent when the run published none |
 | A run whose machine took app calls | `appCalls` | `{lines: [{callId, pageId, version, action, status, by, reportedBy, note}]}`, one per page app call the owner made while the run was live and one per press the run's own agent made with `use_app`, oldest first; `by` is `owner` or `agent`, `reportedBy` is `guest` and `note` reads "app call by owner, reported by the guest" or "pressed by the agent, reported by the guest" (the host records the call, the guest ran it and reported its result). An agent's press is listed once it was handed to the run's machine, also when the run moved to another machine later; never the input. A press in a shared app also has `title` and `owner` (the owner's name), while the app exists; absent when the run took none |
 | A run that an org admin allowed a site for, for this task only | `taskHosts` | `[{host, decidedBy}]`, sorted by host, one per approved task-only site (read from the approved change requests, so a dropped allow is still listed); absent when the run had none |
 | A run whose assistant asked for a secret, an account, or a website or tool of another agent, or pinned an app | `changes` | `[{change, target, website, forWhom, decidedBy, result}]`, oldest first, one per card that the person answered; `result` is `applied`, `refused`, `failed` when it could not be saved after a yes, or `sent` while an admin hasn't decided; `website` and `forWhom` are there only for a secret; never the value or the sign-in; absent when the run had none (see [Agent-proposed changes](/orchestrator/change-proposals/)). The pins that the assistant changed come after them, oldest first, each as `{change, target, result}` with `PIN_APP` or `UNPIN_APP` and the app's page id |

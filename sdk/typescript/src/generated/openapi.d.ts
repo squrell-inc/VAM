@@ -2433,8 +2433,10 @@ export interface paths {
         };
         /**
          * List a page's versions
-         * @description Newest first. Scope `runs:write`. Of an app in its own place, `runId` is left out of a
-         *     version that somebody else's run published, for example one of an earlier owner.
+         * @description Newest first. Scope `runs:write`. The owner reads them, and for a shared app also a
+         *     colleague with the level `change`. `runId` is given to the owner only, and of an app in its
+         *     own place only for a run of the owner's own. `publishedBy` and `madeFrom` are left out when
+         *     VAM doesn't know them, as for versions published before they were kept.
          *
          */
         get: {
@@ -2461,6 +2463,12 @@ export interface paths {
                                 createdAt: string;
                                 runId?: string;
                                 bytesTotal: number;
+                                publishedBy?: {
+                                    userId: string;
+                                    displayName: string;
+                                };
+                                /** @description The version this one was made from: the base of a publish from a linked folder, or the version gone back to. */
+                                madeFrom?: number;
                             }[];
                         };
                     };
@@ -2479,7 +2487,7 @@ export interface paths {
                     };
                     content?: never;
                 };
-                /** @description No such page, or the caller does not own it. */
+                /** @description No such page, or the caller is neither its owner nor has `change`. */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -2490,6 +2498,120 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/pages/{id}/versions/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Go back a version of a shared app
+         * @description Makes a new version with the screens, questions and buttons of an older one and the tables,
+         *     change files and title of the newest, so that no data and no table changes. For the owner of
+         *     a shared app and a colleague with the level `change`. Scope `sessions:write`; an App key is
+         *     refused (403). `Idempotency-Key` is required: a repeat gets the first answer while the person
+         *     may still change the app, and makes no second version. An answer that says to try later
+         *     frees the key. It counts as one of the person's 30 calls a minute on the page and waits in the
+         *     app's line. Data with change files that have not run yet (after going back in the data)
+         *     answers 503 `app_data_unavailable`: open the app and try again. Error bodies are
+         *     `AppCallError`.
+         *
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    "Idempotency-Key": string;
+                };
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @description The version to go back to. */
+                        version: number;
+                        /** @description The newest version that the person saw. */
+                        newest?: number;
+                    };
+                };
+            };
+            responses: {
+                /** @description Went back. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @description The newest version now. */
+                            version: number;
+                            madeFrom: number;
+                        };
+                    };
+                };
+                /** @description `input_invalid` (`version` is not a whole number above 0, or is the newest one) or `idempotency_key_missing`. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Missing or invalid bearer token. */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `level_too_low` for `look` and `use`, a missing scope, or an App key. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `page_not_found` (no access, or no such page), `version_not_found` (20 are kept) or `not_an_app`. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `not_shared` (the app is still in a workspace), `version_changed` (`newest` is not the newest any more), `does_not_fit` (`appMessage` has the file, line and reason), or the same key with another body. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `rate_limited` or `app_busy`. */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description `node_full`, `machine_unavailable`, `app_data_unavailable` or `storage_unavailable`. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;

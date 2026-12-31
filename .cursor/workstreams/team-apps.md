@@ -485,6 +485,8 @@ integration tests, a microVM, many people on a real node (phase 9).
 2. The title of an app was written by an agent: one line and cut, as for `app_data.not_saved` in a place.
 3. `agent_of` (`copies/facts.rs:226`) takes all people for `org`. The named ones are among them already.
 
+  Note for the release: data with change files not yet run answers a going back 503 `app_data_unavailable`. Older guest images ignore `no_values`, so the image and the daemon ship together. TA-R137 stays pending until W8 (`:approvers`).
+
 **T7:** `cargo test -p vam-orchestrator --lib -- notifications notify_delivery page_share app_move copies restore`; `cargo test -p vam-storage --lib -- copy_format`; `cargo test -p vam-e2e --lib`. Scenarios: the CI line of PR 2.
 
 ### Found in W1
@@ -804,7 +806,7 @@ All are new, `needs: process`, `status: pending` with `expectFail: { step, class
 | W4 | 5.11 to 5.13 | Sonnet high | Security: a card that can't be skipped, and what its yes is for | new `page_publish/card.rs`, `security.rs`, `hitl.rs` | W3 | M, 600 | [x] |
 | W5 | 5.14 to 5.17 | Sonnet high | Security and concurrency: two workspaces, the line, one commit | `page_publish.rs`, `page_publish/{in_the_line,shared}.rs`, `pages.rs` | W4 | L, 900 | [x] |
 | W6 | 5.18 to 5.20 | Sonnet medium | A new route, on checks, line and keys that are there | new `page_restore.rs`, `api/pages.rs`, `page_calls.rs` | W5 | M, 600 | [x] |
-| W7 | 5.21, 5.22 | Sonnet low | Texts, types, statuses | `openapi.yaml`, `apps.head.md`, docs | W6 | S, 300 | [ ] |
+| W7 | 5.21, 5.22 | Sonnet low | Texts, types, statuses | `openapi.yaml`, `apps.head.md`, docs | W6 | S, 300 | [x] |
 | W8 | 5.23, 5.24 | Sonnet high | Security: who may open an approval | `page_publish/card.rs`, `page_restore.rs` | W6, **TA6 W1** | S, 250 | [ ] |
 
 W1 and W2 share no file and may run side by side in two worktrees.
@@ -890,8 +892,10 @@ W1 and W2 share no file and may run side by side in two worktrees.
   and never tried: 503 `app_data_unavailable`, "open the app and try again". `vam-e2e` now picks a list element by a number too (`versions.version=3`).
 
 ### W7: the papers
-- [ ] `TA-5.21` **What the agent is told** (R151). `apps.md` within 500 bytes and 8 KiB, the tool's description within 1,000 characters.
-- [ ] `TA-5.22` **Papers.** `docs/api/openapi.yaml` and its types, `tools.md`, `e2e/docs-features.yaml`, statuses, the rows in the other specs named in "Spec changes", one sentence at the end of the `vam-app` row in `AGENTS.md`, this tracker.
+- [x] `TA-5.21` **What the agent is told** (R151). `apps.md` within 500 bytes and 8 KiB, the tool's description within 1,000 characters.
+- [x] `TA-5.22` **Papers.** `docs/api/openapi.yaml` and its types, `tools.md`, `e2e/docs-features.yaml`, statuses, the rows in the other specs named in "Spec changes", one sentence at the end of the `vam-app` row in `AGENTS.md`, this tracker.
+
+  Note for the release: data with change files not yet run answers a going back 503 `app_data_unavailable`. Older guest images ignore `no_values`, so the image and the daemon ship together. TA-R137 stays pending until W8 (`:approvers`).
 
 **T7:** `cargo test -p vam-orchestrator --lib -- pages_skill use_app openapi`; `npm run check:gen` in `sdk/typescript`; `cargo run -p vam-e2e -- check`.
 
