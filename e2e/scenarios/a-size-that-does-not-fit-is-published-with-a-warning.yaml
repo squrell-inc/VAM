@@ -19,7 +19,7 @@ when:
   - chat: { text: "e2e-step:publish-fit Publish it larger", thread: continue }
   - expect: { run: succeeded }
 then:
-  - expect: { thread: { role: tool, contains: "\"version\":2,\"kind\":\"app\",\"title\":\"Tracker\",\"size\":\"4x2\"}" } }
+  - expect: { thread: { role: tool, contains: "\"version\":2,\"kind\":\"app\",\"title\":\"Tracker\",\"size\":\"4x2\",\"warnings\":[\"This app is of the older kind, with a page.json. It is published and keeps working. This format goes away in a later version of VAM.\"]}" } }
   - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, fields: { pages.0.kind: app, pages.0.currentVersion: 2 }, remember: { field: pages.0.pageId, as: pg } }
   - identity-request: { as: org-admin, credential: key, method: delete, path: "/v1/pages/{{pg}}", status: 204 }
 guards:
