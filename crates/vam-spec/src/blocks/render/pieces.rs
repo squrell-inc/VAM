@@ -98,7 +98,7 @@ impl<'a> R<'a> {
     /// The menu of an app and its screens (AL-R210, R211). Only the first screen shows, and the
     /// page's script opens the others. From the sixth screen on, those after the fourth stand in
     /// the list of "More" too, which only a phone shows (AL-R214).
-    pub(super) fn nav(&mut self, a: &Args<'a>, sc: Scope<'a>) -> String {
+    pub(super) fn nav(&mut self, a: &Args<'a>, sc: Scope<'a>, cls: &str) -> String {
         let Some(list) = a.get("screens") else {
             return String::new();
         };
@@ -158,9 +158,11 @@ impl<'a> R<'a> {
                 .unwrap_or_default();
             let head = self.titled(t::SCREEN_TITLE, &name, &sa, sc);
             let hidden = if i == 0 { "" } else { " hidden" };
+            let own = self.classes(it, call, sc);
             screens.push_str(&fill(
                 t::SCREEN,
                 &[
+                    ("cls", t::t(&own)),
                     ("id", t::t(&id)),
                     ("hidden", h(hidden)),
                     ("name", t::t(&name)),
@@ -183,6 +185,7 @@ impl<'a> R<'a> {
             t::NAV,
             &[
                 ("label", t::t(self.loc.menu())),
+                ("cls", t::t(cls)),
                 ("items", h(&bar)),
                 ("rest", h(&rest)),
                 ("screens", h(&screens)),

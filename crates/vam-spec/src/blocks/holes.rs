@@ -915,6 +915,9 @@ impl Reader<'_> {
                 "Remove it.",
             );
         }
+        if let Some((wrong, fix)) = vam_page::style_value_fault(shown) {
+            return self.wrong(wrong, fix);
+        }
         let names = shown
             .split(';')
             .filter_map(|d| d.split_once(':'))
@@ -1370,6 +1373,7 @@ impl Reader<'_> {
 fn good_start(start: &str) -> bool {
     let low = start.to_ascii_lowercase();
     low.len() >= 2
+        && !start.starts_with(char::is_uppercase)
         && low.bytes().take(2).all(|b| b.is_ascii_alphabetic())
         && !vam_page::PART_CLASS_PREFIXES
             .iter()

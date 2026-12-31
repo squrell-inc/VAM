@@ -8,13 +8,15 @@ const SCREENS: &str = "screens";
 const QUERIES: &str = "queries";
 const ACTIONS: &str = "actions";
 const PARTS: &str = "parts";
+const DESIGN: &str = "design";
 /// Each folder with the end of its files and the name of an example.
-const FOLDERS: [(&str, &str, &str); 5] = [
+const FOLDERS: [(&str, &str, &str); 6] = [
     (SCREENS, ".blocks", "people"),
     (QUERIES, ".sql", "people"),
     (ACTIONS, ".sql", "people"),
     (PARTS, ".blocks", "person_card"),
     (PARTS, ".html", "stage_bar"),
+    (DESIGN, ".css", "app"),
 ];
 
 /// Most files of an app, the change files not counted, and most screens (FA-R241).
