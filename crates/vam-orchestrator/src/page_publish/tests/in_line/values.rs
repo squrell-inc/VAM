@@ -119,3 +119,25 @@ async fn a_press_refused_at_its_turn_keeps_nothing_and_a_sent_one_stays_kept() {
     assert_eq!(lost.http_status, 503, "{}", lost.body);
     assert_eq!(kept(&world).len(), 1);
 }
+
+#[tokio::test]
+async fn a_press_that_waited_behind_a_delete_of_the_data_keeps_no_values() {
+    let (world, id, place) = shared(&["bea"]).await;
+    give(&world, &id, "bea", Some(Level::Use));
+    let turn = queues().call_turn(&place).await.unwrap();
+    let waiting = tokio::spawn(app_call::handle(press_of(&world, &id, "bea", Some("w"))));
+    until(|| queues().waiting(&place) > 0).await;
+    // What the delete does to the calls of the app, in its turn.
+    {
+        let store = &world.chat.node.store;
+        let connection = store.connection.lock().unwrap();
+        crate::page_calls::forget_calls_in(&connection, &id).unwrap();
+    }
+    drop(turn);
+
+    let pressed = waiting.await.unwrap();
+    assert_eq!(said(&pressed), (200, ""), "{}", pressed.body);
+    let row = ("gone".to_string(), None, "bea".to_string());
+    assert_eq!(kept(&world), [row]);
+    assert!(!told(&world, "bea"));
+}
