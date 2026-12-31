@@ -103,20 +103,20 @@ Status: met
 | `crm.md` | The example app: people, person, deals, deal |
 
 The company's rules (FA-R204) stay at the top of `apps.md`.
-Proves: an-agent-builds-a-crm-from-the-guide; Unproven (unit test: vam-orchestrator sizes, links, the order of `apps.md`)
+Proves: an-agent-builds-a-crm-from-the-guide; unit tests: vam-orchestrator `pages_skill::tests::` `vam_pages_stays_within_its_size`, `each_link_of_the_skill_leads_to_a_file`, `the_guide_for_apps_made_of_files_says_each_part_in_order`. `design.md` waits for FA14
 Status: pending
 
 **FA-R400** WHEN VAM is built THE SYSTEM SHALL take the example CRM from real files in the repo, at most 8 KiB, and test it like the to-do app: check, publish, open every screen, press every button, draw in light and dark. All code in the guide is taken from tested files.
-Proves: an-agent-builds-a-crm-from-the-guide; Unproven (unit test: `vam-app/tests/starter.rs` for both apps)
-Status: pending
+Proves: an-agent-builds-a-crm-from-the-guide; unit tests: vam-app `tests/starter.rs` (both apps: check, draw, every screen and button; light and dark are one drawn page), vam-orchestrator `pages_skill::tests::the_guide_and_its_scenario_hold_the_crm_whole`
+Status: met
 
 **FA-R401** THE SYSTEM SHALL teach what agents get wrong, in the chapter where it matters: a menu screen needs defaults; something that may be missing is `:many`; names of the frame aren't known in a screen; a `Go` in every row of a list that leads to more; no text joined into SQL; months may stay `2026-07`; `try_app` before `page_publish`, and read `screens`.
 Proves: unit test: vam-orchestrator `pages_skill::tests::each_chapter_says_what_agents_get_wrong`
 Status: met
 
 **FA-R402** WHEN an agent looks for examples THE SYSTEM SHALL have `recipes.md` in the new format, each tested by a publish.
-Proves: Unproven (unit test: vam-orchestrator all recipes)
-Status: pending
+Proves: unit tests: vam-app `tests/starter.rs` `every_recipe_publishes_draws_and_takes_each_button`, vam-orchestrator `pages_skill::tests::every_recipe_passes_the_check`
+Status: met
 
 **FA-R403** THE SYSTEM SHALL no longer teach the old format: `old-apps.md` goes, and `SKILLS.md` and `apps.md` don't name it. An agent that opens a folder with a `page.json` reads in `apps.md`: this app is of the older kind and keeps working. A small fix may be made in its own files. An app whose own skill explains it, such as the Today app, follows that skill. For more, offer to write it anew in the new format in another folder, and do so only when the person wants it, because the data stays with the old one.
 Proves: an-agent-builds-a-crm-from-the-guide; unit test: vam-orchestrator `pages_skill::tests::the_old_format_is_no_longer_taught`
@@ -140,7 +140,7 @@ Status: pending
 
 **FA-R407** WHEN a scripted agent reads the chapters and writes the CRM with `try_app` and `page_publish` THE SYSTEM SHALL publish it without a warning, and its owner opens a person, adds a note, moves a deal and goes back.
 Proves: an-agent-builds-a-crm-from-the-guide
-Status: pending
+Status: met
 
 ## Scenarios
 
@@ -179,3 +179,4 @@ Status: pending
 | 2026-12-30 | FA-R103 | B | coordinator 2026-12-30T19:50Z | | `use_app` reads one screen (FA-R396, FA-R397) |
 | 2026-12-30 | FA-R104 to FA-R106 | B | coordinator 2026-12-30T19:50Z | | New chapters, a second example, no old format (FA-R399 to FA-R403) |
 | 2026-12-31 | FA-R396, FA-R397 (UA-R19, UA-R80) | B | coordinator 2026-12-31 | | `use_app` names a place as `at: {screen, values}`, as `try_app` and the routes do, because `values` is already what a button sends. A read of an app with screens names them also without `at` |
+| 2026-12-31 | FA-R394 (fix) | A | | | A test drew the first screen at every place, so a walk followed only its links. Each place is now drawn with its own screen; unit test `vam-doc` `a_place_is_drawn_with_its_own_screen` |

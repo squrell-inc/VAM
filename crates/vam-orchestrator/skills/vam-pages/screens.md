@@ -57,7 +57,8 @@ menu = Nav([people, notes], icons: {people: "home"}, counts: {notes: data.totals
 `apps/club/screens/people.blocks`
 ```
 route people(q: text = "", page: integer = 1) "People"
-screen = Column([search, list, pages, add])
+screen = Column([top, list, pages])
+top = Row([search, add])
 search = Form("go_people", [Input("q", "Name", value: data.here.q)], submit: "Search")
 list = Table(data.people, [Col("Name", item.name)], actions: [Go("Open", person, id: item.id)], empty: "No one found")
 pages = Pages(data.people)

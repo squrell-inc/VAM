@@ -48,6 +48,44 @@ pub const LOGIC_MD: &str = include_str!("../skills/vam-pages/logic.md");
 /// `parts.md`: own blocks, HTML parts and tool buttons (FA-R399).
 pub const PARTS_MD: &str = include_str!("../skills/vam-pages/parts.md");
 
+/// `crm.md`: the example CRM with screens, put together from its real files (FA-R399, FA-R400).
+pub const CRM_MD: &str = concat!(
+    include_str!("../skills/vam-pages/crm.head.md"),
+    "`apps/crm/app.blocks`\n```\n",
+    include_str!("../skills/vam-pages/crm/app.blocks"),
+    "```\n",
+    "\n`apps/crm/screens/people.blocks`\n```\n",
+    include_str!("../skills/vam-pages/crm/screens/people.blocks"),
+    "```\n",
+    "\n`apps/crm/screens/person.blocks`\n```\n",
+    include_str!("../skills/vam-pages/crm/screens/person.blocks"),
+    "```\n",
+    "\n`apps/crm/screens/deals.blocks`\n```\n",
+    include_str!("../skills/vam-pages/crm/screens/deals.blocks"),
+    "```\n",
+    "\n`apps/crm/screens/deal.blocks`\n```\n",
+    include_str!("../skills/vam-pages/crm/screens/deal.blocks"),
+    "```\n",
+    "\n`apps/crm/parts/cards.blocks`\n```\n",
+    include_str!("../skills/vam-pages/crm/parts/cards.blocks"),
+    "```\n",
+    "\n`apps/crm/queries.sql`\n```\n",
+    include_str!("../skills/vam-pages/crm/queries.sql"),
+    "```\n",
+    "\n`apps/crm/actions.sql`\n```\n",
+    include_str!("../skills/vam-pages/crm/actions.sql"),
+    "```\n",
+    "\n`apps/crm/logic/people.js`\n```\n",
+    include_str!("../skills/vam-pages/crm/logic/people.js"),
+    "```\n",
+    "\n`apps/crm/tables.sql`\n```\n",
+    include_str!("../skills/vam-pages/crm/tables.sql"),
+    "```\n",
+    "\n`apps/crm/sample.sql`\n```\n",
+    include_str!("../skills/vam-pages/crm/sample.sql"),
+    "```\n",
+);
+
 /// `pieces.md`: the pieces, options and icon names that `SKILLS.md` has no room for (AL-R260).
 pub const PIECES_MD: &str = include_str!("../skills/vam-pages/pieces.md");
 
@@ -101,6 +139,7 @@ pub fn seed(skills_dir: &Path, rules: &str) -> std::io::Result<()> {
     std::fs::write(dir.join("screens.md"), SCREENS_MD)?;
     std::fs::write(dir.join("logic.md"), LOGIC_MD)?;
     std::fs::write(dir.join("parts.md"), PARTS_MD)?;
+    std::fs::write(dir.join("crm.md"), CRM_MD)?;
     std::fs::write(dir.join("pieces.md"), PIECES_MD)?;
     std::fs::write(dir.join("recipes.md"), RECIPES_MD)?;
     std::fs::write(dir.join("manifest.json"), MANIFEST_JSON)?;
@@ -268,6 +307,7 @@ mod tests {
             "- `screens.md`: read it when",
             "- `logic.md`: read it when",
             "- `parts.md`: read it for",
+            "- `crm.md`: read it",
             "## An app with a `page.json`",
             "An app folder with a `page.json` is of the older kind and keeps working.",
             "A small fix may be made in its own files.",
@@ -383,6 +423,7 @@ mod tests {
                     "screens.md",
                     "logic.md",
                     "parts.md",
+                    "crm.md",
                     "pieces.md",
                     "recipes.md",
                 ]
@@ -394,15 +435,15 @@ mod tests {
         // Every new app is sent to `apps.md`, which names the chapters in their folder.
         assert!(SKILLS_MD.contains("/mnt/drive9/skills/vam-pages/apps.md"));
         assert!(APPS_MD.contains("/mnt/drive9/skills/vam-pages/"));
-        for name in ["screens.md", "logic.md", "parts.md"] {
+        for name in ["screens.md", "logic.md", "parts.md", "crm.md"] {
             assert!(code_spans(APPS_MD).contains(&name), "{name}");
         }
         assert!(RECIPES_MD.contains("`apps.md`"));
     }
 
     /// Every chapter of the skill, by its place in the skill's folder.
-    const CHAPTERS: [&str; 7] = [
-        SKILLS_MD, APPS_MD, SCREENS_MD, LOGIC_MD, PARTS_MD, PIECES_MD, RECIPES_MD,
+    const CHAPTERS: [&str; 8] = [
+        SKILLS_MD, APPS_MD, SCREENS_MD, LOGIC_MD, PARTS_MD, CRM_MD, PIECES_MD, RECIPES_MD,
     ];
 
     /// FA-R403: no chapter names the old format's chapter or shows an app of that format.
@@ -458,6 +499,87 @@ mod tests {
         assert!(APPS_MD.find("`try_app`") < APPS_MD.find("`page_publish`"));
     }
 
+    /// The files of the CRM, as `crm.md` and the scenario hold them.
+    const CRM: [(&str, &str); 11] = [
+        (
+            "app.blocks",
+            include_str!("../skills/vam-pages/crm/app.blocks"),
+        ),
+        (
+            "screens/people.blocks",
+            include_str!("../skills/vam-pages/crm/screens/people.blocks"),
+        ),
+        (
+            "screens/person.blocks",
+            include_str!("../skills/vam-pages/crm/screens/person.blocks"),
+        ),
+        (
+            "screens/deals.blocks",
+            include_str!("../skills/vam-pages/crm/screens/deals.blocks"),
+        ),
+        (
+            "screens/deal.blocks",
+            include_str!("../skills/vam-pages/crm/screens/deal.blocks"),
+        ),
+        (
+            "parts/cards.blocks",
+            include_str!("../skills/vam-pages/crm/parts/cards.blocks"),
+        ),
+        (
+            "queries.sql",
+            include_str!("../skills/vam-pages/crm/queries.sql"),
+        ),
+        (
+            "actions.sql",
+            include_str!("../skills/vam-pages/crm/actions.sql"),
+        ),
+        (
+            "logic/people.js",
+            include_str!("../skills/vam-pages/crm/logic/people.js"),
+        ),
+        (
+            "tables.sql",
+            include_str!("../skills/vam-pages/crm/tables.sql"),
+        ),
+        (
+            "sample.sql",
+            include_str!("../skills/vam-pages/crm/sample.sql"),
+        ),
+    ];
+
+    /// FA-R400: the CRM stands in `crm.md` as it is in the repository, within 8 KiB, and the
+    /// scripted agent of its scenario writes the same files.
+    #[test]
+    fn the_guide_and_its_scenario_hold_the_crm_whole() {
+        let scenario =
+            include_str!("../../../e2e/scenarios/an-agent-builds-a-crm-from-the-guide.yaml");
+        for (name, file) in CRM {
+            assert!(file.ends_with('\n'), "{name}");
+            let block = format!("`apps/crm/{name}`\n```\n{file}```\n");
+            assert!(CRM_MD.contains(&block), "{name}");
+            let at = scenario
+                .find(&format!("path: apps/crm/{name}\n"))
+                .expect(name);
+            let written: Vec<&str> = (scenario[at..].lines().skip(2))
+                .map_while(|line| match line.trim() {
+                    "" => Some(""),
+                    _ => line
+                        .strip_prefix("            ")
+                        .map(|l| l.strip_prefix("  ").unwrap_or(l)),
+                })
+                .collect();
+            assert_eq!(written.join("\n").trim_end(), file.trim_end(), "{name}");
+        }
+        let files: usize = CRM.iter().map(|(_, file)| file.len()).sum();
+        assert!(files <= 8 * 1024, "the CRM is {files} bytes");
+        // What is left of the 8 KiB of the chapter is for the design.
+        assert!(
+            CRM_MD.len() <= 8 * 1024 - 600,
+            "crm.md is {} bytes",
+            CRM_MD.len()
+        );
+    }
+
     /// The files that `text` shows as `apps/club/<name>` with a fence under it.
     fn club_files(text: &str) -> impl Iterator<Item = (String, String)> + '_ {
         text.split("\n`apps/club/").skip(1).map(|part| {
@@ -481,6 +603,19 @@ mod tests {
             let page_json = vam_spec::small_app::page_json(&app, &Default::default(), 10);
             vam_spec::small_app::page_faults(&files, &app, &page_json)
                 .unwrap_or_else(|f| panic!("{f:?}"));
+            // A publish of one of these screens would bring no layout warning either.
+            for (name, text) in &files {
+                if name.starts_with("screens/") {
+                    let body = text.split_once('\n').expect("a route line").1;
+                    let program = vam_spec::blocks::parse(&body.replace("screen = ", "root = "))
+                        .unwrap_or_else(|f| panic!("{name}: {f:?}"));
+                    assert_eq!(
+                        vam_spec::blocks::layout::warnings(&program),
+                        [""; 0],
+                        "{name}"
+                    );
+                }
+            }
         }
     }
 
@@ -515,7 +650,7 @@ mod tests {
             "start_week": { "input": {} },
             "finish": { "input": { "id": { "type": "integer", "required": true } } }
         } });
-        assert!(PIECES_MD.contains("`start_week {}`, `finish {id: integer required}`"));
+        assert!(PIECES_MD.contains("`start_week ()`, `finish (id: integer)`"));
         let data = serde_json::json!({
             "updated_at": "2026-12-27T09:00:00Z", "open": 1, "hours": 31, "late": 1,
             "weeks": [{ "week": "50", "hours": 28 }, { "week": "51", "hours": 31 }],
@@ -617,44 +752,55 @@ mod tests {
                 pages += 1;
             }
         }
-        // Card, chart, app; the to-do; the frame of the screens; menu; four recipes.
-        assert_eq!(pages, 10);
+        // Card, chart, app; the to-do; the frames of the screens and of the CRM; menu; four recipes.
+        assert_eq!(pages, 11);
     }
 
-    /// AL-R263
+    /// AL-R263, FA-R402: each recipe is an app made of files that is read and whose page passes
+    /// the check of a publish. `vam-app/tests/starter.rs` runs them on the core.
     #[test]
     fn every_recipe_passes_the_check() {
         let names: Vec<&str> = (RECIPES_MD.lines())
             .filter_map(|line| line.strip_prefix("## "))
             .collect();
         assert_eq!(names, ["numbers", "records", "form", "work list"]);
-        let example = serde_json::json!({
-            "v": 1, "format": "blocks/1", "page": "page.blocks",
-            "handler": { "command": ["python3", "handler.py"], "timeoutSecs": 10 },
-            "snapshot": "data/snapshot.json", "dataFolder": "data"
-        });
         for name in names {
             assert!(RECIPES_MD.contains(&format!("| {name} |")), "{name}");
             let recipe = RECIPES_MD
                 .split("\n## ")
                 .find(|s| s.starts_with(name))
                 .unwrap();
-            let parts: Vec<&str> = (recipe.split("```").skip(1).step_by(2))
-                .map(|fence| fence.split_once('\n').unwrap().1)
-                .collect();
-            let [program, actions, data] = parts[..] else {
-                panic!("{name} has {} parts", parts.len());
-            };
-            let mut manifest = example.clone();
-            manifest["actions"] = serde_json::from_str(actions).unwrap();
-            let data: serde_json::Value = serde_json::from_str(data).unwrap();
-            passes_quietly(program, &manifest, &data);
-            let app = crate::app_manifest::validate(&manifest).expect(name);
-            let opts = vam_spec::blocks::CheckOptions::new(vam_spec::blocks::Kind::App);
-            let checked =
-                vam_spec::blocks::check(program, Some(&manifest), Some(&data), &opts).unwrap();
-            crate::app_manifest::check_publish_rules(&app, &checked.asking_actions).expect(name);
-            assert!(crate::app_manifest::risky_name_warnings(&app).is_empty());
+            let files: vam_spec::app_files::Files = (recipe
+                .split("```")
+                .collect::<Vec<_>>()
+                .windows(2)
+                .step_by(2))
+            .map(|pair| {
+                // The file's name stands in the line above its fence.
+                let file = pair[0].trim_end().rsplit('`').nth(1).expect("a name");
+                let (_, body) = pair[1].split_once('\n').expect("a fence line");
+                (file.to_string(), body.to_string())
+            })
+            .collect();
+            let names: Vec<&str> = files.keys().map(String::as_str).collect();
+            assert_eq!(
+                names,
+                [
+                    "actions.sql",
+                    "app.blocks",
+                    "queries.sql",
+                    "sample.sql",
+                    "tables.sql"
+                ],
+                "{name}"
+            );
+            let app = vam_spec::app_files::read(&files).unwrap_or_else(|f| panic!("{f:?}"));
+            let page_json = vam_spec::small_app::page_json(&app, &Default::default(), 10);
+            crate::app_manifest::validate(&page_json).expect(name);
+            let checked = vam_spec::small_app::page_faults(&files, &app, &page_json)
+                .unwrap_or_else(|f| panic!("{name}: {f:?}"));
+            assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
+            assert!(vam_spec::small_app::risky_name_warnings(&app).is_empty());
         }
     }
 
@@ -670,6 +816,7 @@ mod tests {
             ("screens.md", SCREENS_MD),
             ("logic.md", LOGIC_MD),
             ("parts.md", PARTS_MD),
+            ("crm.md", CRM_MD),
             ("pieces.md", PIECES_MD),
             ("recipes.md", RECIPES_MD),
         ] {
@@ -696,6 +843,7 @@ mod tests {
             ("screens.md", SCREENS_MD),
             ("logic.md", LOGIC_MD),
             ("parts.md", PARTS_MD),
+            ("crm.md", CRM_MD),
             ("pieces.md", PIECES_MD),
             ("recipes.md", RECIPES_MD),
         ] {
@@ -743,6 +891,7 @@ mod tests {
             ("screens.md", SCREENS_MD),
             ("logic.md", LOGIC_MD),
             ("parts.md", PARTS_MD),
+            ("crm.md", CRM_MD),
             ("pieces.md", PIECES_MD),
             ("recipes.md", RECIPES_MD),
             ("manifest.json", MANIFEST_JSON),

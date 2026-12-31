@@ -133,3 +133,55 @@ fn the_buttons_of_the_drawn_screen_are_given() {
     };
     assert!(actions.iter().any(|name| name == "remove"), "{actions:?}");
 }
+
+/// FA-R394: a place of an app with screens is drawn with its own screen, not the first one.
+#[test]
+fn a_place_is_drawn_with_its_own_screen() {
+    let files: BTreeMap<String, String> = [
+        (
+            "app.blocks",
+            "root = Page(\"Club\", [menu, screen])\nmenu = Nav([one, two])\n",
+        ),
+        (
+            "screens/one.blocks",
+            "route one()\nscreen = Text(\"first\")\n",
+        ),
+        (
+            "screens/two.blocks",
+            "route two()\nscreen = Column([Text(\"second\"), Go(\"Deeper\", three)])\n",
+        ),
+        (
+            "screens/three.blocks",
+            "route three()\nscreen = Text(\"third\")\n",
+        ),
+        (
+            "queries.sql",
+            "-- name: items :many\nselect title from t;\n",
+        ),
+        (
+            "actions.sql",
+            "-- name: add (title: text) :free\ninsert into t values (:title);\n",
+        ),
+        ("tables.sql", "create table t (title text);\n"),
+    ]
+    .into_iter()
+    .map(|(name, text)| (name.to_string(), text.to_string()))
+    .collect();
+    let app = app_files::read(&files).expect("the files are fine");
+    let request = AppPageRequest {
+        dir: String::new(),
+        files: Vec::new(),
+        program: String::new(),
+        manifest: small_app::page_json(&app, &Default::default(), 60),
+        data: None,
+        app: Some(SmallPage {
+            files,
+            tried: Vec::new(),
+            at: Some(json!({"screen": "two", "values": {}})),
+        }),
+    };
+    let AppPageExport::Shown { moves, .. } = draw(&request) else {
+        panic!("not drawn");
+    };
+    assert!(moves.iter().any(|m| m.screen == "three"), "{moves:?}");
+}

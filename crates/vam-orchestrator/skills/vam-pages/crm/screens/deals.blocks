@@ -1,0 +1,5 @@
+route deals(stage: text = "") "Deals"
+screen = Column([all, stages, cards])
+all = Go("All deals", deals)
+stages = List(data.stages, Go("{item.stage} ({item.n})", deals, stage: item.stage), cols: 4)
+cards = List(data.deals, DealCard(item), empty: "No deals here")

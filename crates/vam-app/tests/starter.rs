@@ -9,6 +9,8 @@ use common::{folder, rows};
 use serde_json::{json, Value};
 use vam_spec::app_core::{CoreAnswer, CoreAsk, CoreRequest, OldTables};
 use vam_spec::app_files::Files;
+use vam_spec::app_place;
+use vam_spec::blocks::{with_here, Checked};
 use vam_spec::small_app;
 
 const DIR: &str = "../../vam-orchestrator/skills/vam-pages";
@@ -141,6 +143,232 @@ fn the_starter_app_publishes_draws_and_takes_each_button() {
             [json!(3), json!("Water plants"), json!(0)],
         ]
     );
+}
+
+/// The files of the example CRM of the guide (full-apps FA-R400).
+fn crm() -> Files {
+    macro_rules! files {
+        ($($name:literal),*) => {
+            [$(($name, include_str!(
+                concat!("../../vam-orchestrator/skills/vam-pages/crm/", $name)
+            ))),*]
+        };
+    }
+    files!(
+        "app.blocks",
+        "screens/people.blocks",
+        "screens/person.blocks",
+        "screens/deals.blocks",
+        "screens/deal.blocks",
+        "parts/cards.blocks",
+        "queries.sql",
+        "actions.sql",
+        "logic/people.js",
+        "tables.sql",
+        "sample.sql"
+    )
+    .map(|(name, text)| (name.to_string(), text.to_string()))
+    .into()
+}
+
+/// Reads and checks `files` as a publish does, and says that nothing warns.
+fn published(files: &Files) -> (vam_spec::app_files::App, Value, Checked) {
+    let raw = files
+        .iter()
+        .map(|(name, text)| (name.clone(), text.clone().into_bytes()));
+    let read = small_app::read_app(raw.collect()).expect("the files are text");
+    let app = read.app.expect("the reader takes the files");
+    let columns: BTreeMap<_, _> = ask(files, CoreAsk::Check { old: None })
+        .core
+        .expect("the columns")
+        .columns;
+    let (manifest, _) = small_app::made_page_json(&app, &columns, &Default::default(), 120)
+        .expect("page.json is made");
+    let checked = small_app::page_faults(files, &app, &manifest.value).expect("no fault");
+    assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
+    assert_eq!(small_app::risky_name_warnings(&app), []);
+    (app, manifest.value, checked)
+}
+
+/// The data of the screen `screen` with `values` on `folder`, drawn: the page's body.
+fn screen(
+    files: &Files,
+    page_json: &Value,
+    checked: &Checked,
+    folder: &std::path::Path,
+    screen: &str,
+    values: Value,
+) -> String {
+    let place = app_place::check(page_json, &json!({"screen": screen, "values": values}))
+        .expect("a place of the app");
+    let got = ask(
+        files,
+        CoreAsk::Prepare {
+            data_folder: at(folder),
+            at: Some(place.clone()),
+        },
+    );
+    let core = got.core.clone().unwrap_or_default();
+    let state = small_app::page_data(got.state.expect("the data"), &core.more, &core.pages);
+    let read = vam_spec::app_files::read(files).expect("the reader takes the files");
+    let data = with_here(&state, &place);
+    let page = small_app::drawn_here(files, &read, page_json, checked, &data);
+    page.unwrap_or_else(|faults| panic!("{screen}: {faults:?}"))
+        .body
+}
+
+#[test]
+fn the_crm_publishes_draws_each_screen_and_takes_each_button() {
+    let files = crm();
+    let (app, page_json, checked) = published(&files);
+    for (name, text) in files
+        .iter()
+        .filter(|(name, _)| name.starts_with("screens/"))
+    {
+        let body = text.split_once('\n').expect("a route line").1;
+        let program = vam_spec::blocks::parse(&body.replace("screen = ", "root = ")).expect(name);
+        assert_eq!(
+            vam_spec::blocks::layout::warnings(&program),
+            [""; 0],
+            "{name}"
+        );
+    }
+
+    // Every screen, with no rows and with the sample rows. Light and dark are the same page.
+    let (_dir, empty) = folder();
+    ask(
+        &files,
+        CoreAsk::Prepare {
+            data_folder: at(&empty),
+            at: None,
+        },
+    );
+    for name in ["people", "deals"] {
+        screen(&files, &page_json, &checked, &empty, name, json!({}));
+    }
+    let (_dir, folder) = folder();
+    ask(
+        &files,
+        CoreAsk::Sample {
+            data_folder: at(&folder),
+        },
+    );
+    let drawn =
+        |name: &str, values: Value| screen(&files, &page_json, &checked, &folder, name, values);
+    assert!(drawn("people", json!({})).contains("Tom Hale"));
+    assert!(!drawn("people", json!({"q": "mira"})).contains("Tom Hale"));
+    assert!(drawn("person", json!({"id": 1})).contains("Met at the fair"));
+    assert!(drawn("deals", json!({"stage": "Offer"})).contains("Autumn order"));
+    assert!(drawn("deal", json!({"id": 1})).contains("Send offer"));
+    assert_eq!(app.screens.len(), 4);
+
+    // Each button, and the screen after it.
+    let buttons: std::collections::BTreeSet<&str> =
+        app.actions.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(
+        buttons.into_iter().collect::<Vec<_>>(),
+        [
+            "add_deal",
+            "add_note",
+            "add_person",
+            "lose_deal",
+            "move_deal"
+        ]
+    );
+    for (action, values, message) in [
+        (
+            "add_person",
+            json!({"name": "Ana Costa", "company": "Kite Labs"}),
+            "Ana Costa added",
+        ),
+        (
+            "add_deal",
+            json!({"person": 3, "title": "Yearly plan", "value": 700}),
+            "Deal added",
+        ),
+        (
+            "add_note",
+            json!({"person": 3, "what": "Called"}),
+            "Note saved",
+        ),
+        (
+            "move_deal",
+            json!({"id": 1, "to": "Offer"}),
+            "Moved to Offer",
+        ),
+        ("lose_deal", json!({"id": 2}), "Deal lost"),
+    ] {
+        let got = press(&files, &folder, action, values);
+        assert_eq!(got.result.as_ref().unwrap().message, message);
+    }
+    assert!(drawn("person", json!({"id": 3})).contains("Yearly plan"));
+    assert!(drawn("deal", json!({"id": 1})).contains("Won"));
+    assert!(drawn("person", json!({"id": 1})).contains("Shop refit moved to Offer"));
+}
+
+/// The recipes of the guide as apps (FA-R402), each with its files.
+fn recipes() -> Vec<(String, Files)> {
+    let text = include_str!("../../vam-orchestrator/skills/vam-pages/recipes.md");
+    text.split("\n## ")
+        .skip(1)
+        .map(|recipe| {
+            let files = (recipe
+                .split("```")
+                .collect::<Vec<_>>()
+                .windows(2)
+                .step_by(2))
+            .map(|pair| {
+                // The file's name stands in the line above its fence.
+                let file = pair[0].trim_end().rsplit('`').nth(1).expect("a name");
+                let (_, body) = pair[1].split_once('\n').expect("a fence line");
+                (file.to_string(), body.to_string())
+            })
+            .collect();
+            (recipe.lines().next().unwrap().to_string(), files)
+        })
+        .collect()
+}
+
+#[test]
+fn every_recipe_publishes_draws_and_takes_each_button() {
+    let all = recipes();
+    assert_eq!(all.len(), 4);
+    for (name, files) in all {
+        let (app, _, checked) = published(&files);
+        let (_dir, empty) = folder();
+        let first = data(ask(
+            &files,
+            CoreAsk::Prepare {
+                data_folder: at(&empty),
+                at: None,
+            },
+        ));
+        small_app::drawn(&checked, &first).unwrap_or_else(|f| panic!("{name}, no rows: {f:?}"));
+        let (_dir, folder) = folder();
+        let sample = data(ask(
+            &files,
+            CoreAsk::Sample {
+                data_folder: at(&folder),
+            },
+        ));
+        small_app::drawn(&checked, &sample).unwrap_or_else(|f| panic!("{name}: {f:?}"));
+        for action in &app.actions {
+            let values = match action.name.as_str() {
+                "close_month" => json!({}),
+                "add_customer" => {
+                    json!({"name": "Oak", "owner": "Asha Rao", "renews": "2027-01-01"})
+                }
+                "send_request" => {
+                    json!({"kind": "Other", "first_day": "2027-01-04", "last_day": "2027-01-05"})
+                }
+                "add_order" => json!({"what": "Tags", "customer": "Elm Bakery"}),
+                _ => json!({"id": 1}),
+            };
+            let got = press(&files, &folder, &action.name, values);
+            small_app::drawn(&checked, &data(got))
+                .unwrap_or_else(|f| panic!("{name}, {}: {f:?}", action.name));
+        }
+    }
 }
 
 const ROWS: &str = "select id, title, due, done from todo order by id";
