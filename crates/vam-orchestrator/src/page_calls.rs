@@ -772,7 +772,7 @@ impl SqliteWorkflowStore {
     }
 
     /// Every row still `running` becomes `failed` with a stored 503 answer, so a retry with the
-    /// same key replays it (AP-R18). Called at vamd start, when no call of this process can be
+    /// same key replays it (AP-R18); a going back's key is freed instead. Called at vamd start, when no call of this process can be
     /// running yet, and for a call whose machine died (AP-R34). Returns the rows changed.
     pub fn fail_running_app_calls(&self, now: i64) -> Result<usize, OrchestratorError> {
         let cut_short = "the call was cut short because the machine or vamd stopped";
@@ -792,12 +792,20 @@ impl SqliteWorkflowStore {
              AND page_id IN (SELECT page_id FROM pages WHERE path LIKE 'apps/%/app.blocks')",
             params![reply(may), now, KIND_APP_CALL],
         )?;
+        // A going back ends its row in the same commit as its version, so one that still runs
+        // stored nothing: its key is free (team-apps TA-R149).
+        let restores = conn.execute(
+            "UPDATE page_app_calls SET status = 'failed', error_code = 'machine_unavailable', \
+             response_json = ?1, finished_at = ?2, idempotency_key = NULL \
+             WHERE status = 'running' AND kind = ?3",
+            params![reply(cut_short.to_string()), now, KIND_VERSION_RESTORE],
+        )?;
         let others = conn.execute(
             "UPDATE page_app_calls SET status = 'failed', error_code = 'machine_unavailable', \
              response_json = ?1, finished_at = ?2 WHERE status = 'running'",
             params![reply(cut_short.to_string()), now],
         )?;
-        Ok(small + others)
+        Ok(small + restores + others)
     }
 
     /// The `state` of the newest successful call on a page whose stored answer is still kept

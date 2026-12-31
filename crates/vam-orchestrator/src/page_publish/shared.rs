@@ -152,14 +152,7 @@ pub(super) async fn take_place<E>(
     let turn = queues()
         .place_turn(at.place, Some(at.person), began)
         .await
-        .map_err(|_| {
-            refused(Reply::error(
-                503,
-                "Unavailable",
-                "app_busy",
-                "the app is busy",
-            ))
-        })?;
+        .map_err(|busy| refused(app_call::busy_reply(busy)))?;
     let (page, may) = still()?;
     let manifest = app_call::pinned_manifest(store, &page)
         .await

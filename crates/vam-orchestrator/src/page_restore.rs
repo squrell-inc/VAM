@@ -19,8 +19,8 @@ use crate::workflow::SqliteWorkflowStore;
 /// How long a repeat waits for the first request with its key.
 const REPLAY_WAIT: Duration = Duration::from_secs(300);
 /// Refusals that say "try later": they free the key, so a retry with it runs again. So does a
-/// level that ended while the request waited.
-const TRY_LATER: [&str; 7] = [
+/// level or an access that ended while the request waited.
+const TRY_LATER: [&str; 8] = [
     "rate_limited",
     "node_full",
     "machine_unavailable",
@@ -28,6 +28,7 @@ const TRY_LATER: [&str; 7] = [
     "storage_unavailable",
     "app_data_unavailable",
     "level_too_low",
+    "page_not_found",
 ];
 
 pub(crate) struct RestoreJob {
