@@ -178,6 +178,8 @@ pub struct Checked {
     pub parts: Parts,
     /// The classes that the app's CSS uses: a drawing writes no other (full-apps FA-R331).
     pub classes: std::collections::BTreeSet<String>,
+    /// Whether the app's design reads a house name, so the page gets them (full-apps FA-R337).
+    pub house_names: bool,
 }
 
 #[cfg(feature = "blocks")]
@@ -392,6 +394,8 @@ pub(crate) fn check_asking(
     let asked_first = manifest
         .filter(|_| made_of_files || !parts.is_empty())
         .map_or_else(Vec::new, marked_ask);
+    let designs = made_of_files || opts.app.is_some();
+    let (classes, house_names) = design_of(&prog, &parts, opts.app, designs);
     let checked = Checked {
         program: prog,
         kind: opts.kind,
@@ -405,9 +409,34 @@ pub(crate) fn check_asking(
         origins,
         asked_first,
         parts,
-        classes: design::used(opts.app),
+        classes,
+        house_names,
     };
     (Ok(checked), asking)
+}
+
+#[cfg(feature = "blocks")]
+/// What a drawing needs to know of the design: the classes it may write, and whether the page
+/// gets the house names. The ready effects need no design (full-apps FA-R341).
+pub(crate) fn design_of(
+    program: &Program,
+    parts: &Parts,
+    app: Option<&crate::app_files::App>,
+    designs: bool,
+) -> (std::collections::BTreeSet<String>, bool) {
+    let mut classes = design::used(app);
+    if designs {
+        classes.extend(
+            style::effects_of(program, parts)
+                .into_iter()
+                .map(String::from),
+        );
+    }
+    let house_names = app.and_then(|app| app.design.as_ref()).is_some_and(|d| {
+        let mut texts = d.files.iter().map(|(_, text)| text).chain(d.print.as_ref());
+        texts.any(|text| text.contains(style::HOUSE_PREFIX))
+    });
+    (classes, house_names)
 }
 
 #[cfg(feature = "blocks")]

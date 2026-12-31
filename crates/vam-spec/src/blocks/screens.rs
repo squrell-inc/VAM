@@ -380,6 +380,7 @@ pub fn check_screen(
     if issues.iter().any(|i| i.severity == Severity::Error) {
         return (Err(Failed { issues, omitted: 0 }), asking);
     }
+    let (classes, house_names) = crate::blocks::design_of(&program, &parts, opts.app, true);
     let checked = Checked {
         program,
         kind: opts.kind,
@@ -393,7 +394,8 @@ pub fn check_screen(
         origins: Default::default(),
         catalog_digest: catalog_digest(),
         parts,
-        classes: crate::blocks::design::used(opts.app),
+        classes,
+        house_names,
     };
     (Ok(checked), asking)
 }

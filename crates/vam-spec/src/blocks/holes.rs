@@ -915,6 +915,9 @@ impl Reader<'_> {
                 "Remove it.",
             );
         }
+        if let Some((wrong, fix)) = vam_page::style_value_fault(shown) {
+            return self.wrong(wrong, fix);
+        }
         let names = shown
             .split(';')
             .filter_map(|d| d.split_once(':'))
