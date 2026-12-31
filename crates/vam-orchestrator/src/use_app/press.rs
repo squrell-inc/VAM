@@ -15,8 +15,8 @@ use super::answer::{self, Answer};
 use super::ask;
 use super::shared;
 use super::{
-    earlier_press, is_question, not_changed, not_here, not_pressed, parse, place, press_hash,
-    press_key, refused, unavailable, CheckedPress, Cleared, Place, Published, Request,
+    earlier_press, is_copy, is_question, not_changed, not_here, not_pressed, parse, place,
+    press_hash, press_key, refused, unavailable, CheckedPress, Cleared, Place, Published, Request,
 };
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_call::{
@@ -65,6 +65,9 @@ async fn answer(store: &SqliteWorkflowStore, call: &Call<'_>) -> Result<Answer, 
     // Before anything is answered, pressed or asked (TA-R109).
     if let Some(cleared) = &cleared {
         shared::mark(store, call.session_id, cleared.words()).map_err(|fault| {
+            if is_copy(call.args) {
+                return crate::app_copy::not_copied(fault);
+            }
             match (asking, call.args.fields.contains_key("button")) {
                 (true, _) => not_changed(fault),
                 (false, true) => not_pressed(fault),
@@ -81,6 +84,7 @@ async fn answer(store: &SqliteWorkflowStore, call: &Call<'_>) -> Result<Answer, 
             Ok(listed)
         }
         Some(Cleared::Read(app)) => read(store, call, &place, *app).await,
+        Some(Cleared::Copy(app)) => Ok(crate::app_copy::take(store, call, &place, *app).await),
         Some(Cleared::Ask(question)) => Ok(ask::run(store, call, &place, *question).await),
         Some(Cleared::Press(press)) => Ok(run_press(store, call, &place, *press).await),
         // The gate saw a row that is gone, or VAM restarted since the check.
@@ -89,7 +93,9 @@ async fn answer(store: &SqliteWorkflowStore, call: &Call<'_>) -> Result<Answer, 
                 "app_changed",
                 "VAM no longer has the version it checked for this call, call again",
             );
-            Err(if asking {
+            Err(if is_copy(call.args) {
+                crate::app_copy::not_copied(changed)
+            } else if asking {
                 not_changed(changed)
             } else {
                 not_pressed(changed)

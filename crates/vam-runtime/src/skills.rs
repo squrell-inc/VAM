@@ -810,6 +810,8 @@ pub fn use_app_tool_spec() -> ToolSpec {
                     "description": "The app's folder, such as apps/petty-cash, its title, or a shared app's page id from the list. Leave out to list the apps."},
             "button": {"type": "string",
                        "description": "The button to press. Leave out to read the app."},
+            "copy": {"type": "boolean",
+                     "description": "true copies a shared app's files into a new folder apps/<name>/ here, to change it. Goes with `app` alone."},
             "values": {"type": "object",
                        "description": "The button's values, named as the app lists them."},
             "query": {"type": "string",
@@ -818,7 +820,7 @@ pub fn use_app_tool_spec() -> ToolSpec {
     });
     ToolSpec {
         name: USE_APP_TOOL_NAME.to_string(),
-        description: "Use an app in this workspace, or one shared with the person. When the person asks for something an app here does, use this tool and not the app's files. With nothing it lists the apps; with `app` (a shared app: its page id from the list) it reads one: its buttons, the values each takes, and its data now; with `button` and `values` it presses a button. Read the app first. A press is real: it runs the app and changes its saved data, and the person may be asked to approve it. If a button takes a list, send many rows in one press. If a press fails, read the app before you press again. When the person wants a number or a list from an app's data, ask it with one SQL query in `query`: it only reads. Read the app first for its tables, and let the query count and add. When you give a number from the data, put the query at the end of your answer.".to_string(),
+        description: "Use an app in this workspace, or one shared with the person. When the person asks for something an app here does, use this tool and not the app's files. With nothing it lists the apps; with `app` (a shared app: its page id from the list) it reads one: its buttons, the values each takes, and its data now; with `button` and `values` it presses a button. Read the app first. A press is real: it runs the app and changes its saved data, and the person may be asked to approve it. If a button takes a list, send many rows in one press. If a press fails, read the app before you press again. When the person wants a number or a list from an app's data, ask it with one SQL query in `query`: it only reads. Read the app first for its tables, and let the query count and add. When you give a number from the data, put the query at the end of your answer. To change a shared app, call with `app` and `copy` true (your level must be change): its files, without its data, come into a new folder here.".to_string(),
         input_schema_json: schema.to_string(),
         execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
             HostExecSpec {
@@ -1950,8 +1952,8 @@ mod tests {
     #[test]
     fn use_app_schema_and_description() {
         use vam_spec::validation::Validate;
-        // UA-R40, UA-R98: what the description says, within 1,000 characters. UA-R19, UA-R80: four
-        // arguments.
+        // UA-R40, UA-R98: what the description says, within 1,000 characters. UA-R19, UA-R80 and
+        // TA-R130: five arguments.
         let spec = use_app_tool_spec();
         assert_eq!(spec.name, USE_APP_TOOL_NAME);
         assert!(matches!(
@@ -1972,6 +1974,7 @@ mod tests {
             "send many rows in one press",
             "shared with the person",
             "its page id from the list",
+            "To change a shared app, call with `app` and `copy` true",
         ] {
             assert!(spec.description.contains(says), "{says}");
         }
@@ -1986,6 +1989,8 @@ mod tests {
         .is_ok());
         assert!(check(serde_json::json!({"app": "apps/x", "query": "SELECT 1"})).is_ok());
         assert!(check(serde_json::json!({"app": "apps/x", "query": 1})).is_err());
+        assert!(check(serde_json::json!({"app": "pg_1", "copy": true})).is_ok());
+        assert!(check(serde_json::json!({"app": "pg_1", "copy": "yes"})).is_err());
         let boot = boot_candidate_tools(&[], "", false);
         assert!(boot.iter().any(|t| t.name == USE_APP_TOOL_NAME));
     }

@@ -42,6 +42,8 @@ fn page(fx: &Fx, owner: &str, space: &str, kind: &str, title: &str) -> String {
         bytes_total: 10,
         asset_count: 0,
         clean_report: "[]",
+        published_by: None,
+        made_from: None,
     });
     made.unwrap().page_id
 }

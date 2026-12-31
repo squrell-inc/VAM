@@ -47,25 +47,29 @@ pub fn answer(request: &CoreRequest, run: &Arc<Run>) -> CoreAnswer {
         Err(faults) => return answers::with_faults(faults),
     };
     run.note_questions(&app.questions);
-    match &request.ask {
-        CoreAsk::Check { old } => check(&app, old.as_ref(), run),
+    open::without_values(request.no_values, || asked(&app, &request.ask, run))
+}
+
+fn asked(app: &App, ask: &CoreAsk, run: &Arc<Run>) -> CoreAnswer {
+    match ask {
+        CoreAsk::Check { old } => check(app, old.as_ref(), run),
         CoreAsk::Trial {
             data_folder,
             copy_folder,
-        } => trial::trial(&app, Path::new(data_folder), copy_folder, run),
-        CoreAsk::Look { data_folder } => look::look(&app, Path::new(data_folder), run),
+        } => trial::trial(app, Path::new(data_folder), copy_folder, run),
+        CoreAsk::Look { data_folder } => look::look(app, Path::new(data_folder), run),
         CoreAsk::Prepare { data_folder } => {
             // With no change missing it has the time of a look; `changes::run` lifts that
             // (FA-R69).
             run.end_within(LOOK_LIMIT);
-            prepare::prepare(&app, Path::new(data_folder), run)
+            prepare::prepare(app, Path::new(data_folder), run)
         }
-        CoreAsk::Sample { data_folder } => sample::sample(&app, Path::new(data_folder), run),
+        CoreAsk::Sample { data_folder } => sample::sample(app, Path::new(data_folder), run),
         CoreAsk::Press {
             data_folder,
             action,
             values,
-        } => press::press(&app, Path::new(data_folder), action, values, run),
+        } => press::press(app, Path::new(data_folder), action, values, run),
     }
 }
 

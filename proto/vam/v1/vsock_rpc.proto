@@ -172,6 +172,12 @@ service VamGuestService {
   rpc RunAppHandler(RunAppHandlerRequest) returns (RunAppHandlerResponse);
   // Asks an app's SQLite file one read-only question, or lists its tables (agent-apps UA-R80).
   rpc AskAppData(AskAppDataRequest) returns (AskAppDataResponse);
+  // Puts a folder of an app's files into the workspace, all files or none, as the
+  // agent's user (TA-R132). It only makes a new folder `apps/<name>`, follows no
+  // link and reads nothing. A request over one frame travels in pieces, as
+  // RunAppHandler's does. A refusal is an envelope error: ALREADY_EXISTS when the
+  // name is taken; nothing was written in that case or in any other.
+  rpc PutNewFolder(PutNewFolderRequest) returns (PutNewFolderResponse);
 }
 
 message ExecuteToolRequest {
@@ -220,6 +226,18 @@ message AskAppDataRequest {
 message AskAppDataResponse {
   bytes answer_json = 1;                  // vam_spec::app_ask::AskAnswer
 }
+
+message PutNewFolderRequest {
+  string folder = 1;                      // apps/<name>, name of [a-z0-9-], at most 64
+  repeated NewFolderFile files = 2;       // Encoded request: at most 2 MiB
+}
+
+message NewFolderFile {
+  string name = 1;                        // A name of an app's file, such as changes/001-a.sql
+  bytes content = 2;
+}
+
+message PutNewFolderResponse {}
 
 message ExecuteToolResponse {
   ToolResult result = 1;

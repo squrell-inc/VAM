@@ -802,6 +802,8 @@ async fn a_space_that_filled_up_while_the_publish_waited_refuses_it() {
                     bytes_total: 0,
                     asset_count: 0,
                     clean_report: "[]",
+                    published_by: None,
+                    made_from: None,
                 })
                 .unwrap();
         }
@@ -1029,6 +1031,8 @@ async fn an_app_with_no_data_set_yet_gets_one_at_the_next_start_and_its_first_pr
             bytes_total: stored.bytes_total,
             asset_count: stored.asset_count,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         })
         .unwrap();
     let page = published.page_id;
