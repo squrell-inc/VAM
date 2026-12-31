@@ -230,6 +230,11 @@ async fn go(
             return;
         }
     };
+    // The workspace may be going by now, as an open looks again (DS-R444).
+    if let Err(reply) = app_call::runnable_agent(store, &page) {
+        refuse(store, call_id, reply);
+        return;
+    }
     match store.get_page_any_owner(&page.page_id) {
         Ok(Some(now)) if now.current_version == page.current_version => {}
         Ok(_) => {

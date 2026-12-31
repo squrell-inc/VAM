@@ -796,6 +796,40 @@ async fn a_walk_ends_a_circle_and_says_why_a_screen_was_not_reached() {
     );
 }
 
+/// A search is said as the only way only without a link, and its note goes once `at` tried it.
+#[tokio::test]
+async fn a_search_is_named_only_while_it_is_the_only_way_and_untried() {
+    let Some(mut app) = Small::new() else { return };
+    let search = |links: Value| {
+        let moves = json!([{"screen": "b", "fields": true}, {"screen": "c"}]);
+        json!({"shown": {"actions": [], "moves": moves, "links": links}})
+    };
+    let c = [("c", drawn(&[], json!({})))];
+    let abc = names(&["a", "b", "c"]);
+    walked(&mut app, &abc, &c, search(json!({"b": ["a", "c"]})));
+    let answer = walk(&app).await;
+    assert_eq!(
+        answer["screens"]["b"], "notReached: only c links to it, and c has no rows in this data",
+        "{answer}"
+    );
+
+    walked(&mut app, &abc, &c, search(json!({"b": ["a"]})));
+    let answer = walk(&app).await;
+    assert_eq!(
+        answer["screens"]["b"], "notReached: only a search form leads to it",
+        "{answer}"
+    );
+    assert!(answer["notes"].to_string().contains("a search"), "{answer}");
+
+    let args = json!({"path": "apps/todo/app.blocks", "presses": [{"at": {"screen": "b"}}]});
+    let setting = app.setting(Some(app.core.clone()), None);
+    let answer = app.run(args, &setting).await.unwrap();
+    assert!(
+        !answer["notes"].to_string().contains("a search"),
+        "{answer}"
+    );
+}
+
 /// FA-R393: a screen that fails stops nothing.
 #[tokio::test]
 async fn a_screen_that_fails_does_not_stop_the_walk() {

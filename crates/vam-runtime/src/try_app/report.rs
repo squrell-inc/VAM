@@ -1,6 +1,6 @@
 //! The answer of a test: one JSON object, kept small (UA-R53, UA-R54).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -178,6 +178,8 @@ pub(super) struct Report {
     notes: Vec<&'static str>,
     /// What the walk says of each screen (full-apps FA-R393).
     screens: BTreeMap<String, String>,
+    /// The screens that an entry with `at` worked from.
+    tried: BTreeSet<String>,
     warnings: Vec<String>,
     /// The last `page` the answer gives, so that a press repeats none.
     last_page: String,
@@ -227,6 +229,7 @@ impl Report {
             changes: Vec::new(),
             notes: Vec::new(),
             screens: BTreeMap::new(),
+            tried: BTreeSet::new(),
             warnings: Vec::new(),
             last_page: String::new(),
         };
@@ -246,12 +249,20 @@ impl Report {
         self.presses.iter().any(|p| p.ran)
     }
 
-    /// What the walk found, and whether it left a search untried.
-    pub(super) fn walked(&mut self, screens: BTreeMap<String, String>, searched: bool) {
+    pub(super) fn tried(&mut self, screen: &str) {
+        self.tried.insert(screen.to_string());
+    }
+
+    /// What the walk found, and the screens that a search leads to.
+    pub(super) fn walked<'a>(
+        &mut self,
+        screens: BTreeMap<String, String>,
+        mut searched: impl Iterator<Item = &'a str>,
+    ) {
         for (name, said) in screens {
             self.screens.insert(name, short(&said, MAX_PAGE_CHARS));
         }
-        if searched {
+        if searched.any(|screen| !self.tried.contains(screen)) {
             self.notes.push(SEARCH_NOT_TRIED);
         }
     }
