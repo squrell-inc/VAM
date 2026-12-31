@@ -13655,9 +13655,9 @@ export interface paths {
         /**
          * Find colleagues by name to tag
          * @description Needs `runs:write`; an App key is refused 403. `q` is trimmed and must be 2 to 64
-         *     characters (400 otherwise). Answers at most 5 active users whose display name (any
-         *     word) or username starts with `q`, ignoring letter case, ordered by label then
-         *     username. Never the caller, a deactivated user, the seeded `operator` and `local`
+         *     characters (400 otherwise). Answers at most 5 active users where each word of `q`
+         *     starts a word of the display name or the username, in any order and ignoring letter
+         *     case, ordered by label then username. Never the caller, a deactivated user, the seeded `operator` and `local`
          *     rows or a `marketplace:` row. `hasAssistant` is true when the person has a primary
          *     agent they may use (the same rule as `GET /v1/me/primary-agent`). Each person is read
          *     from the user row now. More than 60 calls a minute from one user is 429
