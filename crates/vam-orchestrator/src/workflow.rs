@@ -440,6 +440,8 @@ pub struct SqliteWorkflowStore {
     pub(crate) app_use: crate::app_use::AppUse,
     /// `use_app` calls the gate cleared and the tool has not run yet (UA-R30).
     pub(crate) use_app: crate::use_app::Clearances,
+    /// Bound by [`crate::manager::SessionManager::new`]: how `use_app` starts a machine.
+    pub(crate) manager_link: std::sync::RwLock<Option<crate::manager::ManagerLink>>,
     /// Woken when a run reaches a terminal state: a queued message may be able to
     /// start (AR-3.8). A permit is kept, so a wake with no waiter is not lost.
     pub queue_wake: tokio::sync::Notify,
@@ -699,6 +701,7 @@ impl SqliteWorkflowStore {
             unsaved_marks: Default::default(),
             app_use: Default::default(),
             use_app: Default::default(),
+            manager_link: Default::default(),
             queue_wake: tokio::sync::Notify::new(),
             resume_wake: tokio::sync::Notify::new(),
             queue_starting: Mutex::new(HashSet::new()),
@@ -1308,7 +1311,8 @@ impl SqliteWorkflowStore {
                 continuation_generation, approval_message, tool_name, requested_args_json,
                 amendable_schema_json, args_digest, required_roles_json, created_at,
                 expires_at, decision_revision, published, session_id, owner_user_id,
-                approver_user_id, target, always_offered, locked_reason, kind, card_json
+                approver_user_id, target, always_offered, locked_reason, kind, card_json,
+                app_page_id
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, '[]', ?12, ?13, 0, 1, ?14,
                 (SELECT COALESCE(owner_user_id, 'local') FROM runs WHERE run_id = ?2),
                 (SELECT COALESCE(owner_user_id, 'local') FROM runs WHERE run_id = ?2),
@@ -1316,7 +1320,8 @@ impl SqliteWorkflowStore {
                 CASE WHEN ?8 = 'ask_user' THEN 'question'
                      WHEN ?8 = 'propose_change' THEN 'change_proposal'
                      WHEN substr(?17, 1, 7) = 'reauth:' THEN 'reauth'
-                     ELSE 'tool_call' END, ?18)",
+                     ELSE 'tool_call' END, ?18,
+                (SELECT app_page_id FROM hitl_pending WHERE request_id = ?1))",
             params![
                 request_id.urn,
                 key.run_id,
