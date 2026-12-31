@@ -10,6 +10,7 @@ use serde_json::Value;
 use vam_spec::widget_size::{WidgetSize, MAX_COLS, MAX_ROWS};
 
 use crate::error::OrchestratorError;
+use crate::pages::{page_from_row, PAGE_COLUMNS};
 use crate::workflow::SqliteWorkflowStore;
 
 pub const PIN_PREFIX: &str = "pn_";
@@ -273,6 +274,10 @@ fn no_place() -> OrchestratorError {
     )
 }
 
+fn no_page() -> OrchestratorError {
+    OrchestratorError::NotFound("page not found".into())
+}
+
 fn pins_in(conn: &Connection, user: &str) -> Result<Vec<PinRow>, OrchestratorError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {PIN_COLUMNS} FROM pins WHERE user_id = ?1 ORDER BY position, rowid"
@@ -470,8 +475,20 @@ pub(crate) fn place_page_in(
     place: &Place,
     size: Option<WidgetSize>,
 ) -> Result<Placed, OrchestratorError> {
-    let page = crate::pages::page_of(tx, user, page_id)?
-        .ok_or_else(|| OrchestratorError::NotFound("page not found".into()))?;
+    let page = crate::pages::page_of(tx, user, page_id)?.ok_or_else(no_page)?;
+    put_page_in(tx, user, page_id, page.size, place, size)
+}
+
+/// The rest of [`place_page_in`], for a page that `user` may pin and whose own size is
+/// `page_size`.
+fn put_page_in(
+    tx: &Connection,
+    user: &str,
+    page_id: &str,
+    page_size: Option<WidgetSize>,
+    place: &Place,
+    size: Option<WidgetSize>,
+) -> Result<Placed, OrchestratorError> {
     let before = pin_where(tx, "page_id", user, page_id)?;
     let after = match &before {
         Some(pin) => move_in(tx, pin, place, size)?,
@@ -480,7 +497,7 @@ pub(crate) fn place_page_in(
             &NewPin {
                 user_id: user,
                 kind: "page",
-                size: size.or(page.size).unwrap_or(DEFAULT_SIZE),
+                size: size.or(page_size).unwrap_or(DEFAULT_SIZE),
                 page_id: Some(page_id),
                 place: place.clone(),
                 ..Default::default()
@@ -569,6 +586,36 @@ impl SqliteWorkflowStore {
             return Err(already_pinned());
         }
         let placed = place_page_in(&tx, user, page_id, place, size)?;
+        let row = placed.after.ok_or_else(no_place)?;
+        tx.commit()?;
+        Ok(row)
+    }
+
+    /// [`Self::pin_page`] for an app of someone else (team-apps TA-R70). Nothing here asks who
+    /// may pin it: the caller must have asked [`crate::page_share::page_access`] first and got a
+    /// level. That check locks the same connection, so it can't be asked in here.
+    pub fn pin_shared_app(
+        &self,
+        user: &str,
+        page_id: &str,
+        place: &Place,
+        size: Option<WidgetSize>,
+    ) -> Result<PinRow, OrchestratorError> {
+        let user = crate::owner::resolved_owner(user);
+        let mut conn = self.pins_conn()?;
+        let tx = conn.transaction()?;
+        let page = tx
+            .query_row(
+                &format!("SELECT {PAGE_COLUMNS} FROM pages WHERE page_id = ?1 AND kind = 'app'"),
+                params![page_id],
+                page_from_row,
+            )
+            .optional()?
+            .ok_or_else(no_page)?;
+        if pin_where(&tx, "page_id", user, page_id)?.is_some() {
+            return Err(already_pinned());
+        }
+        let placed = put_page_in(&tx, user, page_id, page.size, place, size)?;
         let row = placed.after.ok_or_else(no_place)?;
         tx.commit()?;
         Ok(row)

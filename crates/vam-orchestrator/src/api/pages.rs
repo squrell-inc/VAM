@@ -152,7 +152,7 @@ fn viewer_page_json(state: &AppState, row: &PageRow) -> Value {
 
 /// A colleague's view of a shared app (team-apps TA-R50): their level, and also no thread, which
 /// names a chat of the owner.
-fn shared_app_json(state: &AppState, row: &PageRow, level: Level) -> Value {
+pub(super) fn shared_app_json(state: &AppState, row: &PageRow, level: Level) -> Value {
     let mut page = viewer_page_json(state, row);
     if let Some(o) = page.as_object_mut() {
         o.remove("originThreadId");
