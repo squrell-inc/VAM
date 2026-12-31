@@ -570,7 +570,29 @@ jobs:
           sudo env "PATH=$PATH" "${VENV[@]}" VAM_E2E_SKIP_BUILD=1 VAM_E2E_VAMD="$PWD/target/e2e-bin-vm/vamd" \
             VAM_E2E_TEST_BROKER="$PWD/target/e2e-bin-vm/hsp-echo-broker" \
             VAM_E2E_CLI="$PWD/target/e2e-bin-vm/vam" \
-            scripts/e2e/run.sh --firecracker --budget 40m --out "$RUNNER_TEMP/e2e-fc" 2>&1 | tee "$RUNNER_TEMP/vmlogs/scenarios.log"
+            true
+          # DIAGNOSTIC (not for main): one scenario, many times; then the whole lane if it never failed.
+          ID=image-listing-builds-on-the-node-and-an-agent-runs-on-it
+          lane() { sudo env "PATH=$PATH" "${VENV[@]}" VAM_E2E_SKIP_BUILD=1 VAM_E2E_VAMD="$PWD/target/e2e-bin-vm/vamd" \
+            VAM_E2E_TEST_BROKER="$PWD/target/e2e-bin-vm/hsp-echo-broker" VAM_E2E_CLI="$PWD/target/e2e-bin-vm/vam" \
+            scripts/e2e/run.sh --firecracker --budget 40m "$@"; }
+          dump() { # <out-dir>
+            sudo chown -R "$(id -u)" "$1"
+            echo "::group::full brief $1"; cat "$1"/briefs/$ID.md; echo "::endgroup::"
+            echo "::group::node log $1"
+            sed -E 's/\x1b\[[0-9;]*m//g' "$1"/vamd/vamd.log | grep -aE "on-listed-image|golden|Golden|restore|Restore|boot path|cold|WARN|ERROR|pdf-tools" | grep -av "bake soak" | cut -c1-900 | tail -n 500
+            echo "::endgroup::"
+          }
+          for i in $(seq 1 20); do
+            out="$RUNNER_TEMP/diag-$i"
+            if lane --scenarios "$ID" --out "$out" > "$out.log" 2>&1; then
+              echo "try $i: pass"; sudo grep -ahE "boot path" "$out"/vamd/vamd.log 2>/dev/null | sed -E 's/\x1b\[[0-9;]*m//g' | grep -a on-listed | cut -c1-200 | tail -n 4
+              sudo rm -rf "$out"
+            else
+              echo "try $i: FAIL"; tail -n 8 "$out.log"; dump "$out"; exit 1
+            fi
+          done
+          lane --out "$RUNNER_TEMP/e2e-fc" 2>&1 | tee "$RUNNER_TEMP/vmlogs/scenarios.log" || { [ -f "$RUNNER_TEMP/e2e-fc/briefs/$ID.md" ] && dump "$RUNNER_TEMP/e2e-fc"; exit 1; }
       # ---- apps_speed (full-apps FA8): each in its own step, never beside another. ----
       # The locks of the apps' core on the runner itself, as root (FA-R425): a test that the kernel
       # skips counts as a failure here.
