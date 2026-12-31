@@ -796,7 +796,7 @@ features:
       - a-failed-save-tells-the-owner-once
   - id: apps-shared-with-colleagues
     area: "Workspaces and storage"
-    surface: "API PUT /v1/pages/{id}/audience with levels, GET /v1/pages?shared=true, GET /v1/pages/{id}?since=; notification kind app.shared"
+    surface: "API PUT /v1/pages/{id}/audience with levels, GET /v1/pages?shared=true, GET /v1/pages/{id}?since=; notification kinds app.shared and app.passed_on; PUT /v1/pages/{id}/owner"
     dev: []
     arch: [orchestrator/notifications]
     proves:
@@ -806,6 +806,8 @@ features:
       - an-app-shared-with-you-is-in-your-list
       - an-open-app-hears-of-a-change-and-wakes-no-machine
       - a-colleague-is-told-once-that-an-app-was-shared
+      - an-owner-passes-an-app-on
+      - an-admin-passes-on-the-apps-of-a-closed-account
   - id: deleting-app-data
     area: "Workspaces and storage"
     surface: "API DELETE /v1/apps/{id}/spaces/{space}?appData, POST /v1/admin/reap; CLI vam apps spaces delete --app-data; notification kind workspace.removal_stuck"
