@@ -260,6 +260,8 @@ mod tests {
                 bytes_total: stored.bytes_total,
                 asset_count: stored.asset_count,
                 clean_report: "[]",
+                published_by: None,
+                made_from: None,
             };
             node.store.publish_page_version(&version).unwrap().page_id
         };
@@ -282,6 +284,7 @@ mod tests {
             page: row.clone(),
             space_id: "sp".into(),
             owner: "u".into(),
+            caller: "u".into(),
             agent: Default::default(),
             manifest,
             action: "add".into(),
