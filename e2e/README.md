@@ -43,6 +43,9 @@ stdout and stderr (`/tmp/vam-fc-*`). CI runs it in the advisory `firecracker` jo
 `needs`, so a new firecracker scenario joins the lane without a CI change. Not combinable with
 `--smoke`.
 
+A scenario with `onlyNamed: true` runs only when `--scenarios` names it (never with `--all`, `--smoke`, `--tags` or the
+lane's own selection), and then on either lane. `--firecracker --scenarios a,b` runs exactly those.
+
 A pull request that does not need the paid lane carries the `skip-vm-lane` label: the `changes`
 job then sets `vm=false` and the `firecracker` job does not start. Push and `workflow_dispatch`
 runs ignore the label. The label is read when the run starts, so open such a PR as a draft (a draft
@@ -676,7 +679,8 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   (a path from the repo root) with an empty environment plus `VAM_URL`, `VAM_APP_KEY` and `VAM_APP_ID`
   (the `app` piece `as`), `VAM_MODEL` (the run's model), `VAM_MOCK_SCRIPT` (text to append to every
   prompt so the mock finds the scenario's script; empty for a real model), `VAM_OWNER_TOKEN` (the key of the `org` piece `ownerAs`, only when named) and
-  `NODE_EXTRA_CA_CERTS`. `exit` is `ok` or `fail` and is required; `contains` and `absent` read the combined
+  `NODE_EXTRA_CA_CERTS`, `VAM_OUT` (the run's folder), `VAM_LOG` (vamd's log) and the host's `VAM_SPEED_*`
+  settings. `exit` is `ok` or `fail` and is required; `contains` and `absent` read the combined
   output; `sends` lists the `e2e-step:<label>` labels of the model messages the script sends, so `check`
   can match them with the `mock:` rules. Keys are scrubbed from the failure text. A script that is not in the
   tree yet, a wrong exit, a missing text or a hang (`timeout`, 60 s by default) is `product`; a missing

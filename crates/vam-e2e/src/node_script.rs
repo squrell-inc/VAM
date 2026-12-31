@@ -2,7 +2,8 @@
 //! runner's vamd, holding an App key (and, when asked, the owner's key for approvals).
 //!
 //! The script gets an empty environment except `PATH`, `VAM_URL`, `VAM_APP_KEY`, `VAM_APP_ID`,
-//! `VAM_OWNER_TOKEN` (only with `ownerAs`) and `NODE_EXTRA_CA_CERTS` (the runner's CA). Keys are
+//! `VAM_OWNER_TOKEN` (only with `ownerAs`), `NODE_EXTRA_CA_CERTS` (the runner's CA), `VAM_OUT`
+//! (the run's folder), `VAM_LOG` (vamd's log) and the host's `VAM_SPEED_*` settings. Keys are
 //! scrubbed from the output the report shows. A missing `node` is `env`; a script that does not
 //! exist, a wrong exit, a missing or forbidden text, or a hang is `product`. This module is a
 //! child of `engine`; the format is in `scenario.rs`.
@@ -31,13 +32,11 @@ impl Engine {
             Fail::new(Class::Scenario, "an App key for the app piece", "none yet")
         })?;
         let owner = match &x.owner_as {
-            Some(a) => Some(self.key_of(Some(a))?.ok_or_else(|| {
-                Fail::new(
-                    Class::Scenario,
-                    "a key for the `ownerAs` org piece",
-                    "none yet",
-                )
-            })?),
+            // The `org-admin` piece has no key of its own: it is the node's first key.
+            Some(a) => Some(
+                self.key_of(Some(a))?
+                    .unwrap_or_else(|| self.api.key().to_string()),
+            ),
             None => None,
         };
         let app_id = self.expand_draft_urns(&format!("{{{{app:{}}}}}", x.as_), false)?;
@@ -71,6 +70,12 @@ impl Engine {
         if let Some(ca) = self.api.ca_path() {
             cmd.env("NODE_EXTRA_CA_CERTS", ca);
         }
+        if let Some(dir) = &self.run_dir {
+            cmd.env("VAM_OUT", dir)
+                .env("VAM_LOG", dir.join("vamd").join("vamd.log"));
+        }
+        // The settings of a measuring script (`VAM_SPEED_ROUNDS`), which a scenario can't name.
+        cmd.envs(std::env::vars().filter(|(k, _)| k.starts_with("VAM_SPEED_")));
         let mut child = cmd.spawn().map_err(|e| {
             Fail::new(
                 Class::Env,

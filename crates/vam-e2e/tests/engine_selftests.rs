@@ -649,12 +649,14 @@ fn selection_rules() {
         "a selector is required"
     );
     // `--all` takes every scenario; `--smoke` every non-retired process one without the `slow` tag.
-    let n = cat.scenarios.len();
+    // Neither takes an `onlyNamed` one.
+    let n = cat.scenarios.iter().filter(|(_, s)| !s.only_named).count();
     let process = cat
         .scenarios
         .iter()
         .filter(|(_, s)| {
-            s.needs == vam_e2e::scenario::Needs::Process
+            !s.only_named
+                && s.needs == vam_e2e::scenario::Needs::Process
                 && s.status != vam_e2e::scenario::Status::Retired
                 && !s.tags.iter().any(|t| t == "slow")
         })
