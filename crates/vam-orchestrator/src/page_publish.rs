@@ -131,6 +131,14 @@ fn publish_rate() -> &'static PublishRate {
 /// Most warnings the answer for an app carries (UA-R5). The stored report keeps all of them.
 const MAX_ANSWER_WARNINGS: usize = 10;
 
+/// What a publish of an app with a `page.json` hears (full-apps FA-R404). It asks for nothing: such
+/// an app, the Today app among them, is published as before.
+const OLD_FORMAT_WARNING: &str =
+    "This app is of the older kind, with a page.json. It is published \
+    and keeps working. This format goes away in a later version of VAM.";
+/// Where that warning stands in the stored report.
+const OLD_FORMAT_PATH: &str = "/format";
+
 /// The content types the asset route serves (lane 1's allow-list).
 pub const ASSET_TYPES: &[&str] = &[
     "image/png",
@@ -852,7 +860,14 @@ fn prepare_app(
     warnings.extend(fit.map(|text| (FIT_PATH.to_string(), text)));
     warnings.extend(from_data);
     warnings.extend(blocks_warnings);
-    app_version(pinned, warnings, data)
+    // Last in the list; the answer keeps it also when there are more than it carries.
+    warnings.push((OLD_FORMAT_PATH.to_string(), OLD_FORMAT_WARNING.to_string()));
+    let cut = warnings.len() > MAX_ANSWER_WARNINGS;
+    let mut version = app_version(pinned, warnings, data);
+    if let Some(last) = version.answer_warnings.last_mut().filter(|_| cut) {
+        *last = OLD_FORMAT_WARNING.to_string();
+    }
+    version
 }
 
 /// An app version of `pinned` files, with the warnings as `(path, message)`.
@@ -4171,7 +4186,7 @@ mod tests {
     async fn an_apps_warnings_are_in_the_answer_and_the_report() {
         let (_, out) = publish_app(&app_manifest(), APP_PAGE, &[]).await;
         let answer: Value = serde_json::from_str(&out.unwrap()).unwrap();
-        assert!(answer.get("warnings").is_none(), "{answer}");
+        assert_eq!(answer["warnings"], json!([OLD_FORMAT_WARNING]), "{answer}");
 
         let mut m = app_manifest();
         for i in 0..9 {
@@ -4191,10 +4206,11 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("action pay has askFirst false"));
-        assert!(shown[2..].iter().all(|w| w
+        assert!(shown[2..9].iter().all(|w| w
             .as_str()
             .unwrap()
             .contains("is not used by any Form or Button")));
+        assert_eq!(shown[9], OLD_FORMAT_WARNING);
         let v = f
             .store
             .page_versions_for_run(&f.run)
@@ -4202,11 +4218,38 @@ mod tests {
             .pop()
             .unwrap();
         let report: Vec<Value> = serde_json::from_str(&v.clean_report).unwrap();
-        // Two names, and eleven actions no button uses.
-        assert_eq!(report.len(), 13);
+        // Two names, eleven actions no button uses, and the older kind.
+        assert_eq!(report.len(), 14);
+        assert_eq!(report[13]["message"], OLD_FORMAT_WARNING);
         assert_eq!(report[0]["path"], "/actions/delete_row/askFirst");
         assert_eq!(report[0]["message"], shown[0]);
         assert_eq!(report[12].as_object().unwrap().len(), 2);
+    }
+
+    /// FA-R404: an app with a `page.json` is still published, and hears once, after all else, that
+    /// its format goes away.
+    #[tokio::test]
+    async fn an_old_app_is_published_with_one_warning_that_its_format_goes_away() {
+        let mut m = app_manifest();
+        m["actions"]["pay"] = json!({ "askFirst": false });
+        let (f, out) = publish_app(&m, APP_PAGE, &[]).await;
+        let answer: Value = serde_json::from_str(&out.unwrap()).unwrap();
+        assert_eq!(answer["version"], 1);
+        let shown = answer["warnings"].as_array().unwrap();
+        assert!(shown.len() > 1, "{answer}");
+        assert_eq!(shown[shown.len() - 1], OLD_FORMAT_WARNING);
+        assert_eq!(shown.iter().filter(|w| *w == OLD_FORMAT_WARNING).count(), 1);
+        let v = f
+            .store
+            .page_versions_for_run(&f.run)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let report: Vec<Value> = serde_json::from_str(&v.clean_report).unwrap();
+        assert_eq!(
+            report.last().unwrap(),
+            &json!({ "path": "/format", "message": OLD_FORMAT_WARNING })
+        );
     }
 
     /// AL-R262: what wastes the width comes first, and the app is published all the same.
