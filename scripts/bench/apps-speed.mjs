@@ -236,30 +236,33 @@ if (!JSON.stringify(last.json.page?.clean ?? {}).includes("Person 05000")) {
 }
 for (let i = 0; i < 3; i++) await call("open", crm, {});
 
-const openRows = [];
-for (let i = 0; i < ROUNDS; i++) openRows.push(await measured("open", crm, {}));
-results.goals.push(summary("Open the app while its machine is awake", [100, 200], openRows));
-
-const changeRows = [];
-for (let i = 0; i < ROUNDS; i++) changeRows.push(await measured("open", crm, { at: await personAt(i + 1) }));
-results.goals.push(summary("Change the screen", [200, 400], changeRows));
-
-const sqlRows = [];
-for (let i = 0; i < ROUNDS; i++) {
-  const at = await personAt(i + 1);
-  sqlRows.push(await measured("press", crm, { action: "add_note", input: { person: at.values.id, what: `Speed note ${i}` }, at }));
+// The awake rows hold only answers that found the machine awake. One that started a machine is
+// dropped, counted and said, and another is measured in its place.
+results.coldAmongAwake = 0;
+const warm = [];
+async function awake(step, goals, one) {
+  const rows = [];
+  for (let i = 0; rows.length < ROUNDS && i < 2 * ROUNDS; i++) {
+    const row = await one(i);
+    if (row.coldStart === false) rows.push(row);
+    else results.coldAmongAwake++;
+  }
+  if (rows.length < ROUNDS) results.notRun.push(`${step}: only ${rows.length} of ${ROUNDS} found the machine awake`);
+  if (rows.length) results.goals.push(summary(step, goals, rows));
+  warm.push(...rows);
 }
-results.goals.push(summary("A press with SQL (add_note)", [200, 400], sqlRows));
 
-const jsRows = [];
-for (let i = 0; i < ROUNDS; i++) {
+await awake("Open the app while its machine is awake", [100, 200], () => measured("open", crm, {}));
+await awake("Change the screen", [200, 400], async (i) => measured("open", crm, { at: await personAt(i + 1) }));
+await awake("A press with SQL (add_note)", [200, 400], async (i) => {
+  const at = await personAt(i + 1);
+  return measured("press", crm, { action: "add_note", input: { person: at.values.id, what: `Speed note ${i}` }, at });
+});
+await awake("A press with JavaScript (add_person)", [200, 400], async (i) => {
   const at = await personAt(i + 1);
   const input = { name: `Speed ${process.pid} ${Date.now()} ${i}`, company: "Speed works" };
-  jsRows.push(await measured("press", crm, { action: "add_person", input, at }));
-}
-results.goals.push(summary("A press with JavaScript (add_person)", [200, 400], jsRows));
-const warm = [...openRows, ...changeRows, ...sqlRows, ...jsRows];
-results.coldAmongAwake = openRows.concat(changeRows).filter((r) => r.coldStart !== false).length;
+  return measured("press", crm, { action: "add_person", input, at });
+});
 
 const coldRows = [];
 let attempts = 0;
@@ -271,7 +274,7 @@ while (coldRows.length < ROUNDS && attempts < 2 * ROUNDS) {
 if (coldRows.length < ROUNDS) results.notRun.push(`only ${coldRows.length} of ${ROUNDS} clicks found the machine asleep`);
 if (coldRows.length) results.goals.push(summary("First click after the machine slept (open at a screen)", [500, 1000], coldRows));
 if (results.coldAmongAwake) {
-  results.notRun.push(`${results.coldAmongAwake} of the awake opens started a machine; they are counted in the awake rows`);
+  results.notRun.push(`${results.coldAmongAwake} awake opens or presses started a machine; they are not counted in the awake rows`);
 }
 if (warm.some((r) => !r.parts)) results.notRun.push("some requests had no timing line of the node");
 

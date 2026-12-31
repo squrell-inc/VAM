@@ -55,6 +55,10 @@ on:
         description: "Start no trial unless this many USD of max_usd_per_job are left (e.g. 1). Empty: no reserve. Not with slices"
         required: false
         default: ""
+      spent_usd:
+        description: "The CRM from one message, paid: what its earlier dispatches spent in USD, as the last one printed it (0 for the first)"
+        required: false
+        default: ""
       scenarios:
         description: "Comma list of scenario ids (default: the 0.1.0 bench scenarios)"
         required: false
@@ -113,6 +117,7 @@ jobs:
           PROFILES: ${{ inputs.profiles || 'base' }}
           MODE: ${{ inputs.mode || 'on' }}
           MOCK: ${{ inputs.mock }}
+          SCENARIOS_IN: ${{ inputs.scenarios }}
         run: |
           if [ "$MODE" != "on" ]; then
             echo "::error::mode=$MODE is not available yet: the runner has no machine-off flag. Use mode=on."
@@ -124,6 +129,12 @@ jobs:
              | ($p | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != "")))[] as $profile
              | {model: $model, profile: $profile}]')
           [ "$(jq length <<<"$matrix")" -gt 0 ] || { echo "::error::empty models or profiles"; exit 1; }
+          # The CRM from one message has one money total (full-apps FA-R430): one paid job a dispatch,
+          # and no "Re-run jobs", which would spend again from the same spent_usd.
+          if [ "$MOCK" != "true" ] && [[ "$SCENARIOS_IN" == *a-model-builds-a-crm-from-one-message* ]]; then
+            [ "$(jq length <<<"$matrix")" = 1 ] || { echo "::error::the CRM from one message takes one model and one profile a dispatch"; exit 1; }
+            [ "$GITHUB_RUN_ATTEMPT" = 1 ] || { echo "::error::the CRM from one message is not re-run: dispatch it again with the new spent_usd"; exit 1; }
+          fi
           echo "matrix=$(jq -c '{include: .}' <<<"$matrix")" >> "$GITHUB_OUTPUT"
           jq -r '.[] | "- \(.model) / \(.profile)"' <<<"$matrix" | { echo "### bench plan"; cat; } >> "$GITHUB_STEP_SUMMARY"
 
@@ -151,6 +162,7 @@ jobs:
       MAX_USD: ${{ inputs.max_usd_per_job || '2' }}
       STOP_RUN_USD: ${{ inputs.stop_run_usd }}
       RESERVE_USD: ${{ inputs.reserve_usd }}
+      SPENT_USD: ${{ inputs.spent_usd }}
       SCENARIOS_IN: ${{ inputs.scenarios }}
       GRID: ${{ inputs.grid }}
       SLICES: ${{ inputs.slices }}
@@ -294,6 +306,7 @@ jobs:
             # The money guards of a paid run (full-apps FA-R430).
             [ -z "$STOP_RUN_USD" ] || args+=(--stop-run-usd "$STOP_RUN_USD")
             [ -z "$RESERVE_USD" ] || args+=(--reserve-usd "$RESERVE_USD")
+            [ -z "$SPENT_USD" ] || args+=(--spent-usd "$SPENT_USD")
           fi
           rc=0
           if [ "$IS_MOCK" = "true" ]; then
@@ -303,6 +316,13 @@ jobs:
             # However this step ends, search the output for this exact key (on stdin; as root, who owns the
             # files). Only a clean scan sets KEY_SCAN, and the Key grep step drops the output without it.
             trap 'printf "%s" "$VERCEL_AI_GATEWAY_KEY" | sudo scripts/ci/bench-key-scan.sh "$OUT" "$RUNNER_TEMP/vmlogs" || exit 1; echo "KEY_SCAN=clean" >> "$GITHUB_ENV"' EXIT
+            # The CRM from one message (full-apps FA-R430): the free run goes first, so that no money is
+            # spent on a broken setup. `sudo env` passes no key on to it.
+            if [[ "$BENCH_SCENARIOS" == *a-model-builds-a-crm-from-one-message* ]]; then
+              sudo env "PATH=$PATH" "${VENV[@]}" VAM_E2E_SKIP_BUILD=1 VAM_E2E_VAMD="$VAMD_BIN" VAM_E2E_TEST_BROKER="$(dirname "$VAMD_BIN")/hsp-echo-broker" VAM_E2E_CLI="$(dirname "$VAMD_BIN")/vam" \
+                scripts/e2e/run.sh --budget 30m --firecracker --bench --mock -k 1 --task-set-version "$TASK_SET" --scenarios "$BENCH_SCENARIOS" --out "$RUNNER_TEMP/bench-free" \
+                2>&1 | tee "$RUNNER_TEMP/vmlogs/bench-free.log" || { echo "::error::the free run failed: no paid run"; exit 1; }
+            fi
             # A throwaway vault: fresh master key for this job, masked, never written to a file.
             MASTER=$(openssl rand -hex 32)
             echo "::add-mask::$MASTER"
