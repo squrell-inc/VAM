@@ -169,6 +169,7 @@ One pull request, after TA2's first two are in the lane. It can be built beside 
 | 2026-12-31 | TA-R107 | A | coordinator for Roshan | | A repeated call that is refused after its first call reached the app says that it may have saved, not "nothing was pressed" |
 | 2026-12-31 | TA-R105 | A | coordinator for Roshan | | A press on a full node answers `machine_unavailable`, as a question does (TA-R104) |
 | 2026-12-31 | TA-R103 (with FA-R396) | B | coordinator 2026-12-31 | | A read with `at`, of one screen of a shared app, starts the app's machine if it sleeps, as a `query` does (TA-R104) |
+| 2026-12-30 | TA-R109 | B | coordinator for Roshan | | A list marks the chat too when someone else published the person's own app last |
 
 ## Questions to the owner
 

@@ -5,8 +5,7 @@ description: >
   A colleague with change may not publish an approvers-only button as free. The owner may, with a card that names the button, and going back after that is not refused.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: when.4, class: product }
+status: active
 given:
   - org-admin
   - agent-that-changes-shared-apps

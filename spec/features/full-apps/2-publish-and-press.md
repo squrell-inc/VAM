@@ -268,6 +268,7 @@ stand-in is needed.
 | 2026-12-30 | FA-R43 | B | Roshan 2026-12-30 04:20Z | | A moved app needs no agent, and its machine has the node's image and size (TA-R11, TA-R12). From `team-apps/1-own-place.md`. |
 | 2026-12-30 | FA-R46 | B | Roshan 2026-12-30 04:20Z | | A press or an open that waits during the move goes on in the new place (TA-R9). From `team-apps/1-own-place.md`. |
 | 2026-12-30 | FA-R30 | B | Roshan 2026-12-30 04:20Z | | The old folder of a moved app can't publish (TA-R16). From `team-apps/1-own-place.md`. |
+| 2026-12-30 | FA-R30, FA-R32, FA-R38 | B | coordinator for Roshan | | From a linked folder a publish goes to the shared app: all requests go to the app's own place, after a card (team-apps TA-R135, TA-R137, TA-R138) |
 
 ## Questions to the owner
 

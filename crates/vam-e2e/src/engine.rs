@@ -3691,12 +3691,14 @@ fn get_path<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
     for seg in path.split('.') {
         cur = match cur {
             Value::Object(m) => m.get(seg)?,
-            // `key=value` picks the element of an array whose `key` is the string `value`
-            // (`status.base.runtimes.name=python.version`).
+            // `key=value` picks the element of an array whose `key` is the string or number
+            // `value` (`status.base.runtimes.name=python.version`, `versions.version=3`).
             Value::Array(a) => match seg.split_once('=') {
-                Some((k, want)) => a
-                    .iter()
-                    .find(|e| e.get(k).and_then(Value::as_str) == Some(want))?,
+                Some((k, want)) => a.iter().find(|e| match e.get(k) {
+                    Some(Value::String(s)) => s == want,
+                    Some(Value::Number(n)) => n.to_string() == want,
+                    _ => false,
+                })?,
                 None => a.get(seg.parse::<usize>().ok()?)?,
             },
             _ => return None,

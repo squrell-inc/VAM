@@ -5,8 +5,7 @@ description: >
   With use there is no copy, no versions and no going back. A member who loses change after the copy is refused at publish with no card.
 tags: [workspace, apps]
 needs: process
-status: pending
-expectFail: { step: when.6, class: product }
+status: active
 given:
   - org-admin
   - agent-that-changes-shared-apps
