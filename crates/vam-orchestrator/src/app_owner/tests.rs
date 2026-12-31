@@ -215,6 +215,45 @@ async fn an_app_passed_on_says_the_note_about_typed_values_again() {
     assert_eq!(due().unwrap(), Some(true));
 }
 
+/// What the old owner's own presses left goes with the change; other people's stays (TA-R184).
+#[tokio::test]
+async fn an_app_passed_on_keeps_no_values_of_the_old_owner() {
+    let rig = shared_as(named(&[("bob", Level::Use)])).await;
+    let page = &rig.page;
+    for who in ["alice", "carol"] {
+        rig.sql(&format!(
+            "INSERT INTO page_app_calls (call_id, page_id, space_id, user_id, input_sha256,
+                 status, created_at)
+             VALUES ('press-of-{who}', '{page}', '{SPACE}', '{who}', 'h', 'ok', 0)"
+        ));
+        rig.sql(&format!(
+            "INSERT INTO app_values (call_id, page_id, state, values_json, created_at)
+             VALUES ('press-of-{who}', '{page}', 'kept', '{{}}', 0)"
+        ));
+    }
+
+    pass(&rig, "alice", "bob").await.unwrap();
+
+    let left = |who: &str| {
+        let conn = rig.node.store.connection.lock().unwrap();
+        let sql = "SELECT v.state, v.values_json, c.input_sha256 FROM app_values v
+             JOIN page_app_calls c ON c.call_id = v.call_id WHERE v.call_id = ?1";
+        conn.query_row(sql, [format!("press-of-{who}")], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .unwrap()
+    };
+    assert_eq!(left("alice"), ("gone".into(), None, None));
+    assert_eq!(
+        left("carol"),
+        ("kept".into(), Some("{}".into()), Some("h".into()))
+    );
+}
+
 /// The data's history names no run of an earlier owner (TA-R203).
 #[tokio::test]
 async fn the_history_names_no_run_of_the_owner_before() {

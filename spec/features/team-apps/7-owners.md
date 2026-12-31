@@ -68,7 +68,7 @@ Status: met
 Proves: an-owner-passes-an-app-on; Unproven (unit test: vam-orchestrator VAM stopped before and after the commit; each table that names an owner; a machine that can't save)
 Status: met
 
-**TA-R202** WHEN the owner changes THE SYSTEM SHALL keep the page id, the address, versions, data, history, activity, pins, approvers and everyone's level, take away the new owner's own row in the list of people, and give an old owner whose account is open the level "change", not as an approver, which the new owner can take away. An app that only its owner had is then shared with the old owner. This may make 51 named people; the next save asks for 50 (question 5).
+**TA-R202** WHEN the owner changes THE SYSTEM SHALL keep the page id, the address, versions, data, history, activity, pins, approvers and everyone's level, take away the new owner's own row in the list of people, and give an old owner whose account is open the level "change", not as an approver, which the new owner can take away. The values typed in the old owner's own presses, and the hashes of what they sent, are deleted in the same commit (TA-R184); other people's stay. An app that only its owner had is then shared with the old owner. This may make 51 named people; the next save asks for 50 (question 5).
 Proves: an-owner-passes-an-app-on; Unproven (unit test: vam-orchestrator each audience, 50 named people, a closed old owner)
 Status: met
 
@@ -154,6 +154,7 @@ One pull request. Needs phase 2 only. Can be built beside phases 4, 5 and 6; the
 | 2026-12-30 | TA-R53 | B | coordinator for Roshan | | Sharing and deleting no longer wait for good (TA-R200). In the design |
 | 2026-12-30 | TA-R59 | B | coordinator for Roshan | | A second kind of notice about shared apps (TA-R205) |
 | 2026-12-31 | TA-R200 | B | coordinator for Roshan | | The check "that person is the owner already" (400) comes after access (403, 404), not with the body: a stranger can't learn that an app exists (TA-R46). Body and `person_not_active` stay first |
+| 2026-12-31 | TA-R202 | B | coordinator for Roshan, 2026-12-31 | | The values and hashes of the old owner's own presses are deleted when the app is passed on; other people's stay |
 
 ## Questions to the owner
 

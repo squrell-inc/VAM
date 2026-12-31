@@ -1104,6 +1104,7 @@ R200: 7.2, 7.6. R201: 7.3 to 7.5. R202: 7.4, 7.5. R203: 7.10. R204: 7.1, 7.2. R2
 | 2026-12-31 | 6 | Narrowed which secrets typed values are checked against (TA-R183 reworded; replaces the rule of the row above). An approvers-only button is also refused to an agent in a shared app before its machine is started. Unit tests updated and added |
 | 2026-12-31 | 7 | W3: the notice, no earlier chat or run for the new owner, `openapi.yaml`, docs. Phase 4 merged in. Scoreboard: `an-owner-passes-an-app-on` active; the CI line (11) and phase 4's 4 shared-app scenarios pass; lib tests of the wave green; fmt, `cargo check --workspace`, clippy of `vam-orchestrator` and `vam-e2e` clean; wall time not recorded |
 | 2026-12-31 | 6 | Phase 7 merged in: one `app_events`, the `owner` entry names people, `app_told` is emptied with a new owner (TA-R205), TA-R183 reworded |
+| 2026-12-31 | 6, 7 | TA-R183: the 16 characters are counted without whitespace. TA-R184, TA-R202: passing an app on deletes the values and hashes of the old owner's own presses. Unit tests added |
 
 ### Found in W7 (phase 6)
 - A scenario that presses more than 10 times in a row has to wait: 30 a minute per person, 10 at once.
