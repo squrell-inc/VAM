@@ -145,7 +145,7 @@ Status: met
 
 ### Going back a version
 
-**TA-R146** WHEN an editor sends `POST .../versions/restore` THE SYSTEM SHALL make a new version from `app.blocks`, `queries.sql`, `actions.sql` and the pictures of the asked version, with `tables.sql`, `sample.sql`, `changes/` and the title of the newest one, so that no data and no table changes.
+**TA-R146** WHEN an editor sends `POST .../versions/restore` THE SYSTEM SHALL make a new version from every file of the asked version (the screens, questions, buttons, parts, logic, design and pictures) but `tables.sql`, `sample.sql` and `changes/`, which come with the title from the newest one, so that no data and no table changes.
 Proves: going-back-a-version-keeps-todays-data
 Contract: `POST /v1/pages/{id}/versions/restore`, 200
 Status: met

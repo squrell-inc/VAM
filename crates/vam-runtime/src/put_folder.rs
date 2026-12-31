@@ -20,7 +20,6 @@ use vam_spec::app_files;
 use vam_spec::v1::PutNewFolderRequest;
 
 /// The folder of the change files, the one folder an app has.
-const CHANGES: &str = "changes";
 const FOLDER: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
 
 /// Why nothing was written.
@@ -251,9 +250,10 @@ struct Staging<'a> {
     apps: &'a OwnedFd,
     name: CString,
     folder: OwnedFd,
-    changes: Option<OwnedFd>,
-    /// The files made: whether in `changes/`, and the name.
-    files: Vec<(bool, CString)>,
+    /// The folders made inside it, such as `changes/` and `screens/`: name and descriptor.
+    subs: Vec<(CString, OwnedFd)>,
+    /// The files made: the folder in `subs`, if any, and the name.
+    files: Vec<(Option<usize>, CString)>,
 }
 
 impl<'a> Staging<'a> {
@@ -270,7 +270,7 @@ impl<'a> Staging<'a> {
                     apps,
                     name,
                     folder,
-                    changes: None,
+                    subs: Vec::new(),
                     files: Vec::new(),
                 }),
                 Err(e) => {
@@ -284,19 +284,26 @@ impl<'a> Staging<'a> {
         ))
     }
 
+    /// The place in `subs` of the folder `name`, made when it is not there yet.
+    fn sub(&mut self, name: &str) -> Result<usize, PutFolderError> {
+        let name = c_name(name)?;
+        if let Some(at) = self.subs.iter().position(|(made, _)| *made == name) {
+            return Ok(at);
+        }
+        make_at(&self.folder, &name)?;
+        let opened = open_at(&self.folder, &name, FOLDER, 0)?;
+        self.subs.push((name, opened));
+        Ok(self.subs.len() - 1)
+    }
+
     fn put(&mut self, path: &str, content: &[u8]) -> Result<(), PutFolderError> {
         let (sub, file) = match path.split_once('/') {
-            Some((_, file)) => (true, file),
-            None => (false, path),
+            Some((folder, file)) => (Some(self.sub(folder)?), file),
+            None => (None, path),
         };
-        if sub && self.changes.is_none() {
-            let changes = c_name(CHANGES)?;
-            make_at(&self.folder, &changes)?;
-            self.changes = Some(open_at(&self.folder, &changes, FOLDER, 0)?);
-        }
-        let folder = match &self.changes {
-            Some(changes) if sub => changes,
-            _ => &self.folder,
+        let folder = match sub {
+            Some(at) => &self.subs[at].1,
+            None => &self.folder,
         };
         let file = c_name(file)?;
         let flags =
@@ -312,7 +319,8 @@ impl<'a> Staging<'a> {
 
     /// Modes of the folders, and all of it on the disk, before it gets its name.
     fn finish(&self) -> Result<(), PutFolderError> {
-        for folder in self.changes.iter().chain([&self.folder]) {
+        let subs = self.subs.iter().map(|(_, folder)| folder);
+        for folder in subs.chain([&self.folder]) {
             set_mode(folder, 0o755)?;
             std::fs::File::from(folder.try_clone()?).sync_all()?;
         }
@@ -327,13 +335,13 @@ impl<'a> Staging<'a> {
 
     fn remove(&self) {
         for (sub, file) in &self.files {
-            match &self.changes {
-                Some(changes) if *sub => remove_at(changes, file, 0),
-                _ => remove_at(&self.folder, file, 0),
+            match sub {
+                Some(at) => remove_at(&self.subs[*at].1, file, 0),
+                None => remove_at(&self.folder, file, 0),
             }
         }
-        if let Ok(changes) = c_name(CHANGES) {
-            remove_at(&self.folder, &changes, libc::AT_REMOVEDIR);
+        for (name, _) in &self.subs {
+            remove_at(&self.folder, name, libc::AT_REMOVEDIR);
         }
         remove_at(self.apps, &self.name, libc::AT_REMOVEDIR);
     }

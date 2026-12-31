@@ -42,8 +42,8 @@ pub type Files = BTreeMap<String, String>;
 const SCREEN: &str = "app.blocks";
 const QUERIES: &str = "queries.sql";
 const ACTIONS: &str = "actions.sql";
-const TABLES: &str = "tables.sql";
-const SAMPLE: &str = "sample.sql";
+pub const TABLES: &str = "tables.sql";
+pub const SAMPLE: &str = "sample.sql";
 /// The files that an app may have; all but the last are needed.
 pub const NAMES: [&str; 5] = [SCREEN, QUERIES, ACTIONS, TABLES, SAMPLE];
 /// The folder of the change files (FA-R60).
