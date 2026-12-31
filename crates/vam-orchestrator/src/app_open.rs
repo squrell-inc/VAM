@@ -44,6 +44,7 @@ use crate::page_calls::{status, Reply};
 use crate::page_publish::{self, AppData};
 use crate::pages::PageRow;
 use crate::small_app::{self, Answered, OPEN_LOOK_GRACE};
+use crate::timing::{app_cold, app_finish, app_part, app_timed, AppPart, AppTimer};
 use crate::workflow::SqliteWorkflowStore;
 
 /// Opens and stays a minute, per user per page (FA-R168).
@@ -118,13 +119,16 @@ pub(crate) async fn open(job: OpenJob) -> Reply {
             return reply;
         }
     }
-    let task = tokio::spawn(async move {
+    let timer = AppTimer::start("open", &job.page.page_id);
+    let task = tokio::spawn(app_timed(timer.clone(), async move {
         let started = std::time::Instant::now();
-        match looked(&job).await {
+        let reply = match looked(&job).await {
             Ok(seen) => drawn(&job.store, seen, started).await,
             Err(reply) => reply,
-        }
-    });
+        };
+        app_finish(&timer, reply.http_status);
+        reply
+    }));
     task.await.unwrap_or_else(|_| {
         Reply::error(
             500,
@@ -274,10 +278,12 @@ pub(crate) async fn looked(job: &OpenJob) -> Result<Seen, Reply> {
     let until = tokio::time::Instant::now() + OPEN_WAIT;
     let busy = || busy_reply(Busy::Timeout);
     loop {
+        let asked_at = std::time::Instant::now();
         let turn = queues()
             .open_turn(&job.page.space_id, until)
             .await
             .map_err(busy_reply)?;
+        app_part(AppPart::Line, asked_at);
         let seen = in_the_turn(job).await;
         drop(turn);
         match seen {
@@ -285,7 +291,9 @@ pub(crate) async fn looked(job: &OpenJob) -> Result<Seen, Reply> {
             Err(NotSeen::No(reply)) => return Err(reply),
             Err(NotSeen::Later) => {
                 let again = tokio::time::Instant::now() + AGAIN_AFTER;
+                let waiting = std::time::Instant::now();
                 tokio::time::sleep_until(again.min(until)).await;
+                app_part(AppPart::Line, waiting);
                 // A free place is given after the time too, so the time is looked at here.
                 if tokio::time::Instant::now() >= until {
                     return Err(busy());
@@ -317,10 +325,16 @@ async fn in_the_turn(job: &OpenJob) -> Result<Seen, NotSeen> {
         label: crate::spaces::mint_id("app-open-"),
         cap: OPEN_CAP,
     };
+    let starting = std::time::Instant::now();
     let target = machine_for_open(&need).await.map_err(|not| match not {
         NotNow::Later => NotSeen::Later,
         NotNow::No(reply) => NotSeen::No(reply),
-    })?;
+    });
+    app_part(AppPart::Machine, starting);
+    let target = target?;
+    if target.cold_start {
+        app_cold();
+    }
     // Opens count as use, also one that fails from here on (FA-R166).
     store
         .app_use
