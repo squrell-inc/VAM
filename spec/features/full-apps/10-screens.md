@@ -277,3 +277,4 @@ All run as process tests with the real core. On a real machine: FA8.
 | 2026-12-30 | AL-R210 | B | coordinator 2026-12-30T19:20Z | | In apps made of files `Nav` names routes, with 1 to 8 entries (FA-R244) |
 | 2026-12-30 | FA-R246 | A | told to the coordinator 2026-12-30 | | Clarifies how a menu entry differs from a `Go`: the value `menu`, a name that FA-R242 already keeps free (needed by FA15) |
 | 2026-12-31 | FA-R267 (new) | B | Roshan 2026-12-31T03:06Z, on a decision card | | Every screen of a version has the same look, so a move doesn't flash. Its own small pull request |
+| 2026-12-31 | FA-R260 | B | the coordinator for Roshan | | For old apps, a button that got a `confirm` since the named version also "asks now", whatever its `askFirst` mark says |
