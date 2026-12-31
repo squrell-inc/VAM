@@ -246,8 +246,9 @@ pub(crate) fn check_screen_own(
     };
     let failed = |mut issues: Vec<Issue>| {
         if let Some(app) = opts.app {
-            let logic = crate::blocks::has_logic(app);
-            issues.iter_mut().for_each(|i| app_words::reword(i, logic));
+            issues
+                .iter_mut()
+                .for_each(|i| app_words::reword(i, Some(app)));
         }
         (Err(Failed { issues, omitted: 0 }), Vec::new())
     };
@@ -429,7 +430,7 @@ pub(crate) fn check_screen_own(
             *text = unmarked(text);
         }
         if let Some(app) = opts.app {
-            app_words::reword(issue, crate::blocks::has_logic(app));
+            app_words::reword(issue, Some(app));
         }
     }
     if issues.iter().any(|i| i.severity == Severity::Error) {

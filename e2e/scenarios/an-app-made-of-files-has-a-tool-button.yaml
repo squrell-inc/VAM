@@ -82,7 +82,7 @@ mock:
             content: |
               route ticket(id: integer) "Ticket"
               screen = Column([Back(), Heading(data.ticket.title), close, ping])
-              close = Form("mark_done", [Hidden("ticket", data.ticket.ref)], submit: "Close in the tracker")
+              close = Form("mark_done", [Input("ticket", "Ticket", required: true)], submit: "Close in the tracker")
               ping = CloseCard(data.ticket.ref)
         - name: write_file
           args:
@@ -161,5 +161,4 @@ mock:
     reply: { text: Published. }
   - when: { toolName: use_app }
     reply: { text: Done. }
-status: pending
-expectFail: { step: when.6, class: product }
+status: active

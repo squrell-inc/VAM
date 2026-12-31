@@ -185,10 +185,6 @@ pub struct Checked {
 }
 
 #[cfg(feature = "blocks")]
-fn has_logic(app: &crate::app_files::App) -> bool {
-    app.actions.iter().any(|a| a.logic.is_some())
-}
-
 #[cfg(feature = "blocks")]
 /// Checks a program. `manifest` is `page.json` (absent for a card with no actions), `snapshot` is
 /// `snapshot.json`: its shape is the schema when `page.json` has no `schema`.
@@ -268,7 +264,7 @@ pub(crate) fn check_asking(
         if let Some(app) = opts.app {
             issues
                 .iter_mut()
-                .for_each(|i| app_words::reword(i, has_logic(app)));
+                .for_each(|i| app_words::reword(i, Some(app)));
         }
         let (issues, omitted) = issue::cap_issues(issues);
         (Err(Failed { issues, omitted }), Vec::new())
@@ -403,7 +399,7 @@ pub(crate) fn check_asking(
     if let Some(app) = opts.app {
         issues
             .iter_mut()
-            .for_each(|i| app_words::reword(i, has_logic(app)));
+            .for_each(|i| app_words::reword(i, Some(app)));
     }
     let (issues, omitted) = issue::cap_issues(issues);
     if has_error {

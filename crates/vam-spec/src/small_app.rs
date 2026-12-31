@@ -441,6 +441,10 @@ pub fn page_json(app: &App, columns: &BTreeMap<String, Vec<Column>>, timeout_sec
     if let Some(colour) = &app.colour {
         made["accent"] = json!(colour);
     }
+    // As an older app writes them, so a press asks the owner the same way (FA-R390, FA-R391).
+    if !app.tools.is_empty() {
+        made["effects"] = Value::Object(app.tools.clone());
+    }
     // An app without screens has neither (FA-R254).
     if !app.screens.is_empty() {
         let screens: Map<String, Value> = app
