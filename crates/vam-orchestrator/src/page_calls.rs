@@ -16,6 +16,8 @@ use crate::workflow::SqliteWorkflowStore;
 
 /// The `kind` lane 4 writes.
 pub const KIND_APP_CALL: &str = "app_call";
+/// A going back (team-apps TA-R149): no list of presses takes it for one.
+pub const KIND_VERSION_RESTORE: &str = "version_restore";
 /// The `kind` of an outside-effect action (OA-R30, design `pages-actions.md` section 3).
 pub const KIND_OUTSIDE_ACTION: &str = "outside_action";
 /// The `kind` of a stored-call refresh of a pinned card (SR-R30, SR-R31): keyed by `pin_id`, with
@@ -285,6 +287,15 @@ impl SqliteWorkflowStore {
     /// already holds `(page, user, key)`. The check and the insert are one step under the
     /// connection lock, so two calls with one key never both run (AP-R18).
     pub fn begin_app_call(&self, call: &NewCall<'_>) -> Result<Begun, OrchestratorError> {
+        self.begin_call_of_kind(KIND_APP_CALL, call)
+    }
+
+    /// [`SqliteWorkflowStore::begin_app_call`] for a row of `kind`.
+    pub(crate) fn begin_call_of_kind(
+        &self,
+        kind: &str,
+        call: &NewCall<'_>,
+    ) -> Result<Begun, OrchestratorError> {
         let conn = self.spaces_conn()?;
         if let Some(key) = call.key {
             let existing = conn
@@ -312,7 +323,7 @@ impl SqliteWorkflowStore {
              CASE WHEN ?12 IS NULL THEN 'person' ELSE 'agent' END, ?12)",
             params![
                 call_id,
-                KIND_APP_CALL,
+                kind,
                 call.page_id,
                 call.version,
                 call.space_id,

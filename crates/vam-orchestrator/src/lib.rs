@@ -137,6 +137,7 @@ pub mod page_calls;
 pub mod page_clean;
 pub mod page_data;
 pub mod page_publish;
+pub(crate) mod page_restore;
 pub mod page_share;
 pub mod pages;
 pub mod pages_skill;

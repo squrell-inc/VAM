@@ -535,6 +535,7 @@ pub(crate) fn app_data(
     crate::app_call_page::open_data(&state.store, page)
 }
 
+/// The versions of a page: for its owner, and for who may change the shared app (TA-R150).
 async fn list_versions(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -542,7 +543,11 @@ async fn list_versions(
 ) -> Result<Response, ApiError> {
     ensure_ready(&state, false)?;
     state.pdp.authorize(&auth, "ListPageVersions", SCOPE)?;
-    let page = owned(&state, &auth, &id)?;
+    let (page, owner) = match reach(&state, &auth, &id)? {
+        Access::Owner(page) => (page, true),
+        Access::Viewer(page, Some(Level::Change)) => (page, false),
+        Access::Viewer(..) => return Err(missing()),
+    };
     // Of an app in its own place, a run of an earlier owner is not named (team-apps TA-R203).
     let placed = state.store.is_app_place(&page.space_id)?;
     let theirs = |run_id: &str| {
@@ -559,11 +564,22 @@ async fn list_versions(
             let mut version = json!({
                 "version": v.version,
                 "createdAt": rfc3339(v.created_at),
-                "runId": v.run_id,
                 "bytesTotal": v.bytes_total,
             });
-            if placed && !theirs(&v.run_id) {
-                version.as_object_mut().map(|o| o.remove("runId"));
+            if let Some(o) = version.as_object_mut() {
+                if owner && (!placed || theirs(&v.run_id)) {
+                    o.insert("runId".into(), json!(v.run_id));
+                }
+                if let Some(person) = &v.published_by {
+                    let name = state.store.shown_name(person);
+                    o.insert(
+                        "publishedBy".into(),
+                        json!({ "userId": person, "displayName": name }),
+                    );
+                }
+                if let Some(from) = v.made_from {
+                    o.insert("madeFrom".into(), json!(from));
+                }
             }
             version
         })
@@ -1215,8 +1231,10 @@ mod tests {
         assert!(api.store.save_page_audience("ada", &app, &change).unwrap());
         let at = |rest: &str| format!("/v1/pages/{app}{rest}");
         let none = Value::Null;
+        // "change" reads the versions, and no more of the owner's (TA-R150).
+        let (status, answer) = api.call(ADMIN, "GET", &at("/versions"), &none).await;
+        assert_eq!(status, 200, "{answer}");
         for (method, rest) in [
-            ("GET", "/versions"),
             ("GET", "?version=2"),
             ("GET", "?dataVersion=1"),
             ("GET", "/audience"),

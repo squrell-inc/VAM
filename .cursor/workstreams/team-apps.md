@@ -803,7 +803,7 @@ All are new, `needs: process`, `status: pending` with `expectFail: { step, class
 | W3 | 5.8 to 5.10 | Sonnet high | Security: whose files go where, half-made copies | new `app_copy.rs`, `use_app*`, `security.rs` | W1, W2 | M, 600 | [x] |
 | W4 | 5.11 to 5.13 | Sonnet high | Security: a card that can't be skipped, and what its yes is for | new `page_publish/card.rs`, `security.rs`, `hitl.rs` | W3 | M, 600 | [x] |
 | W5 | 5.14 to 5.17 | Sonnet high | Security and concurrency: two workspaces, the line, one commit | `page_publish.rs`, `page_publish/{in_the_line,shared}.rs`, `pages.rs` | W4 | L, 900 | [x] |
-| W6 | 5.18 to 5.20 | Sonnet medium | A new route, on checks, line and keys that are there | new `page_restore.rs`, `api/pages.rs`, `page_calls.rs` | W5 | M, 600 | [ ] |
+| W6 | 5.18 to 5.20 | Sonnet medium | A new route, on checks, line and keys that are there | new `page_restore.rs`, `api/pages.rs`, `page_calls.rs` | W5 | M, 600 | [x] |
 | W7 | 5.21, 5.22 | Sonnet low | Texts, types, statuses | `openapi.yaml`, `apps.head.md`, docs | W6 | S, 300 | [ ] |
 | W8 | 5.23, 5.24 | Sonnet high | Security: who may open an approval | `page_publish/card.rs`, `page_restore.rs` | W6, **TA6 W1** | S, 250 | [ ] |
 
@@ -877,14 +877,17 @@ W1 and W2 share no file and may run side by side in two worktrees.
 5. Past about 1,000 lines stop after 5.15, with the refusal of "Decided" still there. **T5:** `cargo test -p vam-orchestrator --lib -- page_publish pages:: app_open app_queue small_app receipt`. Scenarios: the first four of the delta, `a-wrong-change-to-the-tables-is-not-published-and-the-old-app-stays`.
 
 ### W6: going back and the versions
-- [ ] `TA-5.18` **The route** (R146, R148, R149). Order: access, level, small app and shared, body, key, limit, line, `newest`. The mixed files; `published_by`, `made_from`, run and agent empty; no link changes. Tests: the spec's list; the version is gone by its turn; `newest` with and without.
-- [ ] `TA-5.19` **Does it fit** (R147). `check` and `look` in the place; never a trial and no new change file. `does_not_fit` with file, line and reason. An app without data is only checked. After the commit the one prepare, so that the first screen is made. Tests: a question and a button that don't fit; no data; a machine that hangs.
-- [ ] `TA-5.20` **The versions** (R150). Open to "change"; `publishedBy`, `madeFrom`, `runId` as in question 3. Tests: each level, a stranger, an admin; a closed account; versions from before.
+- [x] `TA-5.18` **The route** (R146, R148, R149). Order: access, level, small app and shared, body, key, limit, line, `newest`. The mixed files; `published_by`, `made_from`, run and agent empty; no link changes. Tests: the spec's list; the version is gone by its turn; `newest` with and without.
+- [x] `TA-5.19` **Does it fit** (R147). `check` and `look` in the place; never a trial and no new change file. `does_not_fit` with file, line and reason. An app without data is only checked. After the commit the one prepare, so that the first screen is made. Tests: a question and a button that don't fit; no data; a machine that hangs.
+- [x] `TA-5.20` **The versions** (R150). Open to "change"; `publishedBy`, `madeFrom`, `runId` as in question 3. Tests: each level, a stranger, an admin; a closed account; versions from before.
 
 **Traps**
 1. A stored answer is given only after the level was asked again.
 2. The version's title is the newest one's, and a title inside the old `app.blocks` changes nothing.
 3. Compare with the newest version **in** the line. **T6:** `cargo test -p vam-orchestrator --lib -- page_restore api::pages page_calls app_call pages::`. Scenarios: the three of the delta.
+
+  Built so: the version is made in `page_publish/restore.rs`, and its commit writes the request's answer too. Data whose change files have not run (after going back in the data) is not looked at
+  and never tried: 503 `app_data_unavailable`, "open the app and try again". `vam-e2e` now picks a list element by a number too (`versions.version=3`).
 
 ### W7: the papers
 - [ ] `TA-5.21` **What the agent is told** (R151). `apps.md` within 500 bytes and 8 KiB, the tool's description within 1,000 characters.
