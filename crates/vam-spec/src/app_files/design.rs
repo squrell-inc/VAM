@@ -2,7 +2,7 @@
 //! names (FA-R330, FA-R332). Each file is read alone and no text of one is joined to another.
 //! Only the `@import` lines at the top are judged here.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use once_cell::sync::Lazy;
 use serde_json::Value;
@@ -49,8 +49,6 @@ pub struct Design {
     pub files: Vec<(String, String)>,
     /// The text of `design/print.css`.
     pub print: Option<String>,
-    /// The classes that the selectors name.
-    pub classes: BTreeSet<String>,
 }
 
 pub(crate) fn is_class_arg(name: &str) -> bool {
@@ -197,50 +195,6 @@ pub(crate) fn class_faults(
     faults
 }
 
-/// The classes that the selectors of `css` name: what stands before each `{`, without comments
-/// and texts. Escapes are not read.
-fn css_classes(css: &str, found: &mut BTreeSet<String>) {
-    let in_name = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
-    let mut head = String::new();
-    let mut chars = css.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                let mut star = false;
-                for c in chars.by_ref() {
-                    if star && c == '/' {
-                        break;
-                    }
-                    star = c == '*';
-                }
-                head.push(' ');
-            }
-            '"' | '\'' => {
-                while let Some(next) = chars.next() {
-                    if next == '\\' {
-                        chars.next();
-                    } else if next == c || next == '\n' {
-                        break;
-                    }
-                }
-                head.push(' ');
-            }
-            '{' => {
-                for after in head.split('.').skip(1) {
-                    let name: String = after.chars().take_while(|c| in_name(*c)).collect();
-                    if name.starts_with(|c: char| !c.is_ascii_digit()) {
-                        found.insert(name);
-                    }
-                }
-                head.clear();
-            }
-            ';' | '}' => head.clear(),
-            c => head.push(c),
-        }
-    }
-}
-
 /// `text` after the spaces and comments at its start, and the lines passed.
 fn skip(mut text: &str) -> (&str, u32) {
     let mut lines = 0;
@@ -372,10 +326,7 @@ pub(super) fn read(files: &Files, app: &mut App, faults: &mut Faults) {
         faults.push(bad.at(APP_CSS, None, None));
     }
     let done = walk.done;
-    let mut classes = BTreeSet::new();
     let print = files.get(PRINT_CSS).cloned();
-    let texts = done.iter().map(|(_, text)| text).chain(print.as_ref());
-    texts.for_each(|text| css_classes(text, &mut classes));
     if done.iter().any(|(name, _)| name == APP_CSS) {
         for (name, _) in &design {
             if *name != PRINT_CSS && !done.iter().any(|(used, _)| used == name) {
@@ -387,11 +338,7 @@ pub(super) fn read(files: &Files, app: &mut App, faults: &mut Faults) {
             }
         }
     }
-    app.design = Some(Design {
-        files: done,
-        print,
-        classes,
-    });
+    app.design = Some(Design { files: done, print });
 }
 
 #[cfg(test)]

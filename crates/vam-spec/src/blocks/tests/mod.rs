@@ -10,6 +10,7 @@ mod charts;
 mod corpus;
 mod data;
 mod house;
+mod html_block;
 mod look;
 mod menu;
 mod pieces;
@@ -21,6 +22,7 @@ mod screens;
 mod style;
 mod syntax;
 mod usage;
+mod worn;
 
 pub(super) type Res = Result<Checked, Failed>;
 

@@ -1,5 +1,5 @@
 {
-  "Page": {"is": "[data-block=Page]", "parts": {"head": ".vam-b-head", "title": ".vam-b-title", "sub": ".vam-b-sub"}},
+  "Page": {"parts": {"head": ".vam-b-head", "title": ".vam-b-title", "sub": ".vam-b-sub"}},
   "Section": {"is": "[data-block=Section]", "parts": {"title": ".vam-b-section-title", "body": ".vam-b-section-body"}},
   "Row": {"is": "[data-block=Row]"},
   "Column": {"is": "[data-block=Column]"},

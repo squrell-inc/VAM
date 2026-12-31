@@ -42,6 +42,7 @@ pub fn check_app_page(
         files: Some(files),
         // Only an app with own blocks is read as one made of files here.
         app: (!blocks.is_empty()).then_some(&own),
+        stored: true,
     };
     let checked = check(program, Some(page_json), data, &opts);
     opened(checked)
@@ -61,6 +62,7 @@ pub fn check_app_screen(
         kind: Kind::App,
         files: Some(files),
         app: None,
+        stored: true,
     };
     let (checked, _) = check_screen_own(frame, screen, name, page_json, &opts, blocks);
     opened(checked)

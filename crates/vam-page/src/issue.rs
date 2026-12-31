@@ -33,6 +33,8 @@ pub enum IssueKind {
     UnknownFont,
     ChromiumOnly,
     HeadingOrder,
+    /// Two colours of an app's design that may be hard to read together.
+    HardToRead,
 }
 
 impl IssueKind {
@@ -65,6 +67,7 @@ impl IssueKind {
             IssueKind::UnknownFont => "UnknownFont",
             IssueKind::ChromiumOnly => "ChromiumOnly",
             IssueKind::HeadingOrder => "HeadingOrder",
+            IssueKind::HardToRead => "HardToRead",
         }
     }
 
@@ -77,6 +80,7 @@ impl IssueKind {
                 | IssueKind::UnknownFont
                 | IssueKind::ChromiumOnly
                 | IssueKind::HeadingOrder
+                | IssueKind::HardToRead
         )
     }
 }

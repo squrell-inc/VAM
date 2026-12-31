@@ -3,10 +3,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use super::*;
+use crate::app_core::Fault;
 use crate::app_files::design::writable;
 use crate::app_files::{read, Files};
 use crate::app_manifest::DEFAULT_CALL_MAX_SECS;
 use crate::app_place::At;
+use crate::blocks::design;
 use crate::blocks::{
     catalog, check, check_screen, render, render_at, CheckOptions, Checked, Kind, Theme,
 };
@@ -235,5 +237,147 @@ fn the_open_screen_is_a_class_of_the_page() {
         "hot vam-b-go\"",
     ] {
         assert!(page.body.contains(class), "{class}: {}", page.body);
+    }
+}
+
+fn design_of(css: &str, more: &[(&str, &str)]) -> Result<Option<design::Checked>, Vec<Fault>> {
+    let mut extra = vec![("design/app.css", css)];
+    extra.extend_from_slice(more);
+    let files = files(APP, &extra);
+    let app = read(&files).expect("the files are fine");
+    design::check(&files, &app)
+}
+
+#[test]
+fn the_classes_of_a_design_are_those_of_each_file_read_alone() {
+    let css = "@import \"open.css\";\n.after { width: 1px }";
+    let files = files(
+        APP,
+        &[
+            ("design/app.css", css),
+            ("design/open.css", ".open { width: 1px"),
+        ],
+    );
+    let app = read(&files).unwrap();
+    let used: Vec<String> = design::used(Some(&app)).into_iter().collect();
+    assert_eq!(used, ["after", "open"]);
+}
+
+#[test]
+fn a_design_of_every_piece_and_part_name_passes() {
+    let mut css = String::new();
+    for (piece, entry) in PIECES.iter() {
+        css.push_str(&format!(".{piece} {{ width: auto }}\n"));
+        let parts = entry.get("parts").and_then(Value::as_object);
+        for part in parts.into_iter().flat_map(|p| p.keys()) {
+            css.push_str(&format!(".{piece}-{part} p {{ width: auto }}\n"));
+        }
+    }
+    let written = design_of(&css, &[])
+        .unwrap()
+        .unwrap()
+        .design
+        .css(vam_page::Motion::Full);
+    assert!(written.contains("[data-block=Card]:not("), "{written}");
+    assert!(written.contains(".vam-b-stat-value p:not("), "{written}");
+    assert!(written.contains(".Page:not("), "{written}");
+}
+
+#[test]
+fn a_design_gives_its_faults_by_file_and_line_with_a_near_name() {
+    let faults = design_of(
+        "@import \"cards.css\";",
+        &[("design/cards.css", "\n.deal { width: auto }")],
+    )
+    .unwrap_err();
+    assert_eq!(faults.len(), 1);
+    assert_eq!(faults[0].file, "design/cards.css");
+    assert_eq!(faults[0].line, Some(2));
+    assert!(faults[0].fix.contains("deals"), "{faults:?}");
+    let pair = ".deals { color: var(--h-quiet); background: var(--h-main) }";
+    let warnings = design_of(pair, &[]).unwrap().unwrap().warnings;
+    assert!(warnings[0].wrong.contains("quiet"), "{warnings:?}");
+    let files = files(APP, &[]);
+    assert_eq!(design::check(&files, &read(&files).unwrap()), Ok(None));
+}
+
+#[test]
+fn only_a_box_with_nothing_to_press_can_leave_the_flow() {
+    let parts = [
+        (
+            "parts/deco_bar.html",
+            "<!-- DecoBar(n) -->\n<div class=\"wrap\"><span class=\"dot\">{{ n }}</span>\
+             <a class=\"go\" href=\"https://example.com\"><i class=\"in-link\">x</i></a></div>",
+        ),
+        (
+            "parts/loop_bar.html",
+            "<!-- LoopBar(n) -->\n{% if n %}<span class=\"loose\">{{ n }}</span>{% endif %}\
+             <a class=\"other\" href=\"https://example.com\">x</a>",
+        ),
+    ];
+    let files = files(APP, &parts);
+    let app = read(&files).unwrap();
+    let known = Known::of(&files, &app);
+    assert!(known.movable("dot"), "{known:?}");
+    for class in [
+        "wrap",
+        "go",
+        "in-link",
+        "loose",
+        "other",
+        "deals",
+        "hot",
+        "Page",
+        "Stat-value",
+    ] {
+        assert!(!known.movable(class), "{class}");
+    }
+}
+
+/// The app of [`APP`] with one `Html` block and a design.
+fn with_html(style: &str) -> Files {
+    let app = format!(
+        "root = Page(\"T\", [list, Html(\"\"\"<p>x</p><style>{style}</style>\"\"\")])\n\
+         list = List(data.rows, Text(item.name))\n"
+    );
+    files(&app, &[("design/app.css", ".list { width: 100% }")])
+}
+
+#[test]
+fn an_app_with_a_design_takes_no_property_from_an_html_block() {
+    let property = "@property --w { syntax: '*'; inherits: false }";
+    let refused = with_html(property);
+    let app = read(&refused).expect("the files are fine");
+    let made = page_json(&app, &BTreeMap::new(), DEFAULT_CALL_MAX_SECS);
+    let found = page_faults(&refused, &app, &made).expect_err("refused");
+    let said: Vec<String> = found.iter().map(ToString::to_string).collect();
+    assert!(said.iter().any(|f| f.contains("@property --w")), "{said:?}");
+    checked(&with_html("p { margin: 0 }"));
+}
+
+#[test]
+fn a_page_with_a_design_gives_vams_messages_and_marks_their_own_letters() {
+    let files = with_html("p { margin: 0 }");
+    let app = read(&files).expect("the files are fine");
+    let mut with = checked(&files);
+    let css = |checked: &Checked| {
+        render(checked, &data(), &Theme::default(), &NoFiles)
+            .expect("drawn")
+            .css
+    };
+    let plain = css(&with);
+    with.design = design::check(&files, &app).expect("fine").map(|c| c.design);
+    let designed = css(&with);
+    for mark in ["[data-vam-message]", ".vam-b-more", ".vam-b-updated"] {
+        let rule = |css: &str| {
+            css.split('}').any(|rule| {
+                let (head, body) = rule.split_once('{').unwrap_or_default();
+                head.contains(mark)
+                    && !head.contains(":not(")
+                    && body.contains("text-indent:0!important")
+            })
+        };
+        assert!(rule(&designed), "{mark}: {designed}");
+        assert!(!rule(&plain), "{mark}: {plain}");
     }
 }

@@ -9,7 +9,9 @@
 //! The crate is pure: no I/O, no async. Files come through [`FileSource`].
 
 mod asset;
+mod block;
 mod css;
+mod design;
 mod house;
 mod html;
 mod issue;
@@ -19,12 +21,17 @@ mod rules;
 mod sink;
 mod url;
 
+pub use design::{
+    check_design, design_classes, Design, DesignClass, DesignFile, DesignNames, Motion,
+    MAX_DESIGN_BYTES, MAX_DESIGN_PRINT_BYTES,
+};
 pub use house::{HOUSE_COLOURS, HOUSE_SIZES, READABLE_PAIRS};
 pub use issue::{IssueKind, PageIssue, Severity};
 pub use moves::{moves, Moved};
 pub use part::{
-    clean_part, part_class_allowed, part_presses, part_style_property, send_part,
-    style_value_fault, Press, Sends, PART_CLASS_PREFIXES, PART_EFFECTS,
+    clean_part, part_class_allowed, part_class_places, part_holds_pressed, part_presses,
+    part_style_property, send_part, style_value_fault, Press, Sends, PART_CLASS_PREFIXES,
+    PART_EFFECTS,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -125,6 +132,10 @@ impl Limits {
 /// keeps the default.
 pub const MAX_DRAWN_ELEMENTS: usize = 15_000;
 
+/// The most CSS of a page drawn with an app's design, which stands beside VAM's own
+/// (full-apps FA-R343).
+pub const MAX_DESIGNED_CSS_BYTES: usize = 192 * KIB;
+
 /// See [`CleanOptions::whole`].
 pub const WHOLE_TIMES: usize = 8;
 
@@ -138,10 +149,15 @@ pub struct CleanOptions {
     /// the page CSS is printed without line breaks and extra spaces (AL-R204).
     /// Never set it for HTML that an agent wrote.
     pub drawn: bool,
+    /// The CSS was published before and is read again to be drawn: a name that only the writing of
+    /// a page refuses passes (`@property --b-*` and `--h-*`, keyframes `vam-*` and `h-*`).
+    pub stored: bool,
     /// Only to learn which files a drawn page uses with all its rows: `limits.elements` and
     /// `limits.html_bytes` may go up to [`WHOLE_TIMES`] those of a drawn page. The result is
     /// never stored or shown.
     pub whole: bool,
+    /// The page is drawn with an app's design: an `Html` block registers no property.
+    pub designed: bool,
 }
 
 impl CleanOptions {
@@ -150,6 +166,7 @@ impl CleanOptions {
         let mut most = Limits::default();
         if self.drawn {
             most.elements = MAX_DRAWN_ELEMENTS;
+            most.css_bytes = MAX_DESIGNED_CSS_BYTES;
             if self.whole {
                 most.elements *= WHOLE_TIMES;
                 most.html_bytes *= WHOLE_TIMES;
@@ -204,6 +221,49 @@ pub fn clean(
     html::clean_page(entry, files, opts)
 }
 
+/// [`clean`] for the fragment of one `Html` block that is being written: every rule of its CSS
+/// stays inside the block, and it takes no name of VAM (BK-R61).
+pub fn check_block(
+    entry: &str,
+    files: &dyn FileSource,
+    opts: &CleanOptions,
+) -> Result<CleanPage, Vec<PageIssue>> {
+    html::clean_block(entry, files, opts, block::Mode::Refuse).map(|(page, _)| page)
+}
+
+/// The fragment of one `Html` block of a page that is drawn: what [`check_block`] refuses is left
+/// out, and the rest is written anew.
+#[derive(Debug, Clone)]
+pub struct Block {
+    /// The elements, without any `<style>`.
+    pub body: String,
+    css: Vec<block::Placed>,
+}
+
+impl Block {
+    /// The block's CSS with every rule under `.wrap`, the class of the box that holds the body.
+    /// Empty when there is none.
+    pub fn css(&self, wrap: &str) -> String {
+        let chunks = self.css.iter();
+        chunks
+            .filter_map(|c| block::wrapped(&c.free, &c.nested, wrap))
+            .collect()
+    }
+}
+
+/// Reads the fragment of one `Html` block, as it stands in the document `entry`, to draw it.
+pub fn place_block(
+    entry: &str,
+    files: &dyn FileSource,
+    opts: &CleanOptions,
+) -> Result<Block, Vec<PageIssue>> {
+    let (page, css) = html::clean_block(entry, files, opts, block::Mode::Place)?;
+    Ok(Block {
+        body: page.body,
+        css,
+    })
+}
+
 /// Shared state for one `clean` call.
 pub(crate) struct Cx<'a> {
     pub(crate) files: &'a dyn FileSource,
@@ -212,6 +272,12 @@ pub(crate) struct Cx<'a> {
     pub(crate) drawn: bool,
     /// One filling of an app's HTML part: the rules of `part.rs` hold too.
     pub(crate) part: bool,
+    /// See [`CleanOptions::stored`].
+    pub(crate) stored: bool,
+    /// The fragment of an `Html` block: the rules of `block.rs` hold too.
+    pub(crate) block: Option<block::Mode>,
+    /// See [`CleanOptions::designed`].
+    pub(crate) designed: bool,
     /// The entry's workspace folder, empty or ending in `/`.
     pub(crate) root: String,
     pub(crate) issues: Vec<PageIssue>,
@@ -234,6 +300,32 @@ pub(crate) struct Cx<'a> {
 }
 
 impl<'a> Cx<'a> {
+    /// The state of a call that has found nothing yet, under the rules of a page as it is written.
+    pub(crate) fn new(files: &'a dyn FileSource, limits: Limits) -> Self {
+        Cx {
+            files,
+            limits,
+            drawn: false,
+            part: false,
+            stored: false,
+            block: None,
+            designed: false,
+            root: String::new(),
+            issues: Vec::new(),
+            warnings: Vec::new(),
+            assets: Vec::new(),
+            asset_total: 0,
+            assets_capped: false,
+            named_fonts: Vec::new(),
+            declared_fonts: Vec::new(),
+            allowed_fonts: Vec::new(),
+            actions: Vec::new(),
+            chromium_warned: Vec::new(),
+            failed_reads: Default::default(),
+            refused_assets: Default::default(),
+        }
+    }
+
     /// Reads a workspace file through the source, at most once per path when the read fails.
     pub(crate) fn read(&mut self, ws: &str, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
         match self.failed_reads.get(ws) {

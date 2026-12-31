@@ -151,7 +151,7 @@ Status: pending
 
 ### Drawing
 
-**FA-R343** WHEN a page of such an app is drawn THE SYSTEM SHALL send the app's CSS after VAM's own, all of it with every screen of a version, so that Squrell App can swap screens in place, at most 64 KB, beside the 32 KB of VAM's pieces. A widget gets only the rules that its first screen can use.
+**FA-R343** WHEN a page of such an app is drawn THE SYSTEM SHALL send the app's CSS after VAM's own, all of it with every screen of a version, so that Squrell App can swap screens in place, at most 64 KB, beside the 32 KB of VAM's pieces.
 Proves: an-app-wears-its-own-design; Unproven (unit test: vam-spec the bytes of an app and of its widget)
 Status: pending
 
@@ -220,3 +220,5 @@ Status: pending
 | 2026-12-30 | FA-R2 | B | coordinator 2026-12-30T19:47Z | | `design/` and `look.json` are read (FA-R333, FA-R346) |
 | 2026-12-30 | AL-R101, AL-R104 | B | coordinator 2026-12-30T19:47Z | | An app's own CSS comes beside VAM's (FA-R343) |
 | 2026-12-30 | CO-R205 | B | coordinator 2026-12-30T19:47Z | | `design/print.css` in an app made of files (FA-R345) |
+| 2026-12-31 | FA-R343 | B | coordinator 2026-12-31 | | A widget gets the whole CSS; the sentence about the rules of its first screen is removed |
+| 2026-12-31 | FA-R335 | B | coordinator 2026-12-31 | | A design has a fixed list of allowed properties; another one is refused with a near name |

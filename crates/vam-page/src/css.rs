@@ -12,6 +12,7 @@
 //! `vam.locked`, PP-R17) and `attr()` (it can build a URL from an attribute, PP-R6).
 
 use crate::asset::{At, UrlUse};
+use crate::block::{self, Placed};
 use crate::issue::{IssueKind, PageIssue};
 use crate::url::browser_view;
 use crate::Cx;
@@ -59,18 +60,19 @@ const SCRIPT_PROPERTIES: &[&str] = &["behavior", "-moz-binding"];
 
 const CHROMIUM_ONLY: &[&str] = &["field-sizing", "interpolate-size"];
 
-/// Checks and prints every chunk; returns the page CSS (empty when any chunk was refused).
-pub(crate) fn sheets(cx: &mut Cx<'_>, chunks: &[CssChunk]) -> String {
+/// Checks and prints every chunk; returns the page CSS (empty when any chunk was refused). The
+/// CSS of an `Html` block that is drawn goes into `placed` instead.
+pub(crate) fn sheets(cx: &mut Cx<'_>, chunks: &[CssChunk], placed: &mut Vec<Placed>) -> String {
     let mut out = Vec::new();
     for chunk in chunks {
-        if let Some(css) = sheet(cx, chunk) {
+        if let Some(css) = sheet(cx, chunk, placed) {
             out.push(css);
         }
     }
     out.join(if cx.drawn { "" } else { "\n" })
 }
 
-fn sheet(cx: &mut Cx<'_>, chunk: &CssChunk) -> Option<String> {
+fn sheet(cx: &mut Cx<'_>, chunk: &CssChunk, placed: &mut Vec<Placed>) -> Option<String> {
     if !prescan(cx, &chunk.text, &chunk.file, chunk.line) {
         return None;
     }
@@ -109,6 +111,27 @@ fn sheet(cx: &mut Cx<'_>, chunk: &CssChunk) -> Option<String> {
     );
     let _ = parsed.visit(&mut check);
     check.gate(&chunk.text);
+    if let Some(mode) = cx.block {
+        let mut held = Vec::new();
+        let block = block::place(&mut parsed, cx.designed, &mut held);
+        match mode {
+            block::Mode::Refuse => {
+                for held in held {
+                    let (line0, col) = held.at;
+                    let issue = PageIssue::new(
+                        IssueKind::CssParse,
+                        &chunk.file,
+                        chunk.line + line0,
+                        held.why,
+                        "style only what stands in the block, with names of your own",
+                    );
+                    cx.report(issue.at_col(col));
+                }
+            }
+            block::Mode::Place => placed.extend(block.filter(|_| cx.issues.len() == before)),
+        }
+        return None;
+    }
     let printer = PrinterOptions {
         minify: cx.drawn,
         ..PrinterOptions::default()
@@ -233,7 +256,7 @@ struct Prescan {
 /// escapes and `url()` split exactly as the parse will see them. It enters a block only while it
 /// is at most [`NESTING_CAP`] deep, so its own recursion is bounded; a block it does not enter is
 /// skipped by cssparser without recursion.
-fn prescan(cx: &mut Cx<'_>, text: &str, file: &str, line: u32) -> bool {
+pub(crate) fn prescan(cx: &mut Cx<'_>, text: &str, file: &str, line: u32) -> bool {
     let mut found = Prescan::default();
     let mut input = cssparser::ParserInput::new(text);
     let mut parser = cssparser::Parser::new(&mut input);
@@ -386,6 +409,12 @@ impl<'v, 'a> Check<'v, 'a> {
             loc: (0, 1),
             imports: HashSet::new(),
         }
+    }
+
+    /// Whether an agent's CSS is being written now, not drawn and not read again. A block says
+    /// these names in `block.rs`.
+    fn writing(&self) -> bool {
+        !self.cx.drawn && !self.cx.stored && self.cx.block.is_none()
     }
 
     fn refuse_import(&mut self, what: &str, line0: u32, col: u32) {
@@ -616,6 +645,15 @@ impl<'i> Visitor<'i> for Check<'_, '_> {
                 Ok(())
             }
             CssRule::Property(r) => {
+                if self.writing() && block::reserved_property(&r.name.0) {
+                    let name = r.name.0.to_string();
+                    self.report(
+                        IssueKind::ReservedVariable,
+                        line0,
+                        col,
+                        format!("`@property {name}`: VAM keeps this name"),
+                    );
+                }
                 if r.name.0.to_ascii_lowercase().starts_with("--vam-") {
                     let name = r.name.0.to_string();
                     self.report(
@@ -626,6 +664,14 @@ impl<'i> Visitor<'i> for Check<'_, '_> {
                     );
                 }
                 Ok(())
+            }
+            CssRule::Keyframes(r) => {
+                let name = block::keyframes_name(&r.name);
+                if self.writing() && block::reserved_keyframes(name) {
+                    let message = format!("`@keyframes {name}`: VAM keeps this name");
+                    self.report(IssueKind::ReservedVariable, line0, col, message);
+                }
+                rule.visit_children(self)
             }
             CssRule::Page(r) => {
                 if !r.rules.is_empty() {
