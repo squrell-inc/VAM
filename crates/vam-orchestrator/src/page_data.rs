@@ -315,9 +315,15 @@ impl<'a> Changer<'a> {
                     .map_err(Refusal::not_saved)?;
                 (self.watch)(Step::OutOfHead);
                 let facts = self.facts(id, Cause::WentBack, who)?;
-                let done = history
-                    .go_back(number, &facts)
-                    .map_err(Refusal::of_history)?;
+                let before = history.newest().map(|newest| newest.number).ok();
+                let done = history.go_back(number, &facts).map_err(|e| {
+                    // The history may have the version all the same.
+                    let after = history.newest().map(|newest| newest.number).ok();
+                    if after.is_none() || after != before {
+                        self.store.raise_change_no(id);
+                    }
+                    Refusal::of_history(e)
+                })?;
                 if matches!(done, SaveOutcome::Added(_)) {
                     self.store.raise_change_no(id);
                 }
