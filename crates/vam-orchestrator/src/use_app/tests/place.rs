@@ -156,6 +156,13 @@ async fn a_press_starts_the_machine_of_the_place_and_is_the_persons() {
     assert_eq!(lines[0]["owner"], OMAR);
     assert_eq!(lines[0]["by"], "agent");
     assert!(lines[0].get("values").is_none() && lines[0].get("input").is_none());
+    // Without a level, what the app is called now is no news to the run.
+    give(&w, OMAR, &crm, None);
+    let lines = crate::app_call::receipt_lines(&w.store, RUN);
+    assert!(
+        lines[0].get("title").is_none() && lines[0].get("owner").is_none(),
+        "{lines:?}"
+    );
 }
 
 /// The history's `by` of an agent's press (TA-R106).

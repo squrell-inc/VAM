@@ -1618,13 +1618,14 @@ pub fn receipt_lines(store: &SqliteWorkflowStore, run_id: &str) -> Vec<Value> {
         .collect()
 }
 
-/// The page of a press in an app's own place, while it exists.
+/// The page of a press in an app's own place, while it exists and the person who pressed may
+/// still see it: a title and an owner's name can change after that ends.
 fn shared_page_of(store: &SqliteWorkflowStore, call: &CallRow) -> Option<PageRow> {
     let page_id = call.page_id.as_deref()?;
     if !store.is_app_place(&call.space_id).ok()? {
         return None;
     }
-    store.get_page_any_owner(page_id).ok()?
+    let_in(store, page_id, &call.user_id, Level::Look).ok()
 }
 
 /// How a receipt line reads (AP-R24).
