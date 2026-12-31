@@ -1039,18 +1039,13 @@ fn changed_published(published: &Files, files: &Files) -> Vec<String> {
 /// Compares with what is published, sends the check to the machine of the agent's own run, then
 /// checks the page against what it answered (FA-R32, FA-R34, FA-R62, FA-R63). Nothing is in the
 /// line and nothing is saved.
-#[allow(clippy::too_many_arguments)]
 async fn prepare_small_app(
-    store: &SqliteWorkflowStore,
-    layout: &Drive9Layout,
-    session_id: &str,
-    run_id: &str,
-    space_id: &str,
-    path: &str,
+    at: &in_the_line::Publishing<'_>,
     read: SmallApp,
     judged_at: Option<WidgetSize>,
 ) -> Result<Prepared, PublishError> {
     let SmallApp { files, app, data } = read;
+    let (store, layout, space_id, path) = (at.store, at.layout, at.space_id, at.path);
     let not_checked = |why: String| {
         tracing::warn!(space = space_id, why, "an app could not be checked");
         typed(NOT_CHECKED)
@@ -1084,13 +1079,20 @@ async fn prepare_small_app(
     };
     // After the published files: a gap that a removed one leaves is told as that (FA-R62).
     let app = app?;
-    let target = crate::use_app::press::own_machine(store, session_id, run_id, space_id)
-        .map_err(|_| not_checked("the run's machine is not there".to_string()))?;
+    let target = at
+        .machine()
+        .ok_or_else(|| not_checked("the run's machine is not there".to_string()))?;
     // Nothing is saved after a check (FA-R41), also not by what an earlier request left open. A
-    // press holds the Space's line while it runs, and its permit is its own then.
-    if let Some(_turn) = crate::app_queue::queues().try_idle_turn(space_id) {
+    // press holds the Space's line while it runs, and its permit is its own then. In an app's own
+    // place the publish holds the line itself.
+    let idle = at.place.is_none().then(|| {
+        let queues = crate::app_queue::queues();
+        queues.try_idle_turn(space_id)
+    });
+    if !matches!(idle, Some(None)) {
         store.app_data.take_back(&target.session_id);
     }
+    drop(idle);
     let answered = small_app::ask(&target, path, files.clone(), CoreAsk::Check { old }, false)
         .await
         .map_err(|e| match e {
@@ -1577,6 +1579,15 @@ pub async fn run(
     let mut known = known.is_some();
     let judged_at =
         (!is_card_refresh(store, run_id)).then(|| size.unwrap_or(crate::pins::DEFAULT_SIZE));
+    let in_line = in_the_line::Publishing {
+        store,
+        layout: &layout,
+        session_id,
+        run_id,
+        space_id: &ctx.space_id,
+        path: &args.path,
+        place: None,
+    };
     let mut prepared = if args.kind == "card" {
         let mut read = read_with(&layout, source, &args.path, blocks_job(&args.path)).await?;
         let from_data = match (read.value.trial.take(), judged_at) {
@@ -1587,17 +1598,7 @@ pub async fn run(
     } else if args.kind == "app" && vam_spec::small_app::is_small_app(&args.path) {
         let job = small_app_job(&args.path);
         let read = read_with(&layout, source, &args.path, job).await?;
-        prepare_small_app(
-            store,
-            &layout,
-            session_id,
-            run_id,
-            &ctx.space_id,
-            &args.path,
-            read.value,
-            judged_at,
-        )
-        .await?
+        prepare_small_app(&in_line, read.value, judged_at).await?
     } else if args.kind == "app" {
         let mut read = read_with(&layout, source, &args.path, app_job(&args.path)).await?;
         // A refresh of a pinned card hears nothing about its rows, so nothing is drawn for it.
@@ -1651,14 +1652,6 @@ pub async fn run(
     // the new files before anything is stored (FA-R35, FA-R73). The place is given back when this
     // ends.
     let small = prepared.small.take();
-    let in_line = in_the_line::Publishing {
-        store,
-        layout: &layout,
-        session_id,
-        run_id,
-        space_id: &ctx.space_id,
-        path: &args.path,
-    };
     let mut turn = None;
     let mut to_prepare = None;
     let mut data_warning = None;
