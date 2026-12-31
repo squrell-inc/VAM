@@ -36,7 +36,7 @@ use crate::pages::PageRow;
 use crate::workflow::SqliteWorkflowStore;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Marks the folder of a place until its app is in it.
 const MARKER: &str = ".moving-app";
@@ -69,7 +69,7 @@ pub(crate) type Watch = Arc<dyn Fn(MoveStep) -> bool + Send + Sync>;
 pub(crate) struct AudienceOrder(Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
 
 impl AudienceOrder {
-    async fn turn(&self, page_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(crate) async fn turn(&self, page_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = {
             let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
             // One that somebody holds or waits for has more than this reference.
@@ -102,6 +102,10 @@ impl<E: EndAppSession + Clone> Changes<E> {
             // Read again: this may have waited, behind a move too.
             let now = me.store.get_page_any_owner(&page.page_id)?;
             let now = now.ok_or(Refusal::NotFound)?;
+            // Passed on while this waited: the caller is not the owner any more (TA-R204).
+            if now.owner_user_id != page.owner_user_id {
+                return Err(Refusal::NotFound);
+            }
             let moves = now.kind == "app"
                 && to.audience != "owner"
                 && !me.store.is_app_place(&now.space_id)?;

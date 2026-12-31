@@ -102,7 +102,10 @@ pub fn is_nameable_user_id(user_id: &str) -> bool {
     user_id != OPERATOR_USER_ID && user_id != LOCAL_USER_ID && !user_id.starts_with("marketplace:")
 }
 
-fn is_active_user(connection: &Connection, user_id: &str) -> Result<bool, OrchestratorError> {
+pub(crate) fn is_active_user(
+    connection: &Connection,
+    user_id: &str,
+) -> Result<bool, OrchestratorError> {
     let active: Option<bool> = connection
         .query_row(
             "SELECT deactivated_at IS NULL FROM users WHERE user_id = ?1",
@@ -130,6 +133,15 @@ pub fn page_access(
     page_id: &str,
 ) -> Result<Option<Access>, OrchestratorError> {
     let connection = store.pages_conn()?;
+    page_access_in(&connection, caller, page_id)
+}
+
+/// [`page_access`] on a connection the caller holds, also inside a transaction.
+pub(crate) fn page_access_in(
+    connection: &Connection,
+    caller: &Caller<'_>,
+    page_id: &str,
+) -> Result<Option<Access>, OrchestratorError> {
     let page = connection
         .query_row(
             &format!("SELECT {PAGE_COLUMNS} FROM pages WHERE page_id = ?1"),
@@ -147,14 +159,14 @@ pub fn page_access(
     if reader == page.owner_user_id {
         return Ok(Some(Access::Owner(page)));
     }
-    if !is_nameable_user_id(reader) || !is_active_user(&connection, reader)? {
+    if !is_nameable_user_id(reader) || !is_active_user(connection, reader)? {
         return Ok(None);
     }
     if page.kind == "app" {
-        let level = level_on_app(&connection, &page, reader)?;
+        let level = level_on_app(connection, &page, reader)?;
         return Ok(level.map(|level| Access::Viewer(page, Some(level))));
     }
-    if !is_active_user(&connection, &page.owner_user_id)? {
+    if !is_active_user(connection, &page.owner_user_id)? {
         return Ok(None);
     }
     let allowed = match page.audience.as_str() {
@@ -168,7 +180,7 @@ pub fn page_access(
                 .optional()?;
             row.is_some()
         }
-        "org" => crate::node_sharing::settings_on(&connection)?.org_sharing,
+        "org" => crate::node_sharing::settings_on(connection)?.org_sharing,
         _ => false,
     };
     Ok(allowed.then_some(Access::Viewer(page, None)))
@@ -204,6 +216,31 @@ fn level_on_app(
         };
     // `None` is below every level.
     Ok(named.as_deref().and_then(Level::parse).max(company))
+}
+
+/// Whether someone who isn't the owner has a level on the app now, so that the values of its
+/// presses are kept (team-apps TA-R182): it is in its own place, and an active person is named
+/// with a level or, while the org switch is on, the company has one and has such a person.
+pub(crate) fn shared_with_anyone_in(
+    connection: &Connection,
+    page_id: &str,
+) -> Result<bool, OrchestratorError> {
+    let company_on = crate::node_sharing::settings_on(connection)?.org_sharing;
+    let shared = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pages p JOIN users u
+             ON u.user_id <> p.owner_user_id AND u.deactivated_at IS NULL
+                 AND u.user_id NOT IN (?3, ?4) AND u.user_id NOT LIKE 'marketplace:%'
+         WHERE p.page_id = ?1 AND p.kind = 'app' AND p.audience IN ('users', 'org')
+             AND EXISTS (SELECT 1 FROM spaces s
+                 WHERE s.space_id = p.space_id AND s.app_place_of = p.page_id)
+             AND (EXISTS (SELECT 1 FROM page_audience_users a
+                     WHERE a.page_id = p.page_id AND a.user_id = u.user_id
+                         AND a.level IN ('look', 'use', 'change'))
+                 OR (?2 AND p.audience = 'org' AND p.org_level IN ('look', 'use', 'change'))))",
+        params![page_id, company_on, OPERATOR_USER_ID, LOCAL_USER_ID],
+        |r| r.get(0),
+    )?;
+    Ok(shared)
 }
 
 fn org_level_of(
