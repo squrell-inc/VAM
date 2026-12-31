@@ -315,9 +315,18 @@ impl<'a> Changer<'a> {
                     .map_err(Refusal::not_saved)?;
                 (self.watch)(Step::OutOfHead);
                 let facts = self.facts(id, Cause::WentBack, who)?;
-                let done = history
-                    .go_back(number, &facts)
-                    .map_err(Refusal::of_history)?;
+                let before = history.newest().map(|newest| newest.number).ok();
+                let done = history.go_back(number, &facts).map_err(|e| {
+                    // The history may have the version all the same.
+                    let after = history.newest().map(|newest| newest.number).ok();
+                    if after.is_none() || after != before {
+                        self.store.raise_change_no(id);
+                    }
+                    Refusal::of_history(e)
+                })?;
+                if matches!(done, SaveOutcome::Added(_)) {
+                    self.store.raise_change_no(id);
+                }
                 (self.watch)(Step::WentBack);
                 let (SaveOutcome::Added(version) | SaveOutcome::Unchanged(version)) = done;
                 Restored {
@@ -620,11 +629,18 @@ impl<'a> Changer<'a> {
             let facts = self.facts(id, Cause::NewApp, &mark.asker.user_id)?;
             match history.clear(id, &facts, HISTORY_WAIT) {
                 Ok(cleared) => {
+                    // Already empty: a delete that was cut off has counted it, or the start has.
+                    if !cleared.unchanged {
+                        self.store.raise_change_no(id);
+                    }
                     left = Some(cleared.version);
                 }
                 Err(e) => {
                     // Nothing is deleted yet: the person gets a no, and nothing happens later.
-                    if fresh && self.history_state(id) == before {
+                    let changed = self.history_state(id) != before;
+                    if changed {
+                        self.store.raise_change_no(id);
+                    } else if fresh {
                         self.store.take_back_removal(mark.id)?;
                     }
                     return Err(match Reason::from(e) {
