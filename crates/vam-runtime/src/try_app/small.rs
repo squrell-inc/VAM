@@ -345,6 +345,9 @@ impl Test<'_> {
                 .map(Some),
         };
         let mut press = tested.press;
+        if let Some(from) = at.as_ref().filter(|_| press.worked()) {
+            report.tried(&from.screen);
+        }
         if at.is_some() && press.worked() && !press.is_gone() {
             if let Some(Some(place)) = &place {
                 press.at(place);

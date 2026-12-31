@@ -35,8 +35,8 @@ pub(super) struct Walk<'a> {
     links: BTreeMap<String, BTreeSet<String>>,
     /// The drawn screens that had a list without rows.
     bare: BTreeSet<String>,
-    /// The screens that a search form leads to.
-    searches: BTreeSet<String>,
+    /// The screens that a search form leads to, and the drawn screens that showed it.
+    searches: BTreeMap<String, BTreeSet<String>>,
     openings: usize,
     left: Duration,
     cut: bool,
@@ -60,7 +60,7 @@ impl<'a> Walk<'a> {
             all: None,
             links: BTreeMap::new(),
             bare: BTreeSet::new(),
-            searches: BTreeSet::new(),
+            searches: BTreeMap::new(),
             openings: 0,
             left: limit,
             cut: false,
@@ -71,7 +71,8 @@ impl<'a> Walk<'a> {
     fn moves(&mut self, from: &str, moves: Vec<Move>, queue: &mut Queue) {
         for found in moves {
             if found.fields {
-                self.searches.insert(found.screen);
+                let shown_by = self.searches.entry(found.screen).or_default();
+                shown_by.insert(from.to_string());
                 continue;
             }
             let names = found.values.keys().cloned().collect();
@@ -179,7 +180,11 @@ impl<'a> Walk<'a> {
         let Some(first) = app_place::first(&self.manifest.value) else {
             return;
         };
-        if self.all.is_some() || self.failed(&first.screen) || self.left.is_zero() {
+        if self.all.is_some()
+            || self.failed(&first.screen)
+            || self.openings >= MAX_OPENINGS
+            || self.left.is_zero()
+        {
             return;
         }
         let started = Instant::now();
@@ -236,16 +241,22 @@ impl<'a> Walk<'a> {
         if self.cut {
             return "the walk stopped at its limit of 80 openings or 20 s".to_string();
         }
-        if self.searches.contains(screen) {
-            return "only a search form leads to it".to_string();
-        }
-        let from: Vec<&str> = self
+        let mut from: Vec<&str> = self
             .links
             .get(screen)
             .into_iter()
             .flatten()
             .map(String::as_str)
             .collect();
+        if let Some(search) = self.searches.get(screen) {
+            // A search of the frame is drawn on every screen.
+            let mut drawn = self.seen.iter().filter(|(_, s)| matches!(s, Seen::Ok));
+            let frame = drawn.all(|(name, _)| search.contains(name));
+            from.retain(|s| !search.contains(*s) && !(frame && *s == "app.blocks"));
+            if from.is_empty() {
+                return "only a search form leads to it".to_string();
+            }
+        }
         let (last, others) = match from.split_last() {
             Some(split) => split,
             None => return "no menu entry, Go or form leads to it".to_string(),
@@ -279,7 +290,8 @@ impl<'a> Walk<'a> {
             };
             (name.clone(), said)
         });
-        report.walked(said.collect(), !self.searches.is_empty());
+        let searched = self.searches.keys().map(String::as_str);
+        report.walked(said.collect(), searched);
     }
 }
 
