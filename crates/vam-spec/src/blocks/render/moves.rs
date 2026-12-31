@@ -256,13 +256,16 @@ impl<'a> R<'a> {
         if last < 2 {
             return String::new();
         }
-        let keys: Vec<&String> = self
+        // Sorted, so the page is the same whether or not serde_json keeps the order of keys (another
+        // crate of the workspace can turn that on).
+        let mut keys: Vec<&String> = self
             .screens
             .and_then(|all| all.get(screen)?.get("values")?.as_object())
             .into_iter()
             .flatten()
             .map(|(key, _)| key)
             .collect();
+        keys.sort_unstable();
         let (back, next, of) = words(self.loc.lang);
         let to = |label: &str, to: u64| {
             let values: Vec<(String, String)> = keys
