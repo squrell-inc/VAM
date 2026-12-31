@@ -1731,6 +1731,8 @@ fn space_with_apps(w: &World, app: &str, names: &[&str]) -> (String, Vec<String>
                 bytes_total: stored.bytes_total,
                 asset_count: stored.asset_count,
                 clean_report: "[]",
+                published_by: None,
+                made_from: None,
             })
             .unwrap();
         pages.push(row.page_id);

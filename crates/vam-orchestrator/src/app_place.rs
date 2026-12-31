@@ -1,6 +1,9 @@
 //! An app's own place (team-apps TA-R6, TA-R11, TA-R12, TA-R21, TA-R22): a workspace that holds
 //! one app and nothing else, with no agent and no App. `spaces.app_place_of` names the app's page,
-//! and `app_copies` links the folder that the app moved out of.
+//! and `app_copies` links a folder of a workspace to the app: `moved` for the folder that the app
+//! moved out of, `copy` for a folder that somebody took a copy into (team-apps TA-R152). Every
+//! rule about an app that left a workspace reads `moved` only; [`SqliteWorkflowStore::linked_app`]
+//! reads both.
 //!
 //! Every read of a workspace by id (`spaces::get_space_in`) leaves places out, so a new caller is
 //! refused by itself. Only [`SqliteWorkflowStore::home_of_page`] gives one: for presses, opens,
@@ -38,6 +41,11 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
              PRIMARY KEY (space_id, path, page_id)
          );",
     )?;
+    // Rows from before are all folders that an app moved out of.
+    let kind = "TEXT NOT NULL DEFAULT 'moved'";
+    crate::spaces::add_column_if_missing(connection, "app_copies", "kind", kind)?;
+    let state = "TEXT NOT NULL DEFAULT 'made'";
+    crate::spaces::add_column_if_missing(connection, "app_copies", "state", state)?;
     Ok(())
 }
 
@@ -47,6 +55,16 @@ pub(crate) struct Home {
     pub space: SpaceRow,
     /// The app is in its own place: it has no agent there, and none is looked for.
     pub is_place: bool,
+}
+
+/// A link between a folder and an app, of either kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LinkedApp {
+    pub link: Link,
+    /// A folder that somebody took a copy into, not the old folder of a moved app.
+    pub copy: bool,
+    /// The copy was sent to the machine, and no answer said that it is there (TA-R132).
+    pub being_made: bool,
 }
 
 /// The folder that a moved app came from.
@@ -115,7 +133,7 @@ fn links_in(
 ) -> Result<Vec<Link>, OrchestratorError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT space_id, path, page_id, base_version, made_at FROM app_copies \
-         WHERE {condition} = ?1 ORDER BY made_at, path, page_id"
+         WHERE {condition} = ?1 AND kind = 'moved' ORDER BY made_at, path, page_id"
     ))?;
     let links = stmt
         .query_map(params![value], |r| {
@@ -177,26 +195,82 @@ impl SqliteWorkflowStore {
         .ok_or_else(|| OrchestratorError::NotFound("space not found".into()))
     }
 
-    /// Whether `path` is in the folder that a moved app came from, in `space_id` or in a
-    /// background job's copy of it (TA-R16). Not for an app that was deleted since.
-    pub(crate) fn moved_away(&self, space_id: &str, path: &str) -> Result<bool, OrchestratorError> {
-        let Some((folder, _)) = path.rsplit_once('/') else {
-            return Ok(false);
+    /// The app that `folder` of `space_id` is linked to, whatever the kind of the link. Also for
+    /// a background job's copy of that workspace (TA-R16). Not an app that was deleted since; a
+    /// folder may have a link to such a one and to a living one (TA-R144).
+    pub(crate) fn linked_app(
+        &self,
+        space_id: &str,
+        folder: &str,
+    ) -> Result<Option<LinkedApp>, OrchestratorError> {
+        Ok(self
+            .spaces_conn()?
+            .query_row(
+                "SELECT c.space_id, c.path, c.page_id, c.base_version, c.made_at, c.kind, c.state \
+                 FROM app_copies c JOIN pages p ON p.page_id = c.page_id \
+                 WHERE c.path = ?2 AND (c.space_id = ?1 OR c.space_id IN \
+                 (SELECT main_space_id FROM background_jobs WHERE copy_space_id = ?1)) \
+                 ORDER BY c.space_id = ?1 DESC, c.made_at DESC LIMIT 1",
+                params![space_id, folder],
+                |r| {
+                    Ok(LinkedApp {
+                        link: Link {
+                            space_id: r.get(0)?,
+                            path: r.get(1)?,
+                            page_id: r.get(2)?,
+                            base_version: r.get(3)?,
+                            made_at: r.get(4)?,
+                        },
+                        copy: r.get::<_, String>(5)? == "copy",
+                        being_made: r.get::<_, String>(6)? == "being_made",
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Links `folder` as a copy of the app that is "being made" (team-apps TA-R132). `false`: a
+    /// link has the folder already, of any app, and nothing is written.
+    pub(crate) fn begin_copy(&self, link: &Link) -> Result<bool, OrchestratorError> {
+        let written = self.spaces_conn()?.execute(
+            "INSERT INTO app_copies (space_id, path, page_id, base_version, made_at, kind, state) \
+             SELECT ?1, ?2, ?3, ?4, ?5, 'copy', 'being_made' WHERE NOT EXISTS \
+             (SELECT 1 FROM app_copies WHERE space_id = ?1 AND path = ?2)",
+            params![
+                link.space_id,
+                link.path,
+                link.page_id,
+                link.base_version,
+                link.made_at
+            ],
+        )?;
+        Ok(written == 1)
+    }
+
+    /// Ends a link of [`Self::begin_copy`]: the machine has the folder (`made`), or it has not
+    /// and the link goes. Whether the link was still there.
+    pub(crate) fn end_copy(&self, link: &Link, made: bool) -> Result<bool, OrchestratorError> {
+        let change = if made {
+            "UPDATE app_copies SET state = 'made'"
+        } else {
+            "DELETE FROM app_copies"
         };
-        Ok(self.spaces_conn()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM app_copies c JOIN pages p ON p.page_id = c.page_id \
-             WHERE c.path = ?2 AND (c.space_id = ?1 OR c.space_id IN \
-             (SELECT main_space_id FROM background_jobs WHERE copy_space_id = ?1)))",
-            params![space_id, folder],
-            |r| r.get(0),
-        )?)
+        let ended = self.spaces_conn()?.execute(
+            &format!(
+                "{change} WHERE space_id = ?1 AND path = ?2 AND page_id = ?3 \
+                 AND kind = 'copy' AND state = 'being_made'"
+            ),
+            params![link.space_id, link.path, link.page_id],
+        )?;
+        Ok(ended == 1)
     }
 
     /// The workspaces that an app moved out of.
     pub(crate) fn moved_from(&self) -> Result<Vec<String>, OrchestratorError> {
         let conn = self.spaces_conn()?;
-        let mut stmt =
-            conn.prepare("SELECT DISTINCT space_id FROM app_copies ORDER BY space_id")?;
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT space_id FROM app_copies WHERE kind = 'moved' ORDER BY space_id",
+        )?;
         let spaces = stmt
             .query_map([], |r| r.get(0))?
             .collect::<Result<Vec<_>, _>>()?;

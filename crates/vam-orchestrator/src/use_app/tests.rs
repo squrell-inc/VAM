@@ -21,7 +21,10 @@ use crate::users::LOCAL_USER_ID;
 use crate::whose_words::{Cause, Clear, NotCounted, Unchecked};
 
 mod ask;
+mod copy;
 mod place;
+mod publish_card;
+mod publish_there;
 mod shared_apps;
 
 const CASH: &str = "apps/petty-cash";
@@ -90,12 +93,27 @@ fn armed(mut w: World) -> World {
 
 /// Publishes an app and gives its page id.
 fn publish_in(w: &World, space: &str, owner: &str, folder: &str, title: &str, m: &Value) -> String {
+    let files = vec![("page.json".to_string(), m.to_string().into_bytes())];
+    let id = publish_files(w, space, owner, folder, title, files);
+    if let Some(data) = m["dataFolder"].as_str() {
+        holds(&id, &format!("{folder}/{data}"));
+    }
+    id
+}
+
+fn publish_files(
+    w: &World,
+    space: &str,
+    owner: &str,
+    folder: &str,
+    title: &str,
+    files: Vec<(String, Vec<u8>)>,
+) -> String {
     let path = if folder.is_empty() {
         "page.json".to_string()
     } else {
         format!("{folder}/page.json")
     };
-    let files = vec![("page.json".to_string(), m.to_string().into_bytes())];
     let stored = crate::page_publish::store_files(&layout(), space, &files, 0).unwrap();
     let published = w
         .store
@@ -117,6 +135,8 @@ fn publish_in(w: &World, space: &str, owner: &str, folder: &str, title: &str, m:
             bytes_total: 1,
             asset_count: 0,
             clean_report: "{}",
+            published_by: None,
+            made_from: None,
         })
         .unwrap();
     // The card is made in a later second than the publish, as with a person in between.
@@ -125,9 +145,6 @@ fn publish_in(w: &World, space: &str, owner: &str, folder: &str, title: &str, m:
         "UPDATE page_versions SET created_at = created_at - 60 WHERE page_id = ?1",
         [&published.page_id],
     );
-    if let Some(data) = m["dataFolder"].as_str() {
-        holds(&published.page_id, &format!("{folder}/{data}"));
-    }
     published.page_id
 }
 
@@ -1426,6 +1443,32 @@ fn the_longest_wait_is_under_what_the_machine_waits() {
     // its machine, which waits this long for its guest, then the press.
     let start = Duration::from_secs(10);
     assert!(HEAD_WAIT + start + press + around < vam_runtime::pep::MAX_HOST_TOOL_TIMEOUT);
+    // A publish to a shared app (TA-R138): the same line and start, then the first word to the
+    // machine, the check, the look, the trial and the prepare, each with the time the guest has to
+    // end it and vamd's grace.
+    use vam_spec::app_core::CoreAsk;
+    let data_folder = String::new;
+    let check = CoreAsk::Check { old: None }.limit();
+    let asks = [
+        check,
+        check,
+        CoreAsk::Look {
+            data_folder: data_folder(),
+        }
+        .limit(),
+        CoreAsk::Trial {
+            data_folder: data_folder(),
+            copy_folder: data_folder(),
+        }
+        .limit(),
+        CoreAsk::Prepare {
+            data_folder: data_folder(),
+        }
+        .limit(),
+    ];
+    let around_each = Duration::from_secs(1) + crate::app_call::GUEST_GRACE;
+    let publish: Duration = asks.iter().map(|limit| *limit + around_each).sum();
+    assert!(HEAD_WAIT + start + publish + around < vam_runtime::pep::MAX_HOST_TOOL_TIMEOUT);
     // A question ends before a press next in line gives up (UA-R85), and before the longest press.
     assert!(vam_spec::app_ask::ASK_LIMIT < super::ask::MACHINE_WAIT);
     assert!(super::ask::MACHINE_WAIT < HEAD_WAIT);

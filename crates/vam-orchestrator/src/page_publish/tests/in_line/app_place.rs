@@ -431,8 +431,8 @@ async fn the_old_folder_of_a_moved_app_publishes_no_app() {
         let sql = "SELECT COUNT(*) FROM pages";
         conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap()
     };
-    let words = "page_refused: this app is shared and lives in its own place; \
-                 publishing to it is not possible yet";
+    // These publishes have no card with a yes, which is all that reaches the app (TA-R137).
+    let words = "page_refused: this publish of a shared app was not approved, publish again";
 
     add(&world, SPACE);
     assert_eq!(world.publish(SNACKS).await.unwrap_err(), words);
