@@ -2,6 +2,7 @@ pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/vam.v1.rs"));
 }
 
+pub mod accents;
 pub mod app_ask;
 pub mod app_core;
 pub mod app_files;

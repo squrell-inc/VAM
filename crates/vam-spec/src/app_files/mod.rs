@@ -5,6 +5,7 @@ mod fault;
 mod folders;
 mod header;
 mod logic;
+mod look;
 mod notes;
 mod parts;
 mod screens;
@@ -71,6 +72,8 @@ pub struct App {
     pub warnings: Vec<Fault>,
     /// The own blocks, of `parts/`, the screens and the frame (FA-R310).
     pub blocks: Vec<OwnBlock>,
+    /// The colour of `look.json` (FA-R346).
+    pub colour: Option<String>,
 }
 
 /// One reading logic: a function of `logic/` that works out data for a screen.
@@ -253,6 +256,9 @@ pub fn read(files: &Files) -> Result<App, Vec<Fault>> {
             app.changes.push(change(name, source, &mut faults));
         }
     }
+    if let Some(source) = files.get(look::LOOK) {
+        app.colour = look::read(source, &mut faults);
+    }
     parts::read(files, &mut app, &mut faults);
     screens::read(files, &mut app, &mut faults);
     if faults.found() == 0 {
@@ -280,10 +286,11 @@ pub fn is_change_file(name: &str) -> bool {
     change_name(name).is_some()
 }
 
-/// Whether an app may have a file of this name: one of [`NAMES`], a change file, or a file of
-/// `screens/`, `queries/`, `actions/` or `logic/`.
+/// Whether an app may have a file of this name: one of [`NAMES`], `look.json`, a change file, or a
+/// file of `screens/`, `queries/`, `actions/` or `logic/`.
 pub fn is_app_file(name: &str) -> bool {
     NAMES.contains(&name)
+        || name == look::LOOK
         || is_change_file(name)
         || folders::is_folder_file(name)
         || logic::is_logic_name(name)
@@ -374,7 +381,7 @@ fn check_names<'a>(names: impl Iterator<Item = &'a str>, faults: &mut Faults) {
             )
         } else if let Some(bad) = folders::wrong_name(name) {
             bad
-        } else if first == "design" || name == "look.json" {
+        } else if first == "design" {
             Bad::new("not in this part yet", "Remove it.")
         } else {
             Bad::new(
