@@ -1262,6 +1262,7 @@ pub(crate) async fn forward(
         let wait = Duration::from_secs(ctx.manifest.timeout_secs) + GUEST_GRACE;
         (req, wait, None)
     };
+    let may_move = again.as_ref().is_some_and(core_press::Again::may_move);
     allow_the_press_to_save(store, ctx, target);
     // The row of a press by the agent names the machine from here on: what the agent is told when
     // the press fails, after a restart too, and the receipt go by that (UA-R35, UA-R39).
@@ -1316,7 +1317,9 @@ pub(crate) async fn forward(
         note_a_press_nobody_saved(store, ctx, target);
     }
     let verdict = match answer {
-        Ok(resp) if small => core_press::answer(ctx, target.cold_start, by_agent(ctx), &resp),
+        Ok(resp) if small => {
+            core_press::answer(ctx, target.cold_start, by_agent(ctx), may_move, &resp)
+        }
         Ok(resp) => interpret(ctx, target.cold_start, &resp),
         Err(e) if small => core_press::no_answer(e, by_agent(ctx)),
         Err(e) => error_verdict(e),

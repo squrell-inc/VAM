@@ -219,14 +219,19 @@ pub(crate) fn believed(
     if !values || at.screen != asked.screen || told.menu != asked.menu || at.back != asked.back {
         return Err(());
     }
-    let told = json!({
+    let told = told_of(routes, &at);
+    Ok(Some(Place { at, told }))
+}
+
+/// `at` as an answer names it, with the title from the pinned `page.json`.
+pub(crate) fn told_of(routes: &Value, at: &At) -> Value {
+    json!({
         "screen": &at.screen,
         "title": app_place::title(routes, &at.screen),
         "values": &at.values,
         "menu": &at.menu,
         "back": at.back,
-    });
-    Ok(Some(Place { at, told }))
+    })
 }
 
 /// Whether `page` is an app that can be opened: an old app has no look (FA-R150).

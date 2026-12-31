@@ -242,6 +242,9 @@ pub struct CorePart {
     /// The record of the place is gone (FA-R259).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
+    /// Action logic called `app.go`, so `at` is the place that it named (FA-R289).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub went: bool,
     /// The page of each question with `:page` (FA-R251).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub pages: BTreeMap<String, PageOf>,
