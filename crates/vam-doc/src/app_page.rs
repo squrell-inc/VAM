@@ -86,6 +86,7 @@ mod draw {
     use std::path::{Path, PathBuf};
 
     use vam_page::{FileSource, ReadError};
+    use vam_spec::blocks::design::Shown;
     use vam_spec::blocks::{check_app_page, draw_app_page, with_here, Theme};
     use vam_spec::{app_files, app_place, small_app};
 
@@ -147,7 +148,7 @@ mod draw {
             names: req.files.iter().cloned().collect(),
         };
         let data = req.data.as_ref();
-        let drawn = check_app_page(&req.program, &req.manifest, data, &files, &[])
+        let drawn = check_app_page(&req.program, &req.manifest, data, &files, &Shown::default())
             .and_then(|checked| draw_app_page(&checked, data, &Theme::default(), &files, None));
         match drawn {
             Ok(_) => AppPageExport::Ok,

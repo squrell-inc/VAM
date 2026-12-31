@@ -174,10 +174,18 @@ fn hold(rules: &mut CssRuleList<'_>, boxed: bool, designed: bool, held: &mut Vec
             }
             why.is_none()
         }
-        CssRule::NestedDeclarations(_)
-        | CssRule::LayerStatement(_)
-        | CssRule::CounterStyle(_)
-        | CssRule::Ignored => true,
+        // Its name reaches the whole page, as a registered property does.
+        CssRule::CounterStyle(rule) => {
+            if designed {
+                held.push(Held {
+                    at: (rule.loc.line, rule.loc.column),
+                    why: "`@counter-style`: an app with a design defines none in an `Html` block"
+                        .to_string(),
+                });
+            }
+            !designed
+        }
+        CssRule::NestedDeclarations(_) | CssRule::LayerStatement(_) | CssRule::Ignored => true,
         // The page check refuses these two by itself.
         CssRule::Import(_) | CssRule::Namespace(_) => true,
         // It styles the printout of the whole page.
@@ -396,3 +404,22 @@ fn plain_tokens(parser: &mut cssparser::Parser<'_, '_>, depth: usize) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod designed_tests {
+    use super::*;
+    use lightningcss::stylesheet::ParserOptions;
+
+    /// FA-R336: a name that reaches the whole page is not defined beside a design.
+    #[test]
+    fn a_counter_style_is_left_out_only_beside_a_design() {
+        let css = "@counter-style dots { system: cyclic; symbols: a; }";
+        for (designed, kept) in [(true, false), (false, true)] {
+            let mut sheet = StyleSheet::parse(css, ParserOptions::default()).unwrap();
+            let mut held = Vec::new();
+            hold(&mut sheet.rules, true, designed, &mut held);
+            assert_eq!(held.is_empty(), kept);
+            assert_eq!(!sheet.rules.0.is_empty(), kept);
+        }
+    }
+}

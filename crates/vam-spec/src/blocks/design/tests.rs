@@ -108,7 +108,7 @@ const APP: &str = "root = Page(\"T\", [list, deals, chip, note])\n\
 #[test]
 fn a_page_gets_only_the_classes_that_the_css_uses() {
     let plain = body(&checked(&files(APP, &[])));
-    let one = [("design/app.css", ".hot { x: 1 }")];
+    let one = [("design/app.css", ".hot { width: auto }")];
     let styled = body(&checked(&files(APP, &one)));
     assert_eq!(styled.replace(" hot\"", "\""), plain);
     assert_ne!(styled, plain);
@@ -117,7 +117,7 @@ fn a_page_gets_only_the_classes_that_the_css_uses() {
 #[test]
 fn every_name_stands_on_its_piece() {
     let css = ".deals .list .note .chip .PersonCard .mine .c-ada .hot .stage-won---lost \
-        .vv-ada .last-talk .num .Col .Stat { x: 1 }";
+        .vv-ada .last-talk .num .Col .Stat { width: auto }";
     let drawn = body(&checked(&files(APP, &[("design/app.css", css)])));
     for class in [
         "class=\"vam-b-tablewrap deals\"",
@@ -136,7 +136,7 @@ fn every_name_stands_on_its_piece() {
 #[test]
 fn a_value_from_the_data_makes_no_name_of_vam() {
     let app = "root = Page(\"T\", [List(data.rows, Text(\"x\", class: \"ok-{item.id}\"))])\n";
-    let css = [("design/app.css", ".ok-1 { x: 1 }")];
+    let css = [("design/app.css", ".ok-1 { width: auto }")];
     assert!(body(&checked(&files(app, &css))).contains("ok-1\""));
     // Whatever the CSS names and the data holds, no name of VAM is written for an app.
     assert!(!writable("vam-b-confirm") && !writable("VAM-b-page") && !writable("a b"));
@@ -212,7 +212,10 @@ fn the_open_screen_is_a_class_of_the_page() {
     let screens = [
         ("screens/people.blocks", PEOPLE),
         ("screens/notes.blocks", NOTES),
-        ("design/app.css", ".at-people .frame .hot .screen { x: 1 }"),
+        (
+            "design/app.css",
+            ".at-people .frame .hot .screen { width: auto }",
+        ),
     ];
     let files = files(FRAME, &screens);
     let app = read(&files).expect("the files are fine");
@@ -365,6 +368,7 @@ fn a_page_with_a_design_gives_vams_messages_and_marks_their_own_letters() {
             .expect("drawn")
             .css
     };
+    with.design = None;
     let plain = css(&with);
     with.design = design::check(&files, &app).expect("fine").map(|c| c.design);
     let designed = css(&with);
@@ -380,4 +384,25 @@ fn a_page_with_a_design_gives_vams_messages_and_marks_their_own_letters() {
         assert!(rule(&designed), "{mark}: {designed}");
         assert!(!rule(&plain), "{mark}: {plain}");
     }
+}
+
+/// FA-R336: a drawing checks the stored design again.
+#[test]
+fn a_stored_design_that_no_longer_passes_is_left_out() {
+    let mut files = crate::app_files::Files::new();
+    files.insert("app.blocks".into(), "root = Page(\"A\", [])".into());
+    files.insert(
+        "design/app.css".into(),
+        ".Page { color: var(--h-ink); }".into(),
+    );
+    let shown = super::Shown::of(&files);
+    assert!(shown.design.is_some() && shown.left_out.is_none());
+
+    files.insert("design/app.css".into(), ".Page { color: red; }".into());
+    let shown = super::Shown::of(&files);
+    assert!(shown.design.is_none() && shown.app.design.is_none());
+    assert_eq!(
+        shown.left_out.map(|f| f.file),
+        Some("design/app.css".into())
+    );
 }

@@ -387,7 +387,8 @@ pub(crate) fn check_screen_own(
         all,
         frame_lines,
         origins: origins.clone().unwrap_or_default(),
-        paged: opts.app.map(|app| {
+        // A published screen passed this at its publish, and a drawing has no queries to ask.
+        paged: opts.app.filter(|_| !opts.stored).map(|app| {
             let paged = app.questions.iter().filter(|q| q.page.is_some());
             paged.map(|q| q.name.as_str()).collect()
         }),
