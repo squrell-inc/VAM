@@ -54,8 +54,8 @@ mod draw {
     use std::path::{Path, PathBuf};
 
     use vam_page::{FileSource, ReadError};
-    use vam_spec::blocks::{check_app_page, draw_app_page, Theme};
-    use vam_spec::{app_files, small_app};
+    use vam_spec::blocks::{check_app_page, draw_app_page, with_here, Theme};
+    use vam_spec::{app_files, app_place, small_app};
 
     use super::{AppPageExport, AppPageRequest};
 
@@ -127,6 +127,9 @@ mod draw {
     fn draw_small(files: &BTreeMap<String, String>, req: &AppPageRequest) -> AppPageExport {
         let empty = serde_json::Value::Object(Default::default());
         let data = req.data.as_ref().unwrap_or(&empty);
+        // An app with screens is tried on its first screen, at that place (full-apps FA-R256).
+        let here = app_place::first(&req.manifest).map(|at| with_here(data, &at));
+        let data = here.as_ref().unwrap_or(data);
         let drawn = app_files::read(files)
             .and_then(|app| small_app::page_faults(files, &app, &req.manifest))
             .and_then(|checked| small_app::drawn(&checked, data));

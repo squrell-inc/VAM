@@ -314,3 +314,4 @@ Approved by Roshan with this spec, 2026-12-27 19:05 IST, all as recommended, poi
 | 2026-12-28 | AL-R201 | B | Roshan, 2026-12-28 (AL7 spec, `spec/features/app-look/7-company-look.md`) | AL7 | New name `--vam-line`, the width of a box's line (AL-R712). `--vam-menu`, `--vam-menu-text` and `--vam-motion` are set now (AL-R713, AL-R715). |
 | 2026-12-28 | AL-R213 | B | Roshan, 2026-12-28 (AL7 spec, `spec/features/app-look/7-company-look.md`) | AL7 | A changed theme no longer builds an open app again (AL-R730). The screen is still kept when the app is built again for another reason. |
 | 2026-12-29 | AL-R263 (app-look) | A | coordinator 2026-12-29 12:03Z | | `recipes.md` gets a note on how to write a recipe as a small app (FA-R104) |
+| 2026-12-30 | AL-R210 | B | coordinator 2026-12-30T19:20Z | | In apps made of files `Nav` names routes, with 1 to 8 entries (FA-R244). From FA10, `full-apps/10-screens.md`. |

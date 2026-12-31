@@ -16,9 +16,33 @@ pub(crate) type Site = (String, u32);
 pub struct Origins {
     /// The entries from 1 on. Entry 0 is `app.blocks` with no use, so its lines stay as they are.
     entries: Vec<(String, Option<Site>)>,
+    /// For a screen checked with its frame: the lines of the frame, and the file whose lines
+    /// stand behind them.
+    screen: Option<(u32, String)>,
 }
 
 impl Origins {
+    #[cfg(feature = "blocks")]
+    /// For the program of `frame_lines` lines of `app.blocks` and then those of `file`.
+    pub(crate) fn of_screen(frame_lines: u32, file: String) -> Self {
+        Self {
+            entries: Vec::new(),
+            screen: Some((frame_lines, file)),
+        }
+    }
+
+    #[cfg(feature = "blocks")]
+    /// The file and the line in it that `line` stands for; `file` where nothing else is known.
+    pub(crate) fn place<'a>(&'a self, line: u32, file: &'a str) -> (&'a str, u32) {
+        match (self.entry(line), &self.screen) {
+            (Some((own, _)), _) => (own, line % STRIDE),
+            (None, Some((frame_lines, screen))) if line > *frame_lines => {
+                (screen, line - frame_lines)
+            }
+            _ => (file, line),
+        }
+    }
+
     /// The line that stands for `line` of `file`, in the use at `used`.
     pub(crate) fn line(&mut self, file: &str, used: Option<&Site>, line: u32) -> u32 {
         if line == 0 || (file == APP && used.is_none()) {
@@ -49,7 +73,15 @@ impl Origins {
     /// Gives an issue its file and line, and returns the use, if the fault comes from one. An issue
     /// of `app.blocks` itself is left as it is.
     pub(crate) fn resolve(&self, issue: &mut Issue) -> Option<Site> {
-        let (file, used) = self.entry(issue.line)?;
+        let Some((file, used)) = self.entry(issue.line) else {
+            if let Some((frame_lines, screen)) = &self.screen {
+                if issue.line > *frame_lines {
+                    issue.file = Some(screen.clone());
+                    issue.line -= frame_lines;
+                }
+            }
+            return None;
+        };
         issue.file = Some(file.clone());
         issue.line %= STRIDE;
         used.clone()

@@ -54,7 +54,10 @@ use crate::small_app;
 use crate::workflow::SqliteWorkflowStore;
 
 mod core_press;
+mod older_page;
+mod press_place;
 pub(crate) use core_press::{core_refusal, unanswered, BY_VAM, MAY_BE_SAVED};
+pub(crate) use press_place::has_screens;
 #[cfg(test)]
 pub(crate) mod test_layout;
 
@@ -101,6 +104,10 @@ pub struct CallJob {
     pub key: Option<String>,
     pub action: String,
     pub input: Value,
+    /// The `at` of the body, as it was sent (FA-R258).
+    pub at: Option<Value>,
+    /// The version of the page that was pressed (FA-R260).
+    pub version: Option<i64>,
 }
 
 /// The person behind `user_id`, as the app's logic is told (UA-R12): the display name, else the
@@ -131,6 +138,8 @@ pub struct CallContext {
     pub action: String,
     /// The converted input the handler gets.
     pub input: Map<String, Value>,
+    /// The place that is asked for; none is the first screen (FA-R258).
+    pub at: Option<vam_spec::app_place::At>,
     pub by: PressedBy,
     pub started: Instant,
 }
@@ -226,8 +235,13 @@ pub(crate) fn storage_unavailable() -> Reply {
     .retry_after(RETRY_AFTER_SECS)
 }
 
+/// The hash that a press keeps under its key, and the size of its input.
+fn hash_of(job: &CallJob) -> (String, i64) {
+    crate::page_calls::sent_hash(&job.action, &job.input, job.at.as_ref(), job.version)
+}
+
 fn begin(job: &CallJob) -> Result<Begun, Reply> {
-    let (hash, bytes) = input_hash(&job.action, &job.input);
+    let (hash, bytes) = hash_of(job);
     job.store
         .begin_app_call(&NewCall {
             page_id: &job.page.page_id,
@@ -274,7 +288,7 @@ pub(crate) fn refuse(store: &SqliteWorkflowStore, call_id: &str, reply: Reply) -
 /// The answer to a retry: the first call's, or 409 when the input differs (AP-R18, AP-R19).
 /// `None` when the first call freed its key while this one waited: the caller starts over.
 async fn replay(job: &CallJob, row: CallRow) -> Option<Reply> {
-    let (hash, _) = input_hash(&job.action, &job.input);
+    let (hash, _) = hash_of(job);
     if row.input_sha256.as_deref() != Some(hash.as_str()) {
         return Some(Reply::error(
             409,
@@ -338,6 +352,7 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
     let (owner, agent) = may_press(&job.store, page, &job.caller, |page| page.kind == "app")?;
 
     let manifest = pinned_manifest(&job.store, page).await?;
+    let at = press_place::asked(job, &manifest)?;
     action_in(&manifest, &job.action)?;
     // Caps and rate before the input check (AP-R15, AP-R16): the cap costs the caller no token.
     let (_, input_bytes) = input_hash(&job.action, &job.input);
@@ -359,6 +374,7 @@ async fn gate(job: &CallJob, call_id: &str) -> Result<CallContext, Reply> {
         manifest,
         action: job.action.clone(),
         input,
+        at,
         by,
         started: Instant::now(),
     })
@@ -648,6 +664,9 @@ async fn admit(job: &CallJob, mut ctx: CallContext) -> Reply {
             if let Err(reply) = core_press::published_since(job, &mut ctx, now).await {
                 return refuse(&job.store, &ctx.call_id, reply);
             }
+            if let Err(reply) = older_page::refused(job, &ctx) {
+                return refuse(&job.store, &ctx.call_id, reply);
+            }
         }
         Ok(None) => {
             let gone = crate::page_data::page_not_found();
@@ -655,17 +674,20 @@ async fn admit(job: &CallJob, mut ctx: CallContext) -> Reply {
         }
         Err(_) => return refuse(&job.store, &ctx.call_id, storage_unavailable()),
     }
-    let ctx = &ctx;
     let layout = node_layout();
     if let Err(reply) = data_before_a_start(&job.store, &layout, &ctx.page, &ctx.manifest).await {
         return refuse(&job.store, &ctx.call_id, reply);
     }
-    let target = match ensure_session(job, ctx).await {
+    let target = match ensure_session(job, &ctx).await {
         Ok(t) => t,
         Err(reply) => {
-            return finish_capacity(&job.store, ctx, None, false, reply);
+            return finish_capacity(&job.store, &ctx, None, false, reply);
         }
     };
+    if let Err(reply) = older_page::published_while_starting(job, &mut ctx).await {
+        return refuse(&job.store, &ctx.call_id, reply);
+    }
+    let ctx = &ctx;
     if let Err(reply) = data_in_the_session(
         &job.store,
         &layout,
@@ -1677,6 +1699,7 @@ mod tests {
             manifest,
             action: "add".into(),
             input: Map::new(),
+            at: None,
             by: PressedBy::Person {
                 name: "Roshan".into(),
             },
@@ -2397,6 +2420,8 @@ mod tests {
             key: Some("key-1".into()),
             action: "add".into(),
             input: json!({}),
+            at: None,
+            version: None,
         };
         let Begun::New { call_id } = begin(&job).unwrap() else {
             panic!("the first press");
@@ -2452,6 +2477,8 @@ mod tests {
             key: Some("key-1".into()),
             action: "add".into(),
             input: json!({}),
+            at: None,
+            version: None,
         };
         let Begun::New { call_id } = begin(&job).unwrap() else {
             panic!("the first press");
@@ -2527,6 +2554,8 @@ mod tests {
             key: None,
             action: "add".into(),
             input: json!({}),
+            at: None,
+            version: None,
         }
     }
 
@@ -2608,6 +2637,8 @@ mod tests {
             key: None,
             action: "add".into(),
             input: json!({}),
+            at: None,
+            version: None,
         };
         let answer = async || {
             let reply = gate(&job, "pc_1").await.err().unwrap();

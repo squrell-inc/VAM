@@ -262,6 +262,8 @@ async fn go(
         manifest: press.app.manifest,
         action: press.button,
         input: press.input,
+        // An agent presses on the first screen.
+        at: None,
         started: Instant::now(),
         by: PressedBy::Agent {
             name: agent_name(store, place),

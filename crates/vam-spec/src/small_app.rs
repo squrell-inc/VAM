@@ -58,15 +58,14 @@ pub struct ReadApp {
 /// [`app_files::too_large`] before it reads a file.
 ///
 /// Publish and `try_app` both read through this, so both refuse what is not built yet (full-apps
-/// FA10): the files of `screens/` until its W6, `parts/` and own blocks (FA13) until its W7, and
-/// `design/` until FA14 W6.
+/// FA13): `parts/` and own blocks, until its W7, and `design/` until FA14 W6.
 pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault>> {
     let later = |name: &str| {
-        ["screens/", "parts/", "design/"]
+        ["parts/", "design/"]
             .iter()
             .any(|folder| name.starts_with(folder))
     };
-    let screens: Vec<String> = raw.keys().filter(|name| later(name)).cloned().collect();
+    let not_built: Vec<String> = raw.keys().filter(|name| later(name)).cloned().collect();
     raw.retain(|name, _| !later(name));
     let mut files = Files::new();
     let mut not_text = Vec::new();
@@ -101,7 +100,7 @@ pub fn read_app(mut raw: BTreeMap<String, Vec<u8>>) -> Result<ReadApp, Vec<Fault
         wrong: "not in this part yet".to_string(),
         fix: fix.to_string(),
     };
-    let mut early: Vec<Fault> = screens
+    let mut early: Vec<Fault> = not_built
         .into_iter()
         .map(|file| not_yet(clip_chars(&file, MAX_WRONG_CHARS), None, "Remove it."))
         .collect();
