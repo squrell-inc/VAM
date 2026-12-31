@@ -37,3 +37,16 @@ A move goes to another screen and changes nothing. It has no `confirm` and no `t
 
 `data.here.screen`, `data.here.menu` and `data.here.back`; in a screen also each value of its route,
 such as `data.here.q`.
+
+## Own blocks
+
+`PersonCard(p, big) = Card(...)` makes a block with 0 to 8 parameters, used like a piece of VAM in
+every file of the app, also in an app without `screens/`. It may stand in `app.blocks`, a screen or
+`parts/<name>.blocks`, which holds only own blocks. Questions, reading logic and moves inside a
+block count for the screen that uses it.
+
+`parts/<name>.html` starts with `<!-- StageBar(stages, title) -->`. The rest is HTML with holes:
+`{{ … }}`, `{% for %}`, `{% if %}`, `{% set x = … %}` and comments. VAM writes every value as text
+and puts what comes out through the page check. A form or button with `data-vam-action` names an
+action or move of the app, and an `:ask` action is asked first. Limits and refused HTML:
+`spec/features/full-apps/13-own-blocks.md`.

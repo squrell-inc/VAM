@@ -19,10 +19,10 @@ pub const MAX_APP_MESSAGE_CHARS: usize = 1000;
 /// Longest `error.code` of an app that refused, in characters.
 pub const MAX_APP_CODE_CHARS: usize = 100;
 
-/// Rounds of `core.tried` kept, and the bytes of their data together. `vam-app` gives two rounds
-/// of 48 KB.
-const MAX_TRIED_ROUNDS: usize = 2;
-const MAX_TRIED_BYTES: usize = 128 * 1024;
+/// Rounds of `core.tried` kept, and the bytes of their data together. `vam-app` gives at most
+/// three rounds of 48 KB.
+const MAX_TRIED_ROUNDS: usize = 3;
+const MAX_TRIED_BYTES: usize = 160 * 1024;
 
 fn cut_tried(rounds: &mut Vec<Map<String, Value>>) {
     rounds.truncate(MAX_TRIED_ROUNDS);
