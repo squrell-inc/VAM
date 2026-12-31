@@ -88,3 +88,70 @@ fn a_moved_app_without_its_files_is_not_said_to_open_again_by_a_publish() {
     );
     assert!(!ran.text().contains("publishes it at the same address"));
 }
+
+/// Passes the moved app `bills` of alice on to bob (team-apps TA-R200).
+fn pass_to_bob(lab: &CopiesLab, page: &str) {
+    let role = crate::users::UserRole::Publisher;
+    lab.store.create_user_with_role("bob", "bob", role).unwrap();
+    // Only an app made of files is passed on, and the lab's apps are the other kind.
+    let path = |to: &str| {
+        lab.sql(&format!(
+            "UPDATE pages SET path = 'apps/bills/{to}' WHERE page_id = '{page}'"
+        ))
+    };
+    path("app.blocks");
+    let changes = crate::page_data::turn::Changes {
+        store: lab.store.clone(),
+        layout: lab.layout.clone(),
+        queues: Box::leak(Box::default()),
+        machines: crate::app_idle::made_up::Machines::stuck(),
+    };
+    let ask = crate::app_owner::PassOn {
+        page_id: page.to_string(),
+        by: "alice".into(),
+        to: "bob".into(),
+        admin: false,
+    };
+    lab.rt.block_on(changes.pass_on(ask)).unwrap();
+    path("page.json");
+}
+
+/// The owner as the page, its place and its data name them.
+fn owners(lab: &CopiesLab, page: &str) -> String {
+    lab.ask(&format!(
+        "SELECT p.owner_user_id || ' ' || s.owner_user_id || ' ' || d.owner_user_id
+         FROM pages p JOIN spaces s ON s.space_id = p.space_id
+         JOIN data_sets d ON d.page_id = p.page_id WHERE p.page_id = '{page}'"
+    ))
+}
+
+/// TA-R210: the next copy has the new owner, and a restore brings the app back as theirs.
+#[test]
+fn a_passed_on_app_comes_back_with_its_new_owner() {
+    let (old, [bills, _]) = old_machine();
+    old.move_out(&bills, Arc::new(|_| true));
+    old.good_round();
+    pass_to_bob(&old, &bills);
+    old.good_round();
+    let machine = NewMachine::beside(&old).with_admin("setup", "setup");
+    machine.restore().whole();
+    let new = machine.started();
+
+    assert_eq!(owners(&new, &bills), "bob bob bob");
+    assert_eq!(new.data(&bills), old.data(&bills));
+}
+
+/// TA-R210: a copy from before brings back the owner of then.
+#[test]
+fn a_copy_from_before_a_pass_on_brings_back_the_owner_of_then() {
+    let (old, [bills, _]) = old_machine();
+    old.move_out(&bills, Arc::new(|_| true));
+    old.good_round();
+    old.turn_off();
+    pass_to_bob(&old, &bills);
+    let machine = NewMachine::beside(&old).with_admin("setup", "setup");
+    machine.restore().whole();
+    let new = machine.started();
+
+    assert_eq!(owners(&new, &bills), "alice alice alice");
+}

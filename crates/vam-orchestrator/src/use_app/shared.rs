@@ -467,7 +467,11 @@ async fn there(
     };
     let may = check_again(store, asker, app, need)?;
     let layout = super::layout();
-    data_before_a_start(store, &layout, &app.page, &app.manifest).await?;
+    // The app may have been passed on while this waited (team-apps TA-R201): the data and the
+    // machine are those of the owner of now.
+    let mut page = app.page.clone();
+    page.owner_user_id.clone_from(&may.owner);
+    data_before_a_start(store, &layout, &page, &app.manifest).await?;
     let target = ensure_session_for(&SessionNeed {
         store,
         manager,
@@ -491,7 +495,8 @@ async fn there(
     })?;
     // The start was a wait too.
     let may = check_again(store, asker, app, need)?;
-    data_in_the_session(store, &layout, &app.page, &app.manifest, &target.session_id)?;
+    page.owner_user_id.clone_from(&may.owner);
+    data_in_the_session(store, &layout, &page, &app.manifest, &target.session_id)?;
     Ok(There { turn, target, may })
 }
 
@@ -562,9 +567,11 @@ async fn press_there(
             return;
         }
     };
+    let mut page = press.app.page;
+    page.owner_user_id.clone_from(&may.owner);
     let ctx = CallContext {
         call_id: call_id.to_string(),
-        space_id: press.app.page.space_id.clone(),
+        space_id: page.space_id.clone(),
         owner: may.owner,
         caller: may.caller,
         agent: may.agent,
@@ -575,7 +582,7 @@ async fn press_there(
         by: PressedBy::Agent {
             name: agent_name(store, &asker.place),
         },
-        page: press.app.page,
+        page,
     };
     forward(store, &ctx, &target).await;
     drop(turn);

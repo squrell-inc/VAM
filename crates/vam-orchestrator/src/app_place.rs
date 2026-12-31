@@ -172,14 +172,15 @@ impl SqliteWorkflowStore {
     }
 
     /// The workspace that `page` is in: one of its owner's, or the app's own place. A place of
-    /// another app is "not found".
+    /// another app is "not found". A place is found by its app alone, whatever owner `page` was
+    /// read with: the app may have been passed on since, and every caller has checked the person.
     pub(crate) fn home_of_page(&self, page: &PageRow) -> Result<Home, OrchestratorError> {
         let conn = self.spaces_conn()?;
         conn.query_row(
             &format!(
                 "SELECT {SPACE_COLUMNS}, app_place_of IS NOT NULL FROM spaces \
-                 WHERE space_id = ?1 AND owner_user_id = ?2 \
-                 AND (app_place_of IS NULL OR app_place_of = ?3)"
+                 WHERE space_id = ?1 \
+                 AND (app_place_of = ?3 OR (app_place_of IS NULL AND owner_user_id = ?2))"
             ),
             params![page.space_id, page.owner_user_id, page.page_id],
             |row| {

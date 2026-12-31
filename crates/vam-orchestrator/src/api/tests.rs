@@ -32,7 +32,11 @@ pub(super) struct Api {
 
 impl Api {
     pub fn new() -> Self {
-        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        Self::on(Arc::new(SqliteWorkflowStore::in_memory().unwrap()))
+    }
+
+    /// The routes over a store that a test has set up.
+    pub fn on(store: Arc<SqliteWorkflowStore>) -> Self {
         for (user, role) in [
             ("opal", UserRole::Operator),
             ("olga", UserRole::OrgAdmin),

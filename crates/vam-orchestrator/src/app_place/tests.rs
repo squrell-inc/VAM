@@ -1021,11 +1021,16 @@ fn a_page_reaches_its_own_place_and_no_other() {
     page.page_id = "pg_other".into();
     assert!(store.home_of_page(&page).is_err());
     page.page_id = moved.page.clone();
+    // A page read before it was passed on still finds its place (TA-R201): the callers check
+    // the person.
     page.owner_user_id = "opal".into();
-    assert!(store.home_of_page(&page).is_err());
+    assert!(store.home_of_page(&page).unwrap().is_place);
     page.owner_user_id = OWNER.into();
     page.space_id = moved.space.clone();
     assert!(!store.home_of_page(&page).unwrap().is_place);
+    // A workspace is its owner's alone.
+    page.owner_user_id = "opal".into();
+    assert!(store.home_of_page(&page).is_err());
 }
 
 /// TA-R12 and table B's restore, on a node whose manager runs, with a stand-in for the VM.
