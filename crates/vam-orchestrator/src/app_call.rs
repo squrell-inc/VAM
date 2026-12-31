@@ -2518,6 +2518,80 @@ mod tests {
         assert_eq!(node.store.app_calls_for_page(&page).unwrap().len(), 1);
     }
 
+    /// The same as `a_press_that_was_saved_and_got_no_answer_is_never_run_again` of an app made of
+    /// files, for an app with a handler of its own.
+    #[tokio::test]
+    async fn a_handler_whose_saved_press_got_no_answer_is_never_run_again() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (node, page) = Node::with_bills(&[("rows", b"")]);
+        test_layout::set(Some(node.wm.layout().clone()));
+        node.start(S, None);
+        let (manager, _stopped) = SessionManager::new(
+            node.store.clone(),
+            Arc::new(vam_core::CidAllocator::default()),
+            Arc::new(|_, _| Box::new(vam_core::MockVmm::new())),
+        );
+        let job = CallJob {
+            store: node.store.clone(),
+            manager,
+            page: node.store.get_page_any_owner(&page).unwrap().unwrap(),
+            caller: "u".into(),
+            key: Some("key-1".into()),
+            action: "add".into(),
+            input: json!({}),
+            at: None,
+            version: None,
+        };
+        let mut target = target();
+        target.vm_id = format!("saved-no-answer-{}", std::process::id());
+        let socket = vam_core::jail::vsock_uds_path(&target.vm_id);
+        let _ = std::fs::create_dir_all(socket.parent().unwrap());
+        let _ = std::fs::remove_file(&socket);
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let ran = std::sync::atomic::AtomicUsize::new(0);
+        // Each request adds a row and has it saved. Then the connection ends.
+        let machine = async {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                stream.read_exact(&mut [0u8; 11]).await.unwrap();
+                stream.write_all(b"OK 52\n").await.unwrap();
+                vam_vsock::frame::Frame::read_from(&mut stream)
+                    .await
+                    .unwrap();
+                let rows = ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                node.write(S, "apps/bills/data/rows", "row\n".repeat(rows).as_bytes());
+                assert!(node.save_after_press(S, None).await.accepted);
+            }
+        };
+        let press = async || match begin(&job).unwrap() {
+            Begun::New { call_id } => {
+                let mut call = call_of(&page, "bills", Some("data"));
+                call.call_id = call_id;
+                forward(&node.store, &call, &target).await
+            }
+            Begun::Existing(row) => replay(&job, *row).await.expect("the first answer"),
+        };
+        let presses = async {
+            // The second comes while the first runs, the third after it.
+            let (first, second) = tokio::join!(press(), press());
+            (first, second, press().await)
+        };
+        let (first, second, third) = tokio::select! {
+            () = machine => unreachable!(),
+            answers = presses => answers,
+        };
+        let _ = std::fs::remove_file(&socket);
+        assert_eq!(first.http_status, 503);
+        assert_eq!(first.error_code(), Some("machine_unavailable"));
+        assert_eq!((&second.body, &third.body), (&first.body, &first.body));
+        assert_eq!(ran.into_inner(), 1);
+        assert_eq!(
+            node.newest(&page),
+            [("rows".to_string(), b"row\n".to_vec())]
+        );
+    }
+
     /// The app was deleted while the press waited for its turn.
     #[tokio::test]
     async fn a_press_that_waited_for_a_delete_is_not_found() {

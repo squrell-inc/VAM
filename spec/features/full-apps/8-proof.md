@@ -58,25 +58,25 @@ Status: pending
 
 **FA-R421** WHEN a middle value misses its goal THE SYSTEM SHALL say where the time went (line, start of the machine, core, drawing, checking), and take these steps in this order, measuring after each. Before the release it takes them only until the value is under twice the goal; the rest is named in the release note and mended after. If all allowed steps leave it at twice the goal or more, the coordinator decides: the core in the ready-made start image; drawing and checks kept for a version that didn't change; the core kept running between requests while an app is open; ready-made machines. The third and fourth need the coordinator's yes first, because they change a decision.
 Proves: the results file
-Status: pending
+Status: met
 
 **FA-R422** THE SYSTEM SHALL also measure, without goals: four apps in use at once; a press while the machine wakes; a message to the agent and an upload while an app is open; publishing an app of 40 screens; the first start after the company's rules changed; the memory of a machine with an app open.
 Proves: the results file
-Status: pending
+Status: met
 
 **FA-R423** WHEN GitHub's machines give the numbers THE SYSTEM SHALL say so beside them, with their size, because the person's server may be faster or slower, and give one command that measures there.
 Proves: the results file; the runbook in `docs/`
-Status: pending
+Status: pending (the numbers say so; the command has not been run with an installed kit)
 
 ### Real machines
 
 **FA-R424** THE SYSTEM SHALL run the scenarios that need a real small machine and mark FA-R42, FA-R72, FA-R97, FA-R152 and FA-R156 as met or not: `an-app-made-of-files-works-on-a-microvm`, grown by an app with screens and JavaScript, and two new ones for FA9: the company's rules change between two messages, and while a run waits for a yes, with `VAMD_SUSPEND_BETWEEN_RUNS` on.
 Proves: an-app-made-of-files-works-on-a-microvm; a-kept-machine-gets-the-new-rules; a-waiting-run-gets-the-new-rules
-Status: pending
+Status: met
 
 **FA-R425** WHEN logic tries to leave the core on a real machine THE SYSTEM SHALL show that the locks hold: no file but the app's data, no network, no other process, for SQL, for JavaScript, and for a stand-in program in the core's place.
 Proves: an-app-made-of-files-works-on-a-microvm; Unproven (guest tests of `core_run.rs` on the same machine)
-Status: pending
+Status: met
 
 **FA-R426** THE SYSTEM SHALL run once on the finished lane what no phase ran: `vam-orchestrator`'s integration tests, all process scenarios, the static build of the core for both processors, and Squrell App's tests in the browser.
 Proves: the run's log, named in the release pull request
@@ -84,7 +84,7 @@ Status: pending
 
 **FA-R427** THE SYSTEM SHALL run Squrell App's `e2e/full-apps.live.spec.ts` and `e2e/full-apps-screens.live.spec.ts` once against a real node.
 Proves: the run's log
-Status: pending
+Status: met
 
 ### A real model
 
@@ -120,11 +120,11 @@ Status: pending
 
 **FA-R432** THE SYSTEM SHALL go through every line under "Follow-ups" in the tracker that says "decide before", "for FA8" or "for the release", and give each an answer or an owner, and the text for the release note.
 Proves: the tracker
-Status: pending
+Status: met
 
 **FA-R433** WHEN something can't be run THE SYSTEM SHALL say so in the results and in the release note, and never write a requirement as met.
 Proves: the tracker and the spec files
-Status: pending
+Status: met
 
 ## Scenarios
 

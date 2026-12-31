@@ -75,6 +75,8 @@ enum Presses {
     Saves,
     /// Does that, and then answers this.
     SavesAndSays(Value),
+    /// Does that, and is gone before it answers.
+    SavesAndCloses,
     /// Answers this without having asked for a save.
     Says(Value),
     /// Writes nothing, asks for the save as after every press, and says that changes are missing.
@@ -474,6 +476,11 @@ fn answer(request: &CoreRequest, tree: &std::path::Path, saver: &Saver) -> Reply
                         Presses::SavesAndSays(answer) => answer,
                         _ => done,
                     })
+                })),
+                Presses::SavesAndCloses => Reply::After(Box::pin(async move {
+                    write(&folder);
+                    saver.save().await;
+                    Reply::Close
                 })),
                 Presses::Says(answer) => Reply::Says(answer),
                 Presses::NeedsChanges => Reply::After(Box::pin(async move {
