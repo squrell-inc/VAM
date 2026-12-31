@@ -68,8 +68,8 @@ Proves: one-test-walks-through-every-screen; Unproven (unit test: vam-runtime a 
 Status: pending
 
 **FA-R394** WHEN a press in `try_app` has `at` with `screen` and `values` THE SYSTEM SHALL check it as FA-R255, press from there, and give the place that the press leads to, or `gone`. Without `at` it presses from the first screen. A press whose button isn't on that screen runs, with a note that says so. An entry with `at` and no button only opens that place, checks and draws it: so a search is tested, with its words in `values`.
-Proves: a-test-presses-from-a-screen; Unproven (unit test: vam-runtime `app.go`, a deleted record, an unknown screen)
-Status: pending
+Proves: a-test-presses-from-a-screen; unit tests (vam-runtime `app.go`, a deleted record, an unknown screen)
+Status: met
 
 **FA-R395** WHEN a test runs THE SYSTEM SHALL walk before the presses and once more after them, only over the screens that were `ok` or `notReached`, so a screen that needs a first row is seen too. `screens` gives the worse result of the two walks, and `ok` beats `notReached`. It keeps these limits: 80 openings and 20 s for both walks together, inside the time of FA-R98. What is left out is named. The answer keeps its 16 KiB: the data of the place after the last press, or of the first screen without presses, and of the other screens only their result.
 Proves: Unproven (unit test: vam-runtime 40 screens; an app at the time limit)

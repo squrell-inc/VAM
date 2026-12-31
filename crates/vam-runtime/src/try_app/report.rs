@@ -1,8 +1,9 @@
 //! The answer of a test: one JSON object, kept small (UA-R53, UA-R54).
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use vam_spec::app_output::{clip_chars, MAX_APP_MESSAGE_CHARS, MAX_MESSAGE_CHARS};
+use vam_spec::app_place::At;
 
 use super::{PageCheck, WantedPress};
 
@@ -28,8 +29,17 @@ const OUT_OF_TIME: &str = "the test's time ran out before the first press";
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Press {
+    #[serde(skip_serializing_if = "String::is_empty")]
     button: String,
     result: &'static str,
+    /// Where a press from a named place led (full-apps FA-R394).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<PressAt>,
+    /// The record of the place is gone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    gone: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -43,6 +53,15 @@ pub(super) struct Press {
     /// Whether the app's logic ran, whatever came of it.
     #[serde(skip)]
     ran: bool,
+}
+
+const NOT_ON_SCREEN: &str = "the button is not on that screen";
+
+/// A place as the answer names it.
+#[derive(Debug, Clone, Serialize)]
+struct PressAt {
+    screen: String,
+    values: Map<String, Value>,
 }
 
 /// Text for the answer: control characters would each take six bytes of JSON.
@@ -103,6 +122,30 @@ impl Press {
         let text = short(text.trim(), MAX_ERROR_OUTPUT_BYTES);
         self.error_output = Some(text).filter(|t| !t.is_empty());
         self
+    }
+
+    pub(super) fn at(&mut self, place: &At) {
+        self.at = Some(PressAt {
+            screen: short(&place.screen, MAX_NAME_CHARS),
+            values: place.values.clone(),
+        });
+    }
+
+    pub(super) fn gone(mut self) -> Self {
+        self.gone = true;
+        self
+    }
+
+    pub(super) fn is_gone(&self) -> bool {
+        self.gone
+    }
+
+    pub(super) fn worked(&self) -> bool {
+        self.result == "worked"
+    }
+
+    pub(super) fn not_on_screen(&mut self) {
+        self.note = Some(NOT_ON_SCREEN);
     }
 
     pub(super) fn ran(mut self) -> Self {
@@ -253,7 +296,7 @@ impl Report {
         }
         self.notes.push(TEXTS_LEFT_OUT);
         type Drop = fn(&mut Press);
-        let drops: [Drop; 3] = [
+        let drops: [Drop; 4] = [
             |press| press.error_output = None,
             |press| press.message = None,
             |press| {
@@ -262,6 +305,11 @@ impl Report {
                 if press.page.as_deref().is_some_and(|p| p.len() > 40) {
                     press.page = Some("a fault; its text is left out".to_string());
                 }
+            },
+            // The values of a place can be long.
+            |press| {
+                press.at = None;
+                press.note = None;
             },
         ];
         for drop in drops {
