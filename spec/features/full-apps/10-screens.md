@@ -173,6 +173,8 @@ Status: met
 | The version is not one of this page | 400 `input_invalid`, field `version` |
 | The version's file can't be read, and the button asks now | As in the first row |
 
+Only 20 versions of a page are kept, so a `version` older than those is not one of this page and gets the 400 of the fourth row. The person opens the app again.
+
 It "asks" as in FA-R46. Otherwise the press runs on the published version. Without `version` a press works as today. The refusal is stored like that of FA-R46.
 Proves: an-old-page-can-not-press-a-button-that-now-asks; unit tests (vam-orchestrator each row, for both kinds of app, and a version older than the last change)
 Status: met

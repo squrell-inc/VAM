@@ -756,4 +756,14 @@ async fn an_app_with_screens_is_opened_at_a_place_that_is_checked_both_ways() {
     assert_eq!(code(&answer), (422, "app_error"), "{}", answer.body);
     assert_eq!(answer.body["appCode"], "not_there");
     assert!(answer.body.get("page").is_none(), "{}", answer.body);
+
+    // The same when the open's own prepare ran changes and the record is gone.
+    world.set(|m| {
+        m.look = Some(needs(Needs::Changes));
+        m.prepares = Prepares::Says(json!({"ok": true, "core": {"gone": true}}));
+    });
+    let answer = open_at(&world, json!({"screen": "person", "values": {"id": 9}})).await;
+    assert_eq!(code(&answer), (422, "app_error"), "{}", answer.body);
+    assert_eq!(answer.body["appCode"], "not_there");
+    assert_eq!(answer.body["appMessage"], "This is no longer here.");
 }

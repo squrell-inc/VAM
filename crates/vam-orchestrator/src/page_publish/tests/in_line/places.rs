@@ -381,3 +381,25 @@ async fn an_old_app_that_names_a_version_runs_the_one_published_now() {
     assert_eq!(code(&refused), (400, "input_invalid"), "{}", refused.body);
     assert_eq!(refused.body["message"], NOW_ASKS);
 }
+
+/// FA-R260: publishing an old app takes no turn, so it can happen while the machine starts.
+#[tokio::test]
+async fn a_button_that_asks_since_the_machine_started_does_not_run() {
+    let mut world = pressing().await;
+    publish_old(&mut world, false, 10).await;
+    let store = world.chat.node.store.clone();
+    let set = |sql: &str| {
+        store.connection.lock().unwrap().execute(sql, []).unwrap();
+    };
+    // The press waits for a run's machine that is still booting.
+    set("UPDATE sessions SET vm_id = 'nowhere', observed_state = 'BOOTING'");
+    let waiting = old_job(&world, "waited", Some(1));
+    let meanwhile = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        publish_old(&mut world, true, 11).await;
+        set("UPDATE sessions SET observed_state = 'RUNNING'");
+    };
+    let (answer, ()) = tokio::join!(app_call::handle(waiting), meanwhile);
+    assert_eq!(code(&answer), (400, "input_invalid"), "{}", answer.body);
+    assert_eq!(answer.body["message"], NOW_ASKS);
+}
