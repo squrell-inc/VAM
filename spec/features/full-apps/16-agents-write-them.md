@@ -78,16 +78,16 @@ Status: met
 ### Using
 
 **FA-R396** WHEN an agent calls `use_app` to read THE SYSTEM SHALL take `screen` and `values` as in FA-R255 and give the data of that place, its title, and the names of all screens with their values. Without `screen` it reads the saved data as today, which is that of the first screen, and starts nothing. With `screen` it works like an open (FA-R152 to FA-R156): it may wake the machine and send a needed prepare, waits in the line, counts in the agent's own limit of today, and gives the same errors. A record that isn't there says so. The same rights count as today.
-Proves: an-agent-reads-one-screen-of-an-app; Unproven (unit test: vam-orchestrator an app without screens, a wrong value, an old app with `screen`)
-Status: pending
+Proves: an-agent-reads-one-screen-of-an-app; unit tests: vam-orchestrator `use_app::tests::screens::` `at_is_a_screen_and_its_values`, `a_wrong_place_is_refused_before_any_card_and_any_row`, `a_read_without_a_place_names_the_screens_and_needs_no_machine`, `a_place_is_not_read_in_a_version_that_was_not_checked`, `reads_of_a_place_count_with_the_agents_presses`
+Status: met
 
 **FA-R397** WHEN an agent presses with `use_app` THE SYSTEM SHALL let it name `screen` and `values` for the place to come back to, and give that place's data after the press. The person's window stays where it is and updates as after any press of an agent.
-Proves: an-agent-reads-one-screen-of-an-app; Unproven (unit test: vam-orchestrator)
-Status: pending
+Proves: an-agent-reads-one-screen-of-an-app; unit test: vam-orchestrator `use_app::tests::screens::the_place_is_part_of_a_press_and_its_answer`
+Status: met
 
 **FA-R398** WHEN the tools are described THE SYSTEM SHALL keep each within today's size limits for descriptions, and name screens in one sentence each in `page_publish`, `try_app` and `use_app`.
-Proves: unit test: vam-runtime `try_app::tests::the_description_is_short` (`try_app` only)
-Status: met for `try_app`; `page_publish` and `use_app` are not done
+Proves: unit tests: vam-runtime `try_app::tests::the_description_is_short`, `skills::tests::use_app_schema_and_description`, `tool_words::tests` (the approved texts, `page_publish` among them), `instruction::tests::instructions_and_tools_stay_within_10000_characters`
+Status: met
 
 ### The guide
 
@@ -178,3 +178,4 @@ Status: pending
 | 2026-12-30 | FA-R93, FA-R95, FA-R96, FA-R102 | B | coordinator 2026-12-30T19:50Z | | A test walks all screens, a press has a place (FA-R392 to FA-R395) |
 | 2026-12-30 | FA-R103 | B | coordinator 2026-12-30T19:50Z | | `use_app` reads one screen (FA-R396, FA-R397) |
 | 2026-12-30 | FA-R104 to FA-R106 | B | coordinator 2026-12-30T19:50Z | | New chapters, a second example, no old format (FA-R399 to FA-R403) |
+| 2026-12-31 | FA-R396, FA-R397 (UA-R19, UA-R80) | B | coordinator 2026-12-31 | | `use_app` names a place as `at: {screen, values}`, as `try_app` and the routes do, because `values` is already what a button sends. A read of an app with screens names them also without `at` |

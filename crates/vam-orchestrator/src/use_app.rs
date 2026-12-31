@@ -19,6 +19,7 @@ use prost_types::Struct;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{Map, Value};
 use vam_spec::app_ask::MAX_QUERY_BYTES;
+use vam_spec::app_place::At;
 
 use crate::app_manifest::{self, AppManifest};
 use crate::page_calls::{check_input, input_hash, CallRow, Reply};
@@ -30,6 +31,7 @@ use crate::workflow::SqliteWorkflowStore;
 pub(crate) mod answer;
 pub(crate) mod ask;
 pub(crate) mod card;
+mod place;
 pub(crate) mod press;
 
 use answer::Answer;
@@ -142,11 +144,15 @@ pub(crate) enum Request {
     List,
     Read {
         app: String,
+        /// The screen to read, of an app with screens.
+        at: Option<Value>,
     },
     Press {
         app: String,
         button: String,
         values: Map<String, Value>,
+        /// The place whose data the answer gives.
+        at: Option<Value>,
     },
     Ask {
         app: String,
@@ -191,7 +197,7 @@ fn bad_request(what: impl std::fmt::Display) -> String {
 }
 
 pub(crate) fn parse(args: &Struct) -> Result<Request, String> {
-    let (mut app, mut button, mut values, mut query) = (None, None, None, None);
+    let (mut app, mut at, mut button, mut values, mut query) = (None, None, None, None, None);
     let mut names: Vec<&String> = args.fields.keys().collect();
     names.sort();
     for name in names {
@@ -203,6 +209,7 @@ pub(crate) fn parse(args: &Struct) -> Result<Request, String> {
         };
         match name.as_str() {
             "app" => app = text()?,
+            "at" => at = place::parse(given).map_err(bad_request)?,
             "button" => button = text()?,
             "query" => {
                 query = match given {
@@ -229,7 +236,7 @@ pub(crate) fn parse(args: &Struct) -> Result<Request, String> {
         }
     }
     if let Some(query) = query {
-        if button.is_some() || values.is_some() {
+        if button.is_some() || values.is_some() || at.is_some() {
             return Err(bad_request(
                 "`query` goes with `app` alone: ask and press in two calls",
             ));
@@ -241,22 +248,28 @@ pub(crate) fn parse(args: &Struct) -> Result<Request, String> {
         return Ok(Request::Ask { app, query });
     }
     match (app, button) {
+        (None, _) if at.is_some() => Err(bad_request("`at` needs `app`")),
         (None, Some(_)) => Err(bad_request("`button` needs `app`")),
         (None, None) if values.is_some() => Err(bad_request("`values` needs `app` and `button`")),
         (None, None) => Ok(Request::List),
         (Some(_), None) if values.is_some() => Err(bad_request("`values` needs `button`")),
-        (Some(app), None) => Ok(Request::Read { app }),
+        (Some(app), None) => Ok(Request::Read { app, at }),
         (Some(app), Some(button)) => Ok(Request::Press {
             app,
             button,
             values: values.unwrap_or_default(),
+            at,
         }),
     }
 }
 
 /// The hash kept with a press, so a repeat of its call id with other arguments is told apart.
-fn press_hash(app: &str, button: &str, values: &Map<String, Value>) -> String {
-    let sent = serde_json::json!({ "app": app, "values": values });
+fn press_hash(app: &str, button: &str, values: &Map<String, Value>, at: Option<&Value>) -> String {
+    let mut sent = serde_json::json!({ "app": app, "values": values });
+    // Left out when there is none, so that a press of before reads as the same one.
+    if let Some(at) = at {
+        sent["at"] = at.clone();
+    }
     input_hash(button, &sent).0
 }
 
@@ -388,6 +401,9 @@ pub(crate) struct CheckedPress {
     pub input: Map<String, Value>,
     pub input_sha256: String,
     pub input_bytes: i64,
+    /// The place to come back to, checked against the published version; none is the first
+    /// screen.
+    pub at: Option<At>,
 }
 
 #[derive(Debug, Clone)]
@@ -395,7 +411,8 @@ pub(crate) enum Cleared {
     /// The answer is this text.
     Fault(Answer),
     List,
-    Read(Box<Published>),
+    /// With a place, that screen's data is read in the run's machine.
+    Read(Box<Published>, Option<At>),
     Press(Box<CheckedPress>),
     Ask(Box<ask::Question>),
     /// The call was made before; its row holds the answer.
@@ -475,11 +492,12 @@ fn plan_new(
             cleared: Cleared::List,
             card: rule_asks.then(Card::list),
         },
-        Request::Read { app } => {
+        Request::Read { app, at } => {
             let app = published(store, find(apps(store, place)?, &app)?)?;
+            let at = at.map(|at| place::check(&app, &at)).transpose()?;
             Plan {
                 card: rule_asks.then(|| Card::read(&app)),
-                cleared: Cleared::Read(Box::new(app)),
+                cleared: Cleared::Read(Box::new(app), at),
             }
         }
         // Reading never asks because of the chat's words (UA-R83).
@@ -495,8 +513,9 @@ fn plan_new(
             app,
             button,
             values,
+            at,
         } => {
-            let press = check_press(store, place, call_id, &app, &button, &values)?;
+            let press = check_press(store, place, call_id, &app, &button, &values, at.as_ref())?;
             let card = Card::press(&press, rule_asks, &words());
             // A card keeps the arguments it was made for, up to a limit of its own.
             if card.is_some()
@@ -525,6 +544,7 @@ fn check_press(
     app: &str,
     button: &str,
     values: &Map<String, Value>,
+    at: Option<&Value>,
 ) -> Result<CheckedPress, Answer> {
     if call_id.trim().is_empty() {
         return Err(bad_request("the call has no id, make it again").into());
@@ -568,8 +588,11 @@ fn check_press(
         let message = card::one_line(&e.message, 300);
         refused("input_invalid", format!("{field}: {message}"))
     })?;
+    let input_sha256 = press_hash(app_name, button, values, at);
+    let at = at.map(|at| place::check(&app, at)).transpose()?;
     Ok(CheckedPress {
-        input_sha256: press_hash(app_name, button, values),
+        input_sha256,
+        at,
         app,
         button: button.to_string(),
         input,
@@ -631,7 +654,7 @@ pub(crate) fn yes_stands(
     let same_card = card::first_line(&plan.cleared).as_deref() == message.lines().next();
     let published_at = match &plan.cleared {
         Cleared::Press(press) => press.app.version.created_at,
-        Cleared::Read(app) => app.version.created_at,
+        Cleared::Read(app, _) => app.version.created_at,
         Cleared::Ask(question) => question.app.version.created_at,
         _ => return same_card,
     };
