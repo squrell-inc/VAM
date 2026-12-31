@@ -21,8 +21,8 @@ mod sink;
 mod url;
 
 pub use design::{
-    check_design, design_classes, Design, DesignClass, DesignFile, DesignNames, MAX_DESIGN_BYTES,
-    MAX_DESIGN_PRINT_BYTES,
+    check_design, design_classes, Design, DesignClass, DesignFile, DesignNames, Motion,
+    MAX_DESIGN_BYTES, MAX_DESIGN_PRINT_BYTES,
 };
 pub use house::{HOUSE_COLOURS, HOUSE_SIZES, READABLE_PAIRS};
 pub use issue::{IssueKind, PageIssue, Severity};
@@ -130,6 +130,10 @@ impl Limits {
 /// keeps the default.
 pub const MAX_DRAWN_ELEMENTS: usize = 15_000;
 
+/// The most CSS of a page drawn with an app's design, which stands beside VAM's own
+/// (full-apps FA-R343).
+pub const MAX_DESIGNED_CSS_BYTES: usize = 192 * KIB;
+
 /// See [`CleanOptions::whole`].
 pub const WHOLE_TIMES: usize = 8;
 
@@ -158,6 +162,7 @@ impl CleanOptions {
         let mut most = Limits::default();
         if self.drawn {
             most.elements = MAX_DRAWN_ELEMENTS;
+            most.css_bytes = MAX_DESIGNED_CSS_BYTES;
             if self.whole {
                 most.elements *= WHOLE_TIMES;
                 most.html_bytes *= WHOLE_TIMES;

@@ -10,6 +10,9 @@ mod gate;
 mod motion;
 mod selector;
 mod value;
+mod write;
+
+pub use write::Motion;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,6 +28,7 @@ use lightningcss::stylesheet::{ParserOptions, PrinterOptions, StyleSheet};
 use lightningcss::traits::ToCss;
 use selector::{Complex, Written};
 use value::{Place, Vars, Wrong};
+use write::written;
 
 /// The files of `design/` together, as written and as a page sends them.
 pub const MAX_DESIGN_BYTES: usize = 64 * 1024;
@@ -75,9 +79,9 @@ pub struct Design {
 }
 
 impl Design {
-    /// The CSS of the screens.
-    pub fn css(&self) -> String {
-        written(&self.screen)
+    /// The CSS of the screens, with as much motion as `motion` says.
+    pub fn css(&self, motion: Motion) -> String {
+        written(&self.screen, motion)
     }
 
     /// The CSS for paper, inside `@media print`; empty without `design/print.css`.
@@ -85,7 +89,7 @@ impl Design {
         if self.print.is_empty() {
             return String::new();
         }
-        format!("@media print{{{}}}", written(&self.print))
+        format!("@media print{{{}}}", written(&self.print, Motion::Still))
     }
 
     /// The classes, as written, that the selectors name.
@@ -115,48 +119,6 @@ enum Item {
         head: String,
         declarations: Vec<(String, String)>,
     },
-}
-
-fn block(declarations: &[(String, String)]) -> String {
-    let all: Vec<String> = declarations
-        .iter()
-        .map(|(name, value)| format!("{name}:{value}"))
-        .collect();
-    format!("{{{}}}", all.join(";"))
-}
-
-fn written(items: &[Item]) -> String {
-    let mut out = String::new();
-    for item in items {
-        match item {
-            Item::Rule {
-                selectors,
-                declarations,
-            } => {
-                out.push_str(&selectors.join(","));
-                out.push_str(&block(declarations));
-            }
-            Item::Group { at, items } => {
-                out.push_str(at);
-                out.push('{');
-                out.push_str(&written(items));
-                out.push('}');
-            }
-            Item::Keyframes { name, steps } => {
-                out.push_str(&format!("@keyframes {name}{{"));
-                for (at, declarations) in steps {
-                    out.push_str(at);
-                    out.push_str(&block(declarations));
-                }
-                out.push('}');
-            }
-            Item::Page { head, declarations } => {
-                out.push_str(head);
-                out.push_str(&block(declarations));
-            }
-        }
-    }
-    out
 }
 
 /// The classes that the selectors of `css` name, also in a file that has faults.
@@ -259,7 +221,8 @@ fn finish(
 ) -> Result<Design, Vec<PageIssue>> {
     let file = files.first().map(|f| f.name).or(print.map(|f| f.name));
     let file = file.unwrap_or("design/app.css");
-    let (screen, paper) = (design.css(), design.print_css());
+    let screens = [Motion::Full, Motion::Calm, Motion::Still].map(|m| design.css(m));
+    let paper = design.print_css();
     let written: usize = files.iter().map(|f| f.text.len()).sum();
     let too_large = |wrong: String| {
         vec![PageIssue::new(
@@ -270,11 +233,11 @@ fn finish(
             "make the design shorter: fewer rules, and fewer selectors in one list",
         )]
     };
-    if screen.len() > MAX_DESIGN_BYTES {
+    let sent = screens.iter().map(String::len).max().unwrap_or_default();
+    if sent > MAX_DESIGN_BYTES {
         return Err(too_large(format!(
-            "the files of design/ are {written} bytes as written and {} bytes as the page sends \
-             them, at most {MAX_DESIGN_BYTES}",
-            screen.len()
+            "the files of design/ are {written} bytes as written and {sent} bytes as the page \
+             sends them, at most {MAX_DESIGN_BYTES}"
         )));
     }
     if paper.len() > MAX_DESIGN_PRINT_BYTES {
@@ -285,8 +248,10 @@ fn finish(
             paper.len()
         )));
     }
-    let read_again = gate::passes(&screen, false) && gate::passes(&paper, true);
-    if !read_again || !page_check_passes(&screen) || !page_check_passes(&paper) {
+    let read_again = screens
+        .iter()
+        .all(|screen| gate::passes(screen, false) && page_check_passes(screen));
+    if !read_again || !gate::passes(&paper, true) || !page_check_passes(&paper) {
         return Err(vec![PageIssue::new(
             IssueKind::CssParse,
             file,
