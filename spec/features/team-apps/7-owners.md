@@ -136,6 +136,7 @@ New, `needs: process`, with `agent-that-builds-apps`.
 - An admin can name themselves for an app of a closed account, and then sees its data. That can't be avoided if somebody must take it. The app's activity shows it to every later owner, and colleagues see the new owner's name and the note about typed values again.
 - While the owner is there, an admin can't take an app. That is narrower than the table in the design (question 1).
 - The new owner sees the whole history of the data and what people typed in the last 90 days.
+- The person who passed an app on may repeat the request and gets the app's current title while the named person still owns it, also after losing their admin right (TA-R207).
 
 ## Delivery
 

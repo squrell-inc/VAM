@@ -458,7 +458,6 @@ impl SqliteWorkflowStore {
         }
     }
 
-    /// A thread by id inside the Space the caller names, owner checked first.
     /// Whether the thread is in a workspace of this person.
     pub(crate) fn owns_thread(
         &self,
@@ -473,6 +472,7 @@ impl SqliteWorkflowStore {
         )?)
     }
 
+    /// A thread by id inside the Space the caller names, owner checked first.
     pub fn get_thread(
         &self,
         owner: &str,
